@@ -1,9 +1,25 @@
 use cubecl::prelude::*;
 
 use crate::collab::PATCH_SIZE;
-use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CHROMA_CENTRE, COLOUR_MEAN_FIELDS};
 use crate::noise::kernels::{colour_gain, colour_gain_pair};
+use crate::noise::{NOISE_CURVE_BINS, TEMPORAL_NOISE_BLOCK};
+
+/// The noise curve's ratio at normalised luma `luma`, read linearly between bin centres.
+///
+/// Luma outside the first and last bin centres reads the edge bin.
+#[cube]
+pub(crate) fn luma_curve_ratio(noise_curve: &[f32], luma: f32) -> f32 {
+    let bins = comptime!(NOISE_CURVE_BINS as f32);
+    let unclamped_pos = luma * bins - 0.5f32;
+    let curve_pos = f32::clamp(unclamped_pos, 0.0f32, bins - 1.0f32);
+    let lower_bin = u32::min(curve_pos as u32, comptime!(NOISE_CURVE_BINS as u32 - 2));
+    let fraction = curve_pos - lower_bin as f32;
+    let lower_ratio = noise_curve[lower_bin as usize];
+    let upper_ratio = noise_curve[(lower_bin + 1u32) as usize];
+
+    lower_ratio + (upper_ratio - lower_ratio) * fraction
+}
 
 /// Where a reference patch reads the colour gains of its thresholds.
 ///

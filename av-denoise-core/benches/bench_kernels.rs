@@ -16,6 +16,7 @@ use cubecl::prelude::*;
 use kernels::accumulate::AccumulateBench;
 use kernels::bilateral::BilateralBench;
 use kernels::cast_f16::CastF16Bench;
+use kernels::cell_map::CellMapReadingsBench;
 use kernels::collab_aggregate::{CollabNormaliseBench, CollabZeroAccumBench};
 use kernels::collab_fused::{CollabFusedBench, fitted_variants};
 use kernels::collab_split::{CollabSplitBench, fitted_split_kernels};
@@ -258,6 +259,10 @@ fn run_all(backend: &str, client: Client) {
     });
 
     run(NoiseSpectrumBench {
+        client: client.clone(),
+    });
+
+    run(CellMapReadingsBench {
         client: client.clone(),
     });
 

@@ -28,7 +28,8 @@ pub use self::curve::noise_curve_bins;
 pub use self::history::noise_record;
 pub use self::sample::{noise_block_accept, noise_block_derive, noise_sample_finish};
 #[cfg(test)]
-pub(crate) use self::select::{key_value, order_key};
+pub(crate) use self::select::key_value;
+pub(crate) use self::select::{clear_batch, order_key};
 pub use self::select::{noise_select_histogram, noise_select_resolve};
 pub(crate) use self::spectrum::{
     SPECTRUM_CELL_WORDS,

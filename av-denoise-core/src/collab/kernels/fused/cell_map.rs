@@ -68,6 +68,15 @@ pub(crate) fn cell_map_value(
     select(has_weight, total / divisor, 0.0f32)
 }
 
+/// The derived sigma without `sigma_scale`, or 0 when `sigma_scale` is at or below 0.
+#[cube]
+pub(crate) fn raw_sigma(derived_sigma: f32, sigma_scale: f32) -> f32 {
+    let scale_valid = sigma_scale > 0.0f32;
+    let safe_scale = select(scale_valid, sigma_scale, 1.0f32);
+
+    select(scale_valid, derived_sigma / safe_scale, 0.0f32)
+}
+
 /// The luma threshold scale a cell map value sets, or `fallback` where the map has no value.
 ///
 /// The scale is the map value over the frame's raw sigma in 8-bit codes. The raw sigma is the
@@ -75,13 +84,11 @@ pub(crate) fn cell_map_value(
 /// A raw sigma at or below 0, including a `sigma_scale` of 0, leaves `fallback`.
 #[cube]
 pub(crate) fn mapped_luma_scale(map_value: f32, derived_sigma: f32, sigma_scale: f32, fallback: f32) -> f32 {
-    let scale_valid = sigma_scale > 0.0f32;
-    let safe_scale = select(scale_valid, sigma_scale, 1.0f32);
-    let raw_sigma = select(scale_valid, derived_sigma / safe_scale, 0.0f32);
+    let frame_sigma = raw_sigma(derived_sigma, sigma_scale);
 
     let has_value = map_value > 0.0f32;
-    let sigma_valid = raw_sigma > 0.0f32;
-    let sigma_codes = select(sigma_valid, raw_sigma * MAP_CODE_RANGE, 1.0f32);
+    let sigma_valid = frame_sigma > 0.0f32;
+    let sigma_codes = select(sigma_valid, frame_sigma * MAP_CODE_RANGE, 1.0f32);
     let mapped = f32::clamp(map_value / sigma_codes, MAP_SCALE_MIN, MAP_SCALE_MAX);
     let sigma_checked = select(sigma_valid, mapped, fallback);
 

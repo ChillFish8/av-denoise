@@ -14,9 +14,11 @@ pub(crate) mod variant;
 
 use cubecl::prelude::*;
 
+pub(crate) use self::cell_map::raw_sigma;
 use self::cell_map::{cell_map_value, mapped_luma_scale};
 use self::centre::centre_search;
-use self::colour::{PatchColour, patch_colour, threshold_gains};
+use self::colour::threshold_gains;
+pub(crate) use self::colour::{PatchColour, luma_curve_ratio, patch_colour};
 use self::grid::{grid_fwd, grid_inv};
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};
@@ -53,7 +55,6 @@ use crate::noise::{
     DERIVED_SIGMA_SCALE,
     DERIVED_SPECTRUM,
     DERIVED_WEIGHT_SCALE,
-    NOISE_CURVE_BINS,
 };
 
 /// The smallest factor the noise curve may scale the luma threshold by.
@@ -626,14 +627,7 @@ pub(crate) fn filter_group(
         patch_second = plane_ssd_reduce8(column_second) / comptime!(PATCH_AREA as f32);
     }
 
-    let bins = comptime!(NOISE_CURVE_BINS as f32);
-    let unclamped_pos = patch_luma * bins - 0.5f32;
-    let curve_pos = f32::clamp(unclamped_pos, 0.0f32, bins - 1.0f32);
-    let lower_bin = u32::min(curve_pos as u32, comptime!(NOISE_CURVE_BINS as u32 - 2));
-    let fraction = curve_pos - lower_bin as f32;
-    let lower_ratio = noise_curve[lower_bin as usize];
-    let upper_ratio = noise_curve[(lower_bin + 1u32) as usize];
-    let ratio = lower_ratio + (upper_ratio - lower_ratio) * fraction;
+    let ratio = luma_curve_ratio(noise_curve, patch_luma);
 
     let curve_valid = noise[DERIVED_CURVE_VALID as usize] != 0.0f32;
     let weight_scale = noise[DERIVED_WEIGHT_SCALE as usize];
