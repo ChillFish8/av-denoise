@@ -5,7 +5,7 @@ use super::fold_reference::{COEFFICIENTS, CONSUMER, relative_gap};
 use super::records::valid_channels;
 use crate::engine::align::StorageAlign;
 use crate::noise::correlation::{build_spatial_offset_lut, spatial_offset_index};
-use crate::noise::derived::{DerivedCoefficients, DerivedValues};
+use crate::noise::derived::{DerivedCoefficients, DerivedValues, SPECTRUM_FACTORS};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
@@ -35,6 +35,7 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     input_noise_offset: 0.75,
     rho: 0.0,
     sigma_scale: 1.0,
+    spectrum: [1.0; SPECTRUM_FACTORS as usize],
 };
 
 fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
@@ -59,6 +60,7 @@ fn settings(radius: u32, coefficients: DerivedCoefficients) -> NoiseSettings {
         consumer: CONSUMER,
         coefficients,
         offset_tables: Some(radius),
+        spectrum: true,
     };
 
     NoiseSettings { reading, fold }

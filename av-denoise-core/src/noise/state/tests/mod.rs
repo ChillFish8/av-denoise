@@ -224,10 +224,19 @@ impl NoiseState {
         assert_eq!(sums_count, frames, "one row of sums per slot");
 
         let words: Vec<f32> = readings.iter().flat_map(ReadingRecord::to_words).collect();
+        self.set_reading_words_for_test(&words, immerkaer_sums);
+    }
+
+    /// Replaces every slot's reading with `words`, slot after slot, and its Immerkær abs sums.
+    pub(crate) fn set_reading_words_for_test(
+        &mut self,
+        words: &[f32],
+        immerkaer_sums: &[[f32; RESULTS_PER_SLOT]],
+    ) {
         let sums: Vec<f32> = immerkaer_sums.iter().flatten().copied().collect();
         let client = self.client.clone();
         let measurement = self.measurement_mut();
-        measurement.readings = upload_ring(&client, &words);
+        measurement.readings = upload_ring(&client, words);
         measurement.results = upload_ring(&client, &sums);
     }
 

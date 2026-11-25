@@ -56,6 +56,7 @@ fn settings() -> NoiseSettings {
         consumer: CONSUMER,
         coefficients: COEFFICIENTS,
         offset_tables: None,
+        spectrum: true,
     };
 
     NoiseSettings { reading, fold }

@@ -201,6 +201,7 @@ fn fold_settings(reading: ReadingSettings) -> NoiseSettings {
         consumer: CONSUMER,
         coefficients: COEFFICIENTS,
         offset_tables: None,
+        spectrum: true,
     };
 
     NoiseSettings { reading, fold }

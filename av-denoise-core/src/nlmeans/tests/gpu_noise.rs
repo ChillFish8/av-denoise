@@ -423,6 +423,7 @@ fn pinned_formulas(front: &NlmDenoiser, sigma: f32) -> DerivedValues {
         input_noise_offset,
         rho: 0.0,
         sigma_scale: 1.0,
+        ..DerivedValues::default()
     }
 }
 

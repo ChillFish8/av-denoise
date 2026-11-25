@@ -25,6 +25,7 @@ pub(crate) fn history_capacity(temporal_radius: u32) -> u32 {
 /// The stream frames one window fold reads, inclusive at both ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WindowBounds {
+    centre: u32,
     first: u32,
     last: u32,
 }
@@ -43,7 +44,11 @@ impl WindowBounds {
         let reach = centre + NOISE_WINDOW_RADIUS;
         let last = reach.min(newest);
 
-        Self { first, last }
+        Self { centre, first, last }
+    }
+
+    pub(crate) fn centre(&self) -> u32 {
+        self.centre
     }
 
     pub(crate) fn first(&self) -> u32 {

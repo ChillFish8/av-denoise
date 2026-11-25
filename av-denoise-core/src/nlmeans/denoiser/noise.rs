@@ -198,6 +198,7 @@ impl NlmDenoiser {
             consumer: NoiseConsumer::default(),
             coefficients,
             offset_tables: Some(self.params.search_radius),
+            spectrum: true,
         };
 
         NoiseSettings {
@@ -384,6 +385,7 @@ impl NlmDenoiser {
             input_noise_offset,
             rho: 0.0,
             sigma_scale: 1.0,
+            ..DerivedValues::default()
         }
     }
 

@@ -34,8 +34,10 @@ pub(crate) const FOLD_CONFIDENCE_SAD_PER_SIGMA: u32 = 11;
 pub(crate) const FOLD_IMMERKAER_FACTOR: u32 = 12;
 /// The reciprocal width of each correlation-table segment, 3 words.
 pub(crate) const FOLD_SEGMENT_RECIPROCALS: u32 = 13;
+/// 1.0 when the fold writes the DCT band factors.
+pub(crate) const FOLD_SPECTRUM: u32 = 16;
 /// The `f32` words of the fold settings buffer.
-pub(crate) const FOLD_WORDS: u32 = 16;
+pub(crate) const FOLD_WORDS: u32 = 17;
 
 /// The words of one chain, its valid flag then one sigma per channel.
 pub(crate) const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
@@ -71,6 +73,8 @@ pub(crate) struct FoldSettings {
     pub coefficients: DerivedCoefficients,
     /// The search radius of the NLM offset tables the fold writes, `None` for no tables.
     pub offset_tables: Option<u32>,
+    /// Whether the fold turns the band readings into factors, else every factor is 1.
+    pub spectrum: bool,
 }
 
 impl Default for FoldSettings {
@@ -80,6 +84,7 @@ impl Default for FoldSettings {
             consumer: NoiseConsumer::default(),
             coefficients: DerivedCoefficients::default(),
             offset_tables: None,
+            spectrum: true,
         }
     }
 }
@@ -137,6 +142,7 @@ pub(super) fn fold_words(shape: NoiseShape, settings: NoiseSettings) -> [f32; FO
     words[FOLD_MAIN_OFFSET as usize] = flag(coefficients.main_offset);
     words[FOLD_SAD_PER_SIGMA as usize] = coefficients.sad_per_sigma;
     words[FOLD_CONFIDENCE_SAD_PER_SIGMA as usize] = coefficients.confidence_sad_per_sigma;
+    words[FOLD_SPECTRUM as usize] = flag(fold.spectrum);
     words[FOLD_IMMERKAER_FACTOR as usize] = immerkaer_sigma_scale() / immerkaer_divisor;
 
     for (index, segment) in CORRELATION_FACTOR_TABLE.windows(2).enumerate() {
@@ -217,6 +223,7 @@ impl NoiseState {
                 bind(&self.curve_ratios, NOISE_CURVE_BINS),
                 table_args.spatial,
                 table_args.pilot,
+                bounds.centre(),
                 bounds.first(),
                 bounds.last(),
                 capacity,

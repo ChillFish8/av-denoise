@@ -1,9 +1,13 @@
 use super::NOISE_CHANNELS;
+use super::reading::SPECTRUM_BANDS;
 #[cfg(test)]
 use super::snapshot::NoiseSnapshot;
 #[cfg(test)]
 use crate::collab::kernels::aggregate::weight_scale;
 use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
+
+/// The words of the band factors, the DC term then one per band.
+pub(crate) const SPECTRUM_FACTORS: u32 = SPECTRUM_BANDS + 1;
 
 /// The per-channel folded sigma, one word per channel.
 ///
@@ -27,10 +31,13 @@ pub(crate) const DERIVED_INPUT_NOISE_OFFSET: u32 = DERIVED_NOISE_OFFSET + 1;
 pub(crate) const DERIVED_RHO: u32 = DERIVED_INPUT_NOISE_OFFSET + 1;
 /// The sigma scale the folded sigmas already include, 1 when unscaled.
 pub(crate) const DERIVED_SIGMA_SCALE: u32 = DERIVED_RHO + 1;
+/// The threshold factor of each DCT band, one word per `u+v` from 0 to 14. Word 0 is always 1.
+pub(crate) const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
 /// The `f32` words of the derived buffer.
-pub(crate) const DERIVED_WORDS: u32 = DERIVED_SIGMA_SCALE + 1;
+pub(crate) const DERIVED_WORDS: u32 = DERIVED_SPECTRUM + SPECTRUM_FACTORS;
 
 const SIGMA_WORDS: usize = NOISE_CHANNELS as usize;
+const SPECTRUM_WORDS: usize = SPECTRUM_FACTORS as usize;
 
 /// The values every noise consumer reads, as the derived buffer holds them.
 #[doc(hidden)]
@@ -47,6 +54,7 @@ pub struct DerivedValues {
     pub input_noise_offset: f32,
     pub rho: f32,
     pub sigma_scale: f32,
+    pub spectrum: [f32; SPECTRUM_WORDS],
 }
 
 impl Default for DerivedValues {
@@ -63,6 +71,7 @@ impl Default for DerivedValues {
             input_noise_offset: 0.0,
             rho: 0.0,
             sigma_scale: 1.0,
+            spectrum: [1.0; SPECTRUM_WORDS],
         }
     }
 }
@@ -85,6 +94,9 @@ impl DerivedValues {
         words[DERIVED_RHO as usize] = self.rho;
         words[DERIVED_SIGMA_SCALE as usize] = self.sigma_scale;
 
+        let spectrum_start = DERIVED_SPECTRUM as usize;
+        words[spectrum_start..spectrum_start + SPECTRUM_WORDS].copy_from_slice(&self.spectrum);
+
         words
     }
 
@@ -95,6 +107,10 @@ impl DerivedValues {
         let sigma_start = DERIVED_SIGMA as usize;
         let mut sigma = [0.0f32; SIGMA_WORDS];
         sigma.copy_from_slice(&words[sigma_start..sigma_start + SIGMA_WORDS]);
+
+        let spectrum_start = DERIVED_SPECTRUM as usize;
+        let mut spectrum = [0.0f32; SPECTRUM_WORDS];
+        spectrum.copy_from_slice(&words[spectrum_start..spectrum_start + SPECTRUM_WORDS]);
 
         Self {
             sigma,
@@ -108,6 +124,7 @@ impl DerivedValues {
             input_noise_offset: words[DERIVED_INPUT_NOISE_OFFSET as usize],
             rho: words[DERIVED_RHO as usize],
             sigma_scale: words[DERIVED_SIGMA_SCALE as usize],
+            spectrum,
         }
     }
 }
@@ -202,6 +219,7 @@ impl DerivedCoefficients {
             input_noise_offset,
             rho: snapshot.rho.unwrap_or(0.0),
             sigma_scale: 1.0,
+            spectrum: [1.0; SPECTRUM_WORDS],
         }
     }
 }
