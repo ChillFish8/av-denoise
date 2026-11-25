@@ -328,6 +328,9 @@ pub struct CollabInputs {
     /// The centre frame's block means, read only with the colour gains on.
     pub colour_means: Handle,
     pub colour_means_len: usize,
+    /// The luma noise level of each 8x8 cell, with NaN where a cell has none.
+    pub noise_map: Handle,
+    pub noise_map_len: usize,
     /// Eight profile values.
     pub dct_profile: Handle,
     /// [PATCH_SIZE](crate::collab::PATCH_SIZE) taps.
@@ -526,6 +529,7 @@ impl<S: Float> CollabSite<S> {
         let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
+        let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
         let dct_profile = bind(&inputs.dct_profile, 8);
         let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
         let accum = bind(&outputs.accum, outputs.accum_len);
@@ -549,6 +553,7 @@ impl<S: Float> CollabSite<S> {
                 noise_curve,
                 colour_gains,
                 colour_means,
+                noise_map,
                 dct_profile,
                 kaiser,
                 accum,
@@ -640,6 +645,8 @@ pub(crate) fn blank_collab_inputs(client: &Client) -> CollabInputs {
         colour_gains_len: 1,
         colour_means: zeroed_words(client, 1),
         colour_means_len: 1,
+        noise_map: zeroed_words(client, 1),
+        noise_map_len: 1,
         dct_profile: zeroed_words(client, 8),
         kaiser: zeroed_words(client, PATCH_SIZE as usize),
     }

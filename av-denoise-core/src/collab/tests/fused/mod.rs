@@ -1,4 +1,5 @@
 mod behaviour;
+mod cell_map;
 mod channel_sigma;
 mod colour;
 mod corpus;
@@ -13,7 +14,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::helpers::{make_client, make_unique_frame, noisy_flat_field};
-use crate::collab::geometry::{fused_cubes_x, ref_count, ref_pos, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, ref_pos, refs_along};
 use crate::collab::kernels::aggregate::{
     WEIGHT_GAIN,
     cross_frame_accum_scale,
@@ -25,7 +26,7 @@ use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::nlmeans::ChannelMode;
-use crate::noise::tests::{CollabNoise, collab_spectrum_buffer};
+use crate::noise::tests::{CollabNoise, collab_scaled_buffer, collab_spectrum_buffer};
 use crate::noise::{DERIVED_WORDS, DerivedValues, NOISE_CURVE_BINS, SPECTRUM_FACTORS};
 use crate::tune::SiteCandidate;
 
@@ -114,6 +115,17 @@ pub(super) struct Setup {
     pub(super) colour: Option<SetupColour>,
     /// The derived buffer's band factors. `None` launches with every factor at 1.
     pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
+    /// The cell map the luma threshold reads. `None` launches with no value in any cell.
+    pub(super) cell_map: Option<SetupCellMap>,
+}
+
+/// The cell map inputs one launch reads.
+#[derive(Clone)]
+pub(super) struct SetupCellMap {
+    /// One value per 8x8 cell in 8-bit codes, row-major.
+    pub(super) cells: Vec<f32>,
+    /// The sigma scale the derived buffer holds.
+    pub(super) sigma_scale: f32,
 }
 
 /// The colour gain inputs one launch reads.
@@ -164,6 +176,7 @@ impl Setup {
             f16_search: false,
             colour: None,
             spectrum: None,
+            cell_map: None,
         }
     }
 
@@ -353,6 +366,8 @@ pub(super) struct Buffers {
     colour_gains_len: usize,
     colour_means: Handle,
     colour_means_len: usize,
+    noise_map: Handle,
+    noise_map_len: usize,
     dct_profile: Handle,
     kaiser: Handle,
     accum: Handle,
@@ -390,7 +405,11 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     };
     let unit_spectrum = DerivedValues::default().spectrum;
     let spectrum = setup.spectrum.unwrap_or(unit_spectrum);
-    let noise = collab_spectrum_buffer(&client, noise_values, &spectrum);
+    let sigma_scale = setup.cell_map.as_ref().map(|map| map.sigma_scale);
+    let noise = match sigma_scale {
+        Some(sigma_scale) => collab_scaled_buffer(&client, noise_values, &spectrum, sigma_scale),
+        None => collab_spectrum_buffer(&client, noise_values, &spectrum),
+    };
     let curve = setup.noise_curve.unwrap_or([0.0f32; NOISE_CURVE_BINS]);
 
     let kaiser = kaiser_window(setup.kaiser_beta);
@@ -441,6 +460,13 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let colour_gains = client.create_from_slice(colour_gains_bytes);
     let colour_means = client.create_from_slice(colour_means_bytes);
 
+    let map_len = cell_map_len(setup.width, setup.height);
+    let nan_cells = vec![f32::NAN; map_len];
+    let cells = setup.cell_map.as_ref().map_or(&nan_cells, |map| &map.cells);
+    assert_eq!(cells.len(), map_len, "one value per cell");
+    let cell_bytes = f32::as_bytes(cells);
+    let noise_map = client.create_from_slice(cell_bytes);
+
     Buffers {
         ring,
         search_ring,
@@ -453,6 +479,8 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         colour_gains_len: colour_gains_host.len(),
         colour_means,
         colour_means_len: colour_means_host.len(),
+        noise_map,
+        noise_map_len: map_len,
         dct_profile,
         kaiser,
         accum,
@@ -560,6 +588,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             BufferArg::from_raw_parts(handles.curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(handles.colour_gains.clone(), handles.colour_gains_len),
             BufferArg::from_raw_parts(handles.colour_means.clone(), handles.colour_means_len),
+            BufferArg::from_raw_parts(handles.noise_map.clone(), handles.noise_map_len),
             BufferArg::from_raw_parts(handles.dct_profile.clone(), 8),
             BufferArg::from_raw_parts(handles.kaiser.clone(), PATCH_SIZE as usize),
             BufferArg::from_raw_parts(handles.accum.clone(), handles.accum_len),

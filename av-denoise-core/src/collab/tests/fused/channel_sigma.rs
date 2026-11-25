@@ -22,6 +22,7 @@ fn with_sigmas(setup: &Setup, sigmas: Vec<f32>) -> Setup {
         confidence: setup.confidence.clone(),
         neighbour_slots: setup.neighbour_slots.clone(),
         colour: setup.colour.clone(),
+        cell_map: setup.cell_map.clone(),
         ..*setup
     }
 }

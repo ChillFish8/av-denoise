@@ -7,6 +7,14 @@ pub fn refs_along(dim: u32) -> u32 {
     (dim - PATCH_SIZE).div_ceil(STEP) + 1
 }
 
+/// Side in pixels of one cell of the noise map.
+pub const CELL_SIZE: u32 = 8;
+
+/// Values in a noise map over a `width` by `height` frame, one per cell, row-major.
+pub fn cell_map_len(width: u32, height: u32) -> usize {
+    width.div_ceil(CELL_SIZE) as usize * height.div_ceil(CELL_SIZE) as usize
+}
+
 /// Reference patches one `collab_fused` cube handles at the baseline launch shape.
 pub const BASELINE_GROUPS: u32 = 8;
 

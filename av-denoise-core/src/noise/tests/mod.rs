@@ -29,6 +29,7 @@ use super::{
     DERIVED_CURVE_VALID,
     DERIVED_NOISE_OFFSET,
     DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
     DERIVED_SPECTRUM,
     DERIVED_WEIGHT_SCALE,
     DERIVED_WORDS,
@@ -98,6 +99,27 @@ pub(crate) fn collab_spectrum_buffer(
     noise: CollabNoise,
     spectrum: &[f32; SPECTRUM_FACTORS as usize],
 ) -> Handle {
+    let words = collab_words(noise, spectrum);
+    let bytes = f32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+/// [collab_spectrum_buffer] with the sigma scale word set to `sigma_scale`.
+pub(crate) fn collab_scaled_buffer(
+    client: &Client,
+    noise: CollabNoise,
+    spectrum: &[f32; SPECTRUM_FACTORS as usize],
+    sigma_scale: f32,
+) -> Handle {
+    let mut words = collab_words(noise, spectrum);
+    words[DERIVED_SIGMA_SCALE as usize] = sigma_scale;
+    let bytes = f32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize]) -> Vec<f32> {
     let mut words = unread_words();
 
     let spectrum_start = DERIVED_SPECTRUM as usize;
@@ -110,9 +132,8 @@ pub(crate) fn collab_spectrum_buffer(
 
     words[DERIVED_WEIGHT_SCALE as usize] = noise.weight_scale;
     words[DERIVED_CURVE_VALID as usize] = if noise.curve_valid { 1.0 } else { 0.0 };
-    let bytes = f32::as_bytes(&words);
 
-    client.create_from_slice(bytes)
+    words
 }
 
 /// Every word of a derived buffer at its own large negative value.

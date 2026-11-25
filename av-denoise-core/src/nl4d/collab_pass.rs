@@ -7,7 +7,7 @@ use cubecl::server::Handle;
 use super::denoiser::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use super::nl4d_pool_ratio;
 use super::snapshot::LastFields;
-use crate::collab::geometry::{ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::grid_frames;
 use crate::collab::kernels::aggregate::collab_zero_accum;
 use crate::engine::timing::timed;
@@ -30,6 +30,7 @@ struct FusedPass {
     confidence: Handle,
     neighbour_slots: Handle,
     noise_curve: Handle,
+    noise_map: Handle,
     /// The colour gain tables and the centre frame's block means, when the thresholds scale by them.
     colour: Option<ColourGainInputs>,
     channels: u32,
@@ -116,6 +117,7 @@ impl Nl4dDenoiser {
             confidence,
             neighbour_slots: neighbour_slots_buf,
             noise_curve: noise_curve_buf,
+            noise_map: self.noise_map_buf.clone(),
             colour,
             channels,
             ring_len,
@@ -235,6 +237,8 @@ impl Nl4dDenoiser {
             colour_gains_len: colour.gains_len,
             colour_means: colour.means,
             colour_means_len: colour.means_len,
+            noise_map: pass.noise_map,
+            noise_map_len: cell_map_len(self.width, self.height),
             dct_profile: self.dct_profile_buf.clone(),
             kaiser: self.kaiser_buf.clone(),
         };

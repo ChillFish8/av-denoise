@@ -1,4 +1,5 @@
 pub(crate) mod batched;
+mod cell_map;
 pub(crate) mod centre;
 mod colour;
 pub(crate) mod distance;
@@ -13,6 +14,7 @@ pub(crate) mod variant;
 
 use cubecl::prelude::*;
 
+use self::cell_map::{cell_map_value, mapped_luma_scale};
 use self::centre::centre_search;
 use self::colour::{PatchColour, patch_colour, threshold_gains};
 use self::grid::{grid_fwd, grid_inv};
@@ -48,6 +50,7 @@ use crate::nlmeans::kernels::helpers::channel_scale;
 use crate::noise::{
     DERIVED_CURVE_VALID,
     DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
     DERIVED_SPECTRUM,
     DERIVED_WEIGHT_SCALE,
     NOISE_CURVE_BINS,
@@ -132,6 +135,11 @@ const _: () = assert!(
 /// the curve's ratio, or the flat sigma without a valid curve, and the product clamps to 0.33..=6.
 /// A chroma gain multiplies its own channel's threshold.
 ///
+/// `noise_map` holds one luma noise level per 8x8 cell, in 8-bit codes, row-major. Luma reads it
+/// bilinearly between cell centres at the reference's centre. Where it has a value, the luma
+/// threshold scale becomes that level over the frame's raw sigma, clamped to 0.1..=6, in place of
+/// the curve and gain scale. A NaN or non-positive value has no value.
+///
 /// `group_weight` gets `1 / sum(v_j)` over the kept coefficients, the inverse-variance weight, so
 /// a group that keeps more coefficients is trusted more. It comes from channel 0 only, because
 /// luma dominates and one weight per group keeps aggregation simple. The derived weight scale maps
@@ -183,6 +191,7 @@ pub fn collab_fused<S: Float, N: Size>(
     noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
+    noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
     accum: &mut [Atomic<i32>],
@@ -326,6 +335,7 @@ pub fn collab_fused<S: Float, N: Size>(
         noise_curve,
         colour_gains,
         colour_means,
+        noise_map,
         dct_profile,
         kaiser,
         accum,
@@ -338,6 +348,8 @@ pub fn collab_fused<S: Float, N: Size>(
         column_first,
         column_second,
         &colour,
+        ref_x,
+        ref_y,
         ref_idx,
         live,
         centre_slot,
@@ -574,6 +586,7 @@ pub(crate) fn filter_group(
     noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
+    noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
     accum: &mut [Atomic<i32>],
@@ -586,6 +599,8 @@ pub(crate) fn filter_group(
     column_first: f32,
     column_second: f32,
     colour: &PatchColour,
+    ref_x: u32,
+    ref_y: u32,
     ref_idx: u32,
     live: bool,
     centre_slot: u32,
@@ -646,7 +661,14 @@ pub(crate) fn filter_group(
     let curve_ratio = ratio * curve_gain;
     let curve_scale = f32::clamp(curve_ratio, NOISE_CURVE_SCALE_MIN, scale_max);
     let flat_scale = f32::clamp(curve_gain, NOISE_CURVE_SCALE_MIN, scale_max);
-    let luma_scale = select(curve_valid, curve_scale, flat_scale);
+    let mut luma_scale = select(curve_valid, curve_scale, flat_scale);
+    if comptime!(channels == 1) {
+        let map_value = cell_map_value(noise_map, ref_x, ref_y, width, height);
+        let derived_sigma = noise[DERIVED_SIGMA as usize];
+        let sigma_scale = noise[DERIVED_SIGMA_SCALE as usize];
+        luma_scale = mapped_luma_scale(map_value, derived_sigma, sigma_scale, luma_scale);
+    }
+
     let luma_lambda = lambda_ht * luma_scale;
     let first_lambda = luma_lambda * first_channel_gain;
     let second_lambda = lambda_ht * second_gain;

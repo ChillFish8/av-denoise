@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::helpers::{BLK_STEP, RingFixture, deterministic_texture, make_client, noisy_ring, planted_ring};
-use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{
     cross_frame_accum_scale,
     expand_weight_map,
@@ -10,7 +10,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, Walk, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{PATCH_SIZE, STEP, grid_frames};
+use crate::collab::{PATCH_SIZE, STEP, grid_frames, nan_cell_map};
 use crate::motion::neighbour_idx_for_k;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
 use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
@@ -116,6 +116,8 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let profile_buf = client.create_from_slice(profile_bytes);
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
     let zero_curve = client.create_from_slice(curve_bytes);
+    let noise_map = nan_cell_map(&client, width, height);
+    let noise_map_len = cell_map_len(width, height);
 
     let sigma = [knobs.sigma];
     let scale = weight_scale(knobs.sigma, &profile);
@@ -161,6 +163,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(zero_curve.clone(), 1),
             BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),
             BufferArg::from_raw_parts(accum, pixels * frames),

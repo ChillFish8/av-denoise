@@ -3,10 +3,10 @@ use std::marker::PhantomData;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use crate::collab::geometry::{ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{cross_frame_accum_scale, kaiser_window, weight_scale};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, grid_frames, needs_warp_uniform_search};
+use crate::collab::{MAX_K, grid_frames, nan_cell_map, needs_warp_uniform_search};
 use crate::engine::align::StorageAlign;
 use crate::motion::THSAD_PIXEL;
 use crate::nl4d::nl4d_pool_ratio;
@@ -365,6 +365,7 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
     let dct_profile = upload(client, &profile);
     let kaiser_taps = kaiser_window(0.0);
     let kaiser = upload(client, &kaiser_taps);
+    let noise_map = nan_cell_map(client, spec.width, spec.height);
 
     let spatial_radius = spec.spatial_radius;
     let refs = ref_count(spec.width, spec.height);
@@ -394,6 +395,8 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         colour_gains_len: 1,
         colour_means: zeroed_words(client, 1),
         colour_means_len: 1,
+        noise_map,
+        noise_map_len: cell_map_len(spec.width, spec.height),
         dct_profile,
         kaiser,
     };

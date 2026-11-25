@@ -6,7 +6,9 @@ pub mod kernels;
 mod tests;
 
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 
+use self::geometry::cell_map_len;
 use crate::tune::DeviceLimits;
 
 /// Side length of a collaborative patch in pixels.
@@ -39,6 +41,15 @@ pub fn needs_warp_uniform_search(client: &Client) -> bool {
 pub fn supports_f16_search(client: &Client) -> bool {
     let limits = DeviceLimits::from_client(client);
     limits.supports_f16_search()
+}
+
+/// A noise map for a `width` by `height` frame with no value in any cell.
+pub fn nan_cell_map(client: &Client, width: u32, height: u32) -> Handle {
+    let len = cell_map_len(width, height);
+    let cells = vec![f32::NAN; len];
+    let bytes = f32::as_bytes(&cells);
+
+    client.create_from_slice(bytes)
 }
 
 /// Frames per volume in a cross-frame group at `temporal_radius`.

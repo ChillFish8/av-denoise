@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::helpers::{make_client, noisy_flat_field};
-use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{
     ACCUM_SCALE,
     WEIGHT_GAIN,
@@ -14,7 +14,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{PATCH_SIZE, grid_frames};
+use crate::collab::{PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y};
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
 use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
@@ -329,6 +329,8 @@ fn run_scatter_stage_windowed(
     let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
     let curve_bytes = f32::as_bytes(&zeroed_curve);
     let zero_curve = client.create_from_slice(curve_bytes);
+    let noise_map = nan_cell_map(&client, width, height);
+    let noise_map_len = cell_map_len(width, height);
 
     let output = client.empty(pixels * size_of::<f32>());
 
@@ -376,6 +378,7 @@ fn run_scatter_stage_windowed(
             BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(zero_curve.clone(), 1),
             BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
             BufferArg::from_raw_parts(accum.clone(), pixels),

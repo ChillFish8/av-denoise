@@ -539,6 +539,7 @@ impl CollabFilterSite {
         let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
+        let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
         let dct_profile = bind(&inputs.dct_profile, 8);
         let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
         let accum = bind(&outputs.accum, outputs.accum_len);
@@ -560,6 +561,7 @@ impl CollabFilterSite {
                 noise_curve,
                 colour_gains,
                 colour_means,
+                noise_map,
                 dct_profile,
                 kaiser,
                 accum,

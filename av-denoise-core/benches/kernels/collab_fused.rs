@@ -1,13 +1,13 @@
 use std::marker::PhantomData;
 
-use av_denoise_core::bench_api::collab::geometry::{ref_count, refs_along};
+use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count, refs_along};
 use av_denoise_core::bench_api::collab::kernels::aggregate::{
     cross_frame_accum_scale,
     kaiser_window,
     weight_scale,
 };
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
-use av_denoise_core::bench_api::collab::{grid_frames, needs_warp_uniform_search};
+use av_denoise_core::bench_api::collab::{grid_frames, nan_cell_map, needs_warp_uniform_search};
 use av_denoise_core::bench_api::noise_colour::{colour_gain_words, colour_mean_words};
 use av_denoise_core::bench_api::tune_sites::{
     CollabInputs,
@@ -156,6 +156,8 @@ pub struct CollabFusedInput {
     pub colour_gains: Handle,
     /// Hashed block means over the frame.
     pub colour_means: Handle,
+    /// A noise map with no value in any cell.
+    pub noise_map: Handle,
 }
 
 impl CollabFusedBench {
@@ -192,6 +194,8 @@ impl CollabFusedBench {
             colour_gains_len: colour_gain_words(self.channels),
             colour_means: args.colour_means.clone(),
             colour_means_len: colour_mean_words(WIDTH, HEIGHT),
+            noise_map: args.noise_map.clone(),
+            noise_map_len: cell_map_len(WIDTH, HEIGHT),
             dct_profile: args.dct_profile.clone(),
             kaiser: args.kaiser.clone(),
         };
@@ -327,6 +331,7 @@ impl Benchmark for CollabFusedBench {
         let means_host = hashed_values(colour_mean_words(WIDTH, HEIGHT), 100.0);
         let means_bytes = f32::as_bytes(&means_host);
         let colour_means = self.client.create_from_slice(means_bytes);
+        let noise_map = nan_cell_map(&self.client, WIDTH, HEIGHT);
 
         CollabFusedInput {
             ring,
@@ -343,6 +348,7 @@ impl Benchmark for CollabFusedBench {
             noise_curve,
             colour_gains,
             colour_means,
+            noise_map,
         }
     }
 

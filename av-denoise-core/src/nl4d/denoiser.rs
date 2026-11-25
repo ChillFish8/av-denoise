@@ -13,7 +13,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::MEMBER_WORDS;
 use crate::collab::kernels::transforms::{RECIPROCAL_FLOOR, dct_noise_profile};
-use crate::collab::{MAX_K, PATCH_SIZE, needs_warp_uniform_search, supports_f16_search};
+use crate::collab::{MAX_K, PATCH_SIZE, nan_cell_map, needs_warp_uniform_search, supports_f16_search};
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{DevicePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
 use crate::motion::SharedMotion;
@@ -95,6 +95,8 @@ pub struct Nl4dDenoiser {
     pub(super) dct_profile_buf: Handle,
     /// The aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
     pub(super) kaiser_buf: Handle,
+    /// The luma noise map the filter reads, with no value in any cell.
+    pub(super) noise_map_buf: Handle,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     ///
     /// A pass contributes to every frame in the ring, so a frame's region stays live for as long
@@ -293,6 +295,7 @@ impl Nl4dDenoiser {
         let kaiser_taps = kaiser_window(params.kaiser_beta);
         let kaiser_bytes = f32::as_bytes(&kaiser_taps);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
+        let noise_map_buf = nan_cell_map(client, width, height);
 
         // `client.empty` memory is not zeroed, so a stream's first pass zeroes the whole ring.
         let ring_frames = 1 + 2 * params.temporal_radius;
@@ -350,6 +353,7 @@ impl Nl4dDenoiser {
             group_weight,
             dct_profile_buf,
             kaiser_buf,
+            noise_map_buf,
             accum,
             wsum,
             zeroed_regions: vec![false; ring_frames as usize],

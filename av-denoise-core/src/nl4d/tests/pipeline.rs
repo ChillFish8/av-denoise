@@ -16,7 +16,7 @@ use super::helpers::{
     textured_base,
 };
 use crate::bench_api::HostIo;
-use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{
     ACCUM_SCALE,
     collab_normalise,
@@ -27,7 +27,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames};
+use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
 use crate::nlmeans::tests::helpers::noisy_field_over;
@@ -413,6 +413,8 @@ fn run_spatial_only(
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
     let curve_bytes = f32::as_bytes(&zeroed_curve);
     let zero_curve = client.create_from_slice(curve_bytes);
+    let noise_map = nan_cell_map(client, width, height);
+    let noise_map_len = cell_map_len(width, height);
 
     let accum = client.empty(frame_len * size_of::<i32>());
     let wsum = client.empty(pixels * size_of::<i32>());
@@ -462,6 +464,7 @@ fn run_spatial_only(
             BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(zero_curve.clone(), 1),
             BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(dct_profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
             BufferArg::from_raw_parts(accum.clone(), frame_len),
@@ -665,6 +668,8 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
         let curve_bytes = f32::as_bytes(&zeroed_curve);
         let zero_curve = client.create_from_slice(curve_bytes);
+        let noise_map = nan_cell_map(&client, width, height);
+        let noise_map_len = cell_map_len(width, height);
 
         let accum_scale = cross_frame_accum_scale(SPATIAL_RADIUS, radius);
 
@@ -711,6 +716,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
                 BufferArg::from_raw_parts(zero_curve.clone(), 1),
                 BufferArg::from_raw_parts(zero_curve, 1),
+                BufferArg::from_raw_parts(noise_map, noise_map_len),
                 BufferArg::from_raw_parts(profile_buf, 8),
                 BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
                 BufferArg::from_raw_parts(accum.clone(), pixels * total_frames as usize),
