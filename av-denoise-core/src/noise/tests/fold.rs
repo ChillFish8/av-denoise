@@ -47,7 +47,10 @@ fn shape(client: &Client, channels: u32) -> NoiseShape {
 }
 
 fn settings() -> NoiseSettings {
-    let reading = ReadingSettings { luma_fields: true };
+    let reading = ReadingSettings {
+        luma_fields: true,
+        ..ReadingSettings::default()
+    };
     let fold = FoldSettings {
         sigma_scale: 1.0,
         consumer: CONSUMER,

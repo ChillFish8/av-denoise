@@ -302,7 +302,10 @@ fn quarter_lanes_never_join_the_channel_or_correlation_sets() {
     }
 
     let records = plane.records(&blocks);
-    let settings = ReadingSettings { luma_fields: true };
+    let settings = ReadingSettings {
+        luma_fields: true,
+        ..ReadingSettings::default()
+    };
     let state = state_for(&client, plane, true, settings, &partials, &records);
     state.queue_reading(0).expect("the reading queues");
 

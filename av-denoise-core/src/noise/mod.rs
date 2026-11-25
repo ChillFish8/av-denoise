@@ -64,7 +64,7 @@ pub(crate) use self::reading::{
     READING_SIGMA_LOW,
     READING_STATIC_FRACTION,
 };
-pub(crate) use self::reading::{READING_WORDS, TAG_QUARTER, TAG_RHO};
+pub(crate) use self::reading::{READING_AVDS_WORDS, READING_WORDS, TAG_QUARTER, TAG_RHO};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::snapshot::NoiseSnapshot;
 pub(crate) use self::spatial::IMMERKAER_LANES;

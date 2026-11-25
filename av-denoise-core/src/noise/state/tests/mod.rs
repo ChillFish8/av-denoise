@@ -13,6 +13,8 @@ use super::{
     IMMERKAER_BATCH,
     READINGS,
     SAMPLE_BATCH,
+    SPECTRUM_BATCH,
+    SPECTRUM_CELLS,
     STREAM_STATE,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -20,7 +22,15 @@ use crate::noise::correlation::build_spatial_offset_lut;
 use crate::noise::curve::MIN_QUARTERS_PER_BIN;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
-use crate::noise::reading::{READING_WORDS, ReadingRecord, curve_queries, immerkaer_queries, sample_queries};
+use crate::noise::reading::{
+    READING_BANDS,
+    READING_WORDS,
+    ReadingRecord,
+    SPECTRUM_BANDS,
+    curve_queries,
+    immerkaer_queries,
+    sample_queries,
+};
 use crate::noise::select::{SelectBatch, SelectQuery, order_key_host};
 use crate::noise::spatial::{
     RESULTS_PER_SLOT,
@@ -305,6 +315,14 @@ impl NoiseState {
             push_batch_handles(&mut buffers, &CURVE_BATCH, curve);
         }
 
+        if self.shape.channels == 1 {
+            let spectrum = measurement.spectrum.as_ref();
+            let cells = spectrum.map(|scratch| &scratch.cells);
+            let spectrum_batch = spectrum.map(|scratch| &scratch.batch);
+            buffers.push((SPECTRUM_CELLS, cells));
+            push_batch_handles(&mut buffers, &SPECTRUM_BATCH, spectrum_batch);
+        }
+
         buffers.push((STREAM_STATE, Some(&measurement.fold_state)));
 
         let history = &measurement.history;
@@ -312,6 +330,10 @@ impl NoiseState {
         buffers.push((HISTORY_RESULTS, Some(history.results())));
 
         buffers
+    }
+
+    pub(crate) fn has_spectrum(&self) -> bool {
+        self.measurement().spectrum.is_some()
     }
 
     pub(crate) fn has_curve_batch(&self) -> bool {
@@ -346,6 +368,20 @@ impl NoiseState {
 
     /// Reads the reading of `slot` back.
     pub(crate) fn read_reading(&self, slot: u32) -> ReadingRecord {
+        let words = self.read_reading_words(slot);
+        ReadingRecord::from_words(&words)
+    }
+
+    /// Reads the band words of `slot`'s reading back.
+    pub(crate) fn read_bands(&self, slot: u32) -> Vec<f32> {
+        let words = self.read_reading_words(slot);
+        let start = READING_BANDS as usize;
+        let end = start + SPECTRUM_BANDS as usize;
+
+        words[start..end].to_vec()
+    }
+
+    fn read_reading_words(&self, slot: u32) -> Vec<f32> {
         let row_bytes = u64::from(READING_WORDS) * size_of::<f32>() as u64;
         let total_bytes = u64::from(self.shape.frames) * row_bytes;
         let start = u64::from(slot) * row_bytes;
@@ -355,7 +391,7 @@ impl NoiseState {
         let bytes = self.client.read_one(view).expect("the reading reads back");
         let words = f32::from_bytes(&bytes);
 
-        ReadingRecord::from_words(words)
+        words.to_vec()
     }
 
     /// Reads back what the history holds for stream frame `frame`.
@@ -375,6 +411,17 @@ impl NoiseState {
         sums.copy_from_slice(&results[results_start..results_start + RESULTS_PER_SLOT]);
 
         (reading, sums)
+    }
+
+    /// Reads back the band words the history holds for stream frame `frame`.
+    pub(crate) fn read_history_bands(&self, frame: u32) -> Vec<f32> {
+        let history = &self.measurement().history;
+        let slot = (frame % history.capacity()) as usize;
+        let records = self.read_words(history.records());
+        let start = slot * READING_WORDS as usize + READING_BANDS as usize;
+        let end = start + SPECTRUM_BANDS as usize;
+
+        records[start..end].to_vec()
     }
 
     fn read_words(&self, handle: &Handle) -> Vec<f32> {

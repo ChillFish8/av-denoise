@@ -5,7 +5,7 @@ use super::consts::CHUNK_FRAMES;
 use crate::engine::{BLOCK_1D, MAX_GRID_1D};
 use crate::nlmeans::kernels::gpu_copy;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourFit};
-use crate::noise::{READING_WORDS, ReadingHistory};
+use crate::noise::{READING_AVDS_WORDS, READING_WORDS, ReadingHistory};
 use crate::tune::gpu::zeroed_words;
 
 /// Values in one frame's colour fit for `planes` planes, each plane's log grain table, log gain
@@ -42,7 +42,7 @@ pub(super) struct SnapshotChunk {
 pub(super) struct SnapshotMeasure {
     /// Frames in the ring, one staging slot each.
     ring_frames: u32,
-    /// [READING_WORDS] values per ring slot, present when the reading is kept.
+    /// [READING_AVDS_WORDS] values per ring slot, present when the reading is kept.
     noise: Option<Handle>,
     /// One colour fit per ring slot, present once the colour fit is kept.
     colour: Option<ColourSlots>,
@@ -65,7 +65,7 @@ struct Span<'a> {
 impl SnapshotMeasure {
     /// Slots for a ring of `ring_frames` frames, keeping the noise reading with `keeps_noise`.
     pub(super) fn new(client: &Client, ring_frames: u32, keeps_noise: bool) -> Self {
-        let noise_len = ring_frames as usize * READING_WORDS as usize;
+        let noise_len = ring_frames as usize * READING_AVDS_WORDS as usize;
         let noise = keeps_noise.then(|| zeroed_words(client, noise_len));
 
         Self {
@@ -86,7 +86,7 @@ impl SnapshotMeasure {
     /// Values in one frame's noise reading, 0 when the reading is not kept.
     pub(super) fn noise_len(&self) -> usize {
         if self.noise.is_some() {
-            READING_WORDS as usize
+            READING_AVDS_WORDS as usize
         } else {
             0
         }
@@ -101,18 +101,20 @@ impl SnapshotMeasure {
 
     /// Copies what the pass filtered with into the ring slot `ring_slot` of its centre frame.
     ///
-    /// The slot is copied into the open chunk once its frame completes, see [Self::measure].
+    /// The noise reading keeps its [READING_AVDS_WORDS] words. The slot is copied into the open chunk
+    /// once its frame completes, see [Self::measure].
     pub(super) fn keep(&self, client: &Client, sources: &PassSources, ring_slot: u32) {
         let ring_slot = ring_slot as usize;
 
         if let (Some(noise), Some(history)) = (self.noise.as_ref(), sources.history) {
-            let words = READING_WORDS as usize;
+            let reading_words = READING_WORDS as usize;
+            let words = READING_AVDS_WORDS as usize;
             let capacity = history.capacity();
             let history_slot = (sources.centre_frame % capacity) as usize;
             let source = Span {
                 buffer: history.records(),
-                buffer_len: capacity as usize * words,
-                offset: history_slot * words,
+                buffer_len: capacity as usize * reading_words,
+                offset: history_slot * reading_words,
             };
             let target = Span {
                 buffer: noise,

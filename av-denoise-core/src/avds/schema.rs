@@ -25,6 +25,7 @@ use crate::noise::{
     NOISE_CHANNELS,
     NOISE_CURVE_BINS,
     READING_ACCEPTED,
+    READING_AVDS_WORDS,
     READING_CURVE_VALID,
     READING_IMMERKAER_LOW,
     READING_POPULATED_BINS,
@@ -35,7 +36,6 @@ use crate::noise::{
     READING_SIGMA,
     READING_SIGMA_LOW,
     READING_STATIC_FRACTION,
-    READING_WORDS,
 };
 
 pub(super) const FRAME_COLUMN: &str = "frame";
@@ -112,7 +112,7 @@ impl AvdsGroup {
             AvdsGroup::Table => FRAME_TABLE_LEN,
             AvdsGroup::Persistence => FRAME_RECORD_LEN,
             AvdsGroup::ChromaPersistence => CHROMA_RECORD_LEN,
-            AvdsGroup::Noise | AvdsGroup::ChromaNoise => READING_WORDS as usize,
+            AvdsGroup::Noise | AvdsGroup::ChromaNoise => READING_AVDS_WORDS as usize,
             AvdsGroup::Colour => colour_frame_len(1),
             AvdsGroup::ChromaColour => colour_frame_len(CHROMA_PLANES as u32),
             AvdsGroup::ChromaTable => CHROMA_PLANES * FRAME_TABLE_LEN,

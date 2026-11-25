@@ -5,6 +5,7 @@ mod derive;
 mod history;
 mod sample;
 mod select;
+mod spectrum;
 mod stats;
 mod window;
 
@@ -29,6 +30,13 @@ pub use self::sample::{noise_block_accept, noise_block_derive, noise_sample_fini
 #[cfg(test)]
 pub(crate) use self::select::{key_value, order_key};
 pub use self::select::{noise_select_histogram, noise_select_resolve};
+pub(crate) use self::spectrum::{
+    SPECTRUM_CELL_WORDS,
+    SPECTRUM_CUBE_CELLS,
+    SPECTRUM_CUBE_THREADS,
+    spectrum_cells,
+};
+pub use self::spectrum::{noise_spectrum_cells, noise_spectrum_finish};
 pub use self::stats::{
     nlm_noise_partial,
     nlm_noise_reduce,

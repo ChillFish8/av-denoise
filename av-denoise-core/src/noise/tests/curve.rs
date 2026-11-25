@@ -111,7 +111,10 @@ fn binned_quarter(bin: u32, unit: f32) -> QuarterSpec {
 }
 
 fn curve_settings(luma_fields: bool) -> ReadingSettings {
-    ReadingSettings { luma_fields }
+    ReadingSettings {
+        luma_fields,
+        ..ReadingSettings::default()
+    }
 }
 
 fn luma_shape(client: &Client, width: u32, height: u32) -> NoiseShape {

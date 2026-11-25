@@ -124,3 +124,46 @@ fn a_chroma_denoiser_never_builds_a_curve() {
     assert!(!map_on.curve_seen, "a chroma denoiser should never build a curve");
     assert_eq!(map_on.outputs, map_off.outputs);
 }
+
+/// The band words the front's history holds for each of the first `frames` stream frames.
+fn recorded_bands(noise_map: bool, frames: usize) -> Vec<Vec<f32>> {
+    let client = make_client();
+    let params = ramp_params(ChannelMode::Luma, noise_map, 1.0);
+    let clip = ramp_clip(1);
+    let mut denoiser =
+        Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
+
+    for frame in &clip[..frames] {
+        denoiser.push_frame(frame);
+        denoiser.denoise().expect("denoise failed");
+    }
+
+    let noise = denoiser
+        .front_for_test()
+        .measured_noise()
+        .expect("the noise is measured");
+
+    (0..frames as u32)
+        .map(|frame| noise.read_history_bands(frame))
+        .collect()
+}
+
+#[test]
+fn the_noise_map_measures_each_frames_band_rms() {
+    let bands = recorded_bands(true, 4);
+
+    for (frame, words) in bands.iter().enumerate() {
+        let measured = words.iter().all(|&band| band > 0.0);
+        assert!(measured, "frame {frame} bands read {words:?}");
+    }
+}
+
+#[test]
+fn without_the_noise_map_the_band_words_stay_zero() {
+    let bands = recorded_bands(false, 4);
+
+    for (frame, words) in bands.iter().enumerate() {
+        let untouched = words.iter().all(|&band| band == 0.0);
+        assert!(untouched, "frame {frame} bands read {words:?}");
+    }
+}

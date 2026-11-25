@@ -74,12 +74,18 @@ impl Plane {
 
 /// The luma plane's settings, with the curve.
 pub(super) fn luma_settings() -> ReadingSettings {
-    ReadingSettings { luma_fields: true }
+    ReadingSettings {
+        luma_fields: true,
+        ..ReadingSettings::default()
+    }
 }
 
 /// The chroma plane's settings, without the curve.
 pub(super) fn chroma_settings() -> ReadingSettings {
-    ReadingSettings { luma_fields: false }
+    ReadingSettings {
+        luma_fields: false,
+        ..ReadingSettings::default()
+    }
 }
 
 /// What the GPU wrote for one slot.

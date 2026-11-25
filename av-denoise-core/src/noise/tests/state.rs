@@ -29,7 +29,10 @@ fn luma_shape(client: &Client, temporal: bool) -> NoiseShape {
 }
 
 fn luma_settings(luma_fields: bool) -> ReadingSettings {
-    ReadingSettings { luma_fields }
+    ReadingSettings {
+        luma_fields,
+        ..ReadingSettings::default()
+    }
 }
 
 fn luma_state(client: &Client, luma_fields: bool) -> NoiseState {
@@ -177,7 +180,10 @@ fn set_settings_replaces_every_setting() {
     let client = test_client();
     let mut state = luma_state(&client, true);
 
-    let scaled_reading = ReadingSettings { luma_fields: false };
+    let scaled_reading = ReadingSettings {
+        luma_fields: false,
+        ..ReadingSettings::default()
+    };
     let fold = FoldSettings {
         sigma_scale: 1.25,
         ..FoldSettings::default()
@@ -189,7 +195,10 @@ fn set_settings_replaces_every_setting() {
     state.set_settings(scaled);
     assert_eq!(state.settings(), scaled);
 
-    let luma_reading = ReadingSettings { luma_fields: true };
+    let luma_reading = ReadingSettings {
+        luma_fields: true,
+        ..ReadingSettings::default()
+    };
     let luma = NoiseSettings {
         reading: luma_reading,
         ..NoiseSettings::default()

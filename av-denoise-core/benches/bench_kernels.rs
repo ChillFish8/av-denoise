@@ -67,6 +67,7 @@ use kernels::noise_gpu::{
     SelectStage,
 };
 use kernels::noise_partial::NoisePartialBench;
+use kernels::noise_spectrum::NoiseSpectrumBench;
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
@@ -254,6 +255,10 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
         luma_fields: true,
         compensated: true,
+    });
+
+    run(NoiseSpectrumBench {
+        client: client.clone(),
     });
 
     // The radix select on the luma sample batch, and its last pass on the curve batch.

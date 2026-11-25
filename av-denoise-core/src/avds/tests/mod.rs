@@ -14,7 +14,7 @@ use crate::nl4d::grain::consts::{
     HIST_LEN,
 };
 use crate::nl4d::grain::snapshot::colour_frame_len;
-use crate::noise::READING_WORDS;
+use crate::noise::READING_AVDS_WORDS;
 use crate::{ChromaLayout, ChromaSiting, GrainChunk, SceneGrain};
 
 /// Which groups a test scene measures.
@@ -108,7 +108,7 @@ fn luma_chunk(first_frame: u64, frames: u32, measured: Measured) -> GrainChunk {
     }
 
     if measured.noise {
-        chunk.frame_noise = float_values(first_frame, frames, READING_WORDS as usize, 2.0);
+        chunk.frame_noise = float_values(first_frame, frames, READING_AVDS_WORDS as usize, 2.0);
     }
 
     if measured.colour {
@@ -123,7 +123,7 @@ fn chroma_chunk(first_frame: u64, frames: u32) -> GrainChunk {
     chunk.frames = frames;
     chunk.frame_tables = table_values(first_frame, frames, 2);
     chunk.frame_records = double_values(first_frame, frames, CHROMA_RECORD_LEN, 4.0);
-    chunk.frame_noise = float_values(first_frame, frames, READING_WORDS as usize, 5.0);
+    chunk.frame_noise = float_values(first_frame, frames, READING_AVDS_WORDS as usize, 5.0);
     chunk.frame_colour = float_values(first_frame, frames, colour_frame_len(2), 6.0);
 
     chunk

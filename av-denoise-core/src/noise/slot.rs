@@ -3,7 +3,18 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::NOISE_BLOCK_1D;
-use super::kernels::{noise_block_accept, noise_block_derive, noise_curve_bins, noise_sample_finish};
+use super::kernels::{
+    SPECTRUM_CELL_WORDS,
+    SPECTRUM_CUBE_CELLS,
+    SPECTRUM_CUBE_THREADS,
+    noise_block_accept,
+    noise_block_derive,
+    noise_curve_bins,
+    noise_sample_finish,
+    noise_spectrum_cells,
+    noise_spectrum_finish,
+    spectrum_cells,
+};
 use super::reading::READING_WORDS;
 use super::select::{
     SELECT_CUBE_THREADS,
@@ -19,7 +30,7 @@ use super::spatial::{
     partials_len,
     run_noise_estimate,
 };
-use super::state::{BLOCK_FIELDS, NoiseState, block_count, cube_count};
+use super::state::{BLOCK_FIELDS, NoiseState, block_count, cube_count, spectrum_lanes};
 use super::temporal::{
     StatsMotion,
     TemporalStatsCtx,
@@ -31,7 +42,8 @@ use super::temporal::{
 use crate::tune::gpu::bind;
 
 impl NoiseState {
-    /// Queues the Immerkær estimate and the temporal statistics for the frame in `slot` of `input`.
+    /// Queues the Immerkær estimate, the band rms and the temporal statistics for the frame in
+    /// `slot` of `input`.
     ///
     /// `previous` is the slot the residual is taken against. `None`, for a stream's first frame,
     /// zeroes the record. A state that holds fixed values queues nothing.
@@ -46,6 +58,7 @@ impl NoiseState {
         };
 
         self.queue_immerkaer(input, slot)?;
+        self.queue_spectrum(input, slot);
 
         let Some(stats_buf) = measurement.stats.as_ref() else {
             return Ok(());
@@ -68,7 +81,7 @@ impl NoiseState {
         self.queue_temporal_stats(input, stats_buf, slot, slot_prev, None)
     }
 
-    /// Queues the Immerkær estimate alone for the frame in `slot` of `input`.
+    /// Queues the Immerkær estimate and the band rms for the frame in `slot` of `input`.
     ///
     /// A state that holds fixed values queues nothing.
     pub(crate) fn queue_spatial_stats(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
@@ -76,7 +89,79 @@ impl NoiseState {
             return Ok(());
         }
 
-        self.queue_immerkaer(input, slot)
+        self.queue_immerkaer(input, slot)?;
+        self.queue_spectrum(input, slot);
+
+        Ok(())
+    }
+
+    /// Queues the band rms of the flattest quarter of the luma cells of the frame in `slot` of
+    /// `input`, into the band words of the slot's reading, returning how many launches that took.
+    ///
+    /// [Self::queue_stats] and [Self::queue_spatial_stats] run it right after the Immerkær estimate.
+    /// That is the cell transform, the spectrum batch and the finish, 5 launches. A state with the
+    /// frame spectrum off, which every chroma state is, or one that holds fixed values queues
+    /// nothing.
+    pub(crate) fn queue_spectrum(&self, input: &Handle, slot: u32) -> u32 {
+        let Some(measurement) = self.measurement.as_ref() else {
+            return 0;
+        };
+
+        let Some(spectrum) = measurement.spectrum.as_ref() else {
+            return 0;
+        };
+
+        let shape = self.shape;
+        let cells = spectrum_cells(shape.width, shape.height);
+        let lanes = spectrum_lanes(shape);
+        let grid = lanes.div_ceil(SPECTRUM_CUBE_CELLS);
+        let input_len = (shape.frames * shape.height * shape.width * shape.channels) as usize;
+        let cells_len = (lanes * SPECTRUM_CELL_WORDS) as usize;
+        let batch = &spectrum.batch;
+        let batch_len = lanes as usize;
+        let clear = clear_args(batch);
+
+        unsafe {
+            noise_spectrum_cells::launch_unchecked(
+                &self.client,
+                CubeCount::new_1d(grid),
+                CubeDim::new_1d(SPECTRUM_CUBE_THREADS),
+                BufferArg::from_raw_parts(input.clone(), input_len),
+                bind(&spectrum.cells, cells_len),
+                bind(batch.keys(), batch_len),
+                bind(batch.tags(), batch_len),
+                clear.histogram,
+                clear.state,
+                slot,
+                shape.width,
+                shape.height,
+                shape.channels,
+            );
+        }
+
+        let passes = batch.queue(&self.client);
+        let threads = resolve_cube_threads(&self.client);
+        let spectrum_args = batch_args(batch);
+        let readings_len = (shape.frames * READING_WORDS) as usize;
+
+        unsafe {
+            noise_spectrum_finish::launch_unchecked(
+                &self.client,
+                CubeCount::new_1d(1),
+                CubeDim::new_1d(threads),
+                bind(&spectrum.cells, cells_len),
+                spectrum_args.histogram,
+                spectrum_args.state,
+                spectrum_args.queries,
+                spectrum_args.tag_ranges,
+                bind(&measurement.readings, readings_len),
+                slot,
+                cells,
+                threads,
+            );
+        }
+
+        passes + 2
     }
 
     /// Queues the temporal statistics of `slot` against `neighbour` shifted along `motion`.

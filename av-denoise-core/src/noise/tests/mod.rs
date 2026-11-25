@@ -11,6 +11,7 @@ mod records;
 mod sample;
 mod select;
 mod spatial;
+mod spectrum;
 mod state;
 mod stats;
 mod tables;

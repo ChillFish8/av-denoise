@@ -553,6 +553,7 @@ impl Benchmark for ReadingBench {
         let options = ReadingOptions {
             luma_fields: self.luma_fields(),
             offset_tables: None,
+            frame_spectrum: false,
         };
         let reading = NoiseReading::new(&self.client, width, height, channels, &ring, options)
             .expect("the stats queue");
@@ -671,6 +672,7 @@ impl Benchmark for FoldBench {
         let options = ReadingOptions {
             luma_fields: true,
             offset_tables,
+            frame_spectrum: false,
         };
         let reading =
             NoiseReading::new(&self.client, WIDTH, HEIGHT, 1, &ring, options).expect("the stats queue");

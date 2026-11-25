@@ -41,12 +41,15 @@ fn recorded_luma_blocks() -> Vec<BlockSpec> {
 
 /// The reading words of [recorded_luma_blocks], recorded before each channel had its own checks.
 ///
-/// The fourth word is channel 1's sample flag, which came after the recording and reads 0.
+/// The fourth word is channel 1's sample flag, which came after the recording and reads 0. So do
+/// the band words at the end, which the reading never writes.
 const RECORDED_LUMA_WORDS: [u32; READING_WORDS as usize] = [
     0x3adaa02c, 0x00000000, 0x3f800000, 0x00000000, 0x3c3c3903, 0x00000000, 0x3c1cd525, 0x00000000,
     0x3e8cd626, 0x3f73ffff, 0x43370000, 0x3f800000, 0x3c47f521, 0x40800000, 0x3f6b3254, 0x3f6b3254,
     0x3f6b3254, 0x3f6b3254, 0x3f72067f, 0x3f78daab, 0x3f7faed7, 0x3f7b0aa1, 0x3f76666a, 0x3f71c234,
-    0x3f808b01, 0x3f8834e8, 0x3f8fdecf, 0x3f8fdecf, 0x3f8fdecf, 0x3f8fdecf,
+    0x3f808b01, 0x3f8834e8, 0x3f8fdecf, 0x3f8fdecf, 0x3f8fdecf, 0x3f8fdecf, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000,
 ];
 
 #[test]
@@ -56,7 +59,10 @@ fn a_single_channel_reading_matches_the_channel_0_rules_word_for_word() {
     let partials = hashed_partials(plane.width, plane.height, 101);
     let blocks = recorded_luma_blocks();
     let records = plane.records(&blocks);
-    let settings = ReadingSettings { luma_fields: true };
+    let settings = ReadingSettings {
+        luma_fields: true,
+        ..ReadingSettings::default()
+    };
     let state = state_for(&client, plane, true, settings, &partials, &records);
     state.queue_reading(0).expect("the reading queues");
 

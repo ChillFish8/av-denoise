@@ -33,6 +33,8 @@ pub struct ReadingOptions {
     pub luma_fields: bool,
     /// The search radius of the NLM offset tables every fold writes.
     pub offset_tables: Option<u32>,
+    /// Whether a luma reading measures each frame's band rms.
+    pub frame_spectrum: bool,
 }
 
 /// A two-slot noise state whose slot 1 holds the stats of `ring`'s second frame against its first.
@@ -61,7 +63,10 @@ impl NoiseReading {
             temporal: true,
             align: StorageAlign::from_client(client),
         };
-        let settings = ReadingSettings { luma_fields };
+        let settings = ReadingSettings {
+            luma_fields,
+            frame_spectrum: options.frame_spectrum,
+        };
         let fold = FoldSettings {
             offset_tables: options.offset_tables,
             ..FoldSettings::default()
@@ -114,6 +119,12 @@ impl NoiseReading {
             ReadingStage::CurveBatch => self.state.queue_curve_batch(),
             ReadingStage::SampleFinish => self.state.queue_sample_finish(1),
         };
+    }
+
+    /// Queues the band rms of `ring`'s second frame into slot 1's reading, returning how many
+    /// launches that took.
+    pub fn queue_spectrum(&self, ring: &Handle) -> u32 {
+        self.state.queue_spectrum(ring, 1)
     }
 
     /// Queues every launch of the reading.

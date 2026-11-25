@@ -13,6 +13,7 @@ use crate::noise::reading::{
     IMMERKAER_QUERY_EXCLUDED_BASE,
     IMMERKAER_QUERY_REFERENCE_BASE,
     READING_ACCEPTED,
+    READING_BANDS,
     READING_CURVE_VALID,
     READING_IMMERKAER_LOW,
     READING_POPULATED_BINS,
@@ -555,7 +556,7 @@ fn channel_valid(
 /// [MIN_POPULATED_BINS](crate::noise::curve::MIN_POPULATED_BINS) such bins. Each ratio is then the
 /// bin's sigma, interpolated between populated bins and held flat past the outer ones, over the
 /// quarter median. The populated bin count is always written. Every other word of a missing sample
-/// or curve is written as 0.
+/// or curve is written as 0. The band words are never touched.
 ///
 /// `blocks` is the frame's block count and `min_accepted` the fewest accepted blocks that reach the
 /// static fraction, both from the host. The accepted count word is channel 0's. Bindings of a batch
@@ -738,7 +739,7 @@ pub fn noise_sample_finish(
             readings[(base + READING_POPULATED_BINS) as usize] = f32::cast_from(populated);
         }
     } else if thread == 0 {
-        for word in READING_ACCEPTED + 1..READING_WORDS {
+        for word in READING_ACCEPTED + 1..READING_BANDS {
             readings[(base + word) as usize] = 0.0f32;
         }
     }

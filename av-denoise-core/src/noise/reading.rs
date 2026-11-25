@@ -28,8 +28,18 @@ pub(crate) const READING_QUARTER_MEDIAN: u32 = READING_CURVE_VALID + 1;
 pub(crate) const READING_POPULATED_BINS: u32 = READING_QUARTER_MEDIAN + 1;
 /// The curve's ratio per luma bin, 16 words.
 pub(crate) const READING_RATIOS: u32 = READING_POPULATED_BINS + 1;
+/// The diagonal DCT bands of an 8x8 cell the spectrum reads, `u + v` from 1 to 14.
+pub(crate) const SPECTRUM_BANDS: u32 = 14;
+/// The band rms of the frame's flattest quarter of 8x8 luma cells, one word per band from
+/// `u + v = 1`, 14 words.
+///
+/// The words hold 0 whenever the measurement is off, which is on a chroma state, on a luma state
+/// with the frame spectrum off and on a frame with no whole cell.
+pub(crate) const READING_BANDS: u32 = READING_RATIOS + NOISE_CURVE_BINS as u32;
 /// The `f32` words of one slot's reading.
-pub(crate) const READING_WORDS: u32 = READING_RATIOS + NOISE_CURVE_BINS as u32;
+pub(crate) const READING_WORDS: u32 = READING_BANDS + SPECTRUM_BANDS;
+/// The words of a reading a `.avds` grain data file keeps, every word before the bands.
+pub(crate) const READING_AVDS_WORDS: u32 = READING_BANDS;
 
 /// One slot's reading as a readback sees it.
 ///
@@ -310,6 +320,16 @@ pub(crate) fn sample_queries(channels: u32) -> Vec<SelectQuery> {
 
     queries
 }
+
+/// The spectrum batch's tag count, a single tag every whole luma cell shares.
+pub(crate) const SPECTRUM_TAGS: u32 = 1;
+/// The spectrum batch's queries.
+pub(crate) const SPECTRUM_QUERIES: u32 = 1;
+/// The spectrum batch's one query, the lower quartile of the cells' AC energy.
+pub(crate) const SPECTRUM_QUERY: SelectQuery = SelectQuery {
+    tag: 0,
+    rule: RankRule::QuartileLow,
+};
 
 /// The curve batch's queries, the lower then the upper median of each bin in turn.
 pub(crate) fn curve_queries() -> Vec<SelectQuery> {

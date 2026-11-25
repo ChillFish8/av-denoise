@@ -14,10 +14,14 @@ use super::curve::{MIN_QUARTERS_PER_BIN, NOISE_CURVE_BINS};
 use super::derived::DerivedValues;
 use super::fold::{FoldSettings, NoiseSettings, OffsetTables, STATE_WORDS, fold_words};
 use super::history::{ReadingHistory, history_capacity};
+use super::kernels::{SPECTRUM_CELL_WORDS, spectrum_cells};
 use super::reading::{
     CURVE_TAGS,
     IMMERKAER_SPATIAL_TAGS,
     READING_WORDS,
+    SPECTRUM_QUERIES,
+    SPECTRUM_QUERY,
+    SPECTRUM_TAGS,
     curve_queries,
     immerkaer_queries,
     immerkaer_tags,
@@ -98,6 +102,8 @@ pub(crate) const fn sample_lanes_per_block(channels: u32) -> u32 {
 pub(crate) struct ReadingSettings {
     /// Whether the stats carry the luma quarter fields the curve reads.
     pub luma_fields: bool,
+    /// Whether a luma state reads the band rms of each frame's flattest cells.
+    pub frame_spectrum: bool,
 }
 
 /// The noise values every consumer reads and, when the noise is measured, the buffers one ring of
@@ -139,6 +145,8 @@ pub(super) struct Measurement {
     /// Each flat, unclipped static quarter's sigma tagged with its luma bin, when temporal stats
     /// and the luma quarter fields are measured.
     pub(super) curve: Option<SelectBatch>,
+    /// The per-cell energies and the spectrum batch, on a luma state with the frame spectrum on.
+    pub(super) spectrum: Option<SpectrumScratch>,
     /// The fewest accepted blocks a sample needs to reach the static fraction.
     pub(super) min_accepted: u32,
     /// The [FOLD_WORDS](crate::noise::fold::FOLD_WORDS) settings the fold reads.
@@ -160,6 +168,14 @@ pub(super) struct SampleScratch {
     pub(super) block_flags: Handle,
     /// Each block's kept sigma and accepted flag per channel, plus its correlation and static
     /// quarter sigmas.
+    pub(super) batch: SelectBatch,
+}
+
+/// The buffers one slot's band rms is built in.
+pub(super) struct SpectrumScratch {
+    /// [SPECTRUM_CELL_WORDS](crate::noise::kernels::SPECTRUM_CELL_WORDS) values per whole 8x8 cell.
+    pub(super) cells: Handle,
+    /// Each whole cell's AC energy.
     pub(super) batch: SelectBatch,
 }
 
@@ -304,6 +320,17 @@ impl NoiseState {
             measurement.curve = None;
         }
 
+        let has_spectrum = measurement.spectrum.is_some();
+        let wants_spectrum = measures_spectrum(shape, reading);
+
+        if wants_spectrum && !has_spectrum {
+            measurement.spectrum = spectrum_scratch(&client, shape, reading);
+        }
+
+        if !wants_spectrum {
+            measurement.spectrum = None;
+        }
+
         measurement.fold_settings = fold_settings_buffer(&client, shape, settings);
     }
 
@@ -369,6 +396,7 @@ fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettin
     let immerkaer_batch = immerkaer_batch(client, shape);
     let sample = shape.temporal.then(|| sample_scratch(client, shape));
     let curve = curve_batch(client, shape, reading);
+    let spectrum = spectrum_scratch(client, shape, reading);
     let blocks = block_count(shape);
     let min_accepted = min_static_blocks(blocks);
 
@@ -389,6 +417,7 @@ fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettin
         immerkaer_batch,
         sample,
         curve,
+        spectrum,
         min_accepted,
         fold_settings,
         fold_state,
@@ -470,7 +499,14 @@ const CURVE_BATCH: BatchNames = BatchNames {
     histogram: "noise curve histogram",
 };
 
+const SPECTRUM_BATCH: BatchNames = BatchNames {
+    keys: "noise spectrum keys",
+    tags: "noise spectrum tags",
+    histogram: "noise spectrum histogram",
+};
+
 const READINGS: &str = "noise readings";
+const SPECTRUM_CELLS: &str = "noise spectrum cells";
 const BLOCK_VALUES: &str = "noise block values";
 const BLOCK_FLAGS: &str = "noise block flags";
 const STREAM_STATE: &str = "noise stream state";
@@ -479,8 +515,8 @@ const HISTORY_RESULTS: &str = "noise history results";
 
 /// The element count of every reading and stream buffer a noise state for `shape` holds.
 ///
-/// The curve batch is counted whenever temporal stats are measured, which is the most any settings
-/// allocate.
+/// The curve batch is counted whenever temporal stats are measured, and the spectrum buffers on a
+/// luma state, which is the most any settings allocate.
 pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
     let frames = u64::from(shape.frames);
     let block_total = block_count(shape);
@@ -522,6 +558,21 @@ pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
         let curve_len = blocks.checked_mul(u64::from(CURVE_LANES_PER_BLOCK));
         let curve_queries = curve_queries().len() as u32;
         push_batch_sizes(&mut buffers, &CURVE_BATCH, curve_len, CURVE_TAGS, curve_queries);
+    }
+
+    if shape.channels == 1 {
+        let lanes = spectrum_lanes(shape);
+        let cell_words = u64::from(lanes) * u64::from(SPECTRUM_CELL_WORDS);
+        buffers.push((SPECTRUM_CELLS, Some(cell_words)));
+
+        let spectrum_len = u64::from(lanes);
+        push_batch_sizes(
+            &mut buffers,
+            &SPECTRUM_BATCH,
+            Some(spectrum_len),
+            SPECTRUM_TAGS,
+            SPECTRUM_QUERIES,
+        );
     }
 
     let state_words = u64::from(STATE_WORDS);
@@ -586,4 +637,38 @@ fn curve_batch(client: &Client, shape: NoiseShape, settings: ReadingSettings) ->
     let batch = SelectBatch::new(client, len, &min_counts, &queries);
 
     Some(batch)
+}
+
+/// Whether a state for `shape` built with `settings` reads the band rms, which only a luma plane
+/// with the frame spectrum on does.
+fn measures_spectrum(shape: NoiseShape, settings: ReadingSettings) -> bool {
+    shape.channels == 1 && settings.frame_spectrum
+}
+
+/// The spectrum batch's lanes, one per whole cell and at least one.
+pub(super) fn spectrum_lanes(shape: NoiseShape) -> u32 {
+    let cells = spectrum_cells(shape.width, shape.height);
+    u32::max(cells, 1)
+}
+
+/// The cell energies and the spectrum batch of [spectrum_lanes] lanes, when the state reads the band
+/// rms.
+fn spectrum_scratch(
+    client: &Client,
+    shape: NoiseShape,
+    settings: ReadingSettings,
+) -> Option<SpectrumScratch> {
+    if !measures_spectrum(shape, settings) {
+        return None;
+    }
+
+    let lanes = spectrum_lanes(shape);
+    let cells_bytes = (lanes * SPECTRUM_CELL_WORDS) as usize * size_of::<f32>();
+    let min_counts = [0u32; SPECTRUM_TAGS as usize];
+    let batch = SelectBatch::new(client, lanes, &min_counts, &[SPECTRUM_QUERY]);
+
+    Some(SpectrumScratch {
+        cells: client.empty(cells_bytes),
+        batch,
+    })
 }
