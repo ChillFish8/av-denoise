@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 
 use super::derive::{FoldedNoise, TABLE_INPUTS, correlation_factor, write_derived, write_offset_tables};
 use crate::noise::curve::NOISE_CURVE_BINS;
-use crate::noise::derived::DERIVED_SIGMA;
+use crate::noise::derived::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{
     FOLD_CURVE_APPLIES,
@@ -396,6 +396,8 @@ fn write_window_state(
         state[(STATE_RATIOS + bin) as usize] = ratio;
         curve[bin as usize] = select(curve_valid, ratio, 0.0f32);
     }
+
+    derived[DERIVED_SIGMA_SCALE as usize] = fold_settings[FOLD_SIGMA_SCALE as usize];
 
     let folded = FoldedNoise {
         sigma0: derived[DERIVED_SIGMA as usize],

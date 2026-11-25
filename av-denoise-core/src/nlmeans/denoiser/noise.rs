@@ -378,6 +378,7 @@ impl NlmDenoiser {
             noise_offset,
             input_noise_offset,
             rho: 0.0,
+            sigma_scale: 1.0,
         }
     }
 

@@ -5,7 +5,6 @@ use cubecl::prelude::*;
 use crate::noise::colour::{
     COLOUR_BRIGHTNESS_BINS,
     COLOUR_BRIGHTNESS_STEP,
-    COLOUR_CALIBRATION_RECORDS,
     COLOUR_CELL_CB_SUM,
     COLOUR_CELL_COUNT,
     COLOUR_CELL_CR_SUM,
@@ -41,7 +40,6 @@ use crate::noise::colour::{
     COLOUR_FIT_THREADS,
     COLOUR_FIT_WEIGHT,
     COLOUR_GAIN_BLOCK_RAMP,
-    COLOUR_GAIN_NEUTRAL_RAMP,
     COLOUR_HISTOGRAM_BINS,
     COLOUR_HISTOGRAM_LOG_MIN,
     COLOUR_HISTOGRAM_LOG_STEP,
@@ -51,7 +49,7 @@ use crate::noise::colour::{
     COLOUR_LEVEL_FIELDS,
     COLOUR_SATURATION_CENTRES,
 };
-use crate::noise::{DERIVED_CURVE_VALID, NOISE_CURVE_BINS};
+use crate::noise::{DERIVED_CURVE_VALID, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, NOISE_CURVE_BINS};
 
 const LAST_KNOT: u32 = COLOUR_FIT_KNOTS - 1;
 /// The codes between two knots of the brightness base, which spans 0 to 255.
@@ -79,7 +77,8 @@ const SUM_BLOCKS: u32 = SUM_POPULATED + 1;
 const SUM_QUANTITIES: u32 = SUM_BLOCKS + 1;
 /// The bin edges of every histogram the gain normaliser reads, which are its breakpoints.
 const HISTOGRAM_EDGES: u32 = COLOUR_HISTOGRAM_BINS + 1;
-/// The histograms the gain normaliser reads, one per brightness bin.
+/// The brightness bins the luma shifts cover. The chroma normaliser reads its histogram from
+/// record 0, and the other records stay empty.
 const NORMALISER_RECORDS: u32 = COLOUR_BRIGHTNESS_BINS;
 const NORMALISER_VALUES: u32 = NORMALISER_RECORDS * COLOUR_HISTOGRAM_BINS;
 const NORMALISER_POINTS: u32 = NORMALISER_RECORDS * HISTOGRAM_EDGES;
@@ -924,13 +923,13 @@ pub fn noise_colour_fit_ceilings(
 /// Writes each plane's log gain table from its log grain table.
 ///
 /// Cube `p` takes plane `p`. With `luma`, the gain is the model's grain over the pipeline's
-/// brightness curve times one calibration factor. The factor is the median over the window's
-/// neutral blocks of grain over the curve, taken from the calibration records after the cells. The
-/// curve is `curve` per brightness bin, or flat when `derived` says it is not valid. Otherwise the
-/// gain is the model's grain over the median grain of all the plane's blocks, taken from the plane
-/// record, clamped between 0.4 and 3. Each log gain then scales by `n / (n + 256)` of the plane's
-/// kept blocks, and luma's also by the same share of its neutral blocks, so thin windows stay near
-/// 1. A plane with no populated cell, or with no blocks to normalise by, gets gains of 1.
+/// brightness curve, over the frame sigma without its scale on the 8-bit scale given by
+/// `grain_scale`. The curve is `curve` per brightness bin, or flat when `derived` says it is not
+/// valid. Otherwise the gain is the model's grain over the median grain of all the plane's blocks,
+/// taken from the plane record, clamped between 0.4 and 3. Each log gain then scales by
+/// `n / (n + 256)` of the plane's kept blocks, so thin windows stay near 1. A plane with no
+/// populated cell gets gains of 1, as does a luma plane with no frame sigma and a chroma plane with
+/// no blocks to normalise by.
 #[cube(launch_unchecked)]
 pub fn noise_colour_fit_gains(
     window: &[f32],
@@ -939,6 +938,7 @@ pub fn noise_colour_fit_gains(
     curve: &[f32],
     derived: &[f32],
     gains: &mut [f32],
+    grain_scale: f32,
     #[comptime] planes: u32,
     #[comptime] luma: bool,
 ) {
@@ -946,13 +946,7 @@ pub fn noise_colour_fit_gains(
     let plane_cells = plane * COLOUR_CELLS;
     let header = plane * COLOUR_FIT_PLANE_WORDS;
 
-    let mut histograms = Shared::<[f32]>::new_slice(NORMALISER_VALUES as usize);
-    let mut cumulative = Shared::<[f32]>::new_slice(NORMALISER_POINTS as usize);
     let mut shifts = Shared::<[f32]>::new_slice(NORMALISER_RECORDS as usize);
-    let mut below_points = Shared::<[f32]>::new_slice(COLOUR_FIT_THREADS as usize);
-    let mut above_points = Shared::<[f32]>::new_slice(COLOUR_FIT_THREADS as usize);
-    let mut normaliser = Shared::<[f32]>::new_slice(2usize);
-
     let curve_valid = derived[DERIVED_CURVE_VALID as usize] != 0.0f32;
 
     if UNIT_POS_X < NORMALISER_RECORDS {
@@ -967,116 +961,133 @@ pub fn noise_colour_fit_gains(
         shifts[record as usize] = shift;
     }
 
-    // Luma reads one calibration record per brightness bin. Chroma reads its plane record first.
-    let extra_base = comptime!(planes * COLOUR_CELLS);
-    let mut value = UNIT_POS_X;
-    while value < NORMALISER_VALUES {
-        let record = value / COLOUR_HISTOGRAM_BINS;
-        let bin = value % COLOUR_HISTOGRAM_BINS;
-        let mut count = 0.0f32.runtime();
+    let populated = fit_planes[(header + COLOUR_FIT_PLANE_POPULATED) as usize] > 0.0f32;
+    let mut log_normaliser = 0.0f32.runtime();
+    let mut applies_flag = select(populated, 1.0f32, 0.0f32);
 
-        if comptime!(luma) {
-            let calibration = extra_base + record;
-            count = window[(calibration * COLOUR_CELL_WORDS + COLOUR_CELL_HISTOGRAM + bin) as usize];
-        } else if record == 0u32 {
-            let plane_record = extra_base + plane;
-            count = window[(plane_record * COLOUR_CELL_WORDS + COLOUR_CELL_HISTOGRAM + bin) as usize];
-        }
-
-        histograms[value as usize] = count;
-        value += COLOUR_FIT_THREADS;
+    if comptime!(luma) {
+        let sigma = derived[DERIVED_SIGMA as usize];
+        let sigma_scale = derived[DERIVED_SIGMA_SCALE as usize];
+        let unscaled = sigma / f32::max(sigma_scale, 1.0e-6f32);
+        let grain = unscaled * grain_scale;
+        let floored = f32::max(grain, 1.0e-6f32);
+        log_normaliser = f32::ln(floored);
+        applies_flag = select(populated && unscaled > 0.0f32, 1.0f32, 0.0f32);
     }
 
-    sync_cube();
+    if comptime!(!luma) {
+        let mut histograms = Shared::<[f32]>::new_slice(NORMALISER_VALUES as usize);
+        let mut cumulative = Shared::<[f32]>::new_slice(NORMALISER_POINTS as usize);
+        let mut below_points = Shared::<[f32]>::new_slice(COLOUR_FIT_THREADS as usize);
+        let mut above_points = Shared::<[f32]>::new_slice(COLOUR_FIT_THREADS as usize);
+        let mut normaliser = Shared::<[f32]>::new_slice(2usize);
 
-    if UNIT_POS_X < NORMALISER_RECORDS {
-        let record = UNIT_POS_X;
-        let first_edge = record * HISTOGRAM_EDGES;
-        let mut running = 0.0f32;
-        cumulative[first_edge as usize] = running;
+        // The plane record follows every plane's cells.
+        let extra_base = comptime!(planes * COLOUR_CELLS);
+        let mut value = UNIT_POS_X;
+        while value < NORMALISER_VALUES {
+            let record = value / COLOUR_HISTOGRAM_BINS;
+            let bin = value % COLOUR_HISTOGRAM_BINS;
+            let mut count = 0.0f32.runtime();
 
-        for bin in 0..COLOUR_HISTOGRAM_BINS {
-            running += histograms[(record * COLOUR_HISTOGRAM_BINS + bin) as usize];
-            cumulative[(first_edge + bin + 1u32) as usize] = running;
-        }
-    }
+            if record == 0u32 {
+                let plane_record = extra_base + plane;
+                count = window[(plane_record * COLOUR_CELL_WORDS + COLOUR_CELL_HISTOGRAM + bin) as usize];
+            }
 
-    sync_cube();
-
-    // The median of the shifted histograms lies between the last breakpoint below half the blocks
-    // and the first at or above it, where the share below grows linearly.
-    let total = histogram_total(&cumulative);
-    let target = total * 0.5f32;
-    let mut best_below = f32::MIN.runtime();
-    let mut best_above = f32::MAX.runtime();
-    let mut point = UNIT_POS_X;
-    while point < NORMALISER_POINTS {
-        let record = point / HISTOGRAM_EDGES;
-        let edge = point % HISTOGRAM_EDGES;
-        let position = COLOUR_HISTOGRAM_LOG_MIN
-            + f32::cast_from(edge) * COLOUR_HISTOGRAM_LOG_STEP
-            + shifts[record as usize];
-        let share = shifted_share(&histograms, &cumulative, &shifts, position);
-
-        if share < target {
-            best_below = f32::max(best_below, position);
-        } else {
-            best_above = f32::min(best_above, position);
-        }
-
-        point += COLOUR_FIT_THREADS;
-    }
-
-    let thread = UNIT_POS_X as usize;
-    below_points[thread] = best_below;
-    above_points[thread] = best_above;
-
-    sync_cube();
-
-    let half_threads = COLOUR_FIT_THREADS / 2u32;
-    let mut half = half_threads.runtime();
-    while half > 0u32 {
-        if UNIT_POS_X < half {
-            let partner = thread + half as usize;
-            let below_pair = f32::max(below_points[thread], below_points[partner]);
-            let above_pair = f32::min(above_points[thread], above_points[partner]);
-            below_points[thread] = below_pair;
-            above_points[thread] = above_pair;
+            histograms[value as usize] = count;
+            value += COLOUR_FIT_THREADS;
         }
 
         sync_cube();
-        half /= 2u32;
-    }
 
-    if UNIT_POS_X == 0u32 {
-        let below = below_points[0];
-        let above = above_points[0];
-        let below_share = shifted_share(&histograms, &cumulative, &shifts, below);
-        let above_share = shifted_share(&histograms, &cumulative, &shifts, above);
-        let rise = f32::max(above_share - below_share, 1.0e-30f32);
-        let median = below + (target - below_share) / rise * (above - below);
-        let has_median = total > 0.0f32 && below > f32::MIN && above < f32::MAX;
+        if UNIT_POS_X < NORMALISER_RECORDS {
+            let record = UNIT_POS_X;
+            let first_edge = record * HISTOGRAM_EDGES;
+            let mut running = 0.0f32;
+            cumulative[first_edge as usize] = running;
 
-        normaliser[0] = select(has_median, median, 0.0f32);
-        normaliser[1] = select(has_median, 1.0f32, 0.0f32);
+            for bin in 0..COLOUR_HISTOGRAM_BINS {
+                running += histograms[(record * COLOUR_HISTOGRAM_BINS + bin) as usize];
+                cumulative[(first_edge + bin + 1u32) as usize] = running;
+            }
+        }
+
+        sync_cube();
+
+        // The median of the shifted histograms lies between the last breakpoint below half the
+        // blocks and the first at or above it, where the share below grows linearly.
+        let total = histogram_total(&cumulative);
+        let target = total * 0.5f32;
+        let mut best_below = f32::MIN.runtime();
+        let mut best_above = f32::MAX.runtime();
+        let mut point = UNIT_POS_X;
+        while point < NORMALISER_POINTS {
+            let record = point / HISTOGRAM_EDGES;
+            let edge = point % HISTOGRAM_EDGES;
+            let position = COLOUR_HISTOGRAM_LOG_MIN
+                + f32::cast_from(edge) * COLOUR_HISTOGRAM_LOG_STEP
+                + shifts[record as usize];
+            let share = shifted_share(&histograms, &cumulative, &shifts, position);
+
+            if share < target {
+                best_below = f32::max(best_below, position);
+            } else {
+                best_above = f32::min(best_above, position);
+            }
+
+            point += COLOUR_FIT_THREADS;
+        }
+
+        let thread = UNIT_POS_X as usize;
+        below_points[thread] = best_below;
+        above_points[thread] = best_above;
+
+        sync_cube();
+
+        let half_threads = COLOUR_FIT_THREADS / 2u32;
+        let mut half = half_threads.runtime();
+        while half > 0u32 {
+            if UNIT_POS_X < half {
+                let partner = thread + half as usize;
+                let below_pair = f32::max(below_points[thread], below_points[partner]);
+                let above_pair = f32::min(above_points[thread], above_points[partner]);
+                below_points[thread] = below_pair;
+                above_points[thread] = above_pair;
+            }
+
+            sync_cube();
+            half /= 2u32;
+        }
+
+        if UNIT_POS_X == 0u32 {
+            let below = below_points[0];
+            let above = above_points[0];
+            let below_share = shifted_share(&histograms, &cumulative, &shifts, below);
+            let above_share = shifted_share(&histograms, &cumulative, &shifts, above);
+            let rise = f32::max(above_share - below_share, 1.0e-30f32);
+            let median = below + (target - below_share) / rise * (above - below);
+            let has_median = total > 0.0f32 && below > f32::MIN && above < f32::MAX;
+
+            normaliser[0] = select(has_median, median, 0.0f32);
+            normaliser[1] = select(has_median, 1.0f32, 0.0f32);
+        }
+
+        sync_cube();
+
+        applies_flag = select(populated && normaliser[1] > 0.0f32, 1.0f32, 0.0f32);
+        log_normaliser = normaliser[0];
     }
 
     sync_cube();
 
-    let populated = fit_planes[(header + COLOUR_FIT_PLANE_POPULATED) as usize] > 0.0f32;
-    let applies = populated && normaliser[1] > 0.0f32;
-    let log_normaliser = normaliser[0];
+    let applies = applies_flag > 0.0f32;
     let log_min = f32::ln(COLOUR_CHROMA_GAIN_MIN);
     let log_max = f32::ln(COLOUR_CHROMA_GAIN_MAX);
 
-    // The gains ramp in with the evidence behind them, luma's also with its neutral blocks.
+    // The gains ramp in with the evidence behind them.
     let blocks = fit_planes[(header + COLOUR_FIT_PLANE_BLOCKS) as usize];
-    let block_ramp = blocks / (blocks + COLOUR_GAIN_BLOCK_RAMP);
-    let neutral_ramp = total / (total + COLOUR_GAIN_NEUTRAL_RAMP);
-    let mut ramp = block_ramp;
-    if comptime!(luma) {
-        ramp = block_ramp * neutral_ramp;
-    }
+    let ramp = blocks / (blocks + COLOUR_GAIN_BLOCK_RAMP);
 
     let mut cell = UNIT_POS_X;
     while cell < COLOUR_CELLS {
@@ -1146,5 +1157,4 @@ fn corner_weight(fraction: f32, #[comptime] upper: bool) -> f32 {
     }
 }
 
-const _: () = assert!(COLOUR_CALIBRATION_RECORDS == NORMALISER_RECORDS);
 const _: () = assert!(NOISE_CURVE_BINS == COLOUR_BRIGHTNESS_BINS as usize);

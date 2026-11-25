@@ -2,6 +2,7 @@ use std::f64::consts::{LN_2, PI, TAU};
 
 use cubecl::prelude::*;
 
+use super::colour_normaliser::SigmaScene;
 use super::records::{BlockSpec, frame_records, hashed_unit};
 use crate::noise::NOISE_CURVE_BINS;
 use crate::noise::colour::{
@@ -26,7 +27,6 @@ use crate::noise::colour::{
     COLOUR_FIT_PULL,
     COLOUR_FIT_RIDGE,
     COLOUR_GAIN_BLOCK_RAMP,
-    COLOUR_GAIN_NEUTRAL_RAMP,
     COLOUR_HISTOGRAM_BINS,
     COLOUR_HISTOGRAM_LOG_MIN,
     COLOUR_HISTOGRAM_LOG_STEP,
@@ -39,7 +39,6 @@ use crate::noise::colour::{
     ColourCells,
     ColourFit,
 };
-use crate::noise::derived::DerivedValues;
 use crate::noise::history::{WindowBounds, history_capacity};
 use crate::noise::kernels::colour_gain;
 use crate::noise::temporal::temporal_stats_blocks;
@@ -47,7 +46,7 @@ use crate::tune::gpu::{bind, read_f32};
 use crate::tune::tests::runtime::test_client;
 
 /// The factor from a normalised 8-bit residual to codes.
-const EIGHT_BIT: f32 = 255.0;
+pub(super) const EIGHT_BIT: f32 = 255.0;
 /// The width of every pooled test frame, 64 blocks across.
 const FRAME_WIDTH: u32 = 1024;
 /// The blocks one pooled test frame holds.
@@ -55,7 +54,7 @@ const FRAME_BLOCKS: usize = 64 * 64;
 /// The most frames one test window pools.
 const WINDOW_FRAMES: usize = 17;
 const CELLS: usize = COLOUR_CELLS as usize;
-const PER_BRIGHTNESS: usize = COLOUR_CELLS_PER_BRIGHTNESS as usize;
+pub(super) const PER_BRIGHTNESS: usize = COLOUR_CELLS_PER_BRIGHTNESS as usize;
 const HUES: usize = COLOUR_HUE_BINS as usize;
 const KNOTS: usize = COLOUR_FIT_KNOTS as usize;
 const LEVELS: usize = COLOUR_SATURATION_CENTRES.as_slice().len();
@@ -63,11 +62,11 @@ const LEVELS: usize = COLOUR_SATURATION_CENTRES.as_slice().len();
 /// One block's mean colour on the 8-bit scale, chroma centred on 0, and each channel's grain in
 /// codes.
 #[derive(Debug, Clone, Copy)]
-struct FitBlock {
-    luma: f32,
-    cb: f32,
-    cr: f32,
-    grain: [f32; 2],
+pub(super) struct FitBlock {
+    pub(super) luma: f32,
+    pub(super) cb: f32,
+    pub(super) cr: f32,
+    pub(super) grain: [f32; 2],
 }
 
 impl FitBlock {
@@ -131,11 +130,13 @@ impl SceneRng {
 }
 
 /// The fit's inputs and outputs for one pass, with the window it pooled.
-struct FitRun {
+pub(super) struct FitRun {
     client: Client,
     planes: u32,
     cells: ColourCells,
     fit: ColourFit,
+    /// The luma normaliser, on the 8-bit scale.
+    pub(super) normaliser_codes: f32,
 }
 
 impl FitRun {
@@ -148,6 +149,20 @@ impl FitRun {
         ratios: [f32; NOISE_CURVE_BINS],
         curve_valid: bool,
     ) -> Self {
+        let calibration = SigmaScene::default();
+
+        Self::calibrated(planes, luma, blocks, ratios, curve_valid, calibration)
+    }
+
+    /// Like [FitRun::new], with the frame sigma and scales `calibration` holds.
+    pub(super) fn calibrated(
+        planes: u32,
+        luma: bool,
+        blocks: &[FitBlock],
+        ratios: [f32; NOISE_CURVE_BINS],
+        curve_valid: bool,
+        calibration: SigmaScene,
+    ) -> Self {
         let client = test_client();
         let cells = ColourCells::new(&client, planes, luma, history_capacity(1));
         let fit = ColourFit::new(&client, planes, luma);
@@ -156,7 +171,14 @@ impl FitRun {
         assert!(frames.len() <= WINDOW_FRAMES, "the blocks fit one window");
 
         for (frame, frame_blocks) in frames.iter().enumerate() {
-            pool_frame(&client, &cells, planes, frame_blocks, frame as u32);
+            pool_frame(
+                &client,
+                &cells,
+                planes,
+                frame_blocks,
+                frame as u32,
+                calibration.grain_scale,
+            );
         }
 
         let newest = frames.len() as u32 - 1;
@@ -166,30 +188,30 @@ impl FitRun {
 
         let ratio_bytes = f32::as_bytes(&ratios);
         let curve = client.create_from_slice(ratio_bytes);
-        let derived_values = DerivedValues {
-            curve_valid,
-            ..DerivedValues::default()
-        };
+        let derived_values = calibration.derived(curve_valid);
         let derived_words = derived_values.to_words();
         let derived_bytes = f32::as_bytes(&derived_words);
         let derived = client.create_from_slice(derived_bytes);
         let window = cells.window();
-        fit.queue(&client, window, &curve, &derived);
+        fit.queue(&client, window, &curve, &derived, calibration.grain_scale);
+
+        let normaliser_codes = calibration.normaliser_codes(&derived_values);
 
         Self {
             client,
             planes,
             cells,
             fit,
+            normaliser_codes,
         }
     }
 
-    fn window(&self) -> Vec<f32> {
+    pub(super) fn window(&self) -> Vec<f32> {
         let words = self.cells.words();
         read_f32(&self.client, self.cells.window(), words).expect("the window reads back")
     }
 
-    fn gains(&self) -> Vec<f32> {
+    pub(super) fn gains(&self) -> Vec<f32> {
         let len = (self.planes * COLOUR_CELLS) as usize;
         read_f32(&self.client, self.fit.gains(), len).expect("the gains read back")
     }
@@ -241,7 +263,14 @@ fn colour_gain_probe(table: &[f32], queries: &[f32], gains: &mut [f32], base: u3
 }
 
 /// Pools one frame of `blocks` as stream frame `frame`, padded to a full frame.
-fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBlock], frame: u32) {
+fn pool_frame(
+    client: &Client,
+    cells: &ColourCells,
+    planes: u32,
+    blocks: &[FitBlock],
+    frame: u32,
+    grain_scale: f32,
+) {
     let height = (FRAME_BLOCKS as u32 / 64) * 16;
     let (blocks_x, blocks_y) = temporal_stats_blocks(FRAME_WIDTH, height);
     let frame_len = (blocks_x * blocks_y) as usize;
@@ -252,8 +281,8 @@ fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBl
     let specs: Vec<BlockSpec> = padded
         .iter()
         .map(|block| {
-            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / EIGHT_BIT, 0.0);
-            spec.sigma[1] = block.grain[1] / EIGHT_BIT;
+            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / grain_scale, 0.0);
+            spec.sigma[1] = block.grain[1] / grain_scale;
             spec
         })
         .collect();
@@ -273,7 +302,7 @@ fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBl
         means: &means_handle,
         width: FRAME_WIDTH,
         height,
-        grain_scale: EIGHT_BIT,
+        grain_scale,
     };
 
     cells.queue_frame(client, &input, frame);
@@ -700,6 +729,7 @@ fn host_reference(
     luma: bool,
     ratios: [f32; NOISE_CURVE_BINS],
     curve_valid: bool,
+    luma_normaliser_codes: f32,
 ) -> (Vec<f64>, Vec<f64>) {
     let cells = planes * CELLS;
     let open = vec![f64::from(f32::MAX); cells];
@@ -743,10 +773,8 @@ fn host_reference(
             })
             .collect();
 
-        let histograms: Vec<(Vec<f64>, f64)> = if luma {
-            (0..COLOUR_BRIGHTNESS_BINS as usize)
-                .map(|bin| (histogram_of(window, planes * CELLS + bin), shifts[bin]))
-                .collect()
+        let chroma_normaliser = if luma {
+            None
         } else {
             let mut merged = vec![0.0; COLOUR_HISTOGRAM_BINS as usize];
             for cell in 0..CELLS {
@@ -755,18 +783,20 @@ fn host_reference(
                     *total += count;
                 }
             }
-            vec![(merged, 0.0)]
+            host_median(&[(merged, 0.0)])
         };
-        let normaliser = host_median(&histograms);
+        let normaliser = if luma && luma_normaliser_codes > 0.0 {
+            let floored = f64::from(luma_normaliser_codes.max(1.0e-6));
+            Some(floored.ln())
+        } else if luma {
+            None
+        } else {
+            chroma_normaliser
+        };
 
-        // The gains ramp in with the plane's kept blocks, and luma's also with its neutral blocks.
+        // The gains ramp in with the plane's kept blocks.
         let block_ramp = f64::from(COLOUR_GAIN_BLOCK_RAMP);
-        let neutral_ramp = f64::from(COLOUR_GAIN_NEUTRAL_RAMP);
-        let mut ramp = model.blocks / (model.blocks + block_ramp);
-        if luma {
-            let neutral: f64 = histograms.iter().map(|(bins, _)| bins.iter().sum::<f64>()).sum();
-            ramp *= neutral / (neutral + neutral_ramp);
-        }
+        let ramp = model.blocks / (model.blocks + block_ramp);
 
         for (cell, &log_grain) in table.iter().enumerate() {
             let log_gain = match (populated, normaliser) {
@@ -835,7 +865,7 @@ fn planted(cb: f32, cr: f32) -> bool {
 ///
 /// Each channel's grain is 2 and 1.2 codes times `factor_of` at the block's brightness bin and
 /// chroma, with a spread. The neutral cells also hold motion residual at 8 times the grain.
-fn cell_scene(
+pub(super) fn cell_scene(
     per_cell: usize,
     seed: u64,
     bins: std::ops::Range<usize>,
@@ -875,7 +905,7 @@ fn planted_factor(_brightness: usize, cb: f32, cr: f32) -> f32 {
     if planted(cb, cr) { 3.0 } else { 1.0 }
 }
 
-fn flat_curve() -> [f32; NOISE_CURVE_BINS] {
+pub(super) fn flat_curve() -> [f32; NOISE_CURVE_BINS] {
     [1.0; NOISE_CURVE_BINS]
 }
 
@@ -884,7 +914,7 @@ fn rising_curve() -> [f32; NOISE_CURVE_BINS] {
     std::array::from_fn(|bin| 0.7 + 0.7 * bin as f32 / (NOISE_CURVE_BINS - 1) as f32)
 }
 
-fn populated_cells(window: &[f32], plane: usize) -> Vec<usize> {
+pub(super) fn populated_cells(window: &[f32], plane: usize) -> Vec<usize> {
     let words = COLOUR_CELL_WORDS as usize;
     (0..CELLS)
         .filter(|&cell| window[(plane * CELLS + cell) * words + COLOUR_CELL_COUNT as usize] >= 40.0)
@@ -914,7 +944,14 @@ fn gpu_fit_matches_the_host_reference() {
     for (planes, luma, scene, ratios, curve_valid) in cases {
         let run = FitRun::new(planes, luma, scene, ratios, curve_valid);
         let window = run.window();
-        let (tables, gains) = host_reference(&window, planes as usize, luma, ratios, curve_valid);
+        let (tables, gains) = host_reference(
+            &window,
+            planes as usize,
+            luma,
+            ratios,
+            curve_valid,
+            run.normaliser_codes,
+        );
         let gpu_tables = run.table();
         let gpu_gains = run.gains();
 
@@ -971,12 +1008,8 @@ fn the_fit_recovers_a_planted_colour_field() {
     let words = COLOUR_CELL_WORDS as usize;
     let count_of = |record: usize| f64::from(window[record * words + COLOUR_CELL_COUNT as usize]);
     let blocks: f64 = (0..CELLS).map(count_of).sum();
-    let neutral: f64 = (CELLS..CELLS + COLOUR_BRIGHTNESS_BINS as usize)
-        .map(count_of)
-        .sum();
     let block_share = blocks / (blocks + f64::from(COLOUR_GAIN_BLOCK_RAMP));
-    let neutral_share = neutral / (neutral + f64::from(COLOUR_GAIN_NEUTRAL_RAMP));
-    let ramp = block_share * neutral_share;
+    let ramp = block_share;
     // The dead zone holds every coloured cell that much short of its planted level.
     let tolerance = 0.07 + f64::from(COLOUR_FIT_LUMA_DEAD_ZONE);
 
@@ -1069,26 +1102,6 @@ fn a_scene_with_one_or_two_brightness_bins_keeps_gains_near_one_elsewhere() {
             assert!(within, "far cell {cell} has log gain {log_gain}");
         }
     }
-}
-
-#[test]
-fn a_single_neutral_block_barely_moves_the_luma_gains() {
-    let mut scene = cell_scene(220, 71, 2..14, planted_factor);
-    scene.retain(|block| block.cb.hypot(block.cr) >= 8.0);
-
-    let neutral = FitBlock::in_cell(8, 0, 0, 0.0, [2.0, 1.2]);
-    scene.push(neutral);
-
-    let run = FitRun::new(1, true, &scene, flat_curve(), true);
-    let gains = run.gains();
-
-    // One neutral block keeps 1/257 of each log gain, and the planted gains are about log 3.
-    for (cell, &log_gain) in gains.iter().enumerate() {
-        assert!(log_gain.abs() <= 0.01, "cell {cell} has log gain {log_gain}");
-    }
-
-    let moved = gains.iter().any(|&log_gain| log_gain != 0.0);
-    assert!(moved, "the luma gains ramp in rather than switch off");
 }
 
 #[test]

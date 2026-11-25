@@ -25,14 +25,16 @@ pub(crate) const DERIVED_NOISE_OFFSET: u32 = DERIVED_PILOT_H2_INV_NORM + 1;
 pub(crate) const DERIVED_INPUT_NOISE_OFFSET: u32 = DERIVED_NOISE_OFFSET + 1;
 /// The folded grain correlation, 0 while unset.
 pub(crate) const DERIVED_RHO: u32 = DERIVED_INPUT_NOISE_OFFSET + 1;
+/// The sigma scale the folded sigmas already include, 1 when unscaled.
+pub(crate) const DERIVED_SIGMA_SCALE: u32 = DERIVED_RHO + 1;
 /// The `f32` words of the derived buffer.
-pub(crate) const DERIVED_WORDS: u32 = DERIVED_RHO + 1;
+pub(crate) const DERIVED_WORDS: u32 = DERIVED_SIGMA_SCALE + 1;
 
 const SIGMA_WORDS: usize = NOISE_CHANNELS as usize;
 
 /// The values every noise consumer reads, as the derived buffer holds them.
 #[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DerivedValues {
     pub sigma: [f32; SIGMA_WORDS],
     pub weight_scale: f32,
@@ -44,6 +46,25 @@ pub struct DerivedValues {
     pub noise_offset: f32,
     pub input_noise_offset: f32,
     pub rho: f32,
+    pub sigma_scale: f32,
+}
+
+impl Default for DerivedValues {
+    fn default() -> Self {
+        Self {
+            sigma: [0.0; SIGMA_WORDS],
+            weight_scale: 0.0,
+            curve_valid: false,
+            sad_noise_floor: 0.0,
+            confidence_sad_noise_floor: 0.0,
+            h2_inv_norm: 0.0,
+            pilot_h2_inv_norm: 0.0,
+            noise_offset: 0.0,
+            input_noise_offset: 0.0,
+            rho: 0.0,
+            sigma_scale: 1.0,
+        }
+    }
 }
 
 impl DerivedValues {
@@ -62,6 +83,7 @@ impl DerivedValues {
         words[DERIVED_NOISE_OFFSET as usize] = self.noise_offset;
         words[DERIVED_INPUT_NOISE_OFFSET as usize] = self.input_noise_offset;
         words[DERIVED_RHO as usize] = self.rho;
+        words[DERIVED_SIGMA_SCALE as usize] = self.sigma_scale;
 
         words
     }
@@ -85,6 +107,7 @@ impl DerivedValues {
             noise_offset: words[DERIVED_NOISE_OFFSET as usize],
             input_noise_offset: words[DERIVED_INPUT_NOISE_OFFSET as usize],
             rho: words[DERIVED_RHO as usize],
+            sigma_scale: words[DERIVED_SIGMA_SCALE as usize],
         }
     }
 }
@@ -178,6 +201,7 @@ impl DerivedCoefficients {
             noise_offset,
             input_noise_offset,
             rho: snapshot.rho.unwrap_or(0.0),
+            sigma_scale: 1.0,
         }
     }
 }

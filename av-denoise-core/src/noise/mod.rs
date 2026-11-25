@@ -36,6 +36,7 @@ pub(crate) use self::derived::{
     DERIVED_PILOT_H2_INV_NORM,
     DERIVED_SAD_FLOOR,
     DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
     DERIVED_WEIGHT_SCALE,
     DERIVED_WORDS,
     DerivedCoefficients,

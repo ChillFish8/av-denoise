@@ -39,13 +39,6 @@ pub(crate) const COLOUR_CELLS_PER_BRIGHTNESS: u32 =
     1 + COLOUR_SATURATION_EDGES.as_slice().len() as u32 * COLOUR_HUE_BINS;
 /// The colour cells of one plane.
 pub(crate) const COLOUR_CELLS: u32 = COLOUR_BRIGHTNESS_BINS * COLOUR_CELLS_PER_BRIGHTNESS;
-/// The calibration records of the luma plane, one per brightness bin.
-///
-/// They pool the neutral blocks, whose chroma magnitude sits below
-/// [COLOUR_NEUTRAL_SATURATION], which the luma gain is calibrated against.
-pub(crate) const COLOUR_CALIBRATION_RECORDS: u32 = COLOUR_BRIGHTNESS_BINS;
-/// The chroma magnitude below which a block counts towards the luma calibration.
-pub(crate) const COLOUR_NEUTRAL_SATURATION: f32 = 8.0;
 
 /// The cell record word of the block count.
 pub(crate) const COLOUR_CELL_COUNT: u32 = 0;
@@ -134,10 +127,6 @@ pub(crate) const COLOUR_FIT_LUMA_DEAD_ZONE: f32 = 0.1;
 pub(crate) const COLOUR_CHROMA_GAIN_MIN: f32 = 0.4;
 /// The largest chroma gain.
 pub(crate) const COLOUR_CHROMA_GAIN_MAX: f32 = 3.0;
-/// The neutral blocks at which the luma gains reach half their fitted log size.
-///
-/// A window with few neutral blocks has little to calibrate against, so its gains stay near 1.
-pub(crate) const COLOUR_GAIN_NEUTRAL_RAMP: f32 = 256.0;
 /// The kept blocks at which a plane's gains reach half their fitted log size.
 pub(crate) const COLOUR_GAIN_BLOCK_RAMP: f32 = 256.0;
 
@@ -410,8 +399,7 @@ pub(crate) struct CellFrame<'a> {
 /// The grain of one pass's planes per colour cell, one ring slot per stream frame, and the sums of
 /// the last noise window.
 ///
-/// Each plane holds [COLOUR_CELLS] cell records of [COLOUR_CELL_WORDS] words. The luma plane also
-/// holds [COLOUR_CALIBRATION_RECORDS] calibration records after its cells. Chroma planes instead
+/// Each plane holds [COLOUR_CELLS] cell records of [COLOUR_CELL_WORDS] words. Chroma planes also
 /// hold one plane record each after every plane's cells, which pools all of the plane's blocks.
 /// Stream frame `frame` keeps its fixed-point sums in slot `frame % capacity`, and a frame read
 /// again replaces them. The window's sums are summed from the slots afresh for every window, so
@@ -443,7 +431,7 @@ impl ColourCells {
         }
     }
 
-    /// The cell and calibration records each frame holds.
+    /// The cell and plane records each frame holds.
     pub(crate) fn records(&self) -> u32 {
         record_count(self.planes, self.luma)
     }
@@ -531,7 +519,7 @@ impl ColourCells {
 }
 
 fn record_count(planes: u32, luma: bool) -> u32 {
-    let extra = if luma { COLOUR_CALIBRATION_RECORDS } else { planes };
+    let extra = if luma { 0 } else { planes };
     planes * COLOUR_CELLS + extra
 }
 
@@ -631,8 +619,16 @@ impl ColourFit {
     ///
     /// The first fit keeps every block. The second leaves out each cell's blocks above the first
     /// fit's model plus log 2. A luma fit reads the brightness curve `curve` and the derived values
-    /// `derived`, which say whether the curve is valid.
-    pub(crate) fn queue(&self, client: &Client, window: &Handle, curve: &Handle, derived: &Handle) {
+    /// `derived`, which say whether the curve is valid and the frame sigma, on the 8-bit scale
+    /// `grain_scale` gives.
+    pub(crate) fn queue(
+        &self,
+        client: &Client,
+        window: &Handle,
+        curve: &Handle,
+        derived: &Handle,
+        grain_scale: f32,
+    ) {
         let cells = self.planes * COLOUR_CELLS;
         let window_len = (record_count(self.planes, self.luma) * COLOUR_CELL_WORDS) as usize;
 
@@ -672,6 +668,7 @@ impl ColourFit {
                 bind(curve, NOISE_CURVE_BINS),
                 bind(derived, DERIVED_WORDS as usize),
                 bind(&self.gains, cells as usize),
+                grain_scale,
                 self.planes,
                 self.luma,
             );
@@ -798,9 +795,14 @@ impl NoiseState {
         colour.cells.queue_window(&self.client, bounds);
 
         let window = colour.cells.window();
-        colour
-            .fit
-            .queue(&self.client, window, &self.curve_ratios, &self.derived);
+        let grain_scale = colour.source.grain_scale();
+        colour.fit.queue(
+            &self.client,
+            window,
+            &self.curve_ratios,
+            &self.derived,
+            grain_scale,
+        );
     }
 
     /// The colour cells, `None` for a state that pools none.

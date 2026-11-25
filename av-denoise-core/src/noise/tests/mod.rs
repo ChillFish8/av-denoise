@@ -1,5 +1,6 @@
 mod colour;
 mod colour_fit;
+mod colour_normaliser;
 mod correlation;
 mod curve;
 mod fold;

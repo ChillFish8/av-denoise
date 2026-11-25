@@ -15,6 +15,7 @@ use crate::noise::colour::{
 };
 use crate::noise::{
     DerivedValues,
+    NOISE_CHANNELS,
     NOISE_CURVE_BINS,
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
@@ -124,6 +125,7 @@ impl ColourMeasurement {
         let ratio_bytes = f32::as_bytes(&ratios);
         let curve = client.create_from_slice(ratio_bytes);
         let derived_values = DerivedValues {
+            sigma: [0.01; NOISE_CHANNELS as usize],
             curve_valid: true,
             ..DerivedValues::default()
         };
@@ -170,7 +172,8 @@ impl ColourMeasurement {
     fn queue_fit(&self) {
         let window = self.cells.window();
 
-        self.fit.queue(&self.client, window, &self.curve, &self.derived);
+        self.fit
+            .queue(&self.client, window, &self.curve, &self.derived, 255.0);
     }
 
     fn queue_means(&self) {

@@ -34,6 +34,7 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     noise_offset: 0.5,
     input_noise_offset: 0.75,
     rho: 0.0,
+    sigma_scale: 1.0,
 };
 
 fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {

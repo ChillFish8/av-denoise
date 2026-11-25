@@ -354,18 +354,6 @@ fn blocks_at_the_gate_and_level_edges() {
     assert_eq!(level_count(&luma, 0, 6, 4), 1.0, "just below 44 is level 4");
     assert_eq!(level_count(&luma, 0, 6, 5), 1.0, "44 opens level 5");
 
-    let calibration = |brightness: usize| {
-        let index = COLOUR_CELLS as usize + brightness;
-        record(&luma, index)[COLOUR_CELL_COUNT as usize]
-    };
-    assert_eq!(
-        calibration(6),
-        4.0,
-        "saturation below 8 calibrates, coloured or not"
-    );
-    assert_eq!(calibration(1), 1.0);
-    assert_eq!(calibration(14), 1.0);
-
     let chroma_run = CellRun::new(width, height, 2, false);
     chroma_run.pool(&blocks);
     let chroma = chroma_run.scene();
@@ -483,10 +471,6 @@ fn extreme_chroma_values_index_inside_the_table() {
             "{block:?}"
         );
     }
-
-    let calibration = COLOUR_CELLS as usize..(COLOUR_CELLS + COLOUR_BRIGHTNESS_BINS) as usize;
-    let neutral_count = total_count(&scene, calibration);
-    assert_eq!(neutral_count, 0.0, "no saturated block calibrates");
 }
 
 /// Packs `codes` into the word layout of `format`.
@@ -658,7 +642,7 @@ fn high_bit_depth_maps_to_the_same_cells() {
 }
 
 #[test]
-fn letterbox_bars_do_not_shift_the_neutral_calibration() {
+fn letterbox_bars_join_no_cell() {
     let width = 64;
     let height = 64;
     let picture = ColourBlock::new(120.0, 2.0, -3.0, 1.5);
@@ -683,15 +667,8 @@ fn letterbox_bars_do_not_shift_the_neutral_calibration() {
     let picture_scene = picture_run.scene();
     assert_eq!(boxed_scene, picture_scene, "the bars add nothing");
 
-    let brightness = (picture.luma / 16.0) as usize;
-    let calibration = record(&boxed_scene, COLOUR_CELLS as usize + brightness);
-    assert_eq!(calibration[COLOUR_CELL_COUNT as usize], 8.0);
-    assert_close(
-        calibration[COLOUR_CELL_LUMA_SUM as usize],
-        8.0 * picture.luma,
-        0.1,
-        "luma",
-    );
+    let pooled = total_count(&boxed_scene, 0..COLOUR_CELLS as usize);
+    assert_eq!(pooled, 8.0);
 }
 
 /// The shape of a two-frame luma noise state over a `width` by `height` plane.
