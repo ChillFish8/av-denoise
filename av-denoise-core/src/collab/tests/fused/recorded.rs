@@ -204,7 +204,14 @@ fn under_correlation_shaping_case() -> RecordedCase {
 /// non-zero coverage, which a silently broken shader cannot reproduce.
 fn across_frames_case() -> RecordedCase {
     let setup = cross_frame_setup(64, 64, 2);
-    let want = Digest {
+    let want = across_frames_digest();
+
+    ("cross frame", setup, want)
+}
+
+/// The digest [across_frames_case] records.
+pub(super) fn across_frames_digest() -> Digest {
+    Digest {
         covered: 16453,
         pixel_mean: 0.441598762473,
         pixel_rms: 0.546715666545,
@@ -219,9 +226,7 @@ fn across_frames_case() -> RecordedCase {
             0.237124125163,
             0.979660034180,
         ],
-    };
-
-    ("cross frame", setup, want)
+    }
 }
 
 variant_chunk_tests! {

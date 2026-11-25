@@ -117,9 +117,13 @@ impl NlmDenoiser {
         self.change_reading_settings(|settings| settings.luma_fields = on);
     }
 
-    /// Sets whether a luma noise state reads each frame's band rms, before the first push.
+    /// Sets whether a luma noise state reads each frame's band rms and folds it into band factors,
+    /// before the first push.
     pub(crate) fn set_frame_spectrum(&mut self, on: bool) {
-        self.change_reading_settings(|settings| settings.frame_spectrum = on);
+        self.change_noise_settings(|settings| {
+            settings.reading.frame_spectrum = on;
+            settings.fold.spectrum = on;
+        });
     }
 
     /// The current noise curve, read back from the GPU state.

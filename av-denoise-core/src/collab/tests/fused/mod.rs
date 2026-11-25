@@ -5,6 +5,7 @@ mod corpus;
 mod noise_curve;
 mod pooled;
 mod recorded;
+mod spectrum;
 mod variants;
 mod walks;
 
@@ -24,8 +25,8 @@ use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::nlmeans::ChannelMode;
-use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::tests::{CollabNoise, collab_spectrum_buffer};
+use crate::noise::{DERIVED_WORDS, DerivedValues, NOISE_CURVE_BINS, SPECTRUM_FACTORS};
 use crate::tune::SiteCandidate;
 
 /// The spatial search radius most runs use.
@@ -111,6 +112,8 @@ pub(super) struct Setup {
     pub(super) f16_search: bool,
     /// The colour gains the thresholds scale by. `None` launches with the gains off.
     pub(super) colour: Option<SetupColour>,
+    /// The derived buffer's band factors. `None` launches with every factor at 1.
+    pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
 }
 
 /// The colour gain inputs one launch reads.
@@ -160,6 +163,7 @@ impl Setup {
             channel_mode: ChannelMode::Luma,
             f16_search: false,
             colour: None,
+            spectrum: None,
         }
     }
 
@@ -384,7 +388,9 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         weight_scale: scale,
         curve_valid: setup.noise_curve.is_some(),
     };
-    let noise = collab_noise_buffer(&client, noise_values);
+    let unit_spectrum = DerivedValues::default().spectrum;
+    let spectrum = setup.spectrum.unwrap_or(unit_spectrum);
+    let noise = collab_spectrum_buffer(&client, noise_values, &spectrum);
     let curve = setup.noise_curve.unwrap_or([0.0f32; NOISE_CURVE_BINS]);
 
     let kaiser = kaiser_window(setup.kaiser_beta);

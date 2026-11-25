@@ -64,6 +64,11 @@ luma threshold by how noisy each brightness level and colour is, filtering noisy
 clean ones more lightly. Turning it off also turns off the luma colour gains. Chroma thresholds
 always follow each plane's colour grain.
 
+**`--no-frame-spectrum` turns off the frame spectrum.** It is on by default. It raises the luma
+threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
+out grain that pulses from frame to frame. It works apart from the noise map, so `--no-noise-map`
+leaves it on.
+
 **`--no-pooled-threshold` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture
 survive where each frequency on its own would fall under the threshold.

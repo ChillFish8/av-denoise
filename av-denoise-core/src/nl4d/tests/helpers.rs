@@ -65,8 +65,9 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         // The shipped default, so these run the aggregation a real caller gets.
         kaiser_beta: 2.0,
         field_lambda: 0.0,
-        // No effect here, since sigma is pinned.
+        // Neither has an effect here, since sigma is pinned.
         noise_map: true,
+        frame_spectrum: true,
         // Off, so the pipeline tests keep the per-coefficient kernel their expectations were
         // recorded against.
         pooled_threshold: false,

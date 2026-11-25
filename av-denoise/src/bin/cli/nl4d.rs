@@ -190,6 +190,12 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub no_noise_map: bool,
 
+    /// Turns off the frame spectrum, which raises the luma threshold per frequency band on frames
+    /// whose grain is stronger than their neighbours'. It evens out grain that pulses from frame
+    /// to frame.
+    #[arg(long)]
+    pub no_frame_spectrum: bool,
+
     /// Turns off the pooled threshold, which judges each frequency together with its neighbours
     /// so faint texture survives.
     #[arg(long)]
@@ -287,6 +293,7 @@ impl Nl4dArgs {
             kaiser_beta: self.kaiser_beta.unwrap_or(defaults.kaiser_beta),
             field_lambda: self.field_lambda.unwrap_or(defaults.field_lambda),
             noise_map: defaults.noise_map && !self.no_noise_map,
+            frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
         };
@@ -507,6 +514,40 @@ mod tests {
     #[test]
     fn there_is_no_positive_noise_map_flag() {
         let error = parse_err(&["--noise-map"]);
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn frame_spectrum_defaults_to_on() {
+        let (args, nl4d) = parse(&[]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert!(nl4d_options.frame_spectrum);
+    }
+
+    #[test]
+    fn no_frame_spectrum_turns_it_off() {
+        let (args, nl4d) = parse(&["--no-frame-spectrum"]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert!(!nl4d_options.frame_spectrum);
+    }
+
+    #[test]
+    fn no_noise_map_leaves_the_frame_spectrum_on() {
+        let (args, nl4d) = parse(&["--no-noise-map"]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert!(nl4d_options.frame_spectrum);
+    }
+
+    #[test]
+    fn there_is_no_positive_frame_spectrum_flag() {
+        let error = parse_err(&["--frame-spectrum"]);
 
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }

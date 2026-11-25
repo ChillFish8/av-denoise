@@ -28,6 +28,8 @@ pub(crate) use self::curve::NoiseCurve;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::curve::build_noise_curve;
 pub use self::derived::DerivedValues;
+#[cfg(test)]
+pub(crate) use self::derived::SPECTRUM_FACTORS;
 pub(crate) use self::derived::{
     DERIVED_CONFIDENCE_SAD_FLOOR,
     DERIVED_CURVE_VALID,
@@ -37,6 +39,7 @@ pub(crate) use self::derived::{
     DERIVED_SAD_FLOOR,
     DERIVED_SIGMA,
     DERIVED_SIGMA_SCALE,
+    DERIVED_SPECTRUM,
     DERIVED_WEIGHT_SCALE,
     DERIVED_WORDS,
     DerivedCoefficients,

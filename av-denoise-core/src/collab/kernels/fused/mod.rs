@@ -45,7 +45,13 @@ use super::transforms::{
 use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, STEP};
 use crate::engine::kernels::read_line;
 use crate::nlmeans::kernels::helpers::channel_scale;
-use crate::noise::{DERIVED_CURVE_VALID, DERIVED_SIGMA, DERIVED_WEIGHT_SCALE, NOISE_CURVE_BINS};
+use crate::noise::{
+    DERIVED_CURVE_VALID,
+    DERIVED_SIGMA,
+    DERIVED_SPECTRUM,
+    DERIVED_WEIGHT_SCALE,
+    NOISE_CURVE_BINS,
+};
 
 /// The smallest factor the noise curve may scale the luma threshold by.
 const NOISE_CURVE_SCALE_MIN: f32 = 0.33;
@@ -708,29 +714,64 @@ pub(crate) fn filter_group(
         }
 
         let channel_lambda = select(c == 0u32, first_lambda, second_lambda);
+        // Lane `sub` holds band `i + sub` at slot `i`, so its factors are the 8 words from band
+        // `sub`. Word 0 is always 1, which keeps the spatial DC at its plain threshold. Chroma reads
+        // no factors.
         let mut retained_v = 0.0f32;
         if comptime!(pooled) {
             let threshold = channel_lambda * pool_ratio;
-            retained_v = pooled_threshold(
-                stack.as_mut_slice(),
-                member_variance.as_slice(),
-                dct_profile,
-                prof_sub,
-                sub,
-                k_use,
-                threshold,
-                channel_lambda,
-            );
+            if comptime!(channels == 1) {
+                let mut band = Array::<f32>::new(PATCH_SIZE as usize);
+                #[unroll]
+                for i in 0..PATCH_SIZE {
+                    let band_index = DERIVED_SPECTRUM + i + sub;
+                    band[i as usize] = noise[band_index as usize];
+                }
+
+                retained_v = pooled_threshold(
+                    stack.as_mut_slice(),
+                    member_variance.as_slice(),
+                    dct_profile,
+                    band.as_slice(),
+                    prof_sub,
+                    sub,
+                    k_use,
+                    threshold,
+                    channel_lambda,
+                    true,
+                );
+            } else {
+                // The unbanded threshold never reads its band slice, so the profile stands in.
+                retained_v = pooled_threshold(
+                    stack.as_mut_slice(),
+                    member_variance.as_slice(),
+                    dct_profile,
+                    dct_profile,
+                    prof_sub,
+                    sub,
+                    k_use,
+                    threshold,
+                    channel_lambda,
+                    false,
+                );
+            }
         } else {
             #[unroll]
             for i in 0..PATCH_SIZE {
                 let factor = dct_profile[i as usize] * prof_sub;
+                let band_index = comptime!(DERIVED_SPECTRUM + i);
+                let slot_lambda = if comptime!(channels == 1) {
+                    channel_lambda * noise[(band_index + sub) as usize]
+                } else {
+                    channel_lambda
+                };
+
                 #[unroll]
                 for j in 0..MAX_K {
                     if j < k_use {
                         let coeff_variance = member_variance[j as usize] * factor;
                         let slot = (j * PATCH_SIZE + i) as usize;
-                        let mut keep = f32::abs(stack[slot]) >= channel_lambda * f32::sqrt(coeff_variance);
+                        let mut keep = f32::abs(stack[slot]) >= slot_lambda * f32::sqrt(coeff_variance);
                         #[expect(
                             clippy::collapsible_if,
                             reason = "the outer condition of the group-DC exception is comptime, so \

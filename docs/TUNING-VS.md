@@ -98,6 +98,11 @@ always follow each plane's colour grain.
 clean = avd.Nl4d(clip, noise_map=False)
 ```
 
+**`frame_spectrum=False` turns off the frame spectrum.** It is on by default. It raises the luma
+threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
+out grain that pulses from frame to frame. It works apart from the noise map, so `noise_map=False`
+leaves it on.
+
 **`pooled_threshold=False` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture
 survive where each frequency on its own would fall under the threshold.

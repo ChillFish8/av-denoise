@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 from vsavd import Nl4d, Nlm, NlmHQ
 
@@ -77,6 +79,19 @@ def test_nl4d_forwards_noise_map_as_a_bool(fake, monkeypatch):
     Nl4d("clip", noise_map=False)
     _, kwargs = fake.calls[0]
     assert kwargs == {"noise_map": False}
+
+
+def test_nl4d_forwards_frame_spectrum_as_a_bool(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", frame_spectrum=False)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"frame_spectrum": False}
+
+
+def test_nl4d_declares_frame_spectrum_as_a_keyword():
+    parameter = inspect.signature(Nl4d).parameters["frame_spectrum"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
 
 
 def test_nl4d_forwards_pooled_threshold_as_a_bool(fake, monkeypatch):

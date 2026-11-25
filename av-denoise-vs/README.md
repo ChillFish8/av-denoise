@@ -89,6 +89,7 @@ clean.set_output()
 | `spatial_radius`  | int             | `--spatial-radius`      | yes, the speed dial    |
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
 | `noise_map`       | bool            | `--no-noise-map`        | situational, see below |
+| `frame_spectrum`  | bool            | `--no-frame-spectrum`   | situational, see below |
 | `channel_mode`    | string          | channel-mode flags      | situational            |
 | `device`          | string          | `--device`              | situational            |
 | `accelerators`    | list of strings | `-A`, `--accelerators`  | situational            |
@@ -108,6 +109,10 @@ motion-predicted position. Raise it when motion tracking lands close but not exa
 
 `noise_map` scales the luma threshold by how noisy each brightness level is, filtering noisy
 levels harder and clean ones more lightly. It is on by default, and `noise_map=False` turns it off.
+
+`frame_spectrum` raises the luma threshold per frequency band on frames whose grain is stronger
+than their neighbours', which evens out grain that pulses from frame to frame. It is on by default,
+and `frame_spectrum=False` turns it off.
 
 `sigma_scale` keeps the per-scene noise measurement and nudges it, which is almost
 always what you actually want.

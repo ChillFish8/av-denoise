@@ -25,7 +25,16 @@ use cubecl::server::Handle;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::temporal::temporal_stats_slot_view;
-use super::{DERIVED_CURVE_VALID, DERIVED_NOISE_OFFSET, DERIVED_SIGMA, DERIVED_WEIGHT_SCALE, DERIVED_WORDS};
+use super::{
+    DERIVED_CURVE_VALID,
+    DERIVED_NOISE_OFFSET,
+    DERIVED_SIGMA,
+    DERIVED_SPECTRUM,
+    DERIVED_WEIGHT_SCALE,
+    DERIVED_WORDS,
+    DerivedValues,
+    SPECTRUM_FACTORS,
+};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::engine::align::StorageAlign;
 
@@ -72,13 +81,28 @@ pub(crate) struct CollabNoise<'a> {
     pub(crate) curve_valid: bool,
 }
 
-/// A derived buffer holding `noise` in the words the collab filter reads.
+/// A derived buffer holding `noise` in the words the collab filter reads, with every band factor
+/// at 1.
 ///
 /// Every other word, the sigma of each channel past the live ones included, holds its own large
 /// negative value. A kernel that reads the wrong word then thresholds with a nonsense sigma or
 /// scatters a negative weight.
 pub(crate) fn collab_noise_buffer(client: &Client, noise: CollabNoise) -> Handle {
+    let unit_spectrum = DerivedValues::default().spectrum;
+    collab_spectrum_buffer(client, noise, &unit_spectrum)
+}
+
+/// [collab_noise_buffer] with `spectrum` as the band factors.
+pub(crate) fn collab_spectrum_buffer(
+    client: &Client,
+    noise: CollabNoise,
+    spectrum: &[f32; SPECTRUM_FACTORS as usize],
+) -> Handle {
     let mut words = unread_words();
+
+    let spectrum_start = DERIVED_SPECTRUM as usize;
+    let spectrum_end = spectrum_start + spectrum.len();
+    words[spectrum_start..spectrum_end].copy_from_slice(spectrum);
 
     let sigma_start = DERIVED_SIGMA as usize;
     let sigma_end = sigma_start + noise.sigma.len();

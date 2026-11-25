@@ -52,6 +52,8 @@ pub struct Nl4dOptions {
     pub field_lambda: f32,
     /// See [Nl4dParams::noise_map](crate::nl4d::Nl4dParams::noise_map).
     pub noise_map: bool,
+    /// See [Nl4dParams::frame_spectrum](crate::nl4d::Nl4dParams::frame_spectrum).
+    pub frame_spectrum: bool,
     /// See [Nl4dParams::pooled_threshold](crate::nl4d::Nl4dParams::pooled_threshold).
     pub pooled_threshold: bool,
     /// Whether the denoiser keeps every grain measurement per frame for a grain data file.
@@ -84,6 +86,7 @@ impl Default for Nl4dOptions {
             kaiser_beta: defaults.kaiser_beta,
             field_lambda: defaults.field_lambda,
             noise_map: defaults.noise_map,
+            frame_spectrum: defaults.frame_spectrum,
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
             temporal_radius: 2,
@@ -179,6 +182,7 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         kaiser_beta: options.kaiser_beta,
         field_lambda: options.field_lambda,
         noise_map: options.noise_map,
+        frame_spectrum: options.frame_spectrum,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
     })

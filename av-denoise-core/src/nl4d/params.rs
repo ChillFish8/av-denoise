@@ -68,6 +68,11 @@ pub struct Nl4dParams {
     /// On by default. Turning it off also turns off the luma colour gains. Chroma thresholds
     /// always follow each plane's colour grain.
     pub noise_map: bool,
+    /// Raises the luma threshold per frequency band on frames whose grain is stronger than their
+    /// neighbours'.
+    ///
+    /// It evens out grain that pulses from frame to frame. On by default.
+    pub frame_spectrum: bool,
     /// Judges each transform coefficient together with its frequency neighbours instead of alone.
     ///
     /// Faint texture spreads over several neighbouring frequencies, so it survives where each
@@ -108,6 +113,7 @@ impl Default for Nl4dParams {
             kaiser_beta: 2.0,
             field_lambda: DEFAULT_FIELD_LAMBDA,
             noise_map: true,
+            frame_spectrum: true,
             pooled_threshold: true,
             grain_data: false,
         }
@@ -211,6 +217,12 @@ mod tests {
     fn the_noise_map_is_on_by_default() {
         let params = Nl4dParams::default();
         assert!(params.noise_map);
+    }
+
+    #[test]
+    fn the_frame_spectrum_is_on_by_default() {
+        let params = Nl4dParams::default();
+        assert!(params.frame_spectrum);
     }
 
     #[test]

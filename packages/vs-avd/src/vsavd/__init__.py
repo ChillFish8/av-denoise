@@ -209,6 +209,7 @@ def Nl4d(
     spatial_radius: int | None = None,
     refine: int | None = None,
     noise_map: bool | None = None,
+    frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
@@ -246,6 +247,9 @@ def Nl4d(
         noise_map: Whether to scale the luma threshold by how noisy each brightness level and
             colour is. On by default, `False` turns it off along with the luma colour gains.
             Chroma thresholds always follow each plane's colour grain.
+        frame_spectrum: Whether to raise the luma threshold per frequency band on frames whose
+            grain is stronger than their neighbours', which evens out grain that pulses from frame
+            to frame. On by default, `False` turns it off.
         pooled_threshold: Whether to judge each frequency together with its neighbours, which
             keeps faint texture. On by default, `False` turns it off.
         accelerators: The accelerators to try and use in the order to attempt.
@@ -284,6 +288,7 @@ def Nl4d(
         spatial_radius=spatial_radius,
         refine=refine,
         noise_map=noise_map,
+        frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
         accelerators=accelerators_string,
         tune=tune,

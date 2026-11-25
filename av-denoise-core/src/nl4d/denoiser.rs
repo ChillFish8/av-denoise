@@ -234,7 +234,8 @@ impl Nl4dDenoiser {
         let channels = params.nlm.channels;
         let apply_noise_map = params.noise_map && channels != ChannelMode::Chroma && !guides_only;
         front.set_luma_noise_fields(apply_noise_map);
-        front.set_frame_spectrum(apply_noise_map);
+        let apply_spectrum = params.frame_spectrum && channels != ChannelMode::Chroma && !guides_only;
+        front.set_frame_spectrum(apply_spectrum);
         let colour_gains = apply_noise_map || channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
