@@ -1,4 +1,6 @@
 mod finish;
+mod guard;
+mod guard_reference;
 mod map_reference;
 mod readings;
 mod reference;
@@ -7,6 +9,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::{CellMap, MotionGrid, ReadingsInputs, present_lags};
+use crate::nl4d::nl4d_default_lambda_ht;
+use crate::nlmeans::ChannelMode;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS, COLOUR_HUE_BINS, ColourGainInputs};
 use crate::noise::{DerivedValues, NOISE_CURVE_BINS};
 use crate::tune::tests::fixtures::upload;
@@ -16,6 +20,11 @@ pub(super) const CODE_RANGE: f32 = 255.0;
 
 /// The motion block stride a fixture starts with.
 pub(super) const BLK_STEP: u32 = 8;
+
+/// The default luma hard-threshold lambda.
+pub(super) fn luma_lambda() -> f32 {
+    nl4d_default_lambda_ht(ChannelMode::Luma)
+}
 
 /// The colour gain inputs of a fixture, a luma table and the centre frame's block means.
 ///
@@ -70,6 +79,8 @@ pub(super) struct Fixture {
     pub(super) sigma_scale: f32,
     pub(super) curve: Option<[f32; NOISE_CURVE_BINS]>,
     pub(super) colour: Option<FixtureColour>,
+    /// The lambda the texture cap divides by, or `None` with the guard off.
+    pub(super) guard_lambda: Option<f32>,
 }
 
 /// The whole motion blocks of `step` along a side of `length` pixels, at least 1.
@@ -148,6 +159,7 @@ pub(super) fn window(width: u32, height: u32, frames: Vec<Vec<f32>>, sigma_codes
         sigma_scale: 1.0,
         curve: None,
         colour: None,
+        guard_lambda: None,
     }
 }
 
@@ -306,7 +318,7 @@ pub(super) struct MapRun {
 }
 
 /// Queues the readings, pool and finish steps of `fixture` on `cell_map`, reading back after each.
-pub(super) fn gpu_map(client: &Client, cell_map: &CellMap, fixture: &Fixture, guard_on: bool) -> MapRun {
+pub(super) fn gpu_map(client: &Client, cell_map: &CellMap, fixture: &Fixture) -> MapRun {
     let readings = gpu_readings(client, cell_map, fixture);
 
     cell_map.queue_pool(client);
@@ -317,6 +329,7 @@ pub(super) fn gpu_map(client: &Client, cell_map: &CellMap, fixture: &Fixture, gu
     let pool_tags = read_u32(client, pool_batch.tags());
 
     let lag_frames = present_lags(fixture.lag_neighbours);
+    let guard_on = fixture.guard_lambda.is_some();
     cell_map.queue_finish(client, lag_frames, guard_on);
 
     let map = read_f32(client, cell_map.map_handle());
@@ -363,6 +376,7 @@ pub(super) fn gpu_readings(client: &Client, cell_map: &CellMap, fixture: &Fixtur
         motion,
         centre_slot: fixture.centre_slot,
         lag_neighbours: fixture.lag_neighbours,
+        guard_lambda: fixture.guard_lambda,
     };
     cell_map.queue_readings(client, &inputs);
 

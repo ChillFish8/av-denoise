@@ -72,6 +72,8 @@ pub(crate) struct ReadingsInputs<'a> {
     pub(crate) centre_slot: u32,
     /// The index into `neighbour_slots` of each lag, packed by [lag_neighbours].
     pub(crate) lag_neighbours: u32,
+    /// The luma hard-threshold lambda the texture cap divides by, or `None` with the guard off.
+    pub(crate) guard_lambda: Option<f32>,
 }
 
 /// The per-cell luma noise map of each pass, read from that pass's ring alone.
@@ -127,14 +129,14 @@ impl CellMap {
     ///
     /// The readings run first, then the pool and finish steps, each after a select over the step
     /// before it. `colour` holds the colour gains when the table level scales by them. With
-    /// `guard_on`, the texture cap lowers each cell's level.
+    /// `guard_lambda` set, the texture cap at that lambda lowers each cell's level.
     pub(crate) fn queue(
         &self,
         client: &Client,
         view: &RingView,
         front: &NlmDenoiser,
         colour: Option<&ColourGainInputs>,
-        guard_on: bool,
+        guard_lambda: Option<f32>,
     ) {
         let centre_frame = front.slot_frame(view.centre_slot);
         let neighbour_frames: Vec<u32> = view
@@ -179,9 +181,12 @@ impl CellMap {
             motion,
             centre_slot: view.centre_slot,
             lag_neighbours: lag_table,
+            guard_lambda,
         };
         self.queue_readings(client, &inputs);
         self.queue_pool(client);
+
+        let guard_on = guard_lambda.is_some();
         self.queue_finish(client, lag_frames, guard_on);
     }
 
@@ -270,6 +275,9 @@ impl CellMap {
         assert!(cubes <= MAX_GRID_1D, "{cubes} cubes exceed the 1D grid limit");
 
         let colour_on = u32::from(inputs.colour_on);
+        let guard_set = inputs.guard_lambda.is_some();
+        let guard_on = u32::from(guard_set);
+        let lambda_ht = inputs.guard_lambda.unwrap_or(1.0);
         let colour = inputs.colour;
         let motion = inputs.motion;
         let cell_words = (cell_count * CELL_FIELDS) as usize;
@@ -299,6 +307,8 @@ impl CellMap {
                 inputs.lag_neighbours,
                 colour.scale,
                 colour_on,
+                guard_on,
+                lambda_ht,
                 self.width,
                 self.height,
                 motion.mv_stride,

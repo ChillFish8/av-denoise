@@ -262,9 +262,12 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
     });
 
-    run(CellMapReadingsBench {
-        client: client.clone(),
-    });
+    for texture_guard in [false, true] {
+        run(CellMapReadingsBench {
+            client: client.clone(),
+            texture_guard,
+        });
+    }
 
     for step in [CellMapStep::Pool, CellMapStep::Finish] {
         run(CellMapStepBench {

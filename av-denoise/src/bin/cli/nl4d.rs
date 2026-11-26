@@ -196,6 +196,11 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub no_frame_spectrum: bool,
 
+    /// Turns off the texture guard, which lowers the luma noise map where faint still texture
+    /// holds across frames so the texture survives. It only acts with the noise map on.
+    #[arg(long)]
+    pub no_texture_guard: bool,
+
     /// Turns off the pooled threshold, which judges each frequency together with its neighbours
     /// so faint texture survives.
     #[arg(long)]
@@ -294,6 +299,7 @@ impl Nl4dArgs {
             field_lambda: self.field_lambda.unwrap_or(defaults.field_lambda),
             noise_map: defaults.noise_map && !self.no_noise_map,
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
+            texture_guard: defaults.texture_guard && !self.no_texture_guard,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
         };
@@ -548,6 +554,31 @@ mod tests {
     #[test]
     fn there_is_no_positive_frame_spectrum_flag() {
         let error = parse_err(&["--frame-spectrum"]);
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn texture_guard_defaults_to_on() {
+        let (args, nl4d) = parse(&[]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert!(nl4d_options.texture_guard);
+    }
+
+    #[test]
+    fn no_texture_guard_turns_it_off() {
+        let (args, nl4d) = parse(&["--no-texture-guard"]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert!(!nl4d_options.texture_guard);
+    }
+
+    #[test]
+    fn there_is_no_positive_texture_guard_flag() {
+        let error = parse_err(&["--texture-guard"]);
 
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }

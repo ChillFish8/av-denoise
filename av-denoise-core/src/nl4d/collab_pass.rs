@@ -102,8 +102,12 @@ impl Nl4dDenoiser {
 
         self.passes_run += 1;
 
+        let guard_lambda = self.texture_guard.then_some(self.lambda_ht);
         let noise_map = match self.cell_map.as_ref() {
-            Some(cell_map) => queue_cell_map(&client, &mut self.front, cell_map, view, colour.as_ref()),
+            Some(cell_map) => {
+                let colour = colour.as_ref();
+                queue_cell_map(&client, &mut self.front, cell_map, view, colour, guard_lambda)
+            },
             None => self.noise_map_buf.clone(),
         };
 
@@ -330,15 +334,18 @@ impl Nl4dDenoiser {
 }
 
 /// Queues `cell_map` for the pass centred on `view`, timed on `front`, and returns its map.
+///
+/// `guard_lambda` is the luma lambda the texture cap divides by, or `None` with the guard off.
 fn queue_cell_map(
     client: &Client,
     front: &mut NlmDenoiser,
     cell_map: &CellMap,
     view: &RingView,
     colour: Option<&ColourGainInputs>,
+    guard_lambda: Option<f32>,
 ) -> Handle {
     timed(client, front, |front| {
-        cell_map.queue(client, view, front, colour, false);
+        cell_map.queue(client, view, front, colour, guard_lambda);
     });
 
     cell_map.map_handle().clone()

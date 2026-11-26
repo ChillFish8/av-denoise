@@ -48,6 +48,8 @@ fn grain_ring(client: &Client) -> Handle {
 /// The per-cell readings of a 1080p luma frame against its four lag frames.
 pub struct CellMapReadingsBench {
     pub client: Client,
+    /// Whether the readings also measure the texture cap.
+    pub texture_guard: bool,
 }
 
 #[derive(Clone)]
@@ -61,7 +63,7 @@ impl Benchmark for CellMapReadingsBench {
 
     fn prepare(&self) -> Self::Input {
         let ring = grain_ring(&self.client);
-        let readings = CellMapReadings::new(&self.client, WIDTH, HEIGHT, &ring);
+        let readings = CellMapReadings::new(&self.client, WIDTH, HEIGHT, &ring, self.texture_guard);
 
         CellMapReadingsInput {
             readings: Arc::new(Mutex::new(readings)),
@@ -76,6 +78,10 @@ impl Benchmark for CellMapReadingsBench {
     }
 
     fn name(&self) -> String {
+        if self.texture_guard {
+            return "cell_map_readings_guard_1080p_luma".to_string();
+        }
+
         "cell_map_readings_1080p_luma".to_string()
     }
 
@@ -107,7 +113,7 @@ impl Benchmark for CellMapStepBench {
 
     fn prepare(&self) -> Self::Input {
         let ring = grain_ring(&self.client);
-        let mut readings = CellMapReadings::new(&self.client, WIDTH, HEIGHT, &ring);
+        let mut readings = CellMapReadings::new(&self.client, WIDTH, HEIGHT, &ring, true);
 
         match self.step {
             CellMapStep::Pool => readings.prime_pool(&self.client),

@@ -328,7 +328,7 @@ pub(super) fn assert_close(label: &str, index: usize, got: f32, expected: f32) {
     assert!(gap <= limit, "{label} {index}: read {got}, expected {expected}");
 }
 
-fn assert_matches(gpu: &Readings, host: &Readings) {
+pub(super) fn assert_matches(gpu: &Readings, host: &Readings) {
     for (index, (&got, &expected)) in gpu.cells.iter().zip(&host.cells).enumerate() {
         let cell = index / CELL_FIELDS as usize;
         let word = index % CELL_FIELDS as usize;

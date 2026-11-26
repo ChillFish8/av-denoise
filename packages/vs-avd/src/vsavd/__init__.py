@@ -210,6 +210,7 @@ def Nl4d(
     refine: int | None = None,
     noise_map: bool | None = None,
     frame_spectrum: bool | None = None,
+    texture_guard: bool | None = None,
     pooled_threshold: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
@@ -250,6 +251,9 @@ def Nl4d(
         frame_spectrum: Whether to raise the luma threshold per frequency band on frames whose
             grain is stronger than their neighbours', which evens out grain that pulses from frame
             to frame. On by default, `False` turns it off.
+        texture_guard: Whether to lower the luma noise map where faint still texture holds
+            across frames, so the texture survives. It only acts with the noise map on. On by
+            default, `False` turns it off.
         pooled_threshold: Whether to judge each frequency together with its neighbours, which
             keeps faint texture. On by default, `False` turns it off.
         accelerators: The accelerators to try and use in the order to attempt.
@@ -289,6 +293,7 @@ def Nl4d(
         refine=refine,
         noise_map=noise_map,
         frame_spectrum=frame_spectrum,
+        texture_guard=texture_guard,
         pooled_threshold=pooled_threshold,
         accelerators=accelerators_string,
         tune=tune,

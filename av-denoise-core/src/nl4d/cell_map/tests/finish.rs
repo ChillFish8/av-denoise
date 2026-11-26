@@ -1,6 +1,6 @@
 use super::map_reference::{host_finish, host_median, host_pool};
 use super::readings::{assert_close, reference_fixture};
-use super::{CODE_RANGE, Fixture, MapRun, gaussian, gpu_map, noisy_frame, static_noise, window};
+use super::{CODE_RANGE, Fixture, MapRun, gaussian, gpu_map, luma_lambda, noisy_frame, static_noise, window};
 use crate::nl4d::cell_map::fields::{
     CALIBRATION_TAG,
     CELL_APOOL,
@@ -34,7 +34,7 @@ fn fresh_map(fixture: &Fixture) -> MapRun {
     let client = test_client();
     let cell_map = CellMap::new(&client, fixture.width, fixture.height);
 
-    gpu_map(&client, &cell_map, fixture, false)
+    gpu_map(&client, &cell_map, fixture)
 }
 
 /// The smallest pooled lag of a cell, and how many of its lags pooled.
@@ -212,7 +212,7 @@ fn a_tiny_lag_cap_and_a_missing_lag_level_fall_back_to_w() {
     let height = 64;
     let frames = three_region_frames(height);
     let fixture = window(3 * REGION_WIDTH, height, frames, SIGMA_CODES);
-    let run = compare_with_host(&fixture, false);
+    let run = compare_with_host(&fixture);
     let cells_x = fixture.cells_x();
 
     let mut checked = [0; 3];
@@ -261,10 +261,10 @@ fn a_tiny_lag_cap_and_a_missing_lag_level_fall_back_to_w() {
 }
 
 /// Runs the map of `fixture` on the GPU and checks each step against the host on the same inputs.
-fn compare_with_host(fixture: &Fixture, guard_on: bool) -> MapRun {
+pub(super) fn compare_with_host(fixture: &Fixture) -> MapRun {
     let client = test_client();
     let cell_map = CellMap::new(&client, fixture.width, fixture.height);
-    let run = gpu_map(&client, &cell_map, fixture, guard_on);
+    let run = gpu_map(&client, &cell_map, fixture);
     let readings = &run.readings;
 
     let host = host_pool(
@@ -287,6 +287,7 @@ fn compare_with_host(fixture: &Fixture, guard_on: bool) -> MapRun {
 
     let cell_count = fixture.cell_count();
     let lag_frames = present_lags(fixture.lag_neighbours);
+    let guard_on = fixture.guard_lambda.is_some();
     let host_map = host_finish(
         &run.pooled,
         &run.pool_keys,
@@ -305,7 +306,7 @@ fn compare_with_host(fixture: &Fixture, guard_on: bool) -> MapRun {
 #[test]
 fn gpu_map_matches_the_host_reference() {
     let fixture = reference_fixture(51, 256, 160, 8);
-    let run = compare_with_host(&fixture, false);
+    let run = compare_with_host(&fixture);
     let readings = &run.readings;
 
     let spatial = host_median(&readings.keys, &readings.tags, SPATIAL_TAG, READINGS_MIN_COUNT);
@@ -326,11 +327,11 @@ fn earlier_passes_leave_the_next_map_unchanged() {
     let next = reference_fixture(62, 256, 160, 8);
 
     let streamed_map = CellMap::new(&client, next.width, next.height);
-    gpu_map(&client, &streamed_map, &earlier, false);
-    let streamed = gpu_map(&client, &streamed_map, &next, false);
+    gpu_map(&client, &streamed_map, &earlier);
+    let streamed = gpu_map(&client, &streamed_map, &next);
 
     let fresh_map = CellMap::new(&client, next.width, next.height);
-    let fresh = gpu_map(&client, &fresh_map, &next, false);
+    let fresh = gpu_map(&client, &fresh_map, &next);
 
     let streamed_bits: Vec<u32> = streamed.map.iter().map(|value| value.to_bits()).collect();
     let fresh_bits: Vec<u32> = fresh.map.iter().map(|value| value.to_bits()).collect();
@@ -339,6 +340,7 @@ fn earlier_passes_leave_the_next_map_unchanged() {
 
 #[test]
 fn gpu_map_matches_the_host_reference_with_default_calibrations() {
-    let fixture = reference_fixture(52, 60, 44, 8);
-    compare_with_host(&fixture, true);
+    let mut fixture = reference_fixture(52, 60, 44, 8);
+    fixture.guard_lambda = Some(luma_lambda());
+    compare_with_host(&fixture);
 }

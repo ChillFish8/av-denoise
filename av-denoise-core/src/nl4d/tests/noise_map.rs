@@ -1,5 +1,6 @@
 use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params};
 use crate::bench_api::HostIo;
+use crate::collab::kernels::transforms::dct8_basis;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::tests::helpers::seeded_unit_gaussian;
@@ -337,6 +338,84 @@ fn the_quiet_region_of_layered_grain_keeps_its_texture() {
     assert!(
         on_error < curve_error,
         "the quiet half sits {on_error} from the clean clip, {curve_error} on the curve alone"
+    );
+}
+
+/// The grain sigma of the weave clip, normalised.
+const WEAVE_SIGMA: f32 = 1.5 / 255.0;
+
+/// The DCT coefficient of the weave clip's still pattern in every aligned cell, normalised.
+const WEAVE_COEFFICIENT: f64 = 4.0 / 255.0;
+
+/// The weave's horizontal and vertical frequency.
+const WEAVE_FREQUENCY: u32 = 3;
+
+/// The still pattern of the weave clip, zero-mean and normalised.
+fn weave_pattern(x: u32, y: u32) -> f32 {
+    let horizontal = dct8_basis(WEAVE_FREQUENCY, x % 8);
+    let vertical = dct8_basis(WEAVE_FREQUENCY, y % 8);
+    let pattern = WEAVE_COEFFICIENT * horizontal * vertical;
+
+    pattern as f32
+}
+
+/// A still clip of a faint weave over flat grey under fresh grain each frame.
+fn weave_clip() -> Vec<Vec<f32>> {
+    (0..LAYERED_FRAMES)
+        .map(|frame_index| {
+            let mut frame = vec![0.0f32; (RAMP_WIDTH * RAMP_HEIGHT) as usize];
+
+            for y in 0..RAMP_HEIGHT {
+                for x in 0..RAMP_WIDTH {
+                    let pixel = y * RAMP_WIDTH + x;
+                    let grain = seeded_unit_gaussian(pixel, 7000 + 100 * frame_index) * WEAVE_SIGMA;
+                    let pattern = weave_pattern(x, y);
+                    frame[pixel as usize] = LAYERED_LUMA + pattern + grain;
+                }
+            }
+
+            frame
+        })
+        .collect()
+}
+
+/// How much of the weave the outputs keep, as their projection onto it.
+fn retained_weave(outputs: &[Vec<f32>]) -> f64 {
+    let mut sum = 0.0f64;
+    let mut energy = 0.0f64;
+
+    for output in outputs {
+        for y in LAYERED_MARGIN..RAMP_HEIGHT - LAYERED_MARGIN {
+            for x in LAYERED_MARGIN..RAMP_WIDTH - LAYERED_MARGIN {
+                let planted = weave_pattern(x, y);
+                let pattern = f64::from(planted);
+                let output_sample = output[(y * RAMP_WIDTH + x) as usize];
+                let sample = f64::from(output_sample - LAYERED_LUMA);
+                sum += sample * pattern;
+                energy += pattern * pattern;
+            }
+        }
+    }
+
+    sum / energy
+}
+
+#[test]
+fn the_texture_guard_keeps_a_faint_weave_under_grain() {
+    let frames = weave_clip();
+    let guarded_params = ramp_params(ChannelMode::Luma, true, 1.0);
+    let plain_params = Nl4dParams {
+        texture_guard: false,
+        ..guarded_params.clone()
+    };
+    let guarded = denoise_clip(guarded_params, &frames);
+    let plain = denoise_clip(plain_params, &frames);
+
+    let guarded_kept = retained_weave(&guarded.outputs);
+    let plain_kept = retained_weave(&plain.outputs);
+    assert!(
+        guarded_kept > 1.2 * plain_kept,
+        "the guard keeps {guarded_kept} of the weave, {plain_kept} without it"
     );
 }
 

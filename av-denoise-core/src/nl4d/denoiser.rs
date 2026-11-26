@@ -75,6 +75,8 @@ pub struct Nl4dDenoiser {
     pub(super) refine: u32,
     pub(super) spatial_radius: u32,
     pub(super) lambda_ht: f32,
+    /// Whether the texture cap lowers the cell map's levels.
+    pub(super) texture_guard: bool,
     /// Whether the thresholds scale by the colour gains the front fits, which the luma noise map
     /// turns on for luma and chroma always takes.
     pub(super) colour_gains: bool,
@@ -352,6 +354,7 @@ impl Nl4dDenoiser {
             refine: params.refine,
             spatial_radius: params.spatial_radius,
             lambda_ht: params.lambda_ht,
+            texture_guard: params.texture_guard,
             colour_gains,
             c_min: params.c_min,
             k_max,

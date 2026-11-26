@@ -1,3 +1,4 @@
+use super::guard_reference::{guard_threshold_scale, host_cap};
 use super::{CODE_RANGE, Fixture, FixtureColour, Readings};
 use crate::nl4d::cell_map::fields::{
     CELL_APOOL,
@@ -40,6 +41,8 @@ type Block = [f64; PIXELS];
 
 /// One lag's reading of a cell.
 struct LagReading {
+    /// The lag frame's cell along the path the reading took.
+    other: Block,
     variance: f64,
     ok: bool,
     aligned_fit: f64,
@@ -188,6 +191,7 @@ fn lag_reading(fixture: &Fixture, centre: &Block, neighbour: usize, cell_x: u32,
         aligned_fit: plane_fit_variance(&other),
         pair_fit: plane_fit_variance(&pair),
         flatness: flatness(&pair),
+        other,
     }
 }
 
@@ -393,7 +397,15 @@ pub(super) fn host_readings(fixture: &Fixture) -> Readings {
         out[CELL_LUMA as usize] = luma as f32;
         out[CELL_CB as usize] = cb as f32;
         out[CELL_CR as usize] = cr as f32;
-        out[CELL_CAP as usize] = f32::NAN;
+        out[CELL_CAP as usize] = match fixture.guard_lambda {
+            Some(lambda) => {
+                let others: Vec<Block> = readings.iter().flatten().map(|reading| reading.other).collect();
+                let threshold_scale = guard_threshold_scale(lambda, fixture.sigma_scale);
+                host_cap(&centre, &others, level, threshold_scale)
+            },
+            None => f32::NAN,
+        };
+
         for lag in 0..LAGS {
             out[CELL_P as usize + lag] = f32::NAN;
         }

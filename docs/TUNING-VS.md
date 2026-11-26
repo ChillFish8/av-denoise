@@ -103,6 +103,11 @@ threshold per frequency band on frames whose grain is stronger than their neighb
 out grain that pulses from frame to frame. It works apart from the noise map, so `noise_map=False`
 leaves it on.
 
+**`texture_guard=False` turns off the texture guard.** It is on by default. It lowers the luma
+noise map where faint still texture holds across frames, keeping all but 5% of that texture's
+energy above the threshold. It only acts with the noise map on, so `noise_map=False` turns it off
+too.
+
 **`pooled_threshold=False` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture
 survive where each frequency on its own would fall under the threshold.

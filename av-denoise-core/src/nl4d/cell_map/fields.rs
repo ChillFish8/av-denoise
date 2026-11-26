@@ -50,7 +50,7 @@ pub(crate) const CELL_CB: u32 = CELL_LUMA + 1;
 /// The colour block's mean Cr, centred on 0, or 0 with the colour gains off.
 pub(crate) const CELL_CR: u32 = CELL_CB + 1;
 
-/// The texture guard's cap, NaN until it is measured.
+/// The texture guard's cap in codes, NaN with the guard off or no texture to keep.
 pub(crate) const CELL_CAP: u32 = CELL_CR + 1;
 
 /// The pooled variance of each lag, NaN until it is pooled.

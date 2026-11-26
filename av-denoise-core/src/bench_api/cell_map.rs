@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use crate::nl4d::Nl4dParams;
 use crate::nl4d::cell_map::{CellMap, MotionGrid, ReadingsInputs, lag_neighbours};
 use crate::noise::colour::ColourGainInputs;
 use crate::noise::{DerivedValues, NOISE_CURVE_BINS};
@@ -28,6 +29,8 @@ const SIGMA: f32 = 2.0 / 255.0;
 /// The per-cell readings of a five-frame luma ring, with every vector zero and the colour gains
 /// off.
 pub struct CellMapReadings {
+    /// The default luma lambda with the texture guard on, else `None`.
+    guard_lambda: Option<f32>,
     cell_map: CellMap,
     ring: Handle,
     ring_len: usize,
@@ -42,7 +45,11 @@ pub struct CellMapReadings {
 
 impl CellMapReadings {
     /// Readings of `ring`, five `width` by `height` luma frames centred on slot 2.
-    pub fn new(client: &Client, width: u32, height: u32, ring: &Handle) -> Self {
+    ///
+    /// With `texture_guard`, the readings measure the texture cap at the default luma lambda.
+    pub fn new(client: &Client, width: u32, height: u32, ring: &Handle, texture_guard: bool) -> Self {
+        let default_lambda = Nl4dParams::default().lambda_ht;
+        let guard_lambda = texture_guard.then_some(default_lambda);
         let blocks_x = width.div_ceil(BLK_STEP);
         let blocks_y = height.div_ceil(BLK_STEP);
         let mv_stride = blocks_x * blocks_y * 2;
@@ -69,6 +76,7 @@ impl CellMapReadings {
         let cell_map = CellMap::new(client, width, height);
 
         Self {
+            guard_lambda,
             cell_map,
             ring: ring.clone(),
             ring_len: (width * height) as usize * RING_FRAMES,
@@ -104,6 +112,7 @@ impl CellMapReadings {
             motion: self.motion,
             centre_slot: CENTRE_SLOT,
             lag_neighbours: lag_table,
+            guard_lambda: self.guard_lambda,
         };
 
         self.cell_map.queue_readings(client, &inputs);
@@ -123,11 +132,14 @@ impl CellMapReadings {
     /// Queues every step up to the pool batch's select, so [Self::launch_finish] has a batch to read.
     pub fn prime_finish(&mut self, client: &Client) {
         self.prime_pool(client);
-        self.cell_map.queue_finish(client, LAG_FRAMES, false);
+
+        let guard_on = self.guard_lambda.is_some();
+        self.cell_map.queue_finish(client, LAG_FRAMES, guard_on);
     }
 
     /// Launches the finish step alone, over the batch [Self::prime_finish] queued.
     pub fn launch_finish(&self, client: &Client) {
-        self.cell_map.launch_finish(client, LAG_FRAMES, false);
+        let guard_on = self.guard_lambda.is_some();
+        self.cell_map.launch_finish(client, LAG_FRAMES, guard_on);
     }
 }

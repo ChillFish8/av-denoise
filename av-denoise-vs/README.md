@@ -90,6 +90,7 @@ clean.set_output()
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
 | `noise_map`       | bool            | `--no-noise-map`        | situational, see below |
 | `frame_spectrum`  | bool            | `--no-frame-spectrum`   | situational, see below |
+| `texture_guard`   | bool            | `--no-texture-guard`    | situational, see below |
 | `channel_mode`    | string          | channel-mode flags      | situational            |
 | `device`          | string          | `--device`              | situational            |
 | `accelerators`    | list of strings | `-A`, `--accelerators`  | situational            |
@@ -113,6 +114,10 @@ levels harder and clean ones more lightly. It is on by default, and `noise_map=F
 `frame_spectrum` raises the luma threshold per frequency band on frames whose grain is stronger
 than their neighbours', which evens out grain that pulses from frame to frame. It is on by default,
 and `frame_spectrum=False` turns it off.
+
+`texture_guard` lowers the luma noise map where faint still texture holds across frames, so the
+texture survives the threshold. It only acts with the noise map on. It is on by default, and
+`texture_guard=False` turns it off.
 
 `sigma_scale` keeps the per-scene noise measurement and nudges it, which is almost
 always what you actually want.

@@ -94,6 +94,19 @@ def test_nl4d_declares_frame_spectrum_as_a_keyword():
     assert parameter.default is None
 
 
+def test_nl4d_forwards_texture_guard_as_a_bool(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", texture_guard=False)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"texture_guard": False}
+
+
+def test_nl4d_declares_texture_guard_as_a_keyword():
+    parameter = inspect.signature(Nl4d).parameters["texture_guard"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+
+
 def test_nl4d_forwards_pooled_threshold_as_a_bool(fake, monkeypatch):
     monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
     Nl4d("clip", pooled_threshold=False)

@@ -73,6 +73,11 @@ pub struct Nl4dParams {
     ///
     /// It evens out grain that pulses from frame to frame. On by default.
     pub frame_spectrum: bool,
+    /// Lowers each luma noise map cell to the level that keeps most of its faint still texture.
+    ///
+    /// It looks for patterns that hold across the frames around the centre and keeps all but 5% of
+    /// their energy above the threshold. It only acts with the noise map on. On by default.
+    pub texture_guard: bool,
     /// Judges each transform coefficient together with its frequency neighbours instead of alone.
     ///
     /// Faint texture spreads over several neighbouring frequencies, so it survives where each
@@ -114,6 +119,7 @@ impl Default for Nl4dParams {
             field_lambda: DEFAULT_FIELD_LAMBDA,
             noise_map: true,
             frame_spectrum: true,
+            texture_guard: true,
             pooled_threshold: true,
             grain_data: false,
         }
@@ -223,6 +229,12 @@ mod tests {
     fn the_frame_spectrum_is_on_by_default() {
         let params = Nl4dParams::default();
         assert!(params.frame_spectrum);
+    }
+
+    #[test]
+    fn the_texture_guard_is_on_by_default() {
+        let params = Nl4dParams::default();
+        assert!(params.texture_guard);
     }
 
     #[test]

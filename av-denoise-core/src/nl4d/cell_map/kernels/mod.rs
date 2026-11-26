@@ -1,6 +1,11 @@
+mod guard;
+
 use cubecl::prelude::*;
 
-use super::fields::{
+use self::guard::{LagPaths, texture_cap};
+use crate::collab::geometry::CELL_SIZE;
+use crate::collab::kernels::fused::{PatchColour, luma_curve_ratio, patch_colour, raw_sigma};
+use crate::nl4d::cell_map::fields::{
     CALIBRATION_TAG,
     CELL_APOOL,
     CELL_CAP,
@@ -32,8 +37,6 @@ use super::fields::{
     READINGS_TAGS,
     SPATIAL_TAG,
 };
-use crate::collab::geometry::CELL_SIZE;
-use crate::collab::kernels::fused::{PatchColour, luma_curve_ratio, patch_colour, raw_sigma};
 use crate::nl4d::kernels::{block_for, clamp_shift};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::kernels::{clear_batch, colour_gain, order_key, resolve_queries, select_result};
@@ -414,6 +417,9 @@ fn table_level(
 /// - `V` is the mean of the valid -1 and +1 lags.
 /// - `W` blends the mean variance of every valid lag with the table level, weighted by their count.
 /// - The spatial terms, consistent flag and colour guides come from the same frames.
+/// - With `guard_on`, the texture cap reads every lag frame along the path its reading took. It
+///   divides by the luma lambda `lambda_ht` and the frame's sigma scale. Without it, the cap is
+///   NaN.
 ///
 /// A consistent calm cell keys its valid lags under tags 0 to 3 of the readings batch, and a calm
 /// cell keys `V / A_pool` under tag 4. Every other key slot is `UNTAGGED`.
@@ -444,6 +450,8 @@ pub fn cell_map_readings(
     lag_neighbours: u32,
     colour_scale: f32,
     colour_on: u32,
+    guard_on: u32,
+    lambda_ht: f32,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] mv_stride: u32,
@@ -477,7 +485,13 @@ pub fn cell_map_readings(
         let (centre_mean, centre_fit) =
             centre_reading(ring_scalar, centre_slot, origin_x, origin_y, width, height);
 
-        let mut variances = Array::<f32>::new(LAG_COUNT as usize);
+        let mut paths = LagPaths {
+            slots: Array::<u32>::new(LAG_COUNT as usize),
+            shift_x: Array::<i32>::new(LAG_COUNT as usize),
+            shift_y: Array::<i32>::new(LAG_COUNT as usize),
+            means: Array::<f32>::new(LAG_COUNT as usize),
+            variances: Array::<f32>::new(LAG_COUNT as usize),
+        };
         let mut passed = Array::<bool>::new(LAG_COUNT as usize);
         let mut pool_sum = centre_fit;
         let mut pool_count = 1.0f32;
@@ -497,6 +511,10 @@ pub fn cell_map_readings(
             let neighbour = (lag_neighbours >> (lag * LAG_BITS)) & NO_NEIGHBOUR;
             let mut variance = no_value();
             let mut ok = false;
+            paths.slots[lag as usize] = 0u32;
+            paths.shift_x[lag as usize] = 0i32;
+            paths.shift_y[lag as usize] = 0i32;
+            paths.means[lag as usize] = 0.0f32;
 
             if neighbour != NO_NEIGHBOUR {
                 let slot = neighbour_slots[neighbour as usize];
@@ -531,6 +549,10 @@ pub fn cell_map_readings(
 
                 variance = lag_variance;
                 ok = passes_gate(mean, lag_variance);
+                paths.slots[lag as usize] = slot;
+                paths.shift_x[lag as usize] = path_dx;
+                paths.shift_y[lag as usize] = path_dy;
+                paths.means[lag as usize] = mean;
                 pool_sum += aligned_fit;
                 pool_count += 1.0f32;
 
@@ -563,7 +585,7 @@ pub fn cell_map_readings(
                 }
             }
 
-            variances[lag as usize] = variance;
+            paths.variances[lag as usize] = variance;
             passed[lag as usize] = ok;
             cells[(base + CELL_E + lag) as usize] = variance;
             cells[(base + CELL_OK + lag) as usize] = select(ok, 1.0f32, 0.0f32);
@@ -608,7 +630,27 @@ pub fn cell_map_readings(
         cells[(base + CELL_LUMA) as usize] = centre_mean;
         cells[(base + CELL_CB) as usize] = cb;
         cells[(base + CELL_CR) as usize] = cr;
-        cells[(base + CELL_CAP) as usize] = missing;
+
+        let mut cap = missing;
+        if guard_on != 0u32 {
+            // The filter multiplies a map level by the sigma scale, so the cap divides it out.
+            let scale_usable = sigma_scale > 0.0f32 && !sigma_scale.is_nan() && !sigma_scale.is_inf();
+            let usable_scale = select(scale_usable, sigma_scale, 1.0f32);
+            let threshold_scale = lambda_ht * usable_scale;
+            cap = texture_cap(
+                ring_scalar,
+                centre_slot,
+                origin_x,
+                origin_y,
+                &paths,
+                level,
+                threshold_scale,
+                width,
+                height,
+            );
+        }
+
+        cells[(base + CELL_CAP) as usize] = cap;
 
         for lag in 0..LAG_COUNT {
             cells[(base + CELL_P + lag) as usize] = missing;
@@ -617,7 +659,7 @@ pub fn cell_map_readings(
         let key_base = cell * KEYS_PER_CELL;
         for lag in 0..LAG_COUNT {
             let keyed = consistent && passed[lag as usize];
-            let key = order_key(variances[lag as usize]);
+            let key = order_key(paths.variances[lag as usize]);
             keys[(key_base + lag) as usize] = select(keyed, key, 0u32);
             tags[(key_base + lag) as usize] = select(keyed, lag, UNTAGGED);
         }

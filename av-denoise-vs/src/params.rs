@@ -150,6 +150,7 @@ pub struct RawParams {
     pub refine: Option<i64>,
     pub noise_map: Option<bool>,
     pub frame_spectrum: Option<bool>,
+    pub texture_guard: Option<bool>,
     pub pooled_threshold: Option<bool>,
     /// The kernel tuning mode, `auto`, `cached` or `off`.
     ///
@@ -218,6 +219,7 @@ fn reject_mismatched_params(
         ("refine", raw.refine.is_some()),
         ("noise_map", raw.noise_map.is_some()),
         ("frame_spectrum", raw.frame_spectrum.is_some()),
+        ("texture_guard", raw.texture_guard.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
     ];
 
@@ -483,6 +485,10 @@ pub fn plane_options_from(
                 frame_spectrum: match raw.frame_spectrum {
                     Some(enabled) => enabled,
                     None => Nl4dOptions::default().frame_spectrum,
+                },
+                texture_guard: match raw.texture_guard {
+                    Some(enabled) => enabled,
+                    None => Nl4dOptions::default().texture_guard,
                 },
                 pooled_threshold: match raw.pooled_threshold {
                     Some(enabled) => enabled,
