@@ -130,6 +130,29 @@ fn sigma_scale_still_scales_strength_with_the_noise_map_on() {
     );
 }
 
+/// The ramp params with the sigma pinned at 4 code values.
+fn pinned_params(noise_map: bool) -> Nl4dParams {
+    let mut params = ramp_params(ChannelMode::Luma, noise_map, 1.0);
+    let hq = params.nlm.hq.as_mut().expect("the ramp params run HQ");
+    hq.sigma_override = Some(4.0 / 255.0);
+
+    params
+}
+
+#[test]
+fn a_pinned_sigma_gives_the_same_output_with_the_noise_map_on_and_off() {
+    let frames = ramp_clip(1);
+
+    let map_on_params = pinned_params(true);
+    let map_on = denoise_clip(map_on_params, &frames);
+
+    let map_off_params = pinned_params(false);
+    let map_off = denoise_clip(map_off_params, &frames);
+
+    assert_eq!(map_on.outputs, map_off.outputs);
+    assert!(!map_on.cell_map_built, "a pinned-sigma denoiser built a cell map");
+}
+
 #[test]
 fn a_chroma_denoiser_never_builds_a_curve() {
     let frames = ramp_clip(2);

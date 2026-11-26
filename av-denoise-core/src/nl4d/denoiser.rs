@@ -44,6 +44,14 @@ pub(crate) struct CompletedRegion {
     pub next: Option<u32>,
 }
 
+/// The luma noise map the filter reads.
+pub(super) enum LumaNoiseMap {
+    /// The per-cell map, built when the luma filter applies the noise map to a measured noise.
+    Cells(Box<CellMap>),
+    /// A map with no value in any cell.
+    Empty(Handle),
+}
+
 /// How the current stream began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamStart {
@@ -98,10 +106,7 @@ pub struct Nl4dDenoiser {
     pub(super) dct_profile_buf: Handle,
     /// The aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
     pub(super) kaiser_buf: Handle,
-    /// The luma noise map the filter reads without a cell map, with no value in any cell.
-    pub(super) noise_map_buf: Handle,
-    /// The per-cell luma noise map, present only when the luma filter applies the noise map.
-    pub(super) cell_map: Option<CellMap>,
+    pub(super) luma_map: LumaNoiseMap,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     ///
     /// A pass contributes to every frame in the ring, so a frame's region stays live for as long
@@ -300,13 +305,16 @@ impl Nl4dDenoiser {
         let kaiser_taps = kaiser_window(params.kaiser_beta);
         let kaiser_bytes = f32::as_bytes(&kaiser_taps);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
-        let noise_map_buf = nan_cell_map(client, width, height);
 
-        let cell_map = if apply_noise_map {
-            let built = CellMap::new(client, width, height);
-            Some(built)
+        // A pinned sigma measures no noise, so the luma threshold follows the pin.
+        let measures_noise = front.reading_history().is_some();
+        let luma_map = if apply_noise_map && measures_noise {
+            let cell_map = CellMap::new(client, width, height);
+            let boxed = Box::new(cell_map);
+            LumaNoiseMap::Cells(boxed)
         } else {
-            None
+            let empty = nan_cell_map(client, width, height);
+            LumaNoiseMap::Empty(empty)
         };
 
         // `client.empty` memory is not zeroed, so a stream's first pass zeroes the whole ring.
@@ -366,8 +374,7 @@ impl Nl4dDenoiser {
             group_weight,
             dct_profile_buf,
             kaiser_buf,
-            noise_map_buf,
-            cell_map,
+            luma_map,
             accum,
             wsum,
             zeroed_regions: vec![false; ring_frames as usize],
@@ -694,16 +701,18 @@ impl Nl4dDenoiser {
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn has_cell_map(&self) -> bool {
-        self.cell_map.is_some()
+        matches!(self.luma_map, LumaNoiseMap::Cells(_))
     }
 
     /// Reads back the map the filter binds without a cell map.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
+        let LumaNoiseMap::Empty(empty) = &self.luma_map else {
+            panic!("the denoiser built a cell map");
+        };
+
         let client = self.front.compute_client();
-        let bytes = client
-            .read_one(self.noise_map_buf.clone())
-            .expect("readback failed");
+        let bytes = client.read_one(empty.clone()).expect("readback failed");
 
         f32::from_bytes(&bytes).to_vec()
     }
@@ -711,7 +720,9 @@ impl Nl4dDenoiser {
     /// Drops the cell map, so the filter reads the noise curve and colour gains alone.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn drop_cell_map_for_test(&mut self) {
-        self.cell_map = None;
+        let client = self.front.compute_client();
+        let empty = nan_cell_map(client, self.width, self.height);
+        self.luma_map = LumaNoiseMap::Empty(empty);
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

@@ -5,7 +5,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::cell_map::CellMap;
-use super::denoiser::{AccumClear, Nl4dDenoiser, accumulator_lens};
+use super::denoiser::{AccumClear, LumaNoiseMap, Nl4dDenoiser, accumulator_lens};
 use super::nl4d_pool_ratio;
 use super::snapshot::LastFields;
 use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
@@ -103,12 +103,12 @@ impl Nl4dDenoiser {
         self.passes_run += 1;
 
         let guard_lambda = self.texture_guard.then_some(self.lambda_ht);
-        let noise_map = match self.cell_map.as_ref() {
-            Some(cell_map) => {
+        let noise_map = match &self.luma_map {
+            LumaNoiseMap::Cells(cell_map) => {
                 let colour = colour.as_ref();
                 queue_cell_map(&client, &mut self.front, cell_map, view, colour, guard_lambda)
             },
-            None => self.noise_map_buf.clone(),
+            LumaNoiseMap::Empty(empty) => empty.clone(),
         };
 
         let mv_field = view.mv_field.clone();

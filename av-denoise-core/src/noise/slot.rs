@@ -92,8 +92,7 @@ impl NoiseState {
     /// Queues the band rms of the flattest quarter of the luma cells of the frame in `slot` of
     /// `input`, into the band words of the slot's reading, returning how many launches that took.
     ///
-    /// [Self::queue_stats] and [Self::queue_spatial_stats] run it right after the Immerkær estimate.
-    /// That is the cell transform, the spectrum batch and the finish, 5 launches. A state with the
+    /// It runs the cell transform, the spectrum batch and the finish in 5 launches. A state with the
     /// frame spectrum off, which every chroma state is, or one that holds fixed values queues
     /// nothing.
     pub(crate) fn queue_spectrum(&self, input: &Handle, slot: u32) -> u32 {

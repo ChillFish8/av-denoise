@@ -62,8 +62,8 @@ pub struct Nl4dParams {
     /// `1.0`, and `0.0` turns the stage off in the denoiser's own searches. The camera model fit
     /// keeps its stage at `1.0`.
     pub field_lambda: f32,
-    /// Scales the luma threshold by how noisy each brightness level and colour is in the current
-    /// frame.
+    /// Sets the luma threshold from a per-8x8-cell noise level read from the frames around each
+    /// frame, capped where a faint texture persists.
     ///
     /// On by default. Turning it off also turns off the luma colour gains. Chroma thresholds
     /// always follow each plane's colour grain.

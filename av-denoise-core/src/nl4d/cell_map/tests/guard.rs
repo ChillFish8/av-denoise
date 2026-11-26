@@ -388,6 +388,68 @@ fn the_guard_reads_the_table_where_texture_inflates_w() {
     assert!(moved_share >= 0.3, "the lower level moves {moved_share} of caps");
 }
 
+/// The table level of the strong-weave fixture, in codes, well over its grain's `W`.
+const HIGH_TABLE: f32 = 5.0;
+
+/// Five frames of a strong weave over flat grey under fresh white noise each.
+fn strong_weave_frames(seed: u32) -> Vec<Vec<f32>> {
+    (0..5)
+        .map(|frame| {
+            noisy_frame(SIDE, SIDE, GRAIN_SIGMA, seed * 16 + frame, |x, y| {
+                let pattern = weave_pattern(x, y, STRONG_COEFFICIENT);
+                128.0 + pattern
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_guard_reads_w_where_the_table_sits_above_it() {
+    let frames = strong_weave_frames(11000);
+    let mut fixture = window(SIDE, SIDE, frames, HIGH_TABLE);
+    fixture.guard_lambda = Some(luma_lambda());
+    let run = fresh_map(&fixture);
+    let cell_caps = caps(&run.readings);
+    let lambda = luma_lambda();
+    let threshold_scale = f64::from(lambda);
+    let table = f64::from(HIGH_TABLE);
+    let slots = [0usize, 1, 3, 4];
+
+    let mut below = 0;
+    let mut moved = 0;
+    for (cell, &cap) in cell_caps.iter().enumerate() {
+        let centre = cell_block(&fixture.frames[2], cell);
+        let others: Vec<[f64; 64]> = slots
+            .iter()
+            .map(|&slot| cell_block(&fixture.frames[slot], cell))
+            .collect();
+        let level_word = run.readings.cells[cell * CELL_FIELDS as usize + CELL_W as usize];
+        let level = f64::from(level_word);
+        let guard_level = level.min(table);
+        let expected = host_cap(&centre, &others, guard_level, threshold_scale);
+        assert_close("cap at the lower level", cell, cap, expected);
+
+        if level < 0.8 * table {
+            below += 1;
+        }
+
+        let table_cap = host_cap(&centre, &others, table, threshold_scale);
+        let same = table_cap == expected || (table_cap.is_nan() && expected.is_nan());
+        if !same {
+            moved += 1;
+        }
+    }
+
+    let cell_count = cell_caps.len() as f32;
+    let below_share = below as f32 / cell_count;
+    let moved_share = moved as f32 / cell_count;
+    assert!(
+        below_share >= 0.9,
+        "W sits 20% under the table in {below_share} of cells"
+    );
+    assert!(moved_share >= 0.3, "the lower level moves {moved_share} of caps");
+}
+
 #[test]
 fn guard_off_leaves_the_map_at_m4() {
     let frames = weave_frames(5000);

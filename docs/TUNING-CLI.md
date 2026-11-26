@@ -59,9 +59,9 @@ default) is the shipped calibration and smooths the tracked field, more strongly
 grows. Raise it further on noisy or flat content where vectors wander, at the cost of following
 small objects less closely. `0` turns the smoothing off and leaves the tracked field as it is.
 
-**`--no-noise-map` turns off the luma noise map.** The noise map is on by default. It scales the
-luma threshold by how noisy each brightness level and colour is, filtering noisy ones harder and
-clean ones more lightly. Turning it off also turns off the luma colour gains. Chroma thresholds
+**`--no-noise-map` turns off the luma noise map.** The noise map is on by default. It sets the
+luma threshold from a per-8x8-cell noise level read from the frames around each frame, capped where
+a faint texture persists. Turning it off also turns off the luma colour gains. Chroma thresholds
 always follow each plane's colour grain.
 
 **`--no-frame-spectrum` turns off the frame spectrum.** It is on by default. It raises the luma

@@ -108,8 +108,8 @@ Dropping it is the fastest way to speed a run up.
 `refine` is the half-width of the window searched around each neighbour frame's
 motion-predicted position. Raise it when motion tracking lands close but not exact.
 
-`noise_map` scales the luma threshold by how noisy each brightness level is, filtering noisy
-levels harder and clean ones more lightly. It is on by default, and `noise_map=False` turns it off.
+`noise_map` sets the luma threshold from a per-8x8-cell noise level read from the frames around
+each frame, capped where a faint texture persists. It is on by default, and `noise_map=False` turns it off.
 
 `frame_spectrum` raises the luma threshold per frequency band on frames whose grain is stronger
 than their neighbours', which evens out grain that pulses from frame to frame. It is on by default,
