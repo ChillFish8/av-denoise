@@ -1,10 +1,12 @@
+mod finish;
+mod map_reference;
 mod readings;
 mod reference;
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{CellMap, MotionGrid, ReadingsInputs};
+use super::{CellMap, MotionGrid, ReadingsInputs, present_lags};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS, COLOUR_HUE_BINS, ColourGainInputs};
 use crate::noise::{DerivedValues, NOISE_CURVE_BINS};
 use crate::tune::tests::fixtures::upload;
@@ -121,7 +123,6 @@ pub(super) struct Readings {
     pub(super) cells: Vec<f32>,
     pub(super) keys: Vec<u32>,
     pub(super) tags: Vec<u32>,
-    pub(super) state: Vec<f32>,
 }
 
 /// A five-frame window centred on slot 2, with every lag present and every vector zero.
@@ -167,7 +168,7 @@ fn unit_uniform(value: u64) -> f64 {
 }
 
 /// A unit Gaussian sample, independent across every `index` and `seed`.
-fn gaussian(index: u32, seed: u32) -> f32 {
+pub(super) fn gaussian(index: u32, seed: u32) -> f32 {
     let high = u64::from(seed) << 32;
     let low = u64::from(index);
     let key = (high | low) * 2;
@@ -294,8 +295,43 @@ fn colour_inputs(client: &Client, colour: Option<&FixtureColour>) -> ColourGainI
     }
 }
 
+/// What each step of one map run writes, read back after that step.
+pub(super) struct MapRun {
+    pub(super) readings: Readings,
+    /// The cells once the pool step has written its pooled lags.
+    pub(super) pooled: Vec<f32>,
+    pub(super) pool_keys: Vec<u32>,
+    pub(super) pool_tags: Vec<u32>,
+    pub(super) map: Vec<f32>,
+}
+
+/// Queues the readings, pool and finish steps of `fixture` on `cell_map`, reading back after each.
+pub(super) fn gpu_map(client: &Client, cell_map: &CellMap, fixture: &Fixture, guard_on: bool) -> MapRun {
+    let readings = gpu_readings(client, cell_map, fixture);
+
+    cell_map.queue_pool(client);
+
+    let pool_batch = cell_map.pool_batch();
+    let pooled = read_f32(client, cell_map.cells());
+    let pool_keys = read_u32(client, pool_batch.keys());
+    let pool_tags = read_u32(client, pool_batch.tags());
+
+    let lag_frames = present_lags(fixture.lag_neighbours);
+    cell_map.queue_finish(client, lag_frames, guard_on);
+
+    let map = read_f32(client, cell_map.map_handle());
+
+    MapRun {
+        readings,
+        pooled,
+        pool_keys,
+        pool_tags,
+        map,
+    }
+}
+
 /// Queues one readings launch of `fixture` on `cell_map` and reads back what it wrote.
-pub(super) fn gpu_readings(client: &Client, cell_map: &mut CellMap, fixture: &Fixture) -> Readings {
+pub(super) fn gpu_readings(client: &Client, cell_map: &CellMap, fixture: &Fixture) -> Readings {
     let ring_values = fixture.frames.concat();
     let ring = upload(client, &ring_values);
     let mv_field = upload_vectors(client, fixture);
@@ -334,12 +370,6 @@ pub(super) fn gpu_readings(client: &Client, cell_map: &mut CellMap, fixture: &Fi
     let cells = read_f32(client, cell_map.cells());
     let keys = read_u32(client, batch.keys());
     let tags = read_u32(client, batch.tags());
-    let state = read_f32(client, cell_map.state());
 
-    Readings {
-        cells,
-        keys,
-        tags,
-        state,
-    }
+    Readings { cells, keys, tags }
 }

@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::cell_map::CellMap;
 use super::grain::{GrainChunk, GrainExport, GrainGeometry, GrainParts, MeasuredPlanes, PassSources};
 use super::params::Nl4dParams;
 use super::snapshot::{LastFields, MotionSnapshot, read_snapshot};
@@ -95,8 +96,10 @@ pub struct Nl4dDenoiser {
     pub(super) dct_profile_buf: Handle,
     /// The aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
     pub(super) kaiser_buf: Handle,
-    /// The luma noise map the filter reads, with no value in any cell.
+    /// The luma noise map the filter reads without a cell map, with no value in any cell.
     pub(super) noise_map_buf: Handle,
+    /// The per-cell luma noise map, present only when the luma filter applies the noise map.
+    pub(super) cell_map: Option<CellMap>,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     ///
     /// A pass contributes to every frame in the ring, so a frame's region stays live for as long
@@ -297,6 +300,13 @@ impl Nl4dDenoiser {
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
         let noise_map_buf = nan_cell_map(client, width, height);
 
+        let cell_map = if apply_noise_map {
+            let built = CellMap::new(client, width, height);
+            Some(built)
+        } else {
+            None
+        };
+
         // `client.empty` memory is not zeroed, so a stream's first pass zeroes the whole ring.
         let ring_frames = 1 + 2 * params.temporal_radius;
         let (accum_len, wsum_len) = accumulator_lens(pixels, channel_count, ring_frames);
@@ -354,6 +364,7 @@ impl Nl4dDenoiser {
             dct_profile_buf,
             kaiser_buf,
             noise_map_buf,
+            cell_map,
             accum,
             wsum,
             zeroed_regions: vec![false; ring_frames as usize],
@@ -676,6 +687,28 @@ impl Nl4dDenoiser {
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn front_for_test(&self) -> &NlmDenoiser {
         &self.front
+    }
+
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn has_cell_map(&self) -> bool {
+        self.cell_map.is_some()
+    }
+
+    /// Reads back the map the filter binds without a cell map.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
+        let client = self.front.compute_client();
+        let bytes = client
+            .read_one(self.noise_map_buf.clone())
+            .expect("readback failed");
+
+        f32::from_bytes(&bytes).to_vec()
+    }
+
+    /// Drops the cell map, so the filter reads the noise curve and colour gains alone.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn drop_cell_map_for_test(&mut self) {
+        self.cell_map = None;
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

@@ -1,9 +1,8 @@
 use cubecl::prelude::*;
 
 use super::fields::{
-    CELL_A,
+    CALIBRATION_TAG,
     CELL_APOOL,
-    CELL_CALM,
     CELL_CAP,
     CELL_CB,
     CELL_CC,
@@ -12,7 +11,6 @@ use super::fields::{
     CELL_EFIRST,
     CELL_FIELDS,
     CELL_LUMA,
-    CELL_N,
     CELL_OK,
     CELL_P,
     CELL_TEX,
@@ -23,20 +21,27 @@ use super::fields::{
     LAG_COUNT,
     LAG_NEXT,
     LAG_PREVIOUS,
+    MINIMUM_TAG,
     NO_NEIGHBOUR,
-    READING_CAP,
+    POOL_KEYS_PER_CELL,
+    POOL_MIN_COUNT,
+    POOL_QUERIES,
+    POOL_TAGS,
+    READINGS_MIN_COUNT,
     READINGS_QUERIES,
     READINGS_TAGS,
     SPATIAL_TAG,
-    STATE_FIELDS,
 };
 use crate::collab::geometry::CELL_SIZE;
 use crate::collab::kernels::fused::{PatchColour, luma_curve_ratio, patch_colour, raw_sigma};
 use crate::nl4d::kernels::{block_for, clamp_shift};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
-use crate::noise::kernels::{clear_batch, colour_gain, order_key};
-use crate::noise::select::UNTAGGED;
+use crate::noise::kernels::{clear_batch, colour_gain, order_key, resolve_queries, select_result};
+use crate::noise::select::{SELECT_CUBE_THREADS, SELECT_SLOT_WORDS, UNTAGGED};
 use crate::noise::{DERIVED_CURVE_VALID, DERIVED_SIGMA, DERIVED_SIGMA_SCALE};
+
+/// Threads in one cube of the pool and finish launches, one cell each.
+pub(crate) const MAP_THREADS: u32 = SELECT_CUBE_THREADS;
 
 /// The 8-bit scale of a normalised sample.
 const CODE_RANGE: f32 = 255.0;
@@ -86,6 +91,24 @@ const GRID_SIDE: u32 = CELL_SIZE / 2;
 
 /// The neighbour pairs across a cell's grid of 2x2 means.
 const GRID_PAIRS: f32 = (2 * GRID_SIDE * (GRID_SIDE - 1)) as f32;
+
+/// How far apart two cells' luma guides may sit before their pooling weight falls, in codes.
+const POOL_LUMA_SPREAD: f32 = 6.0;
+
+/// How far apart two cells' Cb or Cr guides may sit before their pooling weight falls, in codes.
+const POOL_CHROMA_SPREAD: f32 = 3.0;
+
+/// The summed weight a pooled lag must pass to hold a value.
+const POOL_WEIGHT_MIN: f32 = 0.5;
+
+/// The lag factor a frame with too few consistent cells uses.
+const MINIMUM_DEFAULT: f32 = 0.85;
+
+/// The share by which `A_pool` must pass the lag level for a cell to be structured.
+const SPATIAL_SHARE: f32 = 0.5;
+
+/// The lag cap at or below which a structured cell keeps `W`.
+const LAG_CAP_FLOOR: f32 = 0.02;
 
 /// A quiet NaN, which marks a field with no value.
 const NAN_BITS: u32 = 0x7FC0_0000;
@@ -388,19 +411,17 @@ fn table_level(
 /// - Each lag of offset -2, -1, +1 and +2 with a frame reads the cell's noise variance and mean
 ///   gate. It follows its block's vector when that halves the raw residual, else it reads along
 ///   zero.
-/// - `V` is the mean of the valid -1 and +1 lags. The history in `state` adds its count to `n` and
-///   its running mean to `W`, which blends them with the table level.
-/// - The spatial terms, calm flags and colour guides come from the same frames.
+/// - `V` is the mean of the valid -1 and +1 lags.
+/// - `W` blends the mean variance of every valid lag with the table level, weighted by their count.
+/// - The spatial terms, consistent flag and colour guides come from the same frames.
 ///
 /// A consistent calm cell keys its valid lags under tags 0 to 3 of the readings batch, and a calm
-/// cell keys `V / A_pool` under tag 4. Every other key slot is `UNTAGGED`. A cell that followed a
-/// moving vector to the -1 frame reads without its history and leaves its count at 0. Every other
-/// cell's history then takes the new reading.
+/// cell keys `V / A_pool` under tag 4. Every other key slot is `UNTAGGED`.
 ///
 /// `lag_neighbours` packs the neighbour index of each lag into one byte, with
-/// [NO_NEIGHBOUR](super::fields::NO_NEIGHBOUR) for a lag with no frame. `stream_start` zeroes the
-/// history before it is read. Every thread also clears its grid-stride share of the batch's
-/// histogram and state. A partial edge cell reads its last row and column again.
+/// [NO_NEIGHBOUR](super::fields::NO_NEIGHBOUR) for a lag with no frame. Every thread also clears
+/// its grid-stride share of the batch's histogram and state. A partial edge cell reads its last
+/// row and column again.
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
@@ -414,7 +435,6 @@ pub fn cell_map_readings(
     noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
-    state: &mut [f32],
     cells: &mut [f32],
     keys: &mut [u32],
     tags: &mut [u32],
@@ -424,7 +444,6 @@ pub fn cell_map_readings(
     lag_neighbours: u32,
     colour_scale: f32,
     colour_on: u32,
-    stream_start: u32,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] mv_stride: u32,
@@ -463,6 +482,7 @@ pub fn cell_map_readings(
         let mut pool_sum = centre_fit;
         let mut pool_count = 1.0f32;
         let mut valid = 0u32;
+        let mut lag_sum = 0.0f32;
         let mut smallest = f32::MAX.runtime();
         let mut current_sum = 0.0f32;
         let mut current_count = 0.0f32;
@@ -472,7 +492,6 @@ pub fn cell_map_readings(
         let mut previous_present = false;
         let mut previous_variance = 0.0f32;
         let mut next_variance = 0.0f32;
-        let mut moved = false;
 
         for lag in 0..LAG_COUNT {
             let neighbour = (lag_neighbours >> (lag * LAG_BITS)) & NO_NEIGHBOUR;
@@ -517,6 +536,7 @@ pub fn cell_map_readings(
 
                 if ok {
                     valid += 1u32;
+                    lag_sum += lag_variance;
                     smallest = f32::min(smallest, lag_variance);
                 }
 
@@ -536,7 +556,6 @@ pub fn cell_map_readings(
                 if lag == LAG_PREVIOUS {
                     previous_present = true;
                     previous_variance = lag_variance;
-                    moved = follow && (dx != 0i32 || dy != 0i32);
                 }
 
                 if lag == LAG_NEXT {
@@ -557,28 +576,17 @@ pub fn cell_map_readings(
         let flatness = flatness_sum / pair_divisor;
         let pool = pool_sum / pool_count;
 
-        let state_base = cell * STATE_FIELDS;
-        let restart = stream_start != 0u32;
-        let stored_mean = state[state_base as usize];
-        let stored_count = state[(state_base + 1u32) as usize];
-        let history_mean = select(restart, 0.0f32, stored_mean);
-        let forgets = restart || moved;
-        let history_count = select(forgets, 0.0f32, stored_count);
-
-        let reading_cap = comptime!(READING_CAP as f32);
         let current = current_sum / f32::max(current_count, 1.0f32);
-        let count = f32::min(current_count + history_count, reading_cap);
-        let blend_weight = current_count + history_count;
-        let blend_total = current_count * current + history_count * history_mean;
-        let blended = blend_total / f32::max(blend_weight, 1.0f32);
+        let count = valid as f32;
+        let lag_mean = lag_sum / f32::max(count, 1.0f32);
 
         let colour = patch_colour(origin_x, origin_y, colour_scale, colour_on, width);
         let (cb, cr) = cell_chroma(colour_means, &colour);
         let luma = centre_mean / CODE_RANGE;
         let table = table_level(noise, noise_curve, colour_gains, &colour, luma, cb, cr);
-        let level_square = (count * blended + table * table) / (count + 1.0f32);
+        let level_square = (count * lag_mean + table * table) / (count + 1.0f32);
         let blended_level = f32::sqrt(level_square);
-        let level = select(count == 0.0f32, table, blended_level);
+        let level = select(valid == 0u32, table, blended_level);
 
         let derived_sigma = noise[DERIVED_SIGMA as usize];
         let sigma_scale = noise[DERIVED_SIGMA_SCALE as usize];
@@ -586,19 +594,16 @@ pub fn cell_map_readings(
         let sigma_codes = frame_sigma * CODE_RANGE;
         let flat_limit = f32::max(FLAT_SHARE * sigma_codes * sigma_codes, FLAT_FLOOR);
         let texture_ratio = texture / f32::max(first_variance, TEXTURE_FLOOR);
-        let steady = count >= 2.0f32 && has_pairs && flatness <= flat_limit;
+        let steady = current_count >= 2.0f32 && flatness <= flat_limit;
         let calm = steady && texture_ratio <= TEXTURE_SHARE;
         let consistent = calm && valid >= CONSISTENT_LAGS && smallest > 0.0f32;
 
         let missing = no_value();
         cells[(base + CELL_V) as usize] = select(current_count > 0.0f32, current, missing);
-        cells[(base + CELL_N) as usize] = count;
         cells[(base + CELL_W) as usize] = level;
-        cells[(base + CELL_A) as usize] = centre_fit;
         cells[(base + CELL_APOOL) as usize] = pool;
         cells[(base + CELL_TEX) as usize] = select(has_pairs, texture, missing);
         cells[(base + CELL_EFIRST) as usize] = select(has_pairs, first_variance, missing);
-        cells[(base + CELL_CALM) as usize] = select(calm, 1.0f32, 0.0f32);
         cells[(base + CELL_CC) as usize] = select(consistent, 1.0f32, 0.0f32);
         cells[(base + CELL_LUMA) as usize] = centre_mean;
         cells[(base + CELL_CB) as usize] = cb;
@@ -623,11 +628,355 @@ pub fn cell_map_readings(
         let spatial_key = order_key(spatial_ratio);
         keys[(key_base + SPATIAL_TAG) as usize] = select(spatial, spatial_key, 0u32);
         tags[(key_base + SPATIAL_TAG) as usize] = select(spatial, SPATIAL_TAG, UNTAGGED);
+    }
+}
 
-        let raised = f32::min(history_count + 1.0f32, reading_cap);
-        let folded_mean = history_mean + (current - history_mean) / raised;
-        let folds = !moved && current_count > 0.0f32;
-        state[state_base as usize] = select(folds, folded_mean, history_mean);
-        state[(state_base + 1u32) as usize] = select(folds, raised, history_count);
+/// Resolves every query of a queued batch into `out`, in the order of its query table.
+///
+/// Every thread of the cube must call it.
+#[cube]
+fn resolve_batch(
+    histogram: &[i32],
+    state: &[u32],
+    queries: &[u32],
+    tag_ranges: &[u32],
+    out: &mut Shared<[u32]>,
+    #[comptime] tag_count: u32,
+    #[comptime] query_count: u32,
+) {
+    let mut wanted = Shared::<[u32]>::new_slice(query_count as usize);
+
+    if UNIT_POS_X < query_count {
+        wanted[UNIT_POS_X as usize] = UNIT_POS_X;
+    }
+
+    sync_cube();
+
+    resolve_queries(
+        histogram,
+        0u32,
+        state,
+        queries,
+        tag_ranges,
+        &wanted,
+        query_count,
+        2u32,
+        out,
+        tag_count,
+        query_count,
+        MAP_THREADS,
+    );
+}
+
+/// Writes each lag's level to `levels`, its median over the mean of every lag's median.
+///
+/// A lag whose median has too few cells, and every lag when none has a median, gets 1.
+#[cube]
+fn lag_levels(out: &Shared<[u32]>, levels: &mut Array<f32>) {
+    let mut total = 0.0f32;
+    let mut resolved = 0.0f32;
+
+    for lag in 0..LAG_COUNT {
+        let (median, count) = select_result(out, lag);
+        let found = count >= READINGS_MIN_COUNT && median > 0.0f32;
+        let kept = select(found, median, 0.0f32);
+        levels[lag as usize] = kept;
+        total += kept;
+        resolved += select(found, 1.0f32, 0.0f32);
+    }
+
+    let has_mean = resolved > 0.0f32;
+    let mean = total / f32::max(resolved, 1.0f32);
+    let divisor = select(has_mean, mean, 1.0f32);
+
+    for lag in 0..LAG_COUNT {
+        let median = levels[lag as usize];
+        let found = median > 0.0f32;
+        levels[lag as usize] = select(found, median / divisor, 1.0f32);
+    }
+}
+
+/// Adds the weighted lags of the cell at `neighbour_base` to each lag's pooled sum and weight.
+///
+/// The weight falls off with the distance between the cells and with the gaps between their
+/// luma, Cb and Cr guides. A lag that fails its mean gate adds nothing.
+#[cube]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, a guide or an accumulator"
+)]
+fn pool_neighbour(
+    cells: &[f32],
+    neighbour_base: u32,
+    distance_square: f32,
+    luma: f32,
+    cb: f32,
+    cr: f32,
+    levels: &Array<f32>,
+    sums: &mut Array<f32>,
+    weights: &mut Array<f32>,
+) {
+    let neighbour_luma = cells[(neighbour_base + CELL_LUMA) as usize];
+    let neighbour_cb = cells[(neighbour_base + CELL_CB) as usize];
+    let neighbour_cr = cells[(neighbour_base + CELL_CR) as usize];
+    let luma_gap = (neighbour_luma - luma) / POOL_LUMA_SPREAD;
+    let cb_gap = (neighbour_cb - cb) / POOL_CHROMA_SPREAD;
+    let cr_gap = (neighbour_cr - cr) / POOL_CHROMA_SPREAD;
+    let guide_square = luma_gap * luma_gap + cb_gap * cb_gap + cr_gap * cr_gap;
+    let spatial_weight = f32::exp(-0.5f32 * distance_square);
+    let guide_weight = f32::exp(-0.5f32 * guide_square);
+    let weight = spatial_weight * guide_weight;
+
+    for lag in 0..LAG_COUNT {
+        let ok = cells[(neighbour_base + CELL_OK + lag) as usize] != 0.0f32;
+        let variance = cells[(neighbour_base + CELL_E + lag) as usize];
+        let levelled = variance / levels[lag as usize];
+        let lag_weight = select(ok, weight, 0.0f32);
+        let value = select(ok, levelled, 0.0f32);
+        sums[lag as usize] += lag_weight * value;
+        weights[lag as usize] += lag_weight;
+    }
+}
+
+/// Pools each lag of every cell over its 3x3 neighbourhood and keys the pool batch.
+///
+/// Each cube first resolves the readings batch. A lag's level is its frame median over the mean of
+/// the four, and the spatial calibration is the median of `V / A_pool`. A median with fewer than
+/// 200 cells falls back to 1. One thread then takes one cell.
+/// - `A_pool` is scaled by the spatial calibration.
+/// - Each lag's pooled variance is the weighted mean of its levelled readings, kept when the
+///   weights sum above 0.5.
+/// - A consistent cell keys its smallest pooled lag over their mean under tag 0, and `V` over
+///   their mean under tag 1.
+///
+/// Every thread also clears its grid-stride share of the pool batch's histogram and state.
+#[cube(launch_unchecked)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding or a comptime shape"
+)]
+pub fn cell_map_pool(
+    cells: &mut [f32],
+    histogram: &[i32],
+    state: &[u32],
+    queries: &[u32],
+    tag_ranges: &[u32],
+    keys: &mut [u32],
+    tags: &mut [u32],
+    pool_histogram: &mut [i32],
+    pool_state: &mut [u32],
+    #[comptime] width: u32,
+    #[comptime] height: u32,
+) {
+    let stride = CUBE_COUNT_X * CUBE_DIM_X;
+    let cell = ABSOLUTE_POS_X;
+    clear_batch(pool_histogram, pool_state, cell, stride, POOL_TAGS, POOL_QUERIES);
+
+    let out_words = comptime!(READINGS_QUERIES * SELECT_SLOT_WORDS);
+    let mut out = Shared::<[u32]>::new_slice(out_words as usize);
+    resolve_batch(
+        histogram,
+        state,
+        queries,
+        tag_ranges,
+        &mut out,
+        READINGS_TAGS,
+        READINGS_QUERIES,
+    );
+
+    let mut levels = Array::<f32>::new(LAG_COUNT as usize);
+    lag_levels(&out, &mut levels);
+
+    let (spatial_median, spatial_count) = select_result(&out, SPATIAL_TAG);
+    let spatial_found = spatial_count >= READINGS_MIN_COUNT;
+    let spatial_cal = select(spatial_found, spatial_median, 1.0f32);
+
+    let cells_x = comptime!(width.div_ceil(CELL_SIZE));
+    let cells_y = comptime!(height.div_ceil(CELL_SIZE));
+    let cell_count = comptime!(cells_x * cells_y);
+
+    if cell < cell_count {
+        let cell_x = cell % cells_x;
+        let cell_y = cell / cells_x;
+        let base = cell * CELL_FIELDS;
+        let luma = cells[(base + CELL_LUMA) as usize];
+        let cb = cells[(base + CELL_CB) as usize];
+        let cr = cells[(base + CELL_CR) as usize];
+
+        let mut sums = Array::<f32>::new(LAG_COUNT as usize);
+        let mut weights = Array::<f32>::new(LAG_COUNT as usize);
+        for lag in 0..LAG_COUNT {
+            sums[lag as usize] = 0.0f32;
+            weights[lag as usize] = 0.0f32;
+        }
+
+        // Row and column 1 are the cell itself, so the neighbour sits at `row - 1` and `column - 1`.
+        for row in 0..3u32 {
+            let shifted_y = cell_y + row;
+            let inside_y = shifted_y >= 1u32 && shifted_y <= cells_y;
+            let step_y = row as f32 - 1.0f32;
+
+            for column in 0..3u32 {
+                let shifted_x = cell_x + column;
+                let inside_x = shifted_x >= 1u32 && shifted_x <= cells_x;
+                let step_x = column as f32 - 1.0f32;
+
+                if inside_x && inside_y {
+                    let neighbour = (shifted_y - 1u32) * cells_x + shifted_x - 1u32;
+                    let neighbour_base = neighbour * CELL_FIELDS;
+                    let distance_square = step_x * step_x + step_y * step_y;
+                    pool_neighbour(
+                        &*cells,
+                        neighbour_base,
+                        distance_square,
+                        luma,
+                        cb,
+                        cr,
+                        &levels,
+                        &mut sums,
+                        &mut weights,
+                    );
+                }
+            }
+        }
+
+        let missing = no_value();
+        let mut smallest = f32::MAX.runtime();
+        let mut total = 0.0f32;
+        let mut valid = 0u32;
+        for lag in 0..LAG_COUNT {
+            let weight = weights[lag as usize];
+            let pooled_ok = weight > POOL_WEIGHT_MIN;
+            let divisor = f32::max(weight, POOL_WEIGHT_MIN);
+            let pooled = sums[lag as usize] / divisor;
+            cells[(base + CELL_P + lag) as usize] = select(pooled_ok, pooled, missing);
+
+            if pooled_ok {
+                smallest = f32::min(smallest, pooled);
+                total += pooled;
+                valid += 1u32;
+            }
+        }
+
+        let pool = cells[(base + CELL_APOOL) as usize] * spatial_cal;
+        cells[(base + CELL_APOOL) as usize] = pool;
+
+        let has_pooled = valid > 0u32;
+        let mean = total / f32::max(valid as f32, 1.0f32);
+        let divisor = select(has_pooled, mean, 1.0f32);
+        let consistent_cell = cells[(base + CELL_CC) as usize] != 0.0f32;
+        let consistent = consistent_cell && has_pooled && smallest > 0.0f32;
+        let reading = cells[(base + CELL_V) as usize];
+        let calibrated = consistent && !reading.is_nan();
+
+        let key_base = cell * POOL_KEYS_PER_CELL;
+        let minimum_key = order_key(smallest / divisor);
+        let calibration_key = order_key(reading / divisor);
+        keys[(key_base + MINIMUM_TAG) as usize] = select(consistent, minimum_key, 0u32);
+        tags[(key_base + MINIMUM_TAG) as usize] = select(consistent, MINIMUM_TAG, UNTAGGED);
+        keys[(key_base + CALIBRATION_TAG) as usize] = select(calibrated, calibration_key, 0u32);
+        tags[(key_base + CALIBRATION_TAG) as usize] = select(calibrated, CALIBRATION_TAG, UNTAGGED);
+    }
+}
+
+/// Writes every cell's noise level in codes to `map`.
+///
+/// Each cube first resolves the pool batch into the frame's lag factor, the median of
+/// `p_min / p_mean`, and its lag calibration, the median of `V / p_mean`. Each median needs 200
+/// cells. Without them the lag factor is 0.85, or 1 when `lag_frames` is 1, and the lag
+/// calibration is 1. One thread then takes one cell.
+/// - The lag level is the smallest pooled lag over the lag factor times the calibration, or `V`
+///   with no pooled lag.
+/// - A cell is structured when its texture passes 0.3 of its first reading, or its `A_pool`
+///   passes the lag level by more than half.
+/// - A structured cell reads the smaller of `W` and the root of the smaller of its lag level and
+///   `A_pool`. That root falls back to `W` at or below 0.02. Every other cell reads `W`.
+///
+/// `lag_frames` counts the lags that have a frame. With `guard_on`, a cell's texture cap lowers
+/// its level further. A level that is not finite or not above 0 is written as NaN.
+#[cube(launch_unchecked)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding or a comptime shape"
+)]
+pub fn cell_map_finish(
+    cells: &[f32],
+    histogram: &[i32],
+    state: &[u32],
+    queries: &[u32],
+    tag_ranges: &[u32],
+    map: &mut [f32],
+    lag_frames: u32,
+    guard_on: u32,
+    #[comptime] width: u32,
+    #[comptime] height: u32,
+) {
+    let cell = ABSOLUTE_POS_X;
+    let out_words = comptime!(POOL_QUERIES * SELECT_SLOT_WORDS);
+    let mut out = Shared::<[u32]>::new_slice(out_words as usize);
+    resolve_batch(
+        histogram,
+        state,
+        queries,
+        tag_ranges,
+        &mut out,
+        POOL_TAGS,
+        POOL_QUERIES,
+    );
+
+    let (minimum_median, minimum_count) = select_result(&out, MINIMUM_TAG);
+    let (calibration_median, calibration_count) = select_result(&out, CALIBRATION_TAG);
+    let has_minimum = minimum_count >= POOL_MIN_COUNT;
+    let has_calibration = calibration_count >= POOL_MIN_COUNT;
+    let calibration = select(has_calibration, calibration_median, 1.0f32);
+    let single_lag = lag_frames == 1u32;
+    let fallback = select(single_lag, 1.0f32, MINIMUM_DEFAULT);
+
+    let cells_x = comptime!(width.div_ceil(CELL_SIZE));
+    let cells_y = comptime!(height.div_ceil(CELL_SIZE));
+    let cell_count = comptime!(cells_x * cells_y);
+
+    if cell < cell_count {
+        let base = cell * CELL_FIELDS;
+
+        let mut smallest = f32::MAX.runtime();
+        let mut valid = 0u32;
+        for lag in 0..LAG_COUNT {
+            let pooled = cells[(base + CELL_P + lag) as usize];
+
+            if !pooled.is_nan() {
+                smallest = f32::min(smallest, pooled);
+                valid += 1u32;
+            }
+        }
+
+        let minimum = select(has_minimum, minimum_median, fallback);
+        let reading = cells[(base + CELL_V) as usize];
+        let pooled_level = smallest / minimum * calibration;
+        let lag_level = select(valid > 0u32, pooled_level, reading);
+
+        let level = cells[(base + CELL_W) as usize];
+        let pool = cells[(base + CELL_APOOL) as usize];
+        let texture = cells[(base + CELL_TEX) as usize];
+        let first = cells[(base + CELL_EFIRST) as usize];
+        let textured = texture / f32::max(first, TEXTURE_FLOOR) > TEXTURE_SHARE;
+        let spatial = pool - lag_level > SPATIAL_SHARE * lag_level;
+        let structured = textured || spatial;
+
+        let has_lag_level = !lag_level.is_nan();
+        let nearest = f32::min(lag_level, pool);
+        let cap_base = select(has_lag_level, nearest, 0.0f32);
+        let lag_cap = f32::sqrt(cap_base);
+        let cap_level = select(lag_cap > LAG_CAP_FLOOR, lag_cap, level);
+        let structured_level = f32::min(level, cap_level);
+        let measured = select(structured, structured_level, level);
+
+        let cap = cells[(base + CELL_CAP) as usize];
+        let capped = guard_on != 0u32 && !cap.is_nan();
+        let guarded = f32::min(measured, cap);
+        let value = select(capped, guarded, measured);
+        let usable = value > 0.0f32 && !value.is_nan() && !value.is_inf();
+        let missing = no_value();
+        map[cell as usize] = select(usable, value, missing);
     }
 }

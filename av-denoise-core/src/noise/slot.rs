@@ -16,13 +16,7 @@ use super::kernels::{
     spectrum_cells,
 };
 use super::reading::READING_WORDS;
-use super::select::{
-    SELECT_CUBE_THREADS,
-    SELECT_QUERY_WORDS,
-    SELECT_TAG_WORDS,
-    SelectBatch,
-    resolve_cube_threads,
-};
+use super::select::{SELECT_CUBE_THREADS, SelectBatch, batch_args, resolve_cube_threads};
 use super::spatial::{
     NoiseCtx,
     immerkaer_sigma_scale,
@@ -583,14 +577,6 @@ struct BlockArgs {
     flags: BufferArg,
 }
 
-/// The bindings a consumer resolves a select batch through.
-struct BatchArgs {
-    histogram: BufferArg,
-    state: BufferArg,
-    queries: BufferArg,
-    tag_ranges: BufferArg,
-}
-
 /// The bindings block derive clears a select batch through.
 struct ClearArgs {
     histogram: BufferArg,
@@ -604,19 +590,5 @@ fn clear_args(batch: &SelectBatch) -> ClearArgs {
     ClearArgs {
         histogram: bind(batch.histogram(), histogram_len),
         state: bind(batch.state(), state_len),
-    }
-}
-
-fn batch_args(batch: &SelectBatch) -> BatchArgs {
-    let histogram_len = batch.histogram_len() as usize;
-    let state_len = batch.state_len() as usize;
-    let query_words = (batch.query_count() * SELECT_QUERY_WORDS) as usize;
-    let tag_words = (batch.tag_count() * SELECT_TAG_WORDS) as usize;
-
-    BatchArgs {
-        histogram: bind(batch.histogram(), histogram_len),
-        state: bind(batch.state(), state_len),
-        queries: bind(batch.query_table(), query_words),
-        tag_ranges: bind(batch.tag_table(), tag_words),
     }
 }

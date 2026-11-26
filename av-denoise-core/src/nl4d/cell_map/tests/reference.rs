@@ -1,8 +1,6 @@
 use super::{CODE_RANGE, Fixture, FixtureColour, Readings};
 use crate::nl4d::cell_map::fields::{
-    CELL_A,
     CELL_APOOL,
-    CELL_CALM,
     CELL_CAP,
     CELL_CB,
     CELL_CC,
@@ -11,7 +9,6 @@ use crate::nl4d::cell_map::fields::{
     CELL_EFIRST,
     CELL_FIELDS,
     CELL_LUMA,
-    CELL_N,
     CELL_OK,
     CELL_P,
     CELL_TEX,
@@ -23,9 +20,7 @@ use crate::nl4d::cell_map::fields::{
     LAG_NEXT,
     LAG_PREVIOUS,
     NO_NEIGHBOUR,
-    READING_CAP,
     SPATIAL_TAG,
-    STATE_FIELDS,
 };
 use crate::noise::NOISE_CURVE_BINS;
 use crate::noise::colour::{
@@ -50,7 +45,6 @@ struct LagReading {
     aligned_fit: f64,
     pair_fit: f64,
     flatness: f64,
-    moved: bool,
 }
 
 /// The block's mean, and its residual sum of squares after the best-fit plane is removed, over 61.
@@ -194,7 +188,6 @@ fn lag_reading(fixture: &Fixture, centre: &Block, neighbour: usize, cell_x: u32,
         aligned_fit: plane_fit_variance(&other),
         pair_fit: plane_fit_variance(&pair),
         flatness: flatness(&pair),
-        moved: follow && vector != [0, 0],
     }
 }
 
@@ -285,20 +278,14 @@ fn table_level(fixture: &Fixture, luma_codes: f64, cb: f64, cr: f64) -> f64 {
     raw_sigma(fixture) * f64::from(CODE_RANGE) * scale
 }
 
-/// The host's readings of `fixture`, starting from history `prior`, zeroed first when
-/// `stream_start` is set.
-pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool) -> Readings {
+/// The host's readings of `fixture`.
+pub(super) fn host_readings(fixture: &Fixture) -> Readings {
     let cell_count = fixture.cell_count();
     let fields = CELL_FIELDS as usize;
     let slots = KEYS_PER_CELL as usize;
     let mut cells = vec![0.0f32; cell_count * fields];
     let mut keys = vec![0u32; cell_count * slots];
     let mut tags = vec![UNTAGGED; cell_count * slots];
-    let mut state = prior.to_vec();
-
-    if stream_start {
-        state.fill(0.0);
-    }
 
     for cell in 0..cell_count {
         let cell_x = cell as u32 % fixture.cells_x();
@@ -306,7 +293,6 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
         let out = &mut cells[cell * fields..(cell + 1) * fields];
         let cell_keys = &mut keys[cell * slots..(cell + 1) * slots];
         let cell_tags = &mut tags[cell * slots..(cell + 1) * slots];
-        let history = &mut state[cell * STATE_FIELDS as usize..(cell + 1) * STATE_FIELDS as usize];
 
         let centre = read_block(fixture, fixture.centre_slot, cell_x, cell_y, [0, 0]);
         let luma = centre.iter().sum::<f64>() / PIXELS as f64;
@@ -321,7 +307,8 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
 
         let mut pool_sum = centre_fit;
         let mut pool_count = 1.0;
-        let mut valid = 0;
+        let mut valid = 0u32;
+        let mut lag_sum = 0.0;
         let mut smallest = f64::INFINITY;
         for (lag, reading) in readings.iter().enumerate() {
             let Some(reading) = reading else {
@@ -337,6 +324,7 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
 
             if reading.ok {
                 valid += 1;
+                lag_sum += reading.variance;
                 smallest = smallest.min(reading.variance);
             }
         }
@@ -370,22 +358,16 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
         let texture = texture_sum / f64::max(pair_count, 1.0);
         let pair_flatness = flatness_sum / f64::max(pair_count, 1.0);
 
-        let moved = previous.is_some_and(|reading| reading.moved);
-        let history_mean = f64::from(history[0]);
-        let stored_count = f64::from(history[1]);
-        let history_count = if moved { 0.0 } else { stored_count };
         let current = current_sum / f64::max(current_count, 1.0);
-        let count = f64::min(current_count + history_count, f64::from(READING_CAP));
-        let blended_weight = current_count + history_count;
-        let blended_total = current_count * current + history_count * history_mean;
-        let blended = blended_total / blended_weight.max(1.0);
+        let count = f64::from(valid);
+        let lag_mean = lag_sum / count.max(1.0);
 
         let (cb, cr) = cell_chroma(fixture, cell_x, cell_y);
         let table = table_level(fixture, luma, cb, cr);
-        let level = if count == 0.0 {
+        let level = if valid == 0 {
             table
         } else {
-            let numerator = count * blended + table * table;
+            let numerator = count * lag_mean + table * table;
             (numerator / (count + 1.0)).sqrt()
         };
 
@@ -394,7 +376,7 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
         let first_variance = first.map(|reading| reading.variance);
         let texture_ratio = first_variance.map(|variance| texture / variance.max(1.0e-4));
         let textured = texture_ratio.is_none_or(|ratio| ratio > 0.3);
-        let calm = count >= 2.0 && pair_flatness <= flat_limit && !textured;
+        let calm = current_count >= 2.0 && pair_flatness <= flat_limit && !textured;
         let consistent = calm && valid >= 3 && smallest > 0.0;
         let pool = pool_sum / pool_count;
 
@@ -403,13 +385,10 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
         } else {
             f32::NAN
         };
-        out[CELL_N as usize] = count as f32;
         out[CELL_W as usize] = level as f32;
-        out[CELL_A as usize] = centre_fit as f32;
         out[CELL_APOOL as usize] = pool as f32;
         out[CELL_TEX as usize] = if has_pairs { texture as f32 } else { f32::NAN };
         out[CELL_EFIRST as usize] = first_variance.map_or(f32::NAN, |variance| variance as f32);
-        out[CELL_CALM as usize] = if calm { 1.0 } else { 0.0 };
         out[CELL_CC as usize] = if consistent { 1.0 } else { 0.0 };
         out[CELL_LUMA as usize] = luma as f32;
         out[CELL_CB as usize] = cb as f32;
@@ -437,21 +416,7 @@ pub(super) fn host_readings(fixture: &Fixture, prior: &[f32], stream_start: bool
             cell_keys[SPATIAL_TAG as usize] = order_key_host(ratio);
             cell_tags[SPATIAL_TAG as usize] = SPATIAL_TAG;
         }
-
-        if moved {
-            history[1] = 0.0;
-        } else if current_count > 0.0 {
-            let raised = f64::min(history_count + 1.0, f64::from(READING_CAP));
-            let weight = 1.0 / raised;
-            history[0] = (history_mean + (current - history_mean) * weight) as f32;
-            history[1] = raised as f32;
-        }
     }
 
-    Readings {
-        cells,
-        keys,
-        tags,
-        state,
-    }
+    Readings { cells, keys, tags }
 }

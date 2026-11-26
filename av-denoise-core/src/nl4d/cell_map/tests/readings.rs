@@ -12,23 +12,21 @@ use super::{
     window,
 };
 use crate::nl4d::cell_map::fields::{
-    CELL_CALM,
     CELL_CC,
     CELL_E,
     CELL_FIELDS,
     CELL_LUMA,
-    CELL_N,
     CELL_OK,
     CELL_V,
     CELL_W,
     LAG_COUNT,
     LAG_NEXT,
     LAG_PREVIOUS,
-    STATE_FIELDS,
+    SPATIAL_TAG,
 };
 use crate::nl4d::cell_map::{CellMap, lag_neighbours};
 use crate::noise::NOISE_CURVE_BINS;
-use crate::noise::select::{UNTAGGED, key_value_host};
+use crate::noise::select::key_value_host;
 use crate::tune::tests::runtime::test_client;
 
 const SIDE: u32 = 128;
@@ -38,8 +36,8 @@ const NOISE_VARIANCE: f32 = SIGMA_CODES * SIGMA_CODES;
 /// The neighbour index of slot 3, the +1 frame, in a centred window.
 const NEXT_NEIGHBOUR: usize = 2;
 
-/// The neighbour index of slot 1, the -1 frame, in a centred window.
-const PREVIOUS_NEIGHBOUR: usize = 1;
+/// The lag index of offset +2.
+const LAG_AFTER_NEXT: u32 = LAG_NEXT + 1;
 
 /// The shift of a moved frame, in pixels.
 const SHIFT: i32 = 3;
@@ -51,14 +49,6 @@ fn field(readings: &Readings, cell: usize, field: u32) -> f32 {
     let index = cell * CELL_FIELDS as usize + field as usize;
 
     readings.cells[index]
-}
-
-fn history_count(readings: &Readings, cell: usize) -> f32 {
-    readings.state[cell * STATE_FIELDS as usize + 1]
-}
-
-fn history_mean(readings: &Readings, cell: usize) -> f32 {
-    readings.state[cell * STATE_FIELDS as usize]
 }
 
 /// The cells away from the right edge, where a moved read stays inside the frame.
@@ -82,9 +72,9 @@ fn all_cells(fixture: &Fixture) -> Vec<usize> {
 
 fn fresh_readings(fixture: &Fixture) -> Readings {
     let client = test_client();
-    let mut cell_map = CellMap::new(&client, fixture.width, fixture.height);
+    let cell_map = CellMap::new(&client, fixture.width, fixture.height);
 
-    gpu_readings(&client, &mut cell_map, fixture)
+    gpu_readings(&client, &cell_map, fixture)
 }
 
 fn assert_near(label: &str, got: f32, expected: f32, tolerance: f32) {
@@ -173,97 +163,67 @@ fn a_missing_neighbour_leaves_its_lag_invalid_and_w_falls_back() {
             "cell {cell} passes a missing lag"
         );
 
-        if next_ok == 0.0 {
+        let after_next = field(&readings, cell, CELL_E + LAG_AFTER_NEXT);
+        let after_next_ok = field(&readings, cell, CELL_OK + LAG_AFTER_NEXT);
+        if next_ok == 0.0 || after_next_ok == 0.0 {
             continue;
         }
 
         let reading = field(&readings, cell, CELL_V);
-        let count = field(&readings, cell, CELL_N);
         let level = field(&readings, cell, CELL_W);
-        let blended = ((next + table_codes * table_codes) / 2.0).sqrt();
+        let lag_total = next + after_next;
+        let blended = ((lag_total + table_codes * table_codes) / 3.0).sqrt();
         assert_eq!(reading, next);
-        assert_eq!(count, 1.0);
         assert_near("w", level, blended, 1.0e-5);
         blended_cells += 1;
     }
 
-    assert!(blended_cells > 0, "no cell passed its +1 gate");
+    assert!(blended_cells > 0, "no cell passed its +1 and +2 gates");
 
     fixture.lag_neighbours = NO_LAGS;
     let readings = fresh_readings(&fixture);
     for cell in all_cells(&fixture) {
         let reading = field(&readings, cell, CELL_V);
-        let count = field(&readings, cell, CELL_N);
         let level = field(&readings, cell, CELL_W);
         assert!(reading.is_nan());
-        assert_eq!(count, 0.0);
         assert_near("w", level, table_codes, 1.0e-6);
     }
 }
 
 #[test]
-fn the_running_mean_resets_on_motion_and_on_stream_start() {
-    let client = test_client();
-    let mut cell_map = CellMap::new(&client, SIDE, SIDE);
-    let still = |seed| {
-        let frames = textured(SIDE, SIDE, SIGMA_CODES, seed, 0, 0);
-        window(SIDE, SIDE, frames, SIGMA_CODES)
-    };
+fn w_blends_the_mean_of_all_four_lags_with_the_table() {
+    let table_codes = 3.0;
+    let frames = textured(SIDE, SIDE, SIGMA_CODES, 20, 0, 0);
+    let fixture = window(SIDE, SIDE, frames, table_codes);
+    let readings = fresh_readings(&fixture);
 
-    let first_fixture = still(20);
-    let second_fixture = still(21);
-    let cells = interior_cells(&first_fixture);
-    let first = gpu_readings(&client, &mut cell_map, &first_fixture);
-    let second = gpu_readings(&client, &mut cell_map, &second_fixture);
-    for &cell in &cells {
-        let first_reading = field(&first, cell, CELL_V);
-        let second_reading = field(&second, cell, CELL_V);
-        let expected = first_reading + (second_reading - first_reading) / 2.0;
-        let running_mean = history_mean(&second, cell);
-        assert_eq!(history_count(&first, cell), 1.0);
-        assert_eq!(history_count(&second, cell), 2.0);
-        assert_near("the running mean", running_mean, expected, 1.0e-5);
+    let mut four_lag_cells = 0;
+    for cell in all_cells(&fixture) {
+        let passed: f32 = (0..LAG_COUNT)
+            .map(|lag| field(&readings, cell, CELL_OK + lag))
+            .sum();
+        if passed < LAG_COUNT as f32 {
+            continue;
+        }
+
+        let lag_total: f32 = (0..LAG_COUNT)
+            .map(|lag| field(&readings, cell, CELL_E + lag))
+            .sum();
+        let previous = field(&readings, cell, CELL_E + LAG_PREVIOUS);
+        let next = field(&readings, cell, CELL_E + LAG_NEXT);
+        let lag_mean = lag_total / LAG_COUNT as f32;
+        let level_square = (4.0 * lag_mean + table_codes * table_codes) / 5.0;
+        let blended = level_square.sqrt();
+        let pair_mean = (previous + next) / 2.0;
+
+        let reading = field(&readings, cell, CELL_V);
+        let level = field(&readings, cell, CELL_W);
+        assert_near("v", reading, pair_mean, 1.0e-6);
+        assert_near("w", level, blended, 1.0e-5);
+        four_lag_cells += 1;
     }
 
-    let moved_frames = textured(SIDE, SIDE, SIGMA_CODES, 22, 1, SHIFT);
-    let mut moved_fixture = window(SIDE, SIDE, moved_frames, SIGMA_CODES);
-    moved_fixture.set_vector(PREVIOUS_NEIGHBOUR, [SHIFT, 0]);
-    let after_fixture = still(23);
-    let moved = gpu_readings(&client, &mut cell_map, &moved_fixture);
-    let after_motion = gpu_readings(&client, &mut cell_map, &after_fixture);
-    for &cell in &cells {
-        let previous_ok = field(&moved, cell, CELL_OK + LAG_PREVIOUS);
-        let next_ok = field(&moved, cell, CELL_OK + LAG_NEXT);
-        let current_count = previous_ok + next_ok;
-        let reading = field(&moved, cell, CELL_V);
-        let count = field(&moved, cell, CELL_N);
-        let level = field(&moved, cell, CELL_W);
-        let table_square = SIGMA_CODES * SIGMA_CODES;
-        let fresh_square = (current_count * reading + table_square) / (current_count + 1.0);
-        let fresh_level = if current_count == 0.0 {
-            SIGMA_CODES
-        } else {
-            fresh_square.sqrt()
-        };
-
-        assert_eq!(count, current_count, "cell {cell} counts its old history");
-        assert_near("w without the old history", level, fresh_level, 1.0e-5);
-        assert_eq!(history_count(&moved, cell), 0.0, "cell {cell} after motion");
-        assert_eq!(history_count(&after_motion, cell), 1.0, "cell {cell} past motion");
-    }
-
-    let before_fixture = still(24);
-    let restart_fixture = still(25);
-    let before_reset = gpu_readings(&client, &mut cell_map, &before_fixture);
-    cell_map.reset();
-    let restarted = gpu_readings(&client, &mut cell_map, &restart_fixture);
-    for &cell in &cells {
-        let reading = field(&restarted, cell, CELL_V);
-        let running_mean = history_mean(&restarted, cell);
-        assert_eq!(history_count(&before_reset, cell), 2.0);
-        assert_eq!(history_count(&restarted, cell), 1.0);
-        assert_eq!(running_mean, reading);
-    }
+    assert!(four_lag_cells > 0, "no cell passed all four gates");
 }
 
 #[test]
@@ -303,7 +263,7 @@ fn ten_bit_rings_read_the_same_codes() {
 
 /// A window with texture on the left and flat grain on the right, moved frames, half the vectors
 /// set, a curve and colour gains that vary along luma and saturation.
-fn reference_fixture(seed: u32, width: u32, height: u32, blk_step: u32) -> Fixture {
+pub(super) fn reference_fixture(seed: u32, width: u32, height: u32, blk_step: u32) -> Fixture {
     let shifts = [-2, -1, 0, 2, 1];
     let frames: Vec<Vec<f32>> = (0..5)
         .map(|frame| {
@@ -357,7 +317,7 @@ fn reference_fixture(seed: u32, width: u32, height: u32, blk_step: u32) -> Fixtu
     fixture
 }
 
-fn assert_close(label: &str, index: usize, got: f32, expected: f32) {
+pub(super) fn assert_close(label: &str, index: usize, got: f32, expected: f32) {
     if expected.is_nan() {
         assert!(got.is_nan(), "{label} {index}: read {got}, expected NaN");
         return;
@@ -382,27 +342,22 @@ fn assert_matches(gpu: &Readings, host: &Readings) {
         let expected_value = key_value_host(expected);
         assert_close("key", index, got_value, expected_value);
     }
-
-    for (index, (&got, &expected)) in gpu.state.iter().zip(&host.state).enumerate() {
-        assert_close("state", index, got, expected);
-    }
 }
 
-/// Runs a stream start and then a launch with history on the GPU and the host, checks they match,
-/// and returns the host's second readings.
+/// Runs two launches on one cell map on the GPU and the host, checks each matches, and returns
+/// the host's second readings.
 fn compare_two_launches(width: u32, height: u32, blk_step: u32) -> Readings {
     let client = test_client();
     let first_fixture = reference_fixture(41, width, height, blk_step);
     let second_fixture = reference_fixture(42, width, height, blk_step);
-    let mut cell_map = CellMap::new(&client, width, height);
-    let zeroed = vec![0.0f32; first_fixture.cell_count() * STATE_FIELDS as usize];
+    let cell_map = CellMap::new(&client, width, height);
 
-    let first_gpu = gpu_readings(&client, &mut cell_map, &first_fixture);
-    let first_host = host_readings(&first_fixture, &zeroed, true);
+    let first_gpu = gpu_readings(&client, &cell_map, &first_fixture);
+    let first_host = host_readings(&first_fixture);
     assert_matches(&first_gpu, &first_host);
 
-    let second_gpu = gpu_readings(&client, &mut cell_map, &second_fixture);
-    let second_host = host_readings(&second_fixture, &first_host.state, false);
+    let second_gpu = gpu_readings(&client, &cell_map, &second_fixture);
+    let second_host = host_readings(&second_fixture);
     assert_matches(&second_gpu, &second_host);
 
     second_host
@@ -413,14 +368,12 @@ fn gpu_readings_match_the_host_reference() {
     let host = compare_two_launches(64, 48, 8);
     let cell_count = host.cells.len() / CELL_FIELDS as usize;
 
-    let calm: f32 = (0..cell_count).map(|cell| field(&host, cell, CELL_CALM)).sum();
     let consistent: f32 = (0..cell_count).map(|cell| field(&host, cell, CELL_CC)).sum();
-    let keyed = host.tags.iter().filter(|&&tag| tag != UNTAGGED).count();
+    let calm = host.tags.iter().filter(|&&tag| tag == SPATIAL_TAG).count();
     assert!(
-        calm > 0.0 && consistent > 0.0,
+        calm > 0 && consistent > 0.0,
         "{calm} calm and {consistent} consistent cells"
     );
-    assert!(keyed > 0, "no cell keyed");
 }
 
 #[test]

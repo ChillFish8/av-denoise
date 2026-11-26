@@ -8,6 +8,9 @@ use crate::noise::{DerivedValues, NOISE_CURVE_BINS};
 /// The motion block stride of the readings' vectors.
 const BLK_STEP: u32 = 8;
 
+/// The lags with a frame, every one of the four around the centre slot.
+const LAG_FRAMES: u32 = 4;
+
 /// The frames of the ring the readings read, the centre and two each side.
 const RING_FRAMES: usize = 5;
 
@@ -104,5 +107,27 @@ impl CellMapReadings {
         };
 
         self.cell_map.queue_readings(client, &inputs);
+    }
+
+    /// Queues the readings and their select, so [Self::launch_pool] has a batch to read.
+    pub fn prime_pool(&mut self, client: &Client) {
+        self.queue(client);
+        self.cell_map.queue_pool(client);
+    }
+
+    /// Launches the pool step alone, over the batch [Self::prime_pool] queued.
+    pub fn launch_pool(&self, client: &Client) {
+        self.cell_map.launch_pool(client);
+    }
+
+    /// Queues every step up to the pool batch's select, so [Self::launch_finish] has a batch to read.
+    pub fn prime_finish(&mut self, client: &Client) {
+        self.prime_pool(client);
+        self.cell_map.queue_finish(client, LAG_FRAMES, false);
+    }
+
+    /// Launches the finish step alone, over the batch [Self::prime_finish] queued.
+    pub fn launch_finish(&self, client: &Client) {
+        self.cell_map.launch_finish(client, LAG_FRAMES, false);
     }
 }
