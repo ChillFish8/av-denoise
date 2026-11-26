@@ -401,7 +401,9 @@ pub(super) fn host_readings(fixture: &Fixture) -> Readings {
             Some(lambda) => {
                 let others: Vec<Block> = readings.iter().flatten().map(|reading| reading.other).collect();
                 let threshold_scale = guard_threshold_scale(lambda, fixture.sigma_scale);
-                host_cap(&centre, &others, level, threshold_scale)
+                let table_usable = table.is_finite() && table > 0.0;
+                let guard_level = if table_usable { level.min(table) } else { level };
+                host_cap(&centre, &others, guard_level, threshold_scale)
             },
             None => f32::NAN,
         };

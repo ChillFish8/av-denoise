@@ -127,8 +127,9 @@ fn cap_magnitude(magnitudes: &Array<f32>, total: f32) -> f32 {
 /// - The cap keeps all but 5% of the counted energy above the threshold, after the group stack's
 ///   gain.
 ///
-/// `level` is the cell's `W`. `threshold_scale` is what the filter multiplies a map level by to
-/// make the luma threshold, the luma lambda times the sigma scale.
+/// `level` is the lower of the cell's `W` and its table level. `threshold_scale` is what the
+/// filter multiplies a map level by to make the luma threshold, the luma lambda times the sigma
+/// scale.
 #[cube]
 #[expect(
     clippy::too_many_arguments,

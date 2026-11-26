@@ -264,7 +264,9 @@ fn a_frame_that_fails_only_the_spread_gate_is_left_out_of_the_mean() {
             .collect();
         let level_word = run.readings.cells[cell * CELL_FIELDS as usize + CELL_W as usize];
         let level = f64::from(level_word);
-        let expected = host_cap(&centre, &others, level, threshold_scale);
+        let table = f64::from(GRAIN_SIGMA);
+        let guard_level = level.min(table);
+        let expected = host_cap(&centre, &others, guard_level, threshold_scale);
         assert_close("cap of the three steady frames", cell, cap, expected);
 
         let flipped = cell_block(&fixture.frames[AFTER_NEXT_SLOT], cell);
@@ -275,7 +277,7 @@ fn a_frame_that_fails_only_the_spread_gate_is_left_out_of_the_mean() {
             .collect();
         let mean = residual.iter().sum::<f64>() / 64.0;
         let spread = residual.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / 64.0;
-        let spread_fails = spread / 2.0 >= 3.0 * level * level + 0.05;
+        let spread_fails = spread / 2.0 >= 3.0 * guard_level * guard_level + 0.05;
         if mean.abs() < 1.0 && spread_fails {
             spread_only += 1;
         }
@@ -316,6 +318,74 @@ fn doubling_the_sigma_scale_halves_the_cap() {
         let halved = base_caps[cell] / 2.0;
         assert_close("doubled-scale cap", cell, cap, halved);
     }
+}
+
+/// The table level of the drifting-texture fixture, in codes, well under its lag-inflated `W`.
+const LOW_TABLE: f32 = 1.0;
+
+/// The amplitude of the drifting texture, in codes.
+const DRIFT_AMPLITUDE: f32 = 3.0;
+
+/// Five frames of [weave] under a faint texture that drifts one pixel a frame, and fresh grain.
+fn drifting_frames(seed: u32) -> Vec<Vec<f32>> {
+    (0..5u32)
+        .map(|frame| {
+            let shift = frame as f32 - 2.0;
+            noisy_frame(SIDE, SIDE, GRAIN_SIGMA, seed * 16 + frame, |x, y| {
+                let along = x as f32 - shift;
+                let wave_x = (along * 0.9).sin();
+                let wave_y = (y as f32 * 0.7).cos();
+                weave(x, y) + DRIFT_AMPLITUDE * wave_x * wave_y
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_guard_reads_the_table_where_texture_inflates_w() {
+    let frames = drifting_frames(10000);
+    let mut fixture = window(SIDE, SIDE, frames, LOW_TABLE);
+    fixture.guard_lambda = Some(luma_lambda());
+    let run = fresh_map(&fixture);
+    let cell_caps = caps(&run.readings);
+    let lambda = luma_lambda();
+    let threshold_scale = f64::from(lambda);
+    let table = f64::from(LOW_TABLE);
+    let slots = [0usize, 1, 3, 4];
+
+    let mut inflated = 0;
+    let mut moved = 0;
+    for (cell, &cap) in cell_caps.iter().enumerate() {
+        let centre = cell_block(&fixture.frames[2], cell);
+        let others: Vec<[f64; 64]> = slots
+            .iter()
+            .map(|&slot| cell_block(&fixture.frames[slot], cell))
+            .collect();
+        let level_word = run.readings.cells[cell * CELL_FIELDS as usize + CELL_W as usize];
+        let level = f64::from(level_word);
+        let guard_level = level.min(table);
+        let expected = host_cap(&centre, &others, guard_level, threshold_scale);
+        assert_close("cap at the lower level", cell, cap, expected);
+
+        if level > 1.3 * table {
+            inflated += 1;
+        }
+
+        let w_cap = host_cap(&centre, &others, level, threshold_scale);
+        let same = w_cap == expected || (w_cap.is_nan() && expected.is_nan());
+        if !same {
+            moved += 1;
+        }
+    }
+
+    let cell_count = cell_caps.len() as f32;
+    let inflated_share = inflated as f32 / cell_count;
+    let moved_share = moved as f32 / cell_count;
+    assert!(
+        inflated_share >= 0.9,
+        "W passes the table by 30% in {inflated_share} of cells"
+    );
+    assert!(moved_share >= 0.3, "the lower level moves {moved_share} of caps");
 }
 
 #[test]

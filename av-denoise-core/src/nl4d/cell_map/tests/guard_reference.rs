@@ -47,8 +47,9 @@ pub(super) fn guard_threshold_scale(lambda: f32, sigma_scale: f32) -> f64 {
 
 /// The host's texture cap of a cell, or NaN when no coefficient counts.
 ///
-/// `others` holds each lag frame's cell along the path its reading took. `level` is the cell's
-/// `W` and `threshold_scale` the luma lambda times the sigma scale.
+/// `others` holds each lag frame's cell along the path its reading took. `level` is the noise
+/// level the gates and the significance test read, and `threshold_scale` the luma lambda times
+/// the sigma scale.
 pub(super) fn host_cap(centre: &Block, others: &[Block], level: f64, threshold_scale: f64) -> f32 {
     let joined: Vec<&Block> = others
         .iter()

@@ -418,8 +418,8 @@ fn table_level(
 /// - `W` blends the mean variance of every valid lag with the table level, weighted by their count.
 /// - The spatial terms, consistent flag and colour guides come from the same frames.
 /// - With `guard_on`, the texture cap reads every lag frame along the path its reading took. It
-///   divides by the luma lambda `lambda_ht` and the frame's sigma scale. Without it, the cap is
-///   NaN.
+///   reads the noise at the lower of `W` and the table level, and divides by the luma lambda
+///   `lambda_ht` and the frame's sigma scale. Without it, the cap is NaN.
 ///
 /// A consistent calm cell keys its valid lags under tags 0 to 3 of the readings batch, and a calm
 /// cell keys `V / A_pool` under tag 4. Every other key slot is `UNTAGGED`.
@@ -637,13 +637,18 @@ pub fn cell_map_readings(
             let scale_usable = sigma_scale > 0.0f32 && !sigma_scale.is_nan() && !sigma_scale.is_inf();
             let usable_scale = select(scale_usable, sigma_scale, 1.0f32);
             let threshold_scale = lambda_ht * usable_scale;
+
+            // Texture inflates the lag readings in `W`, so the guard reads the table where it is lower.
+            let table_usable = table > 0.0f32 && !table.is_nan() && !table.is_inf();
+            let lower_level = f32::min(level, table);
+            let guard_level = select(table_usable, lower_level, level);
             cap = texture_cap(
                 ring_scalar,
                 centre_slot,
                 origin_x,
                 origin_y,
                 &paths,
-                level,
+                guard_level,
                 threshold_scale,
                 width,
                 height,
