@@ -4,6 +4,7 @@ cubecl.log
 /models/*.onnx
 /**/*.bpk
 /.claude/
+/.agents/
 /scripts/**/*.pyc
 /workspaces
 /.vcpkg/
