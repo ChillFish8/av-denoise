@@ -1,6 +1,13 @@
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
-use crate::motion::pass::kernels::{LK_NARROW, LK_WIDE, MAX_RHO, MIN_NOISE_ENERGY, NO_MATCH_COST};
+use crate::motion::pass::kernels::{
+    LK_NARROW,
+    LK_WIDE,
+    MAX_RHO,
+    MIN_NOISE_ENERGY,
+    NO_MATCH_COST,
+    UNRELATED_PART,
+};
 use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
 
@@ -352,6 +359,92 @@ pub(crate) fn host_level_search(
     };
 
     (field, costs)
+}
+
+/// The sum and the squared deviation from the mean of `samples`, summed in f64.
+fn sum_and_spread(samples: &[f32]) -> (f64, f64) {
+    let count = samples.len() as f64;
+    let total: f64 = samples.iter().map(|sample| f64::from(*sample)).sum();
+    let mean = total / count;
+    let spread = samples
+        .iter()
+        .map(|sample| (f64::from(*sample) - mean).powi(2))
+        .sum();
+
+    (total, spread)
+}
+
+/// What a match of `centre` against `moved` would cost against unrelated content, in f64.
+fn unrelated_cost(centre: &[f32], moved: &[f32]) -> f64 {
+    let count = centre.len() as f64;
+    let (centre_total, centre_spread) = sum_and_spread(centre);
+    let (moved_total, moved_spread) = sum_and_spread(moved);
+    let mean_gap = (centre_total - moved_total) / count;
+
+    centre_spread + moved_spread + count * mean_gap * mean_gap
+}
+
+/// The samples of the `part`th [UNRELATED_PART](crate::motion::pass::kernels::UNRELATED_PART)
+/// square of a row-major `block` sized block.
+fn part_samples(samples: &[f32], block: u32, part: u32) -> Vec<f32> {
+    let side = UNRELATED_PART as usize;
+    let parts_across = block / UNRELATED_PART;
+    let left = ((part % parts_across) * UNRELATED_PART) as usize;
+    let top = ((part / parts_across) * UNRELATED_PART) as usize;
+
+    let mut part_values = Vec::with_capacity(side * side);
+    for row in top..top + side {
+        let start = row * block as usize + left;
+        part_values.extend_from_slice(&samples[start..start + side]);
+    }
+
+    part_values
+}
+
+/// Each block's unrelated energy and the least of it over the block's parts.
+pub(crate) struct HostUnrelated {
+    pub energies: Vec<f32>,
+    pub part_energies: Vec<f32>,
+}
+
+/// The host twin of [pass_unrelated_energy](crate::motion::pass::kernels::pass_unrelated_energy).
+pub(crate) fn host_unrelated_energy(
+    centre: &Plane,
+    neighbour: &Plane,
+    field: &VectorField,
+    level: &LevelSpec,
+) -> HostUnrelated {
+    let grid = PassGrid::for_level(centre.width, centre.height, level);
+    let parts_across = level.block / UNRELATED_PART;
+
+    let mut energies = Vec::with_capacity(grid.blocks() as usize);
+    let mut part_energies = Vec::with_capacity(grid.blocks() as usize);
+    for block_y in 0..grid.blocks_y {
+        for block_x in 0..grid.blocks_x {
+            let origin = grid.block_origin(block_x, block_y);
+            let vector = field.at(block_x as i32, block_y as i32);
+            let moved = (origin.0 + vector[0], origin.1 + vector[1]);
+            let centre_samples = block_samples(centre, origin, level.block);
+            let moved_samples = block_samples(neighbour, moved, level.block);
+            let energy = unrelated_cost(&centre_samples, &moved_samples);
+            energies.push(energy as f32);
+
+            let mut least = f64::MAX;
+            for part in 0..parts_across * parts_across {
+                let centre_part = part_samples(&centre_samples, level.block, part);
+                let moved_part = part_samples(&moved_samples, level.block, part);
+                let part_energy = unrelated_cost(&centre_part, &moved_part);
+                least = least.min(part_energy);
+            }
+
+            part_energies.push(least as f32);
+        }
+    }
+
+    HostUnrelated {
+        energies,
+        part_energies,
+    }
 }
 
 /// The level-3 field's bilinear value at a fine block's centre, rounded half up.

@@ -10,6 +10,7 @@ mod search;
 mod seed;
 mod stats;
 mod subpixel;
+mod unrelated;
 
 pub use self::clear::{CLEAR_UNITS, pass_clear_lag};
 #[cfg(test)]
@@ -31,3 +32,4 @@ pub use self::stats::{pass_quick_search, pass_residual_stats, pass_stats_finish,
 #[cfg(test)]
 pub(crate) use self::subpixel::{LK_NARROW, LK_WIDE};
 pub use self::subpixel::{LK_UNITS, pass_subpixel};
+pub use self::unrelated::{UNRELATED_PART, UNRELATED_UNITS, pass_unrelated_energy};

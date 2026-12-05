@@ -10,9 +10,10 @@ use super::reference::{
     host_quick_noise,
     host_recalculate,
     host_subpixel,
+    host_unrelated_energy,
 };
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{REPEAT_QUANTILE, REPEAT_SHARE};
+use crate::motion::pass::kernels::{REPEAT_QUANTILE, REPEAT_SHARE, UNRELATED_PART};
 use crate::motion::pass::params::{FINE, LEVELS, PassParams, V_FLOOR};
 
 /// One frame's guides, one per level from the coarsest.
@@ -128,18 +129,29 @@ fn host_median(values: &[f32]) -> f32 {
     sorted[lower] + (sorted[upper] - sorted[lower]) * fraction
 }
 
+/// Each adjacent pair's measures that the cut kernel reads, in frame order.
+pub(crate) struct HostSteps<'a> {
+    /// Each pair's quick `(v, area)`.
+    pub quick: &'a [(f32, f32)],
+    /// Each pair's level-1 costs.
+    pub costs: &'a [Vec<f32>],
+    /// Each pair's level-1 unrelated energies.
+    pub unrelated: &'a [Vec<f32>],
+    /// Each pair's least level-1 part energies.
+    pub parts: &'a [Vec<f32>],
+}
+
 /// The host twin of the cut kernel.
 ///
-/// `step_quick` and `step_costs` hold each adjacent pair's quick `(v, area)` and level-1 costs, in
-/// frame order. `frames` is the window's frame count.
+/// `frames` is the window's frame count.
 pub(crate) fn host_cut_flags(
-    step_quick: &[(f32, f32)],
-    step_costs: &[Vec<f32>],
+    measures: &HostSteps,
     centre_index: usize,
     frames: usize,
     lags: &[i32],
     params: &PassParams,
 ) -> HostCuts {
+    let step_quick = measures.quick;
     let steps = step_quick.len();
     let step_quick_v: Vec<f32> = step_quick.iter().map(|quick| quick.0.max(V_FLOOR)).collect();
     let mut sorted = step_quick_v.clone();
@@ -151,8 +163,9 @@ pub(crate) fn host_cut_flags(
     let repeats: Vec<bool> = step_quick_v.iter().map(|quick_v| *quick_v < limit).collect();
 
     let block_pixels = (LEVELS[0].block * LEVELS[0].block) as f32;
+    let part_pixels = (UNRELATED_PART * UNRELATED_PART) as f32;
     let mut step_cuts = Vec::with_capacity(steps);
-    for (step, costs) in step_costs.iter().enumerate() {
+    for step in 0..steps {
         let earlier = (0..step).rev().find(|other| !repeats[*other]);
         let later = (step + 1..steps).find(|other| !repeats[*other]);
         let Some(reference) = earlier.or(later) else {
@@ -160,10 +173,31 @@ pub(crate) fn host_cut_flags(
             continue;
         };
 
-        let threshold = params.cut_factor * step_quick_v[reference] * block_pixels;
-        let above = costs.iter().filter(|cost| **cost > threshold).count();
-        let share = params.cut_share * costs.len() as f32;
-        step_cuts.push(above as f32 > share);
+        let grain_threshold = params.cut_factor * step_quick_v[reference] * block_pixels;
+        let part_threshold = params.cut_part_factor * step_quick_v[reference] * part_pixels;
+        let costs = &measures.costs[step];
+        let unrelated = &measures.unrelated[step];
+        let parts = &measures.parts[step];
+        let mut above = 0usize;
+        let mut counted = 0usize;
+        for ((cost, energy), part_energy) in costs.iter().zip(unrelated).zip(parts) {
+            let counted_block = *part_energy > part_threshold;
+            if !counted_block {
+                continue;
+            }
+
+            let mismatch_threshold = params.cut_mismatch * energy;
+            let threshold = if mismatch_threshold > grain_threshold {
+                mismatch_threshold
+            } else {
+                grain_threshold
+            };
+            counted += 1;
+            above += usize::from(*cost > threshold);
+        }
+
+        let share = params.cut_share * counted as f32;
+        step_cuts.push(counted > 0 && above as f32 > share);
     }
 
     let mut pooled_v = Vec::new();
@@ -250,25 +284,29 @@ pub(crate) fn host_pass(window: &HostWindow, params: &PassParams) -> HostPass {
 
     let mut step_quick = Vec::with_capacity(frames - 1);
     let mut step_costs = Vec::with_capacity(frames - 1);
+    let mut step_unrelated = Vec::with_capacity(frames - 1);
+    let mut step_parts = Vec::with_capacity(frames - 1);
     for (step, camera) in window.step_cameras.iter().take(frames - 1).enumerate() {
         let older = &window.guides[step];
         let newer = &window.guides[step + 1];
         let quick = host_quick_noise(&older[finest], &newer[finest], camera, params.guide_quantile);
-        let (_, costs) = host_level_search(
+        let (field, costs) = host_level_search(
             &older[0], &newer[0], None, None, camera, quick.0, quick.1, &LEVELS[0], params,
         );
+        let unrelated = host_unrelated_energy(&older[0], &newer[0], &field, &LEVELS[0]);
         step_quick.push(quick);
         step_costs.push(costs);
+        step_unrelated.push(unrelated.energies);
+        step_parts.push(unrelated.part_energies);
     }
 
-    let host_cuts = host_cut_flags(
-        &step_quick,
-        &step_costs,
-        window.centre_index,
-        frames,
-        window.lags,
-        params,
-    );
+    let measures = HostSteps {
+        quick: &step_quick,
+        costs: &step_costs,
+        unrelated: &step_unrelated,
+        parts: &step_parts,
+    };
+    let host_cuts = host_cut_flags(&measures, window.centre_index, frames, window.lags, params);
 
     let mut order: Vec<(usize, i32)> = window.lags.iter().copied().enumerate().collect();
     order.sort_by_key(|(_, lag)| (lag.unsigned_abs(), *lag));

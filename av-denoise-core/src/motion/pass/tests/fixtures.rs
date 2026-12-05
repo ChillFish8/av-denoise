@@ -107,6 +107,53 @@ pub(crate) fn fbm_frames_at(width: u32, height: u32, shifts: &[(f64, f64)]) -> V
         })
         .collect();
 
+    normalise_like_first(width, height, raw)
+}
+
+/// One frame per angle of a fractal subject turning about its centre in front of a still
+/// fractal background.
+///
+/// The subject covers `rect`, given as left, top, right and bottom edges, and is turned by each
+/// frame's angle in radians. Every frame shares the first frame's normalisation, as in
+/// [fbm_frames_at].
+pub(crate) fn turning_frames(width: u32, height: u32, rect: [i32; 4], angles: &[f64]) -> Vec<Plane> {
+    let centre_x = f64::from(rect[0] + rect[2]) / 2.0;
+    let centre_y = f64::from(rect[1] + rect[3]) / 2.0;
+
+    let raw: Vec<Vec<f64>> = angles
+        .iter()
+        .map(|angle| {
+            let (sine, cosine) = angle.sin_cos();
+            let mut samples = Vec::with_capacity((width * height) as usize);
+            for y in 0..height as i32 {
+                for x in 0..width as i32 {
+                    let inside_x = rect[0] <= x && x < rect[2];
+                    let inside_y = rect[1] <= y && y < rect[3];
+                    if !(inside_x && inside_y) {
+                        let background_x = f64::from(x) + 500.0;
+                        let background_y = f64::from(y) + 300.0;
+                        let background = fbm_value(background_x, background_y);
+                        samples.push(background);
+                        continue;
+                    }
+
+                    let offset_x = f64::from(x) - centre_x;
+                    let offset_y = f64::from(y) - centre_y;
+                    let source_x = cosine * offset_x + sine * offset_y;
+                    let source_y = cosine * offset_y - sine * offset_x;
+                    samples.push(fbm_value(source_x, source_y));
+                }
+            }
+
+            samples
+        })
+        .collect();
+
+    normalise_like_first(width, height, raw)
+}
+
+/// Normalises every frame by the first frame's mean and spread to mid grey with [PLATE_STD].
+fn normalise_like_first(width: u32, height: u32, raw: Vec<Vec<f64>>) -> Vec<Plane> {
     let first = &raw[0];
     let count = first.len() as f64;
     let mean = first.iter().sum::<f64>() / count;

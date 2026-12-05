@@ -1,5 +1,6 @@
 use cubecl::prelude::*;
 
+use super::UNRELATED_PART;
 use super::search::{STATS_QUICK_AREA, STATS_QUICK_V};
 use crate::collab::MAX_TEMPORAL_RADIUS;
 use crate::motion::pass::params::V_FLOOR;
@@ -32,9 +33,16 @@ pub const POOLED_WORDS: u32 = 3;
 /// The window holds `steps` adjacent pairs, the pair from frame `s` to `s + 1` in cache slot
 /// `(first_slot + s) % slots`. Each pair's quick `v` is read no lower than [V_FLOOR]. A pair
 /// is a repeat when its quick `v` is below [REPEAT_SHARE] of the [REPEAT_QUANTILE] of every pair's
-/// quick `v`. A pair is cut when more than `cut_share` of its level-1 costs exceed
-/// `cut_factor * v * n`, with `v` the quick `v` of the nearest earlier pair that is not a repeat, or
-/// of the nearest later one when no earlier pair qualifies. A pair with neither is not cut.
+/// quick `v`. A block's entry in `step_unrelated` is what its match would cost against unrelated
+/// content, and its entry in `step_parts` is the least of that over its parts. A block counts when
+/// its part cost is above `cut_part_factor * v` per part pixel, which leaves out blocks that hold
+/// bars or other areas flatter than the grain in both frames. A pair is cut when more than
+/// `cut_share` of its counted blocks cost more than both `cut_factor * v * n` and `cut_mismatch`
+/// times their unrelated cost. A NaN unrelated cost leaves the grain bound alone, and a NaN part
+/// cost leaves the block uncounted. Here `v` is the quick `v` of the nearest earlier pair that is
+/// not a repeat, or of the nearest later one when no earlier pair qualifies. A pair with neither,
+/// or with no counted block, is not cut. `step_unrelated` and `step_parts` share the layout of
+/// `step_costs`.
 ///
 /// A lag is cut when any pair between the centre and its frame is cut. Each of the centre's `span`
 /// ring slices writes its `cut` word in `out_stats`, the slices `stats_stride` words apart. A slice
@@ -52,6 +60,8 @@ pub const POOLED_WORDS: u32 = 3;
 pub fn pass_cut_flags(
     step_stats: &[f32],
     step_costs: &[f32],
+    step_unrelated: &[f32],
+    step_parts: &[f32],
     out_stats: &mut [u32],
     out_pooled: &mut [f32],
     steps: u32,
@@ -66,6 +76,8 @@ pub fn pass_cut_flags(
     stats_stride: u32,
     cut_share: f32,
     cut_factor: f32,
+    cut_mismatch: f32,
+    cut_part_factor: f32,
     #[comptime] block_pixels: u32,
 ) {
     let unit = UNIT_POS_X;
@@ -74,7 +86,7 @@ pub fn pass_cut_flags(
     let mut is_repeat = Shared::<[u32]>::new_slice(MAX_WINDOW_STEPS as usize);
     let mut eligible = Shared::<[u32]>::new_slice(MAX_WINDOW_STEPS as usize);
     let mut step_cut = Shared::<[u32]>::new_slice(MAX_WINDOW_STEPS as usize);
-    let counter = Shared::<[Atomic<u32>]>::new_slice(1usize);
+    let counter = Shared::<[Atomic<u32>]>::new_slice(2usize);
 
     if unit == 0 {
         pick_references(
@@ -92,33 +104,47 @@ pub fn pass_cut_flags(
     sync_cube();
 
     let pixels = comptime!(block_pixels as f32);
+    let part_pixels = comptime!((UNRELATED_PART * UNRELATED_PART) as f32);
     for step in 0..steps {
         let slot = (first_slot + step) % slots;
         let base = slot * step_cost_stride;
-        let threshold = cut_factor * reference_v[step as usize] * pixels;
+        let grain_threshold = cut_factor * reference_v[step as usize] * pixels;
+        let part_threshold = cut_part_factor * reference_v[step as usize] * part_pixels;
 
         if unit == 0 {
             counter[0].store(0u32);
+            counter[1].store(0u32);
         }
 
         sync_cube();
 
         let mut above = 0u32;
+        let mut counted_here = 0u32;
         let mut block = unit;
         while block < level_blocks {
             let cost = step_costs[(base + block) as usize];
-            above += select(cost > threshold, 1u32, 0u32);
+            let unrelated = step_unrelated[(base + block) as usize];
+            let part_energy = step_parts[(base + block) as usize];
+            let mismatch_threshold = cut_mismatch * unrelated;
+            let mismatch_higher = mismatch_threshold > grain_threshold;
+            let threshold = select(mismatch_higher, mismatch_threshold, grain_threshold);
+            let counted = part_energy > part_threshold;
+            let mismatched = counted && cost > threshold;
+            counted_here += select(counted, 1u32, 0u32);
+            above += select(mismatched, 1u32, 0u32);
             block += CUT_UNITS;
         }
 
         counter[0].fetch_add(above);
+        counter[1].fetch_add(counted_here);
 
         sync_cube();
 
         if unit == 0 {
             let total = counter[0].load();
-            let share = cut_share * level_blocks as f32;
-            let crowded = total as f32 > share;
+            let counted_blocks = counter[1].load();
+            let share = cut_share * counted_blocks as f32;
+            let crowded = counted_blocks > 0 && total as f32 > share;
             let judged = has_reference[step as usize] == 1;
             step_cut[step as usize] = select(crowded && judged, 1u32, 0u32);
         }

@@ -1,20 +1,23 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::levels::{read_f32, read_i32, upload};
-use super::reference::VectorField;
-use super::run_reference::{HostCuts, host_cut_flags, host_extrapolated_seeds};
+use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain};
+use super::levels::{gpu_guide, read_f32, read_i32, upload};
+use super::reference::{VectorField, host_unrelated_energy};
+use super::run_reference::{HostCuts, HostSteps, host_cut_flags, host_extrapolated_seeds};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::kernels::{
     CUT_UNITS,
     POOLED_WORDS,
     SEED_UNITS,
+    UNRELATED_PART,
     pass_cut_flags,
     pass_extrapolate_seeds,
     pass_pool_quick,
 };
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{lag_slice, window_lags};
+use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::testing::test_client;
 
 /// The stats stride of the cut tests, wider than the pair stats so a wrong stride shows.
@@ -125,11 +128,18 @@ fn extrapolated_seeds_match_host() {
     }
 }
 
-/// A synthetic window for the cut kernel, each pair's quick `(v, area)` and level-1 costs.
+/// A synthetic window for the cut kernel, each pair's quick `(v, area)`, level-1 costs, level-1
+/// unrelated energies and least part energies.
+///
+/// A pair across a cut costs about its unrelated energy, so most cases give each pair the cost of
+/// three quarters of its blocks.
 struct CutCase {
     name: &'static str,
     quick: Vec<(f32, f32)>,
     costs: Vec<Vec<f32>>,
+    unrelated: Vec<Vec<f32>>,
+    /// Each pair's least part energies, or each block's share of its unrelated energy when `None`.
+    parts: Option<Vec<Vec<f32>>>,
     centre_index: u32,
     reach: u32,
     /// The cache slot of the window's first pair.
@@ -141,6 +151,49 @@ fn pair_costs(cost: f32) -> Vec<f32> {
     (0..CUT_BLOCKS)
         .map(|block| if block % 4 == 0 { cost * 0.1 } else { cost })
         .collect()
+}
+
+/// Every block of a pair at the unrelated energy `energy`.
+fn pair_energy(energy: f32) -> Vec<f32> {
+    vec![energy; CUT_BLOCKS as usize]
+}
+
+/// A pair whose first half of blocks lies in flat bars at 0, and whose other half is at `value`.
+fn barred(value: f32) -> Vec<f32> {
+    (0..CUT_BLOCKS)
+        .map(|block| if block < CUT_BLOCKS / 2 { 0.0 } else { value })
+        .collect()
+}
+
+impl CutCase {
+    fn part_energies(&self) -> Vec<Vec<f32>> {
+        if let Some(parts) = &self.parts {
+            return parts.clone();
+        }
+
+        let level = &LEVELS[0];
+        let block_pixels = (level.block * level.block) as f32;
+        let part_share = (UNRELATED_PART * UNRELATED_PART) as f32 / block_pixels;
+        self.unrelated
+            .iter()
+            .map(|energies| energies.iter().map(|energy| energy * part_share).collect())
+            .collect()
+    }
+
+    fn host_cuts(&self, params: &PassParams) -> HostCuts {
+        let frames = self.quick.len() + 1;
+        let lags = window_lags(self.centre_index, frames as u32);
+        let centre_index = self.centre_index as usize;
+        let parts = self.part_energies();
+        let measures = HostSteps {
+            quick: &self.quick,
+            costs: &self.costs,
+            unrelated: &self.unrelated,
+            parts: &parts,
+        };
+
+        host_cut_flags(&measures, centre_index, frames, &lags, params)
+    }
 }
 
 /// What the cut kernel wrote, the cut word of each ring slice and the pooled words.
@@ -156,6 +209,9 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
 
     let mut stats_words = vec![f32::NAN; (slots * STEP_STATS_STRIDE) as usize];
     let mut cost_words = vec![f32::NAN; (slots * cost_stride) as usize];
+    let mut unrelated_words = vec![f32::NAN; (slots * cost_stride) as usize];
+    let mut part_words = vec![f32::NAN; (slots * cost_stride) as usize];
+    let case_parts = case.part_energies();
     for (step, (quick, costs)) in case.quick.iter().zip(&case.costs).enumerate() {
         let slot = (case.first_slot + step as u32) % slots;
         let stats_base = (slot * STEP_STATS_STRIDE) as usize;
@@ -164,10 +220,18 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
 
         let cost_base = (slot * cost_stride) as usize;
         cost_words[cost_base..cost_base + costs.len()].copy_from_slice(costs);
+
+        let unrelated = &case.unrelated[step];
+        unrelated_words[cost_base..cost_base + unrelated.len()].copy_from_slice(unrelated);
+
+        let parts = &case_parts[step];
+        part_words[cost_base..cost_base + parts.len()].copy_from_slice(parts);
     }
 
     let step_stats = upload(client, &stats_words);
     let step_costs = upload(client, &cost_words);
+    let step_unrelated = upload(client, &unrelated_words);
+    let step_parts = upload(client, &part_words);
     let span = 2 * case.reach;
     let ring_words = vec![u32::MAX; (span * RING_STATS_STRIDE) as usize];
     let ring_bytes = u32::as_bytes(&ring_words);
@@ -180,6 +244,8 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
     unsafe {
         let step_stats_arg = BufferArg::from_raw_parts(step_stats, stats_words.len());
         let step_costs_arg = BufferArg::from_raw_parts(step_costs, cost_words.len());
+        let step_unrelated_arg = BufferArg::from_raw_parts(step_unrelated, unrelated_words.len());
+        let step_parts_arg = BufferArg::from_raw_parts(step_parts, part_words.len());
         let ring_stats_arg = BufferArg::from_raw_parts(ring_stats.clone(), ring_words.len());
         let pooled_arg = BufferArg::from_raw_parts(pooled.clone(), POOLED_WORDS as usize);
 
@@ -189,6 +255,8 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
             CubeDim::new_1d(CUT_UNITS),
             step_stats_arg,
             step_costs_arg,
+            step_unrelated_arg,
+            step_parts_arg,
             ring_stats_arg,
             pooled_arg,
             steps,
@@ -203,6 +271,8 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
             RING_STATS_STRIDE,
             params.cut_share,
             params.cut_factor,
+            params.cut_mismatch,
+            params.cut_part_factor,
             block_pixels,
         );
     }
@@ -254,6 +324,13 @@ fn cut_cases() -> Vec<CutCase> {
             name: "repeat skipped as reference",
             quick: vec![(1e-4, 2.0), (1e-4, 2.2), (1e-7, 9.0), (1.2e-4, 2.4)],
             costs: vec![pair_costs(0.5), pair_costs(0.5), pair_costs(0.0), pair_costs(1.0)],
+            unrelated: vec![
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(0.0),
+                pair_energy(1.0),
+            ],
+            parts: None,
             centre_index: 2,
             reach: 2,
             first_slot: 3,
@@ -264,6 +341,8 @@ fn cut_cases() -> Vec<CutCase> {
             name: "stream start takes the later reference",
             quick: vec![(1e-4, 2.0), (2e-4, 2.5)],
             costs: vec![pair_costs(10.0), pair_costs(0.5)],
+            unrelated: vec![pair_energy(10.0), pair_energy(0.5)],
+            parts: None,
             centre_index: 0,
             reach: 2,
             first_slot: 1,
@@ -286,6 +365,15 @@ fn cut_cases() -> Vec<CutCase> {
                 pair_costs(0.5),
                 pair_costs(0.5),
             ],
+            unrelated: vec![
+                pair_energy(50.0),
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(0.5),
+            ],
+            parts: None,
             centre_index: 3,
             reach: 3,
             first_slot: 4,
@@ -300,6 +388,13 @@ fn cut_cases() -> Vec<CutCase> {
                 pair_costs(0.0),
                 pair_costs(50.0),
             ],
+            unrelated: vec![
+                pair_energy(50.0),
+                pair_energy(0.0),
+                pair_energy(0.0),
+                pair_energy(50.0),
+            ],
+            parts: None,
             centre_index: 2,
             reach: 2,
             first_slot: 1,
@@ -314,6 +409,13 @@ fn cut_cases() -> Vec<CutCase> {
                 pair_costs(1e-4),
                 pair_costs(1e-4),
             ],
+            unrelated: vec![
+                pair_energy(1e-4),
+                pair_energy(1e-4),
+                pair_energy(1e-4),
+                pair_energy(1e-4),
+            ],
+            parts: None,
             centre_index: 2,
             reach: 2,
             first_slot: 0,
@@ -328,6 +430,13 @@ fn cut_cases() -> Vec<CutCase> {
                 pair_costs(50.0),
                 pair_costs(0.5),
             ],
+            unrelated: vec![
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(50.0),
+                pair_energy(0.5),
+            ],
+            parts: None,
             centre_index: 0,
             reach: 2,
             first_slot: 2,
@@ -342,7 +451,70 @@ fn cut_cases() -> Vec<CutCase> {
                 pair_costs(0.5),
                 pair_costs(0.5),
             ],
+            unrelated: vec![
+                pair_energy(50.0),
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(0.5),
+            ],
+            parts: None,
             centre_index: 4,
+            reach: 2,
+            first_slot: 1,
+        },
+        // Every block costs far above the grain. Pairs whose costs sit far below unrelated content,
+        // as a moving actor's do, are not cut, and pair 2 is.
+        CutCase {
+            name: "matches well below unrelated content",
+            quick: vec![(1e-4, 2.0), (1.1e-4, 2.1), (1.2e-4, 2.3), (0.9e-4, 1.9)],
+            costs: vec![
+                pair_costs(50.0),
+                pair_costs(50.0),
+                pair_costs(50.0),
+                pair_costs(50.0),
+            ],
+            unrelated: vec![
+                pair_energy(1000.0),
+                pair_energy(1000.0),
+                pair_energy(80.0),
+                pair_energy(1000.0),
+            ],
+            parts: None,
+            centre_index: 2,
+            reach: 2,
+            first_slot: 0,
+        },
+        // Half of pair 2's blocks lie in flat bars that cannot show a cut, and every other block
+        // of the pair is cut.
+        CutCase {
+            name: "bars hold a cut",
+            quick: vec![(1e-4, 2.0), (1.1e-4, 2.1), (1.2e-4, 2.3), (0.9e-4, 1.9)],
+            costs: vec![pair_costs(0.5), pair_costs(0.5), barred(50.0), pair_costs(0.5)],
+            unrelated: vec![pair_energy(0.5), pair_energy(0.5), barred(50.0), pair_energy(0.5)],
+            parts: None,
+            centre_index: 2,
+            reach: 2,
+            first_slot: 1,
+        },
+        // Every block of pair 2 differs from unrelated content, but half of them hold flat parts
+        // that both frames share, as blocks over a bar's edge do.
+        CutCase {
+            name: "shared flat parts hold a cut",
+            quick: vec![(1e-4, 2.0), (1.1e-4, 2.1), (1.2e-4, 2.3), (0.9e-4, 1.9)],
+            costs: vec![pair_costs(0.5), pair_costs(0.5), barred(50.0), pair_costs(0.5)],
+            unrelated: vec![
+                pair_energy(0.5),
+                pair_energy(0.5),
+                pair_energy(50.0),
+                pair_energy(0.5),
+            ],
+            parts: Some(vec![
+                pair_energy(0.01),
+                pair_energy(0.01),
+                barred(1.0),
+                pair_energy(0.01),
+            ]),
+            centre_index: 2,
             reach: 2,
             first_slot: 1,
         },
@@ -357,8 +529,7 @@ fn cut_flags_match_host() {
     for case in cut_cases() {
         let frames = case.quick.len() + 1;
         let lags = window_lags(case.centre_index, frames as u32);
-        let centre_index = case.centre_index as usize;
-        let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
+        let host = case.host_cuts(&params);
         let gpu = gpu_cut_flags(&client, &case, &params);
         let span = 2 * case.reach;
 
@@ -369,7 +540,7 @@ fn cut_flags_match_host() {
 #[test]
 fn cut_cases_read_as_intended() {
     let params = PassParams::default();
-    let expected: [(&[u32], bool); 7] = [
+    let expected: [(&[u32], bool); 10] = [
         (&[0, 0, 0, 0], true),
         (&[1, 1], false),
         (&[1, 0, 0, 0, 0, 0], true),
@@ -377,13 +548,13 @@ fn cut_cases_read_as_intended() {
         (&[0, 0, 0, 0], true),
         (&[0, 0, 1, 1], true),
         (&[1, 0, 0, 0], true),
+        (&[0, 0, 1, 1], true),
+        (&[0, 0, 1, 1], true),
+        (&[0, 0, 1, 1], true),
     ];
 
     for (case, (lag_cuts, pooled)) in cut_cases().iter().zip(expected) {
-        let frames = case.quick.len() + 1;
-        let lags = window_lags(case.centre_index, frames as u32);
-        let centre_index = case.centre_index as usize;
-        let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
+        let host = case.host_cuts(&params);
 
         assert_eq!(host.lags, lag_cuts, "{}", case.name);
         assert_eq!(host.pooled.is_some(), pooled, "{}", case.name);
@@ -413,4 +584,60 @@ fn unpooled_lags_keep_their_own_quick_stats() {
 
     let words = read_f32(&client, &stats);
     assert_eq!(words, own);
+}
+
+#[test]
+fn unrelated_energy_matches_host() {
+    let client = test_client();
+    let (width, height) = (200, 136);
+    let level = &LEVELS[0];
+    let plates = fbm_frames(width, height, &[(0, 0), (900, -600)]);
+    let frames: Vec<_> = plates
+        .iter()
+        .enumerate()
+        .map(|(index, plate)| {
+            let frame_grain = grain(width, height, GRAIN_SIGMA, 0.0, 800 + index as u32);
+            add(plate, &frame_grain)
+        })
+        .collect();
+
+    let centre_plane = upload(&client, &frames[0].samples);
+    let neighbour_plane = upload(&client, &frames[1].samples);
+    let (centre, centre_guide) = gpu_guide(&client, &centre_plane, width, height, level);
+    let (neighbour, neighbour_guide) = gpu_guide(&client, &neighbour_plane, width, height, level);
+
+    let grid = PassGrid::for_level(width, height, level);
+    let field = varied_field(&grid, 3);
+    let vectors = upload_field(&client, &field);
+    let energies = client.empty(grid.blocks() as usize * size_of::<f32>());
+    let part_energies = client.empty(grid.blocks() as usize * size_of::<f32>());
+    let inputs = UnrelatedInputs {
+        vectors: &vectors,
+        centre: &centre,
+        neighbour: &neighbour,
+        width,
+        height,
+    };
+    let outputs = UnrelatedOutputs {
+        energies: &energies,
+        part_energies: &part_energies,
+    };
+    run_unrelated_energy(&client, &inputs, level, &outputs);
+
+    let gpu_energies = read_f32(&client, &energies);
+    let gpu_parts = read_f32(&client, &part_energies);
+    let host = host_unrelated_energy(&centre_guide, &neighbour_guide, &field, level);
+    assert_close(&gpu_energies, &host.energies, "energy");
+    assert_close(&gpu_parts, &host.part_energies, "part energy");
+}
+
+fn assert_close(gpu: &[f32], host: &[f32], what: &str) {
+    assert_eq!(gpu.len(), host.len());
+    for (block, (gpu_value, host_value)) in gpu.iter().zip(host).enumerate() {
+        let gap = (gpu_value - host_value).abs();
+        assert!(
+            gap <= host_value.abs() * 1e-3,
+            "{what} of block {block}: gpu {gpu_value} host {host_value}"
+        );
+    }
 }

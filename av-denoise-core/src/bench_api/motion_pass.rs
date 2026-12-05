@@ -10,6 +10,7 @@ use crate::engine::{DevicePlane, SampleFormat};
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
+use crate::motion::pass::kernels::{CUT_UNITS, POOLED_WORDS, pass_cut_flags};
 use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout, pass_reach, window_lags};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
@@ -21,6 +22,7 @@ use crate::motion::pass::stats::{
     run_level3_stats,
     run_quick_noise,
 };
+use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::motion::{MotionCompensationMode, PairModelProducer};
 use crate::nl4d::params::Nl4dParams;
 use crate::nlmeans::denoiser::{PassCameras, lookahead_depth_for, pass_window, ring_depth};
@@ -363,6 +365,170 @@ impl PassFineFixture {
         match self.kind {
             PassFineKind::Recalculate => run_recalculate(client, &inputs, &self.ring, 0, FINE_LAG),
             PassFineKind::Subpixel => run_subpixel(client, &inputs, &self.ring, 0, FINE_LAG),
+        }
+    }
+}
+
+/// Which cut kernel a [PassCutFixture] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassCutKind {
+    /// The unrelated energy of one pair's level-1 field.
+    Unrelated,
+    /// The cut flags and pooled quick stats of a window.
+    Flags,
+}
+
+/// The adjacent pairs of the cut flags bench's window, a radius 2 window.
+const CUT_STEPS: u32 = 4;
+
+/// A frame pair's level-1 field, its unrelated and part energies and a window of pairs that repeat
+/// them.
+#[derive(Clone)]
+pub struct PassCutFixture {
+    kind: PassCutKind,
+    search: PassSearchFixture,
+    unrelated: Handle,
+    parts: Handle,
+    step_stats: Handle,
+    step_costs: Handle,
+    step_unrelated: Handle,
+    step_parts: Handle,
+    ring_stats: Handle,
+    pooled: Handle,
+}
+
+impl PassCutFixture {
+    /// Runs level 1 and the unrelated energy once, and gives every pair of the window the same
+    /// quick stats, costs and energies.
+    pub fn new(
+        client: &Client,
+        width: u32,
+        height: u32,
+        centre: &[f32],
+        neighbour: &[f32],
+        kind: PassCutKind,
+    ) -> Result<Self, anyhow::Error> {
+        let search = PassSearchFixture::new(client, width, height, centre, neighbour, 0)?;
+        let blocks = PassGrid::for_level(width, height, &LEVELS[0]).blocks() as usize;
+        let unrelated = client.empty(blocks * size_of::<f32>());
+        let parts = client.empty(blocks * size_of::<f32>());
+        let inputs = UnrelatedInputs {
+            vectors: &search.vectors,
+            centre: &search.centre,
+            neighbour: &search.neighbour,
+            width,
+            height,
+        };
+        let outputs = UnrelatedOutputs {
+            energies: &unrelated,
+            part_energies: &parts,
+        };
+        run_unrelated_energy(client, &inputs, &LEVELS[0], &outputs);
+
+        let costs_bytes = client.read_one(search.costs.clone())?;
+        let costs = f32::from_bytes(&costs_bytes);
+        let unrelated_bytes = client.read_one(unrelated.clone())?;
+        let energies = f32::from_bytes(&unrelated_bytes);
+        let parts_bytes = client.read_one(parts.clone())?;
+        let part_energies = f32::from_bytes(&parts_bytes);
+        let steps = CUT_STEPS as usize;
+        let step_cost_words = costs.repeat(steps);
+        let step_unrelated_words = energies.repeat(steps);
+        let step_part_words = part_energies.repeat(steps);
+        let pair_stats = [FIXTURE_V, FIXTURE_AREA, FIXTURE_V, FIXTURE_AREA, 0.0];
+        let step_stats_words = pair_stats.repeat(steps);
+
+        let step_cost_bytes = f32::as_bytes(&step_cost_words);
+        let step_costs = client.create_from_slice(step_cost_bytes);
+        let step_unrelated_bytes = f32::as_bytes(&step_unrelated_words);
+        let step_unrelated = client.create_from_slice(step_unrelated_bytes);
+        let step_part_bytes = f32::as_bytes(&step_part_words);
+        let step_parts = client.create_from_slice(step_part_bytes);
+        let step_stats_bytes = f32::as_bytes(&step_stats_words);
+        let step_stats = client.create_from_slice(step_stats_bytes);
+        let ring_stats = client.empty(steps * PAIR_STATS_WORDS as usize * size_of::<u32>());
+        let pooled = client.empty(POOLED_WORDS as usize * size_of::<f32>());
+
+        Ok(Self {
+            kind,
+            search,
+            unrelated,
+            parts,
+            step_stats,
+            step_costs,
+            step_unrelated,
+            step_parts,
+            ring_stats,
+            pooled,
+        })
+    }
+
+    pub fn launch(&self, client: &Client) {
+        match self.kind {
+            PassCutKind::Unrelated => {
+                let inputs = UnrelatedInputs {
+                    vectors: &self.search.vectors,
+                    centre: &self.search.centre,
+                    neighbour: &self.search.neighbour,
+                    width: self.search.width,
+                    height: self.search.height,
+                };
+                let outputs = UnrelatedOutputs {
+                    energies: &self.unrelated,
+                    part_energies: &self.parts,
+                };
+
+                run_unrelated_energy(client, &inputs, &LEVELS[0], &outputs);
+            },
+            PassCutKind::Flags => self.launch_flags(client),
+        }
+    }
+
+    fn launch_flags(&self, client: &Client) {
+        let level = &LEVELS[0];
+        let grid = PassGrid::for_level(self.search.width, self.search.height, level);
+        let blocks = grid.blocks() as u32;
+        let steps = CUT_STEPS;
+        let params = PassParams::default();
+        let block_pixels = level.block * level.block;
+        let stats_stride = PAIR_STATS_WORDS as u32;
+        let step_words = (steps * blocks) as usize;
+        let stats_words = (steps * stats_stride) as usize;
+
+        unsafe {
+            let step_stats_arg = BufferArg::from_raw_parts(self.step_stats.clone(), stats_words);
+            let step_costs_arg = BufferArg::from_raw_parts(self.step_costs.clone(), step_words);
+            let step_unrelated_arg = BufferArg::from_raw_parts(self.step_unrelated.clone(), step_words);
+            let step_parts_arg = BufferArg::from_raw_parts(self.step_parts.clone(), step_words);
+            let ring_stats_arg = BufferArg::from_raw_parts(self.ring_stats.clone(), stats_words);
+            let pooled_arg = BufferArg::from_raw_parts(self.pooled.clone(), POOLED_WORDS as usize);
+
+            pass_cut_flags::launch_unchecked(
+                client,
+                CubeCount::new_1d(1),
+                CubeDim::new_1d(CUT_UNITS),
+                step_stats_arg,
+                step_costs_arg,
+                step_unrelated_arg,
+                step_parts_arg,
+                ring_stats_arg,
+                pooled_arg,
+                steps,
+                0,
+                steps,
+                stats_stride,
+                blocks,
+                blocks,
+                steps / 2,
+                steps + 1,
+                steps,
+                stats_stride,
+                params.cut_share,
+                params.cut_factor,
+                params.cut_mismatch,
+                params.cut_part_factor,
+                block_pixels,
+            );
         }
     }
 }

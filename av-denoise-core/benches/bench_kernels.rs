@@ -1,7 +1,7 @@
 mod kernels;
 
 use av_denoise_core::bench_api::Device;
-use av_denoise_core::bench_api::motion_pass::{PassFineKind, PassStatsKind, pass_level_count};
+use av_denoise_core::bench_api::motion_pass::{PassCutKind, PassFineKind, PassStatsKind, pass_level_count};
 use av_denoise_core::bench_api::noise_colour::ColourStage;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
 use av_denoise_core::bench_api::tune_sites::{AccumulateCandidate, CollabVariant, WindowCandidate};
@@ -55,7 +55,7 @@ use kernels::noise_gpu::{
 use kernels::noise_partial::NoisePartialBench;
 use kernels::noise_spectrum::NoiseSpectrumBench;
 use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
-use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
+use kernels::pass_search::{PassCutBench, PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
@@ -544,6 +544,13 @@ fn run_all(backend: &str, client: Client) {
 
     for kind in [PassStatsKind::Quick, PassStatsKind::Level3] {
         run(PassStatsBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for kind in [PassCutKind::Unrelated, PassCutKind::Flags] {
+        run(PassCutBench {
             client: client.clone(),
             kind,
         });

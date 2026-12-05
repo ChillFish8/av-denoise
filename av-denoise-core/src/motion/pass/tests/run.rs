@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::fine::interior_blocks;
-use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain, pass_lags};
+use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain, pass_lags, turning_frames};
 use super::levels::{gpu_guide, read_f32, read_i32, upload};
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
 use super::run_reference::{FrameGuides, HostWindow, host_pass};
@@ -41,6 +41,21 @@ const LETTERBOX_BAR: u32 = 64;
 
 /// The level of the letterbox bars, 16 code values in 8 bits.
 const LETTERBOX_LEVEL: f32 = 16.0 / 255.0;
+
+/// The bar height of the boxed cut tests, a third of their 384 rows across both bars.
+const BOXED_BAR: u32 = 64;
+
+/// The pillar width of the windowboxed cut test, three eighths of its 512 columns across both.
+const BOXED_PILLAR: u32 = 96;
+
+/// The subject of the turning test, three quarters of its 384 by 256 frame.
+const TURNING_SUBJECT: Rect = [32, 16, 352, 240];
+
+/// How far the turning subject turns per frame, 5 degrees in radians.
+const TURN_PER_FRAME: f64 = 5.0 * std::f64::consts::PI / 180.0;
+
+/// The grain of the turning test, 2 code values in 8 bits.
+const TURNING_GRAIN: f32 = 2.0 / 255.0;
 
 /// A clip on the GPU and the camera models every centre reads.
 struct Clip {
@@ -208,6 +223,51 @@ fn letterboxed(plate: Plane, bar: u32) -> Plane {
     }
 
     Plane::new(plate.width, plate.height, samples)
+}
+
+/// `plate` with flat dark bars `bar` rows tall across its top and bottom and `pillar` columns wide
+/// down its sides.
+fn windowboxed(plate: Plane, bar: u32, pillar: u32) -> Plane {
+    let width = plate.width as usize;
+    let pillar_columns = pillar as usize;
+    let mut samples = letterboxed(plate, bar).samples;
+    for row in samples.chunks_mut(width) {
+        row[..pillar_columns].fill(LETTERBOX_LEVEL);
+        row[width - pillar_columns..].fill(LETTERBOX_LEVEL);
+    }
+
+    Plane::new(width as u32, (samples.len() / width) as u32, samples)
+}
+
+/// Runs centre 2 of a hard cut after frame 2, each frame boxed by `boxed`, and checks that lags
+/// 1 and 2 read as cut and lags -1 and -2 do not.
+fn assert_boxed_hard_cut(width: u32, height: u32, boxed: impl Fn(Plane) -> Plane) {
+    let client = test_client();
+    let reach = 2u32;
+    let centre = 2u64;
+    let plates = fbm_frames(width, height, &[(0, 0), (1000, 700)]);
+    let frames: Vec<Plane> = (0..6u32)
+        .map(|frame| {
+            let plate = &plates[usize::from(frame >= 3)];
+            let frame_grain = grain(width, height, GRAIN_SIGMA, 0.0, 300 + frame);
+            let grained = add(plate, &frame_grain);
+            boxed(grained)
+        })
+        .collect();
+
+    let lags = pass_lags(reach);
+    let lag_models = vec![IDENTITY; lags.len()];
+    let clip = Clip::new(&client, &frames, lag_models, IDENTITY);
+    let params = PassParams::default();
+    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+
+    clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+
+    let grid = PassGrid::for_level(width, height, &FINE);
+    for (lag, expected) in [(-2, 0), (-1, 0), (1, 1), (2, 1)] {
+        let slice = read_slice(&client, pass.ring(), &grid, centre, lag);
+        assert_eq!(slice.cut, expected, "lag {lag}");
+    }
 }
 
 /// A rectangle of the centre frame as left, top, right and bottom edges in pixels.
@@ -398,6 +458,16 @@ fn cut_flag_on_a_hard_cut() {
         let slice = read_slice(&client, pass.ring(), &grid, centre, lag);
         assert_eq!(slice.cut, expected, "lag {lag}");
     }
+}
+
+#[test]
+fn a_letterboxed_hard_cut_reads_as_cut() {
+    assert_boxed_hard_cut(512, 384, |frame| letterboxed(frame, BOXED_BAR));
+}
+
+#[test]
+fn a_windowboxed_hard_cut_reads_as_cut() {
+    assert_boxed_hard_cut(512, 384, |frame| windowboxed(frame, BOXED_BAR, BOXED_PILLAR));
 }
 
 #[test]
@@ -617,6 +687,39 @@ fn clean_sub_pixel_pan_reads_no_cut() {
         .collect();
     let step_model = translation(2.0, 0.0);
     let clip = Clip::new(&client, &frames, lag_models, step_model);
+    let params = PassParams::default();
+    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+
+    clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+
+    let grid = PassGrid::for_level(width, height, &FINE);
+    for lag in lags {
+        let slice = read_slice(&client, pass.ring(), &grid, centre, lag);
+        assert_eq!(slice.cut, 0, "lag {lag} reads as cut");
+    }
+}
+
+/// Most level-1 blocks match well above the grain but far below unrelated content.
+#[test]
+fn a_turning_subject_reads_no_cut() {
+    let client = test_client();
+    let (width, height) = (384, 256);
+    let reach = 2u32;
+    let centre = 2u64;
+    let angles: Vec<f64> = (0..5).map(|frame| TURN_PER_FRAME * f64::from(frame)).collect();
+    let plates = turning_frames(width, height, TURNING_SUBJECT, &angles);
+    let frames: Vec<Plane> = plates
+        .iter()
+        .enumerate()
+        .map(|(index, plate)| {
+            let frame_grain = grain(width, height, TURNING_GRAIN, 0.0, 700 + index as u32);
+            add(plate, &frame_grain)
+        })
+        .collect();
+
+    let lags = pass_lags(reach);
+    let lag_models = vec![IDENTITY; lags.len()];
+    let clip = Clip::new(&client, &frames, lag_models, IDENTITY);
     let params = PassParams::default();
     let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
 

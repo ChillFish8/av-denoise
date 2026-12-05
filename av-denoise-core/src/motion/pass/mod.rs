@@ -7,6 +7,7 @@ pub(crate) mod ring;
 pub(crate) mod run;
 pub(crate) mod search;
 pub(crate) mod stats;
+pub(crate) mod unrelated;
 
 #[cfg(test)]
 pub(crate) mod tests;

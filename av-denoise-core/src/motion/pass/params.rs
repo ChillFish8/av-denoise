@@ -18,6 +18,11 @@ pub(crate) struct PassParams {
     pub guide_quantile: f32,
     pub cut_share: f32,
     pub cut_factor: f32,
+    /// The share of its unrelated energy a level-1 block's cost must pass to count toward a cut.
+    pub cut_mismatch: f32,
+    /// The share of `v` per pixel that every part of a level-1 block must pass in unrelated energy
+    /// for the block to count toward a cut.
+    pub cut_part_factor: f32,
 }
 
 impl Default for PassParams {
@@ -34,6 +39,8 @@ impl Default for PassParams {
             guide_quantile: 0.25,
             cut_share: 0.5,
             cut_factor: 8.0,
+            cut_mismatch: 0.5,
+            cut_part_factor: 0.0,
         }
     }
 }

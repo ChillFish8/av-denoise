@@ -27,4 +27,6 @@ fn default_params_use_the_fitted_constants() {
     assert_eq!(params.recalc_radius, 2);
     assert_eq!(params.lk_rounds, 3);
     assert_eq!(params.cut_factor, 8.0);
+    assert_eq!(params.cut_mismatch, 0.5);
+    assert_eq!(params.cut_part_factor, 0.0);
 }

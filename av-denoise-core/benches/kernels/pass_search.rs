@@ -1,4 +1,6 @@
 use av_denoise_core::bench_api::motion_pass::{
+    PassCutFixture,
+    PassCutKind,
     PassFineFixture,
     PassFineKind,
     PassGuideFixture,
@@ -191,6 +193,44 @@ impl Benchmark for PassFineBench {
         let name = match self.kind {
             PassFineKind::Recalculate => "pass_recalculate",
             PassFineKind::Subpixel => "pass_subpixel",
+        };
+
+        name.to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// Runs one cut kernel over a 1080p frame pair's level-1 field.
+pub struct PassCutBench {
+    pub client: Client,
+    pub kind: PassCutKind,
+}
+
+impl Benchmark for PassCutBench {
+    type Input = PassCutFixture;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let centre = grained_plane(0, 1);
+        let neighbour = grained_plane(PAN, 2);
+        let built = PassCutFixture::new(&self.client, WIDTH, HEIGHT, &centre, &neighbour, self.kind);
+
+        built.expect("pass cut fixture")
+    }
+
+    fn execute(&self, input: Self::Input) -> Result<(), String> {
+        input.launch(&self.client);
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        let name = match self.kind {
+            PassCutKind::Unrelated => "pass_unrelated_energy",
+            PassCutKind::Flags => "pass_cut_flags",
         };
 
         name.to_string()

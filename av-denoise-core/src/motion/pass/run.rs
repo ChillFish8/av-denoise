@@ -20,6 +20,7 @@ use super::params::{FINE, LEVELS, PassParams};
 use super::ring::{PAIR_STATS_WORDS, PassRing, lag_slice, pass_reach, window_lags};
 use super::search::{LevelInputs, LevelOutputs, run_level_search};
 use super::stats::{Level3Inputs, QuickInputs, StatsScratch, run_level3_stats, run_quick_noise};
+use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 
 /// The level whose guide the grain stats and the fine level read.
@@ -138,11 +139,16 @@ impl GuideCache {
     }
 }
 
-/// Each adjacent pair's quick stats and level-1 costs, kept by the pair's first frame.
+/// Each adjacent pair's quick stats, level-1 costs, level-1 unrelated energies and least part
+/// energies, kept by the pair's first frame.
 struct StepCache {
     frames: Vec<Option<u64>>,
     stats: Handle,
     costs: Handle,
+    /// Laid out as `costs` is.
+    unrelated: Handle,
+    /// Laid out as `costs` is.
+    parts: Handle,
     stats_stride_bytes: u64,
     cost_stride_bytes: u64,
 }
@@ -155,11 +161,15 @@ impl StepCache {
         let cost_stride_bytes = align.pad_bytes(level_blocks * word);
         let stats = client.empty((stats_stride_bytes * u64::from(depth)) as usize);
         let costs = client.empty((cost_stride_bytes * u64::from(depth)) as usize);
+        let unrelated = client.empty((cost_stride_bytes * u64::from(depth)) as usize);
+        let parts = client.empty((cost_stride_bytes * u64::from(depth)) as usize);
 
         Self {
             frames: vec![None; depth as usize],
             stats,
             costs,
+            unrelated,
+            parts,
             stats_stride_bytes,
             cost_stride_bytes,
         }
@@ -186,6 +196,20 @@ impl StepCache {
         let offset = u64::from(slot) * self.cost_stride_bytes;
 
         self.costs.clone().offset_start(offset)
+    }
+
+    fn unrelated_slice(&self, frame: u64) -> Handle {
+        let slot = self.slot(frame);
+        let offset = u64::from(slot) * self.cost_stride_bytes;
+
+        self.unrelated.clone().offset_start(offset)
+    }
+
+    fn part_slice(&self, frame: u64) -> Handle {
+        let slot = self.slot(frame);
+        let offset = u64::from(slot) * self.cost_stride_bytes;
+
+        self.parts.clone().offset_start(offset)
     }
 
     fn mark(&mut self, frame: u64) {
@@ -397,8 +421,8 @@ impl MotionPass {
         Ok(())
     }
 
-    /// Measures the quick stats and level-1 costs of the pair from frame `first + step` to the
-    /// next, unless the cache holds them.
+    /// Measures the quick stats, level-1 costs and level-1 unrelated energies of the pair from
+    /// frame `first + step` to the next, unless the cache holds them.
     fn run_step(&mut self, client: &Client, window: &WindowFrames, step: u64) -> Result<(), anyhow::Error> {
         let frame = window.first + step;
         if self.steps.holds(frame) {
@@ -420,6 +444,21 @@ impl MotionPass {
         };
         self.run_quick(client, &search)?;
         self.search_levels(client, &search, 1)?;
+
+        let unrelated = self.steps.unrelated_slice(frame);
+        let parts = self.steps.part_slice(frame);
+        let unrelated_outputs = UnrelatedOutputs {
+            energies: &unrelated,
+            part_energies: &parts,
+        };
+        let unrelated_inputs = UnrelatedInputs {
+            vectors: &self.level_vectors[0],
+            centre: &centre[0],
+            neighbour: &neighbour[0],
+            width: self.width,
+            height: self.height,
+        };
+        run_unrelated_energy(client, &unrelated_inputs, &LEVELS[0], &unrelated_outputs);
 
         self.steps.mark(frame);
 
@@ -658,6 +697,8 @@ impl MotionPass {
         unsafe {
             let step_stats_arg = BufferArg::from_raw_parts(self.steps.stats.clone(), step_stats_len);
             let step_costs_arg = BufferArg::from_raw_parts(self.steps.costs.clone(), step_costs_len);
+            let step_unrelated_arg = BufferArg::from_raw_parts(self.steps.unrelated.clone(), step_costs_len);
+            let step_parts_arg = BufferArg::from_raw_parts(self.steps.parts.clone(), step_costs_len);
             let ring_stats_arg = BufferArg::from_raw_parts(ring_stats, ring_stats_len);
             let pooled_arg = BufferArg::from_raw_parts(self.pooled.clone(), POOLED_WORDS as usize);
 
@@ -667,6 +708,8 @@ impl MotionPass {
                 CubeDim::new_1d(CUT_UNITS),
                 step_stats_arg,
                 step_costs_arg,
+                step_unrelated_arg,
+                step_parts_arg,
                 ring_stats_arg,
                 pooled_arg,
                 steps,
@@ -681,6 +724,8 @@ impl MotionPass {
                 stats_stride,
                 self.params.cut_share,
                 self.params.cut_factor,
+                self.params.cut_mismatch,
+                self.params.cut_part_factor,
                 block_pixels,
             );
         }
