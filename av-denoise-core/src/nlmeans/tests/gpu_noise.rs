@@ -3,9 +3,8 @@ use cubecl::prelude::*;
 use super::helpers::{make_client, seeded_unit_gaussian};
 use crate::bench_api::HostIo;
 use crate::collab::kernels::aggregate::weight_scale_with_g_max;
-use crate::motion::sad_noise_floor;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::dispatch::{mc_sad_noise_floor_sigma, pilot_h2_inv_norm};
+use crate::nlmeans::dispatch::pilot_h2_inv_norm;
 use crate::nlmeans::params::sigma_eff;
 use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
@@ -114,18 +113,7 @@ fn host_formulas(
         _ => (h2_inv_norm, input_noise_offset),
     };
 
-    let sad_floor = front.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-        let sigma = mc_sad_noise_floor_sigma(params.prefilter, median[0]);
-        sad_noise_floor(motion_ctx.blksize, sigma)
-    });
-    let confidence_sad_floor = front
-        .confidence_ctx
-        .as_ref()
-        .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, median[0]));
-
     DerivedValues {
-        sad_noise_floor: sad_floor,
-        confidence_sad_noise_floor: confidence_sad_floor,
         h2_inv_norm,
         pilot_h2_inv_norm,
         noise_offset,
@@ -141,10 +129,7 @@ fn coefficient_cases() -> Vec<NlmParams> {
         PrefilterMode::None,
         PrefilterMode::NlmSpatial { strength_scale: 0.8 },
     ];
-    let motions = [
-        MotionCompensationMode::None,
-        MotionCompensationMode::mvtools_default(),
-    ];
+    let motions = [MotionCompensationMode::None, MotionCompensationMode::Pass];
     let mut cases = Vec::new();
 
     for auto_strength in [true, false] {
@@ -208,12 +193,6 @@ fn the_coefficients_reproduce_the_host_formulas() {
                     "input_noise_offset",
                     gpu.input_noise_offset,
                     host.input_noise_offset,
-                ),
-                ("sad_noise_floor", gpu.sad_noise_floor, host.sad_noise_floor),
-                (
-                    "confidence_sad_noise_floor",
-                    gpu.confidence_sad_noise_floor,
-                    host.confidence_sad_noise_floor,
                 ),
             ];
 
@@ -313,7 +292,7 @@ fn an_nl4d_pilot_strength_follows_the_gpu_state() {
 /// The radius 0 front, and a radius 2 front with motion compensation and the NLM pilot.
 fn gpu_noise_cases() -> [NlmParams; 2] {
     let spatial = hq_params(ChannelMode::Luma, 0, MotionCompensationMode::None);
-    let motion = MotionCompensationMode::mvtools_default();
+    let motion = MotionCompensationMode::Pass;
     let prefilter = PrefilterMode::NlmSpatial {
         strength_scale: DEFAULT_PILOT_STRENGTH_SCALE,
     };
@@ -402,21 +381,10 @@ fn pinned_formulas(front: &NlmDenoiser, sigma: f32) -> DerivedValues {
         _ => (h2_inv_norm, input_noise_offset),
     };
 
-    let sad_floor = front.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-        let floor_sigma = mc_sad_noise_floor_sigma(params.prefilter, sigma);
-        sad_noise_floor(motion_ctx.blksize, floor_sigma)
-    });
-    let confidence_sad_floor = front
-        .confidence_ctx
-        .as_ref()
-        .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, sigma));
-
     DerivedValues {
         sigma: sigmas,
         weight_scale: weight,
         curve_valid: false,
-        sad_noise_floor: sad_floor,
-        confidence_sad_noise_floor: confidence_sad_floor,
         h2_inv_norm,
         pilot_h2_inv_norm,
         noise_offset,
@@ -474,22 +442,18 @@ fn a_pinned_front_binds_the_host_formula_values() {
     }
 
     let nl4d_front = nl4d_denoiser.front_for_test();
-    let nl4d_bound = assert_binds_pinned_formulas(nl4d_front, "pinned nl4d");
-    assert!(
-        nl4d_bound.sad_noise_floor > 0.0,
-        "the nl4d front runs motion compensation"
-    );
+    assert_binds_pinned_formulas(nl4d_front, "pinned nl4d");
 
     let prefilter = PrefilterMode::NlmSpatial {
         strength_scale: DEFAULT_PILOT_STRENGTH_SCALE,
     };
-    let motion = MotionCompensationMode::mvtools_default();
+    let motion = MotionCompensationMode::Pass;
     let compensated = NlmParams {
         prefilter,
         hq: Some(pinned_hq),
         ..hq_params(ChannelMode::Luma, 1, motion)
     };
-    let confidence_only = NlmParams {
+    let still = NlmParams {
         hq: Some(pinned_hq),
         ..hq_params(ChannelMode::Luma, 1, MotionCompensationMode::None)
     };
@@ -497,7 +461,7 @@ fn a_pinned_front_binds_the_host_formula_values() {
 
     for (params, what) in [
         (compensated, "pinned nlmeans with MC and the pilot"),
-        (confidence_only, "pinned nlmeans with confidence only"),
+        (still, "pinned nlmeans without MC"),
     ] {
         let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
         for frame in &frames {
@@ -509,10 +473,8 @@ fn a_pinned_front_binds_the_host_formula_values() {
         bound_values.push(bound);
     }
 
-    // The pilot's residual fraction is 0, so the MC front's SAD floor is 0. The nl4d front pins a
-    // nonzero one.
     let compensated_bound = bound_values[0];
-    let confidence_bound = bound_values[1];
+    let still_bound = bound_values[1];
     assert!(
         compensated_bound.input_noise_offset > 0.0,
         "the pilot keeps its input offset"
@@ -525,9 +487,5 @@ fn a_pinned_front_binds_the_host_formula_values() {
         compensated_bound.pilot_h2_inv_norm, compensated_bound.h2_inv_norm,
         "the pilot scales its strength"
     );
-    assert!(
-        confidence_bound.confidence_sad_noise_floor > 0.0,
-        "the confidence-only front pins its SAD floor"
-    );
-    assert!(confidence_bound.weight_scale > 0.0, "the weight scale is set");
+    assert!(still_bound.weight_scale > 0.0, "the weight scale is set");
 }

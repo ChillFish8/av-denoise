@@ -12,6 +12,7 @@ use crate::engine::{
     SampleFormat,
 };
 use crate::motion::MotionCompensationMode;
+use crate::motion::global::producer::{REFIT_LEVELS, SEARCH_RADIUS};
 use crate::motion::global::{MODEL_WORDS, ModelRing, PairModelProducer};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
@@ -161,24 +162,11 @@ fn read_slot(client: &Client, ring: &ModelRing, frame: u32) -> Fitted {
 }
 
 fn default_mode() -> MotionCompensationMode {
-    MotionCompensationMode::mvtools_default()
+    MotionCompensationMode::Pass
 }
 
-/// How far an unseeded search reaches, the coarse reach plus the fine radius.
-fn search_reach(mode: MotionCompensationMode) -> u32 {
-    let MotionCompensationMode::Mvtools {
-        search_radius,
-        pyramid_levels,
-        ..
-    } = mode
-    else {
-        panic!("the mode searches");
-    };
-    let coarse_scale = 1u32 << (pyramid_levels - 1);
-    let coarse_reach = search_radius * coarse_scale;
-
-    coarse_reach + search_radius
-}
+/// How far the producer's refit match reaches unseeded, its coarse reach plus the fine radius.
+const REFIT_REACH: u32 = SEARCH_RADIUS * (1 << (REFIT_LEVELS - 1)) + SEARCH_RADIUS;
 
 /// Lattice spacings of the [texture] octaves, in pixels.
 const TEXTURE_CELLS: [f64; 2] = [4.0, 11.0];
@@ -288,10 +276,10 @@ fn assert_pan_recovered(
 #[test]
 fn a_synthetic_pan_is_recovered_frame_by_frame() {
     let client = test_client();
-    let mode = default_mode();
-    let reach = search_reach(mode);
+    let reach = REFIT_REACH;
     assert!(30 > reach, "test premise: 30 px lies past the {reach} px reach");
 
+    let mode = default_mode();
     let mut producer = producer(&client, mode);
     assert_pan_recovered(&client, &mut producer, 0, 8, 30.0, PAN_TOLERANCE);
 }

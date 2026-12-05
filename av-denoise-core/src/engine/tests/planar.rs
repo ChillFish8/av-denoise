@@ -24,7 +24,7 @@ use crate::engine::{
     SampleFormat,
 };
 use crate::error::Error;
-use crate::motion::{MotionCompensationMode, MotionSearch, PairModelProducer, SharedMotion};
+use crate::motion::{MotionCompensationMode, PairModelProducer, SharedMotion};
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
@@ -112,7 +112,7 @@ fn nlmeans_mc_algorithm(motion: MotionCompensationMode) -> NlmeansAlgorithm {
 
 /// An nl4d and a motion-compensated nlmeans spec, each cleaning luma and chroma.
 fn motion_specs(geometry: Geometry) -> [EngineSpec; 2] {
-    let motion = MotionCompensationMode::mvtools_default();
+    let motion = MotionCompensationMode::Pass;
     let nl4d = EngineSpec::Nl4d {
         luma: Some(nl4d_options()),
         chroma: Some(nl4d_options()),
@@ -653,44 +653,21 @@ fn a_reseed_never_reads_stale_luma_motion() {
 fn mismatched_pass_settings_are_rejected() {
     let client = client();
     let geometry = geometry(ChromaLayout::Yuv420);
-    let narrow_search = MotionSearch {
-        search_radius: 2,
-        ..MotionSearch::default()
+    let spec = EngineSpec::Nlmeans {
+        luma: Some(nlmeans_mc_algorithm(MotionCompensationMode::Pass)),
+        chroma: Some(nlmeans_algorithm()),
+        geometry,
     };
-    let narrow_nl4d = Nl4dOptions {
-        motion: narrow_search,
-        ..nl4d_options()
+
+    let result = build(&client, &spec);
+    let Err(Error::InvalidOptions(message)) = result else {
+        panic!("{spec:?} built with mismatched motion settings");
     };
-    let narrow_motion = MotionCompensationMode::from(narrow_search);
-    let mismatched = [
-        EngineSpec::Nl4d {
-            luma: Some(nl4d_options()),
-            chroma: Some(narrow_nl4d),
-            geometry,
-        },
-        EngineSpec::Nlmeans {
-            luma: Some(nlmeans_mc_algorithm(MotionCompensationMode::mvtools_default())),
-            chroma: Some(nlmeans_mc_algorithm(narrow_motion)),
-            geometry,
-        },
-        EngineSpec::Nlmeans {
-            luma: Some(nlmeans_mc_algorithm(MotionCompensationMode::mvtools_default())),
-            chroma: Some(nlmeans_algorithm()),
-            geometry,
-        },
-    ];
 
-    for spec in mismatched {
-        let result = build(&client, &spec);
-        let Err(Error::InvalidOptions(message)) = result else {
-            panic!("{spec:?} built with mismatched motion settings");
-        };
-
-        assert!(
-            message.contains("takes its motion from the luma pass"),
-            "{message}"
-        );
-    }
+    assert!(
+        message.contains("takes its motion from the luma pass"),
+        "{message}"
+    );
 }
 
 #[test]

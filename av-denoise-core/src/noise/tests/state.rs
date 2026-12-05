@@ -216,7 +216,6 @@ fn a_fixed_state_queues_nothing_and_snapshots_its_values() {
     let shape = luma_shape(&client, true);
     let fixed = DerivedValues {
         sigma: [0.02, 0.0],
-        sad_noise_floor: 5.75,
         h2_inv_norm: 12.5,
         ..DerivedValues::default()
     };
@@ -251,7 +250,7 @@ fn a_fixed_state_snapshots_the_values_it_was_last_given() {
     let unset = DerivedValues::default();
     let mut state = NoiseState::fixed(&client, shape, unset, None);
     let replaced = DerivedValues {
-        confidence_sad_noise_floor: 3.5,
+        input_noise_offset: 3.5,
         ..DerivedValues::default()
     };
 

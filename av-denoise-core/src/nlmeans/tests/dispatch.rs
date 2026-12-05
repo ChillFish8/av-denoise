@@ -1,10 +1,4 @@
 use crate::motion::neighbour_idx_for_k;
-use crate::nlmeans::dispatch::{
-    BILATERAL_RESIDUAL_FRACTION,
-    NLM_SPATIAL_RESIDUAL_FRACTION,
-    mc_sad_noise_floor_sigma,
-};
-use crate::nlmeans::prefilter::PrefilterMode;
 
 #[test]
 fn matches_the_sequential_fill_order() {
@@ -46,41 +40,4 @@ fn radius_two_explicit_indices() {
     assert_eq!(back_one, 1);
     assert_eq!(forward_one, 2);
     assert_eq!(forward_two, 3);
-}
-
-/// A literal, so a recalibration fails here instead of passing against itself.
-#[test]
-fn nlm_spatial_residual_fraction_is_calibrated_to_zero() {
-    assert_eq!(NLM_SPATIAL_RESIDUAL_FRACTION, 0.0);
-}
-
-#[test]
-fn bilateral_residual_fraction_is_calibrated_to_zero() {
-    assert_eq!(BILATERAL_RESIDUAL_FRACTION, 0.0);
-}
-
-#[test]
-fn mc_sad_noise_floor_sigma_scales_nlm_spatial_by_the_calibrated_fraction() {
-    let raw = 0.02f32;
-    let prefilter = PrefilterMode::NlmSpatial { strength_scale: 1.0 };
-    let floor = mc_sad_noise_floor_sigma(prefilter, raw);
-    assert_eq!(floor, raw * NLM_SPATIAL_RESIDUAL_FRACTION);
-}
-
-#[test]
-fn mc_sad_noise_floor_sigma_scales_bilateral_by_the_calibrated_fraction() {
-    let raw = 0.02f32;
-    let prefilter = PrefilterMode::Bilateral {
-        sigma_s: 3.0,
-        sigma_r: 0.02,
-    };
-    let floor = mc_sad_noise_floor_sigma(prefilter, raw);
-    assert_eq!(floor, raw * BILATERAL_RESIDUAL_FRACTION);
-}
-
-#[test]
-fn mc_sad_noise_floor_sigma_keeps_raw_sigma_for_none() {
-    let raw = 0.02f32;
-    let floor = mc_sad_noise_floor_sigma(PrefilterMode::None, raw);
-    assert_eq!(floor, raw);
 }

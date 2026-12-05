@@ -70,7 +70,7 @@ These are global, so they work on either side of the subcommand.
 
 | Flag                               | What it does                                                                                                     | Default       |
 |------------------------------------|------------------------------------------------------------------------------------------------------------------|---------------|
-| `--preset <veryfast..veryslow>`    | Speed vs quality for `nlmeans`, see the ladder below. `nl4d` runs `base` and `slow`.                             | `base`        |
+| `--preset <veryfast..veryslow>`    | Speed vs quality for `nlmeans`, see the ladder below. `nl4d` runs only `base`.                                   | `base`        |
 | `--channel-mode <luma,chroma>`     | Which planes to clean.                                                                                           | `luma,chroma` |
 | `-A, --accelerators <list>`        | Backends to try, in order. Comma-separated, for example `cuda,vulkan`.                                           | `vulkan`      |
 | `-d, --device <spec>`              | `default`, `discrete[:N]`, `integrated[:N]`, `virtual[:N]`, or `cpu`.                                            | `default`     |
@@ -123,9 +123,7 @@ Motion tracking is always on, and the temporal window always reaches at
 least one frame, which this algorithm needs. There is no NLMeans weighting pass, so none of
 the NLMeans knobs below exist here.
 
-NL4D runs the `base` and `slow` presets. `slow` widens the search for motion blocks whose match
-fails, up to `--mc-max-search-escalation` (8), and runs slower. Otherwise, trade speed for quality
-with `--temporal-radius` and `--spatial-radius`.
+NL4D runs only the `base` preset. Trade speed for quality with `--temporal-radius` and `--spatial-radius`.
 
 | Flag                    | What it does                                                                                                                                                                                                                                      | Default                  |
 |-------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------|
@@ -147,8 +145,6 @@ with `--temporal-radius` and `--spatial-radius`.
 | `--no-frame-spectrum`                                                | Turns off the frame spectrum, which raises the luma threshold per frequency band on frames whose grain is stronger than their neighbours'.                                        | spectrum on         |
 | `--no-texture-guard`                                                 | Turns off the texture guard, which lowers the luma noise map where faint still texture holds across frames. Only acts with the noise map on.                                      | guard on            |
 | `--no-pooled-threshold`                                              | Turns off the pooled threshold, which judges each frequency together with its neighbours so faint texture survives.                                                               | pooling on          |
-| `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-pyramid-levels` | Motion-search geometry. NL4D always tracks motion, so these are always live.                                                                                                      | `16`, `8`, `4`, `2` |
-| `--mc-max-search-escalation <N>`                                     | Widest radius a motion block that matched badly searches again with, between `--mc-search` and 8. Equal to `--mc-search` turns the wider search off.                              | from `--preset`     |
 
 </details>
 
@@ -159,17 +155,13 @@ either inside a single frame or across a temporal window.
 
 What `--preset` fills in:
 
-| Preset     | Variant | Temporal radius | Search radius | Motion search ceiling |
-|------------|---------|-----------------|---------------|-----------------------|
-| `veryfast` | `fast`  | 0               | 2             | `--mc-search`         |
-| `fast`     | `hq`    | 1               | 2             | `--mc-search`         |
-| `base`     | `hq`    | 2               | 2             | `--mc-search`         |
-| `slow`     | `hq`    | 4               | 4             | 8                     |
-| `veryslow` | `hq`    | 8               | 4             | 8                     |
-
-The motion search ceiling is `--mc-max-search-escalation`, and it only applies with
-`--motion-compensation`. At 8, motion blocks whose match fails search again with a wider window,
-which runs slower.
+| Preset     | Variant | Temporal radius | Search radius |
+|------------|---------|-----------------|---------------|
+| `veryfast` | `fast`  | 0               | 2             |
+| `fast`     | `hq`    | 1               | 2             |
+| `base`     | `hq`    | 2               | 2             |
+| `slow`     | `hq`    | 4               | 4             |
+| `veryslow` | `hq`    | 8               | 4             |
 
 | Flag                    | What it does                                                                                                                                                                                                       | Default                                                                                                                          |
 |-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
@@ -189,12 +181,9 @@ which runs slower.
 | `--patch-radius <N>`                                                 | Half-width of a compared patch, which covers `(2N+1)^2` pixels.                                                                                                                    | `4`                 |
 | `--self-weight <f>`                                                  | How much weight the centre pixel gets in the average. `0` is pure NLMeans.                                                                                                         | `1.0`               |
 | `--hq-sigma <f>`                                                     | Pins the noise level in 8-bit units, turning the per-scene measurement off entirely. `--hq-sigma-scale` keeps the measurement and nudges it, which is almost always what you want. | measured            |
-| `--hq-thsad-scale <f>`                                               | How badly a neighbour may match before its contribution starts dropping.                                                                                                           | `1.0`               |
 | `--hq-no-auto-strength`                                              | Reads `--strength` as an absolute value instead of a multiplier on the measured noise.                                                                                             | off                 |
 | `--hq-no-noise-floor`                                                | Keeps the expected noise floor inside patch distances instead of subtracting it.                                                                                                   | off                 |
 | `--hq-no-temporal-confidence`                                        | Weights every neighbour equally, however badly it matches.                                                                                                                         | off                 |
-| `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-pyramid-levels` | Motion-search geometry. Only used with `--motion-compensation`.                                                                                                                    | `16`, `8`, `4`, `2` |
-| `--mc-max-search-escalation <N>`                                     | Widest radius a badly matched motion block searches again with, between `--mc-search` and 8. Equal to `--mc-search` turns it off. Only used with `--motion-compensation`.          | from `--preset`     |
 
 </details>
 

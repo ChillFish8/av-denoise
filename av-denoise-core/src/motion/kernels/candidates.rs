@@ -5,17 +5,11 @@ use crate::motion::global::AFFINE_WORDS;
 /// The most search centres one block evaluates.
 pub(super) const MAX_CANDIDATES: u32 = 2;
 
-/// The share of the noise SAD floor a later candidate must beat the existing seed by.
-///
-/// Two true matches of the same content differ by noise alone, so their SADs spread by a few
-/// percent of the floor. An eighth of the floor keeps those near-ties on the seed.
-pub const MODEL_CANDIDATE_BIAS: f32 = 0.125;
-
 /// A search centre in a level's pixels.
 #[derive(CubeType, Clone, Copy)]
-pub(crate) struct BlockVector {
-    pub(crate) dx: i32,
-    pub(crate) dy: i32,
+pub(super) struct BlockVector {
+    pub(super) dx: i32,
+    pub(super) dy: i32,
 }
 
 /// The search centres one block evaluates, in order of preference.
@@ -55,12 +49,6 @@ pub(super) struct WindowBest {
     pub(super) mean: f32,
     pub(super) dx: i32,
     pub(super) dy: i32,
-    /// The lowest SAD off the window's outer ring when the best offset lies on that ring, and 0
-    /// otherwise or when it was not measured.
-    pub(super) edge_bar: f32,
-    /// The centre of the window the best offset came from.
-    pub(super) centre_dx: i32,
-    pub(super) centre_dy: i32,
 }
 
 /// How many search centres a block evaluates, its existing seed first.
@@ -78,7 +66,7 @@ pub(super) fn candidate_count(model_candidate: bool) -> u32 {
     clippy::too_many_arguments,
     reason = "every argument is a buffer, position or comptime shape the prediction reads"
 )]
-pub(crate) fn model_displacement(
+pub(super) fn model_displacement(
     predictions: &[f32],
     neighbour_index: u32,
     block_origin_x: i32,
@@ -124,7 +112,7 @@ pub(crate) fn model_displacement(
 ///
 /// A neighbour without a model composes to an exact identity, which adds no search centre.
 #[cube]
-pub(crate) fn predicts_motion(predictions: &[f32], neighbour_index: u32) -> bool {
+pub(super) fn predicts_motion(predictions: &[f32], neighbour_index: u32) -> bool {
     let base = (neighbour_index * AFFINE_WORDS) as usize;
     let scales = predictions[base] != 1.0f32 || predictions[base + 3] != 1.0f32;
     let shears = predictions[base + 1] != 0.0f32 || predictions[base + 2] != 0.0f32;
@@ -154,13 +142,4 @@ pub(super) fn model_centre(
         dx: select(adds_window, model.dx, seed.dx),
         dy: select(adds_window, model.dy, seed.dy),
     }
-}
-
-/// Whether a later candidate's SAD beats the incumbent's.
-///
-/// It must be lower by more than `bias`, so ties and near-ties keep the earlier candidate.
-#[cube]
-pub(super) fn beats_incumbent(challenger_sad: f32, incumbent_sad: f32, bias: f32) -> bool {
-    let challenger_cost = challenger_sad + bias;
-    challenger_cost < incumbent_sad
 }

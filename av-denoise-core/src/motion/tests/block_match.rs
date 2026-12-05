@@ -2,22 +2,20 @@ use cubecl::prelude::*;
 
 use super::{frame_shifted_by, pair_pyramid};
 use crate::motion::kernels::{BLOCK_MATCH_THREADS, mc_block_match_coarse, mc_block_match_fine};
-use crate::motion::{DEFAULT_BLKSIZE, DEFAULT_SEARCH_RADIUS};
-use crate::noise::tests::sad_floor_buffer;
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
 use crate::tune::tests::fixtures::noisy_copy;
 use crate::tune::tests::runtime::test_client;
 
+const BLKSIZE: u32 = 16;
+const SEARCH_RADIUS: u32 = 4;
+
 /// Runs the fine block-match kernel over one block covering the whole buffer.
 ///
-/// It returns the winning motion vector and its confidence, with no seed and no pyramid.
+/// It returns the winning motion vector and its SAD, with no seed and no pyramid.
 fn run_fine_block_match_single_block(
     blksize: u32,
     search_radius: u32,
     centre: &[f32],
     neighbour: &[f32],
-    sad_noise_floor: f32,
-    thsad: f32,
 ) -> (i32, i32, f32) {
     let client = test_client();
     let level_len = (blksize * blksize) as usize;
@@ -26,25 +24,21 @@ fn run_fine_block_match_single_block(
 
     let (pyramid, neighbour_slots) = pair_pyramid(&client, centre, neighbour);
     let mv_field = client.empty(2 * size_of::<i32>());
-    let confidence = client.empty(size_of::<f32>());
+    // The winning SAD, then the window mean.
+    let sad = client.empty(2 * size_of::<f32>());
 
     let grid = CubeCount::new_2d(1, 1);
     let dim = CubeDim::new_1d(BLOCK_MATCH_THREADS);
 
     unsafe {
         let mv_field_handle = mv_field.clone();
-        let confidence_handle = confidence.clone();
+        let sad_handle = sad.clone();
         let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
         let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
         let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, 2);
-        let confidence_arg = BufferArg::from_raw_parts(confidence_handle, 1);
+        let sad_arg = BufferArg::from_raw_parts(sad_handle, 2);
 
-        let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, sad_noise_floor);
-        let noise_arg = BufferArg::from_raw_parts(noise, DERIVED_WORDS as usize);
-
-        let sad_placeholder = client.empty(size_of::<f32>());
         let predictions_placeholder = client.empty(size_of::<f32>());
-        let sad_arg = BufferArg::from_raw_parts(sad_placeholder, 1);
         let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
 
         mc_block_match_fine::launch_unchecked(
@@ -54,16 +48,11 @@ fn run_fine_block_match_single_block(
             pyramid_arg,
             neighbour_slots_arg,
             mv_field_arg,
-            confidence_arg,
             sad_arg,
             predictions_arg,
             0u32,
             true,
             false,
-            false,
-            noise_arg,
-            DERIVED_SAD_FLOOR,
-            thsad,
             blksize,
             blksize,
             level_len as u32,
@@ -79,18 +68,9 @@ fn run_fine_block_match_single_block(
 
     let mv_bytes = client.read_one(mv_field).expect("mv readback failed");
     let mv = i32::from_bytes(&mv_bytes);
-    let confidence_bytes = client.read_one(confidence).expect("confidence readback failed");
-    let confidence = f32::from_bytes(&confidence_bytes)[0];
-    (mv[0], mv[1], confidence)
-}
-
-/// Recovers the fine kernel's best SAD by inverting its confidence formula.
-///
-/// `confidence = (thsad² - S²) / (thsad² + S²)` inverts to `S = thsad · sqrt((1 - confidence) /
-/// (1 + confidence))`. It needs `sad_noise_floor = 0.0` and a `thsad` well above the expected SAD,
-/// which keeps the confidence clear of cancellation near 1 and of the clamp at 0.
-fn recover_sad_from_confidence(confidence: f32, thsad: f32) -> f32 {
-    thsad * ((1.0 - confidence) / (1.0 + confidence)).sqrt()
+    let sad_bytes = client.read_one(sad).expect("SAD readback failed");
+    let best_sad = f32::from_bytes(&sad_bytes)[0];
+    (mv[0], mv[1], best_sad)
 }
 
 /// A racy shared-memory SAD reduction drops contributions and undercounts by orders of magnitude.
@@ -102,31 +82,28 @@ fn block_match_fine_exact_sad_uniform_mismatch() {
     let neighbour = vec![0.25f32 + mismatch; (blksize * blksize) as usize];
 
     let expected_sad = (blksize * blksize) as f32 * mismatch;
-    // Well above the expected SAD so the confidence stays clear of both precision corners.
-    let thsad = 3.0 * expected_sad;
 
-    let (_, _, confidence) = run_fine_block_match_single_block(blksize, 0, &centre, &neighbour, 0.0, thsad);
-    let measured_sad = recover_sad_from_confidence(confidence, thsad);
+    let (_, _, measured_sad) = run_fine_block_match_single_block(blksize, 0, &centre, &neighbour);
 
     assert!(
         (measured_sad - expected_sad).abs() < expected_sad * 0.01,
         "uniform |Δ|={mismatch} over a {blksize}x{blksize} block should give best_sad \
-         = {expected_sad} (blksize²·d), measured {measured_sad} (confidence={confidence})",
+         = {expected_sad} (blksize²·d), measured {measured_sad}",
     );
 }
 
 /// The neighbour is the centre shifted by `(+2, +1)`, so the argmin must land exactly there.
 ///
-/// Rich content keeps every other candidate's SAD strictly larger. A 3x3 grid at the library
-/// defaults gives the middle block the same clamped addressing the production dispatch uses.
-/// Confidence is turned off, which also covers the path where its write is compiled out.
+/// Rich content keeps every other candidate's SAD strictly larger. A 3x3 grid gives the middle
+/// block the same clamped addressing the production dispatch uses. The SAD write is off, which
+/// also covers the path where it is compiled out.
 #[test]
 fn block_match_fine_argmin_finds_clean_shift() {
     let width = 64u32;
     let height = 64u32;
-    let blksize = DEFAULT_BLKSIZE;
+    let blksize = BLKSIZE;
     let step = blksize;
-    let search_radius = DEFAULT_SEARCH_RADIUS;
+    let search_radius = SEARCH_RADIUS;
     let blocks_x = 3u32;
     let blocks_y = 3u32;
 
@@ -138,8 +115,6 @@ fn block_match_fine_argmin_finds_clean_shift() {
     let (pyramid, neighbour_slots) = pair_pyramid(&client, &centre, &neighbour);
     let mv_len = (blocks_x * blocks_y * 2) as usize;
     let mv_field = client.empty(mv_len * size_of::<i32>());
-    // Confidence is off below, so this placeholder is never indexed.
-    let confidence = client.empty(size_of::<f32>());
 
     let grid = CubeCount::new_2d(blocks_x, blocks_y);
     let dim = CubeDim::new_1d(BLOCK_MATCH_THREADS);
@@ -149,10 +124,6 @@ fn block_match_fine_argmin_finds_clean_shift() {
         let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
         let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
         let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, mv_len);
-        let confidence_arg = BufferArg::from_raw_parts(confidence, 1);
-
-        let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, 0.0);
-        let noise_arg = BufferArg::from_raw_parts(noise, DERIVED_WORDS as usize);
 
         let sad_placeholder = client.empty(size_of::<f32>());
         let predictions_placeholder = client.empty(size_of::<f32>());
@@ -166,16 +137,11 @@ fn block_match_fine_argmin_finds_clean_shift() {
             pyramid_arg,
             neighbour_slots_arg,
             mv_field_arg,
-            confidence_arg,
             sad_arg,
             predictions_arg,
             0u32,
             false,
             false,
-            false,
-            noise_arg,
-            DERIVED_SAD_FLOOR,
-            1.0,
             width,
             height,
             level_len as u32,
@@ -201,7 +167,7 @@ fn block_match_fine_argmin_finds_clean_shift() {
         (mv[mv_index], mv[mv_index + 1]),
         (2, 1),
         "a clean (+2, +1) shift of the centre content should give exactly \
-         MV=(2, 1) at default blksize={blksize}/search_radius={search_radius}, got ({}, {})",
+         MV=(2, 1) at blksize={blksize}/search_radius={search_radius}, got ({}, {})",
         mv[mv_index],
         mv[mv_index + 1],
     );
@@ -234,9 +200,7 @@ fn run_coarse_block_match_single_block(
         let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
         let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, 2);
 
-        let noise_placeholder = client.empty(size_of::<f32>());
         let predictions_placeholder = client.empty(size_of::<f32>());
-        let noise_arg = BufferArg::from_raw_parts(noise_placeholder, 1);
         let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
 
         mc_block_match_coarse::launch_unchecked(
@@ -246,10 +210,8 @@ fn run_coarse_block_match_single_block(
             pyramid_arg,
             neighbour_slots_arg,
             mv_field_arg,
-            noise_arg,
             predictions_arg,
             0u32,
-            1.0,
             false,
             blksize,
             blksize,
@@ -280,8 +242,8 @@ fn block_match_fine_flat_region_tie_resolves_to_zero_motion() {
     let centre = vec![value; (blksize * blksize) as usize];
     let neighbour = vec![value; (blksize * blksize) as usize];
 
-    let (mv_x, mv_y, confidence) =
-        run_fine_block_match_single_block(blksize, search_radius, &centre, &neighbour, 0.0, 1.0);
+    let (mv_x, mv_y, best_sad) =
+        run_fine_block_match_single_block(blksize, search_radius, &centre, &neighbour);
 
     assert_eq!(
         (mv_x, mv_y),
@@ -291,16 +253,10 @@ fn block_match_fine_flat_region_tie_resolves_to_zero_motion() {
          (-{search_radius}, -{search_radius}); got ({mv_x}, {mv_y})",
     );
 
-    // Confidence is 1.0 whichever candidate wins the tie, so only the vector above pins the
-    // tie-break. This guards the exact-zero case of the confidence formula.
-    assert_eq!(
-        confidence, 1.0,
-        "an exact SAD=0 match should give full confidence"
-    );
+    assert_eq!(best_sad, 0.0, "a flat region matches with a SAD of exactly 0");
 }
 
-/// A corner-biased tie here mis-seeds every fine block under it, which compounds across pyramid
-/// levels under `Chained` estimation.
+/// A corner-biased tie here mis-seeds every fine block under it.
 #[test]
 fn block_match_coarse_flat_region_tie_resolves_to_zero_motion() {
     let blksize = 16u32;

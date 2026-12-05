@@ -293,8 +293,19 @@ fn fast_temporal_nlm_never_reuploads_the_neighbour_table() {
 }
 
 #[test]
-fn the_confidence_pass_keeps_the_neighbour_table_on_the_window() {
-    let mut denoiser = hq_denoiser(PrefilterMode::None, Some(0.02));
+fn the_motion_pass_keeps_the_neighbour_table_on_the_window() {
+    let hq = HqParams::with_sigma(0.02);
+    let params = NlmParams {
+        temporal_radius: 1,
+        search_radius: 2,
+        patch_radius: 2,
+        channels: ChannelMode::Luma,
+        motion_compensation: MotionCompensationMode::Pass,
+        hq: Some(hq),
+        ..NlmParams::default()
+    };
+    let client = make_client();
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
     run_frames(&mut denoiser, 6);
 
     let center_t = denoiser.params.temporal_radius;

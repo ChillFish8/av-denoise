@@ -8,7 +8,7 @@ use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::motion::{FieldLayout, MatchTargets, MotionCtx, RingRole, map_luma_fields, run_seeded_refine};
 use crate::nlmeans::dispatch::MAPPED_REFINE_RADIUS;
-use crate::noise::{DERIVED_SAD_FLOOR, StatsMotion};
+use crate::noise::StatsMotion;
 
 /// The frame stream frame `frame` is read against, when `pushed` frames have arrived.
 ///
@@ -38,8 +38,7 @@ impl NlmDenoiser {
     /// Reads every held frame up to stream frame `last` on a front on the motion pass, running the
     /// pass through `last` with the frames there are.
     ///
-    /// It does nothing on a front with its own look-ahead search, which reads each frame as it is
-    /// pushed.
+    /// It does nothing without motion compensation, where each frame is read as it is pushed.
     pub(super) fn read_pass_frames_through(&mut self, last: u32) -> Result<(), anyhow::Error> {
         if !self.groups_on_motion_pass() {
             return Ok(());
@@ -60,13 +59,8 @@ impl NlmDenoiser {
     fn read_pass_frames(&mut self, through: Option<u32>) -> Result<(), anyhow::Error> {
         let runs_own_pass = !self.reads_pass_fields();
         if let (Some(last), true) = (through, runs_own_pass) {
-            let client = self.client.clone();
-            let pass = self
-                .frame_pass
-                .as_mut()
-                .expect("only a front on the motion pass reads along it");
             let last_centre = u64::from(last);
-            pass.run_through(&client, last_centre)?;
+            self.run_pass_through(last_centre)?;
         }
 
         loop {
@@ -174,7 +168,7 @@ impl NlmDenoiser {
             let shared = shared.with_context(|| {
                 format!("the luma pass has not shared the reading motion of stream frame {frame}")
             })?;
-            self.refine_reading_motion(frame, neighbour, &shared.motion)?;
+            self.refine_reading_motion(frame, neighbour, &shared.motion);
 
             return Ok(shared.pair_stats);
         }
@@ -192,10 +186,6 @@ impl NlmDenoiser {
         let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() else {
             return Ok(pair_stats);
         };
-
-        if !ring.holds_pass_fields() {
-            return Ok(pair_stats);
-        }
 
         let luma = FieldLayout::window(&pass.grid);
         let chroma = ring.window_layout();
@@ -216,8 +206,8 @@ impl NlmDenoiser {
         Ok(pair_stats)
     }
 
-    /// The single-level search a front reading the luma pass refines its reading motion with.
-    fn reading_refine_ctx(&self) -> MotionCtx {
+    /// The single-level search a front reading the luma pass refines its motion with.
+    pub(super) fn mapped_refine_ctx(&self) -> MotionCtx {
         let pass = self
             .frame_pass
             .as_ref()
@@ -233,7 +223,7 @@ impl NlmDenoiser {
             return Ok(());
         }
 
-        let refine_ctx = self.reading_refine_ctx();
+        let refine_ctx = self.mapped_refine_ctx();
         let slot = lookahead.slot(frame);
 
         self.build_lookahead_pyramid(&refine_ctx, slot)
@@ -241,13 +231,8 @@ impl NlmDenoiser {
 
     /// Refines the luma pass's `mapped` motion from stream frame `frame` to `neighbour` by one
     /// sample around each vector on the front's own frames, into the pass's reading vectors.
-    fn refine_reading_motion(
-        &self,
-        frame: u32,
-        neighbour: u32,
-        mapped: &Handle,
-    ) -> Result<(), anyhow::Error> {
-        let refine_ctx = self.reading_refine_ctx();
+    fn refine_reading_motion(&self, frame: u32, neighbour: u32, mapped: &Handle) {
+        let refine_ctx = self.mapped_refine_ctx();
         let pass = self
             .frame_pass
             .as_ref()
@@ -266,16 +251,9 @@ impl NlmDenoiser {
             neighbours: 1,
             mv_field: &pass.reading_vectors,
             mv_len,
-            confidence: &self.confidence_dummy,
-            conf_len: 1,
-            write_confidence: false,
             predictions: None,
             sad: None,
-            escalation: None,
-            truemotion: None,
         };
-        let noise = self.derived_handle();
-        let thsad = self.search_thsad(&refine_ctx);
 
         run_seeded_refine(
             &self.client,
@@ -284,10 +262,6 @@ impl NlmDenoiser {
             self.height,
             &targets,
             MAPPED_REFINE_RADIUS,
-            &noise,
-            DERIVED_SAD_FLOOR,
-            thsad,
-        )
-        .context("look-ahead reading refine dispatch failed")
+        );
     }
 }

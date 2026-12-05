@@ -9,14 +9,13 @@ mod kernels;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use av_denoise_core::bench_api::motion::{DEFAULT_MAX_SEARCH_ESCALATION, PairModelProducer};
+use av_denoise_core::bench_api::motion::PairModelProducer;
 use av_denoise_core::bench_api::motion_pass::{
     PassFineKind,
     PassRunFixture,
     PassStatsKind,
     pass_level_count,
 };
-use av_denoise_core::bench_api::tune_sites::TruemotionCandidate;
 use av_denoise_core::bench_api::{
     ChannelMode,
     Device,
@@ -26,23 +25,13 @@ use av_denoise_core::bench_api::{
     start_read,
     wait_read,
 };
-use av_denoise_core::tune::SiteCandidate;
-use av_denoise_core::{
-    DevicePlane,
-    MotionCompensationMode,
-    MotionEstimation,
-    PrefilterMode,
-    SampleFormat,
-    testing,
-};
+use av_denoise_core::{DevicePlane, MotionCompensationMode, PrefilterMode, SampleFormat, testing};
 use clap::Parser;
 use cubecl::prelude::*;
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
-use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
 use kernels::mc_warp::WarpBench;
-use kernels::mv_truemotion::MvTruemotionBench;
 use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::{BENCH_NEIGHBOURS, CHANNELS, make_synthetic_frame, print_header, run};
 
@@ -136,29 +125,6 @@ fn temporal_params(
         prefilter: PrefilterMode::None,
         motion_compensation,
         hq: None,
-    }
-}
-
-fn mc_default() -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: DEFAULT_MAX_SEARCH_ESCALATION,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    }
-}
-
-/// [mc_default]'s block geometry with `Chained` estimation at the library's default refinement radius.
-fn mc_chained_default() -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: DEFAULT_MAX_SEARCH_ESCALATION,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::chained_default(),
     }
 }
 
@@ -264,7 +230,7 @@ fn panned(frame: &[f32]) -> Vec<f32> {
 ///
 /// Two frames a pan apart are pushed in turn, so every push fits a moving pair with a prior.
 fn bench_pair_model_producer(client: &Client, backend: &str) -> BenchResult {
-    let mode = mc_default();
+    let mode = MotionCompensationMode::Pass;
     let built = PairModelProducer::new(
         client,
         WIDTH,
@@ -316,26 +282,14 @@ fn run_kernels(backend: &str, client: &Client) {
                 neighbours,
                 model_candidate,
             });
-            run(BlockMatchFineBench {
-                client: client.clone(),
-                neighbours,
-                model_candidate,
-            });
-        }
-        run(McConfidenceBench {
-            client: client.clone(),
-            neighbours,
-        });
-    }
-
-    for &neighbours in BENCH_NEIGHBOURS {
-        for &candidate in TruemotionCandidate::ALL {
-            run(MvTruemotionBench {
-                client: client.clone(),
-                candidate,
-                neighbours,
-                static_field: false,
-            });
+            for write_sad in [false, true] {
+                run(BlockMatchFineBench {
+                    client: client.clone(),
+                    neighbours,
+                    model_candidate,
+                    write_sad,
+                });
+            }
         }
     }
 
@@ -381,7 +335,7 @@ fn run_pipelines(backend: &str, client: &Client) {
     println!();
     println!("--- {backend}: temporal pipeline (with vs without MC) ---");
 
-    let motion_compensation = mc_default();
+    let motion_compensation = MotionCompensationMode::Pass;
     let variants: &[(MotionCompensationMode, &str)] = &[
         (MotionCompensationMode::None, "_no_mc"),
         (motion_compensation, "_mc"),
@@ -402,28 +356,24 @@ fn run_pipelines(backend: &str, client: &Client) {
     println!();
 }
 
-/// Direct and chained motion estimation throughput at radii 2 and 4, luma only.
+/// Motion-compensated throughput at radii 2 and 4, luma only.
 ///
 /// The cost delta lives entirely in the motion compensation path rather than per-channel weighting,
 /// so extra channels would add bench time without adding signal. Eager and pipelined rows for each
-/// radius and strategy print side by side.
-fn run_mc_estimation_comparison(backend: &str, client: &Client) {
+/// radius print side by side.
+fn run_mc_radius_comparison(backend: &str, client: &Client) {
     println!();
-    println!("--- {backend}: MC estimation comparison (direct vs chained, r2/r4) ---");
+    println!("--- {backend}: MC radius comparison (r2/r4) ---");
 
+    let variant = MotionCompensationMode::Pass;
     for &radius in &[2u32, 4u32] {
-        let direct = mc_default();
-        let chained = mc_chained_default();
-        for (variant, label) in [(direct, "direct"), (chained, "chained")] {
-            let tag = format!("_mc_r{radius}_{label}");
+        let tag = format!("_mc_r{radius}");
 
-            let eager = bench_eager(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
-            eager.print();
+        let eager = bench_eager(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
+        eager.print();
 
-            let pipelined =
-                bench_pipelined(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
-            pipelined.print();
-        }
+        let pipelined = bench_pipelined(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
+        pipelined.print();
     }
 
     println!();
@@ -473,7 +423,7 @@ fn run_all(backend: &str, client: &Client) {
     run_producer(backend, client);
     run_pass(backend, client);
     run_pipelines(backend, client);
-    run_mc_estimation_comparison(backend, client);
+    run_mc_radius_comparison(backend, client);
 }
 
 #[derive(clap::Parser, Debug)]

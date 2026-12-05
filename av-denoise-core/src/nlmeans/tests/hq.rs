@@ -75,7 +75,6 @@ fn hq_disabled_features_match_fast_mode() {
             noise_floor: false,
             sigma_override: Some(8.0 / 255.0),
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -113,7 +112,6 @@ fn hq_noise_floor_changes_output() {
             noise_floor: true,
             sigma_override: Some(40.0 / 255.0),
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -201,7 +199,6 @@ fn hq_auto_sigma_denoises() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -235,7 +232,6 @@ fn hq_auto_sigma_temporal_smoke() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -277,7 +273,6 @@ fn hq_reset_clears_noise_state() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -318,7 +313,6 @@ fn hq_pilot_temporal_end_to_end() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -343,7 +337,6 @@ fn hq_pilot_differs_from_unguided() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -377,11 +370,8 @@ fn hq_pilot_differs_from_unguided() {
     );
 }
 
-/// HQ temporal params where a uniformly mismatched neighbour sits well past `thsad` while its plain
-/// NLM weight stays significant.
-///
-/// `strength` and `patch_radius` keep the two thresholds apart, so confidence is separable from the
-/// Welsch suppression.
+/// HQ temporal params on the motion pass where a mismatched neighbour keeps a significant plain NLM
+/// weight.
 fn temporal_conf_params(temporal_confidence: bool) -> NlmParams {
     NlmParams {
         temporal_radius: 1,
@@ -391,51 +381,94 @@ fn temporal_conf_params(temporal_confidence: bool) -> NlmParams {
         self_weight: 0.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
+        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams {
             auto_strength: false,
             noise_floor: false,
             sigma_override: Some(2.0 / 255.0),
             temporal_confidence,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
     }
 }
 
-/// The previous neighbour is flat at 0.55, a 0.05 mismatch well past the default threshold.
+/// The side of the square [mismatched_previous] brightens.
+const MISMATCH_SIDE: u32 = 64;
+/// Where that square starts on both axes.
+const MISMATCH_ORIGIN: u32 = 32;
+/// Pixels [square_deviation] skips inside each edge of the square, past the motion pass's reach.
+const MISMATCH_INSET: u32 = 16;
+
+/// `frame` with a [MISMATCH_SIDE] square brightened by 0.05, whose middle no vector of the motion
+/// pass reaches out of.
+fn mismatched_previous(frame: &[f32], width: u32) -> Vec<f32> {
+    let mut previous = frame.to_vec();
+    let end = MISMATCH_ORIGIN + MISMATCH_SIDE;
+    for y in MISMATCH_ORIGIN..end {
+        for x in MISMATCH_ORIGIN..end {
+            let index = (y * width + x) as usize;
+            previous[index] += 0.05;
+        }
+    }
+
+    previous
+}
+
+/// The mean absolute difference of two planes over the brightened square, less [MISMATCH_INSET]
+/// pixels a side.
+fn square_deviation(plane: &[f32], reference: &[f32], width: u32) -> f32 {
+    let start = MISMATCH_ORIGIN + MISMATCH_INSET;
+    let end = MISMATCH_ORIGIN + MISMATCH_SIDE - MISMATCH_INSET;
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for y in start..end {
+        for x in start..end {
+            let index = (y * width + x) as usize;
+            let difference = f64::from(plane[index] - reference[index]);
+            sum += difference.abs();
+            count += 1;
+        }
+    }
+
+    let mean = sum / count as f64;
+    mean as f32
+}
+
+/// The previous neighbour is brightened by 0.05 over one large square, so the motion pass's match in
+/// its middle costs far past the grain level.
 ///
 /// Without confidence, plain NLM still gives it a noticeable weight at this strength and the output
-/// drifts from 0.5.
+/// drifts from the output of a matching neighbour.
 #[test]
 fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
     let client = make_client();
-    let width = 16;
-    let height = 16;
+    let width = 128;
+    let height = 128;
 
-    let previous = make_uniform_frame(width, height, 1, 0.55);
     let centre = make_uniform_frame(width, height, 1, 0.5);
-    let next = make_uniform_frame(width, height, 1, 0.5);
+    let mismatched = mismatched_previous(&centre, width);
 
-    let run = |temporal_confidence: bool| {
+    let run = |temporal_confidence: bool, previous: &[f32]| {
         let params = temporal_conf_params(temporal_confidence);
         let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-        denoiser.push_frame(&previous);
+        denoiser.push_frame(previous);
         denoiser.push_frame(&centre);
-        denoiser.push_frame(&next);
+        denoiser.push_frame(&centre);
         denoiser.denoise().unwrap().unwrap()
     };
 
-    let off = run(false);
-    let on = run(true);
+    let matched_off = run(false, &centre);
+    let matched_on = run(true, &centre);
+    let off = run(false, &mismatched);
+    let on = run(true, &mismatched);
 
-    let off_deviation = (off[(8 * width + 8) as usize] - 0.5).abs();
-    let on_deviation = (on[(8 * width + 8) as usize] - 0.5).abs();
+    let off_deviation = square_deviation(&off, &matched_off, width);
+    let on_deviation = square_deviation(&on, &matched_on, width);
 
     assert!(
         off_deviation > 5e-3,
         "without confidence weighting the mismatched neighbour should pull the \
-         output measurably away from 0.5, got deviation {off_deviation}"
+         output measurably away, got deviation {off_deviation}"
     );
     assert!(
         on_deviation < off_deviation * 0.5,
@@ -444,71 +477,16 @@ fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
     );
 }
 
-/// `thsad_scale` only feeds the confidence threshold, so with confidence off a sweep must leave the
-/// output bitwise unchanged.
-#[test]
-fn hq_temporal_confidence_disabled_ignores_thsad_scale() {
-    let client = make_client();
-    let width = 16;
-    let height = 16;
-    let frames: Vec<Vec<f32>> = (0..3)
-        .map(|i| make_frame_with_noisy_region(width, height, 1, 0.5, 6 + i, 8, 2, 0.8))
-        .collect();
-
-    let run = |thsad_scale: f32| {
-        let params = NlmParams {
-            temporal_radius: 1,
-            search_radius: 2,
-            patch_radius: 2,
-            strength: 1.2,
-            self_weight: 1.0,
-            channels: ChannelMode::Luma,
-            prefilter: PrefilterMode::None,
-            motion_compensation: MotionCompensationMode::None,
-            hq: Some(HqParams {
-                auto_strength: true,
-                noise_floor: true,
-                sigma_override: Some(6.0 / 255.0),
-                temporal_confidence: false,
-                thsad_scale,
-                sigma_scale: 1.0,
-            }),
-        };
-
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-        for frame in &frames {
-            denoiser.push_frame(frame);
-        }
-
-        denoiser.denoise().unwrap().unwrap()
-    };
-
-    let base = run(1.0);
-    let scaled = run(4.0);
-
-    assert_eq!(
-        base, scaled,
-        "temporal_confidence: false must make thsad_scale inert (confidence buffer unused)"
-    );
-}
-
 #[test]
 fn hq_temporal_mc_confidence_smoke() {
     let params = NlmParams {
         temporal_radius: 1,
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: 8,
-            overlap: 4,
-            search_radius: 2,
-            max_search_escalation: 2,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
+        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::with_sigma(6.0 / 255.0)),
         ..base_params()
     };
 
-    run_temporal_smoke(params, 32, 32);
+    run_temporal_smoke(params, 64, 64);
 }
 
 /// A one-frame window takes that frame's reading directly, so doubling `sigma_scale` exactly
@@ -529,7 +507,6 @@ fn hq_sigma_scale_multiplies_the_folded_estimate() {
                 noise_floor: true,
                 sigma_override: None,
                 temporal_confidence: true,
-                thsad_scale: 1.0,
                 sigma_scale,
             }),
             ..base_params()

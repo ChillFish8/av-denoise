@@ -11,7 +11,7 @@ use crate::engine::{
     PassSpec,
     SampleFormat,
 };
-use crate::motion::{MotionCompensationMode, MotionEstimation};
+use crate::motion::MotionCompensationMode;
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
@@ -43,18 +43,7 @@ const FRAMES: usize = 12 + lookahead_frames(RADIUS) as usize;
 /// Pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 4;
 
-fn mode(estimation: MotionEstimation) -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation,
-    }
-}
-
-fn hq_params(estimation: MotionEstimation) -> NlmParams {
+fn hq_params() -> NlmParams {
     NlmParams {
         temporal_radius: RADIUS,
         search_radius: 2,
@@ -63,7 +52,7 @@ fn hq_params(estimation: MotionEstimation) -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: mode(estimation),
+        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
     }
 }
@@ -120,7 +109,7 @@ fn run_front(
 ///
 /// Neighbours come oldest first, and the content moves `shift` pixels left and up per frame.
 fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit> {
-    let motion_ctx = denoiser.motion_ctx();
+    let motion_ctx = denoiser.grouping_ctx();
     let blocks_x = motion_ctx.blocks_x;
     let blocks_y = motion_ctx.blocks_y;
     let blocks = (blocks_x * blocks_y) as usize;
@@ -131,16 +120,15 @@ fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit
     let (width, height, _) = denoiser.frame_shape();
     let neighbours = 2 * RADIUS as usize;
 
-    let confidence_buf = denoiser
-        .confidence_buf
+    let fields = denoiser
+        .window_fields
         .as_ref()
-        .expect("HQ temporal confidence is on");
-    let mv_field_buf = denoiser.mv_field_buf.as_ref().expect("motion compensation is on");
+        .expect("the window gathers its fields");
     let confidence_words = neighbours * conf_stride;
     let mv_words = neighbours * mv_stride;
     let confidence =
-        read_f32(&denoiser.client, confidence_buf, confidence_words).expect("confidence reads back");
-    let vectors = read_i32(&denoiser.client, mv_field_buf, mv_words).expect("the field reads back");
+        read_f32(&denoiser.client, &fields.confidence, confidence_words).expect("confidence reads back");
+    let vectors = read_i32(&denoiser.client, &fields.vectors, mv_words).expect("the field reads back");
     let offsets = (-(RADIUS as i32)..0).chain(1..=RADIUS as i32);
 
     offsets
@@ -168,30 +156,19 @@ fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit
         .collect()
 }
 
-fn assert_tracks_fast_pan(estimation: MotionEstimation, label: &str) {
+#[test]
+fn nlmeans_matches_a_pan_beyond_reach() {
     let shape = luma_shape((FAST_PAN, 0));
     let frames = pan_clip(shape, FRAMES, 11);
-    let params = hq_params(estimation);
+    let params = hq_params();
 
     let (unseeded, _) = run_front(params.clone(), shape, &frames, false, false);
     let unseeded_fits = neighbour_fits(&unseeded, shape.shift);
-    assert_premise_misses(&unseeded_fits, label);
+    assert_premise_misses(&unseeded_fits, "nlmeans");
 
     let (seeded, _) = run_front(params, shape, &frames, true, false);
     let seeded_fits = neighbour_fits(&seeded, shape.shift);
-    assert_follows(&seeded_fits, label);
-}
-
-#[test]
-fn nlmeans_direct_matches_a_pan_beyond_reach() {
-    assert_tracks_fast_pan(MotionEstimation::Direct, "direct");
-}
-
-#[test]
-fn chained_matches_a_pan_beyond_reach() {
-    let chained = MotionEstimation::chained_default();
-
-    assert_tracks_fast_pan(chained, "chained");
+    assert_follows(&seeded_fits, "nlmeans");
 }
 
 fn bits(frames: &[Vec<f32>]) -> Vec<Vec<u32>> {
@@ -205,19 +182,15 @@ fn bits(frames: &[Vec<f32>]) -> Vec<Vec<u32>> {
 fn a_static_stream_is_bit_identical_to_unseeded() {
     let shape = luma_shape((0, 0));
     let frames = pan_clip(shape, FRAMES, 12);
-    let chained = MotionEstimation::chained_default();
+    let params = hq_params();
+    let (_, unseeded) = run_front(params.clone(), shape, &frames, false, true);
+    let (_, seeded) = run_front(params, shape, &frames, true, true);
 
-    for estimation in [MotionEstimation::Direct, chained] {
-        let params = hq_params(estimation);
-        let (_, unseeded) = run_front(params.clone(), shape, &frames, false, true);
-        let (_, seeded) = run_front(params, shape, &frames, true, true);
-
-        assert_eq!(seeded.len(), FRAMES, "{estimation:?}: every frame comes out");
-        assert!(
-            bits(&seeded) == bits(&unseeded),
-            "{estimation:?}: a static stream must match the unseeded output bit for bit"
-        );
-    }
+    assert_eq!(seeded.len(), FRAMES, "every frame comes out");
+    assert!(
+        bits(&seeded) == bits(&unseeded),
+        "a static stream must match the unseeded output bit for bit"
+    );
 }
 
 fn gray_geometry() -> Geometry {
@@ -273,7 +246,7 @@ fn models_do_not_leak_across_reset() {
     let geometry = gray_geometry();
     let hq_options = NlmeansHqOptions {
         nlm: NlmeansOptions {
-            motion_compensation: mode(MotionEstimation::Direct),
+            motion_compensation: MotionCompensationMode::Pass,
             mode: DenoisingMode::Temporal { radius: RADIUS },
             ..NlmeansOptions::default()
         },

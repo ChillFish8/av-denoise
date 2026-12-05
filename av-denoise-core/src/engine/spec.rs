@@ -12,7 +12,6 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::{
     LumaMotionRing,
     MotionCompensationMode,
-    MotionCtx,
     PairModelProducer,
     RingRole,
     SharedMotion,
@@ -72,14 +71,14 @@ impl PassSpec {
         }
     }
 
-    /// The motion search the pass runs and its temporal radius, when it compensates motion.
+    /// The motion compensation the pass runs and its temporal radius, when it compensates motion.
     pub(crate) fn motion(&self) -> Option<(MotionCompensationMode, u32)> {
         let (mode, radius) = match self {
             PassSpec::Nlmeans { algorithm, geometry } => {
                 let params = resolve_params(algorithm, geometry.channels);
                 (params.motion_compensation, params.temporal_radius)
             },
-            PassSpec::Nl4d { options, .. } => (options.motion.into(), options.temporal_radius),
+            PassSpec::Nl4d { options, .. } => (MotionCompensationMode::Pass, options.temporal_radius),
         };
 
         let active = mode.is_active() && radius > 0;
@@ -354,23 +353,14 @@ impl EngineSpec {
         chroma_pass.motion()?;
 
         let luma_pass = self.luma_motion_pass()?;
-        let (mode, radius) = luma_pass.motion()?;
+        let (_, radius) = luma_pass.motion()?;
 
         let chroma_geometry = chroma_pass.geometry();
         let align = StorageAlign::from_client(client);
-        let chroma_ctx = MotionCtx::new(mode, chroma_geometry.width, chroma_geometry.height, align)?;
+        let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
         let subsampling = self.geometry().chroma.subsampling();
-        let ring = LumaMotionRing::new(client, &chroma_ctx, radius, subsampling);
-
-        // nl4d groups on the shared motion pass, so its chroma reads the pass's fields.
-        let both_nl4d =
-            matches!(luma_pass, PassSpec::Nl4d { .. }) && matches!(chroma_pass, PassSpec::Nl4d { .. });
-        if both_nl4d {
-            let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
-            let reading_slots = lookahead_frames(radius);
-            let pass_ring = ring.for_motion_pass(client, &grid, reading_slots);
-            return Some(pass_ring);
-        }
+        let reading_slots = lookahead_frames(radius);
+        let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots);
 
         Some(ring)
     }
@@ -432,20 +422,14 @@ impl EngineSpec {
 
     /// The producer of the frame pair camera models, when any pass compensates motion.
     ///
-    /// It fits on the luma plane with the search of the pass that searches luma motion. Its ring
-    /// covers the frames the passes hold and their temporal window.
+    /// It fits on the luma plane of the pass that runs the luma motion pass. Its ring covers the
+    /// frames the passes hold and their temporal window.
     pub(crate) fn pair_model_producer(&self, client: &Client) -> Result<Option<PairModelProducer>, Error> {
         let luma_pass = self.luma_motion_pass();
         let luma_motion = luma_pass.and_then(|pass| pass.motion());
         let Some((mode, radius)) = luma_motion else {
             return Ok(None);
         };
-
-        let validated = mode.validate();
-        validated.map_err(|error| {
-            let message = error.to_string();
-            Error::InvalidOptions(message)
-        })?;
 
         let geometry = self.geometry();
         let held = self.max_held_frames() as u32;

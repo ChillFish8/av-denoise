@@ -1,21 +1,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::fixtures::{AccumulateSpec, accumulate_site, truemotion_site};
+use super::fixtures::{AccumulateSpec, WindowSpec, accumulate_site, window_site};
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use super::runtime::test_client;
-use super::truemotion::truemotion_specs;
 use crate::nlmeans::ChannelMode;
 use crate::tests::compilation_cache::install_test_compilation_cache;
 use crate::tune::ledger::Observed;
 use crate::tune::precompile::CompileAccount;
-use crate::tune::sites::{
-    AccumulateCandidate,
-    CollabVariant,
-    TruemotionCandidate,
-    WindowCandidate,
-    candidate_known,
-};
+use crate::tune::sites::{AccumulateCandidate, CollabVariant, WindowCandidate, candidate_known};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
@@ -56,7 +49,6 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
-    assert_all_known::<TruemotionCandidate>();
 }
 
 #[test]
@@ -233,8 +225,8 @@ fn only_one_caller_claims_the_target() {
 #[test]
 fn deterministic_ledgers_count_only_exact_representatives() {
     let client = test_client();
-    let specs = truemotion_specs();
-    let site = truemotion_site(&client, &specs[0]);
+    let spec = WindowSpec::pair(96, 64, ChannelMode::Luma);
+    let site = window_site(&client, &spec);
     let deterministic = TuneLedger::new(true);
     let rounding = TuneLedger::new(false);
     let deterministic_selector = selector_for(&deterministic);

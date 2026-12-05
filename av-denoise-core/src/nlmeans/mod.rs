@@ -23,8 +23,6 @@ mod options;
 pub(crate) mod tests;
 
 pub(crate) use self::denoiser::{NlmDenoiser, RingView};
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::dispatch::mc_sad_noise_floor_sigma;
 pub(crate) use self::engine::Nlmeans;
 pub(crate) use self::options::resolve_params;
 pub use self::options::{
@@ -44,7 +42,7 @@ pub(crate) use self::params::{ChannelMode, NlmParams, hq_default_strength};
 pub(crate) use self::params::{MAX_PATCH_RADIUS, MAX_SEARCH_RADIUS, MAX_TEMPORAL_RADIUS};
 pub use self::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode, parse_prefilter};
 pub(crate) use crate::engine::MAX_GRID_1D;
-pub use crate::motion::{MotionCompensationMode, MotionEstimation, MotionSearch};
+pub use crate::motion::MotionCompensationMode;
 
 /// Cube X dimension for tile-heavy fused/separable kernels.
 pub(crate) const BLOCK_X: u32 = 32;

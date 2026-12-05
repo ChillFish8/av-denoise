@@ -12,10 +12,9 @@ use av_denoise::{
     nlmeans_temporal_radius_for,
     nlmeans_variant_for,
     parse_prefilter,
-    search_escalation_for,
 };
 
-use super::{Args, CommonArgs, MotionArgs, Preset, RunOptions, resolve_channel_intent};
+use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct NlmeansArgs {
@@ -169,24 +168,16 @@ pub struct NlmeansArgs {
     /// Disable per-block temporal confidence weighting for the `hq`
     /// variant.
     ///
-    /// By default HQ block-matches each temporal neighbour against the
-    /// centre frame and lets a poor match suppress that neighbour's
-    /// contribution, instead of blurring in occluded or changed
-    /// content. Setting this applies temporal weights uniformly no
-    /// matter how well a neighbour matches.
+    /// By default HQ weights each temporal neighbour by how well the
+    /// motion pass matched it against the centre frame, so a poor match
+    /// suppresses that neighbour's contribution instead of blurring in
+    /// occluded or changed content. Setting this applies temporal
+    /// weights uniformly no matter how well a neighbour matches.
     ///
-    /// Only takes effect when `--temporal-radius` is above 0.
+    /// Only takes effect with `--motion-compensation` and
+    /// `--temporal-radius` above 0.
     #[arg(long)]
     pub hq_no_temporal_confidence: bool,
-
-    /// Multiplier on the per-block mismatch threshold temporal
-    /// confidence weighting tolerates before a neighbour's contribution
-    /// starts dropping.
-    ///
-    /// Higher values tolerate larger mismatches. Library default is
-    /// 1.0. Ignored when `--hq-no-temporal-confidence` is set.
-    #[arg(long)]
-    pub hq_thsad_scale: Option<f32>,
 
     /// Nudges the automatically measured noise level up or down.
     ///
@@ -195,8 +186,7 @@ pub struct NlmeansArgs {
     /// it when detail is getting scrubbed.
     ///
     /// This differs from `--strength` because the noise level also
-    /// sets the patch-distance noise floor and the motion-confidence
-    /// floor, not just the weighting.
+    /// sets the patch-distance noise floor, not just the weighting.
     ///
     /// Has no effect when `--hq-sigma` pins the noise level.
     #[arg(long)]
@@ -237,27 +227,18 @@ pub struct NlmeansArgs {
     /// This keeps detail sharp on anime, fast pans, and action
     /// footage.
     ///
-    /// The tracking strategy adapts automatically to `--temporal-radius`.
-    ///
-    /// The `--mc-*` flags only take effect with this set. Has no effect
-    /// when `--temporal-radius 0`.
+    /// Has no effect when `--temporal-radius 0`.
     #[arg(long)]
     pub motion_compensation: bool,
-
-    #[command(flatten)]
-    pub motion: MotionArgs,
 }
 
 /// `--variant`, `--temporal-radius`, and `--search-radius` resolved
-/// from either an explicit flag or the active `--preset`, plus the
-/// preset's motion search ceiling.
+/// from either an explicit flag or the active `--preset`.
 #[derive(Debug, Copy, Clone)]
 pub struct ResolvedPreset {
     pub variant: Variant,
     pub temporal_radius: u32,
     pub search_radius: u32,
-    /// The widest radius a failing motion block searches again with, when the preset widens.
-    pub search_escalation: Option<u32>,
 }
 
 impl NlmeansArgs {
@@ -271,7 +252,6 @@ impl NlmeansArgs {
             search_radius: self
                 .search_radius
                 .unwrap_or_else(|| nlmeans_search_radius_for(preset)),
-            search_escalation: search_escalation_for(preset),
         }
     }
 
@@ -294,7 +274,6 @@ impl NlmeansArgs {
                     || self.hq_no_auto_strength
                     || self.hq_no_noise_floor
                     || self.hq_no_temporal_confidence
-                    || self.hq_thsad_scale.is_some()
                     || sigma_scale_is_set
                     || per_plane_sigma_scale_is_set
                 {
@@ -331,7 +310,6 @@ impl NlmeansArgs {
                     noise_floor: !self.hq_no_noise_floor,
                     sigma_override: self.hq_sigma.map(|sigma| sigma / 255.0),
                     temporal_confidence: !self.hq_no_temporal_confidence,
-                    thsad_scale: self.hq_thsad_scale.unwrap_or(1.0),
                     sigma_scale: self.hq_sigma_scale.unwrap_or(1.0),
                 };
                 let options = NlmeansHqOptions { nlm, hq };
@@ -369,12 +347,8 @@ impl NlmeansArgs {
                 );
             }
 
-            self.motion.to_motion_search(resolved.search_escalation).into()
+            MotionCompensationMode::Pass
         } else {
-            if self.motion.any_set() {
-                tracing::warn!("--mc-* options are ignored unless --motion-compensation is set");
-            }
-
             MotionCompensationMode::None
         };
 
@@ -515,21 +489,6 @@ mod tests {
         nlm.resolve_preset(args.preset)
     }
 
-    #[test]
-    fn only_slow_and_veryslow_widen_failing_motion_searches() {
-        for (preset, expected) in [
-            ("veryfast", None),
-            ("fast", None),
-            ("base", None),
-            ("slow", Some(8)),
-            ("veryslow", Some(8)),
-        ] {
-            let resolved = resolve(&["--preset", preset]);
-
-            assert_eq!(resolved.search_escalation, expected, "{preset}");
-        }
-    }
-
     fn motion_of(extra: &[&str]) -> MotionCompensationMode {
         let (args, nlm) = parse(extra);
         let opts = nlm.build_options(&args).expect("build_options should succeed");
@@ -541,23 +500,11 @@ mod tests {
         }
     }
 
-    fn ceiling_of(mode: MotionCompensationMode) -> u32 {
-        match mode {
-            MotionCompensationMode::Mvtools {
-                max_search_escalation,
-                ..
-            } => max_search_escalation,
-            other => panic!("expected motion compensation, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn the_slow_preset_widens_motion_searches_up_to_eight() {
-        let slow = motion_of(&["--preset", "slow", "--motion-compensation"]);
-        let base = motion_of(&["--motion-compensation"]);
+    fn the_motion_compensation_flag_runs_the_motion_pass() {
+        let mode = motion_of(&["--motion-compensation"]);
 
-        assert_eq!(ceiling_of(slow), 8);
-        assert_eq!(ceiling_of(base), 4);
+        assert_eq!(mode, MotionCompensationMode::Pass);
     }
 
     #[test]
@@ -565,27 +512,6 @@ mod tests {
         let mode = motion_of(&["--preset", "slow"]);
 
         assert_eq!(mode, MotionCompensationMode::None);
-    }
-
-    #[test]
-    fn explicit_motion_flags_outrank_the_slow_preset() {
-        let wide_first = motion_of(&[
-            "--preset",
-            "veryslow",
-            "--motion-compensation",
-            "--mc-search",
-            "6",
-        ]);
-        let pinned = motion_of(&[
-            "--preset",
-            "slow",
-            "--motion-compensation",
-            "--mc-max-search-escalation",
-            "4",
-        ]);
-
-        assert_eq!(ceiling_of(wide_first), 8);
-        assert_eq!(ceiling_of(pinned), 4);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
+use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
@@ -42,15 +42,11 @@ fn chroma_params() -> Nl4dParams {
 
 fn ring(client: &Client, params: &Nl4dParams) -> LumaMotionRing {
     let align = StorageAlign::from_client(client);
-    let mode = params.nlm.motion_compensation;
-    let chroma_ctx = MotionCtx::new(mode, CHROMA_WIDTH, CHROMA_HEIGHT, align).expect("a searching mode");
-
-    let ring = LumaMotionRing::new(client, &chroma_ctx, params.temporal_radius, FOUR_TWO_ZERO);
     let grid = fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align);
-
     let reading_slots = lookahead_frames(params.temporal_radius);
+    let radius = params.temporal_radius;
 
-    ring.for_motion_pass(client, &grid, reading_slots)
+    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots)
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when

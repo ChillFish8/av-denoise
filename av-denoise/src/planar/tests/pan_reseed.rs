@@ -2,13 +2,11 @@ use super::reseed::{reseed_shifted, shifted_output_count, test_plane_options, wi
 use super::*;
 use crate::{
     MotionCompensationMode,
-    MotionSearch,
     Nl4dOptions,
     NlmeansHqOptions,
     NlmeansOptions,
     Preset,
     nlmeans_temporal_radius_for,
-    search_escalation_for,
 };
 
 const WIDTH: u32 = 320;
@@ -251,7 +249,7 @@ fn nl4d_reseed_matches_streaming_on_a_pan() {
 #[test]
 fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
     let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::from(MotionSearch::default()),
+        motion_compensation: MotionCompensationMode::Pass,
         ..NlmeansOptions::default()
     };
     let hq = NlmeansHqOptions {
@@ -281,83 +279,11 @@ fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
     }
 }
 
-/// A search that starts at radius 2 and escalates failing blocks up to radius 8.
-fn small_first_window() -> MotionSearch {
-    MotionSearch {
-        search_radius: 2,
-        max_search_escalation: 8,
-        ..MotionSearch::default()
-    }
-}
-
+/// nlmeans as the slow preset runs it, at temporal radius 4.
 #[test]
-fn reseed_equals_streaming_with_a_small_first_window() {
-    let nl4d = Nl4dOptions {
-        motion: small_first_window(),
-        ..Nl4dOptions::default()
-    };
-    let nl4d_options = PlaneOptions {
-        algorithm: Algorithm::Nl4d(nl4d),
-        ..test_plane_options(2)
-    };
-    let nlmeans_search = small_first_window();
-    let nlmeans_motion = MotionCompensationMode::from(nlmeans_search);
-    let hq = NlmeansHqOptions {
-        nlm: NlmeansOptions {
-            motion_compensation: nlmeans_motion,
-            ..NlmeansOptions::default()
-        },
-        ..NlmeansHqOptions::default()
-    };
-    let nlmeans_options = PlaneOptions {
-        algorithm: Algorithm::NlmeansHq(hq),
-        ..test_plane_options(2)
-    };
-
-    for (name, frames) in clips() {
-        let mut nl4d_denoiser = PlanarDenoiser::create(&nl4d_options, pan_layout()).unwrap();
-        let nl4d_streamed = stream(&mut nl4d_denoiser, &frames);
-        assert_eq!(nl4d_streamed.len(), FRAMES, "{name}");
-
-        for target in [FRAMES / 2, 0, FRAMES - 1] {
-            let got = reseed_shifted(&mut nl4d_denoiser, &frames, target);
-            for (offset, planes) in got.iter().enumerate() {
-                let index = target + offset;
-                let label = format!("nl4d {name} k={target} frame {index}");
-                assert_same_frame(planes, &nl4d_streamed[index], &label);
-            }
-        }
-    }
-
-    let probe = PlanarDenoiser::create(&nlmeans_options, pan_layout()).unwrap();
-    let span = probe.window_span();
-    let (clip_len, targets) = mid_clip_targets(span);
-
-    for (name, frames) in clips_of(clip_len) {
-        let mut nlmeans_denoiser = PlanarDenoiser::create(&nlmeans_options, pan_layout()).unwrap();
-        let nlmeans_streamed = stream(&mut nlmeans_denoiser, &frames);
-        assert_eq!(nlmeans_streamed.len(), clip_len, "{name}");
-
-        for target in targets {
-            let window = window_of_span(&frames, target, span);
-            let got = nlmeans_denoiser.reseed(&window).unwrap();
-
-            let label = format!("nlmeans {name} k={target}");
-            assert_same_frame(&got, &nlmeans_streamed[target], &label);
-        }
-    }
-}
-
-/// nlmeans as the slow preset runs it, at temporal radius 4 where Auto resolves to Chained.
-#[test]
-fn chained_reseed_equals_streaming_with_escalation() {
-    let ceiling = search_escalation_for(Preset::Slow).expect("slow escalates");
+fn slow_preset_reseed_equals_streaming() {
     let temporal_radius = nlmeans_temporal_radius_for(Preset::Slow);
-    let search = MotionSearch {
-        max_search_escalation: ceiling,
-        ..MotionSearch::default()
-    };
-    let motion = MotionCompensationMode::from(search);
+    let motion = MotionCompensationMode::Pass;
     let hq = NlmeansHqOptions {
         nlm: NlmeansOptions {
             motion_compensation: motion,
@@ -382,7 +308,7 @@ fn chained_reseed_equals_streaming_with_escalation() {
             let window = window_of_span(&frames, target, span);
             let got = denoiser.reseed(&window).unwrap();
 
-            let label = format!("chained {name} k={target}");
+            let label = format!("slow {name} k={target}");
             assert_same_frame(&got, &streamed[target], &label);
         }
     }

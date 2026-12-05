@@ -24,10 +24,8 @@ you're following the guide for the algorithm you're using specifically.
 av-denoise nl4d --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-NL4D runs the `base` and `slow` presets. `slow` widens the search for motion blocks whose match
-fails, up to `--mc-max-search-escalation` (8), and runs slower. `--temporal-radius` sets how many
-neighbouring frames are searched on each side, between 1 and 8, and defaults to 2. NL4D always needs
-at least 1, since it has nothing to group without neighbours.
+NL4D runs only the `base` preset. `--temporal-radius` sets how many neighbouring frames are searched on each side, between 1 and 8, and defaults to 2. NL4D
+always needs at least 1, since it has nothing to group without neighbours.
 
 ### The NL4D dials
 
@@ -114,9 +112,6 @@ sources, or an encode of the original file when av-denoise dropped frames that c
 - **`--c-min`** skips a neighbour block below its confidence floor entirely. A skip that leaves a
   volume short of frames makes its group filter from the centre frame alone, so this can change
   the output.
-- **`--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
-  `--mc-pyramid-levels`** tune the motion machinery's internals, changing any of these will likely
-  invalidate all other defaults.
 - **`--sigma-scale`**, and it does something different. The lambda dials decide how
   aggressive to be at a given noise level. `--sigma-scale` corrects the noise level itself. That
   estimate also feeds the motion confidence scoring, so when the whole result reads uniformly
@@ -132,8 +127,7 @@ av-denoise nlmeans --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 cle
 
 `--preset` picks the variant as well as the window: `veryfast` runs the `fast` variant with no
 temporal window at all, and everything above it runs NLMeans-HQ with a window from 3 frames at `fast`
-to 17 at `veryslow`. With `--motion-compensation`, `slow` and `veryslow` also widen the search for
-motion blocks whose match fails, up to `--mc-max-search-escalation` (8), and run slower.
+to 17 at `veryslow`.
 
 | Symptom                        | First thing to try                 | Second                      |
 |--------------------------------|------------------------------------|-----------------------------|
@@ -201,8 +195,6 @@ makes things worse.
   (`--hq-sigma-scale`) instead.
 - **`--hq-no-noise-floor`, `--hq-no-auto-strength`, `--hq-no-temporal-confidence`** switch off
   measured machinery. They are comparison and debugging switches, not quality options.
-- **`--hq-thsad-scale`, `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
-  `--mc-pyramid-levels`** tune the motion machinery's internals. The defaults are calibrated together.
 - **`--prefilter`** (the NLMeans pilot and bilateral modes) changes what patch matching sees, and
   under NLMeans-HQ's calibrated automatic handling both modes measured neutral at best on
   default settings. They exist for experimentation and for library users supplying their own

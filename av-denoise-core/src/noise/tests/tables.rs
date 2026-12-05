@@ -27,8 +27,6 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     sigma: [0.0; 2],
     weight_scale: 0.0,
     curve_valid: false,
-    sad_noise_floor: 0.0,
-    confidence_sad_noise_floor: 0.0,
     h2_inv_norm: 0.0,
     pilot_h2_inv_norm: 0.0,
     noise_offset: 0.5,

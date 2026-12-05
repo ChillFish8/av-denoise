@@ -4,7 +4,6 @@ mod noise;
 mod pass;
 mod pass_lookahead;
 mod ring;
-mod seeds;
 mod sizes;
 mod stages;
 
@@ -15,9 +14,8 @@ use self::lookahead::LookAhead;
 pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
 pub(crate) use self::machinery::RingView;
 use self::noise::{measures_noise, noise_shape};
-use self::pass::FramePass;
-pub(crate) use self::pass::{WINDOW_SEARCH_BUFFERS, motion_pass_sizes};
-use self::seeds::ModelSeeds;
+pub(crate) use self::pass::motion_pass_sizes;
+use self::pass::{FramePass, PassFields};
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
 use super::mirror::MirroredBuffer;
 use super::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
@@ -25,7 +23,8 @@ use super::prefilter::PrefilterMode;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::DeviceTimer;
 use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
-use crate::motion::{self, MotionCtx, MotionEstimation, RingRole};
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{MotionCtx, RingRole};
 use crate::noise::{DerivedValues, NoiseState};
 use crate::tune::KernelSelector;
 
@@ -94,11 +93,6 @@ pub struct NlmDenoiser {
     ///
     /// Present when the temporal radius is above 0.
     pub(super) neighbour_slots: Option<MirroredBuffer>,
-    /// One single-slot table per ring slot, so a pair analyse can name any one frame as its
-    /// neighbour.
-    ///
-    /// Empty unless `Chained` motion estimation is active.
-    pub(super) ring_slot_tables: Vec<Handle>,
 
     /// The noise state, which measures the noise when it is estimated automatically and holds
     /// fixed values otherwise.
@@ -107,58 +101,23 @@ pub struct NlmDenoiser {
     /// look-ahead holds the frame.
     pub(super) noise: NoiseState,
 
+    /// The motion pass's fine block grid, present with motion compensation and a temporal window.
     pub(super) mc_ctx: Option<MotionCtx>,
-    /// The camera model predictions the motion searches start from, when the models are fitted.
-    pub(super) seeds: Option<ModelSeeds>,
     /// The motion-shifted input ring the temporal kernels read neighbours from.
     pub(super) compensated_input_buf: Option<Handle>,
     /// The motion-shifted reference ring.
     pub(super) compensated_reference_buf: Option<Handle>,
-    /// Motion vectors, one slice per neighbour with two `i32` components per block.
-    ///
-    /// Neighbours behind the centre fill the first half of the slices.
-    pub(super) mv_field_buf: Option<Handle>,
-    /// Adjacent-frame motion fields for chained estimation, by slot, then direction, then block.
-    ///
-    /// Direction 0 runs from the older frame to the newer one. It is present only when the front
-    /// searches its own window motion with `Chained` estimation.
-    pub(super) pair_ring_buf: Option<Handle>,
-    /// What the motion searches record for blocks that fail their first window, present when
-    /// the search escalates.
-    ///
-    /// The look-ahead, pair and window searches run one after another, so they share it.
-    pub(super) escalation_buf: Option<Handle>,
-    /// The truemotion stage's seeds and field between passes, each shaped like `mv_field_buf`, then
-    /// its change flags, two confidence layouts of `u32`.
-    ///
-    /// The look-ahead, pair and window searches run one after another, so they share them.
-    pub(super) truemotion_bufs: Option<[Handle; 3]>,
-    /// The luma pyramid, indexed by level, then frame, then pixel.
+    /// The luma pyramid a front reading the luma pass's fields refines them on, one level per frame.
     pub(super) pyramid_input: Option<Handle>,
-    /// The luma pyramid built from the reference ring.
+    /// The same pyramid built from the reference ring.
     pub(super) pyramid_reference: Option<Handle>,
     /// How this front shares its motion with the other pass, when it does.
     pub(super) luma_motion: Option<RingRole>,
-    /// The single-level search a chroma front refines the luma pass's vectors with.
-    ///
-    /// It is present only when the front reads the luma motion ring, and its pyramids then hold
-    /// one level.
-    pub(super) refine_ctx: Option<MotionCtx>,
-    /// The shared motion pass the window groups on, in place of the window search.
+    /// The shared motion pass the window's motion comes from.
     pub(super) frame_pass: Option<FramePass>,
-
-    /// Block geometry for the confidence pass that runs without motion compensation.
-    pub(super) confidence_ctx: Option<MotionCtx>,
-    /// Per-block match confidence, laid out like `mv_field_buf` with one `f32` per block.
-    pub(super) confidence_buf: Option<Handle>,
-    /// The single-level luma pyramid ring for the confidence-only pass.
-    pub(super) confidence_pyramid: Option<Handle>,
-    /// Discarded motion vectors from the confidence-only pass.
-    pub(super) confidence_mv_scratch: Option<Handle>,
-    /// The fine block-match kernel's confidence argument when confidence weighting is off.
-    ///
-    /// The kernel drops the confidence write at compile time in that case, so this buffer is
-    /// never indexed.
+    /// The fields the last window gathered from the motion pass.
+    pub(super) window_fields: Option<PassFields>,
+    /// The confidence binding's placeholder when confidence weighting is off.
     pub(super) confidence_dummy: Handle,
 
     /// Samples the device time of this denoiser's frames.
@@ -246,19 +205,10 @@ impl NlmDenoiser {
         let offset_tables = Some(params.search_radius);
         let fixed_noise = NoiseState::fixed(client, shape, unset_derived, offset_tables);
 
-        let mc_ctx = if params.motion_compensation.is_active() && params.temporal_radius > 0 {
-            MotionCtx::new(params.motion_compensation, width, height, align)
-        } else {
-            None
-        };
+        let compensates = params.motion_compensation.is_active() && params.temporal_radius > 0;
+        let mc_ctx = compensates.then(|| fine_motion_ctx(width, height, 0, align));
 
-        let (
-            compensated_input_buf,
-            compensated_reference_buf,
-            mv_field_buf,
-            pyramid_input,
-            pyramid_reference,
-        ) = if let Some(motion_ctx) = mc_ctx.as_ref() {
+        let (compensated_input_buf, compensated_reference_buf) = if compensates {
             let compensated_input = client.empty(frame_bytes * total_frames as usize);
             let compensated_reference = if use_reference {
                 let reference = client.empty(frame_bytes * total_frames as usize);
@@ -267,115 +217,18 @@ impl NlmDenoiser {
                 None
             };
 
-            let neighbours = (2 * params.temporal_radius) as u64;
-            let mv_field_bytes = neighbours * motion_ctx.mv_field_bytes_per_neighbour();
-            let mv_field = client.empty(mv_field_bytes as usize);
-
-            let pyramid_pixels =
-                motion::pyramid_pixels_per_frame(width, height, motion_ctx.pyramid_levels, motion_ctx.align);
-            let pyramid_bytes = pyramid_pixels * total_frames as usize * size_of::<f32>();
-            let input_pyramid = client.empty(pyramid_bytes);
-            let reference_pyramid = if use_reference {
-                let pyramid = client.empty(pyramid_bytes);
-                Some(pyramid)
-            } else {
-                None
-            };
-
-            (
-                Some(compensated_input),
-                compensated_reference,
-                Some(mv_field),
-                Some(input_pyramid),
-                reference_pyramid,
-            )
-        } else {
-            (None, None, None, None, None)
-        };
-
-        let truemotion_bufs = mc_ctx.as_ref().map(|motion_ctx| {
-            let neighbours = (2 * params.temporal_radius) as u64;
-            let field_bytes = neighbours * motion_ctx.mv_field_bytes_per_neighbour();
-            let changes_bytes = 2 * neighbours * motion_ctx.confidence_bytes_per_neighbour();
-            let seeds = client.empty(field_bytes as usize);
-            let field = client.empty(field_bytes as usize);
-            let changes = client.empty(changes_bytes as usize);
-            [seeds, field, changes]
-        });
-
-        let escalating_ctx = mc_ctx
-            .as_ref()
-            .filter(|motion_ctx| motion_ctx.schedule.escalates());
-        let escalation_buf = escalating_ctx.map(|motion_ctx| {
-            let neighbours = 2 * params.temporal_radius;
-            let state_len = motion::escalation_state_len(motion_ctx, neighbours);
-            client.empty(state_len * size_of::<f32>())
-        });
-
-        let estimation = params
-            .motion_compensation
-            .resolved_estimation(params.temporal_radius);
-        let is_chained = matches!(estimation, Some(MotionEstimation::Chained { .. }));
-        let pair_ring_buf = if is_chained {
-            mc_ctx.as_ref().map(|motion_ctx| {
-                let pair_ring_slots = motion::pair_ring_slot_count(params.temporal_radius) as u64;
-                let pair_ring_bytes = pair_ring_slots * motion_ctx.pair_slot_bytes();
-                client.empty(pair_ring_bytes as usize)
-            })
-        } else {
-            None
-        };
-
-        // This also gates the motion-compensated path, so no submit pays for an unread
-        // confidence write.
-        let confidence_active =
-            params.hq.is_some_and(|hq| hq.temporal_confidence) && params.temporal_radius > 0;
-
-        let confidence_only_active = confidence_active && mc_ctx.is_none();
-        let confidence_ctx = confidence_only_active.then(|| MotionCtx::confidence_only(width, height, align));
-
-        let confidence_geometry = if confidence_active {
-            mc_ctx.as_ref().or(confidence_ctx.as_ref())
-        } else {
-            None
-        };
-        let confidence_buf = confidence_geometry.map(|geometry| {
-            let neighbours = (2 * params.temporal_radius) as u64;
-            let confidence_bytes = neighbours * geometry.confidence_bytes_per_neighbour();
-            client.empty(confidence_bytes as usize)
-        });
-
-        let confidence_dummy = client.empty(size_of::<f32>());
-
-        let ring_slot_tables = if pair_ring_buf.is_some() {
-            (0..total_frames)
-                .map(|slot| {
-                    let table = [slot];
-                    let table_bytes = u32::as_bytes(&table);
-                    client.create_from_slice(table_bytes)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let (confidence_pyramid, confidence_mv_scratch) = if let Some(geometry) = confidence_ctx.as_ref() {
-            let pyramid_pixels =
-                motion::pyramid_pixels_per_frame(width, height, geometry.pyramid_levels, geometry.align);
-            let pyramid_bytes = pyramid_pixels * total_frames as usize * size_of::<f32>();
-            // Every neighbour gets its own slice, so no two write the same discarded vectors.
-            let neighbours = (2 * params.temporal_radius) as u64;
-            let mv_scratch_bytes = neighbours * geometry.mv_field_bytes_per_neighbour();
-            let pyramid = client.empty(pyramid_bytes);
-            let mv_scratch = client.empty(mv_scratch_bytes as usize);
-            (Some(pyramid), Some(mv_scratch))
+            (Some(compensated_input), compensated_reference)
         } else {
             (None, None)
         };
 
+        let confidence_dummy = client.empty(size_of::<f32>());
+
         let held_frames = lookahead_frames(params.temporal_radius);
-        let lookahead = auto_noise
-            .then(|| LookAhead::new(client, frame_bytes, held_frames, mc_ctx.as_ref(), width, height));
+        let lookahead = auto_noise.then(|| LookAhead::new(client, frame_bytes, held_frames));
+        let lookahead_depth = lookahead.as_ref().map_or(0, |lookahead| lookahead.frames);
+        let radius = params.temporal_radius;
+        let frame_pass = compensates.then(|| FramePass::new(client, width, height, radius, lookahead_depth));
         let slot_frames = vec![0u32; total_frames as usize];
 
         let mut device_timer = DeviceTimer::default();
@@ -410,25 +263,15 @@ impl NlmDenoiser {
             use_reference,
             kernels,
             neighbour_slots,
-            ring_slot_tables,
             noise: fixed_noise,
             mc_ctx,
-            seeds: None,
             compensated_input_buf,
             compensated_reference_buf,
-            mv_field_buf,
-            pair_ring_buf,
-            escalation_buf,
-            truemotion_bufs,
-            pyramid_input,
-            pyramid_reference,
+            pyramid_input: None,
+            pyramid_reference: None,
             luma_motion: None,
-            refine_ctx: None,
-            frame_pass: None,
-            confidence_ctx,
-            confidence_buf,
-            confidence_pyramid,
-            confidence_mv_scratch,
+            frame_pass,
+            window_fields: None,
             confidence_dummy,
             device_timer,
             shifted_edges: false,

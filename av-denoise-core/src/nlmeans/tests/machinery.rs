@@ -2,16 +2,11 @@ use cubecl::prelude::*;
 
 use super::helpers::*;
 use crate::bench_api::HostIo;
-use crate::motion::{neighbour_idx_for_k, sad_noise_floor};
+use crate::motion::neighbour_idx_for_k;
 use crate::nlmeans::*;
 
 const RADIUS: u32 = 2;
 const SIZE: u32 = 128;
-
-// The motion module's default block size and overlap, giving the `step = blksize - overlap = 8`
-// geometry the assertions assume.
-const DEFAULT_BLKSIZE_FOR_TEST: u32 = 16;
-const DEFAULT_OVERLAP_FOR_TEST: u32 = 8;
 
 /// A noisy world read at a horizontal offset of `shift` and clamped at the edges.
 ///
@@ -41,14 +36,7 @@ fn machinery_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: DEFAULT_BLKSIZE_FOR_TEST,
-            overlap: DEFAULT_OVERLAP_FOR_TEST,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
+        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::with_sigma(4.0 / 255.0)),
     }
 }
@@ -92,7 +80,7 @@ fn submit_machinery_reports_ring_view_with_correct_motion_and_confidence() {
         "one neighbour slot per non-zero k in -RADIUS..=RADIUS"
     );
 
-    let motion = denoiser.motion_ctx();
+    let motion = denoiser.grouping_ctx().clone();
     let block_x = (64 / motion.step).min(motion.blocks_x - 1);
     let block_y = (64 / motion.step).min(motion.blocks_y - 1);
 
@@ -185,7 +173,7 @@ fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
         .expect("submit_machinery dispatch failed")
         .expect("window is exactly full");
 
-    let motion = denoiser.motion_ctx();
+    let motion = denoiser.grouping_ctx().clone();
     let block_x = (64 / motion.step).min(motion.blocks_x - 1);
     let block_y = (64 / motion.step).min(motion.blocks_y - 1);
 
@@ -206,7 +194,7 @@ fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
 }
 
 #[test]
-fn a_full_window_reads_the_pinned_noise_floor() {
+fn a_full_window_reads_the_pinned_sigma() {
     let client = make_client();
     let mut denoiser = push_translating_sequence(&client);
     let view = denoiser
@@ -218,11 +206,10 @@ fn a_full_window_reads_the_pinned_noise_floor() {
     );
 
     let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
-    let floor_sigma = mc_sad_noise_floor_sigma(PrefilterMode::None, 4.0 / 255.0);
-    let expected_floor = sad_noise_floor(DEFAULT_BLKSIZE_FOR_TEST, floor_sigma);
-    let floor_bits = snapshot.derived.sad_noise_floor.to_bits();
-    let expected_bits = expected_floor.to_bits();
-    assert_eq!(floor_bits, expected_bits, "the pinned sigma's SAD floor");
+    let pinned_sigma = 4.0f32 / 255.0;
+    let sigma_bits = snapshot.derived.sigma[0].to_bits();
+    let expected_bits = pinned_sigma.to_bits();
+    assert_eq!(sigma_bits, expected_bits, "the pinned sigma");
 }
 
 #[test]

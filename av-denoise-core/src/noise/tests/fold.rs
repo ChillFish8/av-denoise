@@ -512,18 +512,11 @@ fn the_derived_values_follow_the_coefficients() {
         main_offset: false,
         ..COEFFICIENTS
     };
-    let no_motion = DerivedCoefficients {
-        sad_per_sigma: 0.0,
-        confidence_sad_per_sigma: 0.0,
-        ..COEFFICIENTS
-    };
-
-    for coefficients in [COEFFICIENTS, fixed, floor_off, pilot, no_motion] {
+    for coefficients in [COEFFICIENTS, fixed, floor_off, pilot] {
         let mut case = settings();
         case.fold.coefficients = coefficients;
         let (snapshot, expected) = derived_for(case, true);
         let derived = snapshot.derived;
-        let median = snapshot.median.expect("the median chain is written");
 
         let pilot_h2 = derived.h2_inv_norm * coefficients.pilot_h2_factor;
         let main_offset = if coefficients.main_offset {
@@ -531,14 +524,10 @@ fn the_derived_values_follow_the_coefficients() {
         } else {
             0.0
         };
-        let sad_floor = coefficients.sad_per_sigma * median[0];
-        let confidence_floor = coefficients.confidence_sad_per_sigma * median[0];
 
         assert!(derived.h2_inv_norm > 0.0);
         assert_eq!(derived.pilot_h2_inv_norm, pilot_h2);
         assert_eq!(derived.noise_offset, main_offset);
-        assert_eq!(derived.sad_noise_floor, sad_floor);
-        assert_eq!(derived.confidence_sad_noise_floor, confidence_floor);
         assert_eq!(expected.curve_valid, derived.curve_valid);
 
         if coefficients.h2_per_inverse_variance.is_none() {

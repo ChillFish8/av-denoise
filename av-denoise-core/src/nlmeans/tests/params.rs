@@ -35,7 +35,6 @@ fn noise_offset_zero_without_noise_floor() {
             noise_floor: false,
             sigma_override: Some(4.0 / 255.0),
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..NlmParams::default()
@@ -95,43 +94,7 @@ fn validate_rejects_nan_hq_sigma() {
 }
 
 #[test]
-fn validate_rejects_zero_thsad_scale() {
-    let params = NlmParams {
-        hq: Some(HqParams {
-            thsad_scale: 0.0,
-            ..HqParams::default()
-        }),
-        ..NlmParams::default()
-    };
-    assert!(params.validate().is_err());
-}
-
-#[test]
-fn validate_rejects_negative_thsad_scale() {
-    let params = NlmParams {
-        hq: Some(HqParams {
-            thsad_scale: -1.0,
-            ..HqParams::default()
-        }),
-        ..NlmParams::default()
-    };
-    assert!(params.validate().is_err());
-}
-
-#[test]
-fn validate_rejects_nan_thsad_scale() {
-    let params = NlmParams {
-        hq: Some(HqParams {
-            thsad_scale: f32::NAN,
-            ..HqParams::default()
-        }),
-        ..NlmParams::default()
-    };
-    assert!(params.validate().is_err());
-}
-
-#[test]
-fn validate_accepts_default_thsad_scale() {
+fn validate_accepts_default_hq_params() {
     let params = NlmParams {
         hq: Some(HqParams::default()),
         ..NlmParams::default()
@@ -218,7 +181,6 @@ fn noise_offset_with_handles_distinct_per_channel_sigmas() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..NlmParams::default()

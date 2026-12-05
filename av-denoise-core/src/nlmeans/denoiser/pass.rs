@@ -20,15 +20,16 @@ use crate::motion::{
     ModelRing,
     MotionCtx,
     RingRole,
+    SharedMotion,
     compose_gaps,
     map_luma_confidence,
     map_luma_fields,
+    pyramid_pixels_per_frame,
     run_compose_models,
     run_seeded_refine,
 };
 use crate::nlmeans::dispatch::MAPPED_REFINE_RADIUS;
 use crate::nlmeans::mirror::MirroredBuffer;
-use crate::noise::DERIVED_SAD_FLOOR;
 
 const PLANE_THREADS: u32 = 256;
 const GATHER_THREADS: u32 = 64;
@@ -41,20 +42,6 @@ const IDENTITY_AFFINE: [f32; AFFINE_WORDS as usize] = [1.0, 0.0, 0.0, 1.0, 0.0, 
 fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
     2 * temporal_radius + lookahead + RING_MARGIN
 }
-
-/// The window and look-ahead search buffers a front grouping on the motion pass frees.
-pub(crate) const WINDOW_SEARCH_BUFFERS: [&str; 10] = [
-    "motion field",
-    "truemotion seeds",
-    "truemotion field",
-    "truemotion changes",
-    "motion pyramid ring",
-    "motion pair ring",
-    "motion escalation state",
-    "confidence",
-    "look-ahead pyramid ring",
-    "look-ahead pair field",
-];
 
 /// The elements of the motion pass buffers a front with a `lookahead` frame look-ahead allocates.
 ///
@@ -157,7 +144,13 @@ pub(crate) struct FramePass {
 }
 
 impl FramePass {
-    fn new(client: &Client, width: u32, height: u32, temporal_radius: u32, lookahead: u32) -> Self {
+    pub(super) fn new(
+        client: &Client,
+        width: u32,
+        height: u32,
+        temporal_radius: u32,
+        lookahead: u32,
+    ) -> Self {
         let reach = pass_reach(temporal_radius);
         let align = StorageAlign::from_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
@@ -246,6 +239,8 @@ impl FramePass {
     }
 
     /// Composes the camera models of the window from `first` holding `frames` frames around `centre`.
+    ///
+    /// Both gap tables upload before the first dispatch, since an upload ends a device span.
     fn compose_cameras(&self, client: &Client, centre: u64, first: u64, frames: u32) {
         let Some(models) = self.models.as_ref() else {
             return;
@@ -264,16 +259,6 @@ impl FramePass {
         let lag_gaps = compose_gaps(&lag_frames, centre_index as usize, max_steps as usize, models);
         let lag_gap_bytes = u32::as_bytes(&lag_gaps);
         let lag_gap_table = client.create_from_slice(lag_gap_bytes);
-        let own = self.own();
-        run_compose_models(
-            client,
-            models,
-            &lag_gap_table,
-            &own.lag_cameras,
-            steps,
-            centre_index,
-            max_steps,
-        );
 
         let step_gaps: Vec<u32> = (0..u64::from(steps))
             .flat_map(|step| {
@@ -284,6 +269,17 @@ impl FramePass {
             .collect();
         let step_gap_bytes = u32::as_bytes(&step_gaps);
         let step_gap_table = client.create_from_slice(step_gap_bytes);
+
+        let own = self.own();
+        run_compose_models(
+            client,
+            models,
+            &lag_gap_table,
+            &own.lag_cameras,
+            steps,
+            centre_index,
+            max_steps,
+        );
         run_compose_models(client, models, &step_gap_table, &own.step_cameras, steps, 0, 1);
     }
 
@@ -329,29 +325,24 @@ impl FramePass {
         Ok(())
     }
 
-    /// Runs every centre whose frames have all arrived.
-    fn run_ready_centres(&mut self, client: &Client) -> Result<(), anyhow::Error> {
-        while self.ready_frame(self.next_centre) < self.added {
-            let centre = self.next_centre;
-            self.run_centre(client, centre)?;
-        }
+    /// The next centre whose pass has not run, when its frames have all arrived.
+    fn ready_centre(&self) -> Option<u64> {
+        let centre = self.next_centre;
+        let ready = self.ready_frame(centre) < self.added;
 
-        Ok(())
+        ready.then_some(centre)
+    }
+
+    /// The next centre whose pass has not run, when it is at most `last`.
+    fn pending_centre(&self, last: u64) -> Option<u64> {
+        let centre = self.next_centre;
+
+        (centre <= last).then_some(centre)
     }
 
     /// Whether the pass of `centre` has run.
     pub(super) fn ran_centre(&self, centre: u64) -> bool {
         self.next_centre > centre
-    }
-
-    /// Runs every centre up to `centre` whose pass has not run, with the frames added so far.
-    pub(super) fn run_through(&mut self, client: &Client, centre: u64) -> Result<(), anyhow::Error> {
-        while self.next_centre <= centre {
-            let next = self.next_centre;
-            self.run_centre(client, next)?;
-        }
-
-        Ok(())
     }
 
     /// The ring offsets of lag `lag` of `centre`, as a live lag table entry.
@@ -549,41 +540,6 @@ pub(crate) struct PassFields {
 }
 
 impl NlmDenoiser {
-    /// Groups the window on the shared motion pass instead of the front's own window search.
-    ///
-    /// It must be called before the first push, on a front with motion compensation and a temporal
-    /// window.
-    pub(crate) fn enable_motion_pass(&mut self) -> Result<(), anyhow::Error> {
-        anyhow::ensure!(self.mc_ctx.is_some(), "the motion pass needs motion compensation");
-
-        let radius = self.params.temporal_radius;
-        anyhow::ensure!(radius > 0, "the motion pass needs a temporal window");
-
-        let lookahead = self.lookahead_depth() as u32;
-        let pass = FramePass::new(&self.client, self.width, self.height, radius, lookahead);
-        self.frame_pass = Some(pass);
-        self.drop_window_search();
-
-        Ok(())
-    }
-
-    /// Frees the window and look-ahead searches' buffers, which a front grouping on the motion pass
-    /// never reads.
-    fn drop_window_search(&mut self) {
-        self.mv_field_buf = None;
-        self.confidence_buf = None;
-        self.pair_ring_buf = None;
-        self.truemotion_bufs = None;
-        self.pyramid_input = None;
-        self.pyramid_reference = None;
-        self.escalation_buf = None;
-        self.ring_slot_tables.clear();
-
-        if let Some(lookahead) = self.lookahead.as_mut() {
-            lookahead.drop_search();
-        }
-    }
-
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn runs_own_pass_for_test(&self) -> bool {
         self.frame_pass.as_ref().is_some_and(|pass| pass.own.is_some())
@@ -599,7 +555,7 @@ impl NlmDenoiser {
     }
 
     /// Composes the motion pass's camera models from `models`.
-    pub(super) fn set_pass_models(&mut self, models: ModelRing) {
+    fn set_pass_models(&mut self, models: ModelRing) {
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.models = Some(models);
         }
@@ -650,18 +606,85 @@ impl NlmDenoiser {
         let frame = pass.added;
         pass.own_mut().pass.add_frame(&self.client, frame, &plane);
         pass.added += 1;
-        pass.run_ready_centres(&self.client)
+
+        while let Some(centre) = self.frame_pass().ready_centre() {
+            self.run_pass_centre(centre)?;
+        }
+
+        Ok(())
     }
 
-    /// Reads the luma pass's fields from `ring` instead of running a pass, when the ring holds them.
-    pub(super) fn read_luma_pass(&mut self, ring: &LumaMotionRing) {
-        if !ring.holds_pass_fields() {
+    /// Runs the pass of every centre up to `last` that has not run, with the frames added so far.
+    pub(super) fn run_pass_through(&mut self, last: u64) -> Result<(), anyhow::Error> {
+        while let Some(centre) = self.frame_pass().pending_centre(last) {
+            self.run_pass_centre(centre)?;
+        }
+
+        Ok(())
+    }
+
+    /// Runs the motion pass of `centre` in its own device span.
+    fn run_pass_centre(&mut self, centre: u64) -> Result<(), anyhow::Error> {
+        let client = self.client.clone();
+
+        timed(&client, self, move |front| {
+            let pass = front
+                .frame_pass
+                .as_mut()
+                .expect("only a front on the motion pass runs it");
+            pass.run_centre(&front.client, centre)
+        })
+    }
+
+    pub(super) fn frame_pass(&self) -> &FramePass {
+        self.frame_pass
+            .as_ref()
+            .expect("only a front on the motion pass reads along it")
+    }
+
+    /// Composes the motion pass's camera models from `motion`, and joins its luma motion ring.
+    ///
+    /// A front that reads the luma pass's fields runs no pass, so it takes no camera models and
+    /// refines the fields on single-level pyramids of its own frames. It does nothing without
+    /// motion compensation, and must be called before the first push. The pass follows a pan past
+    /// its own search reach only from these camera models.
+    pub(crate) fn set_shared_motion(&mut self, motion: SharedMotion) {
+        if self.mc_ctx.is_none() {
             return;
         }
 
+        if motion.reads_luma_motion() {
+            self.read_luma_pass();
+        } else {
+            let models = motion.ring.clone();
+            self.set_pass_models(models);
+        }
+
+        self.luma_motion = motion.luma_motion;
+    }
+
+    /// Reads the luma pass's fields from its ring instead of running a pass, and builds the
+    /// single-level pyramids the refine of those fields matches on.
+    fn read_luma_pass(&mut self) {
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.reads_ring = true;
             pass.own = None;
+        }
+
+        let align = self.mapped_refine_ctx().align;
+        let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, align);
+        let frames = self.params.total_frames() as usize;
+        let pyramid_bytes = pyramid_pixels * frames * size_of::<f32>();
+
+        let input_pyramid = self.client.empty(pyramid_bytes);
+        self.pyramid_input = Some(input_pyramid);
+        if self.reference_buf.is_some() {
+            let reference_pyramid = self.client.empty(pyramid_bytes);
+            self.pyramid_reference = Some(reference_pyramid);
+        }
+
+        if let Some(lookahead) = self.lookahead.as_mut() {
+            lookahead.keep_one_pyramid_level(&self.client, self.width, self.height, align);
         }
     }
 
@@ -669,7 +692,7 @@ impl NlmDenoiser {
     ///
     /// A front that reads the luma pass takes the fields the luma front mapped for the same centre,
     /// and one that writes them maps its own.
-    pub(super) fn gather_pass_fields(&mut self, center_t: u32) -> Result<PassFields, anyhow::Error> {
+    pub(crate) fn gather_pass_fields(&mut self, center_t: u32) -> Result<PassFields, anyhow::Error> {
         let centre_slot = self.phys_frame(center_t as i32);
         let centre_frame = self.slot_frame(centre_slot);
 
@@ -683,7 +706,7 @@ impl NlmDenoiser {
             let client = self.client.clone();
             let vectors = timed(&client, self, move |front| {
                 front.refine_mapped_fields(centre_slot, &mapped)
-            })?;
+            });
 
             return Ok(PassFields { vectors, confidence });
         }
@@ -695,12 +718,13 @@ impl NlmDenoiser {
             .map(|slot| u64::from(self.slot_frame(slot)))
             .collect();
 
+        self.run_pass_through(centre)?;
+
         let client = self.client.clone();
         let pass = self
             .frame_pass
             .as_mut()
             .expect("only a front on the motion pass gathers its fields");
-        pass.run_through(&client, centre)?;
         pass.gather(&client, centre, &neighbours);
 
         let fields = PassFields {
@@ -708,11 +732,7 @@ impl NlmDenoiser {
             confidence: pass.own().confidence.clone(),
         };
 
-        let writes_ring = self.luma_motion.as_ref().and_then(|role| match role {
-            RingRole::Writer(ring) if ring.holds_pass_fields() => Some(ring),
-            _ => None,
-        });
-        if let Some(ring) = writes_ring {
+        if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
             let count = neighbours.len() as u32;
             share_pass_fields(&client, &fields, &pass.grid, ring, centre_frame, count);
         }
@@ -725,13 +745,13 @@ impl NlmDenoiser {
     ///
     /// The window centres on ring slot `centre_slot`. The refine writes no confidence, since the
     /// front takes the luma pass's.
-    fn refine_mapped_fields(&self, centre_slot: u32, mapped: &Handle) -> Result<Handle, anyhow::Error> {
+    fn refine_mapped_fields(&self, centre_slot: u32, mapped: &Handle) -> Handle {
         let pass = self
             .frame_pass
             .as_ref()
             .expect("only a front on the motion pass reads its fields");
         // The luma pass's fields sit on the pass's fine grid.
-        let refine_ctx = pass.grid.single_level(MAPPED_REFINE_RADIUS);
+        let refine_ctx = self.mapped_refine_ctx();
 
         let frame_count = self.params.total_frames();
         let neighbours = frame_count - 1;
@@ -747,16 +767,9 @@ impl NlmDenoiser {
             neighbours,
             mv_field: &pass.vectors,
             mv_len,
-            confidence: &self.confidence_dummy,
-            conf_len: 1,
-            write_confidence: false,
             predictions: None,
             sad: None,
-            escalation: None,
-            truemotion: None,
         };
-        let noise = self.derived_handle();
-        let thsad = self.search_thsad(&refine_ctx);
 
         run_seeded_refine(
             &self.client,
@@ -765,22 +778,19 @@ impl NlmDenoiser {
             self.height,
             &targets,
             MAPPED_REFINE_RADIUS,
-            &noise,
-            DERIVED_SAD_FLOOR,
-            thsad,
-        )?;
+        );
 
-        Ok(pass.vectors.clone())
+        pass.vectors.clone()
     }
 
-    /// The block grid the window's motion fields use.
-    ///
-    /// It is the motion pass's fine grid on a front that groups on the pass.
+    /// The motion pass's fine block grid the window's motion fields use.
     pub(crate) fn grouping_ctx(&self) -> &MotionCtx {
-        match self.frame_pass.as_ref() {
-            Some(pass) => &pass.grid,
-            None => self.motion_ctx(),
-        }
+        let pass = self
+            .frame_pass
+            .as_ref()
+            .expect("only a front on the motion pass has a block grid");
+
+        &pass.grid
     }
 
     pub(super) fn reset_motion_pass(&mut self) {

@@ -1,17 +1,30 @@
 use cubecl::prelude::*;
 
-use crate::bench_api::HostIo;
-use crate::motion::tests::{frame_shifted_by, shift_clamped};
-use crate::motion::{
-    DEFAULT_BLKSIZE,
-    DEFAULT_OVERLAP,
-    DEFAULT_SEARCH_RADIUS,
-    MotionCtx,
-    mv_field_byte_offset,
-    neighbour_idx_for_k,
-};
-use crate::nlmeans::tests::helpers::*;
-use crate::nlmeans::*;
+use super::{frame_shifted_by, shift_clamped};
+use crate::engine::align::StorageAlign;
+use crate::motion::{MatchTargets, MotionCtx, pyramid_pixels_per_frame, run_block_search, run_pyramid_build};
+use crate::tune::gpu::{read_i32, zeroed_words};
+use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, upload};
+use crate::tune::tests::runtime::test_client;
+
+const BLKSIZE: u32 = 16;
+const OVERLAP: u32 = 8;
+const SEARCH_RADIUS: u32 = 4;
+
+/// A block search of `blksize` blocks overlapping by `overlap` over a `width` by `height` frame.
+fn search_ctx(
+    blksize: u32,
+    overlap: u32,
+    search_radius: u32,
+    pyramid_levels: u32,
+    width: u32,
+    height: u32,
+) -> MotionCtx {
+    let align = StorageAlign::new(32);
+    let step = blksize - overlap;
+
+    MotionCtx::new(blksize, step, search_radius, pyramid_levels, width, height, align)
+}
 
 /// Builds a frame from two independent halves, each shifted within its own half.
 ///
@@ -41,47 +54,40 @@ fn split_half_frame(
     frame
 }
 
-/// Pushes `base` twice then `neighbour` through a `Direct` denoiser and reads back the forward
-/// neighbour's motion field.
-///
-/// The second push is the centre frame, so the field matches `base` against `neighbour`.
-fn direct_mv_field_for_forward_neighbour(
-    mode: MotionCompensationMode,
-    width: u32,
-    height: u32,
-    base: &[f32],
-    neighbour: &[f32],
-) -> Vec<i32> {
-    let params = NlmParams {
-        temporal_radius: 1,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        motion_compensation: mode,
-        hq: None,
+/// Builds the pyramids of `base` and `neighbour` and returns the field the block search of `ctx`
+/// matches `base` against `neighbour` with.
+fn block_search_field(ctx: &MotionCtx, width: u32, height: u32, base: &[f32], neighbour: &[f32]) -> Vec<i32> {
+    let client = test_client();
+    let mut frames = base.to_vec();
+    frames.extend_from_slice(neighbour);
+    let ring = upload(&client, &frames);
+    let pyramid_pixels = pyramid_pixels_per_frame(width, height, ctx.pyramid_levels, ctx.align);
+    let pyramid = client.empty(2 * pyramid_pixels * size_of::<f32>());
+
+    for slot in 0..2 {
+        let built = run_pyramid_build(&client, ctx, width, height, 2, slot, &ring, &pyramid, 1);
+        built.expect("the pyramid builds");
+    }
+
+    let neighbour_table = [1u32];
+    let neighbour_bytes = u32::as_bytes(&neighbour_table);
+    let neighbour_slots = client.create_from_slice(neighbour_bytes);
+    let mv_len = ctx.mv_stride() as usize;
+    let mv_field = zeroed_words(&client, mv_len);
+    let targets = MatchTargets {
+        pyramid: &pyramid,
+        frame_count: 2,
+        centre_slot: 0,
+        neighbour_slots: &neighbour_slots,
+        neighbours: 1,
+        mv_field: &mv_field,
+        mv_len,
+        predictions: None,
+        sad: None,
     };
+    run_block_search(&client, ctx, width, height, &targets);
 
-    let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-    denoiser.push_frame(base);
-    denoiser.push_frame(base);
-    denoiser.push_frame(neighbour);
-    denoiser.denoise().unwrap();
-
-    let align = test_align();
-    let motion_ctx = MotionCtx::new(mode, width, height, align).unwrap();
-    let neighbour_idx = neighbour_idx_for_k(1, 1);
-    let mv_field = denoiser
-        .mv_field_buf
-        .as_ref()
-        .expect("mv_field allocated when mc_ctx is Some");
-    let offset = mv_field_byte_offset(&motion_ctx, neighbour_idx);
-    let sliced = mv_field.clone().offset_start(offset);
-    let bytes = denoiser.client.read_one(sliced).expect("mv readback failed");
-    i32::from_bytes(&bytes).to_vec()
+    read_i32(&client, &mv_field, mv_len).expect("the field reads back")
 }
 
 /// At this geometry the coarse and fine grids have the same block count, so seeding must map by
@@ -97,16 +103,7 @@ fn coarse_seeding_handles_equal_grids() {
     let height = 64u32;
     let half = 64u32;
 
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: 8,
-        overlap: 4,
-        search_radius: 3,
-        max_search_escalation: 3,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
-    let align = test_align();
-    let motion_ctx = MotionCtx::new(mode, width, height, align).unwrap();
+    let motion_ctx = search_ctx(8, 4, 3, 2, width, height);
 
     // Recomputes the coarse grid width to confirm this geometry gives equal grids.
     let coarse_scale = 1u32 << (motion_ctx.pyramid_levels - 1);
@@ -126,7 +123,7 @@ fn coarse_seeding_handles_equal_grids() {
     let base = split_half_frame(width, height, half, &left, &right, 0, 0);
     let shifted = split_half_frame(width, height, half, &left, &right, left_shift, right_shift);
 
-    let data = direct_mv_field_for_forward_neighbour(mode, width, height, &base, &shifted);
+    let data = block_search_field(&motion_ctx, width, height, &base, &shifted);
 
     // Deep inside each half, clear of the boundary at x=64 and the frame edges by well over
     // `search_radius + blksize` (11).
@@ -163,16 +160,7 @@ fn coarse_seeding_still_correct_at_half_grid() {
     let height = 16u32;
     let half = 24u32;
 
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: 4,
-        overlap: 3,
-        search_radius: 2,
-        max_search_escalation: 2,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
-    let align = test_align();
-    let motion_ctx = MotionCtx::new(mode, width, height, align).unwrap();
+    let motion_ctx = search_ctx(4, 3, 2, 2, width, height);
 
     let coarse_scale = 1u32 << (motion_ctx.pyramid_levels - 1);
     let coarse_step = (motion_ctx.step / coarse_scale).max(1);
@@ -207,7 +195,7 @@ fn coarse_seeding_still_correct_at_half_grid() {
     let mv_at = |left_shift: i32, right_shift: i32| -> ((i32, i32), (i32, i32)) {
         let base = split_half_frame(width, height, half, &left, &right, 0, 0);
         let shifted = split_half_frame(width, height, half, &left, &right, left_shift, right_shift);
-        let data = direct_mv_field_for_forward_neighbour(mode, width, height, &base, &shifted);
+        let data = block_search_field(&motion_ctx, width, height, &base, &shifted);
         let left_index = ((block_y * motion_ctx.blocks_x + left_block_x) * 2) as usize;
         let right_index = ((block_y * motion_ctx.blocks_x + right_block_x) * 2) as usize;
         (
@@ -253,21 +241,12 @@ fn pyramid_level0_extracted_at_one_level() {
     let shift_x = 2i32;
     let shift_y = 1i32;
 
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: DEFAULT_BLKSIZE,
-        overlap: DEFAULT_OVERLAP,
-        search_radius: DEFAULT_SEARCH_RADIUS,
-        max_search_escalation: DEFAULT_SEARCH_RADIUS,
-        pyramid_levels: 1,
-        estimation: MotionEstimation::Direct,
-    };
-    let align = test_align();
-    let motion_ctx = MotionCtx::new(mode, width, height, align).unwrap();
+    let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, width, height);
 
     let world = noisy_copy(width, 0.5, 0.2, 77);
     let shifted = frame_shifted_by(&world, width, height, shift_x, shift_y);
 
-    let data = direct_mv_field_for_forward_neighbour(mode, width, height, &world, &shifted);
+    let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
 
     // An interior block, well clear of the frame edges.
     let block_x = motion_ctx.blocks_x / 2;
@@ -294,14 +273,6 @@ fn pyramid_level0_extracted_at_one_level() {
 #[test]
 fn coarse_seeding_covers_ragged_last_block() {
     let shift = -6i32;
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: DEFAULT_BLKSIZE,
-        overlap: DEFAULT_OVERLAP,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
 
     // A ragged side of 57 is one more than a multiple of the step (8), so the coarse grid ends one
     // block short on that axis. The even side of 64 is an exact multiple. Each case is ragged on
@@ -311,11 +282,11 @@ fn coarse_seeding_covers_ragged_last_block() {
     let even_side = 64u32;
 
     let build_mv_field = |width: u32, height: u32| -> (MotionCtx, Vec<i32>) {
-        let align = test_align();
-        let motion_ctx = MotionCtx::new(mode, width, height, align).unwrap();
-        let world = make_noisy_gaussian_frame(width, height, 1, 0.5, &[0.2]);
+        let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 2, width, height);
+        let flat = vec![0.5f32; (width * height) as usize];
+        let world = noisy_field_over(&flat, width, height, 0.2, 57);
         let shifted = frame_shifted_by(&world, width, height, shift, shift);
-        let data = direct_mv_field_for_forward_neighbour(mode, width, height, &world, &shifted);
+        let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
         (motion_ctx, data)
     };
     let mv_at = |motion_ctx: &MotionCtx, data: &[i32], block_x: u32, block_y: u32| -> (i32, i32) {

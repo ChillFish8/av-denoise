@@ -5,7 +5,7 @@ use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
 use crate::nlmeans::tests::models::ModelFitter;
-use crate::nlmeans::{ChannelMode, MotionCompensationMode, MotionEstimation, NlmParams};
+use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};
 
 const PAN_WIDTH: u32 = 256;
@@ -20,26 +20,14 @@ const PAN_SEED: u32 = 7;
 /// Past the 12 px an unseeded search reaches at the default block search.
 const FAST_PAN_SHIFT: u32 = 30;
 
-fn reading_params(channels: ChannelMode, motion_compensation: MotionCompensationMode) -> Nl4dParams {
+fn reading_params(channels: ChannelMode) -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let nlm = NlmParams {
         channels,
-        motion_compensation,
         ..defaults.nlm
     };
 
     Nl4dParams { nlm, ..defaults }
-}
-
-fn mvtools(blksize: u32, overlap: u32) -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize,
-        overlap,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Auto,
-    }
 }
 
 /// Pushes and submits every frame, calling `after_pass` with the centre frame's index in the
@@ -202,7 +190,7 @@ fn the_pan_noise_reading_stays_near_truth() {
         PAN_SIGMA,
         PAN_SEED,
     );
-    let params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Luma);
 
     let unseeded = seeded_pan_sigma(params.clone(), &frames, false);
     let unseeded_err = (unseeded - PAN_SIGMA).abs() / PAN_SIGMA;
@@ -221,30 +209,21 @@ fn the_pan_noise_reading_stays_near_truth() {
 
 #[test]
 fn pan_reading_tracks_true_noise_nl4d() {
-    let params = reading_params(ChannelMode::Luma, mvtools(16, 8));
-    assert_tracks_pan_sigma(params, "direct");
+    let params = reading_params(ChannelMode::Luma);
+    assert_tracks_pan_sigma(params, "radius 2");
 }
 
 #[test]
-fn pan_reading_tracks_true_noise_nl4d_chained() {
-    let mut params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+fn pan_reading_tracks_true_noise_nl4d_at_radius_3() {
+    let mut params = reading_params(ChannelMode::Luma);
     params.temporal_radius = 3;
-    assert_tracks_pan_sigma(params, "chained");
-}
-
-#[test]
-fn pan_reading_holds_for_non_default_motion_steps() {
-    for (blksize, overlap) in [(8, 4), (32, 0)] {
-        let params = reading_params(ChannelMode::Luma, mvtools(blksize, overlap));
-        let label = format!("blksize {blksize} overlap {overlap}");
-        assert_tracks_pan_sigma(params, &label);
-    }
+    assert_tracks_pan_sigma(params, "radius 3");
 }
 
 #[test]
 fn static_stream_reading_is_unchanged() {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, 0, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Luma);
 
     let mut searched_shares = Vec::new();
     let mut followed_shares = Vec::new();
@@ -277,7 +256,7 @@ fn cut_inside_window_keeps_previous_estimate() {
     let before = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, PAN_SEED);
     let after = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, 99);
     let frames: Vec<Vec<f32>> = before.into_iter().chain(after).collect();
-    let params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Luma);
 
     run_stream(params, PAN_WIDTH, PAN_HEIGHT, &frames, |centre, denoiser| {
         let sigma = folded_temporal_sigma(denoiser);
@@ -296,8 +275,7 @@ fn the_frame_before_a_cut_inside_a_stream_keeps_no_temporal_sample() {
     let before = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, PAN_SEED);
     let after = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, 99);
     let frames: Vec<Vec<f32>> = before.into_iter().chain(after).collect();
-    let motion = mvtools(16, 8);
-    let params = reading_params(ChannelMode::Luma, motion);
+    let params = reading_params(ChannelMode::Luma);
     let last_before = cut_at - 1;
 
     let mut checked = false;
@@ -326,7 +304,7 @@ fn chroma_denoiser_pan_reading_does_not_rise() {
         .zip(&v_planes)
         .map(|(u_plane, v_plane)| interleave_planes(&[u_plane, v_plane]))
         .collect();
-    let params = reading_params(ChannelMode::Chroma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Chroma);
 
     let mut compared = 0;
     run_reads(params, width, height, &frames, |frame, denoiser| {
@@ -377,7 +355,7 @@ fn chroma_only_mode_reads_cb_and_cr_independently() {
         .iter()
         .map(|cr_plane| interleave_planes(&[&flat_cb, cr_plane]))
         .collect();
-    let params = reading_params(ChannelMode::Chroma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Chroma);
 
     let mut cr_samples = 0;
     let mut folded = None;
@@ -446,7 +424,7 @@ fn scene_start_reads_from_the_scene_itself() {
     const LOUD_SIGMA: f32 = 6.0 / 255.0;
     let loud = panning_frames(PAN_WIDTH, PAN_HEIGHT, 0, PAN_FRAMES, LOUD_SIGMA, PAN_SEED);
     let quiet = panning_frames(PAN_WIDTH, PAN_HEIGHT, 0, PAN_FRAMES, PAN_SIGMA, 31);
-    let params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+    let params = reading_params(ChannelMode::Luma);
     let radius = params.temporal_radius as usize;
 
     let fresh = run_stream(params.clone(), PAN_WIDTH, PAN_HEIGHT, &quiet, |_, _| {});
@@ -486,7 +464,7 @@ fn scene_start_reads_from_the_scene_itself() {
 /// reading of frame 1 against frame 0.
 fn continuation_pass_sigmas(temporal_radius: u32) -> (Vec<f32>, f32) {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let mut params = reading_params(ChannelMode::Luma, mvtools(16, 8));
+    let mut params = reading_params(ChannelMode::Luma);
     params.temporal_radius = temporal_radius;
     let radius = temporal_radius as usize;
     let client = make_client();
@@ -541,8 +519,7 @@ fn a_panning_continuation_folds_only_compensated_samples() {
 /// pixels per frame.
 fn mean_read_sigma(shift: u32) -> f32 {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, shift, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let motion = mvtools(16, 8);
-    let params = reading_params(ChannelMode::Luma, motion);
+    let params = reading_params(ChannelMode::Luma);
 
     let mut sigmas = Vec::new();
     run_reads(params, PAN_WIDTH, PAN_HEIGHT, &frames, |frame, denoiser| {

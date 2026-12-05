@@ -199,7 +199,7 @@ fn main() {
         sigma_s: BILATERAL_SIGMA_S,
         sigma_r: BILATERAL_SIGMA_R,
     };
-    let motion_compensation = MotionCompensationMode::mvtools_default();
+    let motion_compensation = MotionCompensationMode::Pass;
 
     let plain = nlm(PrefilterMode::None, MotionCompensationMode::None);
     let plain_mc = nlm(PrefilterMode::None, motion_compensation);

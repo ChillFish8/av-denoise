@@ -16,16 +16,14 @@ type ChannelValues = [f32; NOISE_CHANNELS as usize];
 /// The largest gap in ulp the synthetic fold tests allow.
 pub(super) const MAX_ULPS: u32 = 4;
 
-/// Coefficients with every derived value in use, as an nl4d luma plane with motion compensation
-/// and the NLM pilot sees them.
+/// Coefficients with every derived value in use, as an nl4d luma plane with the NLM pilot sees
+/// them.
 pub(super) const COEFFICIENTS: DerivedCoefficients = DerivedCoefficients {
     h2_per_inverse_variance: Some(3.5e-5),
     h2_fixed: 0.0,
     pilot_h2_factor: 0.64,
     offset_per_variance: 50.0,
     main_offset: true,
-    sad_per_sigma: 120.0,
-    confidence_sad_per_sigma: 180.0,
 };
 
 pub(super) const CONSUMER: NoiseConsumer = NoiseConsumer {
@@ -109,12 +107,6 @@ pub(super) fn derived_pairs(
 
     let values = [
         ("weight_scale", gpu.weight_scale, host.weight_scale),
-        ("sad_noise_floor", gpu.sad_noise_floor, host.sad_noise_floor),
-        (
-            "confidence_sad_noise_floor",
-            gpu.confidence_sad_noise_floor,
-            host.confidence_sad_noise_floor,
-        ),
         ("h2_inv_norm", gpu.h2_inv_norm, host.h2_inv_norm),
         ("pilot_h2_inv_norm", gpu.pilot_h2_inv_norm, host.pilot_h2_inv_norm),
         ("noise_offset", gpu.noise_offset, host.noise_offset),
@@ -210,8 +202,6 @@ fn derived_value_gaps(gpu: &DerivedValues, host: &DerivedValues) -> f32 {
         gpu.sigma[0],
         gpu.sigma[1],
         gpu.weight_scale,
-        gpu.sad_noise_floor,
-        gpu.confidence_sad_noise_floor,
         gpu.h2_inv_norm,
         gpu.pilot_h2_inv_norm,
         gpu.noise_offset,
@@ -222,8 +212,6 @@ fn derived_value_gaps(gpu: &DerivedValues, host: &DerivedValues) -> f32 {
         host.sigma[0],
         host.sigma[1],
         host.weight_scale,
-        host.sad_noise_floor,
-        host.confidence_sad_noise_floor,
         host.h2_inv_norm,
         host.pilot_h2_inv_norm,
         host.noise_offset,

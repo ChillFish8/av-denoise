@@ -5,16 +5,7 @@ use std::time::{Duration, Instant};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::fixtures::{
-    AccumulateSpec,
-    TruemotionContent,
-    TruemotionSpec,
-    TruemotionStage,
-    WindowSpec,
-    accumulate_site,
-    truemotion_site,
-    window_site,
-};
+use super::fixtures::{AccumulateSpec, WindowSpec, accumulate_site, window_site};
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use super::runtime::{test_client, wgpu_only};
 use crate::nlmeans::ChannelMode;
@@ -272,15 +263,8 @@ fn candidate_timing_leaves_the_real_outputs_untouched() {
 #[test]
 fn deterministic_tuning_never_ranks_a_rounding_candidate() {
     let client = test_client();
-    let spec = TruemotionSpec {
-        width: 128,
-        height: 64,
-        content: TruemotionContent::Textured,
-        field_lambda: 1.0,
-        neighbours: 4,
-        stage: TruemotionStage::Shipped,
-    };
-    let site = truemotion_site(&client, &spec);
+    let spec = WindowSpec::pair(96, 64, ChannelMode::Luma);
+    let site = window_site(&client, &spec);
     let key = site.key();
     let limits = DeviceLimits::from_client(&client);
     let fitted = fit_candidates(&site, &limits).expect("the baseline fits");

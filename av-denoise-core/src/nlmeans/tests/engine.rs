@@ -18,7 +18,6 @@ use crate::nlmeans::{
     ChannelMode,
     DenoisingMode,
     HqParams,
-    MotionCompensationMode,
     NlmDenoiser,
     Nlmeans,
     NlmeansAlgorithm,
@@ -621,36 +620,6 @@ fn a_ring_past_u32_elements_is_invalid_geometry() {
     let algorithm = hq(2);
     let built = Nlmeans::new(&client, algorithm, oversized);
     assert!(matches!(built, Err(Error::InvalidGeometry(_))));
-}
-
-/// A 32768x24576 luma frame ring of five frames fits in `u32`, but its two-level pyramid ring holds
-/// 1.25 times as many elements and does not.
-///
-/// The sigma is pinned, so no noise look-ahead ring is sized first.
-#[test]
-fn a_motion_pyramid_past_u32_elements_is_invalid_geometry() {
-    let client = make_client();
-    let oversized = PassGeometry {
-        width: 32_768,
-        height: 24_576,
-        ..geometry(ChannelMode::Luma)
-    };
-    let nlm_options = NlmeansOptions {
-        mode: DenoisingMode::Temporal { radius: 2 },
-        motion_compensation: MotionCompensationMode::mvtools_default(),
-        ..NlmeansOptions::default()
-    };
-    let hq = HqParams {
-        sigma_override: Some(4.0 / 255.0),
-        ..HqParams::default()
-    };
-    let algorithm = NlmeansAlgorithm::Hq(NlmeansHqOptions { nlm: nlm_options, hq });
-
-    let built = Nlmeans::new(&client, algorithm, oversized);
-    let Err(Error::InvalidGeometry(message)) = built else {
-        panic!("expected InvalidGeometry");
-    };
-    assert!(message.contains("pyramid"), "{message}");
 }
 
 #[test]

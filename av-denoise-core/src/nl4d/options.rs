@@ -1,16 +1,14 @@
 use super::Nl4dParams;
 use crate::error::Error;
-use crate::nlmeans::{ChannelMode, HqParams, MotionSearch, NlmParams};
+use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams};
 
 /// Settings for the nl4d denoiser.
 ///
 /// The HQ front end runs only for its frame ring, motion field and noise estimate, so no NLM
-/// weighting knobs appear here. Motion tracking is always on, because the grouping kernel reads
-/// the motion field and confidence scores it produces.
+/// weighting knobs appear here. The shared motion pass always runs, because the grouping kernel
+/// reads the motion field and confidence scores it produces.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Nl4dOptions {
-    /// How motion between frames is tracked.
-    pub motion: MotionSearch,
     /// A fixed noise standard deviation between 0 and 1, replacing the per-frame estimate.
     ///
     /// `None`, the default, measures the noise in each pushed frame and smooths it over time.
@@ -67,7 +65,6 @@ impl Default for Nl4dOptions {
         let hq = HqParams::default();
 
         Self {
-            motion: MotionSearch::default(),
             sigma: hq.sigma_override,
             sigma_scale: hq.sigma_scale,
             spatial_radius: defaults.spatial_radius,
@@ -128,13 +125,10 @@ fn resolve_lambda_ht(opts: &Nl4dOptions, channels: ChannelMode) -> Result<f32, S
 }
 
 /// The front end's HQ parameters for these options.
-///
-/// `temporal_confidence` is always on, because the grouping kernel reads the confidence scores.
 fn hq_params(options: &Nl4dOptions) -> HqParams {
     HqParams {
         sigma_override: options.sigma,
         sigma_scale: options.sigma_scale,
-        temporal_confidence: true,
         ..HqParams::default()
     }
 }
@@ -145,7 +139,7 @@ pub(crate) fn nlm_params(options: &Nl4dOptions, channels: ChannelMode) -> NlmPar
 
     NlmParams {
         channels,
-        motion_compensation: options.motion.into(),
+        motion_compensation: MotionCompensationMode::Pass,
         temporal_radius: options.temporal_radius,
         hq: Some(hq),
         ..NlmParams::default()

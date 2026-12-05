@@ -1,7 +1,6 @@
 mod common;
 mod input;
 mod list_devices;
-mod motion;
 mod nl4d;
 mod nlmeans;
 mod synthesize;
@@ -21,7 +20,6 @@ use clap_complete::Shell;
 pub use self::common::CommonArgs;
 pub use self::input::InputSource;
 pub use self::list_devices::run_list_devices;
-pub use self::motion::MotionArgs;
 pub use self::nl4d::Nl4dArgs;
 pub use self::nlmeans::NlmeansArgs;
 #[cfg(all(test, feature = "vulkan"))]
@@ -98,9 +96,7 @@ pub struct Args {
     /// above also run the `hq` variant, and `slow` and `veryslow` widen
     /// its search radius.
     ///
-    /// `nl4d` runs `base`, the default, and `slow`. `slow` raises the
-    /// motion search escalation ceiling to 8, so badly matched motion
-    /// blocks search again with a wider window.
+    /// `nl4d` runs only `base`, the default.
     #[arg(
         long,
         env = "AVD_PRESET",

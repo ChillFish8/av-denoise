@@ -5,8 +5,7 @@ use crate::collab::kernels::aggregate::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
-use crate::motion::sad_noise_floor;
-use crate::nlmeans::dispatch::{mc_sad_noise_floor_sigma, pilot_h2_inv_norm};
+use crate::nlmeans::dispatch::pilot_h2_inv_norm;
 use crate::nlmeans::params::NlmParams;
 use crate::nlmeans::prefilter::PrefilterMode;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -233,23 +232,12 @@ impl NlmDenoiser {
             _ => (1.0, true),
         };
 
-        let sad_per_sigma = self.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-            let residual_fraction = mc_sad_noise_floor_sigma(params.prefilter, 1.0);
-            sad_noise_floor(motion_ctx.blksize, residual_fraction)
-        });
-        let confidence_sad_per_sigma = self
-            .confidence_ctx
-            .as_ref()
-            .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, 1.0));
-
         DerivedCoefficients {
             h2_per_inverse_variance,
             h2_fixed,
             pilot_h2_factor,
             offset_per_variance,
             main_offset,
-            sad_per_sigma,
-            confidence_sad_per_sigma,
         }
     }
 
@@ -368,21 +356,10 @@ impl NlmDenoiser {
             _ => (h2_inv_norm, input_noise_offset),
         };
 
-        let sad_floor = self.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-            let sigma = mc_sad_noise_floor_sigma(params.prefilter, sigma_y);
-            sad_noise_floor(motion_ctx.blksize, sigma)
-        });
-        let confidence_sad_floor = self
-            .confidence_ctx
-            .as_ref()
-            .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, sigma_y));
-
         DerivedValues {
             sigma: [sigma_y; NOISE_CHANNELS as usize],
             weight_scale: weight,
             curve_valid: false,
-            sad_noise_floor: sad_floor,
-            confidence_sad_noise_floor: confidence_sad_floor,
             h2_inv_norm,
             pilot_h2_inv_norm: pilot_h2,
             noise_offset,

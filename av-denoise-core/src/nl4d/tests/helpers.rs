@@ -4,14 +4,7 @@ use crate::motion::neighbour_idx_for_k;
 use crate::nl4d::Nl4dParams;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
-use crate::nlmeans::{
-    ChannelMode,
-    HqParams,
-    MotionCompensationMode,
-    MotionEstimation,
-    NlmParams,
-    PrefilterMode,
-};
+use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams, PrefilterMode};
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
 pub(super) const SPATIAL_RADIUS: u32 = 9;
@@ -33,14 +26,7 @@ const RAMP_BOTTOM: f32 = 0.85;
 
 /// Parameters for a still clip with sigma pinned to [SIGMA].
 pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
-    let motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Auto,
-    };
+    let motion_compensation = MotionCompensationMode::Pass;
     let hq = HqParams::with_sigma(SIGMA);
     let nlm = NlmParams {
         temporal_radius,

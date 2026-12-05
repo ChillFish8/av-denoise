@@ -459,7 +459,6 @@ fn write_window_state(
 
     let folded = FoldedNoise {
         sigma0: derived[DERIVED_SIGMA as usize],
-        median0: medians[(CHAIN_MEDIAN * NOISE_CHANNELS) as usize],
         median_sum,
         low_sum,
         curve_valid,

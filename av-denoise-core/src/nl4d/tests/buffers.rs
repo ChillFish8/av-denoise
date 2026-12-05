@@ -13,11 +13,10 @@ use super::helpers::{
 use crate::bench_api::HostIo;
 use crate::collab::kernels::aggregate::weight_scale;
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::motion::sad_noise_floor;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::mirror::MirroredBuffer;
-use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser, mc_sad_noise_floor_sigma};
+use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{DerivedValues, NOISE_CURVE_BINS, NoiseSnapshot};
@@ -257,24 +256,17 @@ fn a_pinned_sigma_derived_buffer_holds_the_host_values() {
     let params = static_clip_params(1);
     let pinned = params.nlm.hq.and_then(|hq| hq.sigma_override);
     let sigma = pinned.expect("the clip pins its sigma");
-    let prefilter = params.nlm.prefilter;
     let denoiser = run_stream(params, STREAM_FRAMES);
     let front = denoiser.front_for_test();
 
-    let blksize = front.motion_ctx().blksize;
-    let floor_sigma = mc_sad_noise_floor_sigma(prefilter, sigma);
-    let expected_floor = sad_noise_floor(blksize, floor_sigma);
     let handle = front.derived_handle();
     let client = make_client();
     let bytes = client.read_one(handle).expect("the derived buffer reads back");
     let words = f32::from_bytes(&bytes);
     let derived = DerivedValues::from_words(words);
 
-    let floor_bits = derived.sad_noise_floor.to_bits();
-    let expected_floor_bits = expected_floor.to_bits();
     let sigma_bits = derived.sigma[0].to_bits();
     let pinned_bits = sigma.to_bits();
 
-    assert_eq!(floor_bits, expected_floor_bits);
     assert_eq!(sigma_bits, pinned_bits);
 }

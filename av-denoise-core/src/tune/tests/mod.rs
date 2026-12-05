@@ -36,6 +36,5 @@ mod selector;
 mod session;
 mod setup;
 mod store;
-mod truemotion;
 mod warm_up;
 mod window;

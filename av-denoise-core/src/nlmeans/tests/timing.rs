@@ -62,14 +62,7 @@ fn assert_sampling_leaves_output_unchanged(params: NlmParams) {
 #[test]
 fn sampling_leaves_chunked_motion_compensation_unchanged() {
     let mut params = hq_params(MAX_TEMPORAL_RADIUS);
-    params.motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
+    params.motion_compensation = MotionCompensationMode::Pass;
 
     assert_sampling_leaves_output_unchanged(params);
 }

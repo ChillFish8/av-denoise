@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
-use av_denoise_core::{MotionCompensationMode, testing};
+use av_denoise_core::testing;
 use clap::Parser;
 use cubecl::prelude::*;
 
@@ -29,29 +29,11 @@ struct Arm {
     params: fn() -> Nl4dParams,
 }
 
-/// The default parameters with the motion pyramid deepened to three levels.
-///
-/// It tests whether the extra level earns its added kernel launch.
-fn with_pyramid_3() -> Nl4dParams {
-    let mut params = Nl4dParams::default();
-    if let MotionCompensationMode::Mvtools { pyramid_levels, .. } = &mut params.nlm.motion_compensation {
-        *pyramid_levels = 3;
-    }
-
-    params
-}
-
 fn arms() -> Vec<Arm> {
-    vec![
-        Arm {
-            name: "baseline",
-            params: Nl4dParams::default,
-        },
-        Arm {
-            name: "pyramid_3",
-            params: with_pyramid_3,
-        },
-    ]
+    vec![Arm {
+        name: "baseline",
+        params: Nl4dParams::default,
+    }]
 }
 
 fn parse_still(spec: &str) -> Result<NamedStill, String> {

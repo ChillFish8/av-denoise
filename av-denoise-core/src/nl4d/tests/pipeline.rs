@@ -887,7 +887,7 @@ fn shipped_defaults_denoise_a_static_clip_and_track_its_field_as_zero() {
             [0, 0],
             "neighbour k={k}: a static, noiseless clip's tracked field must read exactly \
              zero at an interior block; a nonzero vector here is what a wrong pyramid slot, \
-             neighbour index, or stride in the truemotion stage looks like"
+             neighbour index, or stride in the motion pass looks like"
         );
     }
 

@@ -1,6 +1,5 @@
 use crate::collab::MAX_TEMPORAL_RADIUS;
-use crate::motion::DEFAULT_MAX_SEARCH_ESCALATION;
-use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, MotionEstimation, NlmParams};
+use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams};
 
 /// The largest [Nl4dParams::kaiser_beta] worth accepting.
 ///
@@ -18,8 +17,8 @@ pub const MAX_KAISER_BETA: f32 = 8.0;
 pub struct Nl4dParams {
     /// Configuration for the front end.
     ///
-    /// `hq` must be `Some` with `temporal_confidence` on, and motion compensation must be active,
-    /// because the front end only builds a ring view when both are on.
+    /// `hq` must be `Some`, because the front end reads its noise estimate from it. Motion
+    /// compensation must be active, because the front end only builds a ring view on the motion pass.
     pub nlm: NlmParams,
     /// How many frames on each side of the centre frame the temporal search reaches, in `1..=8`.
     pub temporal_radius: u32,
@@ -79,14 +78,7 @@ impl Default for Nl4dParams {
             nlm: NlmParams {
                 temporal_radius: 2,
                 channels: ChannelMode::Luma,
-                motion_compensation: MotionCompensationMode::Mvtools {
-                    blksize: 16,
-                    overlap: 8,
-                    search_radius: 4,
-                    max_search_escalation: DEFAULT_MAX_SEARCH_ESCALATION,
-                    pyramid_levels: 2,
-                    estimation: MotionEstimation::Auto,
-                },
+                motion_compensation: MotionCompensationMode::Pass,
                 hq: Some(HqParams::default()),
                 ..NlmParams::default()
             },
@@ -107,21 +99,14 @@ impl Default for Nl4dParams {
 impl Nl4dParams {
     /// Rejects a configuration that would fail to launch or fail the front end's checks on submit.
     pub fn validate(&self) -> Result<(), String> {
-        let Some(hq) = self.nlm.hq else {
-            let message = "nlm.hq must be Some, the front end's noise estimate and confidence weighting \
-                           are what submit_machinery builds the ring view from";
+        if self.nlm.hq.is_none() {
+            let message = "nlm.hq must be Some, the front end reads its noise estimate from it";
             return Err(message.to_string());
-        };
+        }
 
         if !self.nlm.motion_compensation.is_active() {
             let message = "nlm.motion_compensation must be active, the temporal grouping kernel reads \
                            the motion field submit_machinery builds from it";
-            return Err(message.to_string());
-        }
-
-        if !hq.temporal_confidence {
-            let message = "nlm.hq.temporal_confidence must be true, submit_machinery returns an error \
-                           unless both motion compensation and the confidence buffer are active";
             return Err(message.to_string());
         }
 
@@ -221,27 +206,6 @@ mod tests {
         assert!(
             error.contains("motion_compensation"),
             "error should name nlm.motion_compensation, got {error}"
-        );
-    }
-
-    #[test]
-    fn validate_rejects_missing_temporal_confidence() {
-        let hq = HqParams {
-            temporal_confidence: false,
-            ..HqParams::default()
-        };
-        let nlm = NlmParams {
-            hq: Some(hq),
-            ..Nl4dParams::default().nlm
-        };
-        let params = Nl4dParams {
-            nlm,
-            ..Nl4dParams::default()
-        };
-        let error = params.validate().expect_err("expected rejection");
-        assert!(
-            error.contains("temporal_confidence"),
-            "error should name nlm.hq.temporal_confidence, got {error}"
         );
     }
 

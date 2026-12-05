@@ -171,10 +171,9 @@ impl NlmDenoiser {
                 .context("nlm spatial pilot dispatch failed")?;
         }
 
-        self.build_pyramids_for_slot(slot as u32)?;
-        self.build_confidence_pyramid_for_slot(slot as u32)?;
-        // This runs before `ring_head` advances so `pair_slot(0)` matches the push-time slot.
-        self.zero_pair_slot_for_duplicate();
+        if self.reads_pass_fields() {
+            self.build_pyramids_for_slot(slot as u32)?;
+        }
 
         Ok(())
     }
@@ -191,21 +190,5 @@ impl NlmDenoiser {
         let wrapped = logical.rem_euclid(total_frames);
         let start = self.ring_start() as i32;
         ((start + wrapped).rem_euclid(total_frames)) as u32
-    }
-
-    /// The pair-ring slot holding the motion between two neighbouring frames.
-    ///
-    /// At push time the gap index is 0 and `ring_head` has not advanced yet. At compose time the
-    /// gap index is measured from the window centre, which cancels how far `ring_head` has moved
-    /// since, so both land on the same slot.
-    pub(in crate::nlmeans) fn pair_slot(&self, gap_index: i32) -> u32 {
-        let radius = self.params.temporal_radius as i32;
-        debug_assert!(
-            radius > 0,
-            "pair ring is only meaningful when temporal_radius > 0"
-        );
-
-        let pair_slots = 2 * radius;
-        ((self.ring_head as i32 + gap_index).rem_euclid(pair_slots)) as u32
     }
 }

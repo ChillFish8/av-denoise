@@ -18,14 +18,7 @@ fn edge_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
+        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
     }
 }

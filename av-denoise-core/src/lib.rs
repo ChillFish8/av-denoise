@@ -62,8 +62,6 @@ pub use self::nlmeans::{
     DenoisingMode,
     HqParams,
     MotionCompensationMode,
-    MotionEstimation,
-    MotionSearch,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,
@@ -75,7 +73,7 @@ pub use self::nlmeans::{
     nlmeans_variant_for,
     parse_prefilter,
 };
-pub use self::options::{Preset, search_escalation_for};
+pub use self::options::Preset;
 pub use self::tune::{
     BudgetRequest,
     SearchMode,

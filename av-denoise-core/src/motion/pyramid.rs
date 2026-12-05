@@ -5,6 +5,11 @@ use super::MotionCtx;
 use super::kernels::{mc_downscale, mc_extract_luma};
 use crate::engine::align::StorageAlign;
 
+/// The hard ceiling on a pyramid's levels.
+///
+/// Each extra level halves the resolution again and adds a kernel launch per neighbour.
+pub const MAX_PYRAMID_LEVELS: u32 = 3;
+
 /// One frame's luma pixel count at `level`, padded to whole alignment boundaries.
 ///
 /// Slot offsets are sums of whole strides, so padding the stride keeps every offset aligned. wgpu
@@ -223,7 +228,6 @@ fn downscale_level(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::motion::MAX_PYRAMID_LEVELS;
 
     /// The alignment the Vulkan adapters these tests run on report.
     fn align() -> StorageAlign {

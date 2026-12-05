@@ -34,8 +34,6 @@ pub use av_denoise_core::{
     HqParams,
     KERNEL_HASH,
     MotionCompensationMode,
-    MotionEstimation,
-    MotionSearch,
     Nl4dOptions,
     NlmTuning,
     NlmeansAlgorithm,
@@ -54,7 +52,6 @@ pub use av_denoise_core::{
     nlmeans_temporal_radius_for,
     nlmeans_variant_for,
     parse_prefilter,
-    search_escalation_for,
 };
 
 pub use self::backend::{Device, accelerate, device, enumerate, sniff};

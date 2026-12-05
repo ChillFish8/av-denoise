@@ -14,30 +14,18 @@ use super::{
 };
 use crate::engine::align::StorageAlign;
 use crate::engine::{BufferSize, DevicePlane, IngestTarget, SampleFormat, ingest};
-use crate::motion::kernels::{
-    STATE_SECTIONS,
-    mc_block_means,
-    mc_box_rows,
-    mc_high_pass_cols,
-    mc_model_identity,
-};
+use crate::motion::kernels::{mc_block_means, mc_box_rows, mc_high_pass_cols, mc_model_identity};
 use crate::motion::pyramid::{pyramid_pixels_per_frame, pyramid_slot_byte_offset, run_pyramid_downscale};
-use crate::motion::truemotion::TruemotionTargets;
 use crate::motion::{
-    Escalation,
     MAX_PYRAMID_LEVELS,
     MatchTargets,
     MotionCompensationMode,
     MotionCtx,
     RingRole,
-    escalation_state_len,
-    run_analyse,
-    thsad,
+    run_block_search,
 };
 use crate::nlmeans::ChannelMode;
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
-use crate::tune::KernelSelector;
-use crate::tune::gpu::{bind, zeroed_words};
+use crate::tune::gpu::bind;
 
 /// Frames the producer's pyramid holds, the newest and the one before it.
 const PYRAMID_SLOTS: u32 = 2;
@@ -51,6 +39,18 @@ const HIGH_PASS_RADIUS: u32 = 8;
 /// The side of the square workgroup the high-pass kernels run.
 const HIGH_PASS_TILE: u32 = 16;
 
+/// The side of each block the producer matches, in luma pixels.
+const BLKSIZE: u32 = 16;
+
+/// The luma pixels between neighbouring blocks, so blocks overlap by half.
+const STEP: u32 = 8;
+
+/// The search radius of the refit match, on each level.
+pub(super) const SEARCH_RADIUS: u32 = 4;
+
+/// The pyramid levels of the refit match, a half-size coarse level and full resolution.
+pub(super) const REFIT_LEVELS: u32 = 2;
+
 /// The coarse search radius of a pair's first match, on its quarter-resolution level.
 const ACQUISITION_COARSE_RADIUS: u32 = 12;
 
@@ -59,40 +59,35 @@ const ACQUISITION_COARSE_RADIUS: u32 = 12;
 /// A quarter-resolution block of 4 pixels holds too little detail to tell matches apart.
 const ACQUISITION_COARSE_BLOCK_FACTOR: u32 = 2;
 
-/// The deep search a pair's first match runs, on the block grid and fine radius of `mode`.
+/// The refit match's search over a `luma_width` by `luma_height` frame.
+fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+    MotionCtx::new(
+        BLKSIZE,
+        STEP,
+        SEARCH_RADIUS,
+        REFIT_LEVELS,
+        luma_width,
+        luma_height,
+        align,
+    )
+}
+
+/// The deep search a pair's first match runs, on the refit match's block grid and fine radius.
 ///
 /// It searches the most pyramid levels with a wide coarse radius, so a pan of about 50 luma pixels
 /// is found without a model to start from.
-fn acquisition_ctx(
-    mode: &MotionCompensationMode,
-    luma_width: u32,
-    luma_height: u32,
-    align: StorageAlign,
-) -> Option<MotionCtx> {
-    let MotionCompensationMode::Mvtools {
-        blksize,
-        overlap,
-        search_radius,
-        max_search_escalation,
-        estimation,
-        ..
-    } = *mode
-    else {
-        return None;
-    };
+fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+    let ctx = MotionCtx::new(
+        BLKSIZE,
+        STEP,
+        SEARCH_RADIUS,
+        MAX_PYRAMID_LEVELS,
+        luma_width,
+        luma_height,
+        align,
+    );
 
-    let deep = MotionCompensationMode::Mvtools {
-        blksize,
-        overlap,
-        search_radius,
-        max_search_escalation,
-        pyramid_levels: MAX_PYRAMID_LEVELS,
-        estimation,
-    };
-    let ctx = MotionCtx::new(deep, luma_width, luma_height, align)?;
-    let wide = ctx.with_coarse_search(ACQUISITION_COARSE_RADIUS, ACQUISITION_COARSE_BLOCK_FACTOR);
-
-    Some(wide)
+    ctx.with_coarse_search(ACQUISITION_COARSE_RADIUS, ACQUISITION_COARSE_BLOCK_FACTOR)
 }
 
 /// The camera models a pass searches from, in luma pixels, and its part in the luma motion ring.
@@ -138,7 +133,7 @@ impl Run {
 /// the first frame of a run writes identity.
 pub struct PairModelProducer {
     client: Client,
-    /// The search of `mode`, which the refit match runs.
+    /// The search the refit match runs.
     ctx: MotionCtx,
     /// The deep search of the first match, on the same block grid as `ctx`.
     deep_ctx: MotionCtx,
@@ -162,17 +157,6 @@ pub struct PairModelProducer {
     luma: Handle,
     /// The newest frame's luma averaged along each row.
     luma_rows: Handle,
-    confidence_placeholder: Handle,
-    /// What both matches record for blocks that fail their first window, present when the search
-    /// escalates.
-    escalation: Option<Handle>,
-    /// The seeds, the field between passes and the change flags of the first match's truemotion
-    /// stage.
-    truemotion: [Handle; 3],
-    /// Launches the truemotion stage's baseline.
-    kernels: KernelSelector,
-    /// Zeroed noise values, so the search prefers its existing seed only on exact ties.
-    noise: Handle,
     plane_placeholder: Handle,
     run: Option<Run>,
 }
@@ -180,7 +164,7 @@ pub struct PairModelProducer {
 impl PairModelProducer {
     /// A producer fitting `luma_width` by `luma_height` frames into a ring `depth` slots deep.
     ///
-    /// It searches with the block geometry of `mode`, and is `None` when `mode` does not search.
+    /// It is `None` when `mode` compensates no motion.
     pub fn new(
         client: &Client,
         luma_width: u32,
@@ -189,9 +173,13 @@ impl PairModelProducer {
         input: SampleFormat,
         depth: u32,
     ) -> Option<Self> {
+        if !mode.is_active() {
+            return None;
+        }
+
         let align = StorageAlign::from_client(client);
-        let ctx = MotionCtx::new(*mode, luma_width, luma_height, align)?;
-        let deep_ctx = acquisition_ctx(mode, luma_width, luma_height, align)?;
+        let ctx = refit_ctx(luma_width, luma_height, align);
+        let deep_ctx = acquisition_ctx(luma_width, luma_height, align);
         let blocks = ctx.blocks_x * ctx.blocks_y;
 
         // Each level spans every frame slot before the next starts, so the shallow search reads the
@@ -215,19 +203,6 @@ impl PairModelProducer {
         let luma = client.empty(plane_bytes);
         let luma_rows = client.empty(plane_bytes);
         let predictions = client.empty(predictions_bytes);
-        let confidence_placeholder = zeroed_words(client, 1);
-        let escalation = ctx.schedule.escalates().then(|| {
-            let state_len = escalation_state_len(&ctx, 1);
-            client.empty(state_len * size_of::<f32>())
-        });
-        let changes_bytes = 2 * ctx.confidence_bytes_per_neighbour() as usize;
-        let truemotion = [
-            client.empty(field_bytes),
-            client.empty(field_bytes),
-            client.empty(changes_bytes),
-        ];
-        let kernels = KernelSelector::baseline(client);
-        let noise = zeroed_words(client, DERIVED_WORDS as usize);
         let plane_placeholder = client.empty(size_of::<u32>());
         let ring = ModelRing::new(client, depth);
         let scratch = FitScratch::new(client, blocks);
@@ -249,11 +224,6 @@ impl PairModelProducer {
             sad,
             luma,
             luma_rows,
-            confidence_placeholder,
-            escalation,
-            truemotion,
-            kernels,
-            noise,
             plane_placeholder,
             run: None,
         })
@@ -294,11 +264,11 @@ impl PairModelProducer {
         let older_slot = (frame - 1) % PYRAMID_SLOTS;
         let slot = self.ring.slot(frame);
 
-        self.match_pair(&self.deep_ctx, older_slot, newer_slot, false)?;
+        self.match_pair(&self.deep_ctx, older_slot, newer_slot, false);
         self.fit(None, slot);
 
         self.predict(slot);
-        self.match_pair(&self.ctx, older_slot, newer_slot, true)?;
+        self.match_pair(&self.ctx, older_slot, newer_slot, true);
         self.fit(Some(slot), slot);
 
         Ok(())
@@ -423,36 +393,10 @@ impl PairModelProducer {
     /// Matches the older frame's blocks into the newer frame with the search of `ctx`, also around
     /// the prediction when `seeded`.
     ///
-    /// Blocks that fail search again with wider windows when the search escalates. Their window
-    /// means stay those of the first window, so every block's fit contrast measures the same
-    /// window size. The failure test scores with the library's unscaled `thsad`, since the producer
-    /// serves every pass whatever its own `thsad` scale.
-    ///
-    /// The unseeded first match ends with the truemotion stage, whose winning SADs replace the
-    /// search's. The seeded match keeps its raw vectors, because the refit reads sub-pixel motion
-    /// from how they spread between neighbouring whole pixels.
-    fn match_pair(
-        &self,
-        ctx: &MotionCtx,
-        older_slot: u32,
-        newer_slot: u32,
-        seeded: bool,
-    ) -> Result<(), anyhow::Error> {
+    /// The seeded match keeps its raw vectors, because the refit reads sub-pixel motion from how
+    /// they spread between neighbouring whole pixels.
+    fn match_pair(&self, ctx: &MotionCtx, older_slot: u32, newer_slot: u32, seeded: bool) {
         let predictions = seeded.then_some(&self.predictions);
-        // The producer has no noise reading, so it measures its floor.
-        let escalation = self.escalation.as_ref().map(|state| Escalation {
-            state,
-            reads_floor: false,
-        });
-        let [seeds, field, changes] = &self.truemotion;
-        let stage = TruemotionTargets {
-            kernels: &self.kernels,
-            seeds,
-            field,
-            changes,
-            reads_floor: false,
-        };
-        let truemotion = (!seeded).then_some(stage);
         let targets = MatchTargets {
             pyramid: &self.pyramid,
             frame_count: PYRAMID_SLOTS,
@@ -461,26 +405,11 @@ impl PairModelProducer {
             neighbours: 1,
             mv_field: &self.field,
             mv_len: ctx.pair_direction_len() as usize,
-            confidence: &self.confidence_placeholder,
-            conf_len: 1,
-            write_confidence: false,
             predictions,
             sad: Some(&self.sad),
-            escalation,
-            truemotion,
         };
-        let match_thsad = thsad(ctx.blksize, 1.0);
 
-        run_analyse(
-            &self.client,
-            ctx,
-            self.width,
-            self.height,
-            &targets,
-            &self.noise,
-            DERIVED_SAD_FLOOR,
-            match_thsad,
-        )
+        run_block_search(&self.client, ctx, self.width, self.height, &targets);
     }
 
     /// Fits the matched field into ring slot `slot`, starting from ring slot `prior` when given.
@@ -538,10 +467,12 @@ pub(crate) fn producer_buffer_sizes(
     mode: &MotionCompensationMode,
     depth: u32,
 ) -> Vec<BufferSize> {
-    let align = StorageAlign::from_client(client);
-    let Some(ctx) = acquisition_ctx(mode, luma_width, luma_height, align) else {
+    if !mode.is_active() {
         return Vec::new();
-    };
+    }
+
+    let align = StorageAlign::from_client(client);
+    let ctx = acquisition_ctx(luma_width, luma_height, align);
 
     let slots = u64::from(PYRAMID_SLOTS);
     let per_frame = pyramid_pixels_per_frame(luma_width, luma_height, ctx.pyramid_levels, align);
@@ -556,32 +487,20 @@ pub(crate) fn producer_buffer_sizes(
     let sad_bytes = sad_bytes.and_then(|bytes| align.checked_pad_bytes(bytes));
     let sad_stride = sad_bytes.map(|bytes| bytes / size_of::<f32>() as u64);
     let sad = checked_times(sad_stride, 3);
-    let changes = checked_times(sad_stride, 2);
     let plane = u64::from(luma_width) * u64::from(luma_height);
-    let escalation_sections = checked_times(sad_stride, u64::from(STATE_SECTIONS));
-    let escalation = escalation_sections.and_then(|values| values.checked_add(1));
 
     let partial_count = blocks.map(|blocks| blocks.div_ceil(u64::from(FIT_THREADS)));
     let partials = checked_times(partial_count, u64::from(FIT_LANES));
     let ring = u64::from(depth) * u64::from(MODEL_WORDS);
 
-    let mut sizes = vec![
+    vec![
         ("pair model pyramid", pyramid),
         ("pair model field", field),
-        ("pair model truemotion seeds", field),
-        ("pair model truemotion field", field),
-        ("pair model truemotion changes", changes),
         ("pair model SAD", sad),
         ("pair model luma", Some(plane)),
         ("pair model luma rows", Some(plane)),
         ("pair model fit weights", blocks),
         ("pair model fit partials", partials),
         ("pair model ring", Some(ring)),
-    ];
-
-    if ctx.schedule.escalates() {
-        sizes.push(("pair model escalation state", escalation));
-    }
-
-    sizes
+    ]
 }

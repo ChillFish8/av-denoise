@@ -3,7 +3,6 @@ use crate::nlmeans::{
     DenoisingMode,
     HqParams,
     MotionCompensationMode,
-    MotionEstimation,
     NlmParams,
     NlmTuning,
     NlmeansAlgorithm,
@@ -182,30 +181,13 @@ fn fast_unset_strength_defaults_to_legacy_default() {
 fn motion_compensation_passthrough() {
     let options = NlmeansOptions {
         mode: DenoisingMode::Temporal { radius: 1 },
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
+        motion_compensation: MotionCompensationMode::Pass,
         ..NlmeansOptions::default()
     };
     let algorithm = fast(options);
     let params = resolve_params(&algorithm, ChannelMode::Luma);
 
-    assert!(matches!(
-        params.motion_compensation,
-        MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            ..
-        }
-    ));
+    assert_eq!(params.motion_compensation, MotionCompensationMode::Pass);
 }
 
 #[test]

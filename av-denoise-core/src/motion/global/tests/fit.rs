@@ -3,8 +3,7 @@ use cubecl::server::Handle;
 
 use crate::engine::align::StorageAlign;
 use crate::motion::global::{FitField, FitScratch, MAX_ROLL_TAN, MODEL_WORDS, ModelRing, run_model_fit};
-use crate::motion::{MatchTargets, MotionCompensationMode, MotionCtx, MotionEstimation, run_analyse, thsad};
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
+use crate::motion::{MatchTargets, MotionCtx, run_block_search};
 use crate::tune::gpu::{read_f32, zeroed_words};
 use crate::tune::tests::fixtures::{hashed_unit, upload};
 use crate::tune::tests::runtime::test_client;
@@ -117,17 +116,9 @@ impl Fitted {
 }
 
 fn fit_ctx(client: &Client, search_radius: u32, pyramid_levels: u32) -> MotionCtx {
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius,
-        max_search_escalation: search_radius,
-        pyramid_levels,
-        estimation: MotionEstimation::Direct,
-    };
     let align = StorageAlign::from_client(client);
 
-    MotionCtx::new(mode, WIDTH, HEIGHT, align).unwrap()
+    MotionCtx::new(16, 8, search_radius, pyramid_levels, WIDTH, HEIGHT, align)
 }
 
 /// The position each block's vector is measured from, `origin + blksize / 2`.
@@ -614,7 +605,9 @@ fn weights_survive_high_grain() {
     let ctx = fit_ctx(&client, 4, 2);
     let camera = Similarity::about_centre(1.0, 1.0, 9.0, -3.0);
     let mut field = camera_field(&ctx, camera);
-    let threshold = thsad(ctx.blksize, 1.0);
+    // A block SAD at a mean error of 0.02 per pixel.
+    let block_area = (ctx.blksize * ctx.blksize) as f32;
+    let threshold = 0.02 * block_area;
     let mut sad = Vec::with_capacity(field.len());
     for (block, vector) in field.iter_mut().enumerate() {
         let col = block as u32 % ctx.blocks_x;
@@ -734,8 +727,6 @@ fn a_block_matched_roll_and_shift_follows_the_field_sign() {
     let neighbour_slots = client.create_from_slice(neighbour_bytes);
     let pair_words = 2 * ctx.pair_direction_stride() as usize;
     let pairs = zeroed_words(&client, pair_words);
-    let placeholder = zeroed_words(&client, 1);
-    let noise = zeroed_words(&client, DERIVED_WORDS as usize);
 
     let targets = MatchTargets {
         pyramid: &pyramid,
@@ -745,25 +736,10 @@ fn a_block_matched_roll_and_shift_follows_the_field_sign() {
         neighbours: 1,
         mv_field: &pairs,
         mv_len: ctx.pair_direction_len() as usize,
-        confidence: &placeholder,
-        conf_len: 1,
-        write_confidence: false,
         predictions: None,
         sad: None,
-        escalation: None,
-        truemotion: None,
     };
-    run_analyse(
-        &client,
-        &ctx,
-        WIDTH,
-        HEIGHT,
-        &targets,
-        &noise,
-        DERIVED_SAD_FLOOR,
-        1.0,
-    )
-    .unwrap();
+    run_block_search(&client, &ctx, WIDTH, HEIGHT, &targets);
 
     let fitted = fit_pairs(&client, &ctx, &pairs, 0, None, None);
 

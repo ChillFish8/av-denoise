@@ -31,12 +31,10 @@ pub use self::derived::DerivedValues;
 #[cfg(test)]
 pub(crate) use self::derived::SPECTRUM_FACTORS;
 pub(crate) use self::derived::{
-    DERIVED_CONFIDENCE_SAD_FLOOR,
     DERIVED_CURVE_VALID,
     DERIVED_H2_INV_NORM,
     DERIVED_NOISE_OFFSET,
     DERIVED_PILOT_H2_INV_NORM,
-    DERIVED_SAD_FLOOR,
     DERIVED_SIGMA,
     DERIVED_SIGMA_SCALE,
     DERIVED_SPECTRUM,

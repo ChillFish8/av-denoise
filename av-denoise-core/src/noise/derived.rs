@@ -18,11 +18,7 @@ pub(crate) const DERIVED_SIGMA: u32 = 0;
 pub(crate) const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
 /// 1.0 when the current curve exists and the consumer applies it.
 pub(crate) const DERIVED_CURVE_VALID: u32 = DERIVED_WEIGHT_SCALE + 1;
-/// The motion-compensation SAD floor, prefilter fraction included, 0 without motion compensation.
-pub(crate) const DERIVED_SAD_FLOOR: u32 = DERIVED_CURVE_VALID + 1;
-/// The confidence-only pass's SAD floor, 0 without that pass.
-pub(crate) const DERIVED_CONFIDENCE_SAD_FLOOR: u32 = DERIVED_SAD_FLOOR + 1;
-pub(crate) const DERIVED_H2_INV_NORM: u32 = DERIVED_CONFIDENCE_SAD_FLOOR + 1;
+pub(crate) const DERIVED_H2_INV_NORM: u32 = DERIVED_CURVE_VALID + 1;
 pub(crate) const DERIVED_PILOT_H2_INV_NORM: u32 = DERIVED_H2_INV_NORM + 1;
 /// The main pass's noise offset, 0 under the NLM pilot.
 pub(crate) const DERIVED_NOISE_OFFSET: u32 = DERIVED_PILOT_H2_INV_NORM + 1;
@@ -46,8 +42,6 @@ pub struct DerivedValues {
     pub sigma: [f32; SIGMA_WORDS],
     pub weight_scale: f32,
     pub curve_valid: bool,
-    pub sad_noise_floor: f32,
-    pub confidence_sad_noise_floor: f32,
     pub h2_inv_norm: f32,
     pub pilot_h2_inv_norm: f32,
     pub noise_offset: f32,
@@ -63,8 +57,6 @@ impl Default for DerivedValues {
             sigma: [0.0; SIGMA_WORDS],
             weight_scale: 0.0,
             curve_valid: false,
-            sad_noise_floor: 0.0,
-            confidence_sad_noise_floor: 0.0,
             h2_inv_norm: 0.0,
             pilot_h2_inv_norm: 0.0,
             noise_offset: 0.0,
@@ -85,8 +77,6 @@ impl DerivedValues {
         words[sigma_start..sigma_start + SIGMA_WORDS].copy_from_slice(&self.sigma);
         words[DERIVED_WEIGHT_SCALE as usize] = self.weight_scale;
         words[DERIVED_CURVE_VALID as usize] = if self.curve_valid { 1.0 } else { 0.0 };
-        words[DERIVED_SAD_FLOOR as usize] = self.sad_noise_floor;
-        words[DERIVED_CONFIDENCE_SAD_FLOOR as usize] = self.confidence_sad_noise_floor;
         words[DERIVED_H2_INV_NORM as usize] = self.h2_inv_norm;
         words[DERIVED_PILOT_H2_INV_NORM as usize] = self.pilot_h2_inv_norm;
         words[DERIVED_NOISE_OFFSET as usize] = self.noise_offset;
@@ -116,8 +106,6 @@ impl DerivedValues {
             sigma,
             weight_scale: words[DERIVED_WEIGHT_SCALE as usize],
             curve_valid: words[DERIVED_CURVE_VALID as usize] != 0.0,
-            sad_noise_floor: words[DERIVED_SAD_FLOOR as usize],
-            confidence_sad_noise_floor: words[DERIVED_CONFIDENCE_SAD_FLOOR as usize],
             h2_inv_norm: words[DERIVED_H2_INV_NORM as usize],
             pilot_h2_inv_norm: words[DERIVED_PILOT_H2_INV_NORM as usize],
             noise_offset: words[DERIVED_NOISE_OFFSET as usize],
@@ -163,8 +151,6 @@ pub(crate) struct DerivedCoefficients {
     pub offset_per_variance: f32,
     /// Whether the main pass subtracts the offset, false under `NlmSpatial`.
     pub main_offset: bool,
-    pub sad_per_sigma: f32,
-    pub confidence_sad_per_sigma: f32,
 }
 
 #[cfg(test)]
@@ -211,8 +197,6 @@ impl DerivedCoefficients {
             sigma,
             weight_scale: weight,
             curve_valid,
-            sad_noise_floor: self.sad_per_sigma * median[0],
-            confidence_sad_noise_floor: self.confidence_sad_per_sigma * median[0],
             h2_inv_norm,
             pilot_h2_inv_norm: h2_inv_norm * self.pilot_h2_factor,
             noise_offset,

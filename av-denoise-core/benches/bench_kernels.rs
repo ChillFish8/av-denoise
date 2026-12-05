@@ -4,12 +4,7 @@ use av_denoise_core::bench_api::Device;
 use av_denoise_core::bench_api::motion_pass::{PassFineKind, PassStatsKind, pass_level_count};
 use av_denoise_core::bench_api::noise_colour::ColourStage;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
-use av_denoise_core::bench_api::tune_sites::{
-    AccumulateCandidate,
-    CollabVariant,
-    TruemotionCandidate,
-    WindowCandidate,
-};
+use av_denoise_core::bench_api::tune_sites::{AccumulateCandidate, CollabVariant, WindowCandidate};
 use av_denoise_core::testing;
 use av_denoise_core::tune::SiteCandidate;
 use clap::Parser;
@@ -43,22 +38,11 @@ use kernels::horizontal_sum_pair::HSumPairBench;
 use kernels::ingest::{IngestBench, IngestFormat};
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
-use kernels::mc_chain_compose::ChainComposeBench;
 use kernels::mc_chroma_map::{ChromaMapBench, ConfidenceMapBench};
 use kernels::mc_compose_models::ComposeModelsBench;
-use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
-use kernels::mc_escalate::{
-    EscalateStageBench,
-    FailingShare,
-    FlagFailuresBench,
-    GrainSearchBench,
-    MeasureFloorBench,
-    TrackedFineBench,
-};
 use kernels::mc_fit_model::{FitKernel, FitModelBench};
 use kernels::mc_warp::WarpBench;
-use kernels::mv_truemotion::MvTruemotionBench;
 use kernels::noise_gpu::{
     ColourBench,
     FoldBench,
@@ -377,55 +361,16 @@ fn run_all(backend: &str, client: Client) {
                 neighbours,
                 model_candidate,
             });
-            run(BlockMatchFineBench {
-                client: client.clone(),
-                neighbours,
-                model_candidate,
-            });
-        }
-        run(McConfidenceBench {
-            client: client.clone(),
-            neighbours,
-        });
-    }
-
-    // Escalation runs at one neighbour and at four, with none, a tenth or all of the blocks failing.
-    for &neighbours in BENCH_NEIGHBOURS {
-        for search_radius in [2, 4] {
-            run(TrackedFineBench {
-                client: client.clone(),
-                neighbours,
-                search_radius,
-            });
-        }
-        run(MeasureFloorBench {
-            client: client.clone(),
-            neighbours,
-        });
-        run(FlagFailuresBench {
-            client: client.clone(),
-            neighbours,
-        });
-        for &share in FailingShare::ALL {
-            run(EscalateStageBench {
-                client: client.clone(),
-                neighbours,
-                stage_radius: 4,
-                share,
-            });
-        }
-        for adaptive in [false, true] {
-            run(GrainSearchBench {
-                client: client.clone(),
-                neighbours,
-                adaptive,
-            });
+            for write_sad in [false, true] {
+                run(BlockMatchFineBench {
+                    client: client.clone(),
+                    neighbours,
+                    model_candidate,
+                    write_sad,
+                });
+            }
         }
     }
-
-    run(ChainComposeBench {
-        client: client.clone(),
-    });
 
     run(ChromaMapBench {
         client: client.clone(),
@@ -443,28 +388,6 @@ fn run_all(backend: &str, client: Client) {
         run(FitModelBench {
             client: client.clone(),
             kernel,
-        });
-    }
-
-    // Each truemotion launch covers every neighbour, so every candidate runs at one neighbour and at four.
-    for &neighbours in BENCH_NEIGHBOURS {
-        for &candidate in TruemotionCandidate::ALL {
-            run(MvTruemotionBench {
-                client: client.clone(),
-                candidate,
-                neighbours,
-                static_field: false,
-            });
-        }
-    }
-
-    // Zero fields, where every candidate but the camera model's repeats.
-    for &candidate in TruemotionCandidate::ALL {
-        run(MvTruemotionBench {
-            client: client.clone(),
-            candidate,
-            neighbours: 4,
-            static_field: true,
         });
     }
 

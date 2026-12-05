@@ -20,13 +20,7 @@ use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{DevicePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
 use crate::motion::SharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::nlmeans::denoiser::{
-    BufferSize,
-    WINDOW_SEARCH_BUFFERS,
-    front_buffer_sizes,
-    lookahead_depth_for,
-    motion_pass_sizes,
-};
+use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, PrefilterMode, RingView};
 use crate::noise::NoiseConsumer;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -145,11 +139,11 @@ pub struct Nl4dDenoiser {
 
 /// The element count of every geometry-sized buffer [Nl4dDenoiser::new] allocates beyond its frame rings.
 ///
-/// The front end is sized at the grouping radius, as `new` sets it, with the motion pass in place
-/// of its window search. `accum` holds as many elements as the frame ring, and `wsum`, `outputs`
-/// and `group_weight` hold fewer. The grain's saved vectors span one more frame than the motion
-/// field, so they are counted here, as are the grain's persistence history and partials. With
-/// `reads_luma_motion`, the front end is sized as one that refines luma motion.
+/// The front end is sized at the grouping radius, as `new` sets it. `accum` holds as many elements
+/// as the frame ring, and `wsum`, `outputs` and `group_weight` hold fewer. The grain's saved vectors
+/// span one more frame than the motion field, so they are counted here, as are the grain's
+/// persistence history and partials. With `reads_luma_motion`, the front end is sized as one that
+/// refines luma motion.
 pub(crate) fn buffer_sizes(
     client: &Client,
     params: &Nl4dParams,
@@ -161,20 +155,7 @@ pub(crate) fn buffer_sizes(
     nlm_params.temporal_radius = params.temporal_radius;
 
     let front = front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
-
-    // A front reading luma motion refines it on its own pyramids.
-    let kept = |name: &str| {
-        let pyramid = name == "motion pyramid ring" || name == "look-ahead pyramid ring";
-        let refine_pyramid = reads_luma_motion && pyramid;
-
-        refine_pyramid || !WINDOW_SEARCH_BUFFERS.contains(&name)
-    };
-    let mut buffers: Vec<BufferSize> = front.buffers.into_iter().filter(|(name, _)| kept(name)).collect();
-
-    let lookahead = lookahead_depth_for(&nlm_params) as u32;
-    let radius = params.temporal_radius;
-    let pass_buffers = motion_pass_sizes(client, width, height, radius, lookahead, reads_luma_motion);
-    buffers.extend(pass_buffers);
+    let mut buffers = front.buffers;
 
     if params.grain_data {
         let align = StorageAlign::from_client(client);
@@ -264,8 +245,6 @@ impl Nl4dDenoiser {
         if guides_only {
             front.set_guides_only();
         }
-
-        front.enable_motion_pass().map_err(|error| error.to_string())?;
 
         // Only the filter reads the luma noise map, so a guide skips it.
         let channels = params.nlm.channels;

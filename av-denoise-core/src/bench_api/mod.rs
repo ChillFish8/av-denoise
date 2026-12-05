@@ -98,8 +98,6 @@ pub const TAG_QUARTER: u32 = crate::noise::TAG_QUARTER;
 pub const TEMPORAL_QUARTERS: u32 = crate::noise::TEMPORAL_QUARTERS;
 pub const NOISE_CURVE_BINS: usize = crate::noise::NOISE_CURVE_BINS;
 pub const DERIVED_WORDS: u32 = crate::noise::DERIVED_WORDS;
-pub const DERIVED_SAD_FLOOR: u32 = crate::noise::DERIVED_SAD_FLOOR;
-pub const DERIVED_CONFIDENCE_SAD_FLOOR: u32 = crate::noise::DERIVED_CONFIDENCE_SAD_FLOOR;
 pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
 
 /// A readback in flight, resolving to one buffer per handle read.

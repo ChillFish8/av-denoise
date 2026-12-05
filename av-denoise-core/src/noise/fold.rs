@@ -28,16 +28,14 @@ pub(crate) const FOLD_PILOT_H2_FACTOR: u32 = 7;
 pub(crate) const FOLD_OFFSET_PER_VARIANCE: u32 = 8;
 /// 1.0 when the main pass subtracts the offset.
 pub(crate) const FOLD_MAIN_OFFSET: u32 = 9;
-pub(crate) const FOLD_SAD_PER_SIGMA: u32 = 10;
-pub(crate) const FOLD_CONFIDENCE_SAD_PER_SIGMA: u32 = 11;
 /// The factor that turns one channel's Immerkær abs sum into its sigma.
-pub(crate) const FOLD_IMMERKAER_FACTOR: u32 = 12;
+pub(crate) const FOLD_IMMERKAER_FACTOR: u32 = 10;
 /// The reciprocal width of each correlation-table segment, 3 words.
-pub(crate) const FOLD_SEGMENT_RECIPROCALS: u32 = 13;
+pub(crate) const FOLD_SEGMENT_RECIPROCALS: u32 = 11;
 /// 1.0 when the fold writes the DCT band factors.
-pub(crate) const FOLD_SPECTRUM: u32 = 16;
+pub(crate) const FOLD_SPECTRUM: u32 = 14;
 /// The `f32` words of the fold settings buffer.
-pub(crate) const FOLD_WORDS: u32 = 17;
+pub(crate) const FOLD_WORDS: u32 = 15;
 
 /// The words of one chain, its valid flag then one sigma per channel.
 pub(crate) const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
@@ -140,8 +138,6 @@ pub(super) fn fold_words(shape: NoiseShape, settings: NoiseSettings) -> [f32; FO
     words[FOLD_PILOT_H2_FACTOR as usize] = coefficients.pilot_h2_factor;
     words[FOLD_OFFSET_PER_VARIANCE as usize] = coefficients.offset_per_variance;
     words[FOLD_MAIN_OFFSET as usize] = flag(coefficients.main_offset);
-    words[FOLD_SAD_PER_SIGMA as usize] = coefficients.sad_per_sigma;
-    words[FOLD_CONFIDENCE_SAD_PER_SIGMA as usize] = coefficients.confidence_sad_per_sigma;
     words[FOLD_SPECTRUM as usize] = flag(fold.spectrum);
     words[FOLD_IMMERKAER_FACTOR as usize] = immerkaer_sigma_scale() / immerkaer_divisor;
 

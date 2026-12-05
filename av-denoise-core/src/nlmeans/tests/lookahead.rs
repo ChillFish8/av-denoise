@@ -34,14 +34,7 @@ const PASS_TIME_SIGMAS: [f32; PAN_FRAMES] = [
 
 fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
     let defaults = Nl4dParams::default();
-    let motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Auto,
-    };
+    let motion_compensation = MotionCompensationMode::Pass;
     let nlm = NlmParams {
         channels: ChannelMode::Luma,
         motion_compensation,
@@ -240,7 +233,7 @@ fn released_frames_are_bit_identical_to_pushed_frames() {
     let pushes = lookahead_frames(2) as usize + 4;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, pushes, PAN_SIGMA, PAN_SEED);
     let client = make_client();
-    let motion = MotionCompensationMode::mvtools_default();
+    let motion = MotionCompensationMode::Pass;
     let params = hq_params(2, motion);
     let total_frames = params.total_frames();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
@@ -279,7 +272,7 @@ fn released_frames_are_bit_identical_to_pushed_frames() {
 /// A measuring radius 2 front with motion compensation, at the pan size.
 fn scene_front() -> NlmDenoiser {
     let client = make_client();
-    let motion = MotionCompensationMode::mvtools_default();
+    let motion = MotionCompensationMode::Pass;
     let params = hq_params(2, motion);
 
     NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT)
@@ -357,7 +350,9 @@ fn short_scene_windows_cover_the_whole_scene() {
     let longest = 20;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, longest, PAN_SIGMA, PAN_SEED);
     let whole_scene_limit = NOISE_WINDOW_RADIUS as usize + 1;
-    let first_window = &frames[..whole_scene_limit];
+    // Each frame's reading pairs it with the frame after it, so the first window's last reading
+    // also reads the frame past the window.
+    let first_window = &frames[..whole_scene_limit + 1];
     let first_window_sigmas = scene_pass_sigmas(first_window);
 
     for length in [1, 8, longest] {
@@ -396,7 +391,8 @@ fn short_scene_windows_cover_the_whole_scene() {
         }
 
         // The first centre's window stops at the scene start, so it holds the scene's first
-        // `NOISE_WINDOW_RADIUS + 1` frames and reads like a scene of only those.
+        // `NOISE_WINDOW_RADIUS + 1` frames and reads like a scene of only those and the frame its
+        // last reading pairs with.
         assert_eq!(sigmas[0], first_window_sigmas[0]);
     }
 }

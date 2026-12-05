@@ -768,7 +768,6 @@ fn hq_temporal_folds_correlated_grain_above_immerkaer_alone() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: false,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
     };
@@ -875,7 +874,7 @@ fn hq_reading_params(motion_compensation: MotionCompensationMode) -> NlmParams {
 #[test]
 fn pan_reading_tracks_true_noise_nlmeans_hq() {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let motion_compensation = MotionCompensationMode::mvtools_default();
+    let motion_compensation = MotionCompensationMode::Pass;
     let params = hq_reading_params(motion_compensation);
     let client = make_client();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
@@ -893,7 +892,7 @@ fn pan_reading_tracks_true_noise_nlmeans_hq() {
 fn copies_at_either_end_record_nothing() {
     const PUSHES: usize = 6;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PUSHES, PAN_SIGMA, PAN_SEED);
-    let motion_compensation = MotionCompensationMode::mvtools_default();
+    let motion_compensation = MotionCompensationMode::Pass;
     let params = hq_reading_params(motion_compensation);
     let client = make_client();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);

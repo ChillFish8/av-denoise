@@ -64,14 +64,7 @@ fn denoises_with_motion_compensation_when_the_pyramid_slot_stride_is_unaligned()
     // A 42x28 luma slot is 4704 bytes, a clean 32-byte multiple, so only the motion pyramid is at
     // stake. Its 21x14 half-size level is 1176 bytes, 24 short of a boundary. This matches the
     // shape of a 720x548 chroma plane.
-    let motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 8,
-        overlap: 4,
-        search_radius: 2,
-        max_search_escalation: 2,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
+    let motion_compensation = MotionCompensationMode::Pass;
     let params = luma_params(motion_compensation);
     denoise_uniform(42, 28, params);
 }

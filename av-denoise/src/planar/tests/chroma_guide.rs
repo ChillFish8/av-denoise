@@ -1,7 +1,7 @@
 use super::pan_reseed::{FRAMES, clips, pan_layout, stream};
 use super::reseed::test_plane_options;
 use super::*;
-use crate::{MotionCompensationMode, MotionSearch, Nl4dOptions, NlmeansHqOptions, NlmeansOptions};
+use crate::{MotionCompensationMode, Nl4dOptions, NlmeansHqOptions, NlmeansOptions};
 
 /// Temporal nl4d and motion-compensated HQ nlmeans, both cleaning luma and chroma.
 fn motion_options() -> [PlaneOptions; 2] {
@@ -11,7 +11,7 @@ fn motion_options() -> [PlaneOptions; 2] {
     };
 
     let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::from(MotionSearch::default()),
+        motion_compensation: MotionCompensationMode::Pass,
         ..NlmeansOptions::default()
     };
     let hq = NlmeansHqOptions {

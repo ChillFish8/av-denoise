@@ -43,18 +43,6 @@ use crate::engine::align::StorageAlign;
 /// The step between the values a test derived buffer holds in the words its kernel must not read.
 const UNREAD_WORD_STEP: f32 = -1.0e4;
 
-/// A derived buffer whose word `field` holds `sad_floor`.
-///
-/// Every other word holds its own large negative value, so a kernel that reads the wrong word
-/// scores every block with zero confidence.
-pub(crate) fn sad_floor_buffer(client: &Client, field: u32, sad_floor: f32) -> Handle {
-    let mut words = unread_words();
-    words[field as usize] = sad_floor;
-    let bytes = f32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
-
 /// A derived buffer whose word `h2_field` holds `h2_inv_norm` and whose noise offset word holds
 /// `noise_offset`.
 ///
