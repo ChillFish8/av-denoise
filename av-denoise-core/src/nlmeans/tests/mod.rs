@@ -16,7 +16,6 @@ mod mirror;
 pub(crate) mod models;
 mod motion_compensation;
 mod noise;
-mod noise_curve;
 mod noise_equivalence;
 mod noise_reference;
 mod options;

@@ -17,7 +17,7 @@ use cubecl::prelude::*;
 pub(crate) use self::cell_map::cell_map_value;
 use self::cell_map::mapped_luma_scale;
 use self::centre::centre_search;
-use self::colour::{PatchColour, luma_curve_ratio, patch_colour, threshold_gains};
+use self::colour::{PatchColour, patch_colour, threshold_gains};
 use self::grid::{grid_fwd, grid_inv};
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};
@@ -47,22 +47,7 @@ use super::transforms::{
 use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, STEP};
 use crate::engine::kernels::read_line;
 use crate::nlmeans::kernels::helpers::channel_scale;
-use crate::noise::{
-    DERIVED_CURVE_VALID,
-    DERIVED_SIGMA,
-    DERIVED_SIGMA_SCALE,
-    DERIVED_SPECTRUM,
-    DERIVED_WEIGHT_SCALE,
-};
-
-/// The smallest factor the noise curve may scale the luma threshold by.
-const NOISE_CURVE_SCALE_MIN: f32 = 0.33;
-
-/// The largest factor the noise curve may scale the luma threshold by.
-const NOISE_CURVE_SCALE_MAX: f32 = 3.0;
-
-/// The largest factor the noise curve and the colour gain together may scale the luma threshold by.
-const COLOUR_CURVE_SCALE_MAX: f32 = 6.0;
+use crate::noise::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_SPECTRUM, DERIVED_WEIGHT_SCALE};
 
 /// The bits of a group word that hold the member count.
 pub const GROUP_SIZE_MASK: u32 = 0xFF;
@@ -122,21 +107,17 @@ const _: () = assert!(
 /// propagated noise, with every member carrying `sigma[c]^2`. The group DC of the spatial DC
 /// always survives, because a group's mean brightness is signal. Both transforms then invert.
 ///
-/// Channel 0's threshold is scaled by the noise curve at the reference's mean luma, interpolated
-/// between bin centres and clamped to 0.33..=3, while the group weight keeps the plain sigma. With
-/// `pooled` set, `pooled_threshold` keeps a coefficient on the mean energy of itself and its four
-/// frequency neighbours, against `channel_lambda * pool_ratio`.
+/// With `pooled` set, `pooled_threshold` keeps a coefficient on the mean energy of itself and its
+/// four frequency neighbours, against `channel_lambda * pool_ratio`.
 ///
-/// With `colour_on` set, each threshold also scales by the colour gain at the reference's mean
-/// colour. `colour_gains` holds one log gain table per channel and `colour_means` the block means
-/// of the centre frame, on the 8-bit scale `colour_scale` maps a sample onto. A luma gain multiplies
-/// the curve's ratio, or the flat sigma without a valid curve, and the product clamps to 0.33..=6.
-/// A chroma gain multiplies its own channel's threshold.
+/// With `colour_on` set, each chroma threshold scales by its channel's colour gain at the
+/// reference's mean colour. `colour_gains` holds one log gain table per channel and `colour_means`
+/// the block means of the centre frame, on the 8-bit scale `colour_scale` maps a sample onto.
 ///
 /// `noise_map` holds one luma noise level per 8x8 cell, in 8-bit codes, row-major. Luma reads it
 /// bilinearly between cell centres at the reference's centre. Where it has a value, the luma
-/// threshold scale becomes that level over the frame's raw sigma, clamped to 0.1..=6, in place of
-/// the curve and gain scale. A NaN or non-positive value has no value.
+/// threshold scales by that level over the frame's raw sigma, while the group weight keeps the
+/// plain sigma. A NaN or non-positive value has no value.
 ///
 /// `group_weight` gets `1 / sum(v_j)` over the kept coefficients, the inverse-variance weight, so
 /// a group that keeps more coefficients is trusted more. It comes from channel 0 only, because
@@ -147,9 +128,8 @@ const _: () = assert!(
 /// `centre_slot` is the slot the pass is centred on. `neighbour_slots` maps a packed neighbour
 /// index to its slot. `accum` and `wsum` hold one region per slot, so a neighbour-frame member
 /// scatters into its own frame's region. `accum_scale` is the fixed-point scale of that scatter.
-/// `noise` is the derived noise buffer, which gives the sigma of each channel, the weight scale
-/// and the curve flag. `noise_curve` holds `NOISE_CURVE_BINS` ratios and is read only when the
-/// curve flag is set. `kaiser` holds
+/// `noise` is the derived noise buffer, which gives the sigma of each channel and the weight scale.
+/// `kaiser` holds
 /// [kaiser_window](crate::collab::kernels::aggregate::kaiser_window)'s taps. `dct_profile` holds
 /// [dct_noise_profile](crate::collab::kernels::transforms::dct_noise_profile)'s values, and
 /// coefficient `(u, v)`'s variance scales by `dct_profile[u] * dct_profile[v]`.
@@ -186,7 +166,6 @@ pub fn collab_fused<S: Float, N: Size>(
     confidence: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
     noise_map: &[f32],
@@ -328,7 +307,6 @@ pub fn collab_fused<S: Float, N: Size>(
         ring_scalar,
         neighbour_slots,
         noise,
-        noise_curve,
         colour_gains,
         colour_means,
         noise_map,
@@ -562,7 +540,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
 /// Filters the group in `member_pos` and scatters every member back into its own frame.
 ///
 /// `column_first` and `column_second` are lane `sub`'s sums of channels 0 and 1 down the reference
-/// column. The group sums them into the patch means the noise curve and the colour gains read.
+/// column. The group sums them into the patch means the colour gains read.
 /// `live` gates every write.
 #[cube]
 #[expect(
@@ -573,7 +551,6 @@ pub(crate) fn filter_group(
     ring_scalar: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
     noise_map: &[f32],
@@ -609,52 +586,29 @@ pub(crate) fn filter_group(
     // read once.
     let prof_sub = dct_profile[sub as usize];
 
-    // Every lane reaches the reductions, so the group stays converged.
-    let patch_luma = plane_ssd_reduce8(column_first) / comptime!(PATCH_AREA as f32);
-    let mut patch_second = 0.0f32;
-    if comptime!(channels > 1) {
-        patch_second = plane_ssd_reduce8(column_second) / comptime!(PATCH_AREA as f32);
-    }
-
-    let ratio = luma_curve_ratio(noise_curve, patch_luma);
-
-    let curve_valid = noise[DERIVED_CURVE_VALID as usize] != 0.0f32;
     let weight_scale = noise[DERIVED_WEIGHT_SCALE as usize];
 
-    let (first_gain, second_gain) = threshold_gains(
-        colour_gains,
-        colour_means,
-        colour,
-        patch_luma,
-        patch_second,
-        channels,
-    );
-
-    // A luma gain joins the curve's scale, and a chroma gain scales its channel's threshold. Every
-    // gain is exactly 1 with the colour gains off, which leaves each threshold as it was.
-    let mut curve_gain = 1.0f32;
-    let mut first_channel_gain = first_gain;
-    let mut scale_max = NOISE_CURVE_SCALE_MAX.runtime();
-    if comptime!(channels == 1) {
-        curve_gain = first_gain;
-        first_channel_gain = 1.0f32;
-        scale_max = select(colour.on != 0u32, COLOUR_CURVE_SCALE_MAX, NOISE_CURVE_SCALE_MAX);
-    }
-
-    let curve_ratio = ratio * curve_gain;
-    let curve_scale = f32::clamp(curve_ratio, NOISE_CURVE_SCALE_MIN, scale_max);
-    let flat_scale = f32::clamp(curve_gain, NOISE_CURVE_SCALE_MIN, scale_max);
-    let mut luma_scale = select(curve_valid, curve_scale, flat_scale);
+    // Each chroma gain scales its own channel's threshold, and luma scales by the noise map. Every
+    // scale is exactly 1 with its input off, which leaves each threshold as it was.
+    let mut first_lambda = lambda_ht;
+    let mut second_lambda = lambda_ht;
     if comptime!(channels == 1) {
         let map_value = cell_map_value(noise_map, ref_x, ref_y, width, height);
         let derived_sigma = noise[DERIVED_SIGMA as usize];
         let sigma_scale = noise[DERIVED_SIGMA_SCALE as usize];
-        luma_scale = mapped_luma_scale(map_value, derived_sigma, sigma_scale, luma_scale);
+        let luma_scale = mapped_luma_scale(map_value, derived_sigma, sigma_scale);
+        first_lambda = lambda_ht * luma_scale;
     }
 
-    let luma_lambda = lambda_ht * luma_scale;
-    let first_lambda = luma_lambda * first_channel_gain;
-    let second_lambda = lambda_ht * second_gain;
+    if comptime!(channels > 1) {
+        // Every lane reaches the reductions, so the group stays converged.
+        let patch_first = plane_ssd_reduce8(column_first) / comptime!(PATCH_AREA as f32);
+        let patch_second = plane_ssd_reduce8(column_second) / comptime!(PATCH_AREA as f32);
+        let (first_gain, second_gain) =
+            threshold_gains(colour_gains, colour_means, colour, patch_first, patch_second);
+        first_lambda = lambda_ht * first_gain;
+        second_lambda = lambda_ht * second_gain;
+    }
 
     // Computed from channel 0 and reused by every later channel's scatter.
     let mut scaled_weight = 0.0f32;

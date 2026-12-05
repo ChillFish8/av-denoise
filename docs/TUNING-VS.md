@@ -30,9 +30,7 @@ the fast variant with a 9-frame window, neither of which the CLI can express thr
 
 **There is no scene detection.** Like the CLI, the plugin smooths the noise estimate over the
 stream's history. Unlike the CLI, it does not reset the estimate at a
-scene cut. A render from the start is consistent. Frames after a seek, or after a burst of requests
-wider than twice VapourSynth's thread count, can differ slightly for a while. In tests the drift
-lasted 20 or more frames after a seek. Tuning still works the same way, but if you have wildly
+scene cut. Seeking gives the same frames as a render from the start. Tuning still works the same way, but if you have wildly
 different-looking scenes in one clip, trimming and denoising them separately gives each one its own
 dials.
 
@@ -87,24 +85,9 @@ clean = avd.Nl4d(clip, lambda_ht_scale=1.1, chroma_lambda_ht_scale=0.95)
 **`spatial_radius` is the speed dial.** The centre-frame search covers `(2 * radius + 1)^2`
 positions, so it dominates the work. Dropping it from 9 to 6 roughly halves the candidates.
 
-**`noise_map=False` turns off the luma noise map.** The noise map is on by default. It sets the
-luma threshold from a per-8x8-cell noise level read from the frames around each frame, capped where
-a faint texture persists. Turning it off also turns off the luma colour gains. Chroma thresholds
-always follow each plane's colour grain.
-
-```python
-clean = avd.Nl4d(clip, noise_map=False)
-```
-
 **`frame_spectrum=False` turns off the frame spectrum.** It is on by default. It raises the luma
 threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
-out grain that pulses from frame to frame. It works apart from the noise map, so `noise_map=False`
-leaves it on.
-
-**`texture_guard=False` turns off the texture guard.** It is on by default. It lowers the luma
-noise map where faint still texture holds across frames, keeping all but 5% of that texture's
-energy above the threshold. It only acts with the noise map on, so `noise_map=False` turns it off
-too.
+out grain that pulses from frame to frame.
 
 **`pooled_threshold=False` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture

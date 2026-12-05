@@ -1,7 +1,6 @@
 use cubecl::prelude::*;
 
-use super::noise_curve::assert_identical;
-use super::{Aggregated, Setup, SetupCellMap, run_fused};
+use super::{Aggregated, Setup, SetupCellMap, assert_identical, run_fused};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::collab::kernels::fused::cell_map_value;
 use crate::collab::tests::helpers::{make_client, noisy_flat_field};
@@ -109,7 +108,7 @@ fn an_all_nan_map_changes_nothing() {
 fn a_constant_map_sets_the_luma_scale() {
     let plain = plain_run();
 
-    // With no curve and no colour gains the luma scale is 1, so doubling lambda doubles it.
+    // A map at twice the frame sigma doubles the luma scale, as doubling lambda does.
     let want = lambda_run(SIDE, LAMBDA * 2.0);
     assert_ne!(want.accum, plain.accum, "doubling lambda changed nothing");
 

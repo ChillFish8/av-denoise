@@ -15,8 +15,6 @@ fn gpu_sample_matches_host_reference_with_moved_blocks() {
             immerkaer_low: host.immerkaer_low,
             sample: host.sample,
             accepted: host.accepted.len() as u32,
-            curve: None,
-            populated_bins: 0,
         };
         let gpu_words = gpu.to_words();
         let host_words = host_record.to_words();

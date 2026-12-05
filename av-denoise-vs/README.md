@@ -87,9 +87,7 @@ clean.set_output()
 | `preset`          | string          | `--preset`              | no, `base` only        |
 | `spatial_radius`  | int             | `--spatial-radius`      | yes, the speed dial    |
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
-| `noise_map`       | bool            | `--no-noise-map`        | situational, see below |
 | `frame_spectrum`  | bool            | `--no-frame-spectrum`   | situational, see below |
-| `texture_guard`   | bool            | `--no-texture-guard`    | situational, see below |
 | `channel_mode`    | string          | channel-mode flags      | situational            |
 | `device`          | string          | `--device`              | situational            |
 | `accelerators`    | list of strings | `-A`, `--accelerators`  | situational            |
@@ -104,16 +102,9 @@ rendered comparisons).
 centre-frame search covers `(2 * radius + 1)^2` positions, so it dominates the work.
 Dropping it is the fastest way to speed a run up.
 
-`noise_map` sets the luma threshold from a per-8x8-cell noise level read from the frames around
-each frame, capped where a faint texture persists. It is on by default, and `noise_map=False` turns it off.
-
 `frame_spectrum` raises the luma threshold per frequency band on frames whose grain is stronger
 than their neighbours', which evens out grain that pulses from frame to frame. It is on by default,
 and `frame_spectrum=False` turns it off.
-
-`texture_guard` lowers the luma noise map where faint still texture holds across frames, so the
-texture survives the threshold. It only acts with the noise map on. It is on by default, and
-`texture_guard=False` turns it off.
 
 `sigma_scale` keeps the per-scene noise measurement and nudges it, which is almost
 always what you actually want.

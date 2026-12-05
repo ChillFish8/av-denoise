@@ -390,7 +390,7 @@ fn chroma_only_mode_reads_cb_and_cr_independently() {
 #[test]
 fn static_flat_noise_map_clip_reads_as_raw() {
     let frames = ramp_clip(1);
-    let params = ramp_params(ChannelMode::Luma, true, 1.0);
+    let params = ramp_params(ChannelMode::Luma, 1.0);
 
     let mut searched_shares = Vec::new();
     let mut followed_shares = Vec::new();

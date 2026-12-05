@@ -11,31 +11,29 @@ use super::kernels::noise_window_fold;
 use super::reading::READING_WORDS;
 use super::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale};
 use super::state::{NoiseShape, NoiseState, ReadingSettings};
-use super::{NOISE_BLOCK_1D, NOISE_CHANNELS, NOISE_CURVE_BINS};
+use super::{NOISE_BLOCK_1D, NOISE_CHANNELS};
 use crate::tune::gpu::bind;
 
 /// The factor each frame's combined reading is scaled by before the median.
 pub(crate) const FOLD_SIGMA_SCALE: u32 = 0;
-/// 1.0 when the consumer applies the curve.
-pub(crate) const FOLD_CURVE_APPLIES: u32 = 1;
-pub(crate) const FOLD_WEIGHT_G_MAX: u32 = 2;
-pub(crate) const FOLD_WEIGHT_FLOOR: u32 = 3;
+pub(crate) const FOLD_WEIGHT_G_MAX: u32 = 1;
+pub(crate) const FOLD_WEIGHT_FLOOR: u32 = 2;
 /// 1.0 when `h2` follows the median chain, 0.0 for a fixed strength.
-pub(crate) const FOLD_H2_AUTO: u32 = 4;
-pub(crate) const FOLD_H2_PER_INVERSE_VARIANCE: u32 = 5;
-pub(crate) const FOLD_H2_FIXED: u32 = 6;
-pub(crate) const FOLD_PILOT_H2_FACTOR: u32 = 7;
-pub(crate) const FOLD_OFFSET_PER_VARIANCE: u32 = 8;
+pub(crate) const FOLD_H2_AUTO: u32 = 3;
+pub(crate) const FOLD_H2_PER_INVERSE_VARIANCE: u32 = 4;
+pub(crate) const FOLD_H2_FIXED: u32 = 5;
+pub(crate) const FOLD_PILOT_H2_FACTOR: u32 = 6;
+pub(crate) const FOLD_OFFSET_PER_VARIANCE: u32 = 7;
 /// 1.0 when the main pass subtracts the offset.
-pub(crate) const FOLD_MAIN_OFFSET: u32 = 9;
+pub(crate) const FOLD_MAIN_OFFSET: u32 = 8;
 /// The factor that turns one channel's Immerkær abs sum into its sigma.
-pub(crate) const FOLD_IMMERKAER_FACTOR: u32 = 10;
+pub(crate) const FOLD_IMMERKAER_FACTOR: u32 = 9;
 /// The reciprocal width of each correlation-table segment, 3 words.
-pub(crate) const FOLD_SEGMENT_RECIPROCALS: u32 = 11;
+pub(crate) const FOLD_SEGMENT_RECIPROCALS: u32 = 10;
 /// 1.0 when the fold writes the DCT band factors.
-pub(crate) const FOLD_SPECTRUM: u32 = 14;
+pub(crate) const FOLD_SPECTRUM: u32 = 13;
 /// The `f32` words of the fold settings buffer.
-pub(crate) const FOLD_WORDS: u32 = 15;
+pub(crate) const FOLD_WORDS: u32 = 14;
 
 /// The scene sigma a fold takes when no scene reading replaces the luma chains.
 const NO_SCENE_SIGMA: f32 = -1.0;
@@ -56,13 +54,8 @@ pub(crate) const STATE_TEMPORAL_ONLY: u32 = STATE_LOW_UNBOOSTED + STATE_CHAIN_WO
 /// 1.0 when a frame of the window has a sample of channel 0, which sets the correlation.
 pub(crate) const STATE_RHO_VALID: u32 = STATE_TEMPORAL_ONLY + STATE_CHAIN_WORDS;
 pub(crate) const STATE_RHO: u32 = STATE_RHO_VALID + 1;
-/// 1.0 while the state holds a curve.
-pub(crate) const STATE_CURVE_VALID: u32 = STATE_RHO + 1;
-pub(crate) const STATE_QUARTER_MEDIAN: u32 = STATE_CURVE_VALID + 1;
-/// The current curve's ratio per luma bin, 16 words.
-pub(crate) const STATE_RATIOS: u32 = STATE_QUARTER_MEDIAN + 1;
 /// The `f32` words of the stream state.
-pub(crate) const STATE_WORDS: u32 = STATE_RATIOS + NOISE_CURVE_BINS as u32;
+pub(crate) const STATE_WORDS: u32 = STATE_RHO + 1;
 
 /// How a stream folds its readings.
 ///
@@ -132,7 +125,6 @@ pub(super) fn fold_words(shape: NoiseShape, settings: NoiseSettings) -> [f32; FO
     let immerkaer_divisor = 6.0 * interior;
 
     words[FOLD_SIGMA_SCALE as usize] = fold.sigma_scale;
-    words[FOLD_CURVE_APPLIES as usize] = flag(fold.consumer.curve_applies);
     words[FOLD_WEIGHT_G_MAX as usize] = fold.consumer.weight_g_max;
     words[FOLD_WEIGHT_FLOOR as usize] = fold.consumer.weight_floor;
     words[FOLD_H2_AUTO as usize] = flag(coefficients.h2_per_inverse_variance.is_some());
@@ -158,7 +150,7 @@ fn flag(on: bool) -> f32 {
 
 impl NoiseState {
     /// Queues one fold of the recorded frames `bounds` names into the stream state, the derived
-    /// values, the current curve and the offset tables, in one launch.
+    /// values and the offset tables, in one launch.
     ///
     /// A state that pools colour cells also sums the same frames' cells and fits the grain model
     /// from them. A state that holds fixed values queues nothing.
@@ -193,7 +185,7 @@ impl NoiseState {
     }
 
     /// Queues one fold of the history frames `bounds` names into the stream state, the derived
-    /// values, the current curve and the offset tables, in one launch.
+    /// values and the offset tables, in one launch.
     ///
     /// `luma_sigma`, when set, replaces channel 0's chains in the derived values. A state that
     /// holds fixed values queues nothing.
@@ -236,7 +228,6 @@ impl NoiseState {
                 bind(&measurement.fold_settings, FOLD_WORDS as usize),
                 bind(&measurement.fold_state, STATE_WORDS as usize),
                 bind(&self.derived, DERIVED_WORDS as usize),
-                bind(&self.curve_ratios, NOISE_CURVE_BINS),
                 table_args.spatial,
                 table_args.pilot,
                 bounds.centre(),

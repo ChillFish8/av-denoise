@@ -10,19 +10,8 @@ use crate::noise::{
     BLOCK_TEXTURE_LANE,
     IMMERKAER_LANES,
     NoiseCtx,
-    QUARTER_FLATNESS,
-    QUARTER_LUMA_MAX,
-    QUARTER_LUMA_MIN,
-    QUARTER_LUMA_SUM,
-    QUARTER_SUM_D,
-    QUARTER_SUM_D2,
     TEMPORAL_NOISE_BLOCK,
-    TEMPORAL_QUARTER_BASE,
-    TEMPORAL_QUARTER_FIELDS,
-    TEMPORAL_QUARTER_SIZE,
-    TEMPORAL_QUARTERS,
     TemporalStatsCtx,
-    UNMEASURED_FLATNESS,
     aggregate_temporal_noise_stats,
     correlation_factor,
     partials_len,
@@ -38,27 +27,7 @@ use crate::noise::{
 ///
 /// Both frames are packed as `pixels * channels`, and slot 1's stats are returned. The stats
 /// buffer starts full of garbage, so a lane the kernel never writes shows up as a mismatch.
-fn run_temporal_stats(
-    width: u32,
-    height: u32,
-    channels: u32,
-    previous: &[f32],
-    new: &[f32],
-    luma_fields: bool,
-) -> Vec<f32> {
-    run_temporal_stats_prefilled(width, height, channels, previous, new, luma_fields, -7.0)
-}
-
-/// [run_temporal_stats] over a stats buffer first filled with `fill`.
-fn run_temporal_stats_prefilled(
-    width: u32,
-    height: u32,
-    channels: u32,
-    previous: &[f32],
-    new: &[f32],
-    luma_fields: bool,
-    fill: f32,
-) -> Vec<f32> {
+fn run_temporal_stats(width: u32, height: u32, channels: u32, previous: &[f32], new: &[f32]) -> Vec<f32> {
     let client = make_client();
     let frame_count = 2u32;
     let frame_len = (width * height * channels) as usize;
@@ -73,7 +42,7 @@ fn run_temporal_stats_prefilled(
     let input_buf = client.create_from_slice(ring_bytes);
     let align = test_align();
     let stats_bytes = temporal_stats_buf_bytes(width, height, channels, frame_count, align);
-    let stats_fill = vec![fill; stats_bytes / size_of::<f32>()];
+    let stats_fill = vec![-7.0f32; stats_bytes / size_of::<f32>()];
     let stats_fill_bytes = f32::as_bytes(&stats_fill);
     let stats_buf = client.create_from_slice(stats_fill_bytes);
 
@@ -89,7 +58,7 @@ fn run_temporal_stats_prefilled(
         align,
         motion: None,
     };
-    run_temporal_noise_stats(&client, &ctx, luma_fields).expect("temporal noise stats dispatch failed");
+    run_temporal_noise_stats(&client, &ctx).expect("temporal noise stats dispatch failed");
 
     read_temporal_stats_slot(
         &client,
@@ -106,7 +75,7 @@ fn run_temporal_stats_prefilled(
 
 /// CPU oracle for `nlm_temporal_noise_stats`, written from scratch rather than from a closed form.
 ///
-/// Only valid for `channels == 1`, because [quarter_fields_host] indexes the frames as single-channel.
+/// Only valid for `channels == 1`, because it fills only channel 0's texture.
 fn reference_temporal_stats(
     width: u32,
     height: u32,
@@ -164,13 +133,6 @@ fn reference_temporal_stats(
             let lanes_base = base + 2 * channel_stride;
             out[lanes_base + BLOCK_TEXTURE_LANE as usize] = texture;
             out[lanes_base + BLOCK_MOVED_LANE as usize] = 0.0;
-
-            for quarter in 0..TEMPORAL_QUARTERS {
-                let fields = quarter_fields_host(new, previous, width, height, block_x, block_y, quarter);
-                let quarter_start = base + quarter_offset(channels, quarter);
-                let quarter_end = quarter_start + TEMPORAL_QUARTER_FIELDS as usize;
-                out[quarter_start..quarter_end].copy_from_slice(&fields);
-            }
         }
     }
 
@@ -229,96 +191,6 @@ fn host_block_texture(
     energy / pairs as f32
 }
 
-/// Where quarter `quarter`'s record starts within one block record.
-fn quarter_offset(channels: u32, quarter: u32) -> usize {
-    (2 * channels + TEMPORAL_QUARTER_BASE + quarter * TEMPORAL_QUARTER_FIELDS) as usize
-}
-
-/// The fields of one quarter's record, computed on the host from single-channel frames.
-///
-/// An empty quarter keeps the kernel's min and max seeds.
-fn quarter_fields_host(
-    new: &[f32],
-    previous: &[f32],
-    width: u32,
-    height: u32,
-    block_x: u32,
-    block_y: u32,
-    quarter: u32,
-) -> [f32; TEMPORAL_QUARTER_FIELDS as usize] {
-    let size = TEMPORAL_QUARTER_SIZE;
-    let origin_x = block_x * TEMPORAL_NOISE_BLOCK + (quarter % 2) * size;
-    let origin_y = block_y * TEMPORAL_NOISE_BLOCK + (quarter / 2) * size;
-    let quarter_width = size.min(width.saturating_sub(origin_x));
-    let quarter_height = size.min(height.saturating_sub(origin_y));
-
-    let mut sum_d = 0.0f32;
-    let mut sum_d2 = 0.0f32;
-    let mut luma_sum = 0.0f32;
-    let mut luma_min = 1.0e30f32;
-    let mut luma_max = -1.0e30f32;
-    for y in 0..quarter_height {
-        for x in 0..quarter_width {
-            let idx = ((origin_y + y) * width + origin_x + x) as usize;
-            let residual = new[idx] - previous[idx];
-            sum_d += residual;
-            sum_d2 += residual * residual;
-            luma_sum += new[idx];
-            luma_min = luma_min.min(new[idx]);
-            luma_max = luma_max.max(new[idx]);
-        }
-    }
-
-    let full = quarter_width == size && quarter_height == size;
-    let flatness = if full {
-        let mut cells = [0.0f32; 16];
-        for cell_y in 0..4u32 {
-            for cell_x in 0..4u32 {
-                let mut cell = 0.0f32;
-                for dy in 0..2u32 {
-                    for dx in 0..2u32 {
-                        let row = origin_y + 2 * cell_y + dy;
-                        let column = origin_x + 2 * cell_x + dx;
-                        let idx = (row * width + column) as usize;
-                        cell += 0.5 * (new[idx] + previous[idx]);
-                    }
-                }
-
-                cells[(cell_y * 4 + cell_x) as usize] = cell / 4.0;
-            }
-        }
-
-        let mut energy = 0.0f32;
-        for cell_y in 0..4usize {
-            for cell_x in 0..4usize {
-                let here = cells[cell_y * 4 + cell_x];
-                if cell_x + 1 < 4 {
-                    let right = cells[cell_y * 4 + cell_x + 1];
-                    energy += (here - right) * (here - right);
-                }
-
-                if cell_y + 1 < 4 {
-                    let below = cells[(cell_y + 1) * 4 + cell_x];
-                    energy += (here - below) * (here - below);
-                }
-            }
-        }
-
-        energy / 24.0
-    } else {
-        UNMEASURED_FLATNESS
-    };
-
-    let mut fields = [0.0f32; TEMPORAL_QUARTER_FIELDS as usize];
-    fields[QUARTER_SUM_D as usize] = sum_d;
-    fields[QUARTER_SUM_D2 as usize] = sum_d2;
-    fields[QUARTER_LUMA_SUM as usize] = luma_sum;
-    fields[QUARTER_FLATNESS as usize] = flatness;
-    fields[QUARTER_LUMA_MIN as usize] = luma_min;
-    fields[QUARTER_LUMA_MAX as usize] = luma_max;
-    fields
-}
-
 fn assert_close(actual: &[f32], expected: &[f32], tolerance: f32, message: &str) {
     assert_eq!(actual.len(), expected.len(), "{message}: length mismatch");
     for (i, (&actual_value, &expected_value)) in actual.iter().zip(expected.iter()).enumerate() {
@@ -346,7 +218,7 @@ fn kernel_uniform_diff_exact_sums() {
         lag_pairs * difference * difference,
     ];
 
-    let got = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let got = run_temporal_stats(width, height, 1, &previous, &new);
     let oracle = reference_temporal_stats(width, height, 1, &previous, &new);
 
     let record_len = temporal_stats_record_len(1) as usize;
@@ -376,7 +248,7 @@ fn kernel_gradient_diff_exact_sums() {
     // `previous` stays zero so the residual equals `new`.
     previous.fill(0.0);
 
-    let got = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let got = run_temporal_stats(width, height, 1, &previous, &new);
     let oracle = reference_temporal_stats(width, height, 1, &previous, &new);
     assert_close(&got, &oracle, 1e-2, "kernel vs CPU oracle (gradient diff)");
 }
@@ -395,12 +267,9 @@ fn kernel_ragged_block_dims() {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     assert_eq!((blocks_x, blocks_y), (3, 2));
 
-    let got = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let got = run_temporal_stats(width, height, 1, &previous, &new);
     let oracle = reference_temporal_stats(width, height, 1, &previous, &new);
-    // `luma_sum` reduces through a shared-memory tree on the device but a sequential loop in the
-    // oracle. Summing 256 copies of a value f32 cannot hold exactly in a different order needs more
-    // slack than the other lanes.
-    assert_close(&got, &oracle, 5e-4, "kernel vs CPU oracle (ragged)");
+    assert_close(&got, &oracle, 1e-4, "kernel vs CPU oracle (ragged)");
 
     for block_y in 0..blocks_y {
         for block_x in 0..blocks_x {
@@ -450,174 +319,17 @@ fn textured_pair(width: u32, height: u32) -> (Vec<f32>, Vec<f32>) {
     (previous, new)
 }
 
-fn assert_field_close(actual: f32, expected: f32, message: &str) {
-    let tolerance = 1e-4 * expected.abs().max(1.0);
-    assert!(
-        (actual - expected).abs() <= tolerance,
-        "{message}: got {actual}, expected {expected} (tol {tolerance})"
-    );
-}
-
-/// Checks every quarter record of a single-channel run against the host mirror.
-///
-/// Returns how many quarters carried real flatness.
-fn assert_quarters_match_mirror(width: u32, height: u32, previous: &[f32], new: &[f32]) -> usize {
-    let channels = 1u32;
-    let got = run_temporal_stats(width, height, channels, previous, new, true);
-    let record_len = temporal_stats_record_len(channels) as usize;
-    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
-
-    let mut real_flatness = 0;
-    for block_y in 0..blocks_y {
-        for block_x in 0..blocks_x {
-            let block_index = (block_y * blocks_x + block_x) as usize;
-            let record = &got[block_index * record_len..(block_index + 1) * record_len];
-
-            for quarter in 0..TEMPORAL_QUARTERS {
-                let expected = quarter_fields_host(new, previous, width, height, block_x, block_y, quarter);
-                let offset = quarter_offset(channels, quarter);
-                let fields = &record[offset..offset + TEMPORAL_QUARTER_FIELDS as usize];
-                let label = format!("{width}x{height} block ({block_x},{block_y}) quarter {quarter}");
-
-                let exact_fields = [QUARTER_SUM_D, QUARTER_SUM_D2, QUARTER_LUMA_SUM];
-                for field in exact_fields {
-                    let index = field as usize;
-                    let field_label = format!("{label} field {field}");
-                    assert_field_close(fields[index], expected[index], &field_label);
-                }
-
-                let min_index = QUARTER_LUMA_MIN as usize;
-                let max_index = QUARTER_LUMA_MAX as usize;
-                assert_eq!(fields[min_index], expected[min_index], "{label}: luma_min");
-                assert_eq!(fields[max_index], expected[max_index], "{label}: luma_max");
-
-                let flatness_index = QUARTER_FLATNESS as usize;
-                let expected_flatness = expected[flatness_index];
-                let got_flatness = fields[flatness_index];
-                if expected_flatness == UNMEASURED_FLATNESS {
-                    assert_eq!(got_flatness, UNMEASURED_FLATNESS, "{label}: flatness sentinel");
-                } else {
-                    let flatness_label = format!("{label} flatness");
-                    assert_relative(got_flatness, expected_flatness, 1e-4, &flatness_label);
-                    real_flatness += 1;
-                }
-            }
-        }
-    }
-
-    // The scalar lanes stay exactly as the 16x16 oracle computes them.
-    let oracle = reference_temporal_stats(width, height, channels, previous, new);
-    for block in 0..(blocks_x * blocks_y) as usize {
-        let got_record = &got[block * record_len..block * record_len + 3];
-        let oracle_record = &oracle[block * record_len..block * record_len + 3];
-        let label = format!("block {block} sum_d/sum_d2/lag");
-        assert_close(got_record, oracle_record, 1e-4, &label);
-    }
-
-    real_flatness
-}
-
+/// A 45x29 frame leaves the last column 13 pixels wide and the last row 13 pixels tall.
 #[test]
-fn quarter_records_match_the_host_mirror_on_texture() {
-    let width = 48u32;
-    let height = 32u32;
-    let (previous, new) = textured_pair(width, height);
-
-    let real_flatness = assert_quarters_match_mirror(width, height, &previous, &new);
-
-    assert_eq!(real_flatness, 24, "every quarter of six full blocks is full");
-}
-
-#[test]
-fn quarter_records_match_the_host_mirror_on_flat_noise() {
-    let size = 32u32;
-    let previous = noisy_copy(size, 0.5, 0.01, 1);
-    let new = noisy_copy(size, 0.5, 0.01, 2);
-
-    let real_flatness = assert_quarters_match_mirror(size, size, &previous, &new);
-
-    assert_eq!(real_flatness, 16);
-}
-
-/// A 45x29 frame leaves the last column 13 pixels wide and the last row 13 pixels tall, so each
-/// ragged block holds full and partial quarters.
-#[test]
-fn quarter_records_match_the_host_mirror_on_ragged_edges() {
+fn textured_records_match_the_oracle_on_ragged_edges() {
     let width = 45u32;
     let height = 29u32;
     let (previous, new) = textured_pair(width, height);
 
-    let real_flatness = assert_quarters_match_mirror(width, height, &previous, &new);
+    let got = run_temporal_stats(width, height, 1, &previous, &new);
+    let oracle = reference_temporal_stats(width, height, 1, &previous, &new);
 
-    // Block (0,0) has 4 full quarters, block (1,0) 4, block (2,0) 2, block (0,1) 2, block (1,1) 2
-    // and block (2,1) 1.
-    assert_eq!(real_flatness, 15);
-}
-
-/// A 40x24 frame leaves the last column and row exactly 8 pixels, so some quarters lie entirely
-/// outside the frame.
-#[test]
-fn quarter_records_match_the_host_mirror_with_empty_quarters() {
-    let width = 40u32;
-    let height = 24u32;
-    let (previous, new) = textured_pair(width, height);
-
-    let real_flatness = assert_quarters_match_mirror(width, height, &previous, &new);
-
-    assert_eq!(real_flatness, 4 + 4 + 2 + 2 + 2 + 1);
-}
-
-#[test]
-fn flat_noisy_block_reads_low_flatness_in_every_quarter() {
-    let size = 16u32;
-    let sigma = 0.01f32;
-    let channels = 1u32;
-    let previous = noisy_copy(size, 0.5, sigma, 1);
-    let new = noisy_copy(size, 0.5, sigma, 2);
-
-    let got = run_temporal_stats(size, size, channels, &previous, &new, true);
-
-    for quarter in 0..TEMPORAL_QUARTERS {
-        let offset = quarter_offset(channels, quarter);
-        let flatness = got[offset + QUARTER_FLATNESS as usize];
-        assert!(
-            flatness < 0.5 * sigma * sigma,
-            "quarter {quarter}: expected low flatness on pure noise, got {flatness}"
-        );
-    }
-}
-
-/// The off run starts from a buffer of garbage, so a zero quarter lane was written by the kernel.
-#[test]
-fn luma_fields_off_leaves_the_quarter_lanes_zero_and_the_rest_unchanged() {
-    let width = 45u32;
-    let height = 29u32;
-    let channels = 1u32;
-    let (previous, new) = textured_pair(width, height);
-
-    let with_luma = run_temporal_stats(width, height, channels, &previous, &new, true);
-    let without_luma = run_temporal_stats_prefilled(width, height, channels, &previous, &new, false, 123.0);
-
-    let record_len = temporal_stats_record_len(channels) as usize;
-    let scalar_len = (2 * channels + TEMPORAL_QUARTER_BASE) as usize;
-    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
-
-    for block in 0..(blocks_x * blocks_y) as usize {
-        let base = block * record_len;
-        let with_record = &with_luma[base..base + scalar_len];
-        let without_record = &without_luma[base..base + scalar_len];
-        assert_eq!(
-            with_record, without_record,
-            "block {block}: the scalar lanes must not depend on luma_fields"
-        );
-
-        let quarter_lanes = &without_luma[base + scalar_len..base + record_len];
-        assert_eq!(quarter_lanes.len(), 24);
-        assert!(
-            quarter_lanes.iter().all(|&value| value == 0.0),
-            "block {block}: quarter lanes must read 0 with luma_fields off, got {quarter_lanes:?}"
-        );
-    }
+    assert_close(&got, &oracle, 1e-4, "kernel vs CPU oracle (textured)");
 }
 
 #[test]
@@ -628,7 +340,7 @@ fn white_noise_pair_recovers_known_sigma() {
     let previous = noisy_copy(size, 0.5, true_sigma, 1);
     let new = noisy_copy(size, 0.5, true_sigma, 2);
 
-    let records = run_temporal_stats(size, size, 1, &previous, &new, true);
+    let records = run_temporal_stats(size, size, 1, &previous, &new);
     let sample = aggregate_temporal_noise_stats(&records, 1, size, size)
         .expect("a static white-noise pair should clear the static-block floor");
 
@@ -655,7 +367,7 @@ fn correlated_noise_pair_recovers_marginal_sigma_and_rho() {
     let previous = correlated_noisy_frame(width, height, 0.5, sigma_pre, 11);
     let new = correlated_noisy_frame(width, height, 0.5, sigma_pre, 12);
 
-    let records = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let records = run_temporal_stats(width, height, 1, &previous, &new);
     let sample = aggregate_temporal_noise_stats(&records, 1, width, height)
         .expect("a static correlated-noise pair should clear the static-block floor");
 
@@ -695,7 +407,7 @@ fn moving_content_pair_mostly_non_static() {
         }
     }
 
-    let records = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let records = run_temporal_stats(width, height, 1, &previous, &new);
     let sample = aggregate_temporal_noise_stats(&records, 1, width, height);
     let static_fraction = sample.map(|sample| sample.static_fraction).unwrap_or(0.0);
 
@@ -827,7 +539,7 @@ fn moving_texture_pair_near_zero_mean_residual_recovers_true_sigma() {
     let previous = noisy_field_over(&clean_previous, width, height, true_sigma, 11);
     let new = noisy_field_over(&clean_new, width, height, true_sigma, 12);
 
-    let records = run_temporal_stats(width, height, 1, &previous, &new, true);
+    let records = run_temporal_stats(width, height, 1, &previous, &new);
     let sample = aggregate_temporal_noise_stats(&records, 1, width, height)
         .expect("the static top half should clear STATIC_FRACTION_MIN on its own");
 

@@ -18,7 +18,6 @@ use super::kernels::{
 };
 use super::state::NoiseState;
 use super::temporal::temporal_stats_blocks;
-use super::{DERIVED_WORDS, NOISE_CURVE_BINS};
 use crate::engine::{ChromaLayout, DevicePlane, Geometry, SampleFormat};
 use crate::tune::gpu::{bind, zeroed_words};
 
@@ -556,8 +555,8 @@ pub(crate) fn queue_colour_levels(
 /// The grain model of one pass's planes, fitted from a window's cells, and its log gain tables.
 ///
 /// Each plane's table holds [COLOUR_CELLS] log gains, one at each cell's centre, in the cell layout.
-/// [colour_gain](crate::noise::kernels::colour_gain) reads it. Luma gains are relative to the
-/// pipeline's brightness curve and chroma gains to the plane's median grain.
+/// [colour_gain_pair](crate::noise::kernels::colour_gain_pair) reads it. Chroma gains are relative
+/// to the plane's median grain, and a luma fit has none.
 pub(crate) struct ColourFit {
     planes: u32,
     luma: bool,
@@ -618,17 +617,8 @@ impl ColourFit {
     /// Queues both fits of the window's sums `window` and the gain tables, in ten launches.
     ///
     /// The first fit keeps every block. The second leaves out each cell's blocks above the first
-    /// fit's model plus log 2. A luma fit reads the brightness curve `curve` and the derived values
-    /// `derived`, which say whether the curve is valid and the frame sigma, on the 8-bit scale
-    /// `grain_scale` gives.
-    pub(crate) fn queue(
-        &self,
-        client: &Client,
-        window: &Handle,
-        curve: &Handle,
-        derived: &Handle,
-        grain_scale: f32,
-    ) {
+    /// fit's model plus log 2. A luma fit has no gains, so its gain table stays at 0.
+    pub(crate) fn queue(&self, client: &Client, window: &Handle) {
         let cells = self.planes * COLOUR_CELLS;
         let window_len = (record_count(self.planes, self.luma) * COLOUR_CELL_WORDS) as usize;
 
@@ -657,6 +647,10 @@ impl ColourFit {
         queue_colour_levels(client, window, &self.ceilings, &self.levels, cells, self.luma);
         self.queue_model(client, window, window_len);
 
+        if self.luma {
+            return;
+        }
+
         unsafe {
             noise_colour_fit_gains::launch_unchecked(
                 client,
@@ -665,12 +659,8 @@ impl ColourFit {
                 bind(window, window_len),
                 bind(&self.table, cells as usize),
                 bind(&self.fit_planes, (self.planes * COLOUR_FIT_PLANE_WORDS) as usize),
-                bind(curve, NOISE_CURVE_BINS),
-                bind(derived, DERIVED_WORDS as usize),
                 bind(&self.gains, cells as usize),
-                grain_scale,
                 self.planes,
-                self.luma,
             );
         }
     }
@@ -785,8 +775,7 @@ impl NoiseState {
     /// Queues the sums of the colour cells of the stream frames `bounds` names, and the grain model
     /// fitted from them.
     ///
-    /// The fit reads the curve and derived values the fold just wrote. A state that pools no colour
-    /// cells queues nothing.
+    /// A state that pools no colour cells queues nothing.
     pub(super) fn queue_colour_window(&self, bounds: WindowBounds) {
         let Some(colour) = self.colour.as_ref() else {
             return;
@@ -795,14 +784,7 @@ impl NoiseState {
         colour.cells.queue_window(&self.client, bounds);
 
         let window = colour.cells.window();
-        let grain_scale = colour.source.grain_scale();
-        colour.fit.queue(
-            &self.client,
-            window,
-            &self.curve_ratios,
-            &self.derived,
-            grain_scale,
-        );
+        colour.fit.queue(&self.client, window);
     }
 
     /// The colour cells, `None` for a state that pools none.

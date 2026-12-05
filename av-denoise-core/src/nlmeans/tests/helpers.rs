@@ -10,8 +10,8 @@ use crate::noise::tests::read_temporal_stats_slot;
 use crate::noise::{
     NOISE_CHANNELS,
     TemporalStatsCtx,
+    aggregate_temporal_noise_stats,
     run_temporal_noise_stats,
-    temporal_noise_reading,
     temporal_stats_buf_bytes,
 };
 pub(crate) use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, seeded_unit_gaussian};
@@ -377,7 +377,7 @@ pub(crate) fn raw_reading_sigma(
         align,
         motion: None,
     };
-    run_temporal_noise_stats(&client, &ctx, false).expect("temporal noise stats dispatch failed");
+    run_temporal_noise_stats(&client, &ctx).expect("temporal noise stats dispatch failed");
 
     let records = read_temporal_stats_slot(
         &client,
@@ -390,7 +390,7 @@ pub(crate) fn raw_reading_sigma(
         align,
     )
     .expect("the records read back");
-    let reading = temporal_noise_reading(&records, channels, width, height, false);
+    let sample = aggregate_temporal_noise_stats(&records, channels, width, height);
 
-    reading.sample.map(|sample| sample.sigma)
+    sample.map(|sample| sample.sigma)
 }

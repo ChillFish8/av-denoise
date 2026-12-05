@@ -1,5 +1,6 @@
 //! VapourSynth plugin exposing av-denoise as `avd` filters.
 
+pub mod driver;
 mod filter;
 pub mod frames;
 pub mod params;
@@ -142,9 +143,7 @@ fn raw_params(
     lambda_ht: Option<f64>,
     lambda_ht_scale: Option<f64>,
     spatial_radius: Option<i64>,
-    noise_map: Option<i64>,
     frame_spectrum: Option<i64>,
-    texture_guard: Option<i64>,
     pooled_threshold: Option<i64>,
     tune: Option<&[u8]>,
     deterministic: Option<i64>,
@@ -174,9 +173,7 @@ fn raw_params(
         lambda_ht,
         lambda_ht_scale,
         spatial_radius,
-        noise_map: opt_bool(noise_map),
         frame_spectrum: opt_bool(frame_spectrum),
-        texture_guard: opt_bool(texture_guard),
         pooled_threshold: opt_bool(pooled_threshold),
         tune: opt_string(tune, "tune")?,
         deterministic: opt_bool(deterministic),
@@ -241,8 +238,6 @@ make_filter_function! {
             None,
             None,
             None,
-            None,
-            None,
             tune,
             deterministic,
             luma_sigma_scale,
@@ -261,10 +256,8 @@ make_filter_function! {
 
     /// Creates an `avd.NL4D` filter.
     ///
-    /// The automatic noise level is smoothed over the stream's history. Frames match a sequential
-    /// render while VapourSynth's requests stay within twice its thread count. Frames after a seek
-    /// or a wider burst of requests can differ slightly. Passing `sigma` pins the noise level and
-    /// skips the estimator.
+    /// The automatic noise level is smoothed over the stream's history. A seek gives the same frames
+    /// as a render from the start. Passing `sigma` pins the noise level and skips the estimator.
     #[expect(
         clippy::too_many_arguments,
         reason = "each parameter is a VapourSynth filter argument, so they cannot be grouped"
@@ -287,9 +280,7 @@ make_filter_function! {
         lambda_ht: Option<f64>,
         lambda_ht_scale: Option<f64>,
         spatial_radius: Option<i64>,
-        noise_map: Option<i64>,
         frame_spectrum: Option<i64>,
-        texture_guard: Option<i64>,
         pooled_threshold: Option<i64>,
         tune: Option<&[u8]>,
         deterministic: Option<i64>,
@@ -319,9 +310,7 @@ make_filter_function! {
             lambda_ht,
             lambda_ht_scale,
             spatial_radius,
-            noise_map,
             frame_spectrum,
-            texture_guard,
             pooled_threshold,
             tune,
             deterministic,

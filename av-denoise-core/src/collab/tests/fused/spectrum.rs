@@ -1,9 +1,9 @@
-use super::noise_curve::assert_identical;
 use super::recorded::across_frames_digest;
 use super::{
     Aggregated,
     Digest,
     Setup,
+    assert_identical,
     assert_matches_recorded,
     chroma_cross_frame_setup,
     cross_frame_setup,

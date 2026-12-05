@@ -31,8 +31,8 @@ use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, NlmParams};
+use crate::noise::DERIVED_WORDS;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
 
 #[test]
 fn denoises_a_static_noisy_clip() {
@@ -320,7 +320,7 @@ fn flush_emits_exactly_the_pushed_frame_count() {
 /// Every output of a fresh luma denoiser with the noise map over `frames`.
 fn ramp_outputs(frames: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let client = make_client();
-    let params = ramp_params(ChannelMode::Luma, true, 1.0);
+    let params = ramp_params(ChannelMode::Luma, 1.0);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
     let mut outputs = Vec::new();
@@ -398,18 +398,17 @@ fn run_spatial_only(
     let noise_values = CollabNoise {
         sigma: &sigma_values,
         weight_scale: weight_norm,
-        curve_valid: false,
     };
     let noise_buf = collab_noise_buffer(client, noise_values);
 
     let kaiser = kaiser_window(0.0);
-    let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
+    let unused_words = [0.0f32];
     let dct_profile_bytes = f32::as_bytes(&dct_profile);
     let dct_profile_buf = client.create_from_slice(dct_profile_bytes);
     let kaiser_bytes = f32::as_bytes(&kaiser);
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
-    let curve_bytes = f32::as_bytes(&zeroed_curve);
-    let zero_curve = client.create_from_slice(curve_bytes);
+    let unused_bytes = f32::as_bytes(&unused_words);
+    let unused_colour = client.create_from_slice(unused_bytes);
     let noise_map = nan_cell_map(client, width, height);
     let noise_map_len = cell_map_len(width, height);
 
@@ -458,9 +457,8 @@ fn run_spatial_only(
             BufferArg::from_raw_parts(conf_dummy, 1),
             BufferArg::from_raw_parts(neighbour_slots_dummy, 1),
             BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
-            BufferArg::from_raw_parts(zero_curve.clone(), 1),
-            BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(unused_colour.clone(), 1),
+            BufferArg::from_raw_parts(unused_colour, 1),
             BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(dct_profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
@@ -651,18 +649,17 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let noise_values = CollabNoise {
             sigma: &sigma,
             weight_scale: weight_norm,
-            curve_valid: false,
         };
         let noise_buf = collab_noise_buffer(&client, noise_values);
 
         let kaiser = kaiser_window(0.0);
-        let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
+        let unused_words = [0.0f32];
         let profile_bytes = f32::as_bytes(&profile);
         let profile_buf = client.create_from_slice(profile_bytes);
         let kaiser_bytes = f32::as_bytes(&kaiser);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
-        let curve_bytes = f32::as_bytes(&zeroed_curve);
-        let zero_curve = client.create_from_slice(curve_bytes);
+        let unused_bytes = f32::as_bytes(&unused_words);
+        let unused_colour = client.create_from_slice(unused_bytes);
         let noise_map = nan_cell_map(&client, width, height);
         let noise_map_len = cell_map_len(width, height);
 
@@ -708,9 +705,8 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 BufferArg::from_raw_parts(view.confidence.clone(), conf_len.max(1)),
                 BufferArg::from_raw_parts(neighbour_slots_buf, view.neighbour_slots.len().max(1)),
                 BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-                BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
-                BufferArg::from_raw_parts(zero_curve.clone(), 1),
-                BufferArg::from_raw_parts(zero_curve, 1),
+                BufferArg::from_raw_parts(unused_colour.clone(), 1),
+                BufferArg::from_raw_parts(unused_colour, 1),
                 BufferArg::from_raw_parts(noise_map, noise_map_len),
                 BufferArg::from_raw_parts(profile_buf, 8),
                 BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),

@@ -10,7 +10,7 @@ use crate::collab::{MAX_K, grid_frames, nan_cell_map, needs_warp_uniform_search}
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer, nlm_noise_buffer};
-use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, NOISE_CURVE_BINS};
+use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM};
 use crate::tune::SiteCandidate;
 use crate::tune::gpu::{zero_words, zeroed_words};
 use crate::tune::sites::{
@@ -345,12 +345,9 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
     let noise_values = CollabNoise {
         sigma: &sigma_values,
         weight_scale: weight_norm,
-        curve_valid: false,
     };
     let noise = collab_noise_buffer(client, noise_values);
 
-    let curve_values = [0.0f32; NOISE_CURVE_BINS];
-    let noise_curve = upload(client, &curve_values);
     let dct_profile = upload(client, &profile);
     let kaiser_taps = kaiser_window(0.0);
     let kaiser = upload(client, &kaiser_taps);
@@ -379,7 +376,6 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         neighbour_slots,
         neighbour_slots_len: slot_values.len(),
         noise,
-        noise_curve,
         colour_gains: zeroed_words(client, 1),
         colour_gains_len: 1,
         colour_means: zeroed_words(client, 1),

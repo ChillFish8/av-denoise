@@ -29,7 +29,6 @@ struct FusedPass {
     mv_field: Handle,
     confidence: Handle,
     neighbour_slots: Handle,
-    noise_curve: Handle,
     noise_map: Handle,
     /// The colour gain tables and the centre frame's block means, when the thresholds scale by them.
     colour: Option<ColourGainInputs>,
@@ -66,7 +65,6 @@ impl Nl4dDenoiser {
         let neighbours = 2 * self.temporal_radius;
 
         let neighbour_slots_buf = view.neighbour_slots_buf.clone();
-        let noise_curve_buf = self.front.noise_curve_handle();
 
         let centre_frame = self.front.slot_frame(centre_slot);
         let colour = if self.colour_gains {
@@ -120,7 +118,6 @@ impl Nl4dDenoiser {
             mv_field,
             confidence,
             neighbour_slots: neighbour_slots_buf,
-            noise_curve: noise_curve_buf,
             noise_map,
             colour,
             channels,
@@ -236,7 +233,6 @@ impl Nl4dDenoiser {
             neighbour_slots: pass.neighbour_slots,
             neighbour_slots_len: neighbour_slots_len.max(1),
             noise: self.front.derived_handle(),
-            noise_curve: pass.noise_curve,
             colour_gains: colour.gains,
             colour_gains_len: colour.gains_len,
             colour_means: colour.means,

@@ -33,7 +33,7 @@ use crate::collab::kernels::fused::{
     collab_filter,
     collab_search,
 };
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::DERIVED_WORDS;
 use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers};
 use crate::tune::gpu::{bind, read_i32, zero_words, zeroed_words};
@@ -529,7 +529,6 @@ impl CollabFilterSite {
         let members = bind(&self.members, member_words);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
         let noise = bind(&inputs.noise, DERIVED_WORDS as usize);
-        let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
         let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
@@ -551,7 +550,6 @@ impl CollabFilterSite {
                 members,
                 neighbour_slots,
                 noise,
-                noise_curve,
                 colour_gains,
                 colour_means,
                 noise_map,

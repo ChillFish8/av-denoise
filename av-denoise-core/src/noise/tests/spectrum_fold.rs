@@ -39,10 +39,7 @@ impl BandStream {
             temporal: true,
             align: StorageAlign::from_client(&client),
         };
-        let reading = ReadingSettings {
-            luma_fields: true,
-            ..ReadingSettings::default()
-        };
+        let reading = ReadingSettings::default();
         let fold = FoldSettings {
             spectrum,
             ..FoldSettings::default()

@@ -22,7 +22,7 @@ use crate::noise::spatial::sigma_block_p25_from_partials;
 use crate::noise::state::{NoiseState, ReadingSettings, SlotStats};
 use crate::noise::stats::lower_quartile;
 use crate::noise::temporal::{RHO_SIGMA_GATE, min_static_blocks, temporal_stats_blocks};
-use crate::noise::tests::records::{BlockSpec, QuarterSpec, hashed_partials, static_block};
+use crate::noise::tests::records::{BlockSpec, hashed_partials, static_block};
 use crate::tune::gpu::sync;
 use crate::tune::tests::runtime::test_client;
 
@@ -281,39 +281,6 @@ fn a_second_slot_reads_only_its_own_stats() {
     assert_sample_matches(first.sample, first_host.sample, MAX_ULPS);
     assert_eq!(first.accepted, first_count);
     assert_reading_matches(&second, &second_accepted, &second_host);
-}
-
-#[test]
-fn quarter_lanes_never_join_the_channel_or_correlation_sets() {
-    let client = test_client();
-    let plane = Plane::luma(256, 192);
-    let partials = hashed_partials(plane.width, plane.height, 79);
-    let quarter = QuarterSpec {
-        mean: 0.0,
-        sigma: 9.0 / 255.0,
-        luma: 0.5,
-        flatness: 0.0,
-        luma_min: 0.4,
-        luma_max: 0.6,
-    };
-    let mut blocks = static_blocks(plane, 79);
-    for block in &mut blocks {
-        block.quarters = [quarter; 4];
-    }
-
-    let records = plane.records(&blocks);
-    let settings = ReadingSettings {
-        luma_fields: true,
-        ..ReadingSettings::default()
-    };
-    let state = state_for(&client, plane, true, settings, &partials, &records);
-    state.queue_reading(0).expect("the reading queues");
-
-    let (gpu, gpu_accepted) = read_back(&state, 0);
-    let host = host_reading(plane, &partials, &records);
-
-    assert_reading_matches(&gpu, &gpu_accepted, &host);
-    assert_sampled(&gpu, &host, true);
 }
 
 #[test]

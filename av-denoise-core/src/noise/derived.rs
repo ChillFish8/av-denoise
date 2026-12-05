@@ -16,9 +16,7 @@ pub(crate) const SPECTRUM_FACTORS: u32 = SPECTRUM_BANDS + 1;
 pub(crate) const DERIVED_SIGMA: u32 = 0;
 /// `sigma0 * sigma0 * g_max * g_max`, or the floor when that is not finite or not above it.
 pub(crate) const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
-/// 1.0 when the current curve exists and the consumer applies it.
-pub(crate) const DERIVED_CURVE_VALID: u32 = DERIVED_WEIGHT_SCALE + 1;
-pub(crate) const DERIVED_H2_INV_NORM: u32 = DERIVED_CURVE_VALID + 1;
+pub(crate) const DERIVED_H2_INV_NORM: u32 = DERIVED_WEIGHT_SCALE + 1;
 pub(crate) const DERIVED_PILOT_H2_INV_NORM: u32 = DERIVED_H2_INV_NORM + 1;
 /// The main pass's noise offset, 0 under the NLM pilot.
 pub(crate) const DERIVED_NOISE_OFFSET: u32 = DERIVED_PILOT_H2_INV_NORM + 1;
@@ -41,7 +39,6 @@ const SPECTRUM_WORDS: usize = SPECTRUM_FACTORS as usize;
 pub struct DerivedValues {
     pub sigma: [f32; SIGMA_WORDS],
     pub weight_scale: f32,
-    pub curve_valid: bool,
     pub h2_inv_norm: f32,
     pub pilot_h2_inv_norm: f32,
     pub noise_offset: f32,
@@ -56,7 +53,6 @@ impl Default for DerivedValues {
         Self {
             sigma: [0.0; SIGMA_WORDS],
             weight_scale: 0.0,
-            curve_valid: false,
             h2_inv_norm: 0.0,
             pilot_h2_inv_norm: 0.0,
             noise_offset: 0.0,
@@ -69,14 +65,12 @@ impl Default for DerivedValues {
 }
 
 impl DerivedValues {
-    /// The buffer words, with flags as 0.0 or 1.0.
     pub fn to_words(&self) -> [f32; DERIVED_WORDS as usize] {
         let mut words = [0.0f32; DERIVED_WORDS as usize];
         let sigma_start = DERIVED_SIGMA as usize;
 
         words[sigma_start..sigma_start + SIGMA_WORDS].copy_from_slice(&self.sigma);
         words[DERIVED_WEIGHT_SCALE as usize] = self.weight_scale;
-        words[DERIVED_CURVE_VALID as usize] = if self.curve_valid { 1.0 } else { 0.0 };
         words[DERIVED_H2_INV_NORM as usize] = self.h2_inv_norm;
         words[DERIVED_PILOT_H2_INV_NORM as usize] = self.pilot_h2_inv_norm;
         words[DERIVED_NOISE_OFFSET as usize] = self.noise_offset;
@@ -105,7 +99,6 @@ impl DerivedValues {
         Self {
             sigma,
             weight_scale: words[DERIVED_WEIGHT_SCALE as usize],
-            curve_valid: words[DERIVED_CURVE_VALID as usize] != 0.0,
             h2_inv_norm: words[DERIVED_H2_INV_NORM as usize],
             pilot_h2_inv_norm: words[DERIVED_PILOT_H2_INV_NORM as usize],
             noise_offset: words[DERIVED_NOISE_OFFSET as usize],
@@ -119,11 +112,10 @@ impl DerivedValues {
 
 /// What the consuming denoiser makes of the noise.
 ///
-/// The default applies no curve, has no profile gain and clamps the weight scale at
+/// The default has no profile gain and clamps the weight scale at
 /// [RECIPROCAL_FLOOR](crate::collab::kernels::transforms::RECIPROCAL_FLOOR).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NoiseConsumer {
-    pub curve_applies: bool,
     /// The largest DCT profile gain, 0.0 when nothing reads the weight scale.
     pub weight_g_max: f32,
     pub weight_floor: f32,
@@ -132,7 +124,6 @@ pub(crate) struct NoiseConsumer {
 impl Default for NoiseConsumer {
     fn default() -> Self {
         Self {
-            curve_applies: false,
             weight_g_max: 0.0,
             weight_floor: RECIPROCAL_FLOOR,
         }
@@ -155,7 +146,7 @@ pub(crate) struct DerivedCoefficients {
 
 #[cfg(test)]
 impl DerivedCoefficients {
-    /// The derived values the fold writes for `snapshot`'s chains, rho and curve, in the fold's own
+    /// The derived values the fold writes for `snapshot`'s chains and rho, in the fold's own
     /// arithmetic.
     pub(crate) fn derive_host(
         &self,
@@ -177,8 +168,6 @@ impl DerivedCoefficients {
         let profile = [consumer.weight_g_max; 8];
         let weight = weight_scale(sigma[0], &profile);
 
-        let curve_valid = snapshot.curve.is_some() && consumer.curve_applies;
-
         let mut median_sum = 0.0f32;
         let mut low_sum = 0.0f32;
         for channel in 0..channels {
@@ -196,7 +185,6 @@ impl DerivedCoefficients {
         DerivedValues {
             sigma,
             weight_scale: weight,
-            curve_valid,
             h2_inv_norm,
             pilot_h2_inv_norm: h2_inv_norm * self.pilot_h2_factor,
             noise_offset,

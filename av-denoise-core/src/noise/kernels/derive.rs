@@ -2,7 +2,6 @@ use cubecl::prelude::*;
 
 use crate::noise::correlation::CORRELATION_FACTOR_TABLE;
 use crate::noise::derived::{
-    DERIVED_CURVE_VALID,
     DERIVED_H2_INV_NORM,
     DERIVED_INPUT_NOISE_OFFSET,
     DERIVED_NOISE_OFFSET,
@@ -131,8 +130,6 @@ pub(super) struct FoldedNoise {
     pub(super) median_sum: f32,
     /// The sum of the squared low chain over the active channels.
     pub(super) low_sum: f32,
-    /// Whether the curve exists and the consumer applies it.
-    pub(super) curve_valid: bool,
     /// The grain correlation, 0 while unset.
     pub(super) rho: f32,
 }
@@ -167,7 +164,6 @@ pub(super) fn write_derived(
     let rho = folded.rho;
 
     derived[DERIVED_WEIGHT_SCALE as usize] = select(usable, norm, weight_floor);
-    derived[DERIVED_CURVE_VALID as usize] = select(folded.curve_valid, 1.0f32, 0.0f32);
     derived[DERIVED_H2_INV_NORM as usize] = h2;
     derived[DERIVED_PILOT_H2_INV_NORM as usize] = h2 * fold_settings[FOLD_PILOT_H2_FACTOR as usize];
     derived[DERIVED_NOISE_OFFSET as usize] = noise_offset;

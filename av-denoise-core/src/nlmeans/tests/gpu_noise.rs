@@ -18,7 +18,6 @@ use crate::noise::{
     spatial_offset_index,
 };
 
-// Large enough that each luma bin the ramp crosses gathers the quarters a curve needs.
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 
@@ -86,11 +85,7 @@ fn nl4d_params(channels: ChannelMode) -> Nl4dParams {
         ..defaults.nlm
     };
 
-    Nl4dParams {
-        nlm,
-        noise_map: true,
-        ..defaults
-    }
+    Nl4dParams { nlm, ..defaults }
 }
 
 /// The host formulas' derived values for `median` and `low` on `front`.
@@ -179,7 +174,6 @@ fn the_coefficients_reproduce_the_host_formulas() {
                 low_unboosted: Some(low),
                 temporal_only: None,
                 rho: None,
-                curve: None,
                 derived: DerivedValues::default(),
             };
             let consumer = NoiseConsumer::default();
@@ -384,7 +378,6 @@ fn pinned_formulas(front: &NlmDenoiser, sigma: f32) -> DerivedValues {
     DerivedValues {
         sigma: sigmas,
         weight_scale: weight,
-        curve_valid: false,
         h2_inv_norm,
         pilot_h2_inv_norm,
         noise_offset,

@@ -14,8 +14,7 @@ use super::records::{hashed_unit, ulp_gap, valid_channels};
 use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::{CORRELATION_FACTOR_TABLE, correlation_factor};
-use crate::noise::curve::{NOISE_CURVE_BINS, NoiseCurve};
-use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};
+use crate::noise::derived::{DerivedCoefficients, NoiseConsumer};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
@@ -47,10 +46,7 @@ fn shape(client: &Client, channels: u32) -> NoiseShape {
 }
 
 fn settings() -> NoiseSettings {
-    let reading = ReadingSettings {
-        luma_fields: true,
-        ..ReadingSettings::default()
-    };
+    let reading = ReadingSettings::default();
     let fold = FoldSettings {
         sigma_scale: 1.0,
         consumer: CONSUMER,
@@ -91,24 +87,9 @@ fn hashed_sample(seed: u32, channels: u32) -> TemporalNoiseSample {
     }
 }
 
-fn hashed_curve(seed: u32) -> NoiseCurve {
-    let mut ratios = [0.0f32; NOISE_CURVE_BINS];
-    for (bin, ratio) in ratios.iter_mut().enumerate() {
-        let unit = hashed_unit(seed, 50 + bin as u32);
-        *ratio = 0.8 + 0.4 * unit;
-    }
-
-    let median_unit = hashed_unit(seed, 70);
-
-    NoiseCurve {
-        ratios,
-        sigma_quarter_median: (2.0 + median_unit) / 255.0,
-    }
-}
-
 /// A record with hashed Immerkær sigmas of between 1 and 5 codes, a hashed quartile and, when
-/// asked, a sample and a curve.
-fn hashed_record(seed: u32, channels: u32, sampled: bool, curved: bool) -> HostRecord {
+/// asked, a sample.
+fn hashed_record(seed: u32, channels: u32, sampled: bool) -> HostRecord {
     let mut immerkaer = [0.0f32; NOISE_CHANNELS as usize];
     let mut immerkaer_low = [0.0f32; NOISE_CHANNELS as usize];
     for channel in 0..channels {
@@ -119,13 +100,10 @@ fn hashed_record(seed: u32, channels: u32, sampled: bool, curved: bool) -> HostR
     }
 
     let sample = sampled.then(|| hashed_sample(seed, channels));
-    let curve = (sampled && curved).then(|| hashed_curve(seed));
     let reading = ReadingRecord {
         immerkaer_low,
         sample,
         accepted: 40,
-        curve,
-        populated_bins: if curve.is_some() { 6 } else { 0 },
     };
 
     HostRecord { reading, immerkaer }
@@ -137,8 +115,6 @@ fn empty_record() -> HostRecord {
         immerkaer_low: [0.0; NOISE_CHANNELS as usize],
         sample: None,
         accepted: 0,
-        curve: None,
-        populated_bins: 0,
     };
 
     HostRecord {
@@ -157,28 +133,24 @@ fn record_sums(record: &HostRecord) -> [f32; RESULTS_PER_SLOT] {
     sums
 }
 
-/// The stream record of `frame`, every third without a sample and every fourth sampled one
-/// without a curve.
+/// The stream record of `frame`, every third without a sample.
 fn stream_record(frame: u32, channels: u32, seed: u32) -> HostRecord {
     let sampled = frame % 3 != 1;
-    let curved = frame % 4 != 2;
 
-    hashed_record(seed + frame, channels, sampled, curved)
+    hashed_record(seed + frame, channels, sampled)
 }
 
 /// Everything one window fold writes.
 #[derive(Debug, Clone, PartialEq)]
 struct FoldRun {
     snapshot: NoiseSnapshot,
-    curve: Vec<f32>,
 }
 
 impl FoldRun {
     fn bits(&self) -> Vec<u32> {
         let derived = self.snapshot.derived.to_words();
-        let words = derived.iter().chain(&self.curve);
 
-        words.map(|word| word.to_bits()).collect()
+        derived.iter().map(|word| word.to_bits()).collect()
     }
 }
 
@@ -239,7 +211,6 @@ impl Stream {
 
         let run = FoldRun {
             snapshot: self.state.snapshot().expect("the snapshot reads back"),
-            curve: self.state.read_curve(),
         };
         self.check(&run, bounds);
 
@@ -257,12 +228,6 @@ impl Stream {
         pairs.extend(derived);
         let relative = largest_relative(&pairs);
         assert!(relative <= MAX_RELATIVE, "the window is {relative:e} apart");
-
-        let expected_curve = match expected.curve {
-            Some((ratios, _)) if expected.derived.curve_valid => ratios.to_vec(),
-            _ => vec![0.0; NOISE_CURVE_BINS],
-        };
-        assert_eq!(run.curve, expected_curve, "the curve buffer");
     }
 
     fn reset(&mut self) {
@@ -309,13 +274,11 @@ fn the_fold_matches_the_host_window_over_a_stream() {
 
     for (channels, what) in cases {
         let runs = run_stream(channels, settings(), 17);
-        let curved = runs.iter().filter(|run| run.snapshot.curve.is_some()).count();
         let sampled = runs
             .iter()
             .filter(|run| run.snapshot.temporal_only.is_some())
             .count();
 
-        assert!(curved > 0, "{what}: no fold holds a curve");
         assert!(sampled > 0, "{what}: no fold holds a sample");
     }
 }
@@ -328,7 +291,7 @@ fn a_reset_clears_the_history() {
     let mut fresh = Stream::new(CHANNELS, stream_settings);
 
     for frame in 0..12 {
-        let record = hashed_record(300 + frame, CHANNELS, true, true);
+        let record = hashed_record(300 + frame, CHANNELS, true);
         used.push(record);
     }
 
@@ -342,7 +305,7 @@ fn a_reset_clears_the_history() {
     assert!(refused.is_err(), "a fold before any frame is recorded");
 
     for frame in 0..3 {
-        let record = hashed_record(400 + frame, CHANNELS, frame != 1, true);
+        let record = hashed_record(400 + frame, CHANNELS, frame != 1);
         used.push(record.clone());
         fresh.push(record);
     }
@@ -358,7 +321,7 @@ fn a_reset_clears_the_history() {
 #[test]
 fn a_window_never_reaches_past_the_newest_recorded_frame() {
     let mut stream = Stream::new(1, settings());
-    let record = hashed_record(5, 1, true, false);
+    let record = hashed_record(5, 1, true);
     stream.push(record);
 
     let bounds = WindowBounds::around(1, 1);
@@ -378,7 +341,7 @@ fn a_perturbed_frame_leaves_the_derived_values_unmoved() {
     let mut compared = 0;
 
     for frame in 0..STREAM_FRAMES {
-        let record = hashed_record(200, channels, true, true);
+        let record = hashed_record(200, channels, true);
         let mut changed = record.clone();
         if frame == PERTURBED_FRAME {
             let sample = changed.reading.sample.as_mut().expect("a sample");
@@ -462,7 +425,7 @@ fn sigma_scale_scales_each_reading() {
     let mut scaled = settings();
     scaled.fold.sigma_scale = 1.5;
     let mut stream = Stream::new(1, scaled);
-    let record = hashed_record(31, 1, true, false);
+    let record = hashed_record(31, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record);
 
@@ -477,24 +440,17 @@ fn sigma_scale_scales_each_reading() {
     assert_eq!(temporal[0], expected);
 }
 
-/// The GPU's derived values for a one-frame window of a sampled record under `settings`.
-fn derived_for(settings: NoiseSettings, curved: bool) -> (NoiseSnapshot, DerivedValues) {
+/// The GPU's snapshot of a one-frame window of a sampled record under `settings`.
+fn derived_for(settings: NoiseSettings) -> NoiseSnapshot {
     let channels = 2;
     let mut stream = Stream::new(channels, settings);
-    let record = hashed_record(61, channels, true, curved);
+    let record = hashed_record(61, channels, true);
     stream.push(record);
 
     let run = stream.fold(0);
     stream.finish();
 
-    let snapshot = run.snapshot;
-    let fold_settings = settings.fold;
-    let expected =
-        fold_settings
-            .coefficients
-            .derive_host(&snapshot, channels as usize, fold_settings.consumer);
-
-    (snapshot, expected)
+    run.snapshot
 }
 
 #[test]
@@ -515,7 +471,7 @@ fn the_derived_values_follow_the_coefficients() {
     for coefficients in [COEFFICIENTS, fixed, floor_off, pilot] {
         let mut case = settings();
         case.fold.coefficients = coefficients;
-        let (snapshot, expected) = derived_for(case, true);
+        let snapshot = derived_for(case);
         let derived = snapshot.derived;
 
         let pilot_h2 = derived.h2_inv_norm * coefficients.pilot_h2_factor;
@@ -528,7 +484,6 @@ fn the_derived_values_follow_the_coefficients() {
         assert!(derived.h2_inv_norm > 0.0);
         assert_eq!(derived.pilot_h2_inv_norm, pilot_h2);
         assert_eq!(derived.noise_offset, main_offset);
-        assert_eq!(expected.curve_valid, derived.curve_valid);
 
         if coefficients.h2_per_inverse_variance.is_none() {
             assert_eq!(derived.h2_inv_norm, coefficients.h2_fixed);
@@ -549,27 +504,9 @@ fn the_derived_values_follow_the_coefficients() {
     for consumer in [unread, tiny_gain, default_consumer] {
         let mut case = settings();
         case.fold.consumer = consumer;
-        let (snapshot, _) = derived_for(case, true);
+        let snapshot = derived_for(case);
 
         assert_eq!(snapshot.derived.weight_scale, consumer.weight_floor);
-    }
-
-    let unapplied = NoiseConsumer {
-        curve_applies: false,
-        ..CONSUMER
-    };
-    let curve_cases = [(CONSUMER, true), (CONSUMER, false), (unapplied, true)];
-    for (consumer, curved) in curve_cases {
-        let mut case = settings();
-        case.fold.consumer = consumer;
-        let (snapshot, _) = derived_for(case, curved);
-        let curve_valid = curved && consumer.curve_applies;
-        let applies = consumer.curve_applies;
-
-        assert_eq!(
-            snapshot.derived.curve_valid, curve_valid,
-            "applies {applies}, curved {curved}"
-        );
     }
 }
 
@@ -613,7 +550,7 @@ fn the_fold_is_byte_identical_across_runs() {
 #[test]
 fn set_settings_rebuilds_the_fold_settings() {
     let mut stream = Stream::new(1, settings());
-    let record = hashed_record(81, 1, true, true);
+    let record = hashed_record(81, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record.clone());
     let before = stream.fold(0);
@@ -643,7 +580,7 @@ fn set_settings_rebuilds_the_fold_settings() {
 #[test]
 fn recording_copies_a_slot_into_its_frame_slot() {
     let mut stream = Stream::new(2, settings());
-    let record = hashed_record(77, 2, true, true);
+    let record = hashed_record(77, 2, true);
     stream.push(record.clone());
     stream.state.record_reading(0, 21);
 

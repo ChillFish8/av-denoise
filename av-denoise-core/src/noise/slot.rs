@@ -9,7 +9,6 @@ use super::kernels::{
     SPECTRUM_CUBE_THREADS,
     noise_block_accept,
     noise_block_derive,
-    noise_curve_bins,
     noise_sample_finish,
     noise_spectrum_cells,
     noise_spectrum_finish,
@@ -229,10 +228,7 @@ impl NoiseState {
             align: shape.align,
             motion,
         };
-        let luma_fields = self.settings.reading.luma_fields;
-
-        run_temporal_noise_stats(&self.client, &stats_ctx, luma_fields)
-            .context("temporal noise stats dispatch failed")
+        run_temporal_noise_stats(&self.client, &stats_ctx).context("temporal noise stats dispatch failed")
     }
 
     fn queue_immerkaer(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
@@ -261,8 +257,7 @@ impl NoiseState {
     /// launches that took.
     ///
     /// With temporal stats that is block derive, the immerkaer batch, block accept, the sample batch
-    /// and the finish, 9 launches. The luma quarter fields add curve bins and the curve batch before
-    /// the finish, 13 launches. Without temporal stats it is block derive, the immerkaer batch and
+    /// and the finish, 9 launches. Without temporal stats it is block derive, the immerkaer batch and
     /// the finish, 5 launches. A state that holds fixed values queues nothing.
     pub(crate) fn queue_reading(&self, slot: u32) -> Result<u32, anyhow::Error> {
         let stages = [
@@ -270,8 +265,6 @@ impl NoiseState {
             self.queue_immerkaer_batch(),
             self.queue_block_accept(slot),
             self.queue_sample_batch(),
-            self.queue_curve_bins(slot),
-            self.queue_curve_batch(),
             self.queue_sample_finish(slot),
         ];
 
@@ -299,8 +292,6 @@ impl NoiseState {
         let immerkaer_clear = clear_args(batch);
         let sample = self.sample_batch().unwrap_or(batch);
         let sample_clear = clear_args(sample);
-        let curve = measurement.curve.as_ref().unwrap_or(batch);
-        let curve_clear = clear_args(curve);
         let scale = immerkaer_sigma_scale();
 
         // A batch the reading leaves out is never touched, so the immerkaer batch stands in for it.
@@ -319,14 +310,11 @@ impl NoiseState {
                 immerkaer_clear.state,
                 sample_clear.histogram,
                 sample_clear.state,
-                curve_clear.histogram,
-                curve_clear.state,
                 scale,
                 shape.width,
                 shape.height,
                 shape.channels,
                 shape.temporal,
-                measurement.curve.is_some(),
                 batch.tag_count(),
                 batch.query_count(),
             );
@@ -366,7 +354,6 @@ impl NoiseState {
         let (records, records_len) = self.records_view(slot).expect("a sample implies temporal stats");
         let values_len = (blocks * BLOCK_FIELDS) as usize;
         let batch_len = sample.batch.len() as usize;
-        let luma_fields = self.settings.reading.luma_fields;
 
         unsafe {
             noise_block_accept::launch_unchecked(
@@ -385,7 +372,6 @@ impl NoiseState {
                 shape.width,
                 shape.height,
                 shape.channels,
-                luma_fields,
                 reference.tag_count(),
                 reference.query_count(),
             );
@@ -409,63 +395,6 @@ impl NoiseState {
         sample.batch.queue(&self.client)
     }
 
-    /// Queues the curve batch's quarter lanes, with a curve batch.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_curve_bins(&self, slot: u32) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let (Some(sample), Some(curve)) = (measurement.sample.as_ref(), measurement.curve.as_ref()) else {
-            return 0;
-        };
-
-        let shape = self.shape;
-        let blocks = block_count(shape);
-        let quarters = curve.len();
-        let grid = quarters.div_ceil(SELECT_CUBE_THREADS);
-        let sample_args = batch_args(&sample.batch);
-        let (records, records_len) = self.records_view(slot).expect("a curve implies temporal stats");
-        let curve_len = quarters as usize;
-
-        unsafe {
-            noise_curve_bins::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(SELECT_CUBE_THREADS),
-                BufferArg::from_raw_parts(records, records_len),
-                bind(&sample.block_flags, blocks as usize),
-                sample_args.histogram,
-                sample_args.state,
-                sample_args.queries,
-                sample_args.tag_ranges,
-                bind(curve.keys(), curve_len),
-                bind(curve.tags(), curve_len),
-                shape.width,
-                shape.height,
-                shape.channels,
-            );
-        }
-
-        1
-    }
-
-    /// Queues the curve batch's three histogram passes, with a curve batch.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_curve_batch(&self) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let Some(curve) = measurement.curve.as_ref() else {
-            return 0;
-        };
-
-        curve.queue(&self.client)
-    }
-
     /// Queues the finish, which writes the reading of `slot`.
     ///
     /// A state that holds fixed values queues nothing.
@@ -478,10 +407,8 @@ impl NoiseState {
         let threads = resolve_cube_threads(&self.client);
         let immerkaer = &measurement.immerkaer_batch;
         let sample = self.sample_batch().unwrap_or(immerkaer);
-        let curve = measurement.curve.as_ref().unwrap_or(immerkaer);
         let immerkaer_args = batch_args(immerkaer);
         let sample_args = batch_args(sample);
-        let curve_args = batch_args(curve);
         let blocks = block_count(shape) as f32;
         let readings_len = (shape.frames * READING_WORDS) as usize;
 
@@ -499,10 +426,6 @@ impl NoiseState {
                 sample_args.state,
                 sample_args.queries,
                 sample_args.tag_ranges,
-                curve_args.histogram,
-                curve_args.state,
-                curve_args.queries,
-                curve_args.tag_ranges,
                 bind(&measurement.readings, readings_len),
                 slot,
                 blocks,
@@ -511,25 +434,11 @@ impl NoiseState {
                 immerkaer.query_count(),
                 shape.channels,
                 shape.temporal,
-                measurement.curve.is_some(),
                 threads,
             );
         }
 
         1
-    }
-
-    /// The curve batch's histogram and state with their lengths in words, empty without a curve.
-    pub(crate) fn curve_batch_buffers(&self) -> Vec<(Handle, u32)> {
-        let measurement = self.measurement();
-        let Some(curve) = measurement.curve.as_ref() else {
-            return Vec::new();
-        };
-
-        vec![
-            (curve.histogram().clone(), curve.histogram_len()),
-            (curve.state().clone(), curve.state_len()),
-        ]
     }
 
     fn sample_batch(&self) -> Option<&SelectBatch> {

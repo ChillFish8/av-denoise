@@ -59,10 +59,15 @@ fn client() -> Client {
     crate::testing::test_client()
 }
 
+/// A radius 1 engine whose luma pass exports grain, so both passes pool colour cells.
 fn engine(client: &Client) -> PlanarEngine {
     let options = Nl4dOptions {
         temporal_radius: 1,
         ..Nl4dOptions::default()
+    };
+    let luma_options = Nl4dOptions {
+        grain_data: true,
+        ..options
     };
     let geometry = Geometry {
         width: WIDTH,
@@ -73,7 +78,7 @@ fn engine(client: &Client) -> PlanarEngine {
         chroma_siting: ChromaSiting::Unknown,
     };
     let spec = EngineSpec::Nl4d {
-        luma: Some(options),
+        luma: Some(luma_options),
         chroma: Some(options),
         geometry,
     };
@@ -209,7 +214,7 @@ fn frame_blocks(client: &Client, cells: &ColourCells, frame: u32) -> i32 {
         .sum()
 }
 
-/// Both passes' log gain tables, luma's one plane and chroma's two.
+/// Both passes' log gain tables, luma's one zeroed plane and chroma's two.
 fn both_gains(client: &Client, engine: &PlanarEngine) -> [Vec<f32>; 2] {
     let [luma, chroma] = engine
         .colour_gains_for_test()
@@ -361,7 +366,7 @@ fn a_reseed_sees_the_streamed_window_and_gains_bit_for_bit() {
     let reseeded = both_cells(&engine).map(|cells| window(&client, cells));
     let reseeded_gains = both_gains(&client, &engine);
 
-    // The clip holds no neutral block in the window to calibrate luma against, so only chroma fits.
+    // Only the chroma pass fits gains, so the luma table stays at 0.
     let fitted = streamed_gains[1].iter().any(|&log_gain| log_gain != 0.0);
     assert!(fitted, "the chroma pass fits gains away from 1");
 

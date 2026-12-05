@@ -9,8 +9,6 @@ use crate::nlmeans::dispatch::pilot_h2_inv_norm;
 use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::noise::NoiseCurve;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseState;
@@ -107,10 +105,6 @@ impl NlmDenoiser {
         self.refresh_fixed_derived();
     }
 
-    fn change_reading_settings(&mut self, change: impl FnOnce(&mut ReadingSettings)) {
-        self.change_noise_settings(|settings| change(&mut settings.reading));
-    }
-
     /// Sets what the consuming denoiser makes of the noise, before the first push.
     pub(crate) fn set_noise_consumer(&mut self, consumer: NoiseConsumer) {
         self.change_noise_settings(|settings| settings.fold.consumer = consumer);
@@ -123,10 +117,6 @@ impl NlmDenoiser {
         self.change_noise_settings(|settings| settings.fold.offset_tables = radius);
     }
 
-    pub(crate) fn set_luma_noise_fields(&mut self, on: bool) {
-        self.change_reading_settings(|settings| settings.luma_fields = on);
-    }
-
     /// Sets whether a luma noise state reads each frame's band rms and folds it into band factors,
     /// before the first push.
     pub(crate) fn set_frame_spectrum(&mut self, on: bool) {
@@ -134,16 +124,6 @@ impl NlmDenoiser {
             settings.reading.frame_spectrum = on;
             settings.fold.spectrum = on;
         });
-    }
-
-    /// The current noise curve, read back from the GPU state.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn current_noise_curve(&self) -> Option<NoiseCurve> {
-        let snapshot = self.gpu_snapshot_for_test();
-        snapshot.curve.map(|(ratios, sigma_quarter_median)| NoiseCurve {
-            ratios,
-            sigma_quarter_median,
-        })
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -383,15 +363,9 @@ impl NlmDenoiser {
         offsets.clone()
     }
 
-    /// The noise curve buffer the kernels bind, zeros while the consumer applies no curve.
-    pub(crate) fn noise_curve_handle(&self) -> Handle {
-        self.noise.curve().clone()
-    }
-
     /// The derived values of a front with no estimate, at the pinned sigma or at zero.
     ///
-    /// A pinned or fast front keeps these values. There is no curve, and the grain reads as white
-    /// noise.
+    /// A pinned or fast front keeps these values, and the grain reads as white noise.
     pub(super) fn fixed_derived_values(&self) -> DerivedValues {
         let params = &self.params;
         let consumer = self.noise.settings().fold.consumer;
@@ -413,7 +387,6 @@ impl NlmDenoiser {
         DerivedValues {
             sigma: [sigma_y; NOISE_CHANNELS as usize],
             weight_scale: weight,
-            curve_valid: false,
             h2_inv_norm,
             pilot_h2_inv_norm: pilot_h2,
             noise_offset,

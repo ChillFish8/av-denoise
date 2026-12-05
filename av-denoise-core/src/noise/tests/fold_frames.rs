@@ -1,15 +1,5 @@
-use super::fold_reference::{COEFFICIENTS, CONSUMER, HostRecord, SnapshotGap, curve_gap, fold_window};
-use super::frames::{
-    Agreement,
-    MAX_RELATIVE,
-    Plane,
-    RADIUS,
-    ReadingHarness,
-    TEXTURE,
-    chroma_settings,
-    luma_settings,
-    synthetic_stream,
-};
+use super::fold_reference::{COEFFICIENTS, CONSUMER, HostRecord, SnapshotGap, fold_window};
+use super::frames::{Agreement, MAX_RELATIVE, Plane, RADIUS, ReadingHarness, TEXTURE, synthetic_stream};
 use super::y4m::read_y4m;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
@@ -61,12 +51,10 @@ impl FoldHarness {
         let push = self.readings.pushed - 1;
         let slot = push % (2 * RADIUS + 1);
 
-        let mut sample = host.reading.sample;
-        let mut curve = host.reading.curve;
+        let mut sample = host.sample;
         let mut decisions_match = agreement.decisions_match();
         if self.forced_flip == Some(push) {
             sample = None;
-            curve = None;
             decisions_match = false;
         }
 
@@ -80,8 +68,6 @@ impl FoldHarness {
             immerkaer_low: host.immerkaer_low,
             sample,
             accepted: 0,
-            curve,
-            populated_bins: 0,
         };
         let record = HostRecord { reading, immerkaer };
 
@@ -137,8 +123,8 @@ struct FoldSummary {
 
 /// Folds `frames` through a harness and checks every fold against the host window.
 ///
-/// A fold whose window holds only frames with matching decisions holds the same chains, rho,
-/// and flags as the host, every value within 1e-5 relative, and the same curve.
+/// A fold whose window holds only frames with matching decisions holds the same chains and rho as
+/// the host, every value within 1e-5 relative.
 fn check_fold_stream<'a>(
     plane: Plane,
     settings: NoiseSettings,
@@ -167,12 +153,11 @@ fn check_fold_stream<'a>(
         let gap = SnapshotGap::measure(&step.gpu, &step.host, channels);
         let state_gap = gap.state;
         let derived_gap = gap.derived;
-        let curve_gap = curve_gap(&step.gpu, &step.host);
         let window = (bounds.first(), bounds.last());
 
         assert!(
             gap.structure_matches,
-            "{what}: fold {fold} over {window:?} holds other chains or flags"
+            "{what}: fold {fold} over {window:?} holds other chains"
         );
         assert!(
             state_gap <= MAX_RELATIVE,
@@ -181,10 +166,6 @@ fn check_fold_stream<'a>(
         assert!(
             derived_gap <= MAX_RELATIVE,
             "{what}: fold {fold} over {window:?} derived values are {derived_gap:e} apart"
-        );
-        assert!(
-            curve_gap <= MAX_RELATIVE,
-            "{what}: fold {fold} over {window:?} curve is {curve_gap:e} apart"
         );
 
         summary.largest_state_gap = summary.largest_state_gap.max(state_gap);
@@ -195,7 +176,8 @@ fn check_fold_stream<'a>(
 }
 
 /// The fold settings of a plane with every derived value in use.
-fn fold_settings(reading: ReadingSettings) -> NoiseSettings {
+fn fold_settings() -> NoiseSettings {
+    let reading = ReadingSettings::default();
     let fold = FoldSettings {
         sigma_scale: 1.0,
         consumer: CONSUMER,
@@ -212,7 +194,7 @@ fn synthetic_folds_track_the_host_window() {
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 11);
     let frame_slices = frames.iter().map(Vec::as_slice);
-    let settings = fold_settings(luma_settings());
+    let settings = fold_settings();
     let summary = check_fold_stream(plane, settings, frame_slices, None, "synthetic luma");
 
     let folds = summary.folds;
@@ -232,7 +214,7 @@ fn a_one_sided_flip_only_reaches_the_windows_that_hold_it() {
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 11);
     let frame_slices = frames.iter().map(Vec::as_slice);
-    let settings = fold_settings(luma_settings());
+    let settings = fold_settings();
     let summary = check_fold_stream(plane, settings, frame_slices, Some(FLIPPED_PUSH), "forced flip");
 
     // Every fold from a full ring centres on `push - RADIUS` and reads up to `push`.
@@ -257,18 +239,15 @@ fn texture_folds_track_the_host_window() {
     let luma = Plane::luma(clip.width, clip.height);
     let (chroma_width, chroma_height) = clip.chroma_dims();
     let chroma = Plane::chroma(chroma_width, chroma_height);
-    let cases = [
-        (luma, luma_settings(), "texture luma"),
-        (chroma, chroma_settings(), "texture chroma"),
-    ];
+    let cases = [(luma, "texture luma"), (chroma, "texture chroma")];
 
-    for (plane, reading, what) in cases {
+    for (plane, what) in cases {
         let is_luma = plane.channels == 1;
         let frames = clip.frames.iter().map(|frame| {
             let samples = if is_luma { &frame.luma } else { &frame.chroma };
             samples.as_slice()
         });
-        let settings = fold_settings(reading);
+        let settings = fold_settings();
         let summary = check_fold_stream(plane, settings, frames, None, what);
 
         // Decision agreement of 0.999 over 21 folds allows no flip.

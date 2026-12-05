@@ -59,10 +59,7 @@ fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
 
 fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState {
     let shape = luma_shape(client, plane);
-    let reading = ReadingSettings {
-        frame_spectrum,
-        ..ReadingSettings::default()
-    };
+    let reading = ReadingSettings { frame_spectrum };
     let settings = NoiseSettings {
         reading,
         ..NoiseSettings::default()

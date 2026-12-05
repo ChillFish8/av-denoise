@@ -1,4 +1,3 @@
-use super::noise_curve::stepped_curve;
 use super::{Setup, chroma_cross_frame_setup, cross_frame_setup, run_fused_variant, unique_frame};
 use crate::collab::kernels::fused::CollabVariant;
 use crate::tune::SiteCandidate;
@@ -82,14 +81,6 @@ fn radius_one_case() -> Case {
     let setup = cross_frame_setup(64, 64, 1);
 
     ("radius one", setup)
-}
-
-fn noise_curve_case() -> Case {
-    let mut setup = cross_frame_setup(64, 64, 2);
-    let curve = stepped_curve();
-    setup.noise_curve = Some(curve);
-
-    ("noise curve", setup)
 }
 
 /// [cross_frame_setup] with every motion block of a neighbour carrying one vector, so every anchor
@@ -190,14 +181,6 @@ variant_chunk_tests! {
     [
         every_variant_matches_the_baseline_at_radius_one_in_the_first_half => 0,
         every_variant_matches_the_baseline_at_radius_one_in_the_second_half => 1,
-    ]
-}
-
-variant_chunk_tests! {
-    assert_case_agrees(noise_curve_case()), 2 chunks,
-    [
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_first_half => 0,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_second_half => 1,
     ]
 }
 

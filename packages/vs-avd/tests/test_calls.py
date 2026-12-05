@@ -74,13 +74,6 @@ def test_nlmhq_forwards_per_plane_sigma_scales(fake, monkeypatch):
     assert kwargs == {"variant": "hq", "luma_sigma_scale": 1.2, "chroma_sigma_scale": 0.8}
 
 
-def test_nl4d_forwards_noise_map_as_a_bool(fake, monkeypatch):
-    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
-    Nl4d("clip", noise_map=False)
-    _, kwargs = fake.calls[0]
-    assert kwargs == {"noise_map": False}
-
-
 def test_nl4d_forwards_frame_spectrum_as_a_bool(fake, monkeypatch):
     monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
     Nl4d("clip", frame_spectrum=False)
@@ -90,19 +83,6 @@ def test_nl4d_forwards_frame_spectrum_as_a_bool(fake, monkeypatch):
 
 def test_nl4d_declares_frame_spectrum_as_a_keyword():
     parameter = inspect.signature(Nl4d).parameters["frame_spectrum"]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    assert parameter.default is None
-
-
-def test_nl4d_forwards_texture_guard_as_a_bool(fake, monkeypatch):
-    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
-    Nl4d("clip", texture_guard=False)
-    _, kwargs = fake.calls[0]
-    assert kwargs == {"texture_guard": False}
-
-
-def test_nl4d_declares_texture_guard_as_a_keyword():
-    parameter = inspect.signature(Nl4d).parameters["texture_guard"]
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
     assert parameter.default is None
 

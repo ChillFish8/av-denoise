@@ -126,11 +126,7 @@ pub const BLOCK_Y: u32 = crate::nlmeans::BLOCK_Y;
 pub const IMMERKAER_LANES: u32 = crate::noise::IMMERKAER_LANES;
 pub const NOISE_CHANNELS: u32 = crate::noise::NOISE_CHANNELS;
 pub const SAMPLE_RUN_RHO: u32 = crate::noise::SAMPLE_RUN_RHO;
-pub const SAMPLE_RUN_QUARTERS: u32 = crate::noise::SAMPLE_RUN_QUARTERS;
 pub const TAG_RHO: u32 = crate::noise::TAG_RHO;
-pub const TAG_QUARTER: u32 = crate::noise::TAG_QUARTER;
-pub const TEMPORAL_QUARTERS: u32 = crate::noise::TEMPORAL_QUARTERS;
-pub const NOISE_CURVE_BINS: usize = crate::noise::NOISE_CURVE_BINS;
 pub const DERIVED_WORDS: u32 = crate::noise::DERIVED_WORDS;
 pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
 

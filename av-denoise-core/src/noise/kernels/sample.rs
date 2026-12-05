@@ -3,22 +3,14 @@ use std::f32::consts::SQRT_2;
 use cubecl::prelude::*;
 
 use super::select::{clear_batch, order_key, resolve_queries, select_result};
-use crate::noise::curve::{MIN_POPULATED_BINS, MIN_QUARTERS_PER_BIN, QUARTER_STATIC_GATE};
 use crate::noise::reading::{
     BLOCK_SET_QUERIES,
     BLOCK_SET_TAGS,
-    CURVE_QUERIES,
-    CURVE_TAGS,
     IMMERKAER_CHANNEL_QUERIES,
     IMMERKAER_QUERY_EXCLUDED_BASE,
     IMMERKAER_QUERY_REFERENCE_BASE,
     READING_ACCEPTED,
-    READING_BANDS,
-    READING_CURVE_VALID,
     READING_IMMERKAER_LOW,
-    READING_POPULATED_BINS,
-    READING_QUARTER_MEDIAN,
-    READING_RATIOS,
     READING_RHO,
     READING_SAMPLE_VALID_BASE,
     READING_SIGMA,
@@ -27,11 +19,9 @@ use crate::noise::reading::{
     READING_WORDS,
     SAMPLE_CHANNEL_QUERIES,
     SAMPLE_QUERY_ACCEPTED,
-    SAMPLE_QUERY_QUARTER,
     SAMPLE_QUERY_RHO,
     TAG_ACCEPTED,
     TAG_EXCLUDED_BASE,
-    TAG_QUARTER,
     TAG_REFERENCE_BASE,
     TAG_RHO,
     immerkaer_query_count,
@@ -51,30 +41,19 @@ use crate::noise::state::{
     BLOCK_VALUE_PAIRS,
     BLOCK_VALUE_VAR0,
     SAMPLE_RUN_ACCEPTED,
-    SAMPLE_RUN_QUARTERS,
     SAMPLE_RUN_RHO,
     channel_flag,
 };
 use crate::noise::temporal::{
     BLOCK_MOVED_LANE,
-    QUARTER_SUM_D,
-    QUARTER_SUM_D2,
     RHO_SIGMA_GATE,
     SIGMA_OUTLIER_FACTOR,
     STATIC_GATE,
     TEMPORAL_NOISE_BLOCK,
-    TEMPORAL_QUARTER_BASE,
-    TEMPORAL_QUARTER_FIELDS,
-    TEMPORAL_QUARTER_SIZE,
-    TEMPORAL_QUARTERS,
     temporal_stats_record_len,
     texture_lane,
 };
 use crate::noise::{IMMERKAER_BLOCK_X, IMMERKAER_BLOCK_Y, NOISE_CHANNELS};
-
-const MIN_BIN_QUARTERS: u32 = MIN_QUARTERS_PER_BIN as u32;
-const MIN_CURVE_BINS: u32 = MIN_POPULATED_BINS as u32;
-const LAST_CURVE_BIN: u32 = CURVE_TAGS - 1;
 
 /// The mean residual, its variance and the sigma of `pixels` residuals from their two sums.
 ///
@@ -87,23 +66,6 @@ pub(crate) fn residual_sigma(sum_d: f32, sum_d2: f32, pixels: f32) -> (f32, f32,
     let sigma = f32::sqrt(variance) / SQRT_2;
 
     (mean, variance, sigma)
-}
-
-/// Whether a quarter of `pixels` residuals passes the curve's static gates, with its sigma.
-///
-/// `start` is the first of the quarter's fields in `records`. A quarter with no pixels never passes.
-#[cube]
-pub(crate) fn static_quarter_sigma(records: &[f32], start: u32, pixels: f32) -> (bool, f32) {
-    let sum_d = records[(start + QUARTER_SUM_D) as usize];
-    let sum_d2 = records[(start + QUARTER_SUM_D2) as usize];
-    let has_pixels = pixels > 0.0f32;
-    let divisor = select(has_pixels, pixels, 1.0f32);
-    let (mean, _, sigma) = residual_sigma(sum_d, sum_d2, divisor);
-
-    let quiet = f32::abs(mean) < QUARTER_STATIC_GATE;
-    let measurable = sigma > RHO_SIGMA_GATE;
-
-    (has_pixels && quiet && measurable, sigma)
 }
 
 /// The lower quartile from its floor and ceiling elements in a set of `count`.
@@ -135,9 +97,9 @@ pub(crate) fn median_from_pair(low: f32, high: f32) -> f32 {
 /// `c`'s moved texture set when the block moved and channel `c` holds it a candidate above the gate.
 /// Without `temporal`, `records`, `block_values` and `block_flags` are never touched.
 ///
-/// The grid then clears the histogram and state of the immerkaer batch and, with `temporal` and
-/// `curve`, of the sample and curve batches, so each reading's passes start from zero. Bindings of a
-/// batch the comptime flags leave out are never touched.
+/// The grid then clears the histogram and state of the immerkaer batch and, with `temporal`, of the
+/// sample batch, so each reading's passes start from zero. Bindings of a batch the comptime flags
+/// leave out are never touched.
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
@@ -154,14 +116,11 @@ pub fn noise_block_derive(
     immerkaer_state: &mut [u32],
     sample_histogram: &mut [i32],
     sample_state: &mut [u32],
-    curve_histogram: &mut [i32],
-    curve_state: &mut [u32],
     immerkaer_scale: f32,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] channels: u32,
     #[comptime] temporal: bool,
-    #[comptime] curve: bool,
     #[comptime] immerkaer_tag_count: u32,
     #[comptime] immerkaer_query_count: u32,
 ) {
@@ -297,17 +256,6 @@ pub fn noise_block_derive(
             sample_queries,
         );
     }
-
-    if comptime!(curve) {
-        clear_batch(
-            curve_histogram,
-            curve_state,
-            index,
-            stride,
-            CURVE_TAGS,
-            CURVE_QUERIES,
-        );
-    }
 }
 
 /// Whether channel `channel` accepts a block of `sigma` and `flags`, from the resolved immerkaer batch.
@@ -372,8 +320,7 @@ fn channel_textured(
 /// texture set sets no threshold.
 ///
 /// Channel 0's acceptance is the block's acceptance. Its clamped correlation joins the correlation
-/// set when channel 0 accepts it and it has pixel pairs, and, with `luma_fields`, each quarter that
-/// passes the static gates joins the quarter set. Every other lane is `UNTAGGED`. Threads past the
+/// set when channel 0 accepts it and it has pixel pairs. Every other lane is `UNTAGGED`. Threads past the
 /// last block join the resolution and skip their writes.
 #[cube(launch_unchecked)]
 #[expect(
@@ -393,14 +340,12 @@ pub fn noise_block_accept(
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] channels: u32,
-    #[comptime] luma_fields: bool,
     #[comptime] tag_count: u32,
     #[comptime] query_count: u32,
 ) {
     let blocks_x = comptime!(width.div_ceil(TEMPORAL_NOISE_BLOCK));
     let blocks = comptime!(blocks_x * height.div_ceil(TEMPORAL_NOISE_BLOCK));
     let record_len = comptime!(temporal_stats_record_len(channels));
-    let quarters_base = comptime!(2 * channels + TEMPORAL_QUARTER_BASE);
     let resolved = comptime!(immerkaer_query_count(channels) - IMMERKAER_QUERY_REFERENCE_BASE);
     let moved_offset = comptime!(2 * channels + BLOCK_MOVED_LANE);
 
@@ -432,10 +377,6 @@ pub fn noise_block_accept(
     let index = ABSOLUTE_POS_X;
 
     if index < blocks {
-        let block_x = index % blocks_x;
-        let block_y = index / blocks_x;
-        let block_width = u32::min(TEMPORAL_NOISE_BLOCK, width - block_x * TEMPORAL_NOISE_BLOCK);
-        let block_height = u32::min(TEMPORAL_NOISE_BLOCK, height - block_y * TEMPORAL_NOISE_BLOCK);
         let base = index * record_len;
         let value_base = index * BLOCK_FIELDS;
         let flags = block_flags[index as usize];
@@ -487,30 +428,6 @@ pub fn noise_block_accept(
 
         keys[rho_lane as usize] = order_key(clamped_rho);
         tags[rho_lane as usize] = select(has_rho, TAG_RHO, UNTAGGED);
-
-        #[unroll]
-        for quarter in 0..TEMPORAL_QUARTERS {
-            let offset_x = comptime!((quarter % 2) * TEMPORAL_QUARTER_SIZE);
-            let offset_y = comptime!((quarter / 2) * TEMPORAL_QUARTER_SIZE);
-            let inside_x = block_width - u32::min(block_width, offset_x);
-            let inside_y = block_height - u32::min(block_height, offset_y);
-            let quarter_width = u32::min(inside_x, TEMPORAL_QUARTER_SIZE);
-            let quarter_height = u32::min(inside_y, TEMPORAL_QUARTER_SIZE);
-            let pixels = f32::cast_from(quarter_width * quarter_height);
-            let start = base + quarters_base + comptime!(quarter * TEMPORAL_QUARTER_FIELDS);
-            let lane = SAMPLE_RUN_QUARTERS * blocks + TEMPORAL_QUARTERS * index + quarter;
-
-            if comptime!(luma_fields) {
-                let (passes, sigma) = static_quarter_sigma(records, start, pixels);
-                let joins = accepted && passes;
-
-                keys[lane as usize] = order_key(sigma);
-                tags[lane as usize] = select(joins, TAG_QUARTER, UNTAGGED);
-            } else {
-                keys[lane as usize] = 0u32;
-                tags[lane as usize] = UNTAGGED;
-            }
-        }
     }
 }
 
@@ -548,15 +465,7 @@ fn channel_valid(
 /// [STATIC_FRACTION_MIN](crate::noise::temporal::STATIC_FRACTION_MIN) of the frame. Channel 0 also
 /// needs at least one accepted block with a correlation. A channel's sample holds its median and
 /// lower quartile, and each word of a channel without one is 0. The correlation median and the
-/// static fraction need a sample of channel 0.
-///
-/// With `curve`, each bin holding at least
-/// [MIN_QUARTERS_PER_BIN](crate::noise::curve::MIN_QUARTERS_PER_BIN) quarters takes their median.
-/// The curve is valid with a sample of channel 0, a positive static quarter median and at least
-/// [MIN_POPULATED_BINS](crate::noise::curve::MIN_POPULATED_BINS) such bins. Each ratio is then the
-/// bin's sigma, interpolated between populated bins and held flat past the outer ones, over the
-/// quarter median. The populated bin count is always written. Every other word of a missing sample
-/// or curve is written as 0. The band words are never touched.
+/// static fraction need a sample of channel 0. The band words are never touched.
 ///
 /// `blocks` is the frame's block count and `min_accepted` the fewest accepted blocks that reach the
 /// static fraction, both from the host. The accepted count word is channel 0's. Bindings of a batch
@@ -575,10 +484,6 @@ pub fn noise_sample_finish(
     sample_state: &[u32],
     sample_queries: &[u32],
     sample_tag_ranges: &[u32],
-    curve_histogram: &[i32],
-    curve_state: &[u32],
-    curve_queries: &[u32],
-    curve_tag_ranges: &[u32],
     readings: &mut [f32],
     slot: u32,
     blocks: f32,
@@ -587,20 +492,17 @@ pub fn noise_sample_finish(
     #[comptime] immerkaer_query_count: u32,
     #[comptime] channels: u32,
     #[comptime] temporal: bool,
-    #[comptime] curve: bool,
     #[comptime] cube_threads: u32,
 ) {
     let thread = UNIT_POS_X;
     let sample_tag_count = comptime!(sample_tags(channels));
     let sample_queries_len = comptime!(sample_query_count(channels));
-    let sample_wanted = comptime!(u32::max(immerkaer_query_count, sample_queries_len));
-    let wanted_len = comptime!(u32::max(sample_wanted, CURVE_QUERIES));
+    let wanted_len = comptime!(u32::max(immerkaer_query_count, sample_queries_len));
     let mut wanted = Shared::<[u32]>::new_slice(wanted_len as usize);
     let mut immerkaer_out =
         Shared::<[u32]>::new_slice(comptime!(immerkaer_query_count * SELECT_SLOT_WORDS) as usize);
     let mut sample_out =
         Shared::<[u32]>::new_slice(comptime!(sample_queries_len * SELECT_SLOT_WORDS) as usize);
-    let mut curve_out = Shared::<[u32]>::new_slice(comptime!(CURVE_QUERIES * SELECT_SLOT_WORDS) as usize);
 
     if thread < wanted_len {
         wanted[thread as usize] = thread;
@@ -636,23 +538,6 @@ pub fn noise_sample_finish(
             &mut sample_out,
             sample_tag_count,
             sample_queries_len,
-            cube_threads,
-        );
-    }
-
-    if comptime!(curve) {
-        resolve_queries(
-            curve_histogram,
-            0u32,
-            curve_state,
-            curve_queries,
-            curve_tag_ranges,
-            &wanted,
-            CURVE_QUERIES,
-            2u32,
-            &mut curve_out,
-            CURVE_TAGS,
-            CURVE_QUERIES,
             cube_threads,
         );
     }
@@ -714,91 +599,4 @@ pub fn noise_sample_finish(
         readings[(base + READING_STATIC_FRACTION) as usize] = select(valid, static_fraction, 0.0f32);
         readings[(base + READING_ACCEPTED) as usize] = f32::cast_from(accepted);
     }
-
-    if comptime!(curve) {
-        let (quarter_low, quarter_count) = select_result(&sample_out, SAMPLE_QUERY_QUARTER);
-        let (quarter_high, _) = select_result(&sample_out, comptime!(SAMPLE_QUERY_QUARTER + 1));
-        let quarter_median = median_from_pair(quarter_low, quarter_high);
-
-        let bin = u32::min(thread, LAST_CURVE_BIN);
-        let (sigma, populated) = curve_bin_sigma(&curve_out, bin);
-
-        let has_quarters = quarter_count > 0u32 && quarter_median > 0.0f32;
-        let enough_bins = populated >= MIN_CURVE_BINS;
-        let curve_valid = valid && has_quarters && enough_bins;
-        let divisor = select(curve_valid, quarter_median, 1.0f32);
-        let ratio = sigma / divisor;
-
-        if thread < CURVE_TAGS {
-            readings[(base + READING_RATIOS + thread) as usize] = select(curve_valid, ratio, 0.0f32);
-        }
-
-        if thread == 0 {
-            readings[(base + READING_CURVE_VALID) as usize] = select(curve_valid, 1.0f32, 0.0f32);
-            readings[(base + READING_QUARTER_MEDIAN) as usize] = select(curve_valid, quarter_median, 0.0f32);
-            readings[(base + READING_POPULATED_BINS) as usize] = f32::cast_from(populated);
-        }
-    } else if thread == 0 {
-        for word in READING_ACCEPTED + 1..READING_BANDS {
-            readings[(base + word) as usize] = 0.0f32;
-        }
-    }
-}
-
-/// The curve's sigma at `bin` and how many bins are populated, from the resolved curve batch.
-///
-/// A bin is populated when it holds at least
-/// [MIN_QUARTERS_PER_BIN](crate::noise::curve::MIN_QUARTERS_PER_BIN) quarters, and its sigma is
-/// their median. Below the first populated bin the first one's sigma holds, and past the last the
-/// last one's. Between them the sigma is linear between the nearest populated bin below `bin` and
-/// the nearest at or above it, as the host's curve interpolates. The bins are walked in a runtime
-/// loop, so every pick goes through `select`.
-#[cube]
-fn curve_bin_sigma(curve_out: &Shared<[u32]>, bin: u32) -> (f32, u32) {
-    let mut populated = 0u32;
-    let mut first_index = 0u32;
-    let mut first_sigma = 0.0f32;
-    let mut last_index = 0u32;
-    let mut last_sigma = 0.0f32;
-    let mut low_index = 0u32;
-    let mut low_sigma = 0.0f32;
-    let mut high_index = 0u32;
-    let mut high_sigma = 0.0f32;
-    let mut has_high = false;
-
-    for index in 0..CURVE_TAGS {
-        let (median_low, count) = select_result(curve_out, 2 * index);
-        let (median_high, _) = select_result(curve_out, 2 * index + 1);
-        let median = median_from_pair(median_low, median_high);
-        let filled = count >= MIN_BIN_QUARTERS;
-
-        let is_first = filled && populated == 0u32;
-        first_index = select(is_first, index, first_index);
-        first_sigma = select(is_first, median, first_sigma);
-        last_index = select(filled, index, last_index);
-        last_sigma = select(filled, median, last_sigma);
-
-        let below = filled && index < bin;
-        low_index = select(below, index, low_index);
-        low_sigma = select(below, median, low_sigma);
-
-        let is_high = filled && index >= bin && !has_high;
-        high_index = select(is_high, index, high_index);
-        high_sigma = select(is_high, median, high_sigma);
-        has_high = has_high || is_high;
-
-        populated += select(filled, 1u32, 0u32);
-    }
-
-    let spread = high_index > low_index;
-    let span_bins = select(spread, high_index - low_index, 1u32);
-    let offset_bins = bin - u32::min(low_index, bin);
-    let span = f32::cast_from(span_bins);
-    let fraction = f32::cast_from(offset_bins) / span;
-    let between = low_sigma + (high_sigma - low_sigma) * fraction;
-
-    let past_last = select(bin >= last_index, last_sigma, between);
-    let sigma = select(bin <= first_index, first_sigma, past_last);
-
-    (sigma, populated)
 }

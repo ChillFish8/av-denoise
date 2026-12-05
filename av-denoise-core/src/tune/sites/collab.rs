@@ -8,7 +8,7 @@ use super::{COLLAB_FUSED, no_cubes};
 use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
 use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::DERIVED_WORDS;
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
 use crate::tune::gpu::{bind, read_f32, read_i32, zero_words, zeroed_words};
@@ -289,8 +289,6 @@ pub struct CollabInputs {
     pub neighbour_slots_len: usize,
     /// The derived noise buffer.
     pub noise: Handle,
-    /// [NOISE_CURVE_BINS](crate::nlmeans::NOISE_CURVE_BINS) ratios.
-    pub noise_curve: Handle,
     /// One log gain table per channel, read only with the colour gains on.
     pub colour_gains: Handle,
     pub colour_gains_len: usize,
@@ -494,7 +492,6 @@ impl<S: Float> CollabSite<S> {
         let confidence = bind(&inputs.confidence, inputs.conf_len);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
         let noise = bind(&inputs.noise, DERIVED_WORDS as usize);
-        let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
         let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
@@ -518,7 +515,6 @@ impl<S: Float> CollabSite<S> {
                 confidence,
                 neighbour_slots,
                 noise,
-                noise_curve,
                 colour_gains,
                 colour_means,
                 noise_map,
@@ -606,7 +602,6 @@ pub(crate) fn blank_collab_inputs(client: &Client) -> CollabInputs {
         neighbour_slots: zeroed_words(client, 1),
         neighbour_slots_len: 1,
         noise: zeroed_words(client, DERIVED_WORDS as usize),
-        noise_curve: zeroed_words(client, NOISE_CURVE_BINS),
         colour_gains: zeroed_words(client, 1),
         colour_gains_len: 1,
         colour_means: zeroed_words(client, 1),

@@ -3,21 +3,7 @@ use cubecl::prelude::*;
 use crate::engine::kernels::read_line;
 use crate::noise::spatial::IMMERKAER_LANES;
 use crate::noise::temporal::{temporal_stats_record_len, texture_lane};
-use crate::noise::{
-    BLOCK_MOVED_LANE,
-    BLOCK_TEXTURE_LANE,
-    COMPENSATION_GAIN_MAX,
-    QUARTER_FLATNESS,
-    QUARTER_LUMA_MAX,
-    QUARTER_LUMA_MIN,
-    QUARTER_LUMA_SUM,
-    QUARTER_SUM_D,
-    QUARTER_SUM_D2,
-    TEMPORAL_QUARTER_BASE,
-    TEMPORAL_QUARTER_FIELDS,
-    TEMPORAL_QUARTERS,
-    UNMEASURED_FLATNESS,
-};
+use crate::noise::{BLOCK_MOVED_LANE, BLOCK_TEXTURE_LANE, COMPENSATION_GAIN_MAX};
 
 // nlm_noise_reduce keeps one named accumulator per lane.
 const _: () = assert!(IMMERKAER_LANES == 2);
@@ -153,17 +139,7 @@ pub fn nlm_noise_reduce(
 /// than two such cells writes 0. Then `moved`, 1.0 when the block followed a non-zero motion
 /// vector, else 0.0.
 ///
-/// Each record also carries six channel-0 fields per 8x8 quarter, in top-left, top-right,
-/// bottom-left, bottom-right order.
-///
-/// - `sum_d` and `sum_d2` of the residual.
-/// - `luma_sum`, `luma_min` and `luma_max` of the new frame.
-/// - `flatness`, the mean squared neighbour difference of a 4x4 grid of 2x2 cells over the mean of
-///   both frames. A quarter smaller than 8x8 writes
-///   [UNMEASURED_FLATNESS](crate::noise::UNMEASURED_FLATNESS).
-///
-/// With `luma_fields` off, every quarter lane is written as 0 and the quarter work is skipped.
-/// `block` must be 16, because the quarter reductions assume 8x8 quarters and 64-slot segments.
+/// `block` must be 16, because the cell textures assume a 4x4 grid of 4x4-pixel cells.
 ///
 /// # Motion
 ///
@@ -180,13 +156,10 @@ pub fn nlm_noise_reduce(
 ///
 /// # Layout
 ///
-/// Records sit at `stats[block_index * (3 * channels + 26)..]` as every `sum_d`, every `sum_d2`,
-/// then `sum_lag`, channel 0's `texture` and `moved`. Quarter `q` follows at
-/// `2 * channels + 3 + 6 * q`, with its fields at the `QUARTER_*` offsets in `noise`. Every other
-/// channel's texture follows the quarters, at
-/// [texture_lane](crate::noise::temporal::texture_lane). The stride never depends on `luma_fields`.
-/// `stats` must be bound to the new slot's own region of the ring. Thread `l` sums record lane `l`
-/// over every thread in order.
+/// Records sit at `stats[block_index * (3 * channels + 2)..]` as every `sum_d`, every `sum_d2`,
+/// then `sum_lag`, channel 0's `texture` and `moved`. Every other channel's texture follows, at
+/// [texture_lane](crate::noise::temporal::texture_lane). `stats` must be bound to the new slot's
+/// own region of the ring. Thread `l` sums record lane `l` over every thread in order.
 #[cube(launch_unchecked)]
 pub fn nlm_temporal_noise_stats<N: Size>(
     input: &[Vector<f32, N>],
@@ -199,7 +172,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     #[comptime] height: u32,
     #[comptime] channels: u32,
     #[comptime] block: u32,
-    #[comptime] luma_fields: bool,
     #[comptime] compensated: bool,
     #[comptime] mv_step: u32,
     #[comptime] mv_blocks_x: u32,
@@ -213,7 +185,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     // temporal mean.
     // A separate tile lowers occupancy enough to cost about 40% of the luma variant's throughput.
     // The compensated variant first uses four `threads`-long runs for its variance check.
-    let quarter_lanes = comptime!(TEMPORAL_QUARTERS * TEMPORAL_QUARTER_FIELDS);
     let record_len = comptime!(temporal_stats_record_len(channels));
     let scratch_len = comptime!(2 * channels + 1);
     let channel_0_texture = comptime!(2 * channels + BLOCK_TEXTURE_LANE);
@@ -343,18 +314,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
 
     let valid = global_x < width && global_y < height && matched;
 
-    // These are never read when `luma_fields` is off. Only the luma tiles below cost enough to sit
-    // behind the flag.
-    let mut new_luma_raw = 0.0f32;
-    let mut mean_luma_raw = 0.0f32;
-
-    // Sentinels outside the 0..=1 luma range, so an invalid pixel never wins the min or max
-    // reduction. cubecl folds a negative literal `let` initialiser into a plain Rust constant that
-    // cannot unify with `f32::min`/`f32::max`, so the negative one is built by a subtraction.
-    let mut min_seed = 1.0e30f32;
-    let mut max_seed = 1.0e30f32;
-    max_seed -= 2.0e30f32;
-
     let mut residual = Vector::<f32, N>::empty();
     let mut new_values = Vector::<f32, N>::empty();
     let mut cell_luma = 0.0f32;
@@ -371,16 +330,7 @@ pub fn nlm_temporal_noise_stats<N: Size>(
         residual = new_pixel - prev_pixel;
         new_values = new_pixel;
 
-        let new_luma = new_pixel.extract(0usize);
-        cell_luma = new_luma;
-
-        if comptime!(luma_fields) {
-            let prev_luma = prev_pixel.extract(0usize);
-            new_luma_raw = new_luma;
-            mean_luma_raw = 0.5f32 * (new_luma + prev_luma);
-            min_seed = new_luma;
-            max_seed = new_luma;
-        }
+        cell_luma = new_pixel.extract(0usize);
     }
 
     let d0 = if valid { residual.extract(0usize) } else { 0.0f32 };
@@ -460,148 +410,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
             let lane = comptime!(texture_lane(channels, channel));
 
             stats[(out_base + lane) as usize] = texture;
-        }
-    }
-
-    // The quarter lanes are written explicitly so a reader never sees an earlier frame's data.
-    if comptime!(!luma_fields) && thread_id == 0 {
-        let quarters_start = out_base + 2 * channels + TEMPORAL_QUARTER_BASE;
-
-        #[unroll]
-        for lane in 0..quarter_lanes {
-            stats[(quarters_start + lane) as usize] = 0.0f32;
-        }
-    }
-
-    // The branch is comptime, so every thread reaches every barrier inside it.
-    if comptime!(luma_fields) {
-        // Each quarter's 64 pixels sit in one contiguous segment of the reduction tiles, so one tree
-        // reduction folds all four quarters at once.
-        let quarter = (local_y / 8u32) * 2u32 + local_x / 8u32;
-        let quarter_pos = (local_y % 8u32) * 8u32 + local_x % 8u32;
-        let slot = quarter * 64u32 + quarter_pos;
-
-        let mut sum_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut min_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut max_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut residual_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut residual_sq_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut cells = Shared::<[f32]>::new_slice(64usize);
-        let mut pair_tile = Shared::<[f32]>::new_slice(64usize);
-
-        sum_tile[slot as usize] = new_luma_raw;
-        min_tile[slot as usize] = min_seed;
-        max_tile[slot as usize] = max_seed;
-        residual_tile[slot as usize] = d0;
-        residual_sq_tile[slot as usize] = d0 * d0;
-
-        scratch[(tile_base + thread_id) as usize] = mean_luma_raw;
-
-        sync_cube();
-
-        // Six halving rounds reduce each 64-slot segment to its first slot. `stride` is a per-round
-        // comptime constant because cubecl panics at JIT time on a `mut` seeded from a comptime
-        // value. Every thread reaches every `sync_cube()`, the halving only guards the updates.
-        #[unroll]
-        for step in 0..6u32 {
-            let stride = comptime!(32u32 >> step);
-            if quarter_pos < stride {
-                let here = slot as usize;
-                let partner = (slot + stride) as usize;
-                sum_tile[here] += sum_tile[partner];
-                residual_tile[here] += residual_tile[partner];
-                residual_sq_tile[here] += residual_sq_tile[partner];
-                min_tile[here] = f32::min(min_tile[here], min_tile[partner]);
-                max_tile[here] = f32::max(max_tile[here], max_tile[partner]);
-            }
-
-            sync_cube();
-        }
-
-        // 64 threads each average a 2x2 group of the tile into one cell of a row-major 8x8 grid.
-        if thread_id < 64u32 {
-            let cell_y = thread_id / 8u32;
-            let cell_x = thread_id % 8u32;
-            let mut cell = 0.0f32;
-
-            #[unroll]
-            for dy in 0..2u32 {
-                #[unroll]
-                for dx in 0..2u32 {
-                    let idx = (2u32 * cell_y + dy) * block + (2u32 * cell_x + dx);
-                    cell += scratch[(tile_base + idx) as usize];
-                }
-            }
-
-            cells[thread_id as usize] = cell / 4.0f32;
-        }
-
-        sync_cube();
-
-        // Each cell scores its right and down neighbour within its quarter, giving 24 pairs per
-        // quarter. The scores are stored quarter-major, 16 cells per quarter.
-        if thread_id < 64u32 {
-            let cell_y = thread_id / 8u32;
-            let cell_x = thread_id % 8u32;
-            let here = cells[thread_id as usize];
-            let mut local_energy = 0.0f32;
-            if cell_x % 4u32 != 3u32 {
-                let right = cells[(thread_id + 1u32) as usize];
-                local_energy += (here - right) * (here - right);
-            }
-
-            if cell_y % 4u32 != 3u32 {
-                let below = cells[(thread_id + 8u32) as usize];
-                local_energy += (here - below) * (here - below);
-            }
-
-            let cell_quarter = (cell_y / 4u32) * 2u32 + cell_x / 4u32;
-            let cell_pos = (cell_y % 4u32) * 4u32 + cell_x % 4u32;
-            pair_tile[(cell_quarter * 16u32 + cell_pos) as usize] = local_energy;
-        }
-
-        sync_cube();
-
-        // Four halving rounds reduce each quarter's 16 scores to its first slot.
-        #[unroll]
-        for step in 0..4u32 {
-            let energy_stride = comptime!(8u32 >> step);
-            if thread_id < 64u32 && thread_id % 16u32 < energy_stride {
-                pair_tile[thread_id as usize] += pair_tile[(thread_id + energy_stride) as usize];
-            }
-
-            sync_cube();
-        }
-
-        if quarter_pos == 0u32 {
-            let quarter_x = quarter % 2u32;
-            let quarter_y = quarter / 2u32;
-            let full_width = block_w >= (quarter_x + 1u32) * 8u32;
-            let full_height = block_h >= (quarter_y + 1u32) * 8u32;
-
-            let mut flatness = UNMEASURED_FLATNESS.runtime();
-            if full_width && full_height {
-                flatness = pair_tile[(quarter * 16u32) as usize] / 24.0f32;
-            }
-
-            let quarter_offset = TEMPORAL_QUARTER_BASE + quarter * TEMPORAL_QUARTER_FIELDS;
-            let quarter_base = out_base + 2 * channels + quarter_offset;
-
-            // An unmatched block reads as no measurable noise, so its seeds and sentinel give way
-            // to zeroes.
-            if matched {
-                stats[(quarter_base + QUARTER_SUM_D) as usize] = residual_tile[slot as usize];
-                stats[(quarter_base + QUARTER_SUM_D2) as usize] = residual_sq_tile[slot as usize];
-                stats[(quarter_base + QUARTER_LUMA_SUM) as usize] = sum_tile[slot as usize];
-                stats[(quarter_base + QUARTER_FLATNESS) as usize] = flatness;
-                stats[(quarter_base + QUARTER_LUMA_MIN) as usize] = min_tile[slot as usize];
-                stats[(quarter_base + QUARTER_LUMA_MAX) as usize] = max_tile[slot as usize];
-            } else {
-                #[unroll]
-                for field in 0..TEMPORAL_QUARTER_FIELDS {
-                    stats[(quarter_base + field) as usize] = 0.0f32;
-                }
-            }
         }
     }
 }

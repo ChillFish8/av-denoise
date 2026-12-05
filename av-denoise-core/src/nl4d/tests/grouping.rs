@@ -12,8 +12,8 @@ use crate::collab::kernels::fused::{CollabVariant, Walk, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, STEP, grid_frames, nan_cell_map};
 use crate::motion::neighbour_idx_for_k;
+use crate::noise::DERIVED_WORDS;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
 
 /// The motion block side length these fixtures score confidence against.
 ///
@@ -91,7 +91,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let refs_x = refs_along(width);
     let profile = dct_noise_profile(0.0);
     let kaiser = kaiser_window(0.0);
-    let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
+    let unused_words = [0.0f32];
     let zeroed_accum = vec![0i32; pixels * frames];
     let zeroed_wsum = vec![0i32; pixels * frames];
 
@@ -101,14 +101,14 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let slots_bytes = u32::as_bytes(&fixture.neighbour_slots);
     let profile_bytes = f32::as_bytes(&profile);
     let kaiser_bytes = f32::as_bytes(&kaiser);
-    let curve_bytes = f32::as_bytes(&zeroed_curve);
+    let unused_bytes = f32::as_bytes(&unused_words);
     let ring_buf = client.create_from_slice(ring_bytes);
     let mv_buf = client.create_from_slice(mv_bytes);
     let conf_buf = client.create_from_slice(conf_bytes);
     let slots_buf = client.create_from_slice(slots_bytes);
     let profile_buf = client.create_from_slice(profile_bytes);
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
-    let zero_curve = client.create_from_slice(curve_bytes);
+    let unused_colour = client.create_from_slice(unused_bytes);
     let noise_map = nan_cell_map(&client, width, height);
     let noise_map_len = cell_map_len(width, height);
 
@@ -117,7 +117,6 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let noise_values = CollabNoise {
         sigma: &sigma,
         weight_scale: scale,
-        curve_valid: false,
     };
     let noise_buf = collab_noise_buffer(&client, noise_values);
 
@@ -153,9 +152,8 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             BufferArg::from_raw_parts(conf_buf, fixture.confidence.len()),
             BufferArg::from_raw_parts(slots_buf, fixture.neighbour_slots.len()),
             BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
-            BufferArg::from_raw_parts(zero_curve.clone(), 1),
-            BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(unused_colour.clone(), 1),
+            BufferArg::from_raw_parts(unused_colour, 1),
             BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),

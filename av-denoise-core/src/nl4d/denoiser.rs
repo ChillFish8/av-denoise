@@ -48,8 +48,7 @@ pub(crate) struct CompletedRegion {
 
 /// The luma noise map the filter reads.
 pub(super) enum LumaNoiseMap {
-    /// The map the front's scene reading predicts, when the luma filter applies the noise map to a
-    /// measured noise.
+    /// The map the front's scene reading predicts, when the luma filter reads a measured noise.
     Scene,
     /// A map with no value in any cell.
     Empty(Handle),
@@ -85,9 +84,10 @@ pub struct Nl4dDenoiser {
     pub(super) temporal_radius: u32,
     pub(super) spatial_radius: u32,
     pub(super) lambda_ht: f32,
-    /// Whether the thresholds scale by the colour gains the front fits, which the luma noise map
-    /// turns on for luma and chroma always takes.
+    /// Whether the thresholds scale by the colour gains the front fits, which only chroma takes.
     pub(super) colour_gains: bool,
+    /// Whether the front pools the grain into colour cells, for the chroma gains or the grain data.
+    pub(super) pools_colour: bool,
     pub(super) c_min: f32,
     pub(super) k_max: u32,
     /// Whether candidate distances read the f16 search ring.
@@ -247,11 +247,10 @@ impl Nl4dDenoiser {
 
         // Only the filter reads the luma noise map, so a guide skips it.
         let channels = params.nlm.channels;
-        let apply_noise_map = params.noise_map && channels != ChannelMode::Chroma && !guides_only;
-        front.set_luma_noise_fields(apply_noise_map);
-        let apply_spectrum = params.frame_spectrum && channels != ChannelMode::Chroma && !guides_only;
+        let luma_filter = channels != ChannelMode::Chroma && !guides_only;
+        let apply_spectrum = params.frame_spectrum && luma_filter;
         front.set_frame_spectrum(apply_spectrum);
-        let colour_gains = apply_noise_map || channels == ChannelMode::Chroma;
+        let colour_gains = channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
 
@@ -298,7 +297,6 @@ impl Nl4dDenoiser {
 
         let weight_g_max = dct_profile.iter().copied().fold(0.0f32, f32::max);
         let consumer = NoiseConsumer {
-            curve_applies: apply_noise_map,
             weight_g_max,
             weight_floor: RECIPROCAL_FLOOR,
         };
@@ -310,7 +308,7 @@ impl Nl4dDenoiser {
 
         // A pinned sigma reads no scene, so the luma threshold follows the pin.
         let reads_scene = front.scene().is_some();
-        let luma_map = if apply_noise_map && reads_scene {
+        let luma_map = if luma_filter && reads_scene {
             front.set_scene_map();
             LumaNoiseMap::Scene
         } else {
@@ -351,6 +349,7 @@ impl Nl4dDenoiser {
             None
         };
 
+        let pools_colour = colour_gains || grain.is_some();
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
         Ok(Self {
@@ -363,6 +362,7 @@ impl Nl4dDenoiser {
             spatial_radius: params.spatial_radius,
             lambda_ht: params.lambda_ht,
             colour_gains,
+            pools_colour,
             c_min: params.c_min,
             k_max,
             f16_search,

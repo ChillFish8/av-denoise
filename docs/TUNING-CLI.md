@@ -52,20 +52,9 @@ av-denoise nl4d --lambda-ht-scale 1.1 --chroma-lambda-ht-scale 0.95 --input nois
 **`--spatial-radius` is the speed dial.** The centre-frame search covers `(2 * radius + 1)^2`
 positions, so it dominates the work. Dropping it from 9 to 6 roughly halves the candidates.
 
-**`--no-noise-map` turns off the luma noise map.** The noise map is on by default. It sets the
-luma threshold from a per-8x8-cell noise level read from the frames around each frame, capped where
-a faint texture persists. Turning it off also turns off the luma colour gains. Chroma thresholds
-always follow each plane's colour grain.
-
 **`--no-frame-spectrum` turns off the frame spectrum.** It is on by default. It raises the luma
 threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
-out grain that pulses from frame to frame. It works apart from the noise map, so `--no-noise-map`
-leaves it on.
-
-**`--no-texture-guard` turns off the texture guard.** It is on by default. It lowers the luma
-noise map where faint still texture holds across frames, keeping all but 5% of that texture's
-energy above the threshold. It only acts with the noise map on, so `--no-noise-map` turns it off
-too.
+out grain that pulses from frame to frame.
 
 **`--no-pooled-threshold` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture

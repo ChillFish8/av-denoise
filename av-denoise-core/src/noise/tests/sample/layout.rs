@@ -1,22 +1,18 @@
 use super::assert_query_run;
 use crate::noise::NOISE_CHANNELS;
-use crate::noise::curve::{NOISE_CURVE_BINS, NoiseCurve};
 use crate::noise::reading::{
     BLOCK_SET_QUERIES,
     BLOCK_SET_TAGS,
     IMMERKAER_CHANNEL_QUERIES,
     IMMERKAER_QUERY_EXCLUDED_BASE,
     IMMERKAER_QUERY_REFERENCE_BASE,
-    READING_CURVE_VALID,
     READING_SAMPLE_VALID_BASE,
     ReadingRecord,
     SAMPLE_CHANNEL_QUERIES,
     SAMPLE_QUERY_ACCEPTED,
-    SAMPLE_QUERY_QUARTER,
     SAMPLE_QUERY_RHO,
     TAG_ACCEPTED,
     TAG_EXCLUDED_BASE,
-    TAG_QUARTER,
     TAG_REFERENCE_BASE,
     TAG_RHO,
     immerkaer_queries,
@@ -82,7 +78,6 @@ fn the_query_indices_name_their_queries() {
         }
 
         assert_query_run(&sample, SAMPLE_QUERY_RHO, TAG_RHO, &median_pair);
-        assert_query_run(&sample, SAMPLE_QUERY_QUARTER, TAG_QUARTER, &median_pair);
     }
 }
 
@@ -95,18 +90,10 @@ fn a_reading_survives_its_words() {
         rho: 0.3,
         static_fraction: 0.75,
     };
-    let mut ratios = [1.0f32; NOISE_CURVE_BINS];
-    ratios[3] = 1.25;
-    let curve = NoiseCurve {
-        ratios,
-        sigma_quarter_median: 0.012,
-    };
     let record = ReadingRecord {
         immerkaer_low: [0.004, 0.003],
         sample: Some(sample),
         accepted: 1234,
-        curve: Some(curve),
-        populated_bins: 5,
     };
 
     let words = record.to_words();
@@ -115,17 +102,14 @@ fn a_reading_survives_its_words() {
 
     let empty = ReadingRecord {
         sample: None,
-        curve: None,
         ..record
     };
     let empty_words = empty.to_words();
     let valid_start = READING_SAMPLE_VALID_BASE as usize;
     let valid_end = valid_start + NOISE_CHANNELS as usize;
     let sample_valid = &empty_words[valid_start..valid_end];
-    let curve_valid = empty_words[READING_CURVE_VALID as usize];
     let empty_back = ReadingRecord::from_words(&empty_words);
     assert_eq!(sample_valid, [0.0; NOISE_CHANNELS as usize]);
-    assert_eq!(curve_valid, 0.0);
     assert_eq!(empty_back, empty);
 
     let channel_1_only = TemporalNoiseSample {
@@ -137,7 +121,6 @@ fn a_reading_survives_its_words() {
     };
     let partial = ReadingRecord {
         sample: Some(channel_1_only),
-        curve: None,
         ..record
     };
     let partial_words = partial.to_words();

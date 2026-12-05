@@ -40,12 +40,8 @@ pub struct Nl4dOptions {
     /// Defaults to 2.0, and `0.0` is uniform aggregation. See
     /// [Nl4dParams::kaiser_beta](crate::nl4d::Nl4dParams::kaiser_beta).
     pub kaiser_beta: f32,
-    /// See [Nl4dParams::noise_map](crate::nl4d::Nl4dParams::noise_map).
-    pub noise_map: bool,
     /// See [Nl4dParams::frame_spectrum](crate::nl4d::Nl4dParams::frame_spectrum).
     pub frame_spectrum: bool,
-    /// See [Nl4dParams::texture_guard](crate::nl4d::Nl4dParams::texture_guard).
-    pub texture_guard: bool,
     /// See [Nl4dParams::pooled_threshold](crate::nl4d::Nl4dParams::pooled_threshold).
     pub pooled_threshold: bool,
     /// Whether the denoiser keeps every grain measurement per frame for a grain data file.
@@ -73,9 +69,7 @@ impl Default for Nl4dOptions {
             lambda_ht_scale: 1.0,
             c_min: defaults.c_min,
             kaiser_beta: defaults.kaiser_beta,
-            noise_map: defaults.noise_map,
             frame_spectrum: defaults.frame_spectrum,
-            texture_guard: defaults.texture_guard,
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
             temporal_radius: 2,
@@ -164,9 +158,7 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         lambda_ht,
         c_min: options.c_min,
         kaiser_beta: options.kaiser_beta,
-        noise_map: options.noise_map,
         frame_spectrum: options.frame_spectrum,
-        texture_guard: options.texture_guard,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
     })

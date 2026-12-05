@@ -996,44 +996,6 @@ fn spatial_radius_overrides_the_default() {
 }
 
 #[test]
-fn noise_map_defaults_to_on() {
-    let raw = RawParams::default();
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => assert!(nl4d.noise_map),
-        other => panic!("expected Nl4d, got {other:?}"),
-    }
-}
-
-#[test]
-fn noise_map_false_turns_it_off() {
-    let raw = RawParams {
-        noise_map: Some(false),
-        ..RawParams::default()
-    };
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => assert!(!nl4d.noise_map),
-        other => panic!("expected Nl4d, got {other:?}"),
-    }
-}
-
-#[test]
-fn noise_map_is_rejected_for_nlmeans() {
-    let raw = RawParams {
-        noise_map: Some(true),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.contains("noise_map"), "got {err}");
-}
-
-#[test]
 fn frame_spectrum_defaults_to_on() {
     let raw = RawParams::default();
     let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
@@ -1069,44 +1031,6 @@ fn frame_spectrum_is_rejected_for_nlmeans() {
         .to_string();
 
     assert!(err.contains("frame_spectrum"), "got {err}");
-}
-
-#[test]
-fn texture_guard_defaults_to_on() {
-    let raw = RawParams::default();
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => assert!(nl4d.texture_guard),
-        other => panic!("expected Nl4d, got {other:?}"),
-    }
-}
-
-#[test]
-fn texture_guard_false_turns_it_off() {
-    let raw = RawParams {
-        texture_guard: Some(false),
-        ..RawParams::default()
-    };
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => assert!(!nl4d.texture_guard),
-        other => panic!("expected Nl4d, got {other:?}"),
-    }
-}
-
-#[test]
-fn texture_guard_is_rejected_for_nlmeans() {
-    let raw = RawParams {
-        texture_guard: Some(true),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.contains("texture_guard"), "got {err}");
 }
 
 #[test]

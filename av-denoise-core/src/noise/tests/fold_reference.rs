@@ -1,7 +1,6 @@
 use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::correlation_factor;
-use crate::noise::curve::{NOISE_CURVE_BINS, NoiseCurve};
 use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::NoiseSettings;
@@ -27,12 +26,11 @@ pub(super) const COEFFICIENTS: DerivedCoefficients = DerivedCoefficients {
 };
 
 pub(super) const CONSUMER: NoiseConsumer = NoiseConsumer {
-    curve_applies: true,
     weight_g_max: 1.3,
     weight_floor: RECIPROCAL_FLOOR,
 };
 
-/// The values of two snapshots' chains, rho and curve, after checking that the same ones exist.
+/// The values of two snapshots' chains and rho, after checking that the same ones exist.
 pub(super) fn state_pairs(
     gpu: &NoiseSnapshot,
     host: &NoiseSnapshot,
@@ -71,30 +69,15 @@ pub(super) fn state_pairs(
         pairs.push(("rho", gpu_value, host_value));
     }
 
-    let gpu_curve = gpu.curve.is_some();
-    let host_curve = host.curve.is_some();
-    assert_eq!(gpu_curve, host_curve, "curve presence");
-
-    // The curve is copied, never computed, so it matches bit for bit.
-    let gpu_bits = gpu
-        .curve
-        .map(|(ratios, median)| (ratios.map(f32::to_bits), median.to_bits()));
-    let host_bits = host
-        .curve
-        .map(|(ratios, median)| (ratios.map(f32::to_bits), median.to_bits()));
-    assert_eq!(gpu_bits, host_bits, "curve");
-
     pairs
 }
 
-/// The values of two sets of derived values, after checking their curve flags match.
+/// The values of two sets of derived values.
 pub(super) fn derived_pairs(
     gpu: &DerivedValues,
     host: &DerivedValues,
     channels: u32,
 ) -> Vec<(&'static str, f32, f32)> {
-    assert_eq!(gpu.curve_valid, host.curve_valid, "derived curve flag");
-
     let mut pairs = Vec::new();
     for channel in 0..NOISE_CHANNELS as usize {
         if channel >= channels as usize {
@@ -148,7 +131,7 @@ pub(super) fn largest_gap(gpu: &[f32], host: &[f32]) -> f32 {
 }
 
 /// The largest relative gap of the values two snapshots both hold, and whether they hold the
-/// same chains, rho and flags.
+/// same chains and rho.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SnapshotGap {
     pub(crate) state: f32,
@@ -182,11 +165,7 @@ impl SnapshotGap {
             state = state.max(rho_gap);
         }
 
-        let gpu_derived = gpu.derived;
-        let host_derived = host.derived;
-        structure_matches &= gpu_derived.curve_valid == host_derived.curve_valid;
-
-        let derived_gap = derived_value_gaps(&gpu_derived, &host_derived);
+        let derived_gap = derived_value_gaps(&gpu.derived, &host.derived);
 
         Self {
             state,
@@ -196,7 +175,7 @@ impl SnapshotGap {
     }
 }
 
-/// The largest relative gap of two sets of derived values, leaving out the curve flag.
+/// The largest relative gap of two sets of derived values.
 fn derived_value_gaps(gpu: &DerivedValues, host: &DerivedValues) -> f32 {
     let gpu_values = [
         gpu.sigma[0],
@@ -222,19 +201,6 @@ fn derived_value_gaps(gpu: &DerivedValues, host: &DerivedValues) -> f32 {
     largest_gap(&gpu_values, &host_values)
 }
 
-/// The relative gap of two curves, or infinite where only one side holds one.
-pub(crate) fn curve_gap(gpu: &NoiseSnapshot, host: &NoiseSnapshot) -> f32 {
-    match (gpu.curve, host.curve) {
-        (Some((gpu_ratios, gpu_median)), Some((host_ratios, host_median))) => {
-            let ratio_gap = largest_gap(&gpu_ratios, &host_ratios);
-            let median_gap = relative_gap(gpu_median, host_median);
-            ratio_gap.max(median_gap)
-        },
-        (None, None) => 0.0,
-        _ => f32::INFINITY,
-    }
-}
-
 /// One stream frame's reading as the host window model reads it.
 #[derive(Debug, Clone)]
 pub(crate) struct HostRecord {
@@ -243,7 +209,7 @@ pub(crate) struct HostRecord {
     pub(crate) immerkaer: ChannelValues,
 }
 
-/// The chains, rho and curve one window fold gives.
+/// The chains and rho one window fold gives.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HostDerived {
     pub(crate) median: ChannelValues,
@@ -252,8 +218,6 @@ pub(crate) struct HostDerived {
     /// `None` when no frame of the window has a sample of any channel.
     pub(crate) temporal_only: Option<ChannelValues>,
     pub(crate) rho: Option<f32>,
-    /// The curve's ratios and quarter median.
-    pub(crate) curve: Option<([f32; NOISE_CURVE_BINS], f32)>,
 }
 
 impl HostDerived {
@@ -267,7 +231,6 @@ impl HostDerived {
             low_unboosted: Some(active_channels(self.low_unboosted, active)),
             temporal_only: self.temporal_only.map(|chain| active_channels(chain, active)),
             rho: self.rho,
-            curve: self.curve,
             derived: DerivedValues::default(),
         };
         let fold = settings.fold;
@@ -344,11 +307,6 @@ pub(crate) fn fold_window(records: &[HostRecord], bounds: WindowBounds, sigma_sc
         .iter()
         .filter(|record| channel_sample(record, 0).is_some())
         .collect();
-    let curved: Vec<&HostRecord> = sampled
-        .iter()
-        .copied()
-        .filter(|record| record.reading.curve.is_some())
-        .collect();
 
     let readings: Vec<[ChannelValues; 3]> = window
         .iter()
@@ -366,16 +324,12 @@ pub(crate) fn fold_window(records: &[HostRecord], bounds: WindowBounds, sigma_sc
         .collect();
     let rho = (!rhos.is_empty()).then(|| window_median(&mut rhos));
 
-    let curve_present = !sampled.is_empty() && 2 * curved.len() >= sampled.len();
-    let curve = curve_present.then(|| window_curve(&curved));
-
     HostDerived {
         median: chain_median(&medians).expect("the window holds a frame"),
         low: chain_median(&lows).expect("the window holds a frame"),
         low_unboosted,
         temporal_only,
         rho,
-        curve,
     }
 }
 
@@ -412,23 +366,4 @@ fn temporal_chain(
     }
 
     sampled.then_some(chain)
-}
-
-/// The elementwise median ratios and quarter median of `curved`, which all hold a curve.
-fn window_curve(curved: &[&HostRecord]) -> ([f32; NOISE_CURVE_BINS], f32) {
-    let curves: Vec<NoiseCurve> = curved
-        .iter()
-        .map(|record| record.reading.curve.unwrap())
-        .collect();
-    let mut ratios = [0.0f32; NOISE_CURVE_BINS];
-
-    for (bin, ratio) in ratios.iter_mut().enumerate() {
-        let mut values: Vec<f32> = curves.iter().map(|curve| curve.ratios[bin]).collect();
-        *ratio = window_median(&mut values);
-    }
-
-    let mut quarter_medians: Vec<f32> = curves.iter().map(|curve| curve.sigma_quarter_median).collect();
-    let quarter_median = window_median(&mut quarter_medians);
-
-    (ratios, quarter_median)
 }

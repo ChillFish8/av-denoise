@@ -1,0 +1,363 @@
+use std::ops::Range;
+use std::sync::Mutex;
+
+use anyhow::{Error, Result, anyhow, bail};
+use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned};
+use av_denoise::{
+    EdgePadding,
+    FrameLayout,
+    MAX_PENDING,
+    PlanarDenoiser,
+    PlaneOptions,
+    Planes,
+    ReseedWindow,
+    WarmUp,
+    push_needs_retry,
+};
+
+use crate::frames::{shifted_window_range, window_indices};
+use crate::stream::{OutputBuffer, Outstanding, Plan, Step, StreamGeometry, StreamPlanner, lookback_for};
+
+/// The running pipeline, the planner tracking it, and the outputs no request has taken yet.
+struct State {
+    denoiser: PlanarDenoiser,
+    planner: StreamPlanner,
+    buffer: OutputBuffer<Planes>,
+    /// The cold-cache queue place this driver holds until its first frame is rendered.
+    ///
+    /// CubeCL compiles a kernel on its first dispatch rather than when the denoiser is built, so the
+    /// place is held across the first frame. A process that builds the driver and never pulls a frame
+    /// keeps the place until it exits, making other workers wait out the queue's limit before compiling
+    /// for themselves, which is rare enough to accept.
+    warm_up: Option<WarmUp>,
+    /// Set when this configuration has no stored tuning result, so the first request tunes.
+    tuning_pending: bool,
+}
+
+impl State {
+    /// Gives up this driver's place in the cold-cache queue once a frame has compiled and cached every
+    /// kernel it needs.
+    fn finish_warm_up(&mut self) {
+        if let Some(warm_up) = self.warm_up.take() {
+            warm_up.finish();
+        }
+    }
+}
+
+/// The shape of the clip a [StreamDriver] renders.
+#[derive(Debug, Clone, Copy)]
+pub struct ClipShape {
+    pub layout: FrameLayout,
+    pub frames: usize,
+    /// The worker threads that request frames at once.
+    pub threads: usize,
+}
+
+/// Renders any output frame of a clip from one [PlanarDenoiser] stream shared by every request.
+///
+/// VapourSynth may request frames from several threads and in any order. The driver catches the
+/// stream up, rebuilds it at the requested frame, or serves a buffered output, as its planner decides.
+pub struct StreamDriver {
+    geometry: StreamGeometry,
+    /// Requests [StreamDriver::register] has taken, kept apart from [State] so registering one never
+    /// waits on GPU work.
+    outstanding: Mutex<Outstanding>,
+    state: Mutex<State>,
+}
+
+impl StreamDriver {
+    /// Builds the denoiser `options` describe for a clip of `shape`.
+    ///
+    /// `warm_up` is the cold-cache queue place the caller holds, given up after the first frame.
+    pub fn new(options: &PlaneOptions, shape: ClipShape, warm_up: Option<WarmUp>) -> Result<Self, Error> {
+        let settled_tuning = options.tuning.after_tuning();
+        let settled_options = PlaneOptions {
+            tuning: settled_tuning,
+            ..options.clone()
+        };
+
+        let tuning_pending = !is_tuned(options, shape.layout);
+        if tuning_pending {
+            tracing::warn!(
+                "no tuning results are stored for this device, so av-denoise tunes once before the first \
+                 frame. Run `av-denoise tune` with the same options beforehand to avoid the wait"
+            );
+        }
+
+        let build_options = if tuning_pending { options } else { &settled_options };
+        let denoiser = PlanarDenoiser::create(build_options, shape.layout)?;
+        let span = denoiser.window_span();
+
+        let lookback = lookback_for(shape.threads);
+        let last_frame = shape.frames.saturating_sub(1);
+        let geometry = StreamGeometry {
+            span,
+            lookback,
+            lead: MAX_PENDING,
+            last_frame,
+        };
+
+        let planner = StreamPlanner::new(geometry);
+        let state = State {
+            denoiser,
+            planner,
+            buffer: OutputBuffer::new(),
+            warm_up,
+            tuning_pending,
+        };
+
+        Ok(Self {
+            geometry,
+            outstanding: Mutex::new(Outstanding::default()),
+            state: Mutex::new(state),
+        })
+    }
+
+    pub fn geometry(&self) -> StreamGeometry {
+        self.geometry
+    }
+
+    /// Marks output `n` as requested, before its frame is rendered.
+    pub fn register(&self, n: usize) {
+        let mut outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
+        outstanding.register(n);
+    }
+
+    /// Marks output `n` as served or failed.
+    pub fn finish(&self, n: usize) {
+        let mut outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
+        outstanding.finish(n);
+    }
+
+    /// Renders output frame `n`, reading source frames through `fetch`.
+    ///
+    /// Any error leaves the stream dead, so the next request rebuilds it.
+    pub fn render(&self, n: usize, fetch: impl Fn(usize) -> Result<Planes, Error>) -> Result<Planes, Error> {
+        let mut state = self.state.lock().expect("denoiser mutex poisoned");
+
+        let result = self.render_locked(&mut state, n, &fetch);
+        if result.is_err() {
+            state.planner.kill();
+        }
+
+        result
+    }
+
+    fn render_locked(
+        &self,
+        state: &mut State,
+        n: usize,
+        fetch: &impl Fn(usize) -> Result<Planes, Error>,
+    ) -> Result<Planes, Error> {
+        if state.tuning_pending {
+            let tuned = self.tune_on(state, n, fetch);
+            state.planner.kill();
+            tuned?;
+        }
+
+        let buffered = state.buffer.contains(n);
+        let plan = {
+            let outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
+            state.planner.plan(n, buffered, &outstanding)
+        };
+
+        match plan {
+            Plan::Serve => {},
+            Plan::Advance { steps } => {
+                self.run_steps(state, steps, fetch)?;
+            },
+            Plan::Reseed { start, steps } => {
+                self.reseed_at(state, start, fetch)?;
+                self.run_steps(state, steps, fetch)?;
+            },
+        }
+
+        receive_all(state)?;
+
+        let denoised = state
+            .buffer
+            .take(n)
+            .ok_or_else(|| anyhow!("output frame {n} was never produced"))?;
+
+        let capacity = self.geometry.buffer_capacity();
+        state.buffer.evict_to(capacity);
+        state.finish_warm_up();
+
+        Ok(denoised)
+    }
+
+    /// Tunes the denoiser on the frames the clip holds for request `n`, once.
+    ///
+    /// The frames the request already asked for are the tuning frames, looped as needed. A skipped
+    /// pass never fails the request, but a denoiser that cannot be rebuilt after tuning does.
+    fn tune_on(
+        &self,
+        state: &mut State,
+        n: usize,
+        fetch: &impl Fn(usize) -> Result<Planes, Error>,
+    ) -> Result<(), Error> {
+        state.tuning_pending = false;
+
+        let range = self.geometry.request_range(n);
+        let indices: Vec<usize> = range.collect();
+        let fetched = fetch_all(&indices, fetch);
+        let window = match fetched {
+            Ok(window) => window,
+            Err(error) => {
+                tracing::warn!(%error, "cannot fetch frames to tune on, using the untuned kernels");
+                return Ok(());
+            },
+        };
+
+        let request = TuneRequest {
+            force: false,
+            mode: SearchMode::Families,
+        };
+        let report = state.denoiser.tune(&window, BudgetRequest::Full, &request)?;
+
+        match report.outcome {
+            TuneOutcome::Tuned => tracing::warn!(
+                keys = report.tuned_keys,
+                partial_keys = report.partial_keys,
+                "av-denoise finished tuning"
+            ),
+            TuneOutcome::AlreadyTuned => {},
+            TuneOutcome::Skipped(reason) => tracing::info!(%reason, "av-denoise did not tune"),
+        }
+
+        Ok(())
+    }
+
+    /// Rebuilds the stream so it has produced output `start`, buffering it and any clip-end tail.
+    fn reseed_at(
+        &self,
+        state: &mut State,
+        start: usize,
+        fetch: &impl Fn(usize) -> Result<Planes, Error>,
+    ) -> Result<(), Error> {
+        let span = self.geometry.span;
+        let last_frame = self.geometry.last_frame;
+
+        if span.edges == EdgePadding::Repeat {
+            let indices = window_indices(start, span.behind, span.ahead, last_frame);
+            let window = fetch_all(&indices, fetch)?;
+            let denoised = state.denoiser.reseed(&window)?;
+            state.buffer.insert(start, denoised);
+            state.planner.reseeded(start);
+            return Ok(());
+        }
+
+        let range = shifted_window_range(start, span.behind, span.ahead, last_frame);
+        let first_index = *range.start();
+        let last_index = *range.end();
+        let indices: Vec<usize> = range.collect();
+        let window = fetch_all(&indices, fetch)?;
+
+        let request = ReseedWindow {
+            frames: &window,
+            target: start - first_index,
+            at_clip_start: first_index == 0,
+            at_clip_end: last_index == last_frame,
+        };
+
+        let outputs = state.denoiser.reseed_window(request)?;
+        for (offset, denoised) in outputs.into_iter().enumerate() {
+            state.buffer.insert(start + offset, denoised);
+        }
+
+        state.planner.reseeded(start);
+        Ok(())
+    }
+
+    /// Runs each step in order, buffering every output the stream hands back along the way.
+    fn run_steps(
+        &self,
+        state: &mut State,
+        steps: Range<usize>,
+        fetch: &impl Fn(usize) -> Result<Planes, Error>,
+    ) -> Result<(), Error> {
+        for step in steps {
+            match self.geometry.step(step) {
+                Step::Push(source) => {
+                    let planes = fetch(source)?;
+                    push_with_drain(state, &planes)?;
+                },
+                Step::Flush => {
+                    flush_into_buffer(state)?;
+                },
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn fetch_all(
+    indices: &[usize],
+    fetch: &impl Fn(usize) -> Result<Planes, Error>,
+) -> Result<Vec<Planes>, Error> {
+    indices.iter().map(|&index| fetch(index)).collect()
+}
+
+/// Pushes one frame, first receiving one output into the buffer when the queue is full.
+fn push_with_drain(state: &mut State, planes: &Planes) -> Result<(), Error> {
+    let first_attempt = state.denoiser.push(planes);
+    if push_needs_retry(first_attempt)? {
+        receive_one(state)?;
+        state.denoiser.push(planes)?;
+    }
+
+    state.planner.pushed();
+    Ok(())
+}
+
+/// Receives the oldest in-flight output into the buffer.
+fn receive_one(state: &mut State) -> Result<(), Error> {
+    let index = state
+        .planner
+        .received()
+        .ok_or_else(|| anyhow!("no output is in flight to receive"))?;
+
+    receive_output(state, index)
+}
+
+/// Receives every in-flight output into the buffer.
+///
+/// A readback left in flight could be collected by a request on another thread, whose GPU stream has no
+/// ordering against the one that started it. Receiving everything keeps each readback inside the call
+/// that began it.
+fn receive_all(state: &mut State) -> Result<(), Error> {
+    while let Some(index) = state.planner.received() {
+        receive_output(state, index)?;
+    }
+
+    Ok(())
+}
+
+fn receive_output(state: &mut State, index: usize) -> Result<(), Error> {
+    let received = state.denoiser.recv()?;
+    let denoised = received.ok_or_else(|| anyhow!("the stream yielded nothing for output {index}"))?;
+    state.buffer.insert(index, denoised);
+    Ok(())
+}
+
+/// Flushes the stream's in-flight and tail outputs into the buffer. The stream ends.
+fn flush_into_buffer(state: &mut State) -> Result<(), Error> {
+    let mut outputs = Vec::new();
+    state.denoiser.flush(|planes| outputs.push(planes))?;
+
+    let indices = state.planner.flushed();
+    if outputs.len() != indices.len() {
+        bail!(
+            "the clip's final flush produced {} frames, expected {}",
+            outputs.len(),
+            indices.len()
+        );
+    }
+
+    for (index, denoised) in indices.zip(outputs) {
+        state.buffer.insert(index, denoised);
+    }
+
+    Ok(())
+}

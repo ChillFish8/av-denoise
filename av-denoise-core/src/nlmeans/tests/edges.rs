@@ -27,7 +27,6 @@ fn shifted_denoiser(client: &Client) -> NlmDenoiser {
     let params = edge_params();
     let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
     denoiser.set_shifted_edges(true);
-    denoiser.set_luma_noise_fields(true);
     denoiser
 }
 
@@ -98,7 +97,6 @@ fn centre_zero_reads_its_own_sample_against_the_next_frame() {
         from_previous[0]
     );
     assert_ne!(from_next, spatial, "fell back to spatial");
-    assert!(at_zero.current_noise_curve().is_some());
 }
 
 #[test]
@@ -112,7 +110,6 @@ fn centre_zero_falls_back_when_every_reading_ahead_is_rejected() {
     let temporal_only = denoiser.current_sigmas_temporal_only();
     let low_unboosted = denoiser.current_sigmas_low_unboosted();
     assert_eq!(temporal_only, low_unboosted);
-    assert!(denoiser.current_noise_curve().is_none());
 }
 
 #[test]

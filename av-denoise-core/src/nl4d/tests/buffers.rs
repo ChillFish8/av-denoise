@@ -19,7 +19,7 @@ use crate::nlmeans::mirror::MirroredBuffer;
 use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
-use crate::noise::{DerivedValues, NOISE_CHANNELS, NOISE_CURVE_BINS, NoiseSnapshot, SIGMA_FLOOR};
+use crate::noise::{DerivedValues, NOISE_CHANNELS, NoiseSnapshot, SIGMA_FLOOR};
 
 const SIZE: u32 = 64;
 /// Ten frames run as centres while the stream is pushed, after the noise look-ahead fills.
@@ -93,8 +93,8 @@ fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot
     }
 }
 
-/// The derived values the fold's formulas give for the chains and curve of `snapshot`, with a
-/// scene reading's sigma in place of the luma chains.
+/// The derived values the fold's formulas give for the chains of `snapshot`, with a scene
+/// reading's sigma in place of the luma chains.
 fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> DerivedValues {
     let (_, _, channel_mode) = front.frame_shape();
     let channels = channel_mode.count() as usize;
@@ -110,39 +110,9 @@ fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> Derived
     coefficients.derive_host(&replaced, channels, consumer)
 }
 
-/// Runs the ramp clip and checks the derived curve flag against `expected` and against the rules
-/// the fold applies to the GPU chains.
-fn assert_curve_flag(channels: ChannelMode, noise_map: bool, expected: bool) {
-    let frames = ramp_clip(channels.count());
-    let params = ramp_params(channels, noise_map, 1.0);
-    let denoiser = run_frames(params, RAMP_WIDTH, RAMP_HEIGHT, &frames);
-    let derived = read_derived(&denoiser);
-    let snapshot = gpu_snapshot(&denoiser);
-    let front = denoiser.front_for_test();
-    let rules = derived_from_chains(front, &snapshot);
-
-    let actual = derived.curve_valid;
-    let fold_rules = rules.curve_valid;
-    assert_eq!(actual, expected);
-    assert_eq!(actual, fold_rules);
-}
-
 fn read_words<T: CubeElement>(mirror: &MirroredBuffer) -> Vec<T> {
     let handle = mirror.handle().clone();
     read_handle(handle)
-}
-
-#[test]
-fn a_pinned_sigma_binds_a_zero_curve() {
-    let params = static_clip_params(1);
-    let denoiser = run_stream(params, STREAM_FRAMES);
-    let front = denoiser.front_for_test();
-
-    let curve_handle = front.noise_curve_handle();
-    let curve: Vec<f32> = read_handle(curve_handle);
-    let zero_curve = vec![0.0f32; NOISE_CURVE_BINS];
-
-    assert_eq!(curve, zero_curve);
 }
 
 #[test]
@@ -175,7 +145,7 @@ fn the_derived_buffer_follows_the_gpu_chains() {
     for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
         let frames = ramp_clip(channels.count());
         let mut sampled = 0;
-        let params = ramp_params(channels, true, 1.0);
+        let params = ramp_params(channels, 1.0);
         let client = make_client();
         let mut denoiser = Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("valid params");
 
@@ -210,10 +180,7 @@ fn the_derived_buffer_follows_the_gpu_chains() {
             let structure_matches = gap.structure_matches;
             let derived_gap = gap.derived;
 
-            assert!(
-                structure_matches,
-                "{channels:?} submit {submit}: flags or map mode"
-            );
+            assert!(structure_matches, "{channels:?} submit {submit}: chains differ");
             assert!(
                 derived_gap <= MAX_RELATIVE,
                 "{channels:?} submit {submit}: derived values are {derived_gap:e} apart"
@@ -222,56 +189,6 @@ fn the_derived_buffer_follows_the_gpu_chains() {
 
         assert!(sampled > 0, "{channels:?}: a submit folds a temporal sample");
     }
-}
-
-#[test]
-fn the_curve_buffer_holds_the_gpu_curve() {
-    let frames = ramp_clip(1);
-    let params = ramp_params(ChannelMode::Luma, true, 1.0);
-    let client = make_client();
-    let mut denoiser = Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("valid params");
-    let mut curve_submits = 0;
-
-    for frame in &frames {
-        denoiser.push_frame(frame);
-        denoiser.denoise().expect("denoise");
-
-        // No pass, and so no fold, runs until the noise look-ahead has filled the ring.
-        if !denoiser.front_for_test().window_ready() {
-            continue;
-        }
-
-        let snapshot = gpu_snapshot(&denoiser);
-        let front = denoiser.front_for_test();
-        let curve_handle = front.noise_curve_handle();
-        let words: Vec<f32> = read_handle(curve_handle);
-
-        let expected = match snapshot.curve {
-            Some((ratios, _)) if snapshot.derived.curve_valid => {
-                curve_submits += 1;
-                ratios.to_vec()
-            },
-            _ => vec![0.0f32; NOISE_CURVE_BINS],
-        };
-        assert_eq!(words, expected);
-    }
-
-    assert!(curve_submits > 0, "the ramp clip forms a curve");
-}
-
-#[test]
-fn a_luma_front_with_the_noise_map_applies_the_curve() {
-    assert_curve_flag(ChannelMode::Luma, true, true);
-}
-
-#[test]
-fn a_luma_front_without_the_noise_map_skips_the_curve() {
-    assert_curve_flag(ChannelMode::Luma, false, false);
-}
-
-#[test]
-fn a_chroma_front_skips_the_curve() {
-    assert_curve_flag(ChannelMode::Chroma, true, false);
 }
 
 #[test]

@@ -26,7 +26,6 @@ const RHOS: [f32; 3] = [0.0, 0.3, 0.65];
 const STARTING_VALUES: DerivedValues = DerivedValues {
     sigma: [0.0; 2],
     weight_scale: 0.0,
-    curve_valid: false,
     h2_inv_norm: 0.0,
     pilot_h2_inv_norm: 0.0,
     noise_offset: 0.5,
@@ -49,10 +48,7 @@ fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
 }
 
 fn settings(radius: u32, coefficients: DerivedCoefficients) -> NoiseSettings {
-    let reading = ReadingSettings {
-        luma_fields: true,
-        ..ReadingSettings::default()
-    };
+    let reading = ReadingSettings::default();
     let fold = FoldSettings {
         sigma_scale: 1.0,
         consumer: CONSUMER,
@@ -64,7 +60,7 @@ fn settings(radius: u32, coefficients: DerivedCoefficients) -> NoiseSettings {
     NoiseSettings { reading, fold }
 }
 
-/// A reading with a sample of correlation `rho` and no curve.
+/// A reading with a sample of correlation `rho`.
 fn sampled_reading(rho: f32) -> ReadingRecord {
     let sample = TemporalNoiseSample {
         valid: valid_channels(1),
@@ -78,8 +74,6 @@ fn sampled_reading(rho: f32) -> ReadingRecord {
         immerkaer_low: [1.0 / 255.0, 0.0],
         sample: Some(sample),
         accepted: 40,
-        curve: None,
-        populated_bins: 0,
     }
 }
 

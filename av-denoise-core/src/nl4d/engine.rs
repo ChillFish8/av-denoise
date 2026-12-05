@@ -224,13 +224,13 @@ impl Nl4d {
     /// Whether an engine built from `options` reads the block means of each frame's colour.
     ///
     /// They give a scene reading its cell colours, and pool the grain into colour cells. Pooling
-    /// needs the noise measured, from residuals against a neighbour frame, and a gain to apply.
-    /// Luma takes colour gains only with the noise map, chroma always.
+    /// needs the noise measured, from residuals against a neighbour frame, and a reader. Chroma
+    /// reads the colour gains, and luma pools only for the grain data.
     pub fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let front_params = nlm_params(options, channels);
         let lookahead = lookahead_depth_for(&front_params);
-        let gains_apply = options.noise_map || channels == ChannelMode::Chroma;
-        let pools = lookahead > 0 && options.temporal_radius >= 1 && gains_apply;
+        let colour_read = options.grain_data || channels == ChannelMode::Chroma;
+        let pools = lookahead > 0 && options.temporal_radius >= 1 && colour_read;
 
         pools || reads_scene(&front_params)
     }
@@ -408,7 +408,7 @@ impl FramePass for Nl4d {
         let scene_source = source.clone();
         self.inner.front.read_scene_colour(scene_source);
 
-        if !self.inner.colour_gains {
+        if !self.inner.pools_colour {
             return;
         }
 

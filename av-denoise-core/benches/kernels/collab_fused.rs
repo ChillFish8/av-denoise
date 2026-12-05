@@ -17,7 +17,7 @@ use av_denoise_core::bench_api::tune_sites::{
     CollabValues,
     CollabVariant,
 };
-use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS, NOISE_CURVE_BINS};
+use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS};
 use av_denoise_core::tune::{DeviceLimits, SiteCandidate, VariantSite, fit_candidates};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -55,8 +55,6 @@ pub struct CollabFusedBench {
     pub channels: u32,
     pub channel_name: &'static str,
     pub split_mv: bool,
-    /// Launches with a stepped noise curve and the curve flag set.
-    pub noise_curve: bool,
     /// Launches with the colour gains on, over hashed gain tables and block means.
     pub colour: bool,
     /// Launches with the pooled threshold on.
@@ -81,7 +79,6 @@ pub fn fitted_variants(client: &Client, channels: u32, channel_name: &'static st
         channels,
         channel_name,
         split_mv: false,
-        noise_curve: false,
         colour: false,
         pooled: false,
         candidate: CollabVariant::BASELINE,
@@ -96,13 +93,6 @@ pub fn fitted_variants(client: &Client, channels: u32, channel_name: &'static st
 
 /// The luma pool ratio at the default lambda. The kernel's cost does not depend on its value.
 const POOL_RATIO: f32 = 2.2 / 3.78;
-
-/// A curve that doubles the luma threshold in the darker half and halves it in the brighter one.
-fn stepped_curve() -> [f32; NOISE_CURVE_BINS] {
-    let mut curve = [2.0f32; NOISE_CURVE_BINS];
-    curve[NOISE_CURVE_BINS / 2..].fill(0.5);
-    curve
-}
 
 /// `count` hashed values spread between `-spread` and `spread`.
 fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
@@ -139,8 +129,6 @@ pub struct CollabFusedInput {
     pub wsum: Handle,
     pub group_weight: Handle,
     pub ring_len: usize,
-    /// The noise curve, all zeros unless the arm runs one.
-    pub noise_curve: Handle,
     /// One hashed log gain table per channel.
     pub colour_gains: Handle,
     /// Hashed block means over the frame.
@@ -178,7 +166,6 @@ impl CollabFusedBench {
             neighbour_slots: args.neighbour_slots.clone(),
             neighbour_slots_len: NEIGHBOUR_SLOTS.len(),
             noise: args.noise.clone(),
-            noise_curve: args.noise_curve.clone(),
             colour_gains: args.colour_gains.clone(),
             colour_gains_len: colour_gain_words(self.channels),
             colour_means: args.colour_means.clone(),
@@ -285,7 +272,6 @@ impl Benchmark for CollabFusedBench {
         let derived = DerivedValues {
             sigma,
             weight_scale: group_weight_scale,
-            curve_valid: self.noise_curve,
             ..DerivedValues::default()
         };
         let noise_words = derived.to_words();
@@ -305,13 +291,6 @@ impl Benchmark for CollabFusedBench {
         let wsum = self.client.empty(wsum_len * size_of::<i32>());
         let refs = ref_count(WIDTH, HEIGHT);
         let group_weight = self.client.empty(refs * size_of::<f32>());
-        let curve_host = if self.noise_curve {
-            stepped_curve()
-        } else {
-            [0.0f32; NOISE_CURVE_BINS]
-        };
-        let curve_bytes = f32::as_bytes(&curve_host);
-        let noise_curve = self.client.create_from_slice(curve_bytes);
 
         let gains_host = hashed_values(colour_gain_words(self.channels), 0.5);
         let gains_bytes = f32::as_bytes(&gains_host);
@@ -333,7 +312,6 @@ impl Benchmark for CollabFusedBench {
             wsum,
             group_weight,
             ring_len: ring_data.len(),
-            noise_curve,
             colour_gains,
             colour_means,
             noise_map,
@@ -351,12 +329,11 @@ impl Benchmark for CollabFusedBench {
 
     fn name(&self) -> String {
         let field = if self.split_mv { "_split_mv" } else { "" };
-        let curve = if self.noise_curve { "_noise_curve" } else { "" };
         let colour = if self.colour { "_colour" } else { "" };
         let pool = if self.pooled { "_pooled" } else { "" };
 
         format!(
-            "{}/{}/1080p_{}{field}{curve}{colour}{pool}",
+            "{}/{}/1080p_{}{field}{colour}{pool}",
             CollabVariant::SITE,
             self.candidate.name(),
             self.channel_name,

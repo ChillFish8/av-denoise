@@ -3,7 +3,6 @@ mod cell_map;
 mod channel_sigma;
 mod colour;
 mod corpus;
-mod noise_curve;
 mod pooled;
 mod recorded;
 mod spectrum;
@@ -27,7 +26,7 @@ use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_scaled_buffer, collab_spectrum_buffer};
-use crate::noise::{DERIVED_WORDS, DerivedValues, NOISE_CURVE_BINS, SPECTRUM_FACTORS};
+use crate::noise::{DERIVED_WORDS, DerivedValues, SPECTRUM_FACTORS};
 use crate::tune::SiteCandidate;
 
 /// The spatial search radius most runs use.
@@ -102,8 +101,6 @@ pub(super) struct Setup {
     pub(super) profile_override: Option<[f32; 8]>,
     /// The aggregation window's beta. `0.0` is uniform aggregation.
     pub(super) kaiser_beta: f32,
-    /// The frame's noise curve. `None` launches with `curve_valid = 0` and a zeroed buffer.
-    pub(super) noise_curve: Option<[f32; NOISE_CURVE_BINS]>,
     /// The pooled threshold's ratio to lambda. `None` launches the plain per-coefficient test.
     pub(super) pooled: Option<f32>,
     /// The channels the ring interleaves per pixel.
@@ -168,7 +165,6 @@ impl Setup {
             rho: 0.0,
             profile_override: None,
             kaiser_beta: 0.0,
-            noise_curve: None,
             pooled: None,
             channel_mode: ChannelMode::Luma,
             f16_search: false,
@@ -350,6 +346,19 @@ pub(super) fn assert_matches_recorded(label: &str, got: &Aggregated, want: &Dige
     }
 }
 
+pub(super) fn assert_identical(label: &str, got: &Aggregated, want: &Aggregated) {
+    assert_eq!(
+        got.group_weight, want.group_weight,
+        "{label}: group weights differ"
+    );
+    assert_eq!(got.accum, want.accum, "{label}: accumulated values differ");
+    assert_eq!(got.wsum, want.wsum, "{label}: weight sums differ");
+    assert!(
+        want.group_weight.iter().any(|weight| *weight > 0.0),
+        "{label}: nothing aggregated, so agreeing proves nothing",
+    );
+}
+
 /// The device-side buffers one launch needs.
 pub(super) struct Buffers {
     client: Client,
@@ -359,7 +368,6 @@ pub(super) struct Buffers {
     confidence: Handle,
     neighbour_slots: Handle,
     noise: Handle,
-    curve: Handle,
     colour_gains: Handle,
     colour_gains_len: usize,
     colour_means: Handle,
@@ -399,7 +407,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let noise_values = CollabNoise {
         sigma: &sigma,
         weight_scale: scale,
-        curve_valid: setup.noise_curve.is_some(),
     };
     let unit_spectrum = DerivedValues::default().spectrum;
     let spectrum = setup.spectrum.unwrap_or(unit_spectrum);
@@ -408,7 +415,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         Some(sigma_scale) => collab_scaled_buffer(&client, noise_values, &spectrum, sigma_scale),
         None => collab_spectrum_buffer(&client, noise_values, &spectrum),
     };
-    let curve = setup.noise_curve.unwrap_or([0.0f32; NOISE_CURVE_BINS]);
 
     let kaiser = kaiser_window(setup.kaiser_beta);
     // Zeroed here rather than by `collab_zero_accum`, since the scatter is the only writer in these runs.
@@ -419,7 +425,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let mv_bytes = i32::as_bytes(&setup.mv_field);
     let conf_bytes = f32::as_bytes(&setup.confidence);
     let slots_bytes = u32::as_bytes(&setup.neighbour_slots);
-    let curve_bytes = f32::as_bytes(&curve);
     let profile_bytes = f32::as_bytes(&profile);
     let kaiser_bytes = f32::as_bytes(&kaiser);
     let accum_bytes = i32::as_bytes(&zeroed_accum);
@@ -428,7 +433,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let mv_field = client.create_from_slice(mv_bytes);
     let confidence = client.create_from_slice(conf_bytes);
     let neighbour_slots = client.create_from_slice(slots_bytes);
-    let curve = client.create_from_slice(curve_bytes);
     let dct_profile = client.create_from_slice(profile_bytes);
     let kaiser = client.create_from_slice(kaiser_bytes);
     let accum = client.create_from_slice(accum_bytes);
@@ -472,7 +476,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         confidence,
         neighbour_slots,
         noise,
-        curve,
         colour_gains,
         colour_gains_len: colour_gains_host.len(),
         colour_means,
@@ -583,7 +586,6 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             BufferArg::from_raw_parts(handles.confidence.clone(), setup.confidence.len()),
             BufferArg::from_raw_parts(handles.neighbour_slots.clone(), setup.neighbour_slots.len()),
             BufferArg::from_raw_parts(handles.noise.clone(), DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(handles.curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(handles.colour_gains.clone(), handles.colour_gains_len),
             BufferArg::from_raw_parts(handles.colour_means.clone(), handles.colour_means_len),
             BufferArg::from_raw_parts(handles.noise_map.clone(), handles.noise_map_len),

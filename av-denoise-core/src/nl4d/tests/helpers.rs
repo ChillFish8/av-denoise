@@ -48,10 +48,7 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         c_min: C_MIN,
         // The shipped default, so these run the aggregation a real caller gets.
         kaiser_beta: 2.0,
-        // None has an effect here, since sigma is pinned.
-        noise_map: true,
         frame_spectrum: true,
-        texture_guard: true,
         // Off, so the pipeline tests keep the per-coefficient kernel their expectations were
         // recorded against.
         pooled_threshold: false,
@@ -338,7 +335,7 @@ pub(super) fn ramp_clip(channels: u32) -> Vec<Vec<f32>> {
     frames
 }
 
-pub(super) fn ramp_params(channels: ChannelMode, noise_map: bool, sigma_scale: f32) -> Nl4dParams {
+pub(super) fn ramp_params(channels: ChannelMode, sigma_scale: f32) -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let hq = HqParams {
         sigma_scale,
@@ -351,9 +348,5 @@ pub(super) fn ramp_params(channels: ChannelMode, noise_map: bool, sigma_scale: f
         ..defaults.nlm
     };
 
-    Nl4dParams {
-        nlm,
-        noise_map,
-        ..defaults
-    }
+    Nl4dParams { nlm, ..defaults }
 }

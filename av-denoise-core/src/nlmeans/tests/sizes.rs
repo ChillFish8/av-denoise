@@ -55,8 +55,7 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
         denoiser.set_shared_motion(motion);
     }
 
-    // The sizes count the curve batch and the spectrum, which only these settings allocate.
-    denoiser.set_luma_noise_fields(true);
+    // The sizes count the spectrum, which only this setting allocates.
     denoiser.set_frame_spectrum(true);
 
     let noise = denoiser.measured_noise();

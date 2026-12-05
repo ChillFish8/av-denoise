@@ -1,6 +1,5 @@
 mod colour;
 mod colour_fit;
-mod curve;
 mod derive;
 mod history;
 mod sample;
@@ -16,7 +15,9 @@ pub use self::colour::{
     noise_colour_means,
     noise_colour_window,
 };
-pub(crate) use self::colour_fit::{colour_gain, colour_gain_pair};
+pub(crate) use self::colour_fit::colour_gain_pair;
+#[cfg(test)]
+pub(crate) use self::colour_fit::colour_table_value;
 pub use self::colour_fit::{
     noise_colour_fit_base,
     noise_colour_fit_ceilings,
@@ -24,7 +25,6 @@ pub use self::colour_fit::{
     noise_colour_fit_kernel,
     noise_colour_fit_table,
 };
-pub use self::curve::noise_curve_bins;
 pub use self::history::noise_record;
 pub use self::sample::{noise_block_accept, noise_block_derive, noise_sample_finish};
 pub(crate) use self::select::{key_value, order_key};

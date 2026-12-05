@@ -1,8 +1,6 @@
 mod colour;
 mod colour_fit;
-mod colour_normaliser;
 mod correlation;
-mod curve;
 mod cut_gate;
 mod fold;
 mod fold_frames;
@@ -27,7 +25,6 @@ use cubecl::server::Handle;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::temporal::temporal_stats_slot_view;
 use super::{
-    DERIVED_CURVE_VALID,
     DERIVED_NOISE_OFFSET,
     DERIVED_SIGMA,
     DERIVED_SIGMA_SCALE,
@@ -68,7 +65,6 @@ pub(crate) struct CollabNoise<'a> {
     /// One sigma per live channel.
     pub(crate) sigma: &'a [f32],
     pub(crate) weight_scale: f32,
-    pub(crate) curve_valid: bool,
 }
 
 /// A derived buffer holding `noise` in the words the collab filter reads, with every band factor
@@ -120,7 +116,6 @@ fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize])
     words[sigma_start..sigma_end].copy_from_slice(noise.sigma);
 
     words[DERIVED_WEIGHT_SCALE as usize] = noise.weight_scale;
-    words[DERIVED_CURVE_VALID as usize] = if noise.curve_valid { 1.0 } else { 0.0 };
 
     words
 }

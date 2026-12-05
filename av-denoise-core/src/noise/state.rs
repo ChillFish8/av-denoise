@@ -10,19 +10,16 @@ use cubecl::server::Handle;
 pub(crate) use self::tests::SlotStats;
 use super::NOISE_CHANNELS;
 use super::colour::ColourMeasure;
-use super::curve::{MIN_QUARTERS_PER_BIN, NOISE_CURVE_BINS};
 use super::derived::DerivedValues;
 use super::fold::{FoldSettings, NoiseSettings, OffsetTables, STATE_WORDS, fold_words};
 use super::history::{ReadingHistory, history_capacity};
 use super::kernels::{SPECTRUM_CELL_WORDS, spectrum_cells};
 use super::reading::{
-    CURVE_TAGS,
     IMMERKAER_SPATIAL_TAGS,
     READING_WORDS,
     SPECTRUM_QUERIES,
     SPECTRUM_QUERY,
     SPECTRUM_TAGS,
-    curve_queries,
     immerkaer_queries,
     immerkaer_tags,
     sample_queries,
@@ -30,12 +27,7 @@ use super::reading::{
 };
 use super::select::{SelectBatch, histogram_len};
 use super::spatial::{IMMERKAER_LANES, RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
-use super::temporal::{
-    TEMPORAL_QUARTERS,
-    min_static_blocks,
-    temporal_stats_blocks,
-    temporal_stats_buf_bytes,
-};
+use super::temporal::{min_static_blocks, temporal_stats_blocks, temporal_stats_buf_bytes};
 use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 
@@ -69,17 +61,10 @@ pub(crate) const BLOCK_FIELDS: u32 = BLOCK_VALUE_PAIRS + 1;
 ///
 /// Each run holds one lane per block, and run `r` starts at lane `r * blocks`.
 pub(crate) const SAMPLE_RUN_RHO: u32 = NOISE_CHANNELS;
-/// The sample batch's first run of quarter sigma lanes.
-///
-/// The quarters fill [TEMPORAL_QUARTERS](crate::noise::temporal::TEMPORAL_QUARTERS) runs, with each
-/// block's quarters side by side.
-pub(crate) const SAMPLE_RUN_QUARTERS: u32 = SAMPLE_RUN_RHO + 1;
 /// The sample batch's run of channel 0's accepted flag lanes.
 ///
 /// Channel `c`'s run is `c` past it.
-pub(crate) const SAMPLE_RUN_ACCEPTED: u32 = SAMPLE_RUN_QUARTERS + TEMPORAL_QUARTERS;
-/// The curve batch's lanes per block, one per static quarter.
-pub(crate) const CURVE_LANES_PER_BLOCK: u32 = TEMPORAL_QUARTERS;
+pub(crate) const SAMPLE_RUN_ACCEPTED: u32 = SAMPLE_RUN_RHO + 1;
 /// The block flag of a block whose channel 0 mean residual passes the static gate.
 pub(crate) const BLOCK_CANDIDATE: u32 = 1;
 /// The block flag of a block channel 0 accepts as static noise.
@@ -100,8 +85,6 @@ pub(crate) const fn sample_lanes_per_block(channels: u32) -> u32 {
 /// What one slot's reading measures.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ReadingSettings {
-    /// Whether the stats carry the luma quarter fields the curve reads.
-    pub luma_fields: bool,
     /// Whether a luma state reads the band rms of each frame's flattest cells.
     pub frame_spectrum: bool,
 }
@@ -114,8 +97,6 @@ pub(crate) struct NoiseState {
     pub(super) settings: NoiseSettings,
     /// The [DERIVED_WORDS](crate::noise::derived::DERIVED_WORDS) values every consumer reads.
     pub(super) derived: Handle,
-    /// The current curve's ratios when the consumer applies it, else zeros.
-    pub(super) curve_ratios: Handle,
     /// The NLM offset tables, when the fold settings ask for them.
     pub(super) offset_tables: Option<OffsetTables>,
     /// The fixed derived values last uploaded, which host-built offset tables follow.
@@ -142,17 +123,13 @@ pub(super) struct Measurement {
     pub(super) immerkaer_batch: SelectBatch,
     /// The per-block scratch and the sample batch, when temporal stats are measured.
     pub(super) sample: Option<SampleScratch>,
-    /// Each flat, unclipped static quarter's sigma tagged with its luma bin, when temporal stats
-    /// and the luma quarter fields are measured.
-    pub(super) curve: Option<SelectBatch>,
     /// The per-cell energies and the spectrum batch, on a luma state with the frame spectrum on.
     pub(super) spectrum: Option<SpectrumScratch>,
     /// The fewest accepted blocks a sample needs to reach the static fraction.
     pub(super) min_accepted: u32,
     /// The [FOLD_WORDS](crate::noise::fold::FOLD_WORDS) settings the fold reads.
     pub(super) fold_settings: Handle,
-    /// The [STATE_WORDS](crate::noise::fold::STATE_WORDS) chains, rho and curve the last fold
-    /// wrote.
+    /// The [STATE_WORDS](crate::noise::fold::STATE_WORDS) chains and rho the last fold wrote.
     pub(super) fold_state: Handle,
     /// The readings of the latest stream frames, which every fold reads its window from.
     pub(super) history: ReadingHistory,
@@ -166,8 +143,7 @@ pub(super) struct SampleScratch {
     pub(super) block_values: Handle,
     /// One flag word per block.
     pub(super) block_flags: Handle,
-    /// Each block's kept sigma and accepted flag per channel, plus its correlation and static
-    /// quarter sigmas.
+    /// Each block's kept sigma and accepted flag per channel, plus its correlation.
     pub(super) batch: SelectBatch,
 }
 
@@ -195,7 +171,7 @@ impl NoiseState {
         state
     }
 
-    /// A state that measures nothing and holds `derived` and a curve of zeros.
+    /// A state that measures nothing and holds `derived`.
     ///
     /// With `offset_tables` it also holds the offset tables of that search radius, built from
     /// `derived` at a rho of 0. Every queue is a no-op, and a snapshot holds `derived` with no
@@ -221,16 +197,11 @@ impl NoiseState {
         let derived_bytes = f32::as_bytes(&derived_words);
         let derived = client.create_from_slice(derived_bytes);
 
-        let curve_zeros = [0.0f32; NOISE_CURVE_BINS];
-        let curve_bytes = f32::as_bytes(&curve_zeros);
-        let curve_ratios = client.create_from_slice(curve_bytes);
-
         Self {
             client: client.clone(),
             shape,
             settings,
             derived,
-            curve_ratios,
             offset_tables: tables,
             fixed_values,
             measurement: None,
@@ -289,7 +260,7 @@ impl NoiseState {
     /// Replaces the settings before the first queued slot.
     ///
     /// A new offset table radius rebuilds the tables from the last fixed derived values. A measured
-    /// state allocates or drops the curve batch to match, and rewrites the fold settings.
+    /// state allocates or drops the spectrum buffers to match, and rewrites the fold settings.
     pub(crate) fn set_settings(&mut self, settings: NoiseSettings) {
         let radius = settings.fold.offset_tables;
         let table_radius = self.offset_tables.as_ref().map(|tables| tables.radius);
@@ -309,17 +280,6 @@ impl NoiseState {
         };
 
         let reading = settings.reading;
-        let has_curve = measurement.curve.is_some();
-        let wants_curve = shape.temporal && reading.luma_fields;
-
-        if wants_curve && !has_curve {
-            measurement.curve = curve_batch(&client, shape, reading);
-        }
-
-        if !wants_curve {
-            measurement.curve = None;
-        }
-
         let has_spectrum = measurement.spectrum.is_some();
         let wants_spectrum = measures_spectrum(shape, reading);
 
@@ -337,11 +297,6 @@ impl NoiseState {
     /// The derived values every consumer reads.
     pub(crate) fn derived(&self) -> &Handle {
         &self.derived
-    }
-
-    /// The current curve's ratios when the consumer applies it, else zeros.
-    pub(crate) fn curve(&self) -> &Handle {
-        &self.curve_ratios
     }
 
     /// The main pass's noise-floor table, one entry per search candidate, `None` without tables.
@@ -395,7 +350,6 @@ fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettin
     let reading = settings.reading;
     let immerkaer_batch = immerkaer_batch(client, shape);
     let sample = shape.temporal.then(|| sample_scratch(client, shape));
-    let curve = curve_batch(client, shape, reading);
     let spectrum = spectrum_scratch(client, shape, reading);
     let blocks = block_count(shape);
     let min_accepted = min_static_blocks(blocks);
@@ -416,7 +370,6 @@ fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettin
         readings,
         immerkaer_batch,
         sample,
-        curve,
         spectrum,
         min_accepted,
         fold_settings,
@@ -493,12 +446,6 @@ const SAMPLE_BATCH: BatchNames = BatchNames {
     histogram: "noise sample histogram",
 };
 
-const CURVE_BATCH: BatchNames = BatchNames {
-    keys: "noise curve keys",
-    tags: "noise curve tags",
-    histogram: "noise curve histogram",
-};
-
 const SPECTRUM_BATCH: BatchNames = BatchNames {
     keys: "noise spectrum keys",
     tags: "noise spectrum tags",
@@ -515,8 +462,7 @@ const HISTORY_RESULTS: &str = "noise history results";
 
 /// The element count of every reading and stream buffer a noise state for `shape` holds.
 ///
-/// The curve batch is counted whenever temporal stats are measured, and the spectrum buffers on a
-/// luma state, which is the most any settings allocate.
+/// The spectrum buffers are counted on a luma state, which is the most any settings allocate.
 pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
     let frames = u64::from(shape.frames);
     let block_total = block_count(shape);
@@ -554,10 +500,6 @@ pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
             sample_tags,
             sample_queries,
         );
-
-        let curve_len = blocks.checked_mul(u64::from(CURVE_LANES_PER_BLOCK));
-        let curve_queries = curve_queries().len() as u32;
-        push_batch_sizes(&mut buffers, &CURVE_BATCH, curve_len, CURVE_TAGS, curve_queries);
     }
 
     if shape.channels == 1 {
@@ -620,23 +562,6 @@ fn sample_scratch(client: &Client, shape: NoiseShape) -> SampleScratch {
         block_flags: client.empty(flags_bytes),
         batch,
     }
-}
-
-/// The curve batch of [CURVE_LANES_PER_BLOCK] quarter lanes per block, with temporal stats and the
-/// luma quarter fields.
-fn curve_batch(client: &Client, shape: NoiseShape, settings: ReadingSettings) -> Option<SelectBatch> {
-    if !shape.temporal || !settings.luma_fields {
-        return None;
-    }
-
-    let blocks = block_count(shape);
-    let min_count = MIN_QUARTERS_PER_BIN as u32;
-    let min_counts = vec![min_count; CURVE_TAGS as usize];
-    let queries = curve_queries();
-    let len = CURVE_LANES_PER_BLOCK * blocks;
-    let batch = SelectBatch::new(client, len, &min_counts, &queries);
-
-    Some(batch)
 }
 
 /// Whether a state for `shape` built with `settings` reads the band rms, which only a luma plane
