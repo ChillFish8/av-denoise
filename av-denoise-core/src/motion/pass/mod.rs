@@ -4,6 +4,7 @@ pub(crate) mod kernels;
 pub(crate) mod params;
 pub(crate) mod ring;
 pub(crate) mod search;
+pub(crate) mod stats;
 
 #[cfg(test)]
 mod tests;

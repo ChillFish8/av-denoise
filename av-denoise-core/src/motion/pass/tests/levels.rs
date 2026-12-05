@@ -20,12 +20,12 @@ struct LevelRun {
     costs: Vec<f32>,
 }
 
-fn upload(client: &Client, samples: &[f32]) -> Handle {
+pub(super) fn upload(client: &Client, samples: &[f32]) -> Handle {
     let bytes = f32::as_bytes(samples);
     client.create_from_slice(bytes)
 }
 
-fn read_f32(client: &Client, handle: &Handle) -> Vec<f32> {
+pub(super) fn read_f32(client: &Client, handle: &Handle) -> Vec<f32> {
     let bytes = client.read_one(handle.clone()).expect("readback failed");
     f32::from_bytes(&bytes).to_vec()
 }
@@ -36,7 +36,7 @@ fn read_i32(client: &Client, handle: &Handle) -> Vec<i32> {
 }
 
 /// A model the search must never read, so a wrong camera index shows.
-const JUNK_CAMERA: Affine = [0.5, 0.3, -0.2, 1.7, 40.0, -33.0];
+pub(super) const JUNK_CAMERA: Affine = [0.5, 0.3, -0.2, 1.7, 40.0, -33.0];
 
 /// How far the stats' full `v` and `area` sit from the quick ones, so reading the wrong words shows.
 const FULL_STATS_FACTOR: f32 = 10.0;
@@ -61,7 +61,13 @@ fn stats_words(v: f32, area: f32) -> Vec<u32> {
 }
 
 /// Builds the level's guide of a plane on the GPU.
-fn gpu_guide(client: &Client, plane: &Handle, width: u32, height: u32, level: &LevelSpec) -> (Handle, Plane) {
+pub(super) fn gpu_guide(
+    client: &Client,
+    plane: &Handle,
+    width: u32,
+    height: u32,
+    level: &LevelSpec,
+) -> (Handle, Plane) {
     let guide = LevelGuide::new(client, level);
     let plane_len = (width * height) as usize;
     let scratch = client.empty(plane_len * size_of::<f32>());

@@ -27,9 +27,9 @@ const MAX_STARTS: u32 = 4;
 
 /// A whole-pixel motion vector.
 #[derive(CubeType, Clone, Copy)]
-struct LevelVector {
-    dx: i32,
-    dy: i32,
+pub(crate) struct LevelVector {
+    pub dx: i32,
+    pub dy: i32,
 }
 
 /// Searches one level's guide for each block's motion toward the neighbour.
@@ -226,7 +226,7 @@ pub fn pass_level_search(
 
 /// Clamps `value` to a position between 0 and `limit - 1`.
 #[cube]
-fn clamp_position(value: i32, limit: u32) -> u32 {
+pub(crate) fn clamp_position(value: i32, limit: u32) -> u32 {
     let last = limit as i32 - 1;
     let capped = i32::min(value, last);
     let clamped = i32::max(capped, 0);
@@ -237,7 +237,7 @@ fn clamp_position(value: i32, limit: u32) -> u32 {
 /// Loads the block at `(origin_x, origin_y)` of `plane` into `samples` in row order, clamped to
 /// the plane.
 #[cube]
-fn stage_block(
+pub(crate) fn stage_block(
     plane: &[f32],
     samples: &mut Shared<[f32]>,
     origin_x: i32,
@@ -302,7 +302,7 @@ fn deviation_weight(
 
 /// The camera's motion at the block centre, rounded and capped to the frame.
 #[cube]
-fn camera_vector(
+pub(crate) fn camera_vector(
     camera: &[f32],
     camera_index: u32,
     block_x: u32,
@@ -403,7 +403,7 @@ fn median_of_nine(values: &Array<i32>) -> i32 {
 /// The SSD between the staged block and the `plane` block at `(origin_x, origin_y)`, clamped to
 /// the plane and summed in row order.
 #[cube]
-fn block_ssd(
+pub(crate) fn block_ssd(
     plane: &[f32],
     samples: &Shared<[f32]>,
     origin_x: i32,

@@ -1,4 +1,10 @@
-use av_denoise_core::bench_api::motion_pass::{PassGuideFixture, PassSearchFixture, pass_level_block};
+use av_denoise_core::bench_api::motion_pass::{
+    PassGuideFixture,
+    PassSearchFixture,
+    PassStatsFixture,
+    PassStatsKind,
+    pass_level_block,
+};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 
@@ -6,6 +12,9 @@ use super::{HEIGHT, WIDTH, block_sync};
 
 /// The pan between the search bench's two frames, in pixels.
 const PAN: usize = 5;
+
+/// The spread of the stats bench's grain, 8 code values in 8 bits.
+const GRAIN_SPREAD: f32 = 8.0 / 255.0;
 
 /// A textured 1080p plane, moved right by `shift` pixels.
 fn textured_plane(shift: usize) -> Vec<f32> {
@@ -20,6 +29,23 @@ fn textured_plane(shift: usize) -> Vec<f32> {
     }
 
     data
+}
+
+/// [textured_plane] with fresh uniform grain of 8 code values, drawn from `seed`.
+fn grained_plane(shift: usize, seed: u32) -> Vec<f32> {
+    let plane = textured_plane(shift);
+
+    plane
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let seed_mix = seed.wrapping_mul(0x9E37_79B9);
+            let keyed = index as u32 ^ seed_mix;
+            let mixed = keyed.wrapping_mul(2_654_435_761);
+            let unit = mixed as f32 / u32::MAX as f32 - 0.5;
+            value + unit * GRAIN_SPREAD
+        })
+        .collect()
 }
 
 /// Builds one motion pass level's guide from a 1080p plane, a row and a column blur pass.
@@ -82,6 +108,52 @@ impl Benchmark for PassSearchBench {
     fn name(&self) -> String {
         let block = pass_level_block(self.level_index);
         format!("pass_level_search/{block}")
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// Measures one pair's grain stats over a 1080p frame pair.
+pub struct PassStatsBench {
+    pub client: Client,
+    pub kind: PassStatsKind,
+}
+
+impl Benchmark for PassStatsBench {
+    type Input = PassStatsFixture;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let centre = grained_plane(0, 1);
+        let neighbour = grained_plane(PAN, 2);
+        let vector = [PAN as i32, 0];
+
+        PassStatsFixture::new(
+            &self.client,
+            WIDTH,
+            HEIGHT,
+            &centre,
+            &neighbour,
+            vector,
+            self.kind,
+        )
+    }
+
+    fn execute(&self, input: Self::Input) -> Result<(), String> {
+        let launched = input.launch(&self.client);
+
+        launched.map_err(|error| error.to_string())
+    }
+
+    fn name(&self) -> String {
+        let label = match self.kind {
+            PassStatsKind::Quick => "quick",
+            PassStatsKind::Level3 => "level3",
+        };
+
+        format!("pass_stats/{label}")
     }
 
     fn sync(&self) {
