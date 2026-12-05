@@ -9,7 +9,10 @@ pub(crate) mod kernels;
 mod reading;
 #[cfg_attr(
     not(all(test, any(feature = "vulkan", feature = "metal"))),
-    expect(dead_code, reason = "the cell readings have no reader outside the tests")
+    expect(
+        dead_code,
+        reason = "the scene readings and fit have no reader outside the tests"
+    )
 )]
 pub(crate) mod scene;
 pub(crate) mod select;

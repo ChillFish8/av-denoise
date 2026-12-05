@@ -89,3 +89,7 @@ harness = false
 name = "pass_dump"
 harness = false
 
+[[bench]]
+name = "scene_fit"
+harness = false
+

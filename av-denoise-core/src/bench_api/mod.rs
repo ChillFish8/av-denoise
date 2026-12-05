@@ -47,6 +47,15 @@ pub mod scene_kernels {
     pub use crate::noise::scene::kernels::{CELL_UNITS, MEMBER_WORDS, STACK_MEMBERS, scene_cell_readings};
 }
 
+pub mod scene_fit {
+    pub use crate::noise::scene::fit::{CellSample, SceneFit, fit_scene};
+
+    /// The most frames one scene window holds.
+    pub const NOISE_WINDOW_LEN: u32 = crate::noise::NOISE_WINDOW_LEN;
+    /// The most cells one frame gives a scene window.
+    pub const FRAME_SAMPLE_CELLS: usize = crate::noise::scene::window::FRAME_SAMPLE_CELLS;
+}
+
 pub mod noise_kernels {
     pub use crate::noise::kernels::*;
 }
