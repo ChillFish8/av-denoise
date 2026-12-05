@@ -104,6 +104,8 @@ fn run_levels(
     let stats_bytes = u32::as_bytes(&words);
     let stats_handle = client.create_from_slice(stats_bytes);
 
+    let unused = client.empty(size_of::<i32>());
+
     let mut runs: Vec<LevelRun> = Vec::new();
     let mut parent_handle: Option<Handle> = None;
     for level in &LEVELS {
@@ -119,6 +121,8 @@ fn run_levels(
             centre: &centre_guide,
             neighbour: &neighbour_guide,
             parent: parent_handle.as_ref(),
+            seeds: None,
+            unused: &unused,
             camera: &camera_handle,
             camera_index: 1,
             guide_stats: &stats_handle,
@@ -245,6 +249,7 @@ fn kernel_matches_host_reference() {
             &run.centre,
             &run.neighbour,
             run.parent.as_ref(),
+            None,
             &camera,
             v,
             area,

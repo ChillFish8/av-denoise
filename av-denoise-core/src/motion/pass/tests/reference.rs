@@ -275,8 +275,8 @@ impl WindowSearch<'_> {
 
 /// The host twin of the level search kernel.
 ///
-/// `centre` and `neighbour` are the level's guides. It returns each block's vector and the SSD of
-/// each winner.
+/// `centre` and `neighbour` are the level's guides. `seeds` adds one start per block on the first
+/// level. It returns each block's vector and the SSD of each winner.
 #[expect(
     clippy::too_many_arguments,
     reason = "the reference takes every input the kernel binds"
@@ -285,6 +285,7 @@ pub(crate) fn host_level_search(
     centre: &Plane,
     neighbour: &Plane,
     parent: Option<&VectorField>,
+    seeds: Option<&VectorField>,
     camera: &Affine,
     v: f32,
     area: f32,
@@ -309,7 +310,15 @@ pub(crate) fn host_level_search(
             let camera_start = camera_vector(camera, centre_x, centre_y, centre);
 
             let (starts, predictor) = match parent {
-                None => (vec![camera_start, [0, 0]], camera_start),
+                None => {
+                    let mut starts = vec![camera_start, [0, 0]];
+                    if let Some(seeds) = seeds {
+                        let seed = seeds.at(block_x as i32, block_y as i32);
+                        starts.push(seed);
+                    }
+
+                    (starts, camera_start)
+                },
                 Some(parent) => {
                     let parent_x = (block_x / 2) as i32;
                     let parent_y = (block_y / 2) as i32;

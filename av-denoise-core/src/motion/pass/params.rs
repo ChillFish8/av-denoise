@@ -75,3 +75,6 @@ pub(crate) const FINE: LevelSpec = LevelSpec {
     radius: 2,
     blur: 1.0,
 };
+
+// The recalculation reads the level-3 grid as the fine grid at half its resolution.
+const _: () = assert!(LEVEL3.step == 2 * FINE.step);

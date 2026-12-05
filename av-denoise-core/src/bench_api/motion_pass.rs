@@ -6,6 +6,7 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
 use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
@@ -84,6 +85,7 @@ pub struct PassSearchFixture {
     centre: Handle,
     neighbour: Handle,
     parent: Option<Handle>,
+    unused: Handle,
     camera: Handle,
     stats: Handle,
     vectors: Handle,
@@ -111,6 +113,7 @@ impl PassSearchFixture {
         let stats_words = [FIXTURE_V, FIXTURE_AREA, FIXTURE_V, FIXTURE_AREA, 0.0];
         let stats_bytes = f32::as_bytes(&stats_words);
         let stats = client.create_from_slice(stats_bytes);
+        let unused = client.empty(size_of::<i32>());
 
         let mut fixture: Option<Self> = None;
         for level in &LEVELS[..=level_index] {
@@ -129,6 +132,7 @@ impl PassSearchFixture {
                 centre: centre_guide,
                 neighbour: neighbour_guide,
                 parent,
+                unused: unused.clone(),
                 camera: camera.clone(),
                 stats: stats.clone(),
                 vectors,
@@ -147,6 +151,8 @@ impl PassSearchFixture {
             centre: &self.centre,
             neighbour: &self.neighbour,
             parent: self.parent.as_ref(),
+            seeds: None,
+            unused: &self.unused,
             camera: &self.camera,
             camera_index: 0,
             guide_stats: &self.stats,
@@ -347,5 +353,77 @@ impl PassFineFixture {
             PassFineKind::Recalculate => run_recalculate(client, &inputs, &self.ring, 0, FINE_LAG),
             PassFineKind::Subpixel => run_subpixel(client, &inputs, &self.ring, 0, FINE_LAG),
         }
+    }
+}
+
+/// The temporal radius the pass run bench measures.
+const RUN_RADIUS: u32 = 2;
+
+/// A stream of frames and a motion pass that runs one more centre per launch.
+pub struct PassRunFixture {
+    pass: MotionPass,
+    frames: Vec<Handle>,
+    lag_cameras: Handle,
+    step_cameras: Handle,
+    centre: u64,
+}
+
+impl PassRunFixture {
+    /// Cycles through `frames` with identity cameras, and runs the first centre so each launch
+    /// blurs one new frame and measures one new pair.
+    pub fn new(client: &Client, width: u32, height: u32, frames: &[&[f32]]) -> Result<Self, anyhow::Error> {
+        let reach = RUN_RADIUS as usize;
+        let depth = 2 * RUN_RADIUS + 1;
+        let pass = MotionPass::new(client, width, height, RUN_RADIUS, depth, PassParams::default())?;
+        let handles = frames
+            .iter()
+            .map(|frame| {
+                let bytes = f32::as_bytes(frame);
+                client.create_from_slice(bytes)
+            })
+            .collect();
+        let identity = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let camera_words: Vec<f32> = (0..2 * reach).flat_map(|_| identity).collect();
+        let camera_bytes = f32::as_bytes(&camera_words);
+        let lag_cameras = client.create_from_slice(camera_bytes);
+        let step_cameras = client.create_from_slice(camera_bytes);
+
+        let mut fixture = Self {
+            pass,
+            frames: handles,
+            lag_cameras,
+            step_cameras,
+            centre: RUN_RADIUS as u64,
+        };
+        fixture.run(client)?;
+
+        Ok(fixture)
+    }
+
+    /// Runs the pass for the next centre frame.
+    pub fn launch(&mut self, client: &Client) -> Result<(), anyhow::Error> {
+        self.centre += 1;
+
+        self.run(client)
+    }
+
+    fn run(&mut self, client: &Client) -> Result<(), anyhow::Error> {
+        let reach = u64::from(RUN_RADIUS);
+        let first = self.centre - reach;
+        let cycle = self.frames.len() as u64;
+        let planes: Vec<Handle> = (first..=self.centre + reach)
+            .map(|frame| {
+                let index = (frame % cycle) as usize;
+                self.frames[index].clone()
+            })
+            .collect();
+        let window = WindowFrames {
+            first,
+            planes: &planes,
+            lag_cameras: &self.lag_cameras,
+            step_cameras: &self.step_cameras,
+        };
+
+        self.pass.run_centre(client, self.centre, &window)
     }
 }

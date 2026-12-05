@@ -1,15 +1,23 @@
+mod clear;
+mod cut;
 mod guide;
 mod quantile;
 mod recalc;
 mod search;
+mod seed;
 mod stats;
 mod subpixel;
 
+pub use self::clear::{CLEAR_UNITS, pass_clear_lag};
+pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, pass_cut_flags, pass_pool_quick};
+#[cfg(test)]
+pub(crate) use self::cut::{QUICK_V_FLOOR, REPEAT_QUANTILE, REPEAT_SHARE};
 pub use self::guide::{pass_guide_cols, pass_guide_rows};
 pub use self::recalc::pass_recalculate;
 #[cfg(test)]
 pub(crate) use self::search::{MIN_NOISE_ENERGY, NO_MATCH_COST};
 pub use self::search::{SEARCH_UNITS, pass_level_search};
+pub use self::seed::{SEED_UNITS, pass_extrapolate_seeds};
 #[cfg(test)]
 pub(crate) use self::stats::MAX_RHO;
 pub use self::stats::{pass_quick_search, pass_residual_stats, pass_stats_finish, pass_stats_scope};

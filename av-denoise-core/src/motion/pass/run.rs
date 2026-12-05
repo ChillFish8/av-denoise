@@ -1,0 +1,628 @@
+use anyhow::ensure;
+use cubecl::prelude::*;
+use cubecl::server::Handle;
+
+use super::fine::{FineInputs, run_fine};
+use super::grid::PassGrid;
+use super::guide::LevelGuide;
+use super::kernels::{
+    CLEAR_UNITS,
+    CUT_UNITS,
+    MAX_WINDOW_STEPS,
+    POOLED_WORDS,
+    SEED_UNITS,
+    pass_clear_lag,
+    pass_cut_flags,
+    pass_extrapolate_seeds,
+    pass_pool_quick,
+};
+use super::params::{FINE, LEVELS, PassParams};
+use super::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use super::search::{LevelInputs, LevelOutputs, run_level_search};
+use super::stats::{Level3Inputs, QuickInputs, StatsScratch, run_level3_stats, run_quick_noise};
+use crate::engine::align::StorageAlign;
+
+/// The level whose guide the grain stats and the fine level read.
+const FINEST: usize = LEVELS.len() - 1;
+
+/// The frames one centre's pass reads.
+///
+/// A frame index must always name the same picture, and an adjacent pair the same camera model,
+/// because the pass keeps per-frame and per-pair work between centres.
+pub(crate) struct WindowFrames<'a> {
+    /// The index of the first frame in `planes`.
+    pub first: u64,
+    /// Luma planes of consecutive frames from `first`, `width * height` samples each.
+    pub planes: &'a [Handle],
+    /// Camera models of the centre's lags in [pass_lags] order, of
+    /// [AFFINE_WORDS](crate::motion::AFFINE_WORDS) words each.
+    pub lag_cameras: &'a Handle,
+    /// Camera models of the adjacent pairs, the pair `first + s` to `first + s + 1` at index `s`.
+    pub step_cameras: &'a Handle,
+}
+
+impl WindowFrames<'_> {
+    /// One past the window's last frame.
+    fn end(&self) -> u64 {
+        self.first + self.planes.len() as u64
+    }
+
+    fn holds(&self, frame: u64) -> bool {
+        self.first <= frame && frame < self.end()
+    }
+}
+
+/// One frame's guides, one per level from the coarsest, and the frame they were built from.
+struct GuideSlot {
+    frame: Option<u64>,
+    guides: Vec<Handle>,
+}
+
+/// The guides of the window's frames, kept by frame so each frame is blurred once.
+struct GuideCache {
+    builders: Vec<LevelGuide>,
+    scratch: Handle,
+    slots: Vec<GuideSlot>,
+}
+
+impl GuideCache {
+    fn new(client: &Client, width: u32, height: u32, depth: u32) -> Self {
+        let plane_bytes = (width * height) as usize * size_of::<f32>();
+        let builders = LEVELS
+            .iter()
+            .map(|level| LevelGuide::new(client, level))
+            .collect();
+        let mut slots = Vec::with_capacity(depth as usize);
+        for _ in 0..depth {
+            let guides = LEVELS.iter().map(|_| client.empty(plane_bytes)).collect();
+            let slot = GuideSlot { frame: None, guides };
+            slots.push(slot);
+        }
+
+        let scratch = client.empty(plane_bytes);
+
+        Self {
+            builders,
+            scratch,
+            slots,
+        }
+    }
+
+    fn slot_index(&self, frame: u64) -> usize {
+        (frame % self.slots.len() as u64) as usize
+    }
+
+    /// Blurs `plane` into the guides of `frame`, unless its slot already holds them.
+    fn build(&mut self, client: &Client, frame: u64, plane: &Handle, width: u32, height: u32) {
+        let index = self.slot_index(frame);
+        let slot = &mut self.slots[index];
+        if slot.frame == Some(frame) {
+            return;
+        }
+
+        for (builder, guide) in self.builders.iter().zip(&slot.guides) {
+            builder.run(client, plane, width, height, &self.scratch, guide);
+        }
+
+        slot.frame = Some(frame);
+    }
+
+    fn guides(&self, frame: u64) -> Vec<Handle> {
+        let index = self.slot_index(frame);
+        let slot = &self.slots[index];
+        assert_eq!(slot.frame, Some(frame), "frame {frame} has no guides");
+
+        slot.guides.clone()
+    }
+}
+
+/// Each adjacent pair's quick stats and level-1 costs, kept by the pair's first frame.
+struct StepCache {
+    frames: Vec<Option<u64>>,
+    stats: Handle,
+    costs: Handle,
+    stats_stride_bytes: u64,
+    cost_stride_bytes: u64,
+}
+
+impl StepCache {
+    fn new(client: &Client, level_blocks: u64, depth: u32) -> Self {
+        let align = StorageAlign::from_client(client);
+        let word = size_of::<f32>() as u64;
+        let stats_stride_bytes = align.pad_bytes(PAIR_STATS_WORDS * word);
+        let cost_stride_bytes = align.pad_bytes(level_blocks * word);
+        let stats = client.empty((stats_stride_bytes * u64::from(depth)) as usize);
+        let costs = client.empty((cost_stride_bytes * u64::from(depth)) as usize);
+
+        Self {
+            frames: vec![None; depth as usize],
+            stats,
+            costs,
+            stats_stride_bytes,
+            cost_stride_bytes,
+        }
+    }
+
+    fn slot(&self, frame: u64) -> u32 {
+        (frame % self.frames.len() as u64) as u32
+    }
+
+    fn holds(&self, frame: u64) -> bool {
+        let slot = self.slot(frame);
+        self.frames[slot as usize] == Some(frame)
+    }
+
+    fn stats_slice(&self, frame: u64) -> Handle {
+        let slot = self.slot(frame);
+        let offset = u64::from(slot) * self.stats_stride_bytes;
+
+        self.stats.clone().offset_start(offset)
+    }
+
+    fn cost_slice(&self, frame: u64) -> Handle {
+        let slot = self.slot(frame);
+        let offset = u64::from(slot) * self.cost_stride_bytes;
+
+        self.costs.clone().offset_start(offset)
+    }
+
+    fn mark(&mut self, frame: u64) {
+        let slot = self.slot(frame);
+        self.frames[slot as usize] = Some(frame);
+    }
+
+    fn word_stride(bytes: u64) -> u32 {
+        (bytes / size_of::<f32>() as u64) as u32
+    }
+}
+
+/// One pair's search through the levels.
+struct PairSearch<'a> {
+    centre: &'a [Handle],
+    neighbour: &'a [Handle],
+    seeds: Option<&'a Handle>,
+    camera: &'a Handle,
+    camera_index: u32,
+    stats: &'a Handle,
+    /// Where the first level writes its costs.
+    first_costs: &'a Handle,
+}
+
+/// The shared motion pass, run once per centre frame for every lag.
+///
+/// It keeps the guides of the window's frames and each adjacent pair's cut inputs, so a frame or
+/// pair is measured once while centres advance. Every result depends only on the frames of the
+/// centre's window and their camera models.
+pub(crate) struct MotionPass {
+    width: u32,
+    height: u32,
+    params: PassParams,
+    lags: Vec<i32>,
+    reach: u32,
+    ring: PassRing,
+    guides: GuideCache,
+    steps: StepCache,
+    stats_scratch: StatsScratch,
+    level_vectors: Vec<Handle>,
+    level_costs: Vec<Handle>,
+    seeds: Handle,
+    /// One word bound in place of a parent or seeds a level search does not read.
+    unused: Handle,
+    /// The window's pooled quick stats, as [pass_cut_flags] writes them.
+    pooled: Handle,
+}
+
+impl MotionPass {
+    /// A pass for `width` by `height` frames whose ring holds `ring_depth` centres.
+    pub(crate) fn new(
+        client: &Client,
+        width: u32,
+        height: u32,
+        temporal_radius: u32,
+        ring_depth: u32,
+        params: PassParams,
+    ) -> Result<Self, anyhow::Error> {
+        let lags = pass_lags(temporal_radius);
+        let reach = temporal_radius.max(2);
+        let steps = 2 * reach;
+        ensure!(
+            steps <= MAX_WINDOW_STEPS,
+            "temporal radius {temporal_radius} is past the pass's {MAX_WINDOW_STEPS} pair window"
+        );
+
+        let fine_grid = PassGrid::for_level(width, height, &FINE);
+        let ring = PassRing::new(client, fine_grid, &lags, ring_depth);
+        let guides = GuideCache::new(client, width, height, steps + 1);
+        let first_grid = PassGrid::for_level(width, height, &LEVELS[0]);
+        let step_cache = StepCache::new(client, first_grid.blocks(), steps);
+        let stats_scratch = StatsScratch::new(client, width, height);
+
+        let mut level_vectors = Vec::with_capacity(LEVELS.len());
+        let mut level_costs = Vec::with_capacity(LEVELS.len());
+        for level in &LEVELS {
+            let grid = PassGrid::for_level(width, height, level);
+            let blocks = grid.blocks() as usize;
+            let vectors = client.empty(blocks * 2 * size_of::<i32>());
+            let costs = client.empty(blocks * size_of::<f32>());
+            level_vectors.push(vectors);
+            level_costs.push(costs);
+        }
+
+        let seed_bytes = first_grid.blocks() as usize * 2 * size_of::<i32>();
+        let seeds = client.empty(seed_bytes);
+        let pooled = client.empty(POOLED_WORDS as usize * size_of::<f32>());
+        let unused = client.empty(size_of::<i32>());
+
+        Ok(Self {
+            width,
+            height,
+            params,
+            lags,
+            reach,
+            ring,
+            guides,
+            steps: step_cache,
+            stats_scratch,
+            level_vectors,
+            level_costs,
+            seeds,
+            unused,
+            pooled,
+        })
+    }
+
+    pub(crate) fn ring(&self) -> &PassRing {
+        &self.ring
+    }
+
+    /// Forgets every frame and pair the pass holds, so frame indices may name new pictures.
+    pub(crate) fn reset(&mut self) {
+        for slot in &mut self.guides.slots {
+            slot.frame = None;
+        }
+
+        self.steps.frames.fill(None);
+    }
+
+    /// Runs the pass for `centre_frame` into its ring slot.
+    ///
+    /// The pass first flags the lags that cross a scene cut and pools the quick grain estimate
+    /// over the window's adjacent pairs. Lags then run in order of increasing distance. Each lag
+    /// takes the pooled quick estimate, or its own when no pair pooled, levels 1 to 3, the level-3
+    /// grain stats, the recalculation and the sub-pixel offsets. From lag 2 out, level 1 also
+    /// searches around the motion extrapolated from the two lags nearer the centre.
+    ///
+    /// The window must hold the centre and reach no further than the pass's lags. A lag whose
+    /// frame lies outside it reads as cut, with zero vectors, offsets, costs and grain stats.
+    pub(crate) fn run_centre(
+        &mut self,
+        client: &Client,
+        centre_frame: u64,
+        window: &WindowFrames,
+    ) -> Result<(), anyhow::Error> {
+        let reach = u64::from(self.reach);
+        ensure!(
+            window.holds(centre_frame),
+            "centre {centre_frame} lies outside its window"
+        );
+        ensure!(
+            centre_frame - window.first <= reach && window.end() - centre_frame <= reach + 1,
+            "the window around {centre_frame} reaches past the pass's lags"
+        );
+
+        for (offset, plane) in window.planes.iter().enumerate() {
+            let frame = window.first + offset as u64;
+            self.guides.build(client, frame, plane, self.width, self.height);
+        }
+
+        let steps = (window.planes.len() as u64).saturating_sub(1);
+        for step in 0..steps {
+            self.run_step(client, window, step)?;
+        }
+
+        self.run_cut_flags(client, window, centre_frame);
+
+        let mut order = self.lags.clone();
+        order.sort_by_key(|lag| (lag.unsigned_abs(), *lag));
+        for lag in order {
+            let neighbour = centre_frame.checked_add_signed(i64::from(lag));
+            let inside = neighbour.is_some_and(|frame| window.holds(frame));
+            if inside {
+                self.run_lag(client, window, centre_frame, lag)?;
+            } else {
+                self.clear_lag(client, centre_frame, lag);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Measures the quick stats and level-1 costs of the pair from frame `first + step` to the
+    /// next, unless the cache holds them.
+    fn run_step(&mut self, client: &Client, window: &WindowFrames, step: u64) -> Result<(), anyhow::Error> {
+        let frame = window.first + step;
+        if self.steps.holds(frame) {
+            return Ok(());
+        }
+
+        let centre = self.guides.guides(frame);
+        let neighbour = self.guides.guides(frame + 1);
+        let stats = self.steps.stats_slice(frame);
+        let costs = self.steps.cost_slice(frame);
+        let search = PairSearch {
+            centre: &centre,
+            neighbour: &neighbour,
+            seeds: None,
+            camera: window.step_cameras,
+            camera_index: step as u32,
+            stats: &stats,
+            first_costs: &costs,
+        };
+        self.run_quick(client, &search)?;
+        self.search_levels(client, &search, 1)?;
+
+        self.steps.mark(frame);
+
+        Ok(())
+    }
+
+    fn run_lag(
+        &self,
+        client: &Client,
+        window: &WindowFrames,
+        centre_frame: u64,
+        lag: i32,
+    ) -> Result<(), anyhow::Error> {
+        let slot = self.ring.slot(centre_frame);
+        let neighbour_frame = centre_frame.saturating_add_signed(i64::from(lag));
+        let lag_index = self
+            .lags
+            .iter()
+            .position(|candidate| *candidate == lag)
+            .expect("the pass runs only its own lags");
+        let centre = self.guides.guides(centre_frame);
+        let neighbour = self.guides.guides(neighbour_frame);
+        let stats_offset = self.ring.stats_offset(slot, lag) as u64;
+        let stats = self.ring.stats.clone().offset_start(stats_offset);
+
+        let seeded = lag.unsigned_abs() >= 2;
+        if seeded {
+            self.extrapolate_seeds(client, slot, lag);
+        }
+
+        let search = PairSearch {
+            centre: &centre,
+            neighbour: &neighbour,
+            seeds: seeded.then_some(&self.seeds),
+            camera: window.lag_cameras,
+            camera_index: lag_index as u32,
+            stats: &stats,
+            first_costs: &self.level_costs[0],
+        };
+        self.run_quick(client, &search)?;
+        self.apply_pooled(client, &stats);
+        self.search_levels(client, &search, LEVELS.len())?;
+
+        let level3 = Level3Inputs {
+            vectors: &self.level_vectors[FINEST],
+            centre: &centre[FINEST],
+            neighbour: &neighbour[FINEST],
+            width: self.width,
+            height: self.height,
+        };
+        run_level3_stats(client, &level3, &self.stats_scratch, &stats)?;
+
+        let fine = FineInputs {
+            parent: &self.level_vectors[FINEST],
+            centre: &centre[FINEST],
+            neighbour: &neighbour[FINEST],
+            width: self.width,
+            height: self.height,
+            params: self.params,
+        };
+
+        run_fine(client, &fine, &self.ring, slot, lag)
+    }
+
+    /// Zeroes everything but the cut word of a lag whose frame lies outside the window.
+    fn clear_lag(&self, client: &Client, centre_frame: u64, lag: i32) {
+        let slot = self.ring.slot(centre_frame);
+        let grid = PassGrid::for_level(self.width, self.height, &FINE);
+        let blocks = grid.blocks() as u32;
+        let vector_offset = self.ring.vector_offset(slot, lag) as u64;
+        let offset_offset = self.ring.offset_offset(slot, lag) as u64;
+        let cost_offset = self.ring.cost_offset(slot, lag) as u64;
+        let stats_offset = self.ring.stats_offset(slot, lag) as u64;
+        let vectors = self.ring.vectors.clone().offset_start(vector_offset);
+        let offsets = self.ring.offsets.clone().offset_start(offset_offset);
+        let costs = self.ring.costs.clone().offset_start(cost_offset);
+        let stats = self.ring.stats.clone().offset_start(stats_offset);
+        let cube_count = CubeCount::new_1d(blocks.div_ceil(CLEAR_UNITS));
+        let dim = CubeDim::new_1d(CLEAR_UNITS);
+
+        unsafe {
+            let vectors_arg = BufferArg::from_raw_parts(vectors, (blocks * 2) as usize);
+            let offsets_arg = BufferArg::from_raw_parts(offsets, (blocks * 2) as usize);
+            let costs_arg = BufferArg::from_raw_parts(costs, blocks as usize);
+            let stats_arg = BufferArg::from_raw_parts(stats, PAIR_STATS_WORDS as usize);
+
+            pass_clear_lag::launch_unchecked(
+                client,
+                cube_count,
+                dim,
+                vectors_arg,
+                offsets_arg,
+                costs_arg,
+                stats_arg,
+                blocks,
+            );
+        }
+    }
+
+    fn run_quick(&self, client: &Client, search: &PairSearch) -> Result<(), anyhow::Error> {
+        let quick = QuickInputs {
+            centre: &search.centre[FINEST],
+            neighbour: &search.neighbour[FINEST],
+            camera: search.camera,
+            camera_index: search.camera_index,
+            width: self.width,
+            height: self.height,
+            quantile: self.params.guide_quantile,
+        };
+
+        run_quick_noise(client, &quick, &self.stats_scratch, search.stats)
+    }
+
+    /// Writes the window's pooled quick stats over one lag's own, when any pair pooled.
+    fn apply_pooled(&self, client: &Client, stats: &Handle) {
+        unsafe {
+            let pooled_arg = BufferArg::from_raw_parts(self.pooled.clone(), POOLED_WORDS as usize);
+            let stats_arg = BufferArg::from_raw_parts(stats.clone(), PAIR_STATS_WORDS as usize);
+
+            pass_pool_quick::launch_unchecked(
+                client,
+                CubeCount::new_1d(1),
+                CubeDim::new_1d(1),
+                pooled_arg,
+                stats_arg,
+            );
+        }
+    }
+
+    /// Searches the first `depth` levels of one pair, each seeded by the one before.
+    fn search_levels(&self, client: &Client, search: &PairSearch, depth: usize) -> Result<(), anyhow::Error> {
+        for (index, level) in LEVELS.iter().take(depth).enumerate() {
+            let first = index == 0;
+            let parent = if first {
+                None
+            } else {
+                Some(&self.level_vectors[index - 1])
+            };
+            let seeds = if first { search.seeds } else { None };
+            let costs = if first {
+                search.first_costs
+            } else {
+                &self.level_costs[index]
+            };
+
+            let inputs = LevelInputs {
+                centre: &search.centre[index],
+                neighbour: &search.neighbour[index],
+                parent,
+                seeds,
+                unused: &self.unused,
+                camera: search.camera,
+                camera_index: search.camera_index,
+                guide_stats: search.stats,
+                width: self.width,
+                height: self.height,
+                params: self.params,
+            };
+            let outputs = LevelOutputs {
+                vectors: &self.level_vectors[index],
+                costs,
+            };
+            run_level_search(client, level, &inputs, &outputs)?;
+        }
+
+        Ok(())
+    }
+
+    /// Writes level 1's extra starts for `lag`, from the fine fields of the two lags nearer the
+    /// centre.
+    fn extrapolate_seeds(&self, client: &Client, slot: u32, lag: i32) {
+        let toward = lag.signum();
+        let has_before = lag.unsigned_abs() > 2;
+        let previous_offset = self.ring.vector_offset(slot, lag - toward) as u64;
+        let previous = self.ring.vectors.clone().offset_start(previous_offset);
+        let before = if has_before {
+            let before_offset = self.ring.vector_offset(slot, lag - 2 * toward) as u64;
+            self.ring.vectors.clone().offset_start(before_offset)
+        } else {
+            previous.clone()
+        };
+
+        let level = &LEVELS[0];
+        let grid = PassGrid::for_level(self.width, self.height, level);
+        let fine_grid = PassGrid::for_level(self.width, self.height, &FINE);
+        let blocks = grid.blocks() as u32;
+        let fine_len = (fine_grid.blocks() * 2) as usize;
+        let cube_count = CubeCount::new_1d(blocks.div_ceil(SEED_UNITS));
+        let dim = CubeDim::new_1d(SEED_UNITS);
+
+        unsafe {
+            let previous_arg = BufferArg::from_raw_parts(previous, fine_len);
+            let before_arg = BufferArg::from_raw_parts(before, fine_len);
+            let seeds_arg = BufferArg::from_raw_parts(self.seeds.clone(), (blocks * 2) as usize);
+
+            pass_extrapolate_seeds::launch_unchecked(
+                client,
+                cube_count,
+                dim,
+                previous_arg,
+                before_arg,
+                seeds_arg,
+                grid.blocks_x,
+                grid.blocks_y,
+                fine_grid.blocks_x,
+                fine_grid.blocks_y,
+                level.step,
+                FINE.step,
+                has_before,
+            );
+        }
+    }
+
+    /// Writes the `cut` word of every lag of the centre and the window's pooled quick stats.
+    fn run_cut_flags(&self, client: &Client, window: &WindowFrames, centre_frame: u64) {
+        let slot = self.ring.slot(centre_frame);
+        let frames = window.planes.len() as u32;
+        let steps = frames.saturating_sub(1);
+        let slots = self.steps.frames.len() as u32;
+        let first_slot = self.steps.slot(window.first);
+        let step_stats_stride = StepCache::word_stride(self.steps.stats_stride_bytes);
+        let step_cost_stride = StepCache::word_stride(self.steps.cost_stride_bytes);
+        let level = &LEVELS[0];
+        let grid = PassGrid::for_level(self.width, self.height, level);
+        let level_blocks = grid.blocks() as u32;
+
+        let stats_offset = self.ring.stats_offset(slot, self.lags[0]) as u64;
+        let ring_stats = self.ring.stats.clone().offset_start(stats_offset);
+        let stats_stride = (self.ring.layout().stats_stride_bytes / size_of::<u32>() as u64) as u32;
+        let ring_stats_len = self.lags.len() * stats_stride as usize;
+        let step_stats_len = (slots * step_stats_stride) as usize;
+        let step_costs_len = (slots * step_cost_stride) as usize;
+        let centre_index = (centre_frame - window.first) as u32;
+        let block_pixels = level.block * level.block;
+
+        unsafe {
+            let step_stats_arg = BufferArg::from_raw_parts(self.steps.stats.clone(), step_stats_len);
+            let step_costs_arg = BufferArg::from_raw_parts(self.steps.costs.clone(), step_costs_len);
+            let ring_stats_arg = BufferArg::from_raw_parts(ring_stats, ring_stats_len);
+            let pooled_arg = BufferArg::from_raw_parts(self.pooled.clone(), POOLED_WORDS as usize);
+
+            pass_cut_flags::launch_unchecked(
+                client,
+                CubeCount::new_1d(1),
+                CubeDim::new_1d(CUT_UNITS),
+                step_stats_arg,
+                step_costs_arg,
+                ring_stats_arg,
+                pooled_arg,
+                steps,
+                first_slot,
+                slots,
+                step_stats_stride,
+                step_cost_stride,
+                level_blocks,
+                centre_index,
+                frames,
+                self.reach,
+                stats_stride,
+                self.params.cut_share,
+                self.params.cut_factor,
+                block_pixels,
+            );
+        }
+    }
+}

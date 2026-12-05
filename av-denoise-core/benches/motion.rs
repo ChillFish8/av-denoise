@@ -10,7 +10,12 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use av_denoise_core::bench_api::motion::{DEFAULT_MAX_SEARCH_ESCALATION, PairModelProducer};
-use av_denoise_core::bench_api::motion_pass::{PassFineKind, PassStatsKind, pass_level_count};
+use av_denoise_core::bench_api::motion_pass::{
+    PassFineKind,
+    PassRunFixture,
+    PassStatsKind,
+    pass_level_count,
+};
 use av_denoise_core::bench_api::tune_sites::TruemotionCandidate;
 use av_denoise_core::bench_api::{
     ChannelMode,
@@ -433,9 +438,40 @@ fn run_producer(backend: &str, client: &Client) {
     result.print();
 }
 
+/// The shared motion pass per centre frame at radius 2, two frames a pan apart in turn.
+///
+/// Each centre blurs one new frame, measures one new adjacent pair, runs every lag and flags cuts.
+fn bench_pass_run(client: &Client, backend: &str) -> BenchResult {
+    let still = make_synthetic_frame(WIDTH, HEIGHT, 1);
+    let moved = panned(&still);
+    let frames = [still.as_slice(), moved.as_slice()];
+    let built = PassRunFixture::new(client, WIDTH, HEIGHT, &frames);
+    let mut fixture = built.expect("the motion pass builds");
+
+    run_pipeline_bench(
+        "pass_run/1080p/radius2",
+        backend,
+        client,
+        WARMUP_PIPELINE,
+        ITERS_PIPELINE,
+        || {
+            fixture.launch(client).unwrap();
+        },
+    )
+}
+
+fn run_pass(backend: &str, client: &Client) {
+    println!();
+    println!("--- {backend}: shared motion pass ---");
+
+    let result = bench_pass_run(client, backend);
+    result.print();
+}
+
 fn run_all(backend: &str, client: &Client) {
     run_kernels(backend, client);
     run_producer(backend, client);
+    run_pass(backend, client);
     run_pipelines(backend, client);
     run_mc_estimation_comparison(backend, client);
 }

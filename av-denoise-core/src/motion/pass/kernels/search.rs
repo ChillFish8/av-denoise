@@ -38,6 +38,7 @@ pub(crate) struct LevelVector {
 /// are windows of `radius` samples around the parent's vector, the median of the parent's 3x3
 /// neighbourhood (the predictor), zero and the camera's motion at the block centre. The first
 /// level has no parent and searches around the camera and zero with the camera as predictor.
+/// When `seeded`, it also searches around the block's entry in `seeds`.
 ///
 /// A candidate costs its SSD plus `lambda * v * sqrt(8 * n * area)` per pixel of L1 distance
 /// from the predictor, where `lambda` falls as the block's texture rises above the grain. Ties go
@@ -47,12 +48,13 @@ pub(crate) struct LevelVector {
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the search binds both guides, its seeds, the grain stats and the level's shape"
+    reason = "the search binds both guides, its starts, the grain stats and the level's shape"
 )]
 pub fn pass_level_search(
     centre: &[f32],
     neighbour: &[f32],
     parent: &[i32],
+    seeds: &[i32],
     camera: &[f32],
     guide_stats: &[f32],
     out_vectors: &mut [i32],
@@ -67,6 +69,7 @@ pub fn pass_level_search(
     #[comptime] step: u32,
     #[comptime] radius: u32,
     #[comptime] first: bool,
+    #[comptime] seeded: bool,
 ) {
     let block_x = CUBE_POS_X;
     let block_y = CUBE_POS_Y;
@@ -100,13 +103,20 @@ pub fn pass_level_search(
     let mut start_y = Array::<i32>::new(MAX_STARTS as usize);
     let mut predictor_x = camera_start.dx;
     let mut predictor_y = camera_start.dy;
-    let start_count = comptime!(if first { 2u32 } else { MAX_STARTS });
+    let first_starts = comptime!(if seeded { 3u32 } else { 2u32 });
+    let start_count = comptime!(if first { first_starts } else { MAX_STARTS });
 
     if first {
         start_x[0] = camera_start.dx;
         start_y[0] = camera_start.dy;
         start_x[1] = 0i32;
         start_y[1] = 0i32;
+
+        if seeded {
+            let seed_index = ((block_y * blocks_x + block_x) * 2) as usize;
+            start_x[2] = seeds[seed_index];
+            start_y[2] = seeds[seed_index + 1];
+        }
     } else {
         let parent_blocks_x = blocks_x.div_ceil(2);
         let parent_blocks_y = CUBE_COUNT_Y.div_ceil(2);

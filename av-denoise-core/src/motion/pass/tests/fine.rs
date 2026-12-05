@@ -171,6 +171,7 @@ fn search_levels(
     height: u32,
 ) -> Handle {
     let params = PassParams::default();
+    let unused = client.empty(size_of::<i32>());
 
     let mut parent: Option<Handle> = None;
     for (level, (centre_guide, neighbour_guide)) in LEVELS.iter().zip(guides) {
@@ -182,6 +183,8 @@ fn search_levels(
             centre: centre_guide,
             neighbour: neighbour_guide,
             parent: parent.as_ref(),
+            seeds: None,
+            unused: &unused,
             camera,
             camera_index: 1,
             guide_stats: stats,
@@ -215,7 +218,7 @@ fn is_interior(grid: &PassGrid, block_x: u32, block_y: u32, motion: [i32; 2], ma
 }
 
 /// The fine blocks at least `margin` px inside the frame, before and after `motion`.
-fn interior_blocks(grid: &PassGrid, motion: [i32; 2], margin: i32) -> Vec<(u32, u32)> {
+pub(super) fn interior_blocks(grid: &PassGrid, motion: [i32; 2], margin: i32) -> Vec<(u32, u32)> {
     let mut blocks = Vec::new();
     for block_y in 0..grid.blocks_y {
         for block_x in 0..grid.blocks_x {
@@ -348,6 +351,41 @@ fn block_inside_disc(
     })
 }
 
+/// A level-3 field reading `vector` on the blocks whose footprint touches the disc and zero
+/// elsewhere.
+fn field_over_disc(
+    width: u32,
+    height: u32,
+    disc_centre: (f32, f32),
+    radius: f32,
+    vector: [i32; 2],
+) -> VectorField {
+    let grid = PassGrid::for_level(width, height, &LEVEL3);
+    let block = LEVEL3.block as f32;
+
+    let mut vectors = Vec::with_capacity(grid.blocks() as usize);
+    for block_y in 0..grid.blocks_y {
+        for block_x in 0..grid.blocks_x {
+            let (origin_x, origin_y) = grid.block_origin(block_x, block_y);
+            let left = origin_x as f32;
+            let top = origin_y as f32;
+            let nearest_x = disc_centre.0.clamp(left, left + block);
+            let nearest_y = disc_centre.1.clamp(top, top + block);
+            let distance_x = nearest_x - disc_centre.0;
+            let distance_y = nearest_y - disc_centre.1;
+            let touches = distance_x * distance_x + distance_y * distance_y < radius * radius;
+            let entry = if touches { vector } else { [0, 0] };
+            vectors.push(entry);
+        }
+    }
+
+    VectorField {
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        vectors,
+    }
+}
+
 #[test]
 fn recalculation_fixes_a_small_moving_object() {
     let client = test_client();
@@ -361,8 +399,9 @@ fn recalculation_fixes_a_small_moving_object() {
     let centre = add(&plate_centre, &centre_grain);
     let neighbour = add(&plate_neighbour, &neighbour_grain);
     let camera = translation(0.0, 0.0);
+    let parent = field_over_disc(width, height, disc_centre, radius, [2, 0]);
 
-    let run = run_pass(&client, &centre, &neighbour, &camera, None);
+    let run = run_pass(&client, &centre, &neighbour, &camera, Some(&parent));
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let params = PassParams::default();
@@ -390,11 +429,17 @@ fn recalculation_fixes_a_small_moving_object() {
     assert!(inside > 0, "no fine block lies inside the disc");
 }
 
+/// The fractional pan the sub-pixel test recovers.
+const FRACTIONAL_PAN: [f32; 2] = [2.4, -1.3];
+
+/// The whole-pixel motion that reaches past [FRACTIONAL_PAN] on both axes.
+const FRACTIONAL_PAN_REACH: [i32; 2] = [FRACTIONAL_PAN[0].ceil() as i32, FRACTIONAL_PAN[1].floor() as i32];
+
 #[test]
 fn subpixel_offset_recovers_a_fractional_pan() {
     let client = test_client();
     let (width, height) = (256, 192);
-    let truth = [2.4f32, -1.3f32];
+    let truth = FRACTIONAL_PAN;
     let shifts = [(0.0, 0.0), (f64::from(truth[0]), f64::from(truth[1]))];
     let plates = fbm_frames_at(width, height, &shifts);
     let sigma = 2.0 / 255.0;
@@ -407,7 +452,7 @@ fn subpixel_offset_recovers_a_fractional_pan() {
     let run = run_pass(&client, &centre, &neighbour, &camera, None);
 
     let grid = PassGrid::for_level(width, height, &FINE);
-    let interior = interior_blocks(&grid, [3, -2], 32);
+    let interior = interior_blocks(&grid, FRACTIONAL_PAN_REACH, 32);
     let length = truth[0].hypot(truth[1]);
     let mut errors = Vec::with_capacity(interior.len());
     let mut relative = Vec::with_capacity(interior.len());

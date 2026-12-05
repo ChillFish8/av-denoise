@@ -1,0 +1,330 @@
+use cubecl::prelude::*;
+use cubecl::server::Handle;
+
+use super::levels::{read_f32, read_i32, upload};
+use super::reference::VectorField;
+use super::run_reference::{HostCuts, host_cut_flags, host_extrapolated_seeds};
+use crate::motion::pass::grid::PassGrid;
+use crate::motion::pass::kernels::{
+    CUT_UNITS,
+    POOLED_WORDS,
+    SEED_UNITS,
+    pass_cut_flags,
+    pass_extrapolate_seeds,
+};
+use crate::motion::pass::params::{FINE, LEVELS, PassParams};
+use crate::motion::pass::ring::pass_lags;
+use crate::testing::test_client;
+
+/// The stats stride of the cut tests, wider than the pair stats so a wrong stride shows.
+const STEP_STATS_STRIDE: u32 = 8;
+
+/// The ring stats stride of the cut tests.
+const RING_STATS_STRIDE: u32 = 6;
+
+/// The level-1 blocks of each synthetic pair.
+const CUT_BLOCKS: u32 = 40;
+
+/// The padding after each pair's costs, so a wrong cost stride shows.
+const COST_PADDING: u32 = 3;
+
+/// The cut word of a ring stats slice.
+const CUT_WORD: u32 = 4;
+
+/// A fine field whose vectors change across the frame and run negative.
+fn varied_field(grid: &PassGrid, seed: i32) -> VectorField {
+    let mut vectors = Vec::with_capacity(grid.blocks() as usize);
+    for block_y in 0..grid.blocks_y as i32 {
+        for block_x in 0..grid.blocks_x as i32 {
+            let vector_x = (block_x * 7 + block_y * 3 + seed) % 23 - 11;
+            let vector_y = (block_x * 5 - block_y * 11 + seed * 2) % 19 - 9;
+            vectors.push([vector_x, vector_y]);
+        }
+    }
+
+    VectorField {
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        vectors,
+    }
+}
+
+fn upload_field(client: &Client, field: &VectorField) -> Handle {
+    let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
+    let bytes = i32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+fn gpu_seeds(
+    client: &Client,
+    previous: &VectorField,
+    before: Option<&VectorField>,
+    width: u32,
+    height: u32,
+) -> VectorField {
+    let level = &LEVELS[0];
+    let grid = PassGrid::for_level(width, height, level);
+    let fine_grid = PassGrid::for_level(width, height, &FINE);
+    let blocks = grid.blocks() as u32;
+    let fine_len = (fine_grid.blocks() * 2) as usize;
+    let previous_handle = upload_field(client, previous);
+    let has_before = before.is_some();
+    let before_handle = match before {
+        Some(field) => upload_field(client, field),
+        None => previous_handle.clone(),
+    };
+    let seeds = client.empty(blocks as usize * 2 * size_of::<i32>());
+    let cube_count = CubeCount::new_1d(blocks.div_ceil(SEED_UNITS));
+    let dim = CubeDim::new_1d(SEED_UNITS);
+
+    unsafe {
+        let previous_arg = BufferArg::from_raw_parts(previous_handle, fine_len);
+        let before_arg = BufferArg::from_raw_parts(before_handle, fine_len);
+        let seeds_arg = BufferArg::from_raw_parts(seeds.clone(), (blocks * 2) as usize);
+
+        pass_extrapolate_seeds::launch_unchecked(
+            client,
+            cube_count,
+            dim,
+            previous_arg,
+            before_arg,
+            seeds_arg,
+            grid.blocks_x,
+            grid.blocks_y,
+            fine_grid.blocks_x,
+            fine_grid.blocks_y,
+            level.step,
+            FINE.step,
+            has_before,
+        );
+    }
+
+    let words = read_i32(client, &seeds);
+
+    VectorField::from_words(grid.blocks_x, grid.blocks_y, &words)
+}
+
+#[test]
+fn extrapolated_seeds_match_host() {
+    let client = test_client();
+    let (width, height) = (200, 136);
+    let fine_grid = PassGrid::for_level(width, height, &FINE);
+    let previous = varied_field(&fine_grid, 4);
+    let before = varied_field(&fine_grid, 9);
+
+    for has_before in [false, true] {
+        let before_field = has_before.then_some(&before);
+        let gpu = gpu_seeds(&client, &previous, before_field, width, height);
+        let host = host_extrapolated_seeds(&previous, before_field, width, height);
+        assert_eq!(gpu, host, "has_before {has_before}");
+
+        let negative = gpu.vectors.iter().flatten().any(|word| *word < 0);
+        assert!(negative, "has_before {has_before}: no seed runs negative");
+    }
+}
+
+/// A synthetic window for the cut kernel, each pair's quick `(v, area)` and level-1 costs.
+struct CutCase {
+    name: &'static str,
+    quick: Vec<(f32, f32)>,
+    costs: Vec<Vec<f32>>,
+    centre_index: u32,
+    reach: u32,
+    /// The cache slot of the window's first pair.
+    first_slot: u32,
+}
+
+/// Every block of a pair at `cost`, with every fourth block at `cost * 0.1`.
+fn pair_costs(cost: f32) -> Vec<f32> {
+    (0..CUT_BLOCKS)
+        .map(|block| if block % 4 == 0 { cost * 0.1 } else { cost })
+        .collect()
+}
+
+/// What the cut kernel wrote, the cut word of each lag and the pooled words.
+struct GpuCuts {
+    lags: Vec<u32>,
+    pooled: Vec<f32>,
+}
+
+fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCuts {
+    let steps = case.quick.len() as u32;
+    let slots = 2 * case.reach;
+    let cost_stride = CUT_BLOCKS + COST_PADDING;
+
+    let mut stats_words = vec![f32::NAN; (slots * STEP_STATS_STRIDE) as usize];
+    let mut cost_words = vec![f32::NAN; (slots * cost_stride) as usize];
+    for (step, (quick, costs)) in case.quick.iter().zip(&case.costs).enumerate() {
+        let slot = (case.first_slot + step as u32) % slots;
+        let stats_base = (slot * STEP_STATS_STRIDE) as usize;
+        stats_words[stats_base] = quick.0;
+        stats_words[stats_base + 1] = quick.1;
+
+        let cost_base = (slot * cost_stride) as usize;
+        cost_words[cost_base..cost_base + costs.len()].copy_from_slice(costs);
+    }
+
+    let step_stats = upload(client, &stats_words);
+    let step_costs = upload(client, &cost_words);
+    let lag_count = 2 * case.reach;
+    let ring_words = vec![u32::MAX; (lag_count * RING_STATS_STRIDE) as usize];
+    let ring_bytes = u32::as_bytes(&ring_words);
+    let ring_stats = client.create_from_slice(ring_bytes);
+    let pooled_words = vec![f32::NAN; POOLED_WORDS as usize];
+    let pooled = upload(client, &pooled_words);
+    let level = &LEVELS[0];
+    let block_pixels = level.block * level.block;
+
+    unsafe {
+        let step_stats_arg = BufferArg::from_raw_parts(step_stats, stats_words.len());
+        let step_costs_arg = BufferArg::from_raw_parts(step_costs, cost_words.len());
+        let ring_stats_arg = BufferArg::from_raw_parts(ring_stats.clone(), ring_words.len());
+        let pooled_arg = BufferArg::from_raw_parts(pooled.clone(), POOLED_WORDS as usize);
+
+        pass_cut_flags::launch_unchecked(
+            client,
+            CubeCount::new_1d(1),
+            CubeDim::new_1d(CUT_UNITS),
+            step_stats_arg,
+            step_costs_arg,
+            ring_stats_arg,
+            pooled_arg,
+            steps,
+            case.first_slot,
+            slots,
+            STEP_STATS_STRIDE,
+            cost_stride,
+            CUT_BLOCKS,
+            case.centre_index,
+            steps + 1,
+            case.reach,
+            RING_STATS_STRIDE,
+            params.cut_share,
+            params.cut_factor,
+            block_pixels,
+        );
+    }
+
+    let ring_bytes = client.read_one(ring_stats).expect("readback failed");
+    let ring_values = u32::from_bytes(&ring_bytes);
+    let lags = (0..lag_count)
+        .map(|lag_index| ring_values[(lag_index * RING_STATS_STRIDE + CUT_WORD) as usize])
+        .collect();
+    let pooled = read_f32(client, &pooled);
+
+    GpuCuts { lags, pooled }
+}
+
+fn assert_cuts_match(gpu: &GpuCuts, host: &HostCuts, name: &str) {
+    assert_eq!(gpu.lags, host.lags, "{name}: lag cuts");
+
+    match host.pooled {
+        Some((host_v, host_area)) => {
+            assert_eq!(gpu.pooled[2], 1.0, "{name}: nothing pooled");
+            let v_gap = (gpu.pooled[0] - host_v).abs();
+            assert!(v_gap <= host_v.abs() * 1e-6, "{name}: pooled v");
+
+            let area_gap = (gpu.pooled[1] - host_area).abs();
+            assert!(area_gap <= host_area.abs() * 1e-6, "{name}: pooled area");
+        },
+        None => assert_eq!(gpu.pooled[2], 0.0, "{name}: a pair pooled"),
+    }
+}
+
+fn cut_cases() -> Vec<CutCase> {
+    vec![
+        // Pair 3 is judged against pair 1, as pair 2 repeats.
+        CutCase {
+            name: "repeat skipped as reference",
+            quick: vec![(1e-4, 2.0), (1e-4, 2.2), (1e-7, 9.0), (1.2e-4, 2.4)],
+            costs: vec![pair_costs(0.5), pair_costs(0.5), pair_costs(0.0), pair_costs(1.0)],
+            centre_index: 2,
+            reach: 2,
+            first_slot: 3,
+        },
+        // The first pair has no earlier pair and is judged against the later one, and the cut
+        // leaves no pair to pool.
+        CutCase {
+            name: "stream start takes the later reference",
+            quick: vec![(1e-4, 2.0), (2e-4, 2.5)],
+            costs: vec![pair_costs(10.0), pair_costs(0.5)],
+            centre_index: 0,
+            reach: 2,
+            first_slot: 1,
+        },
+        CutCase {
+            name: "cut before the centre",
+            quick: vec![
+                (1e-3, 4.0),
+                (1e-4, 2.0),
+                (1.1e-4, 2.1),
+                (1.2e-4, 2.3),
+                (0.9e-4, 1.9),
+                (1.05e-4, 2.2),
+            ],
+            costs: vec![
+                pair_costs(50.0),
+                pair_costs(0.5),
+                pair_costs(0.5),
+                pair_costs(0.5),
+                pair_costs(0.5),
+                pair_costs(0.5),
+            ],
+            centre_index: 3,
+            reach: 3,
+            first_slot: 4,
+        },
+        // Grain-free pairs whose costs sit far below the noise floor.
+        CutCase {
+            name: "grain-free pairs",
+            quick: vec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
+            costs: vec![
+                pair_costs(1e-4),
+                pair_costs(1e-4),
+                pair_costs(1e-4),
+                pair_costs(1e-4),
+            ],
+            centre_index: 2,
+            reach: 2,
+            first_slot: 0,
+        },
+    ]
+}
+
+#[test]
+fn cut_flags_match_host() {
+    let client = test_client();
+    let params = PassParams::default();
+
+    for case in cut_cases() {
+        let lags = pass_lags(case.reach);
+        let frames = case.quick.len() + 1;
+        let centre_index = case.centre_index as usize;
+        let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
+        let gpu = gpu_cut_flags(&client, &case, &params);
+
+        assert_cuts_match(&gpu, &host, case.name);
+    }
+}
+
+#[test]
+fn cut_cases_read_as_intended() {
+    let params = PassParams::default();
+    let expected: [(&[u32], bool); 4] = [
+        (&[0, 0, 0, 0], true),
+        (&[1, 1, 1, 1], false),
+        (&[1, 0, 0, 0, 0, 0], true),
+        (&[0, 0, 0, 0], true),
+    ];
+
+    for (case, (lag_cuts, pooled)) in cut_cases().iter().zip(expected) {
+        let lags = pass_lags(case.reach);
+        let frames = case.quick.len() + 1;
+        let centre_index = case.centre_index as usize;
+        let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
+
+        assert_eq!(host.lags, lag_cuts, "{}", case.name);
+        assert_eq!(host.pooled.is_some(), pooled, "{}", case.name);
+    }
+}
