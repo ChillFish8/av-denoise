@@ -1,4 +1,6 @@
 use av_denoise_core::bench_api::motion_pass::{
+    PassFineFixture,
+    PassFineKind,
     PassGuideFixture,
     PassSearchFixture,
     PassStatsFixture,
@@ -154,6 +156,44 @@ impl Benchmark for PassStatsBench {
         };
 
         format!("pass_stats/{label}")
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// Runs one fine level kernel over a 1080p frame pair, seeded by the three levels.
+pub struct PassFineBench {
+    pub client: Client,
+    pub kind: PassFineKind,
+}
+
+impl Benchmark for PassFineBench {
+    type Input = PassFineFixture;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let centre = grained_plane(0, 1);
+        let neighbour = grained_plane(PAN, 2);
+        let built = PassFineFixture::new(&self.client, WIDTH, HEIGHT, &centre, &neighbour, self.kind);
+
+        built.expect("pass fine fixture")
+    }
+
+    fn execute(&self, input: Self::Input) -> Result<(), String> {
+        let launched = input.launch(&self.client);
+
+        launched.map_err(|error| error.to_string())
+    }
+
+    fn name(&self) -> String {
+        let name = match self.kind {
+            PassFineKind::Recalculate => "pass_recalculate",
+            PassFineKind::Subpixel => "pass_subpixel",
+        };
+
+        name.to_string()
     }
 
     fn sync(&self) {

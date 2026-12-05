@@ -1,3 +1,5 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod fine;
 mod fixtures;
 mod grid;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

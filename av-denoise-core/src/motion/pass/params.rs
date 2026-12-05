@@ -65,6 +65,9 @@ pub(crate) const LEVELS: [LevelSpec; 3] = [
     },
 ];
 
+/// The last level of the search, whose field the grain stats and the fine level read.
+pub(crate) const LEVEL3: LevelSpec = LEVELS[LEVELS.len() - 1];
+
 /// The final level, whose grid the ring stores.
 pub(crate) const FINE: LevelSpec = LevelSpec {
     block: 8,

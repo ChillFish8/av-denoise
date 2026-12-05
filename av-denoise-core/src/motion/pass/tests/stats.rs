@@ -94,7 +94,7 @@ fn run_stats(
 }
 
 /// The same vector on every block of the level-3 grid.
-fn uniform_field(width: u32, height: u32, vector: [i32; 2]) -> VectorField {
+pub(super) fn uniform_field(width: u32, height: u32, vector: [i32; 2]) -> VectorField {
     let level = &LEVELS[LEVELS.len() - 1];
     let grid = PassGrid::for_level(width, height, level);
     let vectors = vec![vector; grid.blocks() as usize];
@@ -107,7 +107,7 @@ fn uniform_field(width: u32, height: u32, vector: [i32; 2]) -> VectorField {
 }
 
 /// The level-3 grid's vectors, each `vector` moved by up to 2 px per axis.
-fn jittered_field(width: u32, height: u32, vector: [i32; 2], seed: u32) -> VectorField {
+pub(super) fn jittered_field(width: u32, height: u32, vector: [i32; 2], seed: u32) -> VectorField {
     let mut field = uniform_field(width, height, vector);
     for (index, entry) in field.vectors.iter_mut().enumerate() {
         let draw_x = hashed_unit(2 * index as u32, seed);

@@ -10,7 +10,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use av_denoise_core::bench_api::motion::{DEFAULT_MAX_SEARCH_ESCALATION, PairModelProducer};
-use av_denoise_core::bench_api::motion_pass::{PassStatsKind, pass_level_count};
+use av_denoise_core::bench_api::motion_pass::{PassFineKind, PassStatsKind, pass_level_count};
 use av_denoise_core::bench_api::tune_sites::TruemotionCandidate;
 use av_denoise_core::bench_api::{
     ChannelMode,
@@ -38,7 +38,7 @@ use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
 use kernels::mc_warp::WarpBench;
 use kernels::mv_truemotion::MvTruemotionBench;
-use kernels::pass_search::{PassGuideBench, PassSearchBench, PassStatsBench};
+use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::{BENCH_NEIGHBOURS, CHANNELS, make_synthetic_frame, print_header, run};
 
 const WIDTH: u32 = 1920;
@@ -355,6 +355,13 @@ fn run_kernels(backend: &str, client: &Client) {
 
     for kind in [PassStatsKind::Quick, PassStatsKind::Level3] {
         run(PassStatsBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for kind in [PassFineKind::Recalculate, PassFineKind::Subpixel] {
+        run(PassFineBench {
             client: client.clone(),
             kind,
         });

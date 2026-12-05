@@ -30,7 +30,7 @@ pub(super) fn read_f32(client: &Client, handle: &Handle) -> Vec<f32> {
     f32::from_bytes(&bytes).to_vec()
 }
 
-fn read_i32(client: &Client, handle: &Handle) -> Vec<i32> {
+pub(super) fn read_i32(client: &Client, handle: &Handle) -> Vec<i32> {
     let bytes = client.read_one(handle.clone()).expect("readback failed");
     i32::from_bytes(&bytes).to_vec()
 }

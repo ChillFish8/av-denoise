@@ -85,8 +85,9 @@ pub fn pass_level_search(
 
     let mut shared_weight = Shared::<[f32]>::new_slice(1usize);
     if unit == 0 {
-        shared_weight[0] =
-            deviation_weight(&samples, guide_stats, lambda_flat, ratio_knee, lambda_min, block);
+        let v = guide_stats[STATS_QUICK_V as usize];
+        let area = guide_stats[STATS_QUICK_AREA as usize];
+        shared_weight[0] = deviation_weight(&samples, v, area, lambda_flat, ratio_knee, lambda_min, block);
     }
 
     sync_cube();
@@ -126,6 +127,71 @@ pub fn pass_level_search(
         predictor_y = start_y[1];
     }
 
+    let winner = search_windows(
+        neighbour,
+        &samples,
+        &start_x,
+        &start_y,
+        predictor_x,
+        predictor_y,
+        weight,
+        origin_x,
+        origin_y,
+        width,
+        height,
+        block,
+        radius,
+        start_count,
+    );
+
+    if unit == 0 {
+        let winner_x = select(winner.found, winner.vector.dx, predictor_x);
+        let winner_y = select(winner.found, winner.vector.dy, predictor_y);
+        let winner_cost = select(winner.found, winner.ssd, NO_MATCH_COST);
+        let block_index = block_y * blocks_x + block_x;
+        let vector_index = (block_index * 2) as usize;
+
+        out_vectors[vector_index] = winner_x;
+        out_vectors[vector_index + 1] = winner_y;
+        out_costs[block_index as usize] = winner_cost;
+    }
+}
+
+/// The cheapest candidate of a window search, and whether any candidate had a comparable cost.
+#[derive(CubeType, Clone, Copy)]
+pub(crate) struct SearchWinner {
+    pub found: bool,
+    pub vector: LevelVector,
+    pub ssd: f32,
+}
+
+/// Searches windows of `radius` samples around each start for the staged block's motion.
+///
+/// A candidate costs its SSD plus `weight` per pixel of L1 distance from the predictor. Ties go to
+/// the lower distance, then to the earlier candidate. The cube's [SEARCH_UNITS] units stride over
+/// the candidates and every unit returns the same winner.
+#[cube]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the search binds the neighbour, the staged block, its starts and the block's place"
+)]
+pub(crate) fn search_windows(
+    neighbour: &[f32],
+    samples: &Shared<[f32]>,
+    start_x: &Array<i32>,
+    start_y: &Array<i32>,
+    predictor_x: i32,
+    predictor_y: i32,
+    weight: f32,
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+    #[comptime] block: u32,
+    #[comptime] radius: u32,
+    #[comptime] start_count: u32,
+) -> SearchWinner {
+    let unit = UNIT_POS_X;
     let side = comptime!(2 * radius + 1);
     let window = comptime!(side * side);
     let candidates = comptime!(window * start_count);
@@ -145,7 +211,7 @@ pub fn pass_level_search(
         let candidate_y = start_y[start] + (offset / side) as i32 - reach;
         let moved_x = origin_x + candidate_x;
         let moved_y = origin_y + candidate_y;
-        let ssd = block_ssd(neighbour, &samples, moved_x, moved_y, width, height, block);
+        let ssd = block_ssd(neighbour, samples, moved_x, moved_y, width, height, block);
 
         let deviation_x = i32::abs(candidate_x - predictor_x);
         let deviation_y = i32::abs(candidate_y - predictor_y);
@@ -204,23 +270,21 @@ pub fn pass_level_search(
         sync_cube();
     }
 
-    if unit == 0 {
-        let winner = indices[0];
-        let found = winner < candidates;
-        let safe_winner = select(found, winner, 0u32);
-        let start = (safe_winner / window) as usize;
-        let offset = safe_winner % window;
-        let found_x = start_x[start] + (offset % side) as i32 - reach;
-        let found_y = start_y[start] + (offset / side) as i32 - reach;
-        let winner_x = select(found, found_x, predictor_x);
-        let winner_y = select(found, found_y, predictor_y);
-        let winner_cost = select(found, ssds[0], NO_MATCH_COST);
-        let block_index = block_y * blocks_x + block_x;
-        let vector_index = (block_index * 2) as usize;
+    let winner = indices[0];
+    let found = winner < candidates;
+    let safe_winner = select(found, winner, 0u32);
+    let start = (safe_winner / window) as usize;
+    let offset = safe_winner % window;
+    let found_x = start_x[start] + (offset % side) as i32 - reach;
+    let found_y = start_y[start] + (offset / side) as i32 - reach;
 
-        out_vectors[vector_index] = winner_x;
-        out_vectors[vector_index + 1] = winner_y;
-        out_costs[block_index as usize] = winner_cost;
+    SearchWinner {
+        found,
+        vector: LevelVector {
+            dx: found_x,
+            dy: found_y,
+        },
+        ssd: ssds[0],
     }
 }
 
@@ -265,9 +329,10 @@ pub(crate) fn stage_block(
 /// its mean over `v * n` and `lambda(ratio) = max(lambda_flat / (1 + ratio / ratio_knee),
 /// lambda_min)`.
 #[cube]
-fn deviation_weight(
+pub(crate) fn deviation_weight(
     samples: &Shared<[f32]>,
-    guide_stats: &[f32],
+    v: f32,
+    area: f32,
     lambda_flat: f32,
     ratio_knee: f32,
     lambda_min: f32,
@@ -289,8 +354,6 @@ fn deviation_weight(
         energy += deviation * deviation;
     }
 
-    let v = guide_stats[STATS_QUICK_V as usize];
-    let area = guide_stats[STATS_QUICK_AREA as usize];
     let noise_energy = f32::max(v * pixel_count, MIN_NOISE_ENERGY);
     let ratio = energy / noise_energy;
     let raw_lambda = lambda_flat / (1.0f32 + ratio / ratio_knee);

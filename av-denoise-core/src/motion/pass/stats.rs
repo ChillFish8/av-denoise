@@ -10,7 +10,7 @@ use super::kernels::{
     pass_stats_finish,
     pass_stats_scope,
 };
-use super::params::{LEVELS, LevelSpec};
+use super::params::{LEVEL3, LevelSpec};
 use super::ring::PAIR_STATS_WORDS;
 use crate::motion::AFFINE_WORDS;
 use crate::noise::select::resolve_cube_threads;
@@ -30,9 +30,6 @@ pub(crate) const AREA_LEVEL: LevelSpec = LevelSpec {
     radius: 0,
     blur: 1.0,
 };
-
-/// The level whose field the level-3 measurement reads.
-const LEVEL3: LevelSpec = LEVELS[LEVELS.len() - 1];
 
 /// The per-block arrays the grain stats fill before reducing them, sized for one frame.
 #[derive(Clone)]

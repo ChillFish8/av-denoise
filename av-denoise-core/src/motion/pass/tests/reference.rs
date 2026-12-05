@@ -1,7 +1,7 @@
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
-use crate::motion::pass::kernels::{MAX_RHO, MIN_NOISE_ENERGY, NO_MATCH_COST};
-use crate::motion::pass::params::{LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::kernels::{LK_NARROW, LK_WIDE, MAX_RHO, MIN_NOISE_ENERGY, NO_MATCH_COST};
+use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
 
 /// A plane of samples in row order.
@@ -157,6 +157,122 @@ struct Best {
     vector: Option<[i32; 2]>,
 }
 
+/// The `block` square of `plane` at `origin` in row order, clamped to the plane.
+fn block_samples(plane: &Plane, origin: (i32, i32), block: u32) -> Vec<f32> {
+    let mut samples = Vec::with_capacity((block * block) as usize);
+    for pixel_y in 0..block as i32 {
+        for pixel_x in 0..block as i32 {
+            let sample = plane.at(origin.0 + pixel_x, origin.1 + pixel_y);
+            samples.push(sample);
+        }
+    }
+
+    samples
+}
+
+/// The penalty per pixel of distance from the predictor, as the search kernels weigh it.
+fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> f32 {
+    let block_pixels = samples.len() as f32;
+    let inverse_pixels = 1.0f32 / block_pixels;
+
+    let mut total = 0.0f32;
+    for sample in samples {
+        total += sample;
+    }
+
+    let mean = total * inverse_pixels;
+    let mut energy = 0.0f32;
+    for sample in samples {
+        let deviation = sample - mean;
+        energy += deviation * deviation;
+    }
+
+    let noise_energy = (v * block_pixels).max(MIN_NOISE_ENERGY);
+    let ratio = energy / noise_energy;
+    let raw_lambda = params.lambda_flat / (1.0 + ratio / params.ratio_knee);
+    let lambda = raw_lambda.max(params.lambda_min);
+    let spread = (8.0 * block_pixels * area).sqrt();
+
+    lambda * v * spread
+}
+
+/// The SSD between `samples` and the `neighbour` block at `origin` moved by `vector`.
+fn candidate_ssd(
+    neighbour: &Plane,
+    samples: &[f32],
+    origin: (i32, i32),
+    vector: [i32; 2],
+    block: u32,
+) -> f32 {
+    let mut ssd = 0.0f32;
+    for pixel_y in 0..block as i32 {
+        for pixel_x in 0..block as i32 {
+            let moved_x = origin.0 + vector[0] + pixel_x;
+            let moved_y = origin.1 + vector[1] + pixel_y;
+            let moved = neighbour.at(moved_x, moved_y);
+            let index = (pixel_y * block as i32 + pixel_x) as usize;
+            let difference = moved - samples[index];
+            ssd += difference * difference;
+        }
+    }
+
+    ssd
+}
+
+/// One block's window search, as the kernels' shared search runs it.
+struct WindowSearch<'a> {
+    neighbour: &'a Plane,
+    samples: &'a [f32],
+    origin: (i32, i32),
+    block: u32,
+    radius: i32,
+    predictor: [i32; 2],
+    weight: f32,
+}
+
+impl WindowSearch<'_> {
+    /// The winning vector and its SSD, or the predictor and [NO_MATCH_COST] when nothing compares.
+    fn run(&self, starts: &[[i32; 2]]) -> ([i32; 2], f32) {
+        let side = 2 * self.radius + 1;
+
+        let mut best = Best {
+            cost: NO_COST,
+            deviation: u32::MAX,
+            ssd: 0.0,
+            vector: None,
+        };
+        for start in starts {
+            for offset in 0..side * side {
+                let candidate_x = start[0] + offset % side - self.radius;
+                let candidate_y = start[1] + offset / side - self.radius;
+                let candidate = [candidate_x, candidate_y];
+                let ssd = candidate_ssd(self.neighbour, self.samples, self.origin, candidate, self.block);
+
+                let deviation_x = (candidate_x - self.predictor[0]).unsigned_abs();
+                let deviation_y = (candidate_y - self.predictor[1]).unsigned_abs();
+                let deviation = deviation_x + deviation_y;
+                let cost = ssd + self.weight * deviation as f32;
+
+                let cheaper = cost < best.cost;
+                let closer = cost == best.cost && deviation < best.deviation;
+                if cheaper || closer {
+                    best = Best {
+                        cost,
+                        deviation,
+                        ssd,
+                        vector: Some(candidate),
+                    };
+                }
+            }
+        }
+
+        match best.vector {
+            Some(vector) => (vector, best.ssd),
+            None => (self.predictor, NO_MATCH_COST),
+        }
+    }
+}
+
 /// The host twin of the level search kernel.
 ///
 /// `centre` and `neighbour` are the level's guides. It returns each block's vector and the SSD of
@@ -177,45 +293,16 @@ pub(crate) fn host_level_search(
 ) -> (VectorField, Vec<f32>) {
     let block = level.block;
     let step = level.step;
-    let radius = level.radius as i32;
     let grid = PassGrid::for_level(centre.width, centre.height, level);
-    let block_pixels = (block * block) as f32;
-    let inverse_pixels = 1.0f32 / block_pixels;
-    let side = 2 * radius + 1;
 
     let blocks = grid.blocks() as usize;
     let mut vectors = Vec::with_capacity(blocks);
     let mut costs = Vec::with_capacity(blocks);
     for block_y in 0..grid.blocks_y {
         for block_x in 0..grid.blocks_x {
-            let (origin_x, origin_y) = grid.block_origin(block_x, block_y);
-
-            let mut samples = Vec::with_capacity((block * block) as usize);
-            for pixel_y in 0..block as i32 {
-                for pixel_x in 0..block as i32 {
-                    let sample = centre.at(origin_x + pixel_x, origin_y + pixel_y);
-                    samples.push(sample);
-                }
-            }
-
-            let mut total = 0.0f32;
-            for sample in &samples {
-                total += sample;
-            }
-
-            let mean = total * inverse_pixels;
-            let mut energy = 0.0f32;
-            for sample in &samples {
-                let deviation = sample - mean;
-                energy += deviation * deviation;
-            }
-
-            let noise_energy = (v * block_pixels).max(MIN_NOISE_ENERGY);
-            let ratio = energy / noise_energy;
-            let raw_lambda = params.lambda_flat / (1.0 + ratio / params.ratio_knee);
-            let lambda = raw_lambda.max(params.lambda_min);
-            let spread = (8.0 * block_pixels * area).sqrt();
-            let weight = lambda * v * spread;
+            let origin = grid.block_origin(block_x, block_y);
+            let samples = block_samples(centre, origin, block);
+            let weight = deviation_weight(&samples, v, area, params);
 
             let centre_x = (block_x * step + step / 2) as f32;
             let centre_y = (block_y * step + step / 2) as f32;
@@ -234,57 +321,18 @@ pub(crate) fn host_level_search(
                 },
             };
 
-            let mut best = Best {
-                cost: NO_COST,
-                deviation: u32::MAX,
-                ssd: 0.0,
-                vector: None,
+            let search = WindowSearch {
+                neighbour,
+                samples: &samples,
+                origin,
+                block,
+                radius: level.radius as i32,
+                predictor,
+                weight,
             };
-            for start in &starts {
-                for offset in 0..side * side {
-                    let candidate_x = start[0] + offset % side - radius;
-                    let candidate_y = start[1] + offset / side - radius;
-
-                    let mut ssd = 0.0f32;
-                    for pixel_y in 0..block as i32 {
-                        for pixel_x in 0..block as i32 {
-                            let moved_x = origin_x + candidate_x + pixel_x;
-                            let moved_y = origin_y + candidate_y + pixel_y;
-                            let moved = neighbour.at(moved_x, moved_y);
-                            let index = (pixel_y * block as i32 + pixel_x) as usize;
-                            let difference = moved - samples[index];
-                            ssd += difference * difference;
-                        }
-                    }
-
-                    let deviation_x = (candidate_x - predictor[0]).unsigned_abs();
-                    let deviation_y = (candidate_y - predictor[1]).unsigned_abs();
-                    let deviation = deviation_x + deviation_y;
-                    let cost = ssd + weight * deviation as f32;
-
-                    let cheaper = cost < best.cost;
-                    let closer = cost == best.cost && deviation < best.deviation;
-                    if cheaper || closer {
-                        best = Best {
-                            cost,
-                            deviation,
-                            ssd,
-                            vector: Some([candidate_x, candidate_y]),
-                        };
-                    }
-                }
-            }
-
-            match best.vector {
-                Some(vector) => {
-                    vectors.push(vector);
-                    costs.push(best.ssd);
-                },
-                None => {
-                    vectors.push(predictor);
-                    costs.push(NO_MATCH_COST);
-                },
-            }
+            let (vector, cost) = search.run(&starts);
+            vectors.push(vector);
+            costs.push(cost);
         }
     }
 
@@ -295,6 +343,251 @@ pub(crate) fn host_level_search(
     };
 
     (field, costs)
+}
+
+/// The level-3 field's bilinear value at a fine block's centre, rounded half up.
+///
+/// Positions past the outer level-3 block centres take the edge block's vector.
+fn inherited_vector(parent: &VectorField, fine: &PassGrid, coarse: &PassGrid, block: (u32, u32)) -> [i32; 2] {
+    let (fine_x, fine_y) = fine.block_origin(block.0, block.1);
+    let (coarse_x, coarse_y) = coarse.block_origin(0, 0);
+    let fine_half = (FINE.block / 2) as i32;
+    let coarse_half = (LEVEL3.block / 2) as i32;
+    let distance_x = fine_x + fine_half - coarse_x - coarse_half;
+    let distance_y = fine_y + fine_half - coarse_y - coarse_half;
+    let last_x = (coarse.blocks_x - 1) as f32;
+    let last_y = (coarse.blocks_y - 1) as f32;
+    let position_x = (distance_x as f32 / LEVEL3.step as f32).clamp(0.0, last_x);
+    let position_y = (distance_y as f32 / LEVEL3.step as f32).clamp(0.0, last_y);
+    let low_x = position_x.floor();
+    let low_y = position_y.floor();
+    let blend_x = position_x - low_x;
+    let blend_y = position_y - low_y;
+    let left = low_x as i32;
+    let top = low_y as i32;
+
+    let top_left = parent.at(left, top);
+    let top_right = parent.at(left + 1, top);
+    let bottom_left = parent.at(left, top + 1);
+    let bottom_right = parent.at(left + 1, top + 1);
+
+    let mut inherited = [0i32; 2];
+    for axis in 0..2 {
+        let upper_left = top_left[axis] as f32;
+        let upper = upper_left + (top_right[axis] as f32 - upper_left) * blend_x;
+        let lower_left = bottom_left[axis] as f32;
+        let lower = lower_left + (bottom_right[axis] as f32 - lower_left) * blend_x;
+        let value = upper + (lower - upper) * blend_y;
+        inherited[axis] = (value + 0.5).floor() as i32;
+    }
+
+    inherited
+}
+
+/// The fine field, its stored costs and which blocks the recalculation searched.
+pub(crate) struct Recalculated {
+    pub field: VectorField,
+    pub costs: Vec<f32>,
+    pub searched: Vec<bool>,
+}
+
+/// The host twin of the recalculation kernel, probe7's `recalculate`.
+///
+/// `centre` and `neighbour` are blur 1.0 guides and `parent` is the level-3 field.
+pub(crate) fn host_recalculate(
+    centre: &Plane,
+    neighbour: &Plane,
+    parent: &VectorField,
+    v: f32,
+    area: f32,
+    params: &PassParams,
+) -> Recalculated {
+    let fine = PassGrid::for_level(centre.width, centre.height, &FINE);
+    let coarse = PassGrid::for_level(centre.width, centre.height, &LEVEL3);
+    let block_pixels = (FINE.block * FINE.block) as f32;
+    let spread = (8.0 * block_pixels * area).sqrt();
+    let threshold = 2.0 * v * block_pixels + params.recalc_k * v * spread;
+
+    let blocks = fine.blocks() as usize;
+    let mut vectors = Vec::with_capacity(blocks);
+    let mut costs = Vec::with_capacity(blocks);
+    let mut searched = Vec::with_capacity(blocks);
+    for block_y in 0..fine.blocks_y {
+        for block_x in 0..fine.blocks_x {
+            let origin = fine.block_origin(block_x, block_y);
+            let samples = block_samples(centre, origin, FINE.block);
+            let inherited = inherited_vector(parent, &fine, &coarse, (block_x, block_y));
+            let inherited_ssd = candidate_ssd(neighbour, &samples, origin, inherited, FINE.block);
+
+            if inherited_ssd <= threshold || inherited_ssd.is_nan() {
+                vectors.push(inherited);
+                costs.push(inherited_ssd);
+                searched.push(false);
+                continue;
+            }
+
+            let weight = deviation_weight(&samples, v, area, params);
+            let own = parent.at((block_x / 2) as i32, (block_y / 2) as i32);
+            let search = WindowSearch {
+                neighbour,
+                samples: &samples,
+                origin,
+                block: FINE.block,
+                radius: params.recalc_radius as i32,
+                predictor: inherited,
+                weight,
+            };
+            let (vector, cost) = search.run(&[inherited, own]);
+            vectors.push(vector);
+            costs.push(cost);
+            searched.push(true);
+        }
+    }
+
+    let field = VectorField {
+        blocks_x: fine.blocks_x,
+        blocks_y: fine.blocks_y,
+        vectors,
+    };
+
+    Recalculated {
+        field,
+        costs,
+        searched,
+    }
+}
+
+/// The sample of `plane` at a whole pixel plus a fraction, interpolated bilinearly.
+fn bilinear(plane: &Plane, whole: (i32, i32), fraction: (f32, f32)) -> f32 {
+    let top_left = plane.at(whole.0, whole.1);
+    let top_right = plane.at(whole.0 + 1, whole.1);
+    let bottom_left = plane.at(whole.0, whole.1 + 1);
+    let bottom_right = plane.at(whole.0 + 1, whole.1 + 1);
+    let upper = top_left + (top_right - top_left) * fraction.0;
+    let lower = bottom_left + (bottom_right - bottom_left) * fraction.0;
+
+    upper + (lower - upper) * fraction.1
+}
+
+/// Whether any of a block's eight neighbours differs from its vector by at least `edge_px` (L1).
+fn is_motion_edge(field: &VectorField, block_x: i32, block_y: i32, edge_px: u32) -> bool {
+    let own = field.at(block_x, block_y);
+
+    let mut largest = 0u32;
+    for offset_y in -1..=1 {
+        for offset_x in -1..=1 {
+            let other = field.at(block_x + offset_x, block_y + offset_y);
+            let gap_x = (other[0] - own[0]).unsigned_abs();
+            let gap_y = (other[1] - own[1]).unsigned_abs();
+            largest = largest.max(gap_x + gap_y);
+        }
+    }
+
+    largest >= edge_px
+}
+
+/// The window sums of one Lucas-Kanade round.
+#[derive(Default)]
+struct LkSums {
+    xx: f64,
+    yy: f64,
+    xy: f64,
+    rhs_x: f64,
+    rhs_y: f64,
+}
+
+/// The host twin of the sub-pixel kernel, probe7's `refine` with the adaptive window.
+///
+/// `centre` and `neighbour` are blur 1.0 guides and `field` is the fine field. Sums run in `f64`.
+pub(crate) fn host_subpixel(
+    centre: &Plane,
+    neighbour: &Plane,
+    field: &VectorField,
+    v: f32,
+    params: &PassParams,
+) -> Vec<[f32; 2]> {
+    let fine = PassGrid::for_level(centre.width, centre.height, &FINE);
+
+    let mut offsets = Vec::with_capacity(fine.blocks() as usize);
+    for block_y in 0..fine.blocks_y {
+        for block_x in 0..fine.blocks_x {
+            let origin = fine.block_origin(block_x, block_y);
+            let vector = field.at(block_x as i32, block_y as i32);
+            let edge = is_motion_edge(field, block_x as i32, block_y as i32, params.lk_edge_px);
+            let window = if edge { LK_NARROW } else { LK_WIDE } as i32;
+            let pad = (window - FINE.block as i32) / 2;
+            let window_x = origin.0 - pad;
+            let window_y = origin.1 - pad;
+            let ridge = f64::from(((window - 2) * (window - 2)) as f32 * v);
+
+            let mut target = Vec::with_capacity((window * window) as usize);
+            for pixel_y in 0..window {
+                for pixel_x in 0..window {
+                    let sample = centre.at(window_x + pixel_x, window_y + pixel_y);
+                    target.push(sample);
+                }
+            }
+
+            let mut offset = [0.0f32; 2];
+            for _ in 0..params.lk_rounds {
+                let floor_x = offset[0].floor();
+                let floor_y = offset[1].floor();
+                let fraction = (offset[0] - floor_x, offset[1] - floor_y);
+
+                let mut moving = Vec::with_capacity(target.len());
+                for pixel_y in 0..window {
+                    for pixel_x in 0..window {
+                        let whole_x = window_x + vector[0] + pixel_x + floor_x as i32;
+                        let whole_y = window_y + vector[1] + pixel_y + floor_y as i32;
+                        let sample = bilinear(neighbour, (whole_x, whole_y), fraction);
+                        moving.push(sample);
+                    }
+                }
+
+                let sums = lk_sums(&moving, &target, window as usize);
+                let gram_xx = sums.xx + ridge;
+                let gram_yy = sums.yy + ridge;
+                let determinant = gram_xx * gram_yy - sums.xy * sums.xy;
+                if determinant > 0.0 {
+                    let step_x = (gram_yy * sums.rhs_x - sums.xy * sums.rhs_y) / determinant;
+                    let step_y = (gram_xx * sums.rhs_y - sums.xy * sums.rhs_x) / determinant;
+                    offset[0] = (offset[0] + step_x as f32).clamp(-params.lk_clip, params.lk_clip);
+                    offset[1] = (offset[1] + step_y as f32).clamp(-params.lk_clip, params.lk_clip);
+                }
+            }
+
+            offsets.push(offset);
+        }
+    }
+
+    offsets
+}
+
+/// The gradient products and residual terms over the window's interior.
+///
+/// Gradients are the central differences of the moving and target windows, averaged.
+fn lk_sums(moving: &[f32], target: &[f32], window: usize) -> LkSums {
+    let mut sums = LkSums::default();
+    for pixel_y in 1..window - 1 {
+        for pixel_x in 1..window - 1 {
+            let index = pixel_y * window + pixel_x;
+            let moving_x = (moving[index + 1] - moving[index - 1]) * 0.5;
+            let target_x = (target[index + 1] - target[index - 1]) * 0.5;
+            let moving_y = (moving[index + window] - moving[index - window]) * 0.5;
+            let target_y = (target[index + window] - target[index - window]) * 0.5;
+            let gradient_x = f64::from((moving_x + target_x) * 0.5);
+            let gradient_y = f64::from((moving_y + target_y) * 0.5);
+            let error = f64::from(moving[index] - target[index]);
+
+            sums.xx += gradient_x * gradient_x;
+            sums.yy += gradient_y * gradient_y;
+            sums.xy += gradient_x * gradient_y;
+            sums.rhs_x -= gradient_x * error;
+            sums.rhs_y -= gradient_y * error;
+        }
+    }
+
+    sums
 }
 
 /// Sums `values` by halving their count each round, as the kernels' tree reductions do.

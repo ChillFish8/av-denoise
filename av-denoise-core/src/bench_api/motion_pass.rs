@@ -1,10 +1,11 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
-use crate::motion::pass::params::{LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::ring::PAIR_STATS_WORDS;
+use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
@@ -266,6 +267,85 @@ impl PassStatsFixture {
 
                 run_level3_stats(client, &inputs, &self.scratch, &self.stats)
             },
+        }
+    }
+}
+
+/// Which fine level kernel a [PassFineFixture] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassFineKind {
+    /// The recalculation of the level-3 field on the fine grid.
+    Recalculate,
+    /// The sub-pixel offsets of the fine field.
+    Subpixel,
+}
+
+/// The ring slice the fine bench writes.
+const FINE_LAG: i32 = 1;
+
+/// A frame pair's level-3 field, grain stats and ring, ready for one fine level kernel.
+#[derive(Clone)]
+pub struct PassFineFixture {
+    kind: PassFineKind,
+    search: PassSearchFixture,
+    ring: PassRing,
+}
+
+impl PassFineFixture {
+    /// Runs the three levels and the level-3 grain stats once, and the recalculation once when
+    /// the fixture times the sub-pixel offsets.
+    pub fn new(
+        client: &Client,
+        width: u32,
+        height: u32,
+        centre: &[f32],
+        neighbour: &[f32],
+        kind: PassFineKind,
+    ) -> Result<Self, anyhow::Error> {
+        let last_level = LEVELS.len() - 1;
+        let search = PassSearchFixture::new(client, width, height, centre, neighbour, last_level)?;
+        let grid = PassGrid::for_level(width, height, &FINE);
+        let lags = pass_lags(2);
+        let ring = PassRing::new(client, grid, &lags, 1);
+        let stats_offset = ring.stats_offset(0, FINE_LAG) as u64;
+        let stats = ring.stats.clone().offset_start(stats_offset);
+        let scratch = StatsScratch::new(client, width, height);
+
+        let level3 = Level3Inputs {
+            vectors: &search.vectors,
+            centre: &search.centre,
+            neighbour: &search.neighbour,
+            width,
+            height,
+        };
+        run_level3_stats(client, &level3, &scratch, &stats)?;
+
+        let fixture = Self { kind, search, ring };
+        if kind == PassFineKind::Subpixel {
+            let inputs = fixture.inputs();
+            run_recalculate(client, &inputs, &fixture.ring, 0, FINE_LAG)?;
+        }
+
+        Ok(fixture)
+    }
+
+    fn inputs(&self) -> FineInputs<'_> {
+        FineInputs {
+            parent: &self.search.vectors,
+            centre: &self.search.centre,
+            neighbour: &self.search.neighbour,
+            width: self.search.width,
+            height: self.search.height,
+            params: PassParams::default(),
+        }
+    }
+
+    pub fn launch(&self, client: &Client) -> Result<(), anyhow::Error> {
+        let inputs = self.inputs();
+
+        match self.kind {
+            PassFineKind::Recalculate => run_recalculate(client, &inputs, &self.ring, 0, FINE_LAG),
+            PassFineKind::Subpixel => run_subpixel(client, &inputs, &self.ring, 0, FINE_LAG),
         }
     }
 }

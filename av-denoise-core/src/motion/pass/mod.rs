@@ -1,3 +1,4 @@
+pub(crate) mod fine;
 pub(crate) mod grid;
 pub(crate) mod guide;
 pub(crate) mod kernels;

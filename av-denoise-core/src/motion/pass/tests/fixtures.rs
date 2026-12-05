@@ -62,14 +62,24 @@ fn fbm_value(x: f64, y: f64) -> f64 {
 /// Every frame shares the first frame's normalisation to mid grey with a 35 code value spread, so
 /// whole-pixel shifts give exact copies.
 pub(crate) fn fbm_frames(width: u32, height: u32, shifts: &[(i32, i32)]) -> Vec<Plane> {
+    let fractional: Vec<(f64, f64)> = shifts
+        .iter()
+        .map(|(shift_x, shift_y)| (f64::from(*shift_x), f64::from(*shift_y)))
+        .collect();
+
+    fbm_frames_at(width, height, &fractional)
+}
+
+/// [fbm_frames] with shifts of any fraction of a pixel.
+pub(crate) fn fbm_frames_at(width: u32, height: u32, shifts: &[(f64, f64)]) -> Vec<Plane> {
     let raw: Vec<Vec<f64>> = shifts
         .iter()
         .map(|(shift_x, shift_y)| {
             let mut samples = Vec::with_capacity((width * height) as usize);
             for y in 0..height {
                 for x in 0..width {
-                    let source_x = (x as i32 - shift_x) as f64;
-                    let source_y = (y as i32 - shift_y) as f64;
+                    let source_x = f64::from(x) - shift_x;
+                    let source_y = f64::from(y) - shift_y;
                     samples.push(fbm_value(source_x, source_y));
                 }
             }
