@@ -2,13 +2,13 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::fine::interior_blocks;
-use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
+use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain, pass_lags};
 use super::levels::{gpu_guide, read_f32, read_i32, upload};
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
 use super::run_reference::{FrameGuides, HostWindow, host_pass};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, window_lags};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::testing::test_client;
 
@@ -82,9 +82,19 @@ impl Clip {
 
     fn run_centre(&self, client: &Client, pass: &mut MotionPass, centre: u64, reach: u64) {
         let (first, last) = self.window_range(centre, reach);
+
+        self.run_window(client, pass, centre, first, last);
+    }
+
+    /// Runs `centre` over the frames from `first` to one before `last`.
+    fn run_window(&self, client: &Client, pass: &mut MotionPass, centre: u64, first: usize, last: usize) {
+        for (frame, plane) in self.planes.iter().enumerate().take(last).skip(first) {
+            pass.add_frame(client, frame as u64, plane);
+        }
+
         let window = WindowFrames {
             first: first as u64,
-            planes: &self.planes[first..last],
+            frames: (last - first) as u32,
             lag_cameras: &self.lag_cameras,
             step_cameras: &self.step_cameras,
         };
@@ -544,20 +554,107 @@ fn grain_free_pan_reads_no_cut() {
 }
 
 #[test]
+fn an_edge_centre_tracks_a_fast_pan_at_twice_the_reach() {
+    let client = test_client();
+    let (width, height) = (384, 192);
+    let reach = 2u32;
+    let centre = 0u64;
+    let shifts: Vec<(i32, i32)> = (0..=4).map(|frame| (FAST_PAN * frame, 0)).collect();
+    let frames = grained_frames(width, height, &shifts, 900);
+
+    // The window holds lags 1 to 4, and only lag 1 knows the pan, so lag 4 relies on the seeds.
+    let lags = window_lags(0, 5);
+    let lag_models: Vec<Affine> = lags
+        .iter()
+        .map(|lag| match lag {
+            1 => translation(FAST_PAN as f32, 0.0),
+            _ => IDENTITY,
+        })
+        .collect();
+    let step_model = translation(FAST_PAN as f32, 0.0);
+    let clip = Clip::new(&client, &frames, lag_models, step_model);
+    let params = PassParams::default();
+    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+
+    clip.run_window(&client, &mut pass, centre, 0, 5);
+
+    let grid = PassGrid::for_level(width, height, &FINE);
+    let far_lag = 2 * reach as i32;
+    let truth = [FAST_PAN * far_lag, 0];
+    let slice = read_slice(&client, pass.ring(), &grid, centre, far_lag);
+    let interior = interior_blocks(&grid, truth, 16);
+    assert!(!interior.is_empty(), "lag {far_lag} has no interior block");
+
+    let exact = interior
+        .iter()
+        .filter(|(block_x, block_y)| slice.field.at(*block_x as i32, *block_y as i32) == truth)
+        .count();
+    let exact_share = exact as f32 / interior.len() as f32;
+    assert!(
+        exact_share >= EXACT_SHARE,
+        "lag {far_lag}: {exact} of {} vectors exact",
+        interior.len()
+    );
+    assert_eq!(slice.cut, 0, "lag {far_lag} reads as cut");
+    assert!(pass.holds_lag(centre, 4), "the ring does not hold lag 4");
+    assert!(!pass.holds_lag(centre, 5), "the ring holds a lag past the window");
+}
+
+/// A grain-free pan with a sub-pixel part, whose residual sits below one code value.
+#[test]
+fn clean_sub_pixel_pan_reads_no_cut() {
+    let client = test_client();
+    let (width, height) = (384, 256);
+    let reach = 2u32;
+    let centre = 2u64;
+    let shifts: Vec<(f64, f64)> = (0..5).map(|frame| (2.37 * f64::from(frame), 0.0)).collect();
+    let frames = fbm_frames_at(width, height, &shifts);
+
+    let lags = pass_lags(reach);
+    let lag_models: Vec<Affine> = lags
+        .iter()
+        .map(|lag| translation((2 * lag) as f32, 0.0))
+        .collect();
+    let step_model = translation(2.0, 0.0);
+    let clip = Clip::new(&client, &frames, lag_models, step_model);
+    let params = PassParams::default();
+    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+
+    clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+
+    let grid = PassGrid::for_level(width, height, &FINE);
+    for lag in lags {
+        let slice = read_slice(&client, pass.ring(), &grid, centre, lag);
+        assert_eq!(slice.cut, 0, "lag {lag} reads as cut");
+    }
+}
+
+#[test]
 fn run_matches_host_pass() {
+    assert_run_matches_host(2, 0, 5);
+}
+
+#[test]
+fn an_off_centre_run_matches_host_pass() {
+    assert_run_matches_host(0, 0, 5);
+}
+
+/// Runs `centre` over the frames from `first` to one before `last`, and checks every lag against
+/// the host pass.
+fn assert_run_matches_host(centre: u64, first: usize, last: usize) {
     let client = test_client();
     let (width, height) = (160, 120);
     let reach = 2u32;
-    let centre = 2u64;
     let pan = (2, 1);
     let shifts: Vec<(i32, i32)> = (0..4).map(|frame| (pan.0 * frame, pan.1 * frame)).collect();
     let mut frames = grained_frames(width, height, &shifts, 500);
 
-    // The last frame comes from elsewhere on the plate, so lag +2 crosses a cut.
+    // The last frame comes from elsewhere on the plate, so the lag to it crosses a cut.
     let elsewhere = grained_frames(width, height, &[(900, -600)], 504);
     frames.extend(elsewhere);
 
-    let lags = pass_lags(reach);
+    let centre_index = centre as usize - first;
+    let lags = window_lags(centre_index as u32, (last - first) as u32);
     let lag_models: Vec<Affine> = lags
         .iter()
         .map(|lag| {
@@ -571,9 +668,8 @@ fn run_matches_host_pass() {
     let params = PassParams::default();
     let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
 
-    clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+    clip.run_window(&client, &mut pass, centre, first, last);
 
-    let (first, last) = clip.window_range(centre, u64::from(reach));
     let mut guides: Vec<FrameGuides> = Vec::with_capacity(last - first);
     for plane in &clip.planes[first..last] {
         let mut frame_guides = Vec::with_capacity(LEVELS.len());
@@ -588,7 +684,7 @@ fn run_matches_host_pass() {
     let step_cameras = vec![clip.step_model; guides.len() - 1];
     let window = HostWindow {
         guides: &guides,
-        centre_index: (centre as usize) - first,
+        centre_index,
         lags: &lags,
         lag_cameras: &clip.lag_models,
         step_cameras: &step_cameras,

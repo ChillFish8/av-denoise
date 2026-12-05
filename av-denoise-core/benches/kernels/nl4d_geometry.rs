@@ -1,7 +1,5 @@
 /// `Nl4dParams::default().temporal_radius`.
 pub const RADIUS: u32 = 2;
-/// `Nl4dParams::default().refine`.
-pub const REFINE: u32 = 2;
 /// `Nl4dParams::default().spatial_radius`.
 pub const SPATIAL_RADIUS: u32 = 9;
 /// `collab::MAX_K`, the group size the filter runs at.
@@ -9,12 +7,10 @@ pub const K_MAX: u32 = 8;
 /// `Nl4dParams::default().lambda_ht`.
 pub const LAMBDA_HT: f32 = 4.158;
 
-/// The motion field's block stride.
-///
-/// It is held at `collab::PATCH_SIZE` so a block boundary lines up with a patch boundary.
-pub const BLK_STEP: u32 = 8;
-/// The library's default motion block side length, the `blksize` of `MotionCompensationMode::Mvtools`.
-pub const BLKSIZE: u32 = 16;
+/// The motion field's block stride, the motion pass's fine step.
+pub const BLK_STEP: u32 = 4;
+/// The motion field's block side length, the motion pass's fine block.
+pub const BLKSIZE: u32 = 8;
 
 /// Frames in the ring a pass reads.
 pub const N_FRAMES: u32 = 2 * RADIUS + 1;

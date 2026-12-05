@@ -9,4 +9,4 @@ pub(crate) mod search;
 pub(crate) mod stats;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -34,6 +34,16 @@ impl NlmDenoiser {
             self.run_prefilter_for_slot(slot)?;
         }
 
+        // A front on the motion pass searches no window of its own. One that reads the luma pass's
+        // fields refines them on its own pyramids.
+        if self.groups_on_motion_pass() {
+            if self.reads_pass_fields() {
+                self.build_pyramids_for_slot(slot as u32)?;
+            }
+
+            return Ok(());
+        }
+
         self.build_pyramids_for_slot(slot as u32)?;
         self.build_confidence_pyramid_for_slot(slot as u32)?;
         self.run_pair_analyse_for_slot(slot as u32)

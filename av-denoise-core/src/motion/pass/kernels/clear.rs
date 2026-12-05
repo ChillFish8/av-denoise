@@ -7,7 +7,7 @@ pub const CLEAR_UNITS: u32 = 256;
 
 /// Zeroes one lag's vectors, offsets, costs and stats words before `cut`.
 ///
-/// One unit runs per fine block.
+/// One unit runs per fine block. The `cut` word, word 4, is left alone.
 #[cube(launch_unchecked)]
 pub fn pass_clear_lag(
     vectors: &mut [i32],

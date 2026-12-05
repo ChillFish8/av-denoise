@@ -8,7 +8,7 @@ use super::stats::jittered_field;
 use crate::motion::pass::fine::{FineInputs, run_fine};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
@@ -69,8 +69,7 @@ fn run_pass(
     let params = PassParams::default();
     let fine_grid = PassGrid::for_level(width, height, &FINE);
     let level3_grid = PassGrid::for_level(width, height, &LEVEL3);
-    let lags = pass_lags(2);
-    let ring = PassRing::new(client, fine_grid, &lags, RING_DEPTH);
+    let ring = PassRing::new(client, fine_grid, 2, RING_DEPTH);
     let stats_offset = ring.stats_offset(CENTRE_SLOT, LAG);
     let stats = ring.stats.clone().offset_start(stats_offset as u64);
 

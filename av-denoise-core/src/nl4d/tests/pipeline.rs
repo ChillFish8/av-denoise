@@ -5,7 +5,6 @@ use super::helpers::{
     LAMBDA_HT,
     RAMP_HEIGHT,
     RAMP_WIDTH,
-    REFINE,
     SIGMA,
     SPATIAL_RADIUS,
     make_client,
@@ -167,7 +166,6 @@ fn survives_a_ring_size_that_would_overflow_a_single_zero_dispatch() {
     let clip_params = static_clip_params(radius);
     let params = Nl4dParams {
         spatial_radius: 2,
-        refine: 1,
         ..clip_params
     };
     let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("construction failed");
@@ -374,7 +372,6 @@ fn run_spatial_only(
     width: u32,
     height: u32,
     spatial_radius: u32,
-    refine: u32,
     c_min: f32,
     lambda_ht: f32,
     sigma: f32,
@@ -479,7 +476,6 @@ fn run_spatial_only(
             false,
             0u32,
             grid_frame_count,
-            refine,
             1u32,
             1u32,
             8u32,
@@ -557,7 +553,6 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
         width,
         height,
         SPATIAL_RADIUS,
-        REFINE,
         C_MIN,
         LAMBDA_HT,
         SIGMA,
@@ -685,7 +680,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let wsum = client.create_from_slice(wsum_bytes);
         let output = client.empty(pixels * size_of::<f32>());
 
-        let motion = front.motion_ctx();
+        let motion = front.grouping_ctx();
 
         let variant = CollabVariant::for_client(&client);
         let fused_x = fused_cubes_x(width, variant.groups);
@@ -731,7 +726,6 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 false,
                 radius,
                 grid_frame_count,
-                REFINE,
                 view.mv_stride,
                 view.conf_stride,
                 motion.step,
@@ -796,6 +790,8 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
 
 /// A clip where every frame is the previous one shifted right by 2 pixels must report
 /// `[2 * k, 0]` toward the neighbour at offset `k` once the first pass has run.
+///
+/// Each frame carries its own noise, so the motion pass reads grained content.
 #[test]
 fn motion_snapshot_reports_the_field_the_pass_used() {
     let client = make_client();
@@ -812,7 +808,7 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
                 }
             }
 
-            shifted
+            noisy_field_over(&shifted, width, height, SIGMA, k as u32)
         })
         .collect();
 
@@ -827,11 +823,11 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
 
     let snapshot = denoiser.motion_snapshot().expect("a pass has run");
     assert_eq!(snapshot.offsets, vec![-2, -1, 1, 2]);
-    assert_eq!(snapshot.step, 8);
-    assert_eq!(snapshot.blksize, 16);
+    assert_eq!(snapshot.step, 4);
+    assert_eq!(snapshot.blksize, 8);
 
-    // Block (3, 3) covers pixels 24..40, well inside the frame.
-    let block = (3 * snapshot.blocks_x + 3) as usize;
+    // Block (8, 8) covers pixels 30..38, well inside the frame.
+    let block = (8 * snapshot.blocks_x + 8) as usize;
     for (neighbour, &k) in snapshot.offsets.iter().enumerate() {
         assert_eq!(
             snapshot.vectors[neighbour][block],
@@ -843,74 +839,6 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
             "a clean shift must score confidently"
         );
     }
-}
-
-/// A panning clip with one flat block, which the estimator ties on and leaves at the seed.
-///
-/// With `field_lambda` on, the snapshot shows the flat block pulled to its neighbours' vector.
-/// With it off, the snapshot shows the estimator's field.
-#[test]
-fn the_truemotion_stage_reaches_the_snapshot() {
-    let client = make_client();
-    let (width, height) = (128u32, 96u32);
-    let radius = 1u32;
-    let mut base = textured_base(width, height);
-
-    // Flatten 52..76 x 36..60 around block (7, 5). It is large enough to tie both the fine search
-    // and the coarse pyramid level for that block, but small enough that its overlapping
-    // neighbours still see texture, so only the centre block ties.
-    for y in 36..60u32 {
-        for x in 52..76u32 {
-            base[(y * width + x) as usize] = 0.5;
-        }
-    }
-
-    let frames: Vec<Vec<f32>> = (0..3i32)
-        .map(|k| {
-            let mut shifted = vec![0.0f32; (width * height) as usize];
-            for y in 0..height {
-                for x in 0..width {
-                    let source_x = (x as i32 - 3 * (k - 1)).clamp(0, width as i32 - 1) as u32;
-                    shifted[(y * width + x) as usize] = base[(y * width + source_x) as usize];
-                }
-            }
-
-            shifted
-        })
-        .collect();
-
-    let run = |lambda: f32| {
-        let clip_params = static_clip_params(radius);
-        let params = Nl4dParams {
-            field_lambda: lambda,
-            ..clip_params
-        };
-        let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("construction failed");
-        for frame in &frames {
-            denoiser.push_frame(frame);
-            let _ = denoiser.denoise().expect("denoise failed");
-        }
-
-        denoiser.motion_snapshot().expect("a pass ran")
-    };
-
-    let off = run(0.0);
-    let on = run(1.0);
-
-    // The block at (7, 5) spans pixels 56..72 x 40..56, inside the flat region on every frame.
-    let flat_block = (5 * off.blocks_x + 7) as usize;
-    let forward_neighbour = 1usize;
-    assert_ne!(
-        off.vectors[forward_neighbour][flat_block],
-        [3, 0],
-        "the flat block must not be tracked without help, or this test proves nothing"
-    );
-    assert_eq!(on.vectors[forward_neighbour][flat_block], [3, 0]);
-
-    // A textured block is unchanged by the truemotion stage.
-    let textured_block = (2 * off.blocks_x + 2) as usize;
-    assert_eq!(off.vectors[forward_neighbour][textured_block], [3, 0]);
-    assert_eq!(on.vectors[forward_neighbour][textured_block], [3, 0]);
 }
 
 /// The shipped default parameters, with `channels` switched to `Luma` because these fixtures only

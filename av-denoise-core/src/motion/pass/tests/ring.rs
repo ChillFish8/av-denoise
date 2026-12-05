@@ -1,14 +1,39 @@
 use std::ops::Range;
 
+use super::fixtures::pass_lags;
 use crate::engine::align::StorageAlign;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::{PassRing, RingLayout, pass_lags};
+use crate::motion::pass::ring::{PassRing, RingLayout, lag_slice, window_lags};
 
 #[test]
 fn lags_always_reach_two() {
     assert_eq!(pass_lags(1), vec![-2, -1, 1, 2]);
     assert_eq!(pass_lags(4), vec![-4, -3, -2, -1, 1, 2, 3, 4]);
+}
+
+#[test]
+fn window_lags_follow_an_off_centre_window() {
+    assert_eq!(window_lags(2, 5), vec![-2, -1, 1, 2]);
+    assert_eq!(window_lags(0, 5), vec![1, 2, 3, 4]);
+    assert_eq!(window_lags(4, 5), vec![-4, -3, -2, -1]);
+    assert_eq!(window_lags(1, 3), vec![-1, 1]);
+}
+
+#[test]
+fn every_window_gives_its_lags_their_own_slices() {
+    let span = 4;
+    for frames in 1..=span + 1 {
+        for centre_index in 0..frames {
+            let lags = window_lags(centre_index, frames);
+            let mut slices: Vec<u32> = lags.iter().map(|lag| lag_slice(*lag, span)).collect();
+            slices.sort_unstable();
+            slices.dedup();
+
+            assert_eq!(slices.len(), lags.len(), "centre {centre_index} of {frames}");
+            assert!(slices.iter().all(|slice| *slice < span));
+        }
+    }
 }
 
 fn assert_disjoint_and_inside(mut ranges: Vec<Range<usize>>, buffer_bytes: u64) {
@@ -29,7 +54,7 @@ fn ring_slots_do_not_overlap() {
     let lags = pass_lags(3);
     let depth = 4;
     let align = StorageAlign::new(256);
-    let layout = RingLayout::new(&grid, &lags, depth, align);
+    let layout = RingLayout::new(&grid, 3, depth, align);
 
     let vector_bytes = (grid.blocks() * 8) as usize;
     let cost_bytes = (grid.blocks() * 4) as usize;
@@ -67,17 +92,15 @@ mod gpu {
     fn ring_allocates_and_maps_frames_to_slots() {
         let client = test_client();
         let grid = PassGrid::for_level(64, 48, &FINE);
-        let lags = pass_lags(2);
-        let ring = PassRing::new(&client, grid, &lags, 3);
+        let ring = PassRing::new(&client, grid, 2, 3);
 
         assert_eq!(ring.slot(7), 1);
         assert_eq!(ring.slot(9), 0);
         let layout = ring.layout();
-        let expected = 2 * layout.vector_bytes() + layout.cost_bytes() + layout.stats_bytes();
-        assert_eq!(ring.memory_bytes(), expected);
         assert_eq!(ring.vector_stride() as u64 * 4, layout.vector_stride_bytes);
         assert_eq!(ring.cost_stride() as u64 * 4, layout.cost_stride_bytes);
-        assert_eq!(ring.vector_offset(0, lags[0]), 0);
-        assert!(ring.vector_offset(1, lags[0]) > ring.vector_offset(0, lags[1]));
+        assert_eq!(ring.vector_offset(0, 1), 0);
+        assert!(ring.vector_offset(1, 1) > ring.vector_offset(0, -1));
+        assert_eq!(ring.vector_offset(0, 4), ring.vector_offset(0, -1));
     }
 }

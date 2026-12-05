@@ -85,7 +85,6 @@ clean.set_output()
 | `lambda_ht_scale` | float           | `--lambda-ht-scale`     | yes, the main dial     |
 | `sigma_scale`     | float           | `--sigma-scale`         | yes                    |
 | `preset`          | string          | `--preset`              | no, `base` or `slow`   |
-| `refine`          | int             | `--refine`              | yes                    |
 | `spatial_radius`  | int             | `--spatial-radius`      | yes, the speed dial    |
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
 | `noise_map`       | bool            | `--no-noise-map`        | situational, see below |
@@ -104,9 +103,6 @@ rendered comparisons).
 `spatial_radius` is the speed dial, and defaults to 9. The
 centre-frame search covers `(2 * radius + 1)^2` positions, so it dominates the work.
 Dropping it is the fastest way to speed a run up.
-
-`refine` is the half-width of the window searched around each neighbour frame's
-motion-predicted position. Raise it when motion tracking lands close but not exact.
 
 `noise_map` sets the luma threshold from a per-8x8-cell noise level read from the frames around
 each frame, capped where a faint texture persists. It is on by default, and `noise_map=False` turns it off.

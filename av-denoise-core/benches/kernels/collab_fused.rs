@@ -32,7 +32,6 @@ use super::nl4d_geometry::{
     N_FRAMES,
     NEIGHBOUR_SLOTS,
     RADIUS,
-    REFINE,
     SIGMA,
     SPATIAL_RADIUS,
     conf_stride,
@@ -46,17 +45,11 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channel
 /// cube carries eight reference patches of eight lanes each, so the grid is an eighth as wide along
 /// x as the reference count.
 ///
-/// Confidence is uniformly 1.0, so no neighbour block is gated and every candidate runs the full
-/// patch comparison. Gating a block skips its comparisons entirely, so this measures the worst case
-/// and a bench that gates freely would report a time well under the real one.
+/// Confidence is uniformly 1.0, so every neighbour gives each volume a member.
 ///
-/// `split_mv` picks one of two motion fields that bracket the real cost of the covering-block
-/// search. `false` gives a zeroed field. Every block covering a patch then predicts the same
-/// position, the duplicate check drops three of the four rectangles and no extra pixel comparison
-/// runs, so that arm measures the duplicate check on its own. `true` gives each block a vector from
-/// its own grid parity, eight pixels apart, which is further than the refine window is wide. The
-/// four rectangles are then disjoint, nothing deduplicates and the neighbour search scores four
-/// times the positions. That arm is the worst case, and a real motion field lands between the two.
+/// `split_mv` picks one of two motion fields. `false` gives a zeroed field, so every member lands
+/// on its anchor. `true` gives each block a vector from its own grid parity, eight pixels apart, so
+/// neighbouring anchors' members scatter across the frame.
 pub struct CollabFusedBench {
     pub client: Client,
     pub channels: u32,
@@ -127,10 +120,6 @@ fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
 }
 
 /// How far apart two neighbouring blocks' vectors sit in the split field, in pixels.
-///
-/// `REFINE` is the rectangle's half-width, so two rectangles stay disjoint once their centres are
-/// more than `2 * REFINE` apart. Eight clears that with room and keeps every predicted position
-/// well inside a 1080p frame.
 const SPLIT_MV_SPACING: i32 = 8;
 
 #[derive(Clone)]
@@ -213,7 +202,6 @@ impl CollabFusedBench {
             f16_search: false,
             radius: RADIUS,
             grid_frames: frames_per_volume,
-            refine: REFINE,
             mv_stride: neighbour_mv_stride,
             conf_stride: neighbour_conf_stride,
             blk_step: BLK_STEP,

@@ -205,6 +205,10 @@ impl NlmDenoiser {
 
         ingest(&self.client, planes, format, &self.placeholder, target);
 
+        let input = self.lookahead().input.clone();
+        let input_len = LOOKAHEAD_FRAMES as usize * frame_len as usize;
+        self.feed_motion_pass(&input, input_len, slot * frame_len)?;
+
         // Each stage gets its own device span, since a span times at most one compute pass.
         let client = self.client.clone();
         timed(&client, self, move |front| front.search_lookahead(frame))?;

@@ -1,4 +1,4 @@
-use av_denoise_core::bench_api::kernels::motion::mc_map_luma_fields;
+use av_denoise_core::bench_api::kernels::motion::{mc_map_luma_confidence, mc_map_luma_fields};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -110,6 +110,124 @@ impl Benchmark for ChromaMapBench {
 
     fn name(&self) -> String {
         "mc_chroma_map_1080p_420_8_fields".to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+
+    fn shapes(&self) -> Vec<Vec<usize>> {
+        shapes_with_channels(1)
+    }
+}
+
+/// The fine grid's step and block size, in pixels.
+const FINE_STEP: u32 = 4;
+const FINE_BLKSIZE: u32 = 8;
+
+/// The neighbours of a radius 2 window.
+const NEIGHBOURS: u32 = 4;
+
+/// The luma to chroma confidence mapping at 1080p 4:2:0 on the fine grid, over four neighbours.
+///
+/// Each chroma block keeps the lowest of a 3x3 luma footprint, so the cost is nine reads per block.
+pub struct ConfidenceMapBench {
+    pub client: Client,
+}
+
+#[derive(Clone)]
+pub struct ConfidenceMapInput {
+    pub luma_confidence: Handle,
+    pub chroma_confidence: Handle,
+}
+
+struct FineGrid {
+    luma_blocks_x: u32,
+    luma_blocks_y: u32,
+    chroma_blocks_x: u32,
+    chroma_blocks_y: u32,
+}
+
+impl FineGrid {
+    fn new() -> Self {
+        Self {
+            luma_blocks_x: WIDTH.div_ceil(FINE_STEP),
+            luma_blocks_y: HEIGHT.div_ceil(FINE_STEP),
+            chroma_blocks_x: (WIDTH / 2).div_ceil(FINE_STEP),
+            chroma_blocks_y: (HEIGHT / 2).div_ceil(FINE_STEP),
+        }
+    }
+
+    fn luma_stride(&self) -> u32 {
+        self.luma_blocks_x * self.luma_blocks_y
+    }
+
+    fn chroma_stride(&self) -> u32 {
+        self.chroma_blocks_x * self.chroma_blocks_y
+    }
+}
+
+impl Benchmark for ConfidenceMapBench {
+    type Input = ConfidenceMapInput;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let grid = FineGrid::new();
+        let luma_len = NEIGHBOURS * grid.luma_stride();
+        let confidence: Vec<f32> = (0..luma_len).map(|index| (index % 101) as f32 / 100.0).collect();
+        let confidence_bytes = f32::as_bytes(&confidence);
+        let luma_confidence = self.client.create_from_slice(confidence_bytes);
+
+        let chroma_len = (NEIGHBOURS * grid.chroma_stride()) as usize;
+        let chroma_confidence = self.client.empty(chroma_len * size_of::<f32>());
+
+        ConfidenceMapInput {
+            luma_confidence,
+            chroma_confidence,
+        }
+    }
+
+    fn execute(&self, args: Self::Input) -> Result<(), String> {
+        let grid = FineGrid::new();
+        let luma_len = (NEIGHBOURS * grid.luma_stride()) as usize;
+        let chroma_len = (NEIGHBOURS * grid.chroma_stride()) as usize;
+        let covers = ((FINE_BLKSIZE << SHIFT) - FINE_BLKSIZE) / FINE_STEP + 1;
+
+        let cubes_x = grid.chroma_blocks_x.div_ceil(8);
+        let cubes_y = grid.chroma_blocks_y.div_ceil(8);
+        let cubes = CubeCount::new_3d(cubes_x, cubes_y, NEIGHBOURS);
+        let dim = CubeDim::new_2d(8, 8);
+
+        unsafe {
+            let luma = BufferArg::from_raw_parts(args.luma_confidence.clone(), luma_len);
+            let chroma = BufferArg::from_raw_parts(args.chroma_confidence.clone(), chroma_len);
+
+            mc_map_luma_confidence::launch_unchecked(
+                &self.client,
+                cubes,
+                dim,
+                luma,
+                chroma,
+                grid.luma_blocks_x,
+                grid.luma_blocks_y,
+                FINE_STEP,
+                grid.luma_stride(),
+                grid.chroma_blocks_x,
+                grid.chroma_blocks_y,
+                FINE_STEP,
+                grid.chroma_stride(),
+                SHIFT,
+                SHIFT,
+                covers,
+                covers,
+            );
+        }
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        "mc_chroma_confidence_map_1080p_420_4_fields".to_string()
     }
 
     fn sync(&self) {

@@ -10,6 +10,7 @@ use super::search::{
     stage_block,
 };
 use super::stats::{STATS_AREA, STATS_V};
+use crate::motion::pass::params::V_FLOOR;
 
 /// The starts of a recalculation search, the inherited vector and the level-3 vector.
 const RECALC_STARTS: u32 = 2;
@@ -20,11 +21,11 @@ const RECALC_STARTS: u32 = 2;
 /// block. Each block inherits the level-3 field's bilinear value at its centre, rounded half up.
 /// Positions past the outer level-3 block centres take the edge block's vector.
 ///
-/// A block whose inherited SSD exceeds `2 * v * n + recalc_k * v * sqrt(8 * n * area)` searches
-/// `radius` samples around the inherited vector and around the level-3 vector at its centre, with
-/// the inherited vector as predictor. The search costs candidates as the level search does. Each
-/// block writes its vector and that vector's SSD. A searched block with no comparable candidate
-/// writes the inherited vector and [NO_MATCH_COST].
+/// A block whose inherited SSD exceeds `2 * v * n + recalc_k * v * sqrt(8 * n * area)`, with `v` no
+/// lower than [V_FLOOR], searches `radius` samples around the inherited vector and around the
+/// level-3 vector at its centre, with the inherited vector as predictor. The search costs
+/// candidates as the level search does. Each block writes its vector and that vector's SSD. A
+/// searched block with no comparable candidate writes the inherited vector and [NO_MATCH_COST].
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
@@ -95,7 +96,8 @@ pub fn pass_recalculate(
     let weight = shared_choice[1];
     let pixel_count = comptime!((block * block) as f32);
     let spread = f32::sqrt(8.0f32 * pixel_count * area);
-    let threshold = 2.0f32 * v * pixel_count + recalc_k * v * spread;
+    let floored_v = f32::max(v, V_FLOOR);
+    let threshold = 2.0f32 * floored_v * pixel_count + recalc_k * floored_v * spread;
     let block_index = block_y * blocks_x + block_x;
     let vector_index = (block_index * 2) as usize;
 

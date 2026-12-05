@@ -16,12 +16,17 @@ use super::chroma_map::{FieldLayout, Subsampling};
 /// chroma pass reads it.
 /// Each slot is tagged with its frame, so a read never returns another frame's fields.
 ///
-/// The fields hold vectors only. Both passes must run the same motion search at the same temporal
+/// The fields hold vectors only, unless the ring is built [for the motion pass](Self::for_motion_pass),
+/// which adds each block's confidence. Both passes must run the same motion search at the same temporal
 /// radius and hold the same frames, so either both have a look-ahead or neither does.
 /// [EngineSpec::validate](crate::engine::EngineSpec::validate) enforces both.
 #[derive(Clone)]
 pub(crate) struct LumaMotionRing {
     fields: Arc<[Handle]>,
+    /// One confidence plane per neighbour for each window slot, on a ring for the motion pass.
+    confidence: Option<Arc<[Handle]>>,
+    /// `f32` values between two neighbours' confidence planes.
+    confidence_stride: u32,
     /// Both directions of the newest look-ahead pair.
     lookahead: Handle,
     tags: Arc<Mutex<Tags>>,
@@ -67,12 +72,55 @@ impl LumaMotionRing {
 
         Self {
             fields,
+            confidence: None,
+            confidence_stride: 0,
             lookahead,
             tags: Arc::new(Mutex::new(tags)),
             window: FieldLayout::window(chroma),
             pair: FieldLayout::pair(chroma),
             subsampling,
         }
+    }
+
+    /// This ring with window slots on the `grid` of the motion pass, each with a confidence plane
+    /// per neighbour.
+    pub(crate) fn for_motion_pass(self, client: &Client, grid: &MotionCtx) -> Self {
+        let slots = self.fields.len();
+        let neighbours = (slots - 1) as u64;
+        let field_bytes = neighbours * grid.mv_field_bytes_per_neighbour();
+        let confidence_bytes = neighbours * grid.confidence_bytes_per_neighbour();
+        let fields: Arc<[Handle]> = (0..slots).map(|_| client.empty(field_bytes as usize)).collect();
+        let confidence: Arc<[Handle]> = (0..slots)
+            .map(|_| client.empty(confidence_bytes as usize))
+            .collect();
+
+        Self {
+            fields,
+            confidence: Some(confidence),
+            confidence_stride: grid.conf_stride(),
+            window: FieldLayout::window(grid),
+            ..self
+        }
+    }
+
+    /// Whether the window slots hold the motion pass's fields.
+    pub(crate) fn holds_pass_fields(&self) -> bool {
+        self.confidence.is_some()
+    }
+
+    /// The confidence planes of the window slot of centre stream frame `frame`.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a ring not built for the motion pass.
+    pub(crate) fn confidence_slot(&self, frame: u32) -> Handle {
+        let index = self.slot_index(frame);
+        let confidence = self
+            .confidence
+            .as_ref()
+            .expect("only a ring for the motion pass holds confidence");
+
+        confidence[index].clone()
     }
 
     /// The window slot of centre stream frame `frame`, tagged for it, for the luma pass to map into.
@@ -114,6 +162,11 @@ impl LumaMotionRing {
         let mut tags = self.lock_tags();
         tags.window.fill(None);
         tags.lookahead = None;
+    }
+
+    /// `f32` values between two neighbours' confidence planes, on a ring for the motion pass.
+    pub(crate) fn confidence_stride(&self) -> u32 {
+        self.confidence_stride
     }
 
     /// The chroma pass's window field layout the window slots hold.

@@ -144,19 +144,19 @@ fn residual_band_energy(got: &Aggregated, content: &[f32]) -> (f64, f64) {
 /// The pooled filter's output over the five-frame cross-frame ring with every band factor at 1.
 fn pooled_across_frames_digest() -> Digest {
     Digest {
-        covered: 16453,
-        pixel_mean: 0.441595574261,
-        pixel_rms: 0.546709792938,
-        weight_mean: 554.744272054,
+        covered: 7036,
+        pixel_mean: 0.165433747672,
+        pixel_rms: 0.323557616649,
+        weight_mean: 598.201063368,
         probes: [
-            0.838008335658,
-            0.575121018843,
-            0.300249096586,
             0.000000000000,
-            0.775222778320,
+            0.574130103702,
             0.000000000000,
-            0.237457275391,
-            0.979019165039,
+            0.000000000000,
+            0.773808070592,
+            0.000000000000,
+            0.250530242920,
+            0.000000000000,
         ],
     }
 }

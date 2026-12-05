@@ -164,7 +164,7 @@ fn the_denoising_mode_sets_the_nl4d_temporal_radius() {
 fn other_algorithm_options_pass_through_untouched() {
     let nl4d = Nl4dOptions {
         sigma: Some(0.02),
-        refine: 3,
+        spatial_radius: 3,
         ..Nl4dOptions::default()
     };
     let options = DenoiserOptions::builder()
@@ -178,7 +178,7 @@ fn other_algorithm_options_pass_through_untouched() {
     let resolved = expect_luma_nl4d(spec);
 
     assert_eq!(resolved.sigma, Some(0.02));
-    assert_eq!(resolved.refine, 3);
+    assert_eq!(resolved.spatial_radius, 3);
 }
 
 #[test]

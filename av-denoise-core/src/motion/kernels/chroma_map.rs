@@ -121,3 +121,64 @@ pub fn mc_map_luma_fields(
     chroma_field[target] = scale_down(median_x, shift_x);
     chroma_field[target + 1] = scale_down(median_y, shift_y);
 }
+
+/// Maps luma block confidences onto the chroma block grid.
+///
+/// One thread builds one chroma block from the luma blocks [mc_map_luma_fields] reads, and keeps
+/// the lowest of their confidences, so a chroma block trusts its motion only as far as the least
+/// trusted luma block under it.
+///
+/// Confidences are one `f32` per block. The launch has one cube layer per field, and `luma_stride`
+/// and `chroma_stride` are the `f32` counts between fields.
+#[cube(launch_unchecked)]
+pub fn mc_map_luma_confidence(
+    luma_confidence: &[f32],
+    chroma_confidence: &mut [f32],
+    #[comptime] luma_blocks_x: u32,
+    #[comptime] luma_blocks_y: u32,
+    #[comptime] luma_step: u32,
+    #[comptime] luma_stride: u32,
+    #[comptime] chroma_blocks_x: u32,
+    #[comptime] chroma_blocks_y: u32,
+    #[comptime] chroma_step: u32,
+    #[comptime] chroma_stride: u32,
+    #[comptime] shift_x: u32,
+    #[comptime] shift_y: u32,
+    #[comptime] covers_x: u32,
+    #[comptime] covers_y: u32,
+) {
+    let block_col = ABSOLUTE_POS_X;
+    let block_row = ABSOLUTE_POS_Y;
+    let field = ABSOLUTE_POS_Z;
+
+    if block_col >= chroma_blocks_x || block_row >= chroma_blocks_y {
+        terminate!();
+    }
+
+    let origin_x = (block_col * chroma_step) << shift_x;
+    let origin_y = (block_row * chroma_step) << shift_y;
+    let reach_x = comptime!(covers_x - 1);
+    let reach_y = comptime!(covers_y - 1);
+    let start_col = origin_x / luma_step;
+    let start_row = origin_y / luma_step;
+    let last_col = u32::min(start_col + reach_x, luma_blocks_x - 1);
+    let last_row = u32::min(start_row + reach_y, luma_blocks_y - 1);
+    let first_col = u32::min(start_col, last_col);
+    let first_row = u32::min(start_row, last_row);
+    let mut lowest = 1.0f32;
+
+    #[unroll]
+    for row_offset in 0..covers_y {
+        #[unroll]
+        for col_offset in 0..covers_x {
+            let col = u32::min(first_col + col_offset, last_col);
+            let row = u32::min(first_row + row_offset, last_row);
+            let block = row * luma_blocks_x + col;
+            let confidence = luma_confidence[(field * luma_stride + block) as usize];
+            lowest = f32::min(lowest, confidence);
+        }
+    }
+
+    let block = block_row * chroma_blocks_x + block_col;
+    chroma_confidence[(field * chroma_stride + block) as usize] = lowest;
+}

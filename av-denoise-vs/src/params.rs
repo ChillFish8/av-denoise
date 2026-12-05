@@ -147,7 +147,6 @@ pub struct RawParams {
     pub lambda_ht: Option<f64>,
     pub lambda_ht_scale: Option<f64>,
     pub spatial_radius: Option<i64>,
-    pub refine: Option<i64>,
     pub noise_map: Option<bool>,
     pub frame_spectrum: Option<bool>,
     pub texture_guard: Option<bool>,
@@ -216,7 +215,6 @@ fn reject_mismatched_params(
         ("luma_lambda_ht_scale", raw.luma_lambda_ht_scale.is_some()),
         ("chroma_lambda_ht_scale", raw.chroma_lambda_ht_scale.is_some()),
         ("spatial_radius", raw.spatial_radius.is_some()),
-        ("refine", raw.refine.is_some()),
         ("noise_map", raw.noise_map.is_some()),
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("texture_guard", raw.texture_guard.is_some()),
@@ -473,10 +471,6 @@ pub fn plane_options_from(
                 spatial_radius: match raw.spatial_radius {
                     Some(radius) => nonnegative(radius, "spatial_radius")?,
                     None => Nl4dOptions::default().spatial_radius,
-                },
-                refine: match raw.refine {
-                    Some(radius) => nonnegative(radius, "refine")?,
-                    None => Nl4dOptions::default().refine,
                 },
                 noise_map: match raw.noise_map {
                     Some(enabled) => enabled,

@@ -17,7 +17,7 @@ use super::kernels::{
     pass_pool_quick,
 };
 use super::params::{FINE, LEVELS, PassParams};
-use super::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use super::ring::{PAIR_STATS_WORDS, PassRing, lag_slice, pass_reach, window_lags};
 use super::search::{LevelInputs, LevelOutputs, run_level_search};
 use super::stats::{Level3Inputs, QuickInputs, StatsScratch, run_level3_stats, run_quick_noise};
 use crate::engine::align::StorageAlign;
@@ -27,14 +27,15 @@ const FINEST: usize = LEVELS.len() - 1;
 
 /// The frames one centre's pass reads.
 ///
-/// A frame index must always name the same picture, and an adjacent pair the same camera model,
-/// because the pass keeps per-frame and per-pair work between centres.
+/// Every frame must have been added with [MotionPass::add_frame]. A frame index must always name
+/// the same picture, and an adjacent pair the same camera model, because the pass keeps per-frame
+/// and per-pair work between centres.
 pub(crate) struct WindowFrames<'a> {
-    /// The index of the first frame in `planes`.
+    /// The index of the first frame of the window.
     pub first: u64,
-    /// Luma planes of consecutive frames from `first`, `width * height` samples each.
-    pub planes: &'a [Handle],
-    /// Camera models of the centre's lags in [pass_lags] order, of
+    /// The consecutive frames the window holds from `first`.
+    pub frames: u32,
+    /// Camera models of the centre's lags in [window_lags] order, of
     /// [AFFINE_WORDS](crate::motion::AFFINE_WORDS) words each.
     pub lag_cameras: &'a Handle,
     /// Camera models of the adjacent pairs, the pair `first + s` to `first + s + 1` at index `s`.
@@ -44,12 +45,27 @@ pub(crate) struct WindowFrames<'a> {
 impl WindowFrames<'_> {
     /// One past the window's last frame.
     fn end(&self) -> u64 {
-        self.first + self.planes.len() as u64
+        self.first + u64::from(self.frames)
     }
 
     fn holds(&self, frame: u64) -> bool {
         self.first <= frame && frame < self.end()
     }
+
+    /// The lags from `centre_frame` to every other frame of the window, oldest first.
+    fn lags(&self, centre_frame: u64) -> Vec<i32> {
+        let centre_index = (centre_frame - self.first) as u32;
+
+        window_lags(centre_index, self.frames)
+    }
+}
+
+/// The window a ring slot's centre was last run over.
+#[derive(Debug, Clone, Copy)]
+struct CentreWindow {
+    centre: u64,
+    first: u64,
+    end: u64,
 }
 
 /// One frame's guides, one per level from the coarsest, and the frame they were built from.
@@ -105,6 +121,12 @@ impl GuideCache {
         }
 
         slot.frame = Some(frame);
+    }
+
+    fn holds(&self, frame: u64) -> bool {
+        let index = self.slot_index(frame);
+
+        self.slots[index].frame == Some(frame)
     }
 
     fn guides(&self, frame: u64) -> Vec<Handle> {
@@ -197,9 +219,9 @@ pub(crate) struct MotionPass {
     width: u32,
     height: u32,
     params: PassParams,
-    lags: Vec<i32>,
-    reach: u32,
     ring: PassRing,
+    /// The window each ring slot's centre was last run over.
+    windows: Vec<Option<CentreWindow>>,
     guides: GuideCache,
     steps: StepCache,
     stats_scratch: StatsScratch,
@@ -222,8 +244,7 @@ impl MotionPass {
         ring_depth: u32,
         params: PassParams,
     ) -> Result<Self, anyhow::Error> {
-        let lags = pass_lags(temporal_radius);
-        let reach = temporal_radius.max(2);
+        let reach = pass_reach(temporal_radius);
         let steps = 2 * reach;
         ensure!(
             steps <= MAX_WINDOW_STEPS,
@@ -231,7 +252,7 @@ impl MotionPass {
         );
 
         let fine_grid = PassGrid::for_level(width, height, &FINE);
-        let ring = PassRing::new(client, fine_grid, &lags, ring_depth);
+        let ring = PassRing::new(client, fine_grid, reach, ring_depth);
         let guides = GuideCache::new(client, width, height, steps + 1);
         let first_grid = PassGrid::for_level(width, height, &LEVELS[0]);
         let step_cache = StepCache::new(client, first_grid.blocks(), steps);
@@ -257,9 +278,8 @@ impl MotionPass {
             width,
             height,
             params,
-            lags,
-            reach,
             ring,
+            windows: vec![None; ring_depth as usize],
             guides,
             steps: step_cache,
             stats_scratch,
@@ -275,6 +295,32 @@ impl MotionPass {
         &self.ring
     }
 
+    pub(crate) fn params(&self) -> &PassParams {
+        &self.params
+    }
+
+    /// Whether the ring holds the lag from `centre` to `neighbour`.
+    ///
+    /// It does when the centre's last pass ran over a window holding `neighbour`.
+    pub(crate) fn holds_lag(&self, centre: u64, neighbour: u64) -> bool {
+        let slot = self.ring.slot(centre);
+        let Some(window) = self.windows[slot as usize] else {
+            return false;
+        };
+
+        let inside = window.first <= neighbour && neighbour < window.end;
+
+        window.centre == centre && inside && neighbour != centre
+    }
+
+    /// Blurs the `width` by `height` luma `plane` of `frame` into its guides, unless the pass
+    /// already holds them.
+    ///
+    /// The pass holds the guides of the `2 * reach + 1` frames added last.
+    pub(crate) fn add_frame(&mut self, client: &Client, frame: u64, plane: &Handle) {
+        self.guides.build(client, frame, plane, self.width, self.height);
+    }
+
     /// Forgets every frame and pair the pass holds, so frame indices may name new pictures.
     pub(crate) fn reset(&mut self) {
         for slot in &mut self.guides.slots {
@@ -282,6 +328,7 @@ impl MotionPass {
         }
 
         self.steps.frames.fill(None);
+        self.windows.fill(None);
     }
 
     /// Runs the pass for `centre_frame` into its ring slot.
@@ -292,47 +339,60 @@ impl MotionPass {
     /// grain stats, the recalculation and the sub-pixel offsets. From lag 2 out, level 1 also
     /// searches around the motion extrapolated from the two lags nearer the centre.
     ///
-    /// The window must hold the centre and reach no further than the pass's lags. A lag whose
-    /// frame lies outside it reads as cut, with zero vectors, offsets, costs and grain stats.
+    /// The window must hold the centre and at most `2 * reach + 1` frames, and may sit off centre.
+    /// The pass runs every lag of the window. A lag the window lacks reads as cut, with zero
+    /// vectors, offsets, costs and grain stats.
     pub(crate) fn run_centre(
         &mut self,
         client: &Client,
         centre_frame: u64,
         window: &WindowFrames,
     ) -> Result<(), anyhow::Error> {
-        let reach = u64::from(self.reach);
+        let span = self.ring.layout().span();
         ensure!(
             window.holds(centre_frame),
             "centre {centre_frame} lies outside its window"
         );
         ensure!(
-            centre_frame - window.first <= reach && window.end() - centre_frame <= reach + 1,
-            "the window around {centre_frame} reaches past the pass's lags"
+            window.frames <= span + 1,
+            "the window around {centre_frame} holds more than {} frames",
+            span + 1
         );
 
-        for (offset, plane) in window.planes.iter().enumerate() {
-            let frame = window.first + offset as u64;
-            self.guides.build(client, frame, plane, self.width, self.height);
+        for frame in window.first..window.end() {
+            ensure!(
+                self.guides.holds(frame),
+                "frame {frame} of the window was never added"
+            );
         }
 
-        let steps = (window.planes.len() as u64).saturating_sub(1);
+        let steps = u64::from(window.frames).saturating_sub(1);
         for step in 0..steps {
             self.run_step(client, window, step)?;
         }
 
         self.run_cut_flags(client, window, centre_frame);
 
-        let mut order = self.lags.clone();
-        order.sort_by_key(|lag| (lag.unsigned_abs(), *lag));
-        for lag in order {
-            let neighbour = centre_frame.checked_add_signed(i64::from(lag));
-            let inside = neighbour.is_some_and(|frame| window.holds(frame));
-            if inside {
-                self.run_lag(client, window, centre_frame, lag)?;
-            } else {
-                self.clear_lag(client, centre_frame, lag);
+        let lags = window.lags(centre_frame);
+        let mut order: Vec<(u32, i32)> = (0u32..).zip(lags.iter().copied()).collect();
+        order.sort_by_key(|(_, lag)| (lag.unsigned_abs(), *lag));
+        for (camera_index, lag) in order {
+            self.run_lag(client, window, centre_frame, lag, camera_index)?;
+        }
+
+        let used_slices: Vec<u32> = lags.iter().map(|lag| lag_slice(*lag, span)).collect();
+        for slice in 0..span {
+            if !used_slices.contains(&slice) {
+                self.clear_slice(client, centre_frame, slice);
             }
         }
+
+        let slot = self.ring.slot(centre_frame);
+        self.windows[slot as usize] = Some(CentreWindow {
+            centre: centre_frame,
+            first: window.first,
+            end: window.end(),
+        });
 
         Ok(())
     }
@@ -372,14 +432,10 @@ impl MotionPass {
         window: &WindowFrames,
         centre_frame: u64,
         lag: i32,
+        camera_index: u32,
     ) -> Result<(), anyhow::Error> {
         let slot = self.ring.slot(centre_frame);
         let neighbour_frame = centre_frame.saturating_add_signed(i64::from(lag));
-        let lag_index = self
-            .lags
-            .iter()
-            .position(|candidate| *candidate == lag)
-            .expect("the pass runs only its own lags");
         let centre = self.guides.guides(centre_frame);
         let neighbour = self.guides.guides(neighbour_frame);
         let stats_offset = self.ring.stats_offset(slot, lag) as u64;
@@ -395,7 +451,7 @@ impl MotionPass {
             neighbour: &neighbour,
             seeds: seeded.then_some(&self.seeds),
             camera: window.lag_cameras,
-            camera_index: lag_index as u32,
+            camera_index,
             stats: &stats,
             first_costs: &self.level_costs[0],
         };
@@ -424,8 +480,10 @@ impl MotionPass {
         run_fine(client, &fine, &self.ring, slot, lag)
     }
 
-    /// Zeroes everything but the cut word of a lag whose frame lies outside the window.
-    fn clear_lag(&self, client: &Client, centre_frame: u64, lag: i32) {
+    /// Zeroes everything but the cut word of a ring slice no lag of the window takes.
+    fn clear_slice(&self, client: &Client, centre_frame: u64, slice: u32) {
+        // Lag `slice + 1` is one of the lags this slice holds.
+        let lag = slice as i32 + 1;
         let slot = self.ring.slot(centre_frame);
         let grid = PassGrid::for_level(self.width, self.height, &FINE);
         let blocks = grid.blocks() as u32;
@@ -573,10 +631,10 @@ impl MotionPass {
         }
     }
 
-    /// Writes the `cut` word of every lag of the centre and the window's pooled quick stats.
+    /// Writes the `cut` word of every ring slice of the centre and the window's pooled quick stats.
     fn run_cut_flags(&self, client: &Client, window: &WindowFrames, centre_frame: u64) {
         let slot = self.ring.slot(centre_frame);
-        let frames = window.planes.len() as u32;
+        let frames = window.frames;
         let steps = frames.saturating_sub(1);
         let slots = self.steps.frames.len() as u32;
         let first_slot = self.steps.slot(window.first);
@@ -586,10 +644,12 @@ impl MotionPass {
         let grid = PassGrid::for_level(self.width, self.height, level);
         let level_blocks = grid.blocks() as u32;
 
-        let stats_offset = self.ring.stats_offset(slot, self.lags[0]) as u64;
+        // Lag 1 takes the centre's first slice.
+        let span = self.ring.layout().span();
+        let stats_offset = self.ring.stats_offset(slot, 1) as u64;
         let ring_stats = self.ring.stats.clone().offset_start(stats_offset);
         let stats_stride = (self.ring.layout().stats_stride_bytes / size_of::<u32>() as u64) as u32;
-        let ring_stats_len = self.lags.len() * stats_stride as usize;
+        let ring_stats_len = (span * stats_stride) as usize;
         let step_stats_len = (slots * step_stats_stride) as usize;
         let step_costs_len = (slots * step_cost_stride) as usize;
         let centre_index = (centre_frame - window.first) as u32;
@@ -617,7 +677,7 @@ impl MotionPass {
                 level_blocks,
                 centre_index,
                 frames,
-                self.reach,
+                span,
                 stats_stride,
                 self.params.cut_share,
                 self.params.cut_factor,

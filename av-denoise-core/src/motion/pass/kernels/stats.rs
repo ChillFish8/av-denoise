@@ -12,10 +12,10 @@ use super::search::{
     stage_block,
 };
 
-/// The [PairStats](crate::motion::pass::ring::PairStats) word holding the level-3 `v`.
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding the level-3 `v`.
 pub const STATS_V: u32 = 2;
 
-/// The [PairStats](crate::motion::pass::ring::PairStats) word holding the level-3 `area`.
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding the level-3 `area`.
 pub const STATS_AREA: u32 = 3;
 
 /// The highest lag-1 autocorrelation the grain area uses.

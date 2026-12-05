@@ -60,7 +60,6 @@ fn nl4d_options_default_matches_nl4d_params_default() {
     let params = Nl4dParams::default();
     let luma_lambda_ht = nl4d_default_lambda_ht(ChannelMode::Luma);
 
-    assert_eq!(options.refine, params.refine);
     assert_eq!(options.spatial_radius, params.spatial_radius);
     assert!((options.c_min - params.c_min).abs() < f32::EPSILON);
     assert_eq!(options.lambda_ht, None);

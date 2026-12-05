@@ -228,7 +228,7 @@ makes things worse.
 - **`device="cpu"`** selects a software device where the platform offers one, such as lavapipe
   under Vulkan. It is for testing the pipeline, not for real encodes.
 
-Setting an NL4D-only parameter such as `lambda_ht_scale`, `spatial_radius` or `refine` raises
+Setting an NL4D-only parameter such as `lambda_ht_scale` or `spatial_radius` raises
 `vs.Error` here rather than being ignored.
 
 ## NLMeans

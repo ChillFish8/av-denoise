@@ -81,7 +81,6 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
 }
 
 fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
-    let refine = params.refine;
     let mut denoiser =
         Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
@@ -93,7 +92,7 @@ fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
         .motion_snapshot()
         .expect("a pass ran once the window filled");
 
-    score(clip, &snapshot, refine)
+    score(clip, &snapshot, 0)
 }
 
 fn print_kind(label: &str, kind: &KindScore) {

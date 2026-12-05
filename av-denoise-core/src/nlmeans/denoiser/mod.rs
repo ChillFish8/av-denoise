@@ -1,6 +1,7 @@
 mod lookahead;
 mod machinery;
 mod noise;
+mod pass;
 mod ring;
 mod seeds;
 mod sizes;
@@ -13,6 +14,8 @@ use self::lookahead::LookAhead;
 pub(crate) use self::lookahead::{LOOKAHEAD_FRAMES, lookahead_depth_for};
 pub(crate) use self::machinery::RingView;
 use self::noise::{measures_noise, noise_shape};
+use self::pass::FramePass;
+pub(crate) use self::pass::{WINDOW_SEARCH_BUFFERS, motion_pass_sizes};
 use self::seeds::ModelSeeds;
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
 use super::mirror::MirroredBuffer;
@@ -139,6 +142,8 @@ pub struct NlmDenoiser {
     /// It is present only when the front reads the luma motion ring, and its pyramids then hold
     /// one level.
     pub(super) refine_ctx: Option<MotionCtx>,
+    /// The shared motion pass the window groups on, in place of the window search.
+    pub(super) frame_pass: Option<FramePass>,
 
     /// Block geometry for the confidence pass that runs without motion compensation.
     pub(super) confidence_ctx: Option<MotionCtx>,
@@ -416,6 +421,7 @@ impl NlmDenoiser {
             pyramid_reference,
             luma_motion: None,
             refine_ctx: None,
+            frame_pass: None,
             confidence_ctx,
             confidence_buf,
             confidence_pyramid,
@@ -508,6 +514,12 @@ impl NlmDenoiser {
 
         ingest(&self.client, planes, format, &self.placeholder, target);
         self.mirror_search_slot(slot);
+
+        let input_buf = self.input_buf.clone();
+        let input_len = total_frames * frame_len as usize;
+        let offset = slot as u32 * frame_len;
+        self.feed_motion_pass(&input_buf, input_len, offset)?;
+
         self.run_post_upload_stages(slot)
     }
 
@@ -583,6 +595,7 @@ impl NlmDenoiser {
         self.next_output_slot = 0;
         self.real_pushes = 0;
         self.noise.reset_stream();
+        self.reset_motion_pass();
 
         if let Some(lookahead) = self.lookahead.as_mut() {
             lookahead.reset();

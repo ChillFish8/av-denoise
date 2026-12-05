@@ -207,7 +207,6 @@ def Nl4d(
     luma_sigma_scale: float | None = None,
     chroma_sigma_scale: float | None = None,
     spatial_radius: int | None = None,
-    refine: int | None = None,
     noise_map: bool | None = None,
     frame_spectrum: bool | None = None,
     texture_guard: bool | None = None,
@@ -243,8 +242,6 @@ def Nl4d(
         chroma_sigma_scale: Replaces `sigma_scale` for the chroma planes only.
         spatial_radius: The speed dial, 9 by default. The centre-frame search covers `(2 * radius + 1)^2`
             positions, so it dominates the work, lowering it is the fastest way to speed a run-up.
-        refine: Half-width of the window searched around each neighbour frame's motion-predicted position.
-            Raise it when motion tracking lands close but not exact.
         noise_map: Whether to set the luma threshold from a per-8x8-cell noise level read from
             the frames around each frame, capped where a faint texture persists. On by default,
             `False` turns it off along with the luma colour gains. Chroma thresholds always
@@ -291,7 +288,6 @@ def Nl4d(
         luma_sigma_scale=luma_sigma_scale,
         chroma_sigma_scale=chroma_sigma_scale,
         spatial_radius=spatial_radius,
-        refine=refine,
         noise_map=noise_map,
         frame_spectrum=frame_spectrum,
         texture_guard=texture_guard,

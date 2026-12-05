@@ -464,11 +464,9 @@ fn the_f16_search_matches_the_f32_search_on_f16_exact_content() {
     }
 }
 
-/// `refine = 2` gives each neighbour frame candidates around the twin for it to beat.
 #[test]
 fn the_f16_search_still_picks_a_planted_exact_twin() {
     let mut setup = three_frame_ring_with_a_planted_match(64, 64);
-    setup.refine = 2;
     let frame_len = setup.pixels() as u64;
     let frame: Vec<f32> = (0..frame_len).map(hashed_eighth).collect();
     setup.ring = frame.repeat(3);

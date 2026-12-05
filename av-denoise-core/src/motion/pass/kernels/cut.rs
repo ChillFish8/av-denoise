@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 
 use super::search::{STATS_QUICK_AREA, STATS_QUICK_V};
 use crate::collab::MAX_TEMPORAL_RADIUS;
-use crate::noise::SIGMA_FLOOR;
+use crate::motion::pass::params::V_FLOOR;
 
 /// Units in the one cube of [pass_cut_flags].
 pub const CUT_UNITS: u32 = 256;
@@ -10,10 +10,10 @@ pub const CUT_UNITS: u32 = 256;
 /// The most adjacent pairs one window holds.
 pub const MAX_WINDOW_STEPS: u32 = 2 * MAX_TEMPORAL_RADIUS;
 
-// One unit writes each lag, and a window holds as many lags as pairs.
+// One unit writes each ring slice, and a centre holds as many slices as its window has pairs.
 const _: () = assert!(MAX_WINDOW_STEPS <= CUT_UNITS);
 
-/// The [PairStats](crate::motion::pass::ring::PairStats) word holding `cut`.
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding `cut`.
 pub const STATS_CUT: u32 = 4;
 
 /// The quantile of the window's quick `v` that a repeat is measured against.
@@ -24,27 +24,22 @@ pub const REPEAT_QUANTILE: f32 = 0.75;
 /// The share of [REPEAT_QUANTILE]'s value below which a pair's quick `v` marks a repeat.
 pub const REPEAT_SHARE: f32 = 0.25;
 
-/// The least quick `v` the cut flags read, the grain floor squared.
-///
-/// Grain-free pairs read a quick `v` near zero, which would flag any residual as a cut.
-pub const QUICK_V_FLOOR: f32 = SIGMA_FLOOR * SIGMA_FLOOR;
-
 /// The words of the pooled quick stats, `quick_v`, `quick_area` and 1 when any pair pooled.
 pub const POOLED_WORDS: u32 = 3;
 
 /// Flags the centre's lags that cross a scene cut.
 ///
 /// The window holds `steps` adjacent pairs, the pair from frame `s` to `s + 1` in cache slot
-/// `(first_slot + s) % slots`. Each pair's quick `v` is read no lower than [QUICK_V_FLOOR]. A pair
-/// is a repeat when its quick `v` is below [REPEAT_SHARE] of
-/// the [REPEAT_QUANTILE] of every pair's quick `v`. A pair is cut when more than `cut_share` of
-/// its level-1 costs exceed `cut_factor * v * n`, with `v` the quick `v` of the nearest earlier
-/// pair that is not a repeat, or of the nearest later one when no earlier pair qualifies. A pair
-/// with neither is not cut.
+/// `(first_slot + s) % slots`. Each pair's quick `v` is read no lower than [V_FLOOR]. A pair
+/// is a repeat when its quick `v` is below [REPEAT_SHARE] of the [REPEAT_QUANTILE] of every pair's
+/// quick `v`. A pair is cut when more than `cut_share` of its level-1 costs exceed
+/// `cut_factor * v * n`, with `v` the quick `v` of the nearest earlier pair that is not a repeat, or
+/// of the nearest later one when no earlier pair qualifies. A pair with neither is not cut.
 ///
-/// A lag is cut when any pair between the centre and its frame is cut, or when its frame lies
-/// outside the window's `frames`. Each lag writes its `cut` word in `out_stats`, whose lag slices
-/// are `stats_stride` words apart in [pass_lags](crate::motion::pass::ring::pass_lags) order.
+/// A lag is cut when any pair between the centre and its frame is cut. Each of the centre's `span`
+/// ring slices writes its `cut` word in `out_stats`, the slices `stats_stride` words apart. A slice
+/// holds the window's lag that [lag_slice](crate::motion::pass::ring::lag_slice) maps to it, and is
+/// cut when the window has no such lag.
 ///
 /// `out_pooled` takes the median quick `v` and quick `area` of the pairs that are not repeats and
 /// that no cut separates from the centre, a cut pair included. Its last word is 0 when no pair
@@ -67,7 +62,7 @@ pub fn pass_cut_flags(
     level_blocks: u32,
     centre_index: u32,
     frames: u32,
-    reach: u32,
+    span: u32,
     stats_stride: u32,
     cut_share: f32,
     cut_factor: f32,
@@ -176,15 +171,13 @@ pub fn pass_cut_flags(
         out_pooled[2] = select(pooled > 0, 1.0f32, 0.0f32);
     }
 
-    let lag_count = 2 * reach;
-    if unit < lag_count {
-        let lag = select(
-            unit < reach,
-            unit as i32 - reach as i32,
-            unit as i32 - reach as i32 + 1,
-        );
-        let target = centre_index as i32 + lag;
-        let outside = target < 0 || target >= frames as i32;
+    if unit < span {
+        // The slice holds lag `unit + 1` or the lag `span + 1` frames before it.
+        let later = centre_index as i32 + unit as i32 + 1;
+        let earlier = later - span as i32 - 1;
+        let later_inside = later < frames as i32;
+        let target = select(later_inside, later, earlier);
+        let outside = target < 0;
         let low = i32::min(target, centre_index as i32);
         let high = i32::max(target, centre_index as i32);
 
@@ -276,7 +269,7 @@ fn pick_references(
     }
 }
 
-/// The quick `v` of the window's pair `step`, no lower than [QUICK_V_FLOOR].
+/// The quick `v` of the window's pair `step`, no lower than [V_FLOOR].
 #[cube]
 fn quick_v(step_stats: &[f32], step: u32, first_slot: u32, slots: u32, step_stats_stride: u32) -> f32 {
     let value = step_word(
@@ -288,7 +281,7 @@ fn quick_v(step_stats: &[f32], step: u32, first_slot: u32, slots: u32, step_stat
         step_stats_stride,
     );
 
-    f32::max(value, QUICK_V_FLOOR)
+    f32::max(value, V_FLOOR)
 }
 
 /// One stats word of the window's pair `step`.

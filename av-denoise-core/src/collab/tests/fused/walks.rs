@@ -60,19 +60,18 @@ fn spatial_case() -> Case {
     ("spatial", setup)
 }
 
-/// [cross_frame_setup] pushes some refine windows off the frame and its confidences straddle `c_min`,
-/// the two things that give groups sharing a warp different trip counts under the clipped walk.
+/// [cross_frame_setup] pushes some members off the frame and its confidences straddle `c_min`, so
+/// groups sharing a warp keep different members.
 fn cross_frame_case() -> Case {
     let setup = cross_frame_setup(64, 64, 2);
 
     ("cross frame", setup)
 }
 
-/// The uniform walk reads a gated motion block the clipped walk never touches, so the `seen_*` slot
-/// it leaves must stay empty or it would hide positions a later covering block still owes the search.
+/// Every motion block is gated, so no neighbour gives a member and every group falls back.
 fn all_gated_case() -> Case {
     let mut setup = cross_frame_setup(64, 64, 2);
-    // Above every planted confidence, so every `seen_*` slot is one the uniform walk wrote.
+    // Above every planted confidence.
     setup.c_min = 2.0;
 
     ("all gated", setup)
@@ -93,8 +92,8 @@ fn noise_curve_case() -> Case {
     ("noise curve", setup)
 }
 
-/// [cross_frame_setup] with every motion block of a neighbour carrying one vector, so the refine
-/// rectangles covering an anchor coincide.
+/// [cross_frame_setup] with every motion block of a neighbour carrying one vector, so every anchor
+/// in a frame moves the same way.
 fn shared_vector_setup(radius: u32) -> Setup {
     let mut setup = cross_frame_setup(64, 64, radius);
 
@@ -109,8 +108,8 @@ fn shared_vector_setup(radius: u32) -> Setup {
     setup
 }
 
-/// [cross_frame_setup] with vectors that push most refine windows past the right and bottom edges by
-/// slightly different amounts, so clamping makes rectangles equal or nested.
+/// [cross_frame_setup] with vectors that push most members past the right and bottom edges by
+/// slightly different amounts, so clamping lands them on the same positions.
 fn edge_clamped_setup(radius: u32) -> Setup {
     let mut setup = cross_frame_setup(64, 64, radius);
 

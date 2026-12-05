@@ -16,10 +16,10 @@ pub const NO_MATCH_COST: f32 = f32::MAX;
 /// The floor on a block's expected grain energy, so a zero noise reading never divides by zero.
 pub const MIN_NOISE_ENERGY: f32 = 1.0e-12;
 
-/// The [PairStats](crate::motion::pass::ring::PairStats) word holding `quick_v`.
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding `quick_v`.
 pub const STATS_QUICK_V: u32 = 0;
 
-/// The [PairStats](crate::motion::pass::ring::PairStats) word holding `quick_area`.
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding `quick_area`.
 pub const STATS_QUICK_AREA: u32 = 1;
 
 /// The most search starts one block has.

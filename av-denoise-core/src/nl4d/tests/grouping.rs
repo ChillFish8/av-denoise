@@ -21,7 +21,6 @@ use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
 /// patch boundary.
 pub(super) const BLKSIZE: u32 = 16;
 
-const REFINE: u32 = 2;
 const K_MAX: u32 = 8;
 const SPATIAL_RADIUS: u32 = 4;
 
@@ -34,12 +33,8 @@ struct Knobs {
     k_max: u32,
     sigma: f32,
     lambda_ht: f32,
-    /// Half-width of each neighbour's refine window.
-    refine: u32,
     /// Half-width of the centre frame's search window.
     spatial_radius: u32,
-    /// The motion block side length. At [BLK_STEP] exactly one block covers a patch.
-    blksize: u32,
     /// Pins the kernel variant. `None` runs this runtime's baseline.
     variant: Option<CollabVariant>,
 }
@@ -51,9 +46,7 @@ impl Default for Knobs {
             k_max: K_MAX,
             sigma: 0.02,
             lambda_ht: 2.7,
-            refine: REFINE,
             spatial_radius: SPATIAL_RADIUS,
-            blksize: BLKSIZE,
             variant: None,
         }
     }
@@ -178,11 +171,10 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             false,
             fixture.radius,
             grid_frame_count,
-            knobs.refine,
             fixture.mv_stride,
             fixture.conf_stride,
             BLK_STEP,
-            knobs.blksize,
+            BLKSIZE,
             fixture.blocks_x,
             fixture.blocks_y,
             width,
@@ -367,171 +359,6 @@ fn plant_in_slot(fixture: &mut RingFixture, slot: u32, x: u32, y: u32, patch: &[
             frame[((y + row) * fixture.width + x + col) as usize] = patch[(row * 8 + col) as usize];
         }
     }
-}
-
-/// Moves each neighbour's copy of the reference patch 20 pixels right and points one block's
-/// vector at it.
-///
-/// The copy at the reference position is erased first. Every other block keeps the zero vector,
-/// which points at flat background, so the copy is reachable only through `block`.
-fn only_reachable_through(
-    fixture: &mut RingFixture,
-    ref_pos: (u32, u32),
-    patch: &[f32; 64],
-    (block_x, block_y): (u32, u32),
-) {
-    let flat = [0.2f32; 64];
-    for neighbour in 0..fixture.neighbour_slots.len() as u32 {
-        let slot = fixture.neighbour_slots[neighbour as usize];
-        plant_in_slot(fixture, slot, ref_pos.0, ref_pos.1, &flat);
-        plant_in_slot(fixture, slot, ref_pos.0 + 20, ref_pos.1, patch);
-        set_block_mv(fixture, neighbour, 8, 8, [0, 0]);
-        set_block_mv(fixture, neighbour, block_x, block_y, [20, 0]);
-    }
-}
-
-/// The corner block's vector points at flat background, and only a neighbouring covering block's
-/// vector points at the planted copy.
-///
-/// A 16-pixel block at an 8-pixel step covers two patches per axis, so the reference at (64, 64)
-/// is covered by blocks (8, 8), (7, 7), (8, 7) and (7, 8). Each non-corner block is tried on its
-/// own, so a kernel that read only the corner and the diagonal fails on two of the three.
-///
-/// The ring runs at radius 2, so the reference's volume keeps three of the four copies the
-/// covering block reaches. A static twin at [TWIN_POS] keeps the second volume identical in every
-/// run, so the group weight only moves with the reference's own volume. The control leaves every
-/// block on the zero vector, so no rectangle reaches the copy.
-#[test]
-fn a_covering_block_other_than_the_corner_finds_the_match() {
-    let (width, height) = (96u32, 96u32);
-    let radius = 2u32;
-    let ref_pos = (64u32, 64u32);
-    let patch = deterministic_texture(13);
-    let refs_x = refs_along(width);
-    let ref_idx = ((ref_pos.1 / STEP) * refs_x + (ref_pos.0 / STEP)) as usize;
-
-    let knobs = twin_knobs();
-
-    let mut corner_only = planted_ring(width, height, radius, ref_pos, 0, &patch, 0.2, |_| 1.0);
-    only_reachable_through(&mut corner_only, ref_pos, &patch, (8, 8));
-    plant_static_twins(&mut corner_only, &[TWIN_POS], &patch);
-    corner_only.mv_field.fill(0);
-    let without = run_fused_over(&corner_only, &knobs).group_weight[ref_idx];
-
-    for block in [(7u32, 7u32), (8, 7), (7, 8)] {
-        let mut fixture = planted_ring(width, height, radius, ref_pos, 0, &patch, 0.2, |_| 1.0);
-        only_reachable_through(&mut fixture, ref_pos, &patch, block);
-        plant_static_twins(&mut fixture, &[TWIN_POS], &patch);
-        let with_covering = run_fused_over(&fixture, &knobs).group_weight[ref_idx];
-
-        assert!(
-            with_covering > without * 1.5,
-            "the copies are only reachable through block {block:?}'s vector, expected a far \
-             better group with it, got {with_covering} against {without}"
-        );
-    }
-}
-
-/// Two covering blocks whose vectors differ by one pixel give overlapping rectangles, and the
-/// reference's volume still finds the copy they both reach.
-///
-/// Block `(7, 7)` is visited first, so with a second vector its rectangle reaches the copy and
-/// block `(8, 8)` then skips the overlap. Three static twins keep the other volumes identical in
-/// every run, so the group weight only moves with the reference's own volume. The control points
-/// no block at the copy, which shows the weight can see the copy go missing.
-#[test]
-fn overlapping_covering_rectangles_still_find_the_match() {
-    let (width, height) = (96u32, 96u32);
-    let radius = 1u32;
-    let ref_pos = (64u32, 64u32);
-    let patch = deterministic_texture(17);
-    let refs_x = refs_along(width);
-    let ref_idx = ((ref_pos.1 / STEP) * refs_x + (ref_pos.0 / STEP)) as usize;
-    let flat = [0.2f32; 64];
-
-    let build = |second_vector: Option<[i32; 2]>| {
-        let mut fixture = planted_ring(width, height, radius, ref_pos, 0, &patch, 0.2, |_| 1.0);
-        plant_static_twins(&mut fixture, &[(64, 48), (48, 64), (48, 48)], &patch);
-
-        for neighbour in 0..2u32 {
-            let slot = fixture.neighbour_slots[neighbour as usize];
-            plant_in_slot(&mut fixture, slot, ref_pos.0, ref_pos.1, &flat);
-            plant_in_slot(&mut fixture, slot, ref_pos.0 + 20, ref_pos.1, &patch);
-            set_block_mv(&mut fixture, neighbour, 8, 8, [20, 0]);
-            if let Some(vector) = second_vector {
-                set_block_mv(&mut fixture, neighbour, 7, 7, vector);
-            }
-        }
-
-        fixture
-    };
-
-    let mut unreachable = build(None);
-    unreachable.mv_field.fill(0);
-
-    let one_covering_block = build(None);
-    let two_covering_blocks = build(Some([21, 0]));
-
-    let knobs = twin_knobs();
-    let one = run_fused_over(&one_covering_block, &knobs).group_weight[ref_idx];
-    let two = run_fused_over(&two_covering_blocks, &knobs).group_weight[ref_idx];
-    let none = run_fused_over(&unreachable, &knobs).group_weight[ref_idx];
-
-    assert_eq!(
-        two, one,
-        "the reference's volume must hold the same copy whether one or two covering blocks \
-         reach it"
-    );
-    assert!(
-        one > none * 1.5,
-        "the copy must be a member in the first place, got {one} against {none} with no block \
-         reaching it"
-    );
-}
-
-/// Plants `patch` at each of `positions` in every slot of the ring.
-///
-/// Each becomes an exact spatial twin of a reference carrying the same patch, and its volume holds
-/// that patch in every frame as long as its covering blocks carry a zero vector.
-fn plant_static_twins(fixture: &mut RingFixture, positions: &[(u32, u32)], patch: &[f32; 64]) {
-    let frames = 2 * fixture.radius + 1;
-    for slot in 0..frames {
-        for &(x, y) in positions {
-            plant_in_slot(fixture, slot, x, y, patch);
-        }
-    }
-}
-
-/// With `blksize == step` exactly one block covers a patch, so a neighbouring block's vector is
-/// never consulted.
-///
-/// The copy is reachable only through block `(7, 7)`, which covers the patch at `blksize = 16`
-/// and does not at `blksize = 8`.
-#[test]
-fn a_block_size_equal_to_the_step_reads_only_the_corner_block() {
-    let (width, height) = (96u32, 96u32);
-    let radius = 2u32;
-    let ref_pos = (64u32, 64u32);
-    let patch = deterministic_texture(19);
-    let refs_x = refs_along(width);
-    let ref_idx = ((ref_pos.1 / STEP) * refs_x + (ref_pos.0 / STEP)) as usize;
-
-    let mut fixture = planted_ring(width, height, radius, ref_pos, 0, &patch, 0.2, |_| 1.0);
-    only_reachable_through(&mut fixture, ref_pos, &patch, (7, 7));
-
-    let covering_knobs = Knobs::default();
-    let single_block_knobs = Knobs {
-        blksize: BLK_STEP,
-        ..Knobs::default()
-    };
-    let covering = run_fused_over(&fixture, &covering_knobs).group_weight[ref_idx];
-    let single = run_fused_over(&fixture, &single_block_knobs).group_weight[ref_idx];
-
-    assert!(
-        covering > single * 1.5,
-        "at blksize == step the copy is unreachable, got {single} against {covering} with \
-         covering blocks"
-    );
 }
 
 /// A radius-2 ring whose centre frame holds the reference texture at (64, 64) and an exact twin

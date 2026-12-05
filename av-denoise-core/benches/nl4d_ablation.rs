@@ -54,11 +54,10 @@ const PLANES: &[PlaneGeometry] = &[
 ];
 
 const RADIUS: u32 = 2;
-const REFINE: u32 = 2;
 const SPATIAL_RADIUS: u32 = 9;
 const K_MAX: u32 = 8;
-const BLK_STEP: u32 = 8;
-const BLKSIZE: u32 = 16;
+const BLK_STEP: u32 = 4;
+const BLKSIZE: u32 = 8;
 const N_FRAMES: u32 = 2 * RADIUS + 1;
 const CENTRE_SLOT: u32 = RADIUS;
 const NEIGHBOUR_SLOTS: [u32; 4] = [0, 1, 3, 4];
@@ -317,7 +316,6 @@ impl Rig {
                 f16_search,
                 RADIUS,
                 frames_per_volume,
-                REFINE,
                 self.mv_stride,
                 self.conf_stride,
                 BLK_STEP,

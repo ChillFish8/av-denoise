@@ -8,7 +8,6 @@ mod escalate;
 mod global;
 pub(crate) mod kernels;
 mod luma_ring;
-#[expect(dead_code, reason = "the pass has no caller yet")]
 pub(crate) mod pass;
 mod pyramid;
 mod search;
@@ -27,7 +26,13 @@ pub(crate) use self::analyse::{
     run_seeded_refine,
 };
 pub(crate) use self::chain::{neighbour_idx_for_k, pair_byte_offset, run_pair_analyse, zero_pair_slot};
-pub(crate) use self::chroma_map::{FieldLayout, Subsampling, map_luma_fields};
+pub(crate) use self::chroma_map::{
+    ConfidencePlanes,
+    FieldLayout,
+    Subsampling,
+    map_luma_confidence,
+    map_luma_fields,
+};
 pub(crate) use self::compensate::run_compensate;
 pub(crate) use self::confidence::{THSAD_PIXEL, run_confidence, sad_noise_floor, thsad};
 pub(crate) use self::context::{MotionCtx, pair_ring_slot_count};

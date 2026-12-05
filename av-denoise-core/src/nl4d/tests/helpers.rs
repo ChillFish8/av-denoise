@@ -15,7 +15,6 @@ use crate::nlmeans::{
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
 pub(super) const SPATIAL_RADIUS: u32 = 9;
-pub(super) const REFINE: u32 = 2;
 pub(super) const C_MIN: f32 = 0.05;
 pub(super) const LAMBDA_HT: f32 = 2.7;
 
@@ -58,7 +57,6 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
     Nl4dParams {
         nlm,
         temporal_radius,
-        refine: REFINE,
         spatial_radius: SPATIAL_RADIUS,
         lambda_ht: LAMBDA_HT,
         c_min: C_MIN,

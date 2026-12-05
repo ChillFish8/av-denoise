@@ -3,7 +3,9 @@ use cubecl::prelude::*;
 use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
+use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
+use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
@@ -40,12 +42,15 @@ fn ring(client: &Client, params: &Nl4dParams) -> LumaMotionRing {
     let mode = params.nlm.motion_compensation;
     let chroma_ctx = MotionCtx::new(mode, CHROMA_WIDTH, CHROMA_HEIGHT, align).expect("a searching mode");
 
-    LumaMotionRing::new(client, &chroma_ctx, params.temporal_radius, FOUR_TWO_ZERO)
+    let ring = LumaMotionRing::new(client, &chroma_ctx, params.temporal_radius, FOUR_TWO_ZERO);
+    let grid = fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align);
+
+    ring.for_motion_pass(client, &grid)
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when
-/// `shared`, and returns the chroma pass's last motion field.
-fn chroma_motion(shared: bool) -> MotionSnapshot {
+/// `shared`, and returns the luma and chroma passes.
+fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
     let client = make_client();
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
@@ -74,6 +79,13 @@ fn chroma_motion(shared: bool) -> MotionSnapshot {
         chroma.push_frame(chroma_frame);
         chroma.denoise().expect("chroma denoise");
     }
+
+    (luma, chroma)
+}
+
+/// The chroma pass's last motion field, streamed as [stream_passes] does.
+fn chroma_motion(shared: bool) -> MotionSnapshot {
+    let (_, chroma) = stream_passes(shared);
 
     chroma.motion_snapshot().expect("a chroma pass ran")
 }
@@ -125,4 +137,28 @@ fn the_chroma_pass_uses_luma_vectors() {
     for (neighbour, &share) in shares.iter().enumerate() {
         assert_eq!(share, 1.0, "neighbour {neighbour}, all {shares:?}");
     }
+}
+
+#[test]
+fn a_chroma_front_reading_luma_motion_runs_no_pass() {
+    let (luma, chroma) = stream_passes(true);
+
+    assert!(luma.front_for_test().runs_own_pass_for_test());
+    assert!(!chroma.front_for_test().runs_own_pass_for_test());
+}
+
+#[test]
+fn a_chroma_reader_counts_no_pass_buffers() {
+    let client = make_client();
+    let params = chroma_params();
+    let reader = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, true);
+    let writer = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, false);
+    let counts = |sizes: &[(&str, Option<u64>)], name: &str| sizes.iter().any(|(entry, _)| *entry == name);
+
+    for name in ["motion pass vectors", "motion pass stats", "gathered confidence"] {
+        assert!(counts(&writer, name), "a writer counts {name}");
+        assert!(!counts(&reader, name), "a reader counts {name}");
+    }
+
+    assert!(counts(&reader, "gathered motion field"));
 }

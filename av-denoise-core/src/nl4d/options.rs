@@ -22,9 +22,6 @@ pub struct Nl4dOptions {
     /// A multiplier on how much extra SAD a block tolerates before its confidence falls. Defaults
     /// to 1.0.
     pub thsad_scale: f32,
-    /// Half-width of the refine window around each neighbour frame's motion-predicted position, in
-    /// `1..=4`. Defaults to 2.
-    pub refine: u32,
     /// Half-width of the spatial candidate window in the centre frame, in `1..=16`. Defaults to 9.
     pub spatial_radius: u32,
     /// Hard-threshold multiplier on the propagated coefficient sigma.
@@ -79,7 +76,6 @@ impl Default for Nl4dOptions {
             sigma: hq.sigma_override,
             sigma_scale: hq.sigma_scale,
             thsad_scale: hq.thsad_scale,
-            refine: defaults.refine,
             spatial_radius: defaults.spatial_radius,
             // Resolved per plane at construction, once the plane is known.
             lambda_ht: None,
@@ -178,7 +174,6 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
     Ok(Nl4dParams {
         temporal_radius: options.temporal_radius,
         nlm,
-        refine: options.refine,
         spatial_radius: options.spatial_radius,
         lambda_ht,
         c_min: options.c_min,

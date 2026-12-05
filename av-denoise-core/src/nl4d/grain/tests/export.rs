@@ -15,6 +15,7 @@ use super::synthetic::{
 };
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
+use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
@@ -597,6 +598,7 @@ fn still_fields(client: &Client, blocks: u32) -> LastFields {
     let confidence = client.create_from_slice(confidence_bytes);
 
     LastFields {
+        centre_slot: 0,
         mv_field,
         confidence,
         mv_stride: 2 * blocks,
@@ -1021,6 +1023,8 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
         MotionCtx::new(mode, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, align).expect("a searching mode");
     let radius = chroma_params.temporal_radius;
     let ring = LumaMotionRing::new(&client, &chroma_ctx, radius, FOUR_TWO_ZERO);
+    let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
+    let ring = ring.for_motion_pass(&client, &grid);
     let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT, mode);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)

@@ -80,7 +80,7 @@ impl NlmDenoiser {
 
     /// Each neighbour's physical slot for a pass centred on `center_t`, in logical order skipping
     /// the centre.
-    pub(in crate::nlmeans) fn window_neighbour_slots(&self, center_t: u32) -> Vec<u32> {
+    pub(crate) fn window_neighbour_slots(&self, center_t: u32) -> Vec<u32> {
         let frame_count = self.params.total_frames();
         let mut slots = Vec::with_capacity((frame_count - 1) as usize);
 
@@ -321,7 +321,7 @@ impl NlmDenoiser {
 
     /// The pyramid window searches match on, the reference pyramid when one exists since it is
     /// cleaner.
-    fn window_pyramid(&self) -> &Handle {
+    pub(in crate::nlmeans) fn window_pyramid(&self) -> &Handle {
         let pyramid_input = self
             .pyramid_input
             .as_ref()

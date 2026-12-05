@@ -35,6 +35,10 @@ pub mod nl4d_kernels {
     pub use crate::nl4d::kernels::*;
 }
 
+pub mod pass_kernels {
+    pub use crate::motion::pass::kernels::{GATHER_WORDS, pass_frame_plane, pass_gather_lags};
+}
+
 pub mod noise_kernels {
     pub use crate::noise::kernels::*;
 }

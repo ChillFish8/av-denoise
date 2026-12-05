@@ -1055,20 +1055,6 @@ fn spatial_radius_overrides_the_default() {
 }
 
 #[test]
-fn refine_reaches_nl4d_options() {
-    let raw = RawParams {
-        refine: Some(3),
-        ..RawParams::default()
-    };
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => assert_eq!(nl4d.refine, 3),
-        other => panic!("expected Nl4d, got {other:?}"),
-    }
-}
-
-#[test]
 fn noise_map_defaults_to_on() {
     let raw = RawParams::default();
     let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
@@ -1241,13 +1227,6 @@ fn the_four_nl4d_dials_are_rejected_for_nlmeans() {
             "spatial_radius",
             RawParams {
                 spatial_radius: Some(3),
-                ..RawParams::default()
-            },
-        ),
-        (
-            "refine",
-            RawParams {
-                refine: Some(3),
                 ..RawParams::default()
             },
         ),

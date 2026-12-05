@@ -5,7 +5,7 @@ use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
 use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, pass_lags};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::motion::pass::stats::{
@@ -311,8 +311,7 @@ impl PassFineFixture {
         let last_level = LEVELS.len() - 1;
         let search = PassSearchFixture::new(client, width, height, centre, neighbour, last_level)?;
         let grid = PassGrid::for_level(width, height, &FINE);
-        let lags = pass_lags(2);
-        let ring = PassRing::new(client, grid, &lags, 1);
+        let ring = PassRing::new(client, grid, 2, 1);
         let stats_offset = ring.stats_offset(0, FINE_LAG) as u64;
         let stats = ring.stats.clone().offset_start(stats_offset);
         let scratch = StatsScratch::new(client, width, height);
@@ -411,15 +410,15 @@ impl PassRunFixture {
         let reach = u64::from(RUN_RADIUS);
         let first = self.centre - reach;
         let cycle = self.frames.len() as u64;
-        let planes: Vec<Handle> = (first..=self.centre + reach)
-            .map(|frame| {
-                let index = (frame % cycle) as usize;
-                self.frames[index].clone()
-            })
-            .collect();
+        let last = self.centre + reach;
+        for frame in first..=last {
+            let index = (frame % cycle) as usize;
+            self.pass.add_frame(client, frame, &self.frames[index]);
+        }
+
         let window = WindowFrames {
             first,
-            planes: &planes,
+            frames: (last + 1 - first) as u32,
             lag_cameras: &self.lag_cameras,
             step_cameras: &self.step_cameras,
         };

@@ -6,7 +6,8 @@ use cubecl::server::Handle;
 /// `vectors[t][block]` is a block's vector toward neighbour `t` in pixels, and
 /// `confidence[t][block]` its confidence between 0 and 1. `offsets[t]` is neighbour `t`'s temporal
 /// offset from the centre frame. Blocks run row-major, and block `(bx, by)` covers `blksize`
-/// pixels starting at `bx * step` and `by * step`.
+/// pixels starting at `bx * step` and `by * step`. The motion pass measures a luma block
+/// `(blksize - step) / 2` pixels before that.
 ///
 /// This exists for measurement tooling. It is not a stable interface.
 #[doc(hidden)]
@@ -23,6 +24,9 @@ pub struct MotionSnapshot {
 
 /// The device buffers one pass handed the fused kernel, kept for a later snapshot readback.
 pub(super) struct LastFields {
+    /// The ring slot of the pass's centre frame.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub centre_slot: u32,
     pub mv_field: Handle,
     pub confidence: Handle,
     pub mv_stride: u32,

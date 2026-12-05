@@ -393,7 +393,6 @@ fn run_scatter_stage_windowed(
             false,
             0u32,
             grid_frame_count,
-            0u32,
             2u32,
             1u32,
             8u32,

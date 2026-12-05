@@ -1,4 +1,5 @@
 use super::reference::{Plane, host_blur};
+use crate::motion::pass::ring::pass_reach;
 use crate::tune::tests::fixtures::{hashed_unit, seeded_unit_gaussian};
 
 /// The grain level of the fixtures, 4 code values in 8 bits.
@@ -12,6 +13,24 @@ const FBM_CELLS: [f64; 6] = [2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 
 /// The spread of the plate around mid grey, 35 code values in 8 bits.
 const PLATE_STD: f64 = 35.0 / 255.0;
+
+/// What the pass measures for one centre frame and lag, its stats words in order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PairStats {
+    pub quick_v: f32,
+    pub quick_area: f32,
+    pub v: f32,
+    pub area: f32,
+    pub cut: u32,
+}
+
+/// The lags of a centred window, `-r..=r` without 0, with `r` the
+/// [pass_reach](crate::motion::pass::ring::pass_reach).
+pub(crate) fn pass_lags(temporal_radius: u32) -> Vec<i32> {
+    let reach = pass_reach(temporal_radius) as i32;
+
+    (-reach..=reach).filter(|lag| *lag != 0).collect()
+}
 
 fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)

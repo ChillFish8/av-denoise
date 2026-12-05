@@ -44,7 +44,7 @@ use kernels::ingest::{IngestBench, IngestFormat};
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
 use kernels::mc_chain_compose::ChainComposeBench;
-use kernels::mc_chroma_map::ChromaMapBench;
+use kernels::mc_chroma_map::{ChromaMapBench, ConfidenceMapBench};
 use kernels::mc_compose_models::ComposeModelsBench;
 use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
@@ -70,6 +70,7 @@ use kernels::noise_gpu::{
 };
 use kernels::noise_partial::NoisePartialBench;
 use kernels::noise_spectrum::NoiseSpectrumBench;
+use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
 use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::vertical_weight::VWeightBench;
@@ -426,6 +427,10 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
     });
 
+    run(ConfidenceMapBench {
+        client: client.clone(),
+    });
+
     run(ComposeModelsBench {
         client: client.clone(),
     });
@@ -623,6 +628,18 @@ fn run_all(backend: &str, client: Client) {
             kind,
         });
     }
+
+    for &(channels, channel_name) in CHANNELS {
+        run(PassPlaneBench {
+            client: client.clone(),
+            channels,
+            channel_name,
+        });
+    }
+
+    run(PassGatherBench {
+        client: client.clone(),
+    });
 
     println!();
 }

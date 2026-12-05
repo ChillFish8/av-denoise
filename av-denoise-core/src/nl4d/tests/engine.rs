@@ -889,30 +889,6 @@ fn a_ring_past_u32_elements_is_invalid_geometry() {
     assert!(matches!(built, Err(Error::InvalidGeometry(_))));
 }
 
-/// A 32768x24576 luma frame ring of five frames fits in `u32`, but its motion pyramid ring holds at
-/// least 1.25 times as many elements and does not.
-///
-/// The sigma is pinned, so no noise look-ahead ring is sized first.
-#[test]
-fn a_motion_pyramid_past_u32_elements_is_invalid_geometry() {
-    let client = make_client();
-    let oversized = PassGeometry {
-        width: 32_768,
-        height: 24_576,
-        ..geometry(ChannelMode::Luma)
-    };
-
-    let engine_options = Nl4dOptions {
-        sigma: Some(4.0 / 255.0),
-        ..options(2, false)
-    };
-    let built = Nl4d::new(&client, engine_options, oversized);
-    let Err(Error::InvalidGeometry(message)) = built else {
-        panic!("expected InvalidGeometry");
-    };
-    assert!(message.contains("pyramid"), "{message}");
-}
-
 #[test]
 fn hd_and_4k_geometries_construct() {
     let client = make_client();

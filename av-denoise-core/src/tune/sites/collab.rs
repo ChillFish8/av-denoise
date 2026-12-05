@@ -357,7 +357,6 @@ pub struct CollabShape {
     pub f16_search: bool,
     pub radius: u32,
     pub grid_frames: u32,
-    pub refine: u32,
     pub mv_stride: u32,
     pub conf_stride: u32,
     pub blk_step: u32,
@@ -568,7 +567,6 @@ impl<S: Float> CollabSite<S> {
                 shape.f16_search,
                 shape.radius,
                 shape.grid_frames,
-                shape.refine,
                 shape.mv_stride,
                 shape.conf_stride,
                 shape.blk_step,
@@ -595,7 +593,6 @@ pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> Sit
         .param("ch", shape.channels)
         .param("radius", shape.radius)
         .param("grid", shape.grid_frames)
-        .param("refine", shape.refine)
         .param("blksize", shape.blksize)
         .param("step", shape.blk_step)
         .param("kmax", shape.k_max)

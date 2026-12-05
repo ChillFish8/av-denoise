@@ -24,7 +24,7 @@ pub(crate) struct LevelInputs<'a> {
     pub camera: &'a Handle,
     /// The model of this neighbour within `camera`.
     pub camera_index: u32,
-    /// The pair's [PairStats](super::ring::PairStats) words.
+    /// The pair's [PAIR_STATS_WORDS](super::ring::PAIR_STATS_WORDS) words.
     pub guide_stats: &'a Handle,
     /// The frame width.
     pub width: u32,

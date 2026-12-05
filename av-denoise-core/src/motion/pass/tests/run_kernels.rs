@@ -11,9 +11,10 @@ use crate::motion::pass::kernels::{
     SEED_UNITS,
     pass_cut_flags,
     pass_extrapolate_seeds,
+    pass_pool_quick,
 };
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
-use crate::motion::pass::ring::pass_lags;
+use crate::motion::pass::ring::{lag_slice, window_lags};
 use crate::testing::test_client;
 
 /// The stats stride of the cut tests, wider than the pair stats so a wrong stride shows.
@@ -142,9 +143,9 @@ fn pair_costs(cost: f32) -> Vec<f32> {
         .collect()
 }
 
-/// What the cut kernel wrote, the cut word of each lag and the pooled words.
+/// What the cut kernel wrote, the cut word of each ring slice and the pooled words.
 struct GpuCuts {
-    lags: Vec<u32>,
+    slices: Vec<u32>,
     pooled: Vec<f32>,
 }
 
@@ -167,8 +168,8 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
 
     let step_stats = upload(client, &stats_words);
     let step_costs = upload(client, &cost_words);
-    let lag_count = 2 * case.reach;
-    let ring_words = vec![u32::MAX; (lag_count * RING_STATS_STRIDE) as usize];
+    let span = 2 * case.reach;
+    let ring_words = vec![u32::MAX; (span * RING_STATS_STRIDE) as usize];
     let ring_bytes = u32::as_bytes(&ring_words);
     let ring_stats = client.create_from_slice(ring_bytes);
     let pooled_words = vec![f32::NAN; POOLED_WORDS as usize];
@@ -198,7 +199,7 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
             CUT_BLOCKS,
             case.centre_index,
             steps + 1,
-            case.reach,
+            span,
             RING_STATS_STRIDE,
             params.cut_share,
             params.cut_factor,
@@ -208,16 +209,30 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
 
     let ring_bytes = client.read_one(ring_stats).expect("readback failed");
     let ring_values = u32::from_bytes(&ring_bytes);
-    let lags = (0..lag_count)
-        .map(|lag_index| ring_values[(lag_index * RING_STATS_STRIDE + CUT_WORD) as usize])
+    let slices = (0..span)
+        .map(|slice| ring_values[(slice * RING_STATS_STRIDE + CUT_WORD) as usize])
         .collect();
     let pooled = read_f32(client, &pooled);
 
-    GpuCuts { lags, pooled }
+    GpuCuts { slices, pooled }
 }
 
-fn assert_cuts_match(gpu: &GpuCuts, host: &HostCuts, name: &str) {
-    assert_eq!(gpu.lags, host.lags, "{name}: lag cuts");
+/// The cut word each of `span` ring slices holds, from the cuts of the window's `lags`.
+///
+/// A slice no lag takes reads as cut.
+fn slice_cuts(lags: &[i32], cuts: &[u32], span: u32) -> Vec<u32> {
+    let mut slices = vec![1; span as usize];
+    for (lag, cut) in lags.iter().zip(cuts) {
+        let slice = lag_slice(*lag, span);
+        slices[slice as usize] = *cut;
+    }
+
+    slices
+}
+
+fn assert_cuts_match(gpu: &GpuCuts, host: &HostCuts, lags: &[i32], span: u32, name: &str) {
+    let expected = slice_cuts(lags, &host.lags, span);
+    assert_eq!(gpu.slices, expected, "{name}: slice cuts");
 
     match host.pooled {
         Some((host_v, host_area)) => {
@@ -275,6 +290,20 @@ fn cut_cases() -> Vec<CutCase> {
             reach: 3,
             first_slot: 4,
         },
+        // Both pairs next to the centre repeat and both outer pairs are cut, so no pair pools.
+        CutCase {
+            name: "every pair ineligible",
+            quick: vec![(1e-4, 2.0), (1e-8, 9.0), (1e-8, 9.0), (1.1e-4, 2.2)],
+            costs: vec![
+                pair_costs(50.0),
+                pair_costs(0.0),
+                pair_costs(0.0),
+                pair_costs(50.0),
+            ],
+            centre_index: 2,
+            reach: 2,
+            first_slot: 1,
+        },
         // Grain-free pairs whose costs sit far below the noise floor.
         CutCase {
             name: "grain-free pairs",
@@ -289,6 +318,34 @@ fn cut_cases() -> Vec<CutCase> {
             reach: 2,
             first_slot: 0,
         },
+        // A stream start window holds lags 1 to 4, and the cut after frame 2 cuts lags 3 and 4.
+        CutCase {
+            name: "off-centre window at the start",
+            quick: vec![(1e-4, 2.0), (1.1e-4, 2.1), (1.2e-4, 2.3), (0.9e-4, 1.9)],
+            costs: vec![
+                pair_costs(0.5),
+                pair_costs(0.5),
+                pair_costs(50.0),
+                pair_costs(0.5),
+            ],
+            centre_index: 0,
+            reach: 2,
+            first_slot: 2,
+        },
+        // A stream end window holds lags -4 to -1, and the cut after frame 0 cuts lag -4.
+        CutCase {
+            name: "off-centre window at the end",
+            quick: vec![(1e-4, 2.0), (1.1e-4, 2.1), (1.2e-4, 2.3), (0.9e-4, 1.9)],
+            costs: vec![
+                pair_costs(50.0),
+                pair_costs(0.5),
+                pair_costs(0.5),
+                pair_costs(0.5),
+            ],
+            centre_index: 4,
+            reach: 2,
+            first_slot: 1,
+        },
     ]
 }
 
@@ -298,33 +355,62 @@ fn cut_flags_match_host() {
     let params = PassParams::default();
 
     for case in cut_cases() {
-        let lags = pass_lags(case.reach);
         let frames = case.quick.len() + 1;
+        let lags = window_lags(case.centre_index, frames as u32);
         let centre_index = case.centre_index as usize;
         let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
         let gpu = gpu_cut_flags(&client, &case, &params);
+        let span = 2 * case.reach;
 
-        assert_cuts_match(&gpu, &host, case.name);
+        assert_cuts_match(&gpu, &host, &lags, span, case.name);
     }
 }
 
 #[test]
 fn cut_cases_read_as_intended() {
     let params = PassParams::default();
-    let expected: [(&[u32], bool); 4] = [
+    let expected: [(&[u32], bool); 7] = [
         (&[0, 0, 0, 0], true),
-        (&[1, 1, 1, 1], false),
+        (&[1, 1], false),
         (&[1, 0, 0, 0, 0, 0], true),
+        (&[1, 0, 0, 1], false),
         (&[0, 0, 0, 0], true),
+        (&[0, 0, 1, 1], true),
+        (&[1, 0, 0, 0], true),
     ];
 
     for (case, (lag_cuts, pooled)) in cut_cases().iter().zip(expected) {
-        let lags = pass_lags(case.reach);
         let frames = case.quick.len() + 1;
+        let lags = window_lags(case.centre_index, frames as u32);
         let centre_index = case.centre_index as usize;
         let host = host_cut_flags(&case.quick, &case.costs, centre_index, frames, &lags, &params);
 
         assert_eq!(host.lags, lag_cuts, "{}", case.name);
         assert_eq!(host.pooled.is_some(), pooled, "{}", case.name);
     }
+}
+
+#[test]
+fn unpooled_lags_keep_their_own_quick_stats() {
+    let client = test_client();
+    let own = [3e-5f32, 4.5, 2e-5, 3.0, 0.0];
+    let nothing_pooled = [1e-4f32, 2.0, 0.0];
+    let stats = upload(&client, &own);
+    let pooled = upload(&client, &nothing_pooled);
+
+    unsafe {
+        let pooled_arg = BufferArg::from_raw_parts(pooled, POOLED_WORDS as usize);
+        let stats_arg = BufferArg::from_raw_parts(stats.clone(), own.len());
+
+        pass_pool_quick::launch_unchecked(
+            &client,
+            CubeCount::new_1d(1),
+            CubeDim::new_1d(1),
+            pooled_arg,
+            stats_arg,
+        );
+    }
+
+    let words = read_f32(&client, &stats);
+    assert_eq!(words, own);
 }

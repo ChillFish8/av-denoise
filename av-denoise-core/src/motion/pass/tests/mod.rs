@@ -1,9 +1,13 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod fine;
-mod fixtures;
+pub(crate) mod fixtures;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gather;
 mod grid;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod levels;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod plane;
 pub(crate) mod reference;
 mod ring;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

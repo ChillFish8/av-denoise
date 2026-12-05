@@ -11,14 +11,6 @@ use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, MotionEstima
 /// accumulators resolve.
 pub const MAX_KAISER_BETA: f32 = 8.0;
 
-/// The most motion blocks that may cover a reference patch on one axis.
-///
-/// The fused kernel searches every covering block and unrolls its duplicate-rectangle arrays over
-/// the square of this bound, so the bound caps the shader's register footprint. The default
-/// geometry, `blksize = 16` at `overlap = 8`, uses 2. The step is `blksize - overlap`, so 4 admits
-/// an overlap of up to three quarters of the block size.
-pub const MAX_COVERING_BLOCKS: u32 = 4;
-
 /// Tuning for the nl4d denoiser.
 ///
 /// `nlm` configures the front end that builds the frame ring, motion field and confidence scores.
@@ -32,9 +24,6 @@ pub struct Nl4dParams {
     pub nlm: NlmParams,
     /// How many frames on each side of the centre frame the temporal search reaches, in `1..=8`.
     pub temporal_radius: u32,
-    /// Half-width of the refine window around each neighbour frame's motion-predicted position, in
-    /// `1..=4`.
-    pub refine: u32,
     /// Half-width of the spatial candidate window in the centre frame, in `1..=16`.
     pub spatial_radius: u32,
     /// Hard-threshold multiplier on the propagated coefficient sigma.
@@ -111,7 +100,6 @@ impl Default for Nl4dParams {
                 ..NlmParams::default()
             },
             temporal_radius: 2,
-            refine: 2,
             spatial_radius: 9,
             lambda_ht: 4.158,
             c_min: 0.05,
@@ -147,32 +135,10 @@ impl Nl4dParams {
             return Err(message.to_string());
         }
 
-        // An overlap at or past `blksize` is left to `nlm.validate()`, which names the real fault
-        // instead of a covering-block count computed from a saturated step.
-        if let MotionCompensationMode::Mvtools { blksize, overlap, .. } = self.nlm.motion_compensation
-            && overlap < blksize
-        {
-            let step = blksize - overlap;
-            let covers = blksize.div_ceil(step);
-            if covers > MAX_COVERING_BLOCKS {
-                let message = format!(
-                    "nlm.motion_compensation blksize={blksize} at overlap={overlap} gives a step \
-                     of {step}, so {covers} blocks cover a patch on each axis, past the \
-                     {MAX_COVERING_BLOCKS} the temporal grouping kernel unrolls its search over. \
-                     Raise the step by lowering the overlap."
-                );
-                return Err(message);
-            }
-        }
-
         if !(1..=MAX_TEMPORAL_RADIUS).contains(&self.temporal_radius) {
             let radius = self.temporal_radius;
             let message = format!("temporal_radius={radius} must be in 1..={MAX_TEMPORAL_RADIUS}");
             return Err(message);
-        }
-
-        if !(1..=4).contains(&self.refine) {
-            return Err(format!("refine={} must be in 1..=4", self.refine));
         }
 
         if !(1..=16).contains(&self.spatial_radius) {
@@ -244,102 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_accepts_block_geometries_up_to_the_covering_bound() {
-        for (blksize, overlap, covers) in [(16u32, 8u32, 2u32), (16, 12, 4), (32, 24, 4), (8, 4, 2)] {
-            let motion_compensation = MotionCompensationMode::Mvtools {
-                blksize,
-                overlap,
-                search_radius: 4,
-                max_search_escalation: 4,
-                pyramid_levels: 2,
-                estimation: MotionEstimation::Auto,
-            };
-            let nlm = NlmParams {
-                motion_compensation,
-                ..Nl4dParams::default().nlm
-            };
-            let params = Nl4dParams {
-                nlm,
-                ..Nl4dParams::default()
-            };
-            assert!(
-                params.validate().is_ok(),
-                "blksize={blksize} overlap={overlap} covers {covers} blocks and should be accepted"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_a_block_geometry_past_the_covering_bound() {
-        for (blksize, overlap) in [(16u32, 13u32), (16, 14), (32, 31), (32, 25)] {
-            let motion_compensation = MotionCompensationMode::Mvtools {
-                blksize,
-                overlap,
-                search_radius: 4,
-                max_search_escalation: 4,
-                pyramid_levels: 2,
-                estimation: MotionEstimation::Auto,
-            };
-            let nlm = NlmParams {
-                motion_compensation,
-                ..Nl4dParams::default().nlm
-            };
-            let params = Nl4dParams {
-                nlm,
-                ..Nl4dParams::default()
-            };
-            let error = params
-                .validate()
-                .expect_err("a step this small should be rejected");
-            let blksize_label = format!("blksize={blksize}");
-            let overlap_label = format!("overlap={overlap}");
-            assert!(
-                error.contains(&blksize_label) && error.contains(&overlap_label),
-                "error should name the offending blksize and overlap, got {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn overlap_equal_to_blksize_reports_the_overlap_constraint_not_covering_blocks() {
-        let motion_compensation = MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 16,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Auto,
-        };
-        let nlm = NlmParams {
-            motion_compensation,
-            ..Nl4dParams::default().nlm
-        };
-        let params = Nl4dParams {
-            nlm,
-            ..Nl4dParams::default()
-        };
-        assert!(
-            params.validate().is_ok(),
-            "the covering-block check must not fire on a geometry nlm.validate() rejects on its \
-             own terms"
-        );
-
-        let error = params
-            .nlm
-            .validate()
-            .expect_err("overlap == blksize must be rejected")
-            .to_string();
-        assert!(
-            error.contains("overlap") && error.contains("blksize"),
-            "error should name the overlap constraint, got {error}"
-        );
-        assert!(
-            !error.contains("cover a patch"),
-            "error should not be the covering-block message, got {error}"
-        );
-    }
-
-    #[test]
     fn validate_rejects_missing_hq() {
         let nlm = NlmParams {
             hq: None,
@@ -402,17 +272,6 @@ mod tests {
                 params.validate().is_err(),
                 "temporal_radius={bad} should be rejected"
             );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_refine_out_of_range() {
-        for bad in [0u32, 5] {
-            let params = Nl4dParams {
-                refine: bad,
-                ..Nl4dParams::default()
-            };
-            assert!(params.validate().is_err(), "refine={bad} should be rejected");
         }
     }
 

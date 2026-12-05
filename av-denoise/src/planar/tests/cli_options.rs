@@ -247,7 +247,6 @@ fn both_planes_lambda_ht_set_independently_for_nl4d() {
     assert!((chroma.lambda_ht.unwrap() - 3.5).abs() < f32::EPSILON);
 
     // Every other field stays shared between the two instances even though lambda_ht diverges.
-    assert_eq!(luma.refine, chroma.refine);
     assert_eq!(luma.spatial_radius, chroma.spatial_radius);
     assert!((luma.c_min - chroma.c_min).abs() < f32::EPSILON);
 }

@@ -1,6 +1,9 @@
 mod clear;
+mod confidence;
 mod cut;
+mod gather;
 mod guide;
+mod plane;
 mod quantile;
 mod recalc;
 mod search;
@@ -9,10 +12,14 @@ mod stats;
 mod subpixel;
 
 pub use self::clear::{CLEAR_UNITS, pass_clear_lag};
+#[cfg(test)]
+pub(crate) use self::confidence::block_confidence_host;
 pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, pass_cut_flags, pass_pool_quick};
 #[cfg(test)]
-pub(crate) use self::cut::{QUICK_V_FLOOR, REPEAT_QUANTILE, REPEAT_SHARE};
+pub(crate) use self::cut::{REPEAT_QUANTILE, REPEAT_SHARE};
+pub use self::gather::{GATHER_WORDS, pass_gather_lags};
 pub use self::guide::{pass_guide_cols, pass_guide_rows};
+pub use self::plane::pass_frame_plane;
 pub use self::recalc::pass_recalculate;
 #[cfg(test)]
 pub(crate) use self::search::{MIN_NOISE_ENERGY, NO_MATCH_COST};

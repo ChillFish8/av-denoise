@@ -1,7 +1,7 @@
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
 use crate::motion::pass::kernels::{LK_NARROW, LK_WIDE, MAX_RHO, MIN_NOISE_ENERGY, NO_MATCH_COST};
-use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
 
 /// A plane of samples in row order.
@@ -415,7 +415,8 @@ pub(crate) fn host_recalculate(
     let coarse = PassGrid::for_level(centre.width, centre.height, &LEVEL3);
     let block_pixels = (FINE.block * FINE.block) as f32;
     let spread = (8.0 * block_pixels * area).sqrt();
-    let threshold = 2.0 * v * block_pixels + params.recalc_k * v * spread;
+    let floored_v = v.max(V_FLOOR);
+    let threshold = 2.0 * floored_v * block_pixels + params.recalc_k * floored_v * spread;
 
     let blocks = fine.blocks() as usize;
     let mut vectors = Vec::with_capacity(blocks);

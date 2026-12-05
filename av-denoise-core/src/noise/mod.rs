@@ -45,7 +45,6 @@ pub(crate) use self::derived::{
     DerivedCoefficients,
     NoiseConsumer,
 };
-pub(crate) use self::estimator::SIGMA_FLOOR;
 pub(crate) use self::fold::{FoldSettings, NoiseSettings};
 pub(crate) use self::history::{
     NOISE_WINDOW_LEN,

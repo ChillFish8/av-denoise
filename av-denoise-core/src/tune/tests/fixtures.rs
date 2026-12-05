@@ -423,7 +423,6 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         f16_search: false,
         radius: spec.radius,
         grid_frames: frames_per_volume,
-        refine: 2,
         mv_stride,
         conf_stride,
         blk_step: BLK_STEP,

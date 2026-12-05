@@ -8,6 +8,7 @@ use super::{ChromaLayout, EdgePadding, Engine, FramePass, Geometry, PassGeometry
 use crate::error::Error;
 #[cfg(test)]
 use crate::motion::ModelRing;
+use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::{
     LumaMotionRing,
     MotionCompensationMode,
@@ -360,6 +361,15 @@ impl EngineSpec {
         let chroma_ctx = MotionCtx::new(mode, chroma_geometry.width, chroma_geometry.height, align)?;
         let subsampling = self.geometry().chroma.subsampling();
         let ring = LumaMotionRing::new(client, &chroma_ctx, radius, subsampling);
+
+        // nl4d groups on the shared motion pass, so its chroma reads the pass's fields.
+        let both_nl4d =
+            matches!(luma_pass, PassSpec::Nl4d { .. }) && matches!(chroma_pass, PassSpec::Nl4d { .. });
+        if both_nl4d {
+            let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
+            let pass_ring = ring.for_motion_pass(client, &grid);
+            return Some(pass_ring);
+        }
 
         Some(ring)
     }

@@ -147,7 +147,7 @@ impl CellMap {
         let lag_table = lag_neighbours(centre_frame, &neighbour_frames);
         let lag_frames = present_lags(lag_table);
 
-        let motion_ctx = front.motion_ctx();
+        let motion_ctx = front.grouping_ctx();
         let motion = MotionGrid {
             mv_stride: view.mv_stride,
             blk_step: motion_ctx.step,

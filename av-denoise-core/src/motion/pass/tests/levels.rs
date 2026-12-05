@@ -1,12 +1,11 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, flat_plate, grain, grain_stats};
+use super::fixtures::{GRAIN_SIGMA, PairStats, add, fbm_frames, flat_plate, grain, grain_stats};
 use super::reference::{Affine, IDENTITY, Plane, VectorField, host_blur, host_level_search, translation};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
 use crate::motion::pass::params::{LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::ring::PairStats;
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::testing::test_client;
 

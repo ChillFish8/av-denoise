@@ -106,10 +106,9 @@ const _: () = assert!(
 /// the frame, and the best eight positions are kept.
 /// [pin_self_match](crate::collab::kernels::fused::centre::pin_self_match) holds the self-match in
 /// slot 0. The first `MAX_K / grid_frames` positions become volume anchors. In each neighbour
-/// frame an anchor searches one `refine` rectangle per covering motion block, around where that
-/// block's vector moves it, and keeps its best match. Each rectangle is clipped once so every
-/// candidate is a distinct position, and a position reached twice or already in the group is
-/// scored once. A block whose confidence is below `c_min` is skipped, uniformly across the group.
+/// frame an anchor's member is the anchor moved by the whole-pixel vector of its nearest motion
+/// block, with no search. A block whose confidence is below `c_min` gives no member, and neither
+/// does a position already in the group.
 ///
 /// A member is a `pack_pos_t` word, and member `s * grid_frames + t` is frame `t` of volume `s`.
 /// The grid is used when the spatial search held at least `MAX_K` positions, `k_max` is `MAX_K`
@@ -207,7 +206,6 @@ pub fn collab_fused<S: Float, N: Size>(
     #[comptime] f16_search: bool,
     #[comptime] radius: u32,
     #[comptime] grid_frames: u32,
-    #[comptime] refine: u32,
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
     #[comptime] blk_step: u32,
@@ -311,7 +309,6 @@ pub fn collab_fused<S: Float, N: Size>(
         variant,
         radius,
         grid_frames,
-        refine,
         mv_stride,
         conf_stride,
         blk_step,
@@ -436,7 +433,6 @@ pub(crate) fn search_group<S: Float, N: Size>(
     #[comptime] variant: CollabVariant,
     #[comptime] radius: u32,
     #[comptime] grid_frames: u32,
-    #[comptime] refine: u32,
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
     #[comptime] blk_step: u32,
@@ -446,8 +442,6 @@ pub(crate) fn search_group<S: Float, N: Size>(
     #[comptime] k_max: u32,
     #[comptime] shape: SearchShape,
 ) -> u32 {
-    let walk = comptime!(variant.walk);
-    let neighbour_walk = comptime!(variant.neighbour);
     let width = comptime!(shape.width);
     let height = comptime!(shape.height);
     let channels = comptime!(shape.channels);
@@ -537,10 +531,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
                 grid_pos.as_mut_slice(),
                 comptime!(first + 1),
                 tail,
-                walk,
-                neighbour_walk,
                 radius,
-                refine,
                 mv_stride,
                 conf_stride,
                 blk_step,

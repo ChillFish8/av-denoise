@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::fixtures::PairStats;
 use super::reference::{
     Affine,
     Plane,
@@ -11,9 +12,8 @@ use super::reference::{
     host_subpixel,
 };
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{QUICK_V_FLOOR, REPEAT_QUANTILE, REPEAT_SHARE};
-use crate::motion::pass::params::{FINE, LEVELS, PassParams};
-use crate::motion::pass::ring::PairStats;
+use crate::motion::pass::kernels::{REPEAT_QUANTILE, REPEAT_SHARE};
+use crate::motion::pass::params::{FINE, LEVELS, PassParams, V_FLOOR};
 
 /// One frame's guides, one per level from the coarsest.
 pub(crate) type FrameGuides = Vec<Plane>;
@@ -141,10 +141,7 @@ pub(crate) fn host_cut_flags(
     params: &PassParams,
 ) -> HostCuts {
     let steps = step_quick.len();
-    let step_quick_v: Vec<f32> = step_quick
-        .iter()
-        .map(|quick| quick.0.max(QUICK_V_FLOOR))
-        .collect();
+    let step_quick_v: Vec<f32> = step_quick.iter().map(|quick| quick.0.max(V_FLOOR)).collect();
     let mut sorted = step_quick_v.clone();
     sorted.sort_unstable_by(f32::total_cmp);
 

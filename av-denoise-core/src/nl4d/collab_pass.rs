@@ -115,6 +115,8 @@ impl Nl4dDenoiser {
         let confidence = view.confidence.clone();
 
         self.last_fields = Some(LastFields {
+            #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+            centre_slot,
             mv_field: mv_field.clone(),
             confidence: confidence.clone(),
             mv_stride: view.mv_stride,
@@ -220,7 +222,7 @@ impl Nl4dDenoiser {
         let refs_x = refs_along(self.width);
         let refs_y = refs_along(self.height);
         let refs = ref_count(self.width, self.height);
-        let motion_ctx = self.front.motion_ctx();
+        let motion_ctx = self.front.grouping_ctx();
         let frames_per_volume = grid_frames(self.temporal_radius);
         let pool_ratio = nl4d_pool_ratio(self.channels);
 
@@ -268,7 +270,6 @@ impl Nl4dDenoiser {
             f16_search: self.f16_search,
             radius: self.temporal_radius,
             grid_frames: frames_per_volume,
-            refine: self.refine,
             mv_stride: view.mv_stride,
             conf_stride: view.conf_stride,
             blk_step: motion_ctx.step,

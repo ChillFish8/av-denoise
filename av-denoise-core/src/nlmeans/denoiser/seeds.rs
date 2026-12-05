@@ -171,6 +171,13 @@ impl NlmDenoiser {
         }
 
         let role = motion.luma_motion.clone();
+        if let Some(RingRole::Reader(ring)) = motion.luma_motion.as_ref() {
+            self.read_luma_pass(ring);
+        } else {
+            let models = motion.ring.clone();
+            self.set_pass_models(models);
+        }
+
         if motion.reads_luma_motion() {
             self.drop_motion_search();
         } else {
@@ -185,15 +192,21 @@ impl NlmDenoiser {
     fn drop_motion_search(&mut self) {
         let motion_ctx = self.motion_ctx();
         let refine_ctx = motion_ctx.single_level(MAPPED_REFINE_RADIUS);
-        let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, refine_ctx.align);
-        let frames = self.params.total_frames() as usize;
-        let pyramid_bytes = pyramid_pixels * frames * size_of::<f32>();
+        let align = refine_ctx.align;
 
-        let input_pyramid = self.client.empty(pyramid_bytes);
-        self.pyramid_input = Some(input_pyramid);
-        if self.pyramid_reference.is_some() {
-            let reference_pyramid = self.client.empty(pyramid_bytes);
-            self.pyramid_reference = Some(reference_pyramid);
+        // A front running its own motion pass refines nothing, so it keeps no window pyramids.
+        let runs_own_pass = self.groups_on_motion_pass() && !self.reads_pass_fields();
+        if !runs_own_pass {
+            let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, align);
+            let frames = self.params.total_frames() as usize;
+            let pyramid_bytes = pyramid_pixels * frames * size_of::<f32>();
+
+            let input_pyramid = self.client.empty(pyramid_bytes);
+            self.pyramid_input = Some(input_pyramid);
+            if self.reference_buf.is_some() {
+                let reference_pyramid = self.client.empty(pyramid_bytes);
+                self.pyramid_reference = Some(reference_pyramid);
+            }
         }
 
         if let Some(lookahead) = self.lookahead.as_mut() {

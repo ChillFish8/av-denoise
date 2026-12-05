@@ -397,7 +397,6 @@ impl<S: Float> CollabSearchSite<S> {
                 shape.f16_search,
                 shape.radius,
                 shape.grid_frames,
-                shape.refine,
                 shape.mv_stride,
                 shape.conf_stride,
                 shape.blk_step,

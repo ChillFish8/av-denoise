@@ -22,8 +22,6 @@ const ELEMENT_BYTES: u64 = 4;
 /// The geometry-sized buffers of an [NlmDenoiser](super::NlmDenoiser) beyond its frame rings.
 pub(crate) struct FrontSizes {
     pub buffers: Vec<BufferSize>,
-    /// Blocks in one motion field, when motion compensation runs.
-    pub motion_blocks: Option<u64>,
 }
 
 fn times(count: Option<u64>, factor: u64) -> Option<u64> {
@@ -202,10 +200,7 @@ pub(crate) fn front_buffer_sizes(
         buffers.push(("confidence vector scratch", scratch));
     }
 
-    FrontSizes {
-        buffers,
-        motion_blocks,
-    }
+    FrontSizes { buffers }
 }
 
 /// Rejects the first buffer that would hold more than `u32::MAX` elements, naming it.

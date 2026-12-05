@@ -16,7 +16,7 @@ pub(crate) struct RingView {
     pub input: Handle,
     /// The f16 search ring, when the denoiser has one.
     pub search_input: Option<Handle>,
-    /// Chained motion fields, one per neighbour.
+    /// Motion fields, one per neighbour.
     pub mv_field: Handle,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: Handle,
@@ -63,6 +63,23 @@ impl NlmDenoiser {
         // match scores confidence against this centre's own derived values.
         if self.noise.is_measured() {
             self.update_noise_estimate(center_t)?;
+        }
+
+        if self.groups_on_motion_pass() {
+            let fields = self.gather_pass_fields(center_t)?;
+            let grid = self.grouping_ctx();
+            let view = RingView {
+                input: self.input_buf.clone(),
+                search_input: self.search_buf.clone(),
+                mv_field: fields.vectors,
+                confidence: fields.confidence,
+                centre_slot: self.phys_frame(center_t as i32),
+                neighbour_slots,
+                neighbour_slots_buf: self.neighbour_slots_handle(),
+                mv_stride: grid.mv_stride(),
+                conf_stride: grid.conf_stride(),
+            };
+            return Ok(Some(view));
         }
 
         self.run_motion_machinery(center_t)?;

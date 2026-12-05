@@ -42,11 +42,11 @@ const SPATIAL_RADIUS: u32 = 4;
 /// for.
 const K_MAX: u32 = 8;
 
-/// Motion-block side length.
-const BLKSIZE: u32 = 16;
+/// Motion-block side length, the motion pass's fine block.
+const BLKSIZE: u32 = 8;
 
-/// Motion-block stride, equal to `PATCH_SIZE` so a block boundary lines up with a patch boundary.
-const BLK_STEP: u32 = 8;
+/// Motion-block stride, the motion pass's fine step.
+const BLK_STEP: u32 = 4;
 
 /// The noise level the filter shrinks against.
 ///
@@ -80,7 +80,6 @@ pub(super) struct Setup {
     pub(super) centre_slot: u32,
     pub(super) c_min: f32,
     pub(super) radius: u32,
-    pub(super) refine: u32,
     pub(super) spatial_radius: u32,
     pub(super) mv_stride: u32,
     pub(super) conf_stride: u32,
@@ -155,7 +154,6 @@ impl Setup {
             centre_slot: 0,
             c_min: 0.0,
             radius: 0,
-            refine: 0,
             spatial_radius: SPATIAL_RADIUS,
             mv_stride: 2,
             conf_stride: 1,
@@ -603,7 +601,6 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             setup.f16_search,
             setup.radius,
             grid_frame_count,
-            setup.refine,
             setup.mv_stride,
             setup.conf_stride,
             BLK_STEP,
@@ -628,7 +625,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
 ///
 /// The ring is frame-major, so one [unique_frame] over a `2 * radius + 1` times taller image gives
 /// content no two 8x8 windows share, across frames as well as within one. The confidences run from
-/// below `c_min` to 1.0, so some blocks skip their whole window and the rest are searched.
+/// below `c_min` to 1.0, so some blocks give no member and the rest do.
 pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
     let frames = 2 * radius + 1;
     let blocks_x = width.div_ceil(BLK_STEP);
@@ -641,8 +638,8 @@ pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
     for t in 0..(2 * radius) {
         for block in 0..conf_stride {
             let mv_index = (t * mv_stride + block * 2) as usize;
-            // A spread of shifts in both signs, some pushing the refine window off the frame so the
-            // clip matters.
+            // A spread of shifts in both signs, some pushing a member off the frame so the clamp
+            // matters.
             mv_field[mv_index] = (block % 11) as i32 - 5 + t as i32;
             mv_field[mv_index + 1] = 4 - (block % 9) as i32 - t as i32;
             confidence[(t * conf_stride + block) as usize] = ((block * 7 + t * 3) % 11) as f32 / 10.0;
@@ -669,7 +666,6 @@ pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
         centre_slot,
         c_min: 0.5,
         radius,
-        refine: 2,
         mv_stride,
         conf_stride,
         blocks_x,
@@ -696,8 +692,7 @@ pub(super) fn chroma_cross_frame_setup(width: u32, height: u32, radius: u32) -> 
 ///
 /// An exact copy scores distance zero, which every other candidate loses to. At radius 1 the group
 /// is four volumes of two frames, and each volume's second frame is neighbour 0, which wins every
-/// tie. `refine = 0` narrows each neighbour to that one predicted position, so a volume has nothing
-/// else to pick.
+/// tie. Each neighbour offers only that predicted position, so a volume has nothing else to pick.
 pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> Setup {
     let frame = unique_frame(width, height);
     let mut ring = Vec::with_capacity(frame.len() * 3);
@@ -718,7 +713,6 @@ pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> 
         neighbour_slots: vec![0u32, 2u32],
         centre_slot: 1,
         radius: 1,
-        refine: 0,
         mv_stride,
         conf_stride,
         blocks_x,
@@ -731,7 +725,7 @@ pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> 
 ///
 /// The jitter differs per neighbour and per pixel, so which three of the four neighbours a volume
 /// keeps varies from group to group, and across a frame every neighbour is kept somewhere. The
-/// motion field is zero and `refine` is 0, so each neighbour offers exactly one position.
+/// motion field is zero, so each neighbour offers exactly one position.
 pub(super) fn five_frame_ring_with_jittered_copies(width: u32, height: u32) -> Setup {
     let radius = 2u32;
     let frame = unique_frame(width, height);
@@ -767,7 +761,6 @@ pub(super) fn five_frame_ring_with_jittered_copies(width: u32, height: u32) -> S
         neighbour_slots: vec![0u32, 1, 3, 4],
         centre_slot: radius,
         radius,
-        refine: 0,
         mv_stride,
         conf_stride,
         blocks_x,

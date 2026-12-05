@@ -36,14 +36,6 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub spatial_radius: Option<u32>,
 
-    /// Half-width of the refine window searched around each neighbour
-    /// frame's motion-predicted position.
-    ///
-    /// Raise it when motion tracking lands close but not exact.
-    /// Between `1` and `4`. Library default is 2.
-    #[arg(long)]
-    pub refine: Option<u32>,
-
     /// How aggressively small transform coefficients are zeroed out.
     ///
     /// Higher removes more noise and more fine detail. The library
@@ -289,7 +281,6 @@ impl Nl4dArgs {
             sigma: self.sigma.map(|sigma| sigma / 255.0),
             sigma_scale: self.sigma_scale.unwrap_or(defaults.sigma_scale),
             thsad_scale: self.thsad_scale.unwrap_or(defaults.thsad_scale),
-            refine: self.refine.unwrap_or(defaults.refine),
             spatial_radius,
             // Left unset here because the default depends on the plane being denoised, which
             // is not known yet. The per-plane overrides and defaults apply once it is.
@@ -413,7 +404,6 @@ mod tests {
         let (_, nl4d) = parse(&[]);
 
         assert_eq!(nl4d.temporal_radius, None);
-        assert_eq!(nl4d.refine, None);
         assert_eq!(nl4d.spatial_radius, None);
         assert_eq!(nl4d.lambda_ht, None);
         assert_eq!(nl4d.luma_lambda_ht, None);
@@ -430,8 +420,6 @@ mod tests {
     fn nl4d_flags_parse_to_the_typed_values() {
         let (_, nl4d) = parse(&[
             "--temporal-radius",
-            "3",
-            "--refine",
             "3",
             "--spatial-radius",
             "12",
@@ -450,7 +438,6 @@ mod tests {
         ]);
 
         assert_eq!(nl4d.temporal_radius, Some(3));
-        assert_eq!(nl4d.refine, Some(3));
         assert_eq!(nl4d.spatial_radius, Some(12));
         assert!((nl4d.lambda_ht.unwrap() - 2.0).abs() < f32::EPSILON);
         assert!((nl4d.lambda_ht_scale.unwrap() - 1.2).abs() < f32::EPSILON);
@@ -835,7 +822,6 @@ mod tests {
             "nl4d defaults to temporal radius 2"
         );
         assert_eq!(nl4d_options.motion, defaults.motion);
-        assert_eq!(nl4d_options.refine, defaults.refine);
         assert_eq!(nl4d_options.spatial_radius, defaults.spatial_radius);
         assert_eq!(nl4d_options.sigma, defaults.sigma);
         assert!((nl4d_options.sigma_scale - defaults.sigma_scale).abs() < f32::EPSILON);
@@ -849,11 +835,10 @@ mod tests {
 
     #[test]
     fn explicit_grouping_flags_override_the_library_defaults() {
-        let (args, nl4d) = parse(&["--refine", "4", "--spatial-radius", "6", "--c-min", "0.2"]);
+        let (args, nl4d) = parse(&["--spatial-radius", "6", "--c-min", "0.2"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert_eq!(nl4d_options.refine, 4);
         assert_eq!(nl4d_options.spatial_radius, 6);
         assert!((nl4d_options.c_min - 0.2).abs() < f32::EPSILON);
     }
