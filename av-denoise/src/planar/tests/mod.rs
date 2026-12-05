@@ -909,7 +909,7 @@ mod reseed {
     /// flushes once that frame is past the clip. Any other frame reseeds, through [reseed_clipped]
     /// when its window reaches a clip end. Outputs a reseed or flush returns past the target are kept
     /// for the requests that follow.
-    fn render_sequence(
+    pub(super) fn render_sequence(
         denoiser: &mut PlanarDenoiser,
         frames: &[Planes],
         span: WindowSpan,
@@ -1018,55 +1018,26 @@ mod reseed {
         }
     }
 
-    /// Drives one denoiser through a shuffled order with a mix of `push` and `reseed`, comparing every
-    /// frame with a true stream.
-    ///
-    /// Targets whose window covers either clip end reseed through `reseed_window` with a shifted
-    /// window.
     #[test]
     fn nl4d_pinned_repeated_out_of_order_access_matches_streaming() {
         let frame_layout = layout();
         let options = nl4d_pinned_plane_options(2);
         let frames = ramp_clip(&frame_layout, 14);
         let streamed = stream_all(&options, &frames);
-        let last = frames.len() - 1;
 
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
         let span = denoiser.window_span();
-        let mut previous_index: Option<usize> = None;
 
         // The VapourSynth plugin harness's exact shuffled order.
         let order = [9usize, 0, 13, 4, 5, 6, 1, 12, 2, 11, 3, 10, 7, 8];
+        let outputs = render_sequence(&mut denoiser, &frames, span, &order);
 
-        for &frame_index in &order {
-            let fast_output = if previous_index == Some(frame_index.wrapping_sub(1)) && frame_index > 0 {
-                let ahead = (frame_index + span.ahead).min(last);
-                denoiser.push(&frames[ahead]).unwrap();
-                denoiser.recv().unwrap()
-            } else {
-                None
-            };
+        for (got, &frame_index) in outputs.iter().zip(&order) {
+            let expected = &streamed[frame_index];
 
-            let at_edge = frame_index <= span.behind || frame_index + span.ahead >= last;
-            let got = match fast_output {
-                Some(planes) => planes,
-                None if at_edge => {
-                    let outputs = reseed_clipped(&mut denoiser, &frames, frame_index);
-                    outputs[0].clone()
-                },
-                None => {
-                    let window = window_of_span(&frames, frame_index, span);
-                    denoiser.reseed(&window).unwrap()
-                },
-            };
-            previous_index = Some(frame_index);
-
-            assert_eq!(
-                got.y, streamed[frame_index].y,
-                "luma mismatch at n = {frame_index}"
-            );
-            assert_eq!(got.u, streamed[frame_index].u, "u mismatch at n = {frame_index}");
-            assert_eq!(got.v, streamed[frame_index].v, "v mismatch at n = {frame_index}");
+            assert_eq!(got.y, expected.y, "luma mismatch at n = {frame_index}");
+            assert_eq!(got.u, expected.u, "u mismatch at n = {frame_index}");
+            assert_eq!(got.v, expected.v, "v mismatch at n = {frame_index}");
         }
     }
 }

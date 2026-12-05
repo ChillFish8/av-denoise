@@ -75,7 +75,7 @@ pub(crate) struct SceneShape {
     pub height: u32,
     /// How many frames either side of a centre the pass ring holds lags for.
     pub reach: u32,
-    /// How many pushes pass between a frame's reading and the fold of its centre, at most.
+    /// How many later frames are read before the fold of a frame, at most.
     pub delay: u32,
     /// The bit depth of the frames, which sets the clip limits.
     pub bit_depth: u32,

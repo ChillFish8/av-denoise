@@ -242,12 +242,15 @@ impl NlmDenoiser {
         let slot_frames = vec![0u32; total_frames as usize];
         let slot_pass_frames = vec![0u64; total_frames as usize];
 
+        // A stream that ends before its ring fills reads every frame it took before its first fold,
+        // which is up to `lookahead_depth + 2 * radius` frames.
+        let scene_delay = lookahead_depth + 2 * radius;
         let scene = reads_scene(&params).then(|| {
             let shape = SceneShape {
                 width,
                 height,
                 reach: pass_reach(radius),
-                delay: lookahead_depth + radius,
+                delay: scene_delay,
                 bit_depth: 8,
             };
             let ring_slots = ring_depth(radius, lookahead_depth);
