@@ -1,6 +1,7 @@
 //! Internal items and host helpers shared by the benches and tests. Not a stable interface.
 
 pub mod cell_map;
+pub mod motion_pass;
 pub mod noise_colour;
 pub mod noise_reading;
 

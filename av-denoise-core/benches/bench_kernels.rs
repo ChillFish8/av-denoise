@@ -1,6 +1,7 @@
 mod kernels;
 
 use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::motion_pass::pass_level_count;
 use av_denoise_core::bench_api::noise_colour::ColourStage;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
 use av_denoise_core::bench_api::tune_sites::{
@@ -69,6 +70,7 @@ use kernels::noise_gpu::{
 };
 use kernels::noise_partial::NoisePartialBench;
 use kernels::noise_spectrum::NoiseSpectrumBench;
+use kernels::pass_search::{PassGuideBench, PassSearchBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
@@ -594,6 +596,17 @@ fn run_all(backend: &str, client: Client) {
             client: client.clone(),
             channels,
             channel_name,
+        });
+    }
+
+    for level_index in 0..pass_level_count() {
+        run(PassGuideBench {
+            client: client.clone(),
+            level_index,
+        });
+        run(PassSearchBench {
+            client: client.clone(),
+            level_index,
         });
     }
 

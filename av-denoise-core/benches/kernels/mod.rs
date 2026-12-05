@@ -33,6 +33,7 @@ pub mod nl4d_geometry;
 pub mod noise_gpu;
 pub mod noise_partial;
 pub mod noise_spectrum;
+pub mod pass_search;
 pub mod temporal_noise_stats;
 pub mod vertical_weight;
 pub mod vweight_pair_accumulate;

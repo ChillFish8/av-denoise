@@ -34,33 +34,13 @@ impl Default for PassParams {
 
 /// One level of the motion search.
 ///
-/// `block`, `step` and `radius` are in full-resolution pixels. The level searches a plane reduced
-/// by `decimation` in each direction, so on that plane a block spans `block / decimation` samples
-/// and the search reaches `radius / decimation` samples, rounded up.
+/// `block`, `step` and `radius` are in pixels. The level searches the frame blurred by `blur`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LevelSpec {
     pub block: u32,
     pub step: u32,
     pub radius: u32,
     pub blur: f32,
-    pub decimation: u32,
-}
-
-impl LevelSpec {
-    /// The block size on the decimated plane.
-    pub(crate) fn decimated_block(&self) -> u32 {
-        self.block / self.decimation
-    }
-
-    /// The block step on the decimated plane.
-    pub(crate) fn decimated_step(&self) -> u32 {
-        self.step / self.decimation
-    }
-
-    /// The search radius on the decimated plane.
-    pub(crate) fn decimated_radius(&self) -> u32 {
-        self.radius.div_ceil(self.decimation)
-    }
 }
 
 /// The coarse to fine levels of the search, finest last.
@@ -70,21 +50,18 @@ pub(crate) const LEVELS: [LevelSpec; 3] = [
         step: 32,
         radius: 12,
         blur: 2.0,
-        decimation: 4,
     },
     LevelSpec {
         block: 32,
         step: 16,
         radius: 2,
         blur: 1.5,
-        decimation: 2,
     },
     LevelSpec {
         block: 16,
         step: 8,
         radius: 2,
         blur: 1.0,
-        decimation: 1,
     },
 ];
 
@@ -94,5 +71,4 @@ pub(crate) const FINE: LevelSpec = LevelSpec {
     step: 4,
     radius: 2,
     blur: 1.0,
-    decimation: 1,
 };

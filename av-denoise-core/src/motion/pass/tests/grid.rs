@@ -21,16 +21,6 @@ fn partial_blocks_round_up() {
 }
 
 #[test]
-fn decimation_scales_block_step_and_radius() {
-    let coarse = LEVELS[0];
-    assert_eq!(coarse.decimated_block(), 16);
-    assert_eq!(coarse.decimated_step(), 8);
-    assert_eq!(coarse.decimated_radius(), 3);
-    assert_eq!(LEVELS[1].decimated_radius(), 1);
-    assert_eq!(LEVELS[2].decimated_block(), 16);
-}
-
-#[test]
 fn default_params_use_the_fitted_constants() {
     let params = PassParams::default();
     assert_eq!(params.lambda_flat, 2.0);
