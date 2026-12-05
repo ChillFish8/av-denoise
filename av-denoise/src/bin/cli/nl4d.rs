@@ -501,7 +501,6 @@ mod tests {
             "--hq-sigma-scale",
         ];
         let switches = [
-            "--motion-compensation",
             "--hq-no-auto-strength",
             "--hq-no-noise-floor",
             "--hq-no-temporal-confidence",

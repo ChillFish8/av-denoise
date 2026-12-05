@@ -26,7 +26,6 @@ fn pass_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
     }
 }
@@ -49,7 +48,7 @@ fn interior_rms(plane: &[f32], centre: &[f32]) -> f32 {
 }
 
 #[test]
-fn hq_compensates_a_pan_on_the_pass() {
+fn hq_compensates_a_pan_without_a_flag() {
     let client = make_client();
     let shape = PanShape {
         width: WIDTH,
@@ -59,8 +58,7 @@ fn hq_compensates_a_pan_on_the_pass() {
         sigma: SIGMA,
     };
     let frames = pan_clip(shape, FRAMES, 7);
-    let mode = MotionCompensationMode::Pass;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let params = pass_params();
     let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
     let motion = fitter.motion();

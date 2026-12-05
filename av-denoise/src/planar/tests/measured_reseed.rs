@@ -1,10 +1,10 @@
 use av_denoise_core::{Nl4dOptions, NlmeansHqOptions};
 
 use super::reseed::{
+    clipped_output_count,
     layout,
     ramp_clip,
-    reseed_shifted,
-    shifted_output_count,
+    reseed_clipped,
     stream_all,
     test_plane_options,
     window_of_span,
@@ -59,10 +59,10 @@ fn a_measured_nl4d_reseed_matches_streaming_at_every_frame() {
 
             for target_frame in 0..clip_len {
                 let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
-                let got = reseed_shifted(&mut denoiser, &frames, target_frame);
+                let got = reseed_clipped(&mut denoiser, &frames, target_frame);
 
                 let intent = options.intent;
-                let expected_len = shifted_output_count(&denoiser, clip_len, target_frame);
+                let expected_len = clipped_output_count(&denoiser, clip_len, target_frame);
                 assert_eq!(
                     got.len(),
                     expected_len,
@@ -101,6 +101,31 @@ fn a_measured_nlmeans_hq_reseed_matches_the_streaming_output_mid_clip() {
         assert_eq!(got.u, streamed[target_frame].u, "{intent:?} u");
         assert_eq!(got.v, streamed[target_frame].v, "{intent:?} v");
     }
+}
+
+#[test]
+fn a_measured_nlmeans_hq_reseed_matches_the_streaming_output_at_both_clip_edges() {
+    let frame_layout = layout();
+    let options = nlmeans_hq_measured_options(2);
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span_frames = denoiser.window_span().frame_count();
+    let frames = ramp_clip(&frame_layout, span_frames + 4);
+    let streamed = stream_all(&options, &frames);
+    let last = frames.len() - 1;
+
+    let outputs = reseed_clipped(&mut denoiser, &frames, last);
+    let got = &outputs[0];
+
+    assert_eq!(got.y, streamed[last].y, "luma mismatch at the ahead edge");
+    assert_eq!(got.u, streamed[last].u, "u mismatch at the ahead edge");
+    assert_eq!(got.v, streamed[last].v, "v mismatch at the ahead edge");
+
+    let outputs = reseed_clipped(&mut denoiser, &frames, 0);
+    let got = &outputs[0];
+
+    assert_eq!(got.y, streamed[0].y, "luma mismatch at the behind edge");
+    assert_eq!(got.u, streamed[0].u, "u mismatch at the behind edge");
+    assert_eq!(got.v, streamed[0].v, "v mismatch at the behind edge");
 }
 
 #[test]

@@ -14,7 +14,7 @@ use self::lookahead::LookAhead;
 pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
 pub(crate) use self::machinery::RingView;
 pub(crate) use self::noise::reads_scene;
-use self::noise::{measures_noise, noise_shape};
+use self::noise::{measures_noise, noise_shape, runs_motion_pass};
 use self::pass::{FramePass, PassFields};
 pub(crate) use self::pass::{PassCameras, motion_pass_sizes, pass_window, ring_depth};
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
@@ -58,6 +58,9 @@ pub struct NlmDenoiser {
     pub(super) real_pushes: usize,
     /// The stream frame each ring slot holds, where a duplicate holds the frame it copies.
     pub(super) slot_frames: Vec<u32>,
+    /// The motion pass frame each ring slot holds, where a copy at either end is a frame of its
+    /// own.
+    pub(super) slot_pass_frames: Vec<u64>,
 
     /// The frame ring, one slot per frame in the window.
     pub(super) input_buf: Handle,
@@ -104,7 +107,7 @@ pub struct NlmDenoiser {
     /// look-ahead holds the frame.
     pub(super) noise: NoiseState,
 
-    /// The motion pass's fine block grid, present with motion compensation and a temporal window.
+    /// The motion pass's fine block grid, present on an HQ front with a temporal window.
     pub(super) mc_ctx: Option<MotionCtx>,
     /// The motion-shifted input ring the temporal kernels read neighbours from.
     pub(super) compensated_input_buf: Option<Handle>,
@@ -116,7 +119,7 @@ pub struct NlmDenoiser {
     pub(super) pyramid_reference: Option<Handle>,
     /// How this front shares its motion with the other pass, when it does.
     pub(super) luma_motion: Option<RingRole>,
-    /// The shared motion pass the window's motion comes from.
+    /// The shared motion pass the window's motion and the scene reading come from.
     pub(super) frame_pass: Option<FramePass>,
     /// The fields the last window gathered from the motion pass.
     pub(super) window_fields: Option<PassFields>,
@@ -211,7 +214,7 @@ impl NlmDenoiser {
         let offset_tables = Some(params.search_radius);
         let fixed_noise = NoiseState::fixed(client, shape, unset_derived, offset_tables);
 
-        let compensates = params.motion_compensation.is_active() && params.temporal_radius > 0;
+        let compensates = params.compensates_motion();
         let mc_ctx = compensates.then(|| fine_motion_ctx(width, height, 0, align));
 
         let (compensated_input_buf, compensated_reference_buf) = if compensates {
@@ -234,8 +237,10 @@ impl NlmDenoiser {
         let lookahead = auto_noise.then(|| LookAhead::new(client, frame_bytes, held_frames));
         let lookahead_depth = lookahead.as_ref().map_or(0, |lookahead| lookahead.frames);
         let radius = params.temporal_radius;
-        let frame_pass = compensates.then(|| FramePass::new(client, width, height, radius, lookahead_depth));
+        let on_pass = runs_motion_pass(&params);
+        let frame_pass = on_pass.then(|| FramePass::new(client, width, height, radius, lookahead_depth));
         let slot_frames = vec![0u32; total_frames as usize];
+        let slot_pass_frames = vec![0u64; total_frames as usize];
 
         let scene = reads_scene(&params).then(|| {
             let shape = SceneShape {
@@ -262,6 +267,7 @@ impl NlmDenoiser {
             frames_loaded: 0,
             real_pushes: 0,
             slot_frames,
+            slot_pass_frames,
             input_buf,
             lookahead,
             search_buf: None,
@@ -446,6 +452,9 @@ impl NlmDenoiser {
         if self.frames_loaded < total_frames {
             self.frames_loaded += 1;
         }
+
+        let copy_slot = (self.ring_head - 1) % total_frames;
+        self.feed_end_copy(copy_slot)?;
 
         self.denoise_submit_gpu()
     }

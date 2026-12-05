@@ -117,8 +117,8 @@ on your GPU than NL4D is by default.
 
 #### Pros
 
-- Faster than NL4D whenever motion compensation is off, since it skips the grouping and transform stage entirely.
-- Works on a single image, with no temporal window at all.
+- Faster than NL4D at a small temporal window, since it skips the grouping and transform stage entirely.
+- Works without a temporal window, though it still reads the noise from the frames around each one.
 - Automatic per-frame noise measurement, so it needs no tuning to a source.
 - Cannot produce blocking or ringing, because there is no block grid and no transform to produce them. 
   Its failure mode is softness, which is far easier to live with.
@@ -128,9 +128,11 @@ on your GPU than NL4D is by default.
 
 - Significantly less detail retention than NL4D at matched strength. Averaging cannot separate faint detail from noise, 
   it can only choose what to average which is a hard limit on how effective this algorithm can be.
-- Once motion compensation is enabled the speed advantage largely disappears, at which point NL4D is better in 
-  every way.
+- It tracks motion the same way NL4D does, so at a deep temporal window the speed advantage largely disappears,
+  at which point NL4D is better in every way.
 - Still slower than regular NLMeans which does no noise measurement, confidence, etc...
+- A single image or a held frame gives it nothing to measure the noise against, so it needs a pinned noise level
+  (`--hq-sigma`).
 
 ## NLMeans
 

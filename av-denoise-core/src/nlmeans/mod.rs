@@ -42,7 +42,6 @@ pub(crate) use self::params::{ChannelMode, NlmParams, hq_default_strength};
 pub(crate) use self::params::{MAX_PATCH_RADIUS, MAX_SEARCH_RADIUS, MAX_TEMPORAL_RADIUS};
 pub use self::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode, parse_prefilter};
 pub(crate) use crate::engine::MAX_GRID_1D;
-pub use crate::motion::MotionCompensationMode;
 
 /// Cube X dimension for tile-heavy fused/separable kernels.
 pub(crate) const BLOCK_X: u32 = 32;

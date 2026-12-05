@@ -16,12 +16,29 @@ impl NlmDenoiser {
         let frame = self.real_pushes as u32;
 
         self.slot_frames[slot] = frame;
+        self.slot_pass_frames[slot] = self.ring_pass_frame(frame);
         self.seed_noise_estimate_if_first_frame()?;
 
         timed(&client, self, move |front| front.run_reference_stages(slot))?;
 
         self.advance_ring();
         self.prime_leading_edge_if_first()
+    }
+
+    /// The motion pass frame of stream frame `frame` as it enters the ring.
+    ///
+    /// The stream's first frame takes the first pass frame, and the ring copies that follow it
+    /// take the copies the pass added with it.
+    fn ring_pass_frame(&self, frame: u32) -> u64 {
+        let Some(pass) = self.frame_pass.as_ref() else {
+            return u64::from(frame);
+        };
+
+        if frame == 0 {
+            return 0;
+        }
+
+        pass.pass_frame(frame)
     }
 
     /// Queues the prefilter for `slot`, and its pyramids on a front refining the luma pass's motion.

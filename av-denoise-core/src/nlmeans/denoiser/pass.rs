@@ -43,6 +43,14 @@ pub(crate) fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
     2 * temporal_radius + lookahead + RING_MARGIN
 }
 
+/// The neighbour fields a front with a `temporal_radius` window gathers, `None` for a front with
+/// no neighbours.
+fn gathered_neighbours(temporal_radius: u32) -> Option<u32> {
+    let neighbours = 2 * temporal_radius;
+
+    (neighbours > 0).then_some(neighbours)
+}
+
 /// The last frame of the window the pass of `centre` wants.
 ///
 /// It is `reach` frames past the centre, and frame `2 * reach` for a centre closer than `reach`
@@ -93,26 +101,39 @@ impl PassCameras {
     ///
     /// Both gap tables upload before the first dispatch, since an upload ends a device span.
     pub(crate) fn compose(&self, client: &Client, models: &ModelRing, centre: u64, first: u64, frames: u32) {
+        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
+            .map(|frame| frame as u32)
+            .collect();
+        let centre_index = (centre - first) as u32;
+
+        self.compose_frames(client, models, &lag_frames, centre_index);
+    }
+
+    /// Composes the models from `models` for a window holding stream frames `lag_frames`, whose
+    /// centre sits at `centre_index`.
+    ///
+    /// A frame listed twice composes as no motion between its two places.
+    pub(crate) fn compose_frames(
+        &self,
+        client: &Client,
+        models: &ModelRing,
+        lag_frames: &[u32],
+        centre_index: u32,
+    ) {
+        let frames = lag_frames.len() as u32;
         let steps = frames.saturating_sub(1);
         if steps == 0 {
             return;
         }
 
-        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
-            .map(|frame| frame as u32)
-            .collect();
-        let centre_index = (centre - first) as u32;
         let max_steps = self.max_steps;
-        let lag_gaps = compose_gaps(&lag_frames, centre_index as usize, max_steps as usize, models);
+        let lag_gaps = compose_gaps(lag_frames, centre_index as usize, max_steps as usize, models);
         let lag_gap_bytes = u32::as_bytes(&lag_gaps);
         let lag_gap_table = client.create_from_slice(lag_gap_bytes);
 
-        let step_gaps: Vec<u32> = (0..u64::from(steps))
-            .flat_map(|step| {
-                let older = (first + step) as u32;
-                let pair = [older, older + 1];
-                compose_gaps(&pair, 0, 1, models)
-            })
+        let step_gaps: Vec<u32> = lag_frames
+            .windows(2)
+            .flat_map(|pair| compose_gaps(pair, 0, 1, models))
             .collect();
         let step_gap_bytes = u32::as_bytes(&step_gaps);
         let step_gap_table = client.create_from_slice(step_gap_bytes);
@@ -144,14 +165,14 @@ pub(crate) fn motion_pass_sizes(
 ) -> Vec<BufferSize> {
     let align = StorageAlign::from_client(client);
     let grid = fine_motion_ctx(width, height, 0, align);
-    let neighbours = u64::from(2 * temporal_radius);
-    let gathered_vectors = neighbours * u64::from(grid.mv_stride());
-    let gathered = ("gathered motion field", Some(gathered_vectors));
+    let neighbours = gathered_neighbours(temporal_radius).map(u64::from);
+    let gathered_vectors = neighbours.map(|neighbours| neighbours * u64::from(grid.mv_stride()));
+    let gathered = gathered_vectors.map(|elements| ("gathered motion field", Some(elements)));
     let reading_vectors = u64::from(grid.mv_stride());
     let reading = ("look-ahead reading field", Some(reading_vectors));
 
     if reads_luma_motion {
-        return vec![gathered, reading];
+        return gathered.into_iter().chain([reading]).collect();
     }
 
     let fine = PassGrid::for_level(width, height, &FINE);
@@ -159,21 +180,29 @@ pub(crate) fn motion_pass_sizes(
     let depth = ring_depth(temporal_radius, lookahead);
     let layout = RingLayout::new(&fine, reach, depth, align);
     let word = size_of::<u32>() as u64;
-    let gathered_confidence = neighbours * u64::from(grid.conf_stride());
+    let gathered_confidence = neighbours.map(|neighbours| neighbours * u64::from(grid.conf_stride()));
+    let confidence = gathered_confidence.map(|elements| ("gathered confidence", Some(elements)));
     let plane = u64::from(width) * u64::from(height);
     let reading_confidence = u64::from(grid.conf_stride());
 
-    vec![
+    let pass_buffers = [
         ("motion pass vectors", Some(layout.vector_bytes() / word)),
         ("motion pass offsets", Some(layout.vector_bytes() / word)),
         ("motion pass costs", Some(layout.cost_bytes() / word)),
         ("motion pass stats", Some(layout.stats_bytes() / word)),
         ("motion pass plane", Some(plane)),
-        gathered,
-        ("gathered confidence", Some(gathered_confidence)),
+    ];
+    let reading_buffers = [
         reading,
         ("look-ahead reading confidence", Some(reading_confidence)),
-    ]
+    ];
+
+    pass_buffers
+        .into_iter()
+        .chain(gathered)
+        .chain(confidence)
+        .chain(reading_buffers)
+        .collect()
 }
 
 /// The motion pass a front runs itself, and the buffers only that pass reads.
@@ -182,10 +211,10 @@ struct OwnPass {
     /// The single plane a frame is averaged into before the pass reads it.
     plane: Handle,
     /// Each neighbour's block confidence, laid out like the gathered vectors with one `f32` per
-    /// block.
-    confidence: Handle,
-    /// Where each neighbour's lag sits in the pass ring.
-    lag_table: MirroredBuffer,
+    /// block, absent on a front with no neighbours.
+    confidence: Option<Handle>,
+    /// Where each neighbour's lag sits in the pass ring, absent on a front with no neighbours.
+    lag_table: Option<MirroredBuffer>,
     cameras: PassCameras,
     /// Where the lag a noise reading follows sits in the pass ring.
     reading_table: MirroredBuffer,
@@ -219,10 +248,15 @@ pub(crate) struct FramePass {
     lookahead: u64,
     /// Frames added since the stream started.
     added: u64,
+    /// The copies of the stream's first frame added ahead of it, one per leading ring copy.
+    lead: u64,
+    /// The stream's own frames added, not counting the copies at either end.
+    real: u64,
     /// The next centre whose pass has not run.
     next_centre: u64,
-    /// Each neighbour's vectors on the fine grid, in window order.
-    vectors: Handle,
+    /// Each neighbour's vectors on the fine grid, in window order, absent on a front with no
+    /// neighbours.
+    vectors: Option<Handle>,
     /// The vectors a look-ahead noise reading follows, one field on the fine grid.
     pub(super) reading_vectors: Handle,
     /// The camera model ring the centres' lags compose from, when the engine fits one.
@@ -240,8 +274,11 @@ impl FramePass {
         let reach = pass_reach(temporal_radius);
         let align = StorageAlign::from_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
-        let neighbours = u64::from(2 * temporal_radius);
-        let vector_bytes = neighbours * grid.mv_field_bytes_per_neighbour();
+        let neighbours = gathered_neighbours(temporal_radius);
+        let vectors = neighbours.map(|neighbours| {
+            let vector_bytes = u64::from(neighbours) * grid.mv_field_bytes_per_neighbour();
+            client.empty(vector_bytes as usize)
+        });
         let reading_bytes = grid.mv_field_bytes_per_neighbour();
 
         Self {
@@ -254,8 +291,10 @@ impl FramePass {
             grid,
             lookahead: u64::from(lookahead),
             added: 0,
+            lead: 0,
+            real: 0,
             next_centre: 0,
-            vectors: client.empty(vector_bytes as usize),
+            vectors,
             reading_vectors: client.empty(reading_bytes as usize),
             models: None,
         }
@@ -269,13 +308,18 @@ impl FramePass {
         let params = PassParams::default();
         let pass = MotionPass::new(client, self.width, self.height, radius, depth, params)?;
 
-        let neighbours = 2 * radius;
-        let confidence_bytes = u64::from(neighbours) * self.grid.confidence_bytes_per_neighbour();
+        let neighbours = gathered_neighbours(radius);
         let plane_bytes = (self.width * self.height) as usize * size_of::<f32>();
 
-        let table = vec![0u32; (neighbours * GATHER_WORDS) as usize];
-        let table_bytes = u32::as_bytes(&table);
-        let lag_table = MirroredBuffer::new(client, table_bytes);
+        let confidence = neighbours.map(|neighbours| {
+            let confidence_bytes = u64::from(neighbours) * self.grid.confidence_bytes_per_neighbour();
+            client.empty(confidence_bytes as usize)
+        });
+        let lag_table = neighbours.map(|neighbours| {
+            let table = vec![0u32; (neighbours * GATHER_WORDS) as usize];
+            let table_bytes = u32::as_bytes(&table);
+            MirroredBuffer::new(client, table_bytes)
+        });
 
         let cameras = PassCameras::new(client, self.reach as u32);
 
@@ -287,7 +331,7 @@ impl FramePass {
         self.own = Some(OwnPass {
             pass,
             plane: client.empty(plane_bytes),
-            confidence: client.empty(confidence_bytes as usize),
+            confidence,
             lag_table,
             cameras,
             reading_table,
@@ -295,6 +339,28 @@ impl FramePass {
         });
 
         Ok(())
+    }
+
+    /// Each neighbour's gathered vectors, on a front with neighbours.
+    fn gathered_vectors(&self) -> &Handle {
+        self.vectors
+            .as_ref()
+            .expect("only a front with neighbours gathers their vectors")
+    }
+
+    /// Each neighbour's gathered confidence, on a front running its own pass with neighbours.
+    fn gathered_confidence(&self) -> &Handle {
+        self.own()
+            .confidence
+            .as_ref()
+            .expect("only a front with neighbours gathers their confidence")
+    }
+
+    fn lag_table(&self) -> &MirroredBuffer {
+        self.own()
+            .lag_table
+            .as_ref()
+            .expect("only a front with neighbours gathers them")
     }
 
     fn own(&self) -> &OwnPass {
@@ -319,7 +385,23 @@ impl FramePass {
         }
 
         self.added = 0;
+        self.lead = 0;
+        self.real = 0;
         self.next_centre = 0;
+    }
+
+    /// The pass frame of stream frame `frame`.
+    pub(super) fn pass_frame(&self, frame: u32) -> u64 {
+        u64::from(frame) + self.lead
+    }
+
+    /// The stream frame pass frame `frame` holds, where a copy at either end holds the frame it
+    /// copies.
+    fn stream_frame(&self, frame: u64) -> u32 {
+        let last_real = self.real.saturating_sub(1);
+        let stream_frame = frame.saturating_sub(self.lead).min(last_real);
+
+        stream_frame as u32
     }
 
     /// Composes the camera models of the window from `first` holding `frames` frames around `centre`.
@@ -328,8 +410,15 @@ impl FramePass {
             return;
         };
 
+        // The models are fitted per stream frame, and a copy composes as no motion.
+        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
+            .map(|frame| self.stream_frame(frame))
+            .collect();
+        let centre_index = (centre - first) as u32;
+
         let own = self.own();
-        own.cameras.compose(client, models, centre, first, frames);
+        own.cameras
+            .compose_frames(client, models, &lag_frames, centre_index);
     }
 
     /// The frame whose arrival lets the pass of `centre` run.
@@ -418,14 +507,17 @@ impl FramePass {
             .collect();
         let table_bytes = u32::as_bytes(&table);
         let own = self.own_mut();
-        own.lag_table.update(client, table_bytes);
+        let lag_table = own
+            .lag_table
+            .as_mut()
+            .expect("only a front with neighbours gathers them");
+        lag_table.update(client, table_bytes);
 
-        let own = self.own();
         let fields = GatherFields {
-            table: own.lag_table.handle(),
+            table: self.lag_table().handle(),
             rows: neighbours.len() as u32,
-            vectors: &self.vectors,
-            confidence: &own.confidence,
+            vectors: self.gathered_vectors(),
+            confidence: self.gathered_confidence(),
         };
         self.launch_gather(client, &fields);
     }
@@ -616,8 +708,11 @@ impl NlmDenoiser {
         }
     }
 
-    /// Adds the frame `offset` values into `frames` to the motion pass and runs the centres it
-    /// completes.
+    /// Adds the stream frame `offset` values into `frames` to the motion pass and runs the centres
+    /// it completes.
+    ///
+    /// A stream whose ring copies its first frame ahead of it adds the same copies to the pass
+    /// first, so the pass sees the frames the ring holds.
     pub(super) fn feed_motion_pass(
         &mut self,
         frames: &Handle,
@@ -632,6 +727,48 @@ impl NlmDenoiser {
             return Ok(());
         }
 
+        let first = pass.added == 0;
+        if first && !self.shifted_edges {
+            pass.lead = pass.radius;
+        }
+
+        // Counted before the frame is added, since adding it can run a centre whose camera
+        // composition maps pass frames back to stream frames through `real`.
+        pass.real += 1;
+
+        let copies = if first { pass.lead + 1 } else { 1 };
+        for _ in 0..copies {
+            self.add_pass_frame(frames, frames_len, offset)?;
+        }
+
+        Ok(())
+    }
+
+    /// Adds the copy in ring slot `slot` to the motion pass, as the stream's end copies its last
+    /// frame forward.
+    pub(super) fn feed_end_copy(&mut self, slot: usize) -> anyhow::Result<()> {
+        let runs_own_pass = self.frame_pass.as_ref().is_some_and(|pass| !pass.reads_ring);
+        if !runs_own_pass || self.shifted_edges {
+            return Ok(());
+        }
+
+        let total_frames = self.params.total_frames() as usize;
+        let channels = self.params.channels.count();
+        let frame_len = self.width * self.height * channels;
+        let input_len = total_frames * frame_len as usize;
+        let offset = slot as u32 * frame_len;
+        let input_buf = self.input_buf.clone();
+
+        self.add_pass_frame(&input_buf, input_len, offset)
+    }
+
+    /// Adds one frame, at `offset` values into `frames`, to the front's own motion pass and runs
+    /// the centres it completes.
+    fn add_pass_frame(&mut self, frames: &Handle, frames_len: usize, offset: u32) -> anyhow::Result<()> {
+        let pass = self
+            .frame_pass
+            .as_mut()
+            .expect("only a front on the motion pass adds to it");
         if pass.own.is_none() {
             pass.start(&self.client)?;
         }
@@ -766,11 +903,11 @@ impl NlmDenoiser {
             return Ok(PassFields { vectors, confidence });
         }
 
-        let centre = u64::from(centre_frame);
+        let centre = self.slot_pass_frames[centre_slot as usize];
         let neighbours: Vec<u64> = self
             .window_neighbour_slots(center_t)
             .into_iter()
-            .map(|slot| u64::from(self.slot_frame(slot)))
+            .map(|slot| self.slot_pass_frames[slot as usize])
             .collect();
 
         self.run_pass_through(centre)?;
@@ -783,8 +920,8 @@ impl NlmDenoiser {
         pass.gather(&client, centre, &neighbours);
 
         let fields = PassFields {
-            vectors: pass.vectors.clone(),
-            confidence: pass.own().confidence.clone(),
+            vectors: pass.gathered_vectors().clone(),
+            confidence: pass.gathered_confidence().clone(),
         };
 
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
@@ -811,7 +948,8 @@ impl NlmDenoiser {
         let frame_count = self.params.total_frames();
         let neighbours = frame_count - 1;
         let mv_len = neighbours as usize * refine_ctx.mv_stride() as usize;
-        copy_words_into(&self.client, mapped, &pass.vectors, mv_len);
+        let vectors = pass.gathered_vectors();
+        copy_words_into(&self.client, mapped, vectors, mv_len);
 
         let neighbour_slots = self.neighbour_slots_handle();
         let targets = MatchTargets {
@@ -820,7 +958,7 @@ impl NlmDenoiser {
             centre_slot,
             neighbour_slots: &neighbour_slots,
             neighbours,
-            mv_field: &pass.vectors,
+            mv_field: vectors,
             mv_len,
             predictions: None,
             sad: None,
@@ -835,7 +973,7 @@ impl NlmDenoiser {
             MAPPED_REFINE_RADIUS,
         );
 
-        pass.vectors.clone()
+        vectors.clone()
     }
 
     /// The motion pass's fine block grid the window's motion fields use.

@@ -68,7 +68,7 @@ impl NoiseReading {
             fold,
         };
         let state = NoiseState::new(client, shape, noise_settings, DerivedValues::default());
-        state.queue_stats(ring, 1, Some(0))?;
+        state.queue_still_stats(ring, 1, 0)?;
 
         Ok(Self { state })
     }

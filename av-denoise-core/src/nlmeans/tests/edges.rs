@@ -18,7 +18,6 @@ fn edge_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
     }
 }

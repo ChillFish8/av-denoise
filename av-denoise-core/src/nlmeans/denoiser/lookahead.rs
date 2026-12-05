@@ -43,11 +43,10 @@ pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
 /// A ring of the newest pushed frames, which the noise is read from before they enter the frame
 /// ring.
 ///
-/// Each frame's noise is read against a neighbour frame and the reading is recorded. Without motion
-/// compensation a frame is read as it is pushed, against the frame before it. A front on the motion
-/// pass reads each frame against the frame after it, along the pass's motion, once the pass has
-/// searched that pair. A frame enters the frame ring [lookahead_frames] pushes later, so every frame
-/// a noise window reaches is read by then.
+/// A front on the motion pass reads each frame against the frame after it, along the pass's
+/// motion, once the pass has searched that pair. A front off the pass reads each frame alone as it
+/// is pushed. A frame enters the frame ring [lookahead_frames] pushes later, so every frame a noise
+/// window reaches is read by then.
 pub(crate) struct LookAhead {
     /// The held frames, one slot per frame in the frame ring's layout.
     pub(super) input: Handle,
@@ -302,18 +301,16 @@ impl NlmDenoiser {
             .expect("a front that measures the noise has a look-ahead")
     }
 
-    /// Reads and records the noise of stream frame `frame`, just written to the look-ahead, against
-    /// the frame before it as it stands.
+    /// Reads and records the noise of stream frame `frame`, just written to the look-ahead.
     ///
-    /// A stream's first frame has nothing before it, so it keeps only its Immerkær values. Each
-    /// reading also pools into the colour cells, on a front that measures them.
+    /// Only a chroma front with no neighbours reads here, so the frame keeps only its Immerkær
+    /// values. Each reading also pools into the colour cells, on a front that measures them.
     fn read_lookahead_noise(&self, frame: u32) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let input = &lookahead.input;
         let slot = lookahead.slot(frame);
-        let previous = frame.checked_sub(1).map(|previous| lookahead.slot(previous));
 
-        self.noise.queue_stats(input, slot, previous)?;
+        self.noise.queue_spatial_stats(input, slot)?;
         self.noise.queue_reading(slot)?;
         self.noise.queue_colour_cells(slot, frame)?;
         self.noise.record_reading(slot, frame);

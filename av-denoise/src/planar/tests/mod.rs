@@ -32,6 +32,8 @@ use super::*;
 // The tests name the `Vulkan` accelerator, which only exists with the `vulkan` feature.
 #[cfg(feature = "vulkan")]
 mod reseed {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::{EdgePadding, HqParams, Nl4dOptions, NlmeansHqOptions, NlmeansOptions};
 
@@ -430,14 +432,14 @@ mod reseed {
     /// The window `span` needs for frame `target`, clamped at both clip ends like `window_of`.
     ///
     /// A shifted span never repeats a clip's end frames, so its window must lie strictly inside the
-    /// clip. Use [reseed_shifted] for a target nearer the ends.
+    /// clip. Use [reseed_clipped] for a target nearer the ends, as a stream does for every span.
     pub(super) fn window_of_span(frames: &[Planes], target: usize, span: WindowSpan) -> Vec<Planes> {
         if span.edges == EdgePadding::Shifted {
             let touches_start = target <= span.behind;
             let touches_end = target + span.ahead >= frames.len() - 1;
             assert!(
                 !touches_start && !touches_end,
-                "a shifted window for frame {target} of {} reaches a clip end, use reseed_shifted",
+                "a shifted window for frame {target} of {} reaches a clip end, use reseed_clipped",
                 frames.len()
             );
         }
@@ -450,10 +452,10 @@ mod reseed {
             .collect()
     }
 
-    /// The shifted window around frame `target`.
+    /// The window around frame `target` that stops at the clip's ends.
     ///
-    /// It stops at the clip's ends rather than repeating them, and returns the target's index in it.
-    fn shifted_window_of(
+    /// It never repeats an end frame, and returns the target's index in it.
+    fn clipped_window_of(
         frames: &[Planes],
         target: usize,
         span: WindowSpan,
@@ -475,13 +477,13 @@ mod reseed {
         at_clip_end: bool,
     }
 
-    pub(super) fn reseed_shifted(
+    pub(super) fn reseed_clipped(
         denoiser: &mut PlanarDenoiser,
         frames: &[Planes],
         target: usize,
     ) -> Vec<Planes> {
         let span = denoiser.window_span();
-        let (window, flags) = shifted_window_of(frames, target, span);
+        let (window, flags) = clipped_window_of(frames, target, span);
         let request = ReseedWindow {
             frames: &window,
             target: flags.target,
@@ -491,10 +493,10 @@ mod reseed {
         denoiser.reseed_window(request).unwrap()
     }
 
-    /// How many outputs a shifted reseed at `target` returns.
+    /// How many outputs a clipped reseed at `target` returns.
     ///
     /// That is the target alone mid-clip, or the target through the clip's end.
-    pub(super) fn shifted_output_count(denoiser: &PlanarDenoiser, clip_len: usize, target: usize) -> usize {
+    pub(super) fn clipped_output_count(denoiser: &PlanarDenoiser, clip_len: usize, target: usize) -> usize {
         let span = denoiser.window_span();
         if target + span.ahead >= clip_len - 1 {
             clip_len - target
@@ -521,14 +523,6 @@ mod reseed {
         assert_eq!(got.v, streamed[target_frame].v);
     }
 
-    fn max_abs_diff(left: &[u8], right: &[u8]) -> i32 {
-        left.iter()
-            .zip(right.iter())
-            .map(|(&left_sample, &right_sample)| (left_sample as i32 - right_sample as i32).abs())
-            .max()
-            .unwrap_or(0)
-    }
-
     #[test]
     fn nl4d_reseed_window_matches_streaming_at_every_frame() {
         let frame_layout = layout();
@@ -547,9 +541,9 @@ mod reseed {
 
                 for target_frame in 0..clip_len {
                     let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
-                    let got = reseed_shifted(&mut denoiser, &frames, target_frame);
+                    let got = reseed_clipped(&mut denoiser, &frames, target_frame);
 
-                    let expected_len = shifted_output_count(&denoiser, clip_len, target_frame);
+                    let expected_len = clipped_output_count(&denoiser, clip_len, target_frame);
                     assert_eq!(got.len(), expected_len, "len={clip_len} k={target_frame}");
 
                     for (offset, planes) in got.iter().enumerate() {
@@ -580,7 +574,7 @@ mod reseed {
         let last = frames.len() - 1;
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
 
-        let got = reseed_shifted(&mut denoiser, &frames, last);
+        let got = reseed_clipped(&mut denoiser, &frames, last);
 
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].u, frames[last].u);
@@ -594,7 +588,7 @@ mod reseed {
         let frames = ramp_clip(&frame_layout, 16);
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
 
-        let got = reseed_shifted(&mut denoiser, &frames, 0);
+        let got = reseed_clipped(&mut denoiser, &frames, 0);
 
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].u, frames[0].u);
@@ -610,7 +604,7 @@ mod reseed {
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
         let span = denoiser.window_span();
 
-        reseed_shifted(&mut denoiser, &frames, 1);
+        reseed_clipped(&mut denoiser, &frames, 1);
         denoiser.push(&frames[2 + span.ahead]).unwrap();
         let next = denoiser.recv().unwrap().unwrap();
 
@@ -842,25 +836,20 @@ mod reseed {
         let last = frames.len() - 1;
 
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
-        let span = denoiser.window_span();
-        let last_window = window_of_span(&frames, last, span);
-        let got = denoiser.reseed(&last_window).unwrap();
+        let outputs = reseed_clipped(&mut denoiser, &frames, last);
+        let got = &outputs[0];
 
         assert_eq!(got.y, streamed[last].y, "luma mismatch at the ahead edge");
         assert_eq!(got.u, streamed[last].u, "u mismatch at the ahead edge");
         assert_eq!(got.v, streamed[last].v, "v mismatch at the ahead edge");
 
-        const BEHIND_EDGE_TOLERANCE: i32 = 8;
-
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
-        let first_window = window_of_span(&frames, 0, span);
-        let got = denoiser.reseed(&first_window).unwrap();
-        let luma_diff = max_abs_diff(&got.y, &streamed[0].y);
+        let outputs = reseed_clipped(&mut denoiser, &frames, 0);
+        let got = &outputs[0];
 
-        assert!(
-            luma_diff <= BEHIND_EDGE_TOLERANCE,
-            "luma at the behind edge (k=0) drifted too far from streaming: max abs diff {luma_diff}"
-        );
+        assert_eq!(got.y, streamed[0].y, "luma mismatch at the behind edge");
+        assert_eq!(got.u, streamed[0].u, "u mismatch at the behind edge");
+        assert_eq!(got.v, streamed[0].v, "v mismatch at the behind edge");
     }
 
     /// Drives one denoiser through a shuffled order with a mix of `push` and `reseed`, comparing every
@@ -874,51 +863,20 @@ mod reseed {
         let options = nlmeans_hq_pinned_plane_options(2);
         let frames = ramp_clip(&frame_layout, 14);
         let streamed = stream_all(&options, &frames);
-        let last = frames.len() - 1;
 
         let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
         let span = denoiser.window_span();
-        let mut previous_index: Option<usize> = None;
 
         // The VapourSynth plugin harness's exact shuffled order.
         let order = [9usize, 0, 13, 4, 5, 6, 1, 12, 2, 11, 3, 10, 7, 8];
-        const NEAR_START_TOLERANCE: i32 = 8;
+        let outputs = render_sequence(&mut denoiser, &frames, span, &order);
 
-        for &frame_index in &order {
-            let fast_output = if previous_index == Some(frame_index.wrapping_sub(1)) && frame_index > 0 {
-                let ahead = (frame_index + span.ahead).min(last);
-                denoiser.push(&frames[ahead]).unwrap();
-                denoiser.recv().unwrap()
-            } else {
-                None
-            };
-            let got = match fast_output {
-                Some(planes) => planes,
-                None => {
-                    let window = window_of_span(&frames, frame_index, span);
-                    denoiser.reseed(&window).unwrap()
-                },
-            };
-            previous_index = Some(frame_index);
+        for (got, &frame_index) in outputs.iter().zip(&order) {
+            let expected = &streamed[frame_index];
 
-            if frame_index < span.behind {
-                let luma_diff = max_abs_diff(&got.y, &streamed[frame_index].y);
-                let u_diff = max_abs_diff(&got.u, &streamed[frame_index].u);
-                let v_diff = max_abs_diff(&got.v, &streamed[frame_index].v);
-                let max_diff = luma_diff.max(u_diff).max(v_diff);
-
-                assert!(
-                    max_diff <= NEAR_START_TOLERANCE,
-                    "near-start frame n = {frame_index} drifted too far from streaming: max abs diff {max_diff}"
-                );
-            } else {
-                assert_eq!(
-                    got.y, streamed[frame_index].y,
-                    "luma mismatch at n = {frame_index}"
-                );
-                assert_eq!(got.u, streamed[frame_index].u, "u mismatch at n = {frame_index}");
-                assert_eq!(got.v, streamed[frame_index].v, "v mismatch at n = {frame_index}");
-            }
+            assert_eq!(got.y, expected.y, "luma mismatch at n = {frame_index}");
+            assert_eq!(got.u, expected.u, "u mismatch at n = {frame_index}");
+            assert_eq!(got.v, expected.v, "v mismatch at n = {frame_index}");
         }
     }
 
@@ -945,10 +903,12 @@ mod reseed {
         assert_eq!(via_fast_path.v, via_reseed.v);
     }
 
-    /// Renders `order` with a mix of `push` and `reseed`.
+    /// Renders `order` with a mix of `push`, `flush` and `reseed`, as the VapourSynth plugin does.
     ///
-    /// A frame that directly follows the previous request takes the fast `push`/`recv` path, and any
-    /// other frame, or one where `recv` yields nothing, goes through `reseed`.
+    /// A frame that directly follows the previous request pushes the frame `span.ahead` past it, or
+    /// flushes once that frame is past the clip. Any other frame reseeds, through [reseed_clipped]
+    /// when its window reaches a clip end. Outputs a reseed or flush returns past the target are kept
+    /// for the requests that follow.
     fn render_sequence(
         denoiser: &mut PlanarDenoiser,
         frames: &[Planes],
@@ -957,24 +917,45 @@ mod reseed {
     ) -> Vec<Planes> {
         let last = frames.len() - 1;
         let mut previous_index: Option<usize> = None;
+        let mut buffered: BTreeMap<usize, Planes> = BTreeMap::new();
         let mut outputs = Vec::new();
+
         for &frame_index in order {
-            let fast_output = if previous_index == Some(frame_index.wrapping_sub(1)) && frame_index > 0 {
-                let ahead = (frame_index + span.ahead).min(last);
-                denoiser.push(&frames[ahead]).unwrap();
-                denoiser.recv().unwrap()
-            } else {
-                None
-            };
-            let got = match fast_output {
-                Some(planes) => planes,
-                None => {
-                    let window = window_of_span(frames, frame_index, span);
-                    denoiser.reseed(&window).unwrap()
-                },
-            };
+            let follows = previous_index.is_some_and(|previous| previous + 1 == frame_index);
             previous_index = Some(frame_index);
-            outputs.push(got);
+
+            if let Some(planes) = buffered.remove(&frame_index) {
+                outputs.push(planes);
+                continue;
+            }
+
+            let source = frame_index + span.ahead;
+            let at_edge = frame_index <= span.behind || source >= last;
+            let mut produced = if follows && source <= last {
+                denoiser.push(&frames[source]).unwrap();
+                let planes = denoiser.recv().unwrap();
+                vec![planes.expect("a push after the previous frame emits the next one")]
+            } else if follows {
+                let mut tail = Vec::new();
+                denoiser.flush(|planes| tail.push(planes)).unwrap();
+                tail
+            } else if at_edge {
+                buffered.clear();
+                reseed_clipped(denoiser, frames, frame_index)
+            } else {
+                buffered.clear();
+                let window = window_of_span(frames, frame_index, span);
+                let planes = denoiser.reseed(&window).unwrap();
+                vec![planes]
+            };
+
+            let later = produced.split_off(1);
+            for (offset, planes) in later.into_iter().enumerate() {
+                buffered.insert(frame_index + 1 + offset, planes);
+            }
+
+            let target = produced.pop();
+            outputs.push(target.expect("every step produces its target"));
         }
 
         outputs
@@ -1070,7 +1051,7 @@ mod reseed {
             let got = match fast_output {
                 Some(planes) => planes,
                 None if at_edge => {
-                    let outputs = reseed_shifted(&mut denoiser, &frames, frame_index);
+                    let outputs = reseed_clipped(&mut denoiser, &frames, frame_index);
                     outputs[0].clone()
                 },
                 None => {

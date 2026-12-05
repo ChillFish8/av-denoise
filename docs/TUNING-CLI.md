@@ -122,7 +122,7 @@ to 17 at `veryslow`.
 |--------------------------------|------------------------------------|-----------------------------|
 | Grain or noise still visible   | `--hq-sigma-scale 1.1`             | one preset higher           |
 | Fine texture getting scrubbed  | `--hq-sigma-scale 0.9`             | lower `--strength` slightly |
-| Smearing or ghosting on motion | `--motion-compensation`            | one preset lower            |
+| Smearing or ghosting on motion | one preset lower                   | -                           |
 | Colour speckle survives        | `--chroma-strength` up             | -                           |
 | Too slow                       | check the GPU is actually selected | one preset lower            |
 
@@ -136,11 +136,7 @@ Work through these in order.
    confidence) adapts together. Increase in steps of 0.1, judging by eye each time. It costs
    nothing in throughput, which is why it comes first. When only one plane looks noisy,
    `--luma-hq-sigma-scale` or `--chroma-hq-sigma-scale` nudges that plane alone.
-2. **Enable `--motion-compensation`** on footage with fast movement, so the temporal window keeps
-   finding usable matches instead of falling back to the current frame.
-   * For **Anime** sources, you may not want to enable this option. Anime sources typically cope with
-    high motion much more effectively, and introducing motion compensation can work against you.
-3. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
+2. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
    window removes them more effectively than any strength increase. This is the strongest lever in
    the tool, and the most expensive, so save it for once the scale has stopped helping.
 
@@ -164,12 +160,13 @@ fixes the cause rather than the symptom.
 
 - **Old live action, heavy film grain.** Real grain is spatially correlated and hides from naive
   estimators. The estimator here measures it from frame-to-frame residuals, so if the result reads
-  slightly weak to your eye, `--hq-sigma-scale 1.1` is the intended fix. Add
-  `--motion-compensation` next, and only then go up a preset.
+  slightly weak to your eye, `--hq-sigma-scale 1.1` is the intended fix. Only then go up a
+  preset.
 - **Colour speckle.** Chroma already gets its own measured strength, but stubborn colour noise can
   take `--chroma-strength` above the default without touching luma.
-- **Fast motion looks smeary.** Enable `--motion-compensation` first. If a scene still trails,
-  drop one preset (a shallower window has less material to mis-blend).
+- **Fast motion looks smeary.** NLMeans-HQ always lines neighbour frames up along the motion it
+  tracks. If a scene still trails, drop one preset (a shallower window has less material to
+  mis-blend).
 
 ### What not to touch in NLMeans
 

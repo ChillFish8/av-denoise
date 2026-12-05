@@ -3,6 +3,9 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nlmeans::tests::helpers::*;
 use crate::nlmeans::*;
 
+/// A pinned HQ sigma, so each test window denoises without a noise look-ahead.
+const PINNED_SIGMA: f32 = 4.0 / 255.0;
+
 /// Builds a flat frame with a bright square at `(square_x, square_y)`.
 fn frame_with_square(
     width: u32,
@@ -41,8 +44,7 @@ fn motion_compensation_uniform_passthrough() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
-        hq: None,
+        hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
@@ -79,8 +81,7 @@ fn motion_compensation_with_bilateral_finite() {
             sigma_s: 1.0,
             sigma_r: 0.1,
         },
-        motion_compensation: MotionCompensationMode::Pass,
-        hq: None,
+        hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
@@ -122,8 +123,7 @@ fn motion_compensation_translating_square_preserves_centre() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
-        hq: None,
+        hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
@@ -180,8 +180,7 @@ fn motion_compensation_odd_block_count_dispatch_succeeds() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
-        hq: None,
+        hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
     let align = test_align();
     let motion_ctx = fine_motion_ctx(width, height, 0, align);

@@ -140,6 +140,11 @@ impl NlmDenoiser {
         })?;
 
         self.slot_frames[next_slot] = self.slot_frames[last_slot];
+
+        // A copy in a stream with copied edges is a pass frame of its own, as a pushed copy is.
+        let last_pass_frame = self.slot_pass_frames[last_slot];
+        let copy_step = u64::from(!self.shifted_edges);
+        self.slot_pass_frames[next_slot] = last_pass_frame + copy_step;
         self.ring_head += 1;
 
         Ok(())

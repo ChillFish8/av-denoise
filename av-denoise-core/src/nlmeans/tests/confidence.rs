@@ -7,7 +7,7 @@ use crate::nlmeans::*;
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
 
-fn params(motion_compensation: MotionCompensationMode, hq: Option<HqParams>) -> NlmParams {
+fn params(hq: Option<HqParams>) -> NlmParams {
     NlmParams {
         temporal_radius: 1,
         search_radius: 2,
@@ -16,7 +16,6 @@ fn params(motion_compensation: MotionCompensationMode, hq: Option<HqParams>) -> 
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq,
     }
 }
@@ -47,7 +46,7 @@ fn denoised(params: NlmParams) -> NlmDenoiser {
 #[test]
 fn the_pass_fills_the_window_confidence() {
     let hq = pinned_hq(true);
-    let pass_params = params(MotionCompensationMode::Pass, hq);
+    let pass_params = params(hq);
     let denoiser = denoised(pass_params);
 
     assert!(denoiser.weighs_confidence());
@@ -79,27 +78,35 @@ fn the_pass_fills_the_window_confidence() {
 }
 
 #[test]
-fn confidence_is_off_without_motion_compensation() {
-    let hq = pinned_hq(true);
-    let still_params = params(MotionCompensationMode::None, hq);
-    let denoiser = denoised(still_params);
+fn hq_confidence_is_live_at_defaults() {
+    let client = make_client();
+    let options = NlmeansHqOptions {
+        nlm: NlmeansOptions {
+            mode: DenoisingMode::Temporal { radius: 2 },
+            ..NlmeansOptions::default()
+        },
+        hq: HqParams::default(),
+    };
+    let algorithm = NlmeansAlgorithm::Hq(options);
+    let hq_params = resolve_params(&algorithm, ChannelMode::Luma);
+    let denoiser = NlmDenoiser::new(&client, hq_params, WIDTH, HEIGHT);
+
+    assert!(denoiser.weighs_confidence());
+}
+
+#[test]
+fn the_fast_path_gathers_no_confidence() {
+    let fast_params = params(None);
+    let denoiser = denoised(fast_params);
 
     assert!(!denoiser.weighs_confidence());
     assert!(denoiser.window_fields.is_none());
 }
 
 #[test]
-fn confidence_is_off_on_the_pass_without_hq() {
-    let pass_params = params(MotionCompensationMode::Pass, None);
-    let denoiser = denoised(pass_params);
-
-    assert!(!denoiser.weighs_confidence());
-}
-
-#[test]
 fn confidence_is_off_on_the_pass_when_temporal_confidence_is_disabled() {
     let hq = pinned_hq(false);
-    let pass_params = params(MotionCompensationMode::Pass, hq);
+    let pass_params = params(hq);
     let denoiser = denoised(pass_params);
 
     assert!(!denoiser.weighs_confidence());

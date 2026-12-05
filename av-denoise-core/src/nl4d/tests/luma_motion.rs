@@ -55,8 +55,7 @@ fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
     let client = make_client();
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
-    let mode = luma_params.nlm.motion_compensation;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =
@@ -183,9 +182,8 @@ fn stream_shared_reads(chroma_clip: &[Vec<f32>], mut after_read: impl FnMut(usiz
     let client = make_client();
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
-    let mode = luma_params.nlm.motion_compensation;
     let reach = pass_reach(luma_params.temporal_radius) as usize;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =

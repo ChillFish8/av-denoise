@@ -10,7 +10,8 @@ use av_denoise::{
     DenoisingMode,
     Device,
     HostDenoiser,
-    MotionCompensationMode,
+    HqParams,
+    NlmeansHqOptions,
     NlmeansOptions,
     PrefilterMode,
 };
@@ -18,6 +19,8 @@ use clap::Parser;
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
+/// The sigma the motion-compensated rows pin, so they run without a noise look-ahead.
+const PINNED_SIGMA: f32 = 4.0 / 255.0;
 
 const WARMUP: usize = 5;
 const ITERS: usize = 100;
@@ -105,14 +108,24 @@ fn options(intent: ChannelIntent, mode: DenoisingMode, algorithm: Algorithm) -> 
         .build()
 }
 
-/// The fast NLM path with a prefilter and a motion-compensation mode.
-fn nlm(prefilter: PrefilterMode, motion_compensation: MotionCompensationMode) -> Algorithm {
+/// The fast NLM path with a prefilter, or HQ at a pinned sigma when `compensates`, which follows
+/// motion.
+fn nlm(prefilter: PrefilterMode, compensates: bool) -> Algorithm {
     let nlmeans_options = NlmeansOptions {
         prefilter,
-        motion_compensation,
         ..NlmeansOptions::default()
     };
-    Algorithm::Nlmeans(nlmeans_options)
+    if !compensates {
+        return Algorithm::Nlmeans(nlmeans_options);
+    }
+
+    let hq = HqParams::with_sigma(PINNED_SIGMA);
+    let hq_options = NlmeansHqOptions {
+        nlm: nlmeans_options,
+        hq,
+    };
+
+    Algorithm::NlmeansHq(hq_options)
 }
 
 fn bench_push_recv(
@@ -199,15 +212,14 @@ fn main() {
         sigma_s: BILATERAL_SIGMA_S,
         sigma_r: BILATERAL_SIGMA_R,
     };
-    let motion_compensation = MotionCompensationMode::Pass;
 
-    let plain = nlm(PrefilterMode::None, MotionCompensationMode::None);
-    let plain_mc = nlm(PrefilterMode::None, motion_compensation);
-    let bilateral_only = nlm(bilateral, MotionCompensationMode::None);
-    let bilateral_mc = nlm(bilateral, motion_compensation);
+    let plain = nlm(PrefilterMode::None, false);
+    let plain_mc = nlm(PrefilterMode::None, true);
+    let bilateral_only = nlm(bilateral, false);
+    let bilateral_mc = nlm(bilateral, true);
 
-    // Each temporal config is followed by its motion-compensation variant, so the cost of
-    // `--motion-compensation` shows on adjacent rows.
+    // Each temporal config is followed by its pinned HQ variant, which compensates motion, so the
+    // cost shows on adjacent rows.
     let configs: &[(&str, ChannelIntent, DenoisingMode, Algorithm)] = &[
         ("spatial_luma", ChannelIntent::Luma, DenoisingMode::Spacial, plain),
         (

@@ -7,6 +7,7 @@ use cubecl::server::Handle;
 
 use crate::engine::align::StorageAlign;
 use crate::engine::{DevicePlane, SampleFormat};
+use crate::motion::PairModelProducer;
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
@@ -23,7 +24,6 @@ use crate::motion::pass::stats::{
     run_quick_noise,
 };
 use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
-use crate::motion::{MotionCompensationMode, PairModelProducer};
 use crate::nl4d::params::Nl4dParams;
 use crate::nlmeans::denoiser::{PassCameras, lookahead_depth_for, pass_window, ring_depth};
 
@@ -665,9 +665,7 @@ pub fn pass_fields(
 
     let reach = pass_reach(temporal_radius);
     let model_depth = 2 * reach + 1 + MODEL_MARGIN;
-    let mode = MotionCompensationMode::Pass;
-    let built = PairModelProducer::new(client, width, height, &mode, SampleFormat::F32, model_depth);
-    let mut producer = built.context("the pass mode builds a producer")?;
+    let mut producer = PairModelProducer::new(client, width, height, SampleFormat::F32, model_depth);
 
     let params = PassParams::default();
     let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params)?;

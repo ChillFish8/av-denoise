@@ -70,8 +70,6 @@ pub(crate) use self::spatial::{NoiseCtx, run_noise_estimate};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::spatial::{partials_len, sigma_from_abs_sum};
 pub(crate) use self::state::{NoiseShape, NoiseState, ReadingSettings, SAMPLE_RUN_RHO, reading_buffer_sizes};
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::temporal::temporal_stats_buf_bytes;
 pub(crate) use self::temporal::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
@@ -81,6 +79,8 @@ pub(crate) use self::temporal::{
     temporal_stats_blocks,
     temporal_stats_record_len,
 };
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::temporal::{StillField, temporal_stats_buf_bytes};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::temporal::{
     TemporalStatsCtx,

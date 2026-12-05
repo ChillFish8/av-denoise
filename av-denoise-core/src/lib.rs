@@ -61,7 +61,6 @@ pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     DenoisingMode,
     HqParams,
-    MotionCompensationMode,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,

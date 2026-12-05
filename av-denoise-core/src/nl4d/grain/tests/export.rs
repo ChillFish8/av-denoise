@@ -40,7 +40,7 @@ use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::nlmeans::tests::models::ModelFitter;
-use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams, PrefilterMode};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
@@ -114,7 +114,6 @@ fn make_client() -> Client {
 }
 
 fn params(grain_data: bool) -> Nl4dParams {
-    let motion_compensation = MotionCompensationMode::Pass;
     let hq = HqParams::with_sigma(6.0 / 255.0);
     let nlm = NlmParams {
         temporal_radius: 2,
@@ -124,7 +123,6 @@ fn params(grain_data: bool) -> Nl4dParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq: Some(hq),
     };
 
@@ -1003,13 +1001,12 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
         ..defaults
     };
 
-    let mode = luma_params.nlm.motion_compensation;
     let align = StorageAlign::from_client(&client);
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
     let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots);
-    let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
         .expect("chroma pass");

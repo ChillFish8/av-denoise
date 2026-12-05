@@ -8,7 +8,6 @@ use av_denoise::{
     Device,
     FrameLayout,
     HqParams,
-    MotionCompensationMode,
     Nl4dOptions,
     NlmTuning,
     NlmeansHqOptions,
@@ -141,7 +140,6 @@ pub struct RawParams {
     pub temporal_radius: Option<i64>,
     pub sigma: Option<f64>,
     pub sigma_scale: Option<f64>,
-    pub motion_compensation: Option<bool>,
     pub lambda_ht: Option<f64>,
     pub lambda_ht_scale: Option<f64>,
     pub spatial_radius: Option<i64>,
@@ -201,7 +199,6 @@ fn reject_mismatched_params(
         ("search_radius", raw.search_radius.is_some()),
         ("variant", raw.variant.is_some()),
         ("prefilter", raw.prefilter.is_some()),
-        ("motion_compensation", raw.motion_compensation.is_some()),
     ];
     let nl4d_only_params: &[(&str, bool)] = &[
         ("luma_lambda_ht", raw.luma_lambda_ht.is_some()),
@@ -391,18 +388,14 @@ pub fn plane_options_from(
                 ..NlmTuning::default()
             };
 
-            let motion_compensation = match raw.motion_compensation {
-                Some(true) => MotionCompensationMode::Pass,
-                Some(false) | None => MotionCompensationMode::None,
-            };
-
             let prefilter = match &raw.prefilter {
                 None => PrefilterMode::None,
                 Some(spec) => parse_prefilter(spec)?,
             };
 
-            let guides_motion =
-                motion_compensation != MotionCompensationMode::None && mode != DenoisingMode::Spacial;
+            // HQ follows motion across any temporal window, which the luma motion pass guides.
+            let hq = variant == NlmeansVariant::Hq;
+            let guides_motion = hq && mode != DenoisingMode::Spacial;
             let pilot = matches!(prefilter, PrefilterMode::NlmSpatial { .. });
             let per_plane_strength = raw.luma_strength.is_some() || raw.chroma_strength.is_some();
             if intent == ChannelIntent::Chroma && pilot && guides_motion && per_plane_strength {
@@ -414,7 +407,6 @@ pub fn plane_options_from(
 
             let nlm = NlmeansOptions {
                 prefilter,
-                motion_compensation,
                 tuning,
                 mode,
             };

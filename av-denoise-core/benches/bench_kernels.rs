@@ -215,15 +215,12 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
     });
 
-    // The compensated rows follow a uniform pan, as a pass reading along its motion field does.
+    // The rows follow a uniform pan, as a pass reading along its motion field does.
     for chroma in [false, true] {
-        for compensated in [false, true] {
-            run(TemporalNoiseStatsBench {
-                client: client.clone(),
-                chroma,
-                compensated,
-            });
-        }
+        run(TemporalNoiseStatsBench {
+            client: client.clone(),
+            chroma,
+        });
     }
 
     run(TemporalStatsCutGateBench {

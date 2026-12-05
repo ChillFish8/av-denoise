@@ -50,7 +50,6 @@ def Nlm(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
-    motion_compensation: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -72,7 +71,6 @@ def Nlm(
         strength: Overall filter strength. Mirrors FFmpeg's scaling.
         luma_strength: Strength override for the luma plane. Mirrors FFmpeg's scaling.
         chroma_strength: Strength override for the chroma planes. Mirrors FFmpeg's scaling.
-        motion_compensation: Whether to motion-compensate neighbour frames before matching.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -102,7 +100,6 @@ def Nlm(
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
-        motion_compensation=motion_compensation,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
@@ -122,7 +119,6 @@ def NlmHQ(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
-    motion_compensation: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -151,7 +147,6 @@ def NlmHQ(
             move instead.
         luma_strength: Strength override for the luma plane.
         chroma_strength: Strength override for the chroma planes.
-        motion_compensation: Whether to motion-compensate neighbour frames before matching.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -185,7 +180,6 @@ def NlmHQ(
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
-        motion_compensation=motion_compensation,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,

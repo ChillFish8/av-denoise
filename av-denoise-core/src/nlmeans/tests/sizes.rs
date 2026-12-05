@@ -83,10 +83,13 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
         assert_eq!(expected, allocated, "{name}");
     }
 
-    let runs_motion = denoiser.mc_ctx.is_some();
+    let runs_motion = denoiser.frame_pass.is_some();
+    let has_neighbours = denoiser.params.temporal_radius > 0;
     for name in PASS_BUFFERS {
         let counted = sizes.buffers.iter().any(|(buffer, _)| *buffer == name);
-        let expected = runs_motion && (!reads_luma_motion || name.contains("field"));
+        let gathered = name.starts_with("gathered");
+        let allocated = runs_motion && (has_neighbours || !gathered);
+        let expected = allocated && (!reads_luma_motion || name.contains("field"));
         assert_eq!(counted, expected, "{name}");
     }
 
@@ -96,10 +99,9 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
     }
 }
 
-fn hq_params(temporal_radius: u32, motion_compensation: MotionCompensationMode) -> NlmParams {
+fn hq_params(temporal_radius: u32) -> NlmParams {
     NlmParams {
         temporal_radius,
-        motion_compensation,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     }
@@ -107,8 +109,7 @@ fn hq_params(temporal_radius: u32, motion_compensation: MotionCompensationMode) 
 
 #[test]
 fn radius_three_motion_sizes_match_the_allocations() {
-    let motion = MotionCompensationMode::Pass;
-    let params = hq_params(3, motion);
+    let params = hq_params(3);
 
     assert_sizes_match_allocations(params);
 }
@@ -116,8 +117,7 @@ fn radius_three_motion_sizes_match_the_allocations() {
 #[test]
 fn luma_motion_reader_sizes_match_the_allocations() {
     let client = make_client();
-    let motion = MotionCompensationMode::Pass;
-    let params = hq_params(3, motion);
+    let params = hq_params(3);
     let align = StorageAlign::from_client(&client);
     let grid = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
@@ -128,7 +128,7 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         FOUR_TWO_ZERO,
         reading_slots,
     );
-    let fitter = ModelFitter::new(&client, WIDTH, HEIGHT, motion);
+    let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let shared = SharedMotion {
         luma_motion: Some(RingRole::Reader(ring)),
         ..fitter.motion()
@@ -139,22 +139,24 @@ fn luma_motion_reader_sizes_match_the_allocations() {
 
 #[test]
 fn radius_one_motion_sizes_match_the_allocations() {
-    let motion = MotionCompensationMode::Pass;
-    let params = hq_params(1, motion);
+    let params = hq_params(1);
 
     assert_sizes_match_allocations(params);
 }
 
 #[test]
-fn temporal_sizes_without_motion_match_the_allocations() {
-    let params = hq_params(2, MotionCompensationMode::None);
+fn fast_temporal_sizes_match_the_allocations() {
+    let params = NlmParams {
+        temporal_radius: 2,
+        ..NlmParams::default()
+    };
 
     assert_sizes_match_allocations(params);
 }
 
 #[test]
 fn spatial_sizes_match_the_allocations() {
-    let params = hq_params(0, MotionCompensationMode::None);
+    let params = hq_params(0);
 
     assert_sizes_match_allocations(params);
 }

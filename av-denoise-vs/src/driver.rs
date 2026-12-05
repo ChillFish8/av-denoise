@@ -4,7 +4,6 @@ use std::sync::Mutex;
 use anyhow::{Error, Result, anyhow, bail};
 use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned};
 use av_denoise::{
-    EdgePadding,
     FrameLayout,
     MAX_PENDING,
     PlanarDenoiser,
@@ -15,7 +14,7 @@ use av_denoise::{
     push_needs_retry,
 };
 
-use crate::frames::{shifted_window_range, window_indices};
+use crate::frames::clipped_window_range;
 use crate::stream::{OutputBuffer, Outstanding, Plan, Step, StreamGeometry, StreamPlanner, lookback_for};
 
 /// The running pipeline, the planner tracking it, and the outputs no request has taken yet.
@@ -238,26 +237,26 @@ impl StreamDriver {
         let span = self.geometry.span;
         let last_frame = self.geometry.last_frame;
 
-        if span.edges == EdgePadding::Repeat {
-            let indices = window_indices(start, span.behind, span.ahead, last_frame);
-            let window = fetch_all(&indices, fetch)?;
+        let range = clipped_window_range(start, span.behind, span.ahead, last_frame);
+        let first_index = *range.start();
+        let last_index = *range.end();
+        let indices: Vec<usize> = range.collect();
+        let window = fetch_all(&indices, fetch)?;
+
+        let at_clip_start = first_index == 0;
+        let at_clip_end = last_index == last_frame;
+        if !at_clip_start && !at_clip_end {
             let denoised = state.denoiser.reseed(&window)?;
             state.buffer.insert(start, denoised);
             state.planner.reseeded(start);
             return Ok(());
         }
 
-        let range = shifted_window_range(start, span.behind, span.ahead, last_frame);
-        let first_index = *range.start();
-        let last_index = *range.end();
-        let indices: Vec<usize> = range.collect();
-        let window = fetch_all(&indices, fetch)?;
-
         let request = ReseedWindow {
             frames: &window,
             target: start - first_index,
-            at_clip_start: first_index == 0,
-            at_clip_end: last_index == last_frame,
+            at_clip_start,
+            at_clip_end,
         };
 
         let outputs = state.denoiser.reseed_window(request)?;

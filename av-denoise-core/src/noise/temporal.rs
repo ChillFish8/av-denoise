@@ -149,11 +149,38 @@ pub(crate) struct StatsMotion<'a> {
     pub blocks_y: u32,
 }
 
+/// A motion field of one zero vector, which reads a pair of frames as held still.
+pub(crate) struct StillField {
+    field: Handle,
+}
+
+impl StillField {
+    const VECTOR: [i32; 2] = [0, 0];
+
+    pub(crate) fn new(client: &Client) -> Self {
+        let vector_bytes = i32::as_bytes(&Self::VECTOR);
+        let field = client.create_from_slice(vector_bytes);
+
+        Self { field }
+    }
+
+    pub(crate) fn motion(&self) -> StatsMotion<'_> {
+        StatsMotion {
+            mv_field: &self.field,
+            mv_len: Self::VECTOR.len(),
+            mv_offset: 0,
+            step: 1,
+            blocks_x: 1,
+            blocks_y: 1,
+        }
+    }
+}
+
 /// The inputs one temporal residual statistics dispatch needs, measuring `slot_new` against
 /// `slot_prev`.
 ///
-/// With `motion` set, each block of `slot_new` is differenced against `slot_prev` shifted by the
-/// block's motion vector.
+/// Each block of `slot_new` is differenced against `slot_prev` shifted by the block's motion
+/// vector.
 pub(crate) struct TemporalStatsCtx<'a> {
     pub width: u32,
     pub height: u32,
@@ -164,7 +191,7 @@ pub(crate) struct TemporalStatsCtx<'a> {
     pub input_buf: &'a Handle,
     pub stats_buf: &'a Handle,
     pub align: StorageAlign,
-    pub motion: Option<StatsMotion<'a>>,
+    pub motion: StatsMotion<'a>,
 }
 
 /// Runs the temporal residual statistics kernel, writing one record per block into the new slot.
@@ -184,17 +211,7 @@ pub(crate) fn run_temporal_noise_stats(
     let stride = temporal_stats_slot_stride_bytes(ctx.width, ctx.height, ctx.channels, ctx.align);
     let stats_slot = ctx.stats_buf.clone().offset_start((ctx.slot_new as u64) * stride);
 
-    // Without motion the kernel never reads the field, so one element of the input ring stands in.
-    let placeholder = StatsMotion {
-        mv_field: ctx.input_buf,
-        mv_len: 1,
-        mv_offset: 0,
-        step: 1,
-        blocks_x: 1,
-        blocks_y: 1,
-    };
-    let motion = ctx.motion.as_ref().unwrap_or(&placeholder);
-    let compensated = ctx.motion.is_some();
+    let motion = &ctx.motion;
 
     unsafe {
         nlm_temporal_noise_stats::launch_unchecked(
@@ -212,7 +229,6 @@ pub(crate) fn run_temporal_noise_stats(
             ctx.height,
             ctx.channels,
             TEMPORAL_NOISE_BLOCK,
-            compensated,
             motion.step,
             motion.blocks_x,
             motion.blocks_y,

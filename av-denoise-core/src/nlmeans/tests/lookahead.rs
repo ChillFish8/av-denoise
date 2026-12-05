@@ -34,10 +34,8 @@ const PASS_TIME_SIGMAS: [f32; PAN_FRAMES] = [
 
 fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
     let defaults = Nl4dParams::default();
-    let motion_compensation = MotionCompensationMode::Pass;
     let nlm = NlmParams {
         channels: ChannelMode::Luma,
-        motion_compensation,
         ..defaults.nlm
     };
 
@@ -48,7 +46,7 @@ fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
     }
 }
 
-fn hq_params(temporal_radius: u32, motion_compensation: MotionCompensationMode) -> NlmParams {
+fn hq_params(temporal_radius: u32) -> NlmParams {
     NlmParams {
         temporal_radius,
         search_radius: 2,
@@ -57,7 +55,6 @@ fn hq_params(temporal_radius: u32, motion_compensation: MotionCompensationMode) 
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq: Some(HqParams::default()),
     }
 }
@@ -191,50 +188,11 @@ fn held_frames_do_not_enter_the_window() {
 }
 
 #[test]
-fn motion_off_reads_uncompensated_at_push() {
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, 0, 4, PAN_SIGMA, PAN_SEED);
-    let client = make_client();
-    let params = hq_params(2, MotionCompensationMode::None);
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
-
-    for (index, frame) in frames.iter().enumerate() {
-        denoiser.push_frame(frame);
-
-        let frame_index = index as u32;
-        let sigma = history_sigma(&denoiser, frame_index);
-        let Some(previous) = index.checked_sub(1) else {
-            assert_eq!(sigma, None, "the first frame has nothing to read against");
-            continue;
-        };
-
-        let sigma = sigma.expect("a static frame has a sample at push");
-        let reference = raw_reading_sigma(&frames[previous], frame, PAN_WIDTH, PAN_HEIGHT, 1)
-            .expect("the raw reading has a sample");
-        let label = format!("frame {index}");
-        assert_within(sigma, reference[0], 1e-5, &label);
-    }
-
-    let spatial_params = hq_params(0, MotionCompensationMode::None);
-    let mut spatial = NlmDenoiser::new(&client, spatial_params, PAN_WIDTH, PAN_HEIGHT);
-    spatial.push_frame(&frames[0]);
-    spatial.push_frame(&frames[1]);
-
-    let noise = spatial.measured_noise().expect("the noise is measured");
-    let (reading, _) = noise.read_history_frame(1);
-    assert_eq!(reading.sample, None, "a spatial front reads no temporal sample");
-    assert!(
-        reading.immerkaer_low[0] > 0.0,
-        "a spatial front still reads its Immerkær sigma at push"
-    );
-}
-
-#[test]
 fn released_frames_are_bit_identical_to_pushed_frames() {
     let pushes = lookahead_frames(2) as usize + 4;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, pushes, PAN_SIGMA, PAN_SEED);
     let client = make_client();
-    let motion = MotionCompensationMode::Pass;
-    let params = hq_params(2, motion);
+    let params = hq_params(2);
     let total_frames = params.total_frames();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
     let depth = denoiser.lookahead_depth();
@@ -269,11 +227,10 @@ fn released_frames_are_bit_identical_to_pushed_frames() {
     }
 }
 
-/// A measuring radius 2 front with motion compensation, at the pan size.
+/// A measuring radius 2 front, at the pan size.
 fn scene_front() -> NlmDenoiser {
     let client = make_client();
-    let motion = MotionCompensationMode::Pass;
-    let params = hq_params(2, motion);
+    let params = hq_params(2);
 
     NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT)
 }

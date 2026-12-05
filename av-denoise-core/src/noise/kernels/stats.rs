@@ -143,16 +143,16 @@ pub fn nlm_noise_reduce(
 ///
 /// # Motion
 ///
-/// With `compensated` on, each block reads the whole-pixel vector of the motion block covering its
-/// origin, from the `mv_step` grid of `mv_blocks_x` by `mv_blocks_y` blocks starting at
-/// `mv_field[mv_offset..]`. The block follows the vector only when its channel-0 residual variance
-/// along it, over the pixels whose match stays in the frame, is at most
+/// Each block reads the whole-pixel vector of the motion block covering its origin, from the
+/// `mv_step` grid of `mv_blocks_x` by `mv_blocks_y` blocks starting at `mv_field[mv_offset..]`.
+/// The block follows the vector only when its channel-0 residual variance along it, over the pixels
+/// whose match stays in the frame, is at most
 /// [COMPENSATION_GAIN_MAX](crate::noise::COMPENSATION_GAIN_MAX) times the zero-vector variance.
 /// Pixel `(x, y)` of the new slot is then differenced against `(x + mvx, y + mvy)` of the previous
 /// slot, and the temporal mean uses the same shifted pixel. A block with no match inside the frame
 /// follows its vector unchecked. A followed block whose shifted extent leaves the frame writes every
-/// lane as 0. A block that keeps the zero vector writes exactly what the uncompensated variant
-/// writes. With `compensated` off, `mv_field` is never read.
+/// lane as 0. A block that keeps the zero vector writes the plain frame difference, so a field of
+/// zero vectors reads the frames as held still.
 ///
 /// # Layout
 ///
@@ -172,7 +172,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     #[comptime] height: u32,
     #[comptime] channels: u32,
     #[comptime] block: u32,
-    #[comptime] compensated: bool,
     #[comptime] mv_step: u32,
     #[comptime] mv_blocks_x: u32,
     #[comptime] mv_blocks_y: u32,
@@ -184,7 +183,7 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     // The tile holds each channel of the new frame in turn for the texture cells, and later the
     // temporal mean.
     // A separate tile lowers occupancy enough to cost about 40% of the luma variant's throughput.
-    // The compensated variant first uses four `threads`-long runs for its variance check.
+    // The variance check first uses four `threads`-long runs of the scratch.
     let record_len = comptime!(temporal_stats_record_len(channels));
     let scratch_len = comptime!(2 * channels + 1);
     let channel_0_texture = comptime!(2 * channels + BLOCK_TEXTURE_LANE);
@@ -217,99 +216,96 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     let mut shift_y = 0i32;
     let mut matched = true;
     let mut moved = 0.0f32;
-    if comptime!(compensated) {
-        let mv_col = u32::min(block_origin_x / mv_step, mv_blocks_x - 1);
-        let mv_row = u32::min(block_origin_y / mv_step, mv_blocks_y - 1);
-        let mv_idx = mv_offset + (mv_row * mv_blocks_x + mv_col) * 2;
-        let vector_x = mv_field[mv_idx as usize];
-        let vector_y = mv_field[(mv_idx + 1) as usize];
+    let mv_col = u32::min(block_origin_x / mv_step, mv_blocks_x - 1);
+    let mv_row = u32::min(block_origin_y / mv_step, mv_blocks_y - 1);
+    let mv_idx = mv_offset + (mv_row * mv_blocks_x + mv_col) * 2;
+    let vector_x = mv_field[mv_idx as usize];
+    let vector_y = mv_field[(mv_idx + 1) as usize];
 
-        let in_frame = global_x < width && global_y < height;
-        let match_x = global_x as i32 + vector_x;
-        let match_y = global_y as i32 + vector_y;
-        let match_in_frame =
-            match_x >= 0 && match_x < width as i32 && match_y >= 0 && match_y < height as i32;
+    let in_frame = global_x < width && global_y < height;
+    let match_x = global_x as i32 + vector_x;
+    let match_y = global_y as i32 + vector_y;
+    let match_in_frame = match_x >= 0 && match_x < width as i32 && match_y >= 0 && match_y < height as i32;
 
-        let mut zero_residual = 0.0f32;
-        let mut vector_residual = 0.0f32;
-        if in_frame {
-            let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
-            let still_pixel = read_line(input, global_x, global_y, slot_prev, width, height);
-            let new_luma = new_pixel.extract(0usize);
-            zero_residual = new_luma - still_pixel.extract(0usize);
+    let mut zero_residual = 0.0f32;
+    let mut vector_residual = 0.0f32;
+    if in_frame {
+        let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
+        let still_pixel = read_line(input, global_x, global_y, slot_prev, width, height);
+        let new_luma = new_pixel.extract(0usize);
+        zero_residual = new_luma - still_pixel.extract(0usize);
 
-            if match_in_frame {
-                let match_pixel = read_line(input, match_x as u32, match_y as u32, slot_prev, width, height);
-                vector_residual = new_luma - match_pixel.extract(0usize);
+        if match_in_frame {
+            let match_pixel = read_line(input, match_x as u32, match_y as u32, slot_prev, width, height);
+            vector_residual = new_luma - match_pixel.extract(0usize);
+        }
+    }
+
+    scratch[thread_id as usize] = zero_residual;
+    scratch[(threads + thread_id) as usize] = zero_residual * zero_residual;
+    scratch[(2u32 * threads + thread_id) as usize] = vector_residual;
+    scratch[(3u32 * threads + thread_id) as usize] = vector_residual * vector_residual;
+
+    sync_cube();
+
+    // Eight halving rounds fold the four runs into their first slots.
+    #[unroll]
+    for step in 0..8u32 {
+        let check_stride = comptime!(128u32 >> step);
+        if thread_id < check_stride {
+            #[unroll]
+            for run in 0..4u32 {
+                let here = (run * threads + thread_id) as usize;
+                let partner = (run * threads + thread_id + check_stride) as usize;
+                scratch[here] += scratch[partner];
             }
         }
 
-        scratch[thread_id as usize] = zero_residual;
-        scratch[(threads + thread_id) as usize] = zero_residual * zero_residual;
-        scratch[(2u32 * threads + thread_id) as usize] = vector_residual;
-        scratch[(3u32 * threads + thread_id) as usize] = vector_residual * vector_residual;
-
         sync_cube();
+    }
 
-        // Eight halving rounds fold the four runs into their first slots.
-        #[unroll]
-        for step in 0..8u32 {
-            let check_stride = comptime!(128u32 >> step);
-            if thread_id < check_stride {
-                #[unroll]
-                for run in 0..4u32 {
-                    let here = (run * threads + thread_id) as usize;
-                    let partner = (run * threads + thread_id + check_stride) as usize;
-                    scratch[here] += scratch[partner];
-                }
-            }
+    let zero_sum = scratch[0usize];
+    let zero_sum_sq = scratch[threads as usize];
+    let vector_sum = scratch[(2u32 * threads) as usize];
+    let vector_sum_sq = scratch[(3u32 * threads) as usize];
 
-            sync_cube();
-        }
+    // Every thread has read the totals before the runs are overwritten below.
+    sync_cube();
 
-        let zero_sum = scratch[0usize];
-        let zero_sum_sq = scratch[threads as usize];
-        let vector_sum = scratch[(2u32 * threads) as usize];
-        let vector_sum_sq = scratch[(3u32 * threads) as usize];
+    let left = block_origin_x as i32 + vector_x;
+    let top = block_origin_y as i32 + vector_y;
+    let right = left + block_w as i32;
+    let bottom = top + block_h as i32;
+    let span_w = i32::min(right, width as i32) - i32::max(left, 0i32);
+    let span_h = i32::min(bottom, height as i32) - i32::max(top, 0i32);
+    let overlap_w = i32::max(span_w, 0i32);
+    let overlap_h = i32::max(span_h, 0i32);
+    let matched_pixels = (overlap_w * overlap_h) as f32;
+    let block_pixels = (block_w * block_h) as f32;
 
-        // Every thread has read the totals before the runs are overwritten below.
-        sync_cube();
+    let zero_mean = zero_sum / block_pixels;
+    let zero_variance = zero_sum_sq / block_pixels - zero_mean * zero_mean;
+    let safe_pixels = f32::max(matched_pixels, 1.0f32);
+    let vector_mean = vector_sum / safe_pixels;
+    let vector_variance = vector_sum_sq / safe_pixels - vector_mean * vector_mean;
 
-        let left = block_origin_x as i32 + vector_x;
-        let top = block_origin_y as i32 + vector_y;
-        let right = left + block_w as i32;
-        let bottom = top + block_h as i32;
-        let span_w = i32::min(right, width as i32) - i32::max(left, 0i32);
-        let span_h = i32::min(bottom, height as i32) - i32::max(top, 0i32);
-        let overlap_w = i32::max(span_w, 0i32);
-        let overlap_h = i32::max(span_h, 0i32);
-        let matched_pixels = (overlap_w * overlap_h) as f32;
-        let block_pixels = (block_w * block_h) as f32;
+    // A block with no match inside the frame cannot check its vector, so it follows it and
+    // zeroes below rather than read a zero-vector residual the vector says is moving.
+    let has_vector = vector_x != 0 || vector_y != 0;
+    let unchecked = matched_pixels == 0.0f32;
+    let earns_keep = vector_variance <= COMPENSATION_GAIN_MAX * zero_variance;
+    let follows = has_vector && (unchecked || earns_keep);
+    if follows {
+        shift_x = vector_x;
+        shift_y = vector_y;
 
-        let zero_mean = zero_sum / block_pixels;
-        let zero_variance = zero_sum_sq / block_pixels - zero_mean * zero_mean;
-        let safe_pixels = f32::max(matched_pixels, 1.0f32);
-        let vector_mean = vector_sum / safe_pixels;
-        let vector_variance = vector_sum_sq / safe_pixels - vector_mean * vector_mean;
+        let fits_x = left >= 0 && right <= width as i32;
+        let fits_y = top >= 0 && bottom <= height as i32;
+        matched = fits_x && fits_y;
+    }
 
-        // A block with no match inside the frame cannot check its vector, so it follows it and
-        // zeroes below rather than read a zero-vector residual the vector says is moving.
-        let has_vector = vector_x != 0 || vector_y != 0;
-        let unchecked = matched_pixels == 0.0f32;
-        let earns_keep = vector_variance <= COMPENSATION_GAIN_MAX * zero_variance;
-        let follows = has_vector && (unchecked || earns_keep);
-        if follows {
-            shift_x = vector_x;
-            shift_y = vector_y;
-
-            let fits_x = left >= 0 && right <= width as i32;
-            let fits_y = top >= 0 && bottom <= height as i32;
-            matched = fits_x && fits_y;
-        }
-
-        if follows && matched {
-            moved = 1.0f32;
-        }
+    if follows && matched {
+        moved = 1.0f32;
     }
 
     let valid = global_x < width && global_y < height && matched;
@@ -319,12 +315,8 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     let mut cell_luma = 0.0f32;
     if valid {
         let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
-        let mut prev_x = global_x;
-        let mut prev_y = global_y;
-        if comptime!(compensated) {
-            prev_x = (global_x as i32 + shift_x) as u32;
-            prev_y = (global_y as i32 + shift_y) as u32;
-        }
+        let prev_x = (global_x as i32 + shift_x) as u32;
+        let prev_y = (global_y as i32 + shift_y) as u32;
 
         let prev_pixel = read_line(input, prev_x, prev_y, slot_prev, width, height);
         residual = new_pixel - prev_pixel;

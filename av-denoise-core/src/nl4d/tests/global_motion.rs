@@ -43,8 +43,7 @@ fn shape(shift: u32) -> PanShape {
 fn run_stream(frames: &[PanFrame], seeded: bool) -> (Nl4dDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
     let params = Nl4dParams::default();
-    let mode = params.nlm.motion_compensation;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
     if seeded {
         let motion = fitter.motion();

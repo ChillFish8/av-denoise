@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
-use av_denoise::{EdgePadding, WindowSpan};
+use av_denoise::WindowSpan;
 
 /// The smallest lookback a filter runs with, whatever the core's thread count.
 pub const MIN_LOOKBACK: usize = 16;
@@ -53,22 +53,21 @@ impl StreamGeometry {
     }
 
     /// The work that produces output `k`.
+    ///
+    /// Past the clip's last frame the stream flushes, so the denoiser adds any copies of that frame
+    /// itself.
     pub fn step(&self, k: usize) -> Step {
         let source = k + self.span.ahead;
-        match self.span.edges {
-            EdgePadding::Repeat => {
-                let clamped = source.min(self.last_frame);
-                Step::Push(clamped)
-            },
-            EdgePadding::Shifted if source <= self.last_frame => Step::Push(source),
-            EdgePadding::Shifted => Step::Flush,
+        if source <= self.last_frame {
+            Step::Push(source)
+        } else {
+            Step::Flush
         }
     }
 
     /// Whether a rebuild at `start` reaches the clip's end, producing every output from `start` on.
     pub fn reseed_ends_stream(&self, start: usize) -> bool {
-        let reaches_end = start + self.span.ahead >= self.last_frame;
-        self.span.edges == EdgePadding::Shifted && reaches_end
+        start + self.span.ahead >= self.last_frame
     }
 
     /// The most finished outputs the buffer keeps once a request is served.
@@ -82,10 +81,6 @@ impl StreamGeometry {
     fn step_end(&self, n: usize) -> usize {
         let lead_end = n + self.lead;
         let end = lead_end.min(self.last_frame) + 1;
-
-        if self.span.edges == EdgePadding::Repeat {
-            return end;
-        }
 
         let flush_step = (self.last_frame + 1).saturating_sub(self.span.ahead);
         end.min(flush_step + 1)

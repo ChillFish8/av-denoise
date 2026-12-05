@@ -129,7 +129,6 @@ clean.set_output()
 | Parameter             | Type            | CLI equivalent          | Recommended            |
 |-----------------------|-----------------|-------------------------|------------------------|
 | `preset`              | string          | `--preset`              | yes                    |
-| `motion_compensation` | bool            | `--motion-compensation` | yes                    |
 | `sigma_scale`         | float           | `--hq-sigma-scale`      | yes, the main dial     |
 | `chroma_strength`     | float           | `--chroma-strength`     | yes                    |
 | `channel_mode`        | string          | channel-mode flags      | situational            |
@@ -161,7 +160,6 @@ clean.set_output()
 | Parameter             | Type            | CLI equivalent          | Recommended |
 |-----------------------|-----------------|-------------------------|-------------|
 | `preset`              | string          | `--preset`              | yes         |
-| `motion_compensation` | bool            | `--motion-compensation` | yes         |
 | `chroma_strength`     | float           | `--chroma-strength`     | yes         |
 | `channel_mode`        | string          | channel-mode flags      | situational |
 | `strength`            | float           | `--strength`            | yes         |

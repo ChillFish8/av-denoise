@@ -1,4 +1,4 @@
-use super::{ChannelMode, HqParams, MotionCompensationMode, NlmParams, PrefilterMode, hq_default_strength};
+use super::{ChannelMode, HqParams, NlmParams, PrefilterMode, hq_default_strength};
 use crate::options::Preset;
 
 /// Settings for the fast [NlmeansAlgorithm] path.
@@ -9,10 +9,6 @@ pub struct NlmeansOptions {
     /// `None`, the default, compares patches on the noisy input. Every other mode costs one extra
     /// GPU pass per frame.
     pub prefilter: PrefilterMode,
-    /// Whether temporal denoising follows motion between frames.
-    ///
-    /// `None`, the default, turns it off. It only has an effect when `mode` is `Temporal { .. }`.
-    pub motion_compensation: MotionCompensationMode,
     /// Overrides for the NLM search radius, patch radius, strength and self-weight.
     pub tuning: NlmTuning,
     /// Whether each frame is cleaned on its own or across a temporal window.
@@ -20,6 +16,8 @@ pub struct NlmeansOptions {
 }
 
 /// Settings for the HQ [NlmeansAlgorithm] path.
+///
+/// HQ always follows motion between frames along the shared motion pass.
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
 pub struct NlmeansHqOptions {
     /// Everything the fast path takes, which HQ takes too.
@@ -126,7 +124,6 @@ pub(crate) fn resolve_params(algorithm: &NlmeansAlgorithm, channels: ChannelMode
     NlmParams {
         channels,
         prefilter: options.prefilter,
-        motion_compensation: options.motion_compensation,
         temporal_radius,
         hq,
         strength,

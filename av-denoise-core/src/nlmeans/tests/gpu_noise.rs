@@ -66,12 +66,11 @@ fn grain_frames(channels: u32, count: u32, scene: Scene) -> Vec<Vec<f32>> {
     frames
 }
 
-fn hq_params(channels: ChannelMode, temporal_radius: u32, motion: MotionCompensationMode) -> NlmParams {
+fn hq_params(channels: ChannelMode, temporal_radius: u32) -> NlmParams {
     NlmParams {
         temporal_radius,
         channels,
         prefilter: PrefilterMode::None,
-        motion_compensation: motion,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     }
@@ -117,14 +116,13 @@ fn host_formulas(
     }
 }
 
-/// Every mix of auto strength, the noise floor, the NLM pilot, motion compensation and the luma
-/// or chroma plane, with temporal confidence on.
+/// Every mix of auto strength, the noise floor, the NLM pilot and the luma or chroma plane, with
+/// temporal confidence on.
 fn coefficient_cases() -> Vec<NlmParams> {
     let prefilters = [
         PrefilterMode::None,
         PrefilterMode::NlmSpatial { strength_scale: 0.8 },
     ];
-    let motions = [MotionCompensationMode::None, MotionCompensationMode::Pass];
     let mut cases = Vec::new();
 
     for auto_strength in [true, false] {
@@ -136,15 +134,13 @@ fn coefficient_cases() -> Vec<NlmParams> {
             };
 
             for prefilter in prefilters {
-                for motion in motions {
-                    for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-                        let params = NlmParams {
-                            prefilter,
-                            hq: Some(hq),
-                            ..hq_params(channels, 1, motion)
-                        };
-                        cases.push(params);
-                    }
+                for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
+                    let params = NlmParams {
+                        prefilter,
+                        hq: Some(hq),
+                        ..hq_params(channels, 1)
+                    };
+                    cases.push(params);
                 }
             }
         }
@@ -202,7 +198,7 @@ fn the_coefficients_reproduce_the_host_formulas() {
         }
     }
 
-    assert_eq!(checked, 96, "every configuration and median is checked");
+    assert_eq!(checked, 48, "every configuration and median is checked");
 }
 
 /// Reads back the derived values the front's kernels bind.
@@ -283,16 +279,15 @@ fn an_nl4d_pilot_strength_follows_the_gpu_state() {
     );
 }
 
-/// The radius 0 front, and a radius 2 front with motion compensation and the NLM pilot.
+/// The radius 0 front, and a radius 2 front with the NLM pilot.
 fn gpu_noise_cases() -> [NlmParams; 2] {
-    let spatial = hq_params(ChannelMode::Luma, 0, MotionCompensationMode::None);
-    let motion = MotionCompensationMode::Pass;
+    let spatial = hq_params(ChannelMode::Luma, 0);
     let prefilter = PrefilterMode::NlmSpatial {
         strength_scale: DEFAULT_PILOT_STRENGTH_SCALE,
     };
     let temporal = NlmParams {
         prefilter,
-        ..hq_params(ChannelMode::Luma, 2, motion)
+        ..hq_params(ChannelMode::Luma, 2)
     };
 
     [spatial, temporal]
@@ -440,21 +435,20 @@ fn a_pinned_front_binds_the_host_formula_values() {
     let prefilter = PrefilterMode::NlmSpatial {
         strength_scale: DEFAULT_PILOT_STRENGTH_SCALE,
     };
-    let motion = MotionCompensationMode::Pass;
-    let compensated = NlmParams {
+    let with_pilot = NlmParams {
         prefilter,
         hq: Some(pinned_hq),
-        ..hq_params(ChannelMode::Luma, 1, motion)
+        ..hq_params(ChannelMode::Luma, 1)
     };
-    let still = NlmParams {
+    let without_pilot = NlmParams {
         hq: Some(pinned_hq),
-        ..hq_params(ChannelMode::Luma, 1, MotionCompensationMode::None)
+        ..hq_params(ChannelMode::Luma, 1)
     };
     let mut bound_values = Vec::new();
 
     for (params, what) in [
-        (compensated, "pinned nlmeans with MC and the pilot"),
-        (still, "pinned nlmeans without MC"),
+        (with_pilot, "pinned nlmeans with the pilot"),
+        (without_pilot, "pinned nlmeans without the pilot"),
     ] {
         let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
         for frame in &frames {
@@ -466,19 +460,19 @@ fn a_pinned_front_binds_the_host_formula_values() {
         bound_values.push(bound);
     }
 
-    let compensated_bound = bound_values[0];
-    let still_bound = bound_values[1];
+    let pilot_bound = bound_values[0];
+    let plain_bound = bound_values[1];
     assert!(
-        compensated_bound.input_noise_offset > 0.0,
+        pilot_bound.input_noise_offset > 0.0,
         "the pilot keeps its input offset"
     );
     assert_eq!(
-        compensated_bound.noise_offset, 0.0,
+        pilot_bound.noise_offset, 0.0,
         "the main pass compares pilot outputs"
     );
     assert_ne!(
-        compensated_bound.pilot_h2_inv_norm, compensated_bound.h2_inv_norm,
+        pilot_bound.pilot_h2_inv_norm, pilot_bound.h2_inv_norm,
         "the pilot scales its strength"
     );
-    assert!(still_bound.weight_scale > 0.0, "the weight scale is set");
+    assert!(plain_bound.weight_scale > 0.0, "the weight scale is set");
 }

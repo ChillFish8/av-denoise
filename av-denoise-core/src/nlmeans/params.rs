@@ -1,4 +1,4 @@
-use super::{MotionCompensationMode, PrefilterMode, prefilter};
+use super::{PrefilterMode, prefilter};
 
 /// The value patch distances are normalised against, 255 squared as in FFmpeg's nlmeans.
 ///
@@ -185,11 +185,9 @@ pub struct NlmParams {
     ///
     /// The averaged pixels always come from the original input.
     pub prefilter: PrefilterMode,
-    /// Whether temporal denoising follows motion between frames. Defaults to `None`.
-    ///
-    /// It only has an effect when `temporal_radius` is above 0.
-    pub motion_compensation: MotionCompensationMode,
     /// The quality-mode parameters, or `None` for the fast path.
+    ///
+    /// HQ always runs the shared motion pass, and follows its motion across a temporal window.
     pub hq: Option<HqParams>,
 }
 
@@ -203,13 +201,19 @@ impl Default for NlmParams {
             self_weight: 1.0,
             channels: ChannelMode::Luma,
             prefilter: PrefilterMode::None,
-            motion_compensation: MotionCompensationMode::None,
             hq: None,
         }
     }
 }
 
 impl NlmParams {
+    /// Whether the neighbours of a window are shifted along the motion pass's vectors.
+    ///
+    /// HQ always does, once the window holds neighbours.
+    pub(crate) fn compensates_motion(&self) -> bool {
+        self.hq.is_some() && self.temporal_radius > 0
+    }
+
     /// The FFmpeg-style strength the weighting uses.
     ///
     /// With HQ auto-strength, `strength` multiplies `sigma_eff`, so one setting follows sources of

@@ -36,7 +36,6 @@ NLMeans-HQ and NLMeans:
     --arg strength=1.0              overall filter strength
     --arg luma_strength=1.0         strength override for luma
     --arg chroma_strength=1.0       strength override for chroma
-    --arg motion_compensation=1     motion-compensate neighbours before matching
     --arg sigma_scale=1.0           NLMeans-HQ only, nudges the measured noise
                                     level, reach for this first when grain
                                     survives filtering
@@ -110,7 +109,6 @@ nlmeans = dict(
     strength=opt("strength", float),
     luma_strength=opt("luma_strength", float),
     chroma_strength=opt("chroma_strength", float),
-    motion_compensation=opt("motion_compensation", flag),
 )
 
 if ALGO == "nl4d":

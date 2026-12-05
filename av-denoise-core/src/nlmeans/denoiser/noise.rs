@@ -51,12 +51,19 @@ pub(super) fn measures_noise(params: &NlmParams) -> bool {
 
 /// Whether a front built from `params` reads its luma sigma from a scene reading.
 ///
-/// That needs a luma front that measures the noise along a motion pass.
+/// Every luma front that measures the noise does, at any temporal radius.
 pub(crate) fn reads_scene(params: &NlmParams) -> bool {
-    let compensates = params.motion_compensation.is_active() && params.temporal_radius > 0;
     let luma = params.channels == ChannelMode::Luma;
 
-    measures_noise(params) && compensates && luma
+    measures_noise(params) && luma
+}
+
+/// Whether a front built from `params` runs or reads the shared motion pass.
+///
+/// A front that compensates motion groups along the pass, and one that reads the scene measures
+/// its cells along it.
+pub(crate) fn runs_motion_pass(params: &NlmParams) -> bool {
+    params.compensates_motion() || reads_scene(params)
 }
 
 /// The geometry of the front's noise state, whether or not it measures the noise.

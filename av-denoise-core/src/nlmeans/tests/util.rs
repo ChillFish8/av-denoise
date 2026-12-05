@@ -19,7 +19,6 @@ fn extreme_params_produce_finite_output() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 

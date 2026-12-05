@@ -66,7 +66,6 @@ fn params(channels: ChannelMode) -> NlmParams {
         patch_radius: 2,
         channels,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     }
@@ -102,8 +101,7 @@ fn read_words(client: &Client, handle: &Handle) -> Vec<i32> {
 /// reading luma motion when `shared`.
 fn chroma_motion(shared: bool) -> ChromaMotion {
     let client = make_client();
-    let mode = MotionCompensationMode::Pass;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
     let ring = LumaMotionRing::new(

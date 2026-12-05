@@ -1,6 +1,6 @@
 use super::Nl4dParams;
 use crate::error::Error;
-use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 
 /// Settings for the nl4d denoiser.
 ///
@@ -133,7 +133,6 @@ pub(crate) fn nlm_params(options: &Nl4dOptions, channels: ChannelMode) -> NlmPar
 
     NlmParams {
         channels,
-        motion_compensation: MotionCompensationMode::Pass,
         temporal_radius: options.temporal_radius,
         hq: Some(hq),
         ..NlmParams::default()

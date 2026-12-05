@@ -9,14 +9,7 @@ use crate::error::Error;
 #[cfg(test)]
 use crate::motion::ModelRing;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{
-    LumaMotionRing,
-    MotionCompensationMode,
-    PairModelProducer,
-    RingRole,
-    SharedMotion,
-    producer_buffer_sizes,
-};
+use crate::motion::{LumaMotionRing, PairModelProducer, RingRole, SharedMotion, producer_buffer_sizes};
 use crate::nl4d::{Nl4d, Nl4dOptions};
 use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
@@ -71,18 +64,17 @@ impl PassSpec {
         }
     }
 
-    /// The motion compensation the pass runs and its temporal radius, when it compensates motion.
-    pub(crate) fn motion(&self) -> Option<(MotionCompensationMode, u32)> {
-        let (mode, radius) = match self {
+    /// The pass's temporal radius, when it compensates motion.
+    pub(crate) fn motion(&self) -> Option<u32> {
+        let (compensates, radius) = match self {
             PassSpec::Nlmeans { algorithm, geometry } => {
                 let params = resolve_params(algorithm, geometry.channels);
-                (params.motion_compensation, params.temporal_radius)
+                (params.compensates_motion(), params.temporal_radius)
             },
-            PassSpec::Nl4d { options, .. } => (MotionCompensationMode::Pass, options.temporal_radius),
+            PassSpec::Nl4d { options, .. } => (options.temporal_radius > 0, options.temporal_radius),
         };
 
-        let active = mode.is_active() && radius > 0;
-        active.then_some((mode, radius))
+        compensates.then_some(radius)
     }
 
     /// Whether the pass reads the block means of each frame's colour.
@@ -356,7 +348,7 @@ impl EngineSpec {
         chroma_pass.motion()?;
 
         let luma_pass = self.luma_motion_pass()?;
-        let (_, radius) = luma_pass.motion()?;
+        let radius = luma_pass.motion()?;
 
         let chroma_geometry = chroma_pass.geometry();
         let align = StorageAlign::from_client(client);
@@ -430,7 +422,7 @@ impl EngineSpec {
     pub(crate) fn pair_model_producer(&self, client: &Client) -> Result<Option<PairModelProducer>, Error> {
         let luma_pass = self.luma_motion_pass();
         let luma_motion = luma_pass.and_then(|pass| pass.motion());
-        let Some((mode, radius)) = luma_motion else {
+        let Some(radius) = luma_motion else {
             return Ok(None);
         };
 
@@ -439,19 +431,12 @@ impl EngineSpec {
         let window = 2 * radius + 1;
         let depth = held + window + MODEL_RING_MARGIN;
 
-        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, &mode, depth);
+        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, depth);
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
 
-        let producer = PairModelProducer::new(
-            client,
-            geometry.width,
-            geometry.height,
-            &mode,
-            geometry.input,
-            depth,
-        );
-        Ok(producer)
+        let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth);
+        Ok(Some(producer))
     }
 
     fn build_planar(

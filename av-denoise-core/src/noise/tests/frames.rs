@@ -139,9 +139,11 @@ impl ReadingHarness {
         self.ring[start..start + frame_len].copy_from_slice(frame);
 
         let input = upload(&self.client, &self.ring);
-        self.state
-            .queue_stats(&input, slot, previous)
-            .expect("the stats queue");
+        let queued = match previous {
+            Some(previous) => self.state.queue_still_stats(&input, slot, previous),
+            None => self.state.queue_lone_stats(&input, slot),
+        };
+        queued.expect("the stats queue");
         self.state.queue_reading(slot).expect("the reading queues");
         self.pushed += 1;
 

@@ -7,7 +7,7 @@ use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
 use crate::noise::spatial::{NoiseCtx, noise_partials_slot_stride_bytes, run_noise_estimate};
 use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
-use crate::noise::temporal::{TemporalStatsCtx, run_temporal_noise_stats};
+use crate::noise::temporal::{StillField, TemporalStatsCtx, run_temporal_noise_stats};
 use crate::tune::gpu::sync;
 use crate::tune::tests::fixtures::{hashed_ring, upload};
 use crate::tune::tests::runtime::test_client;
@@ -71,6 +71,7 @@ fn launch_directly(client: &Client, state: &NoiseState, ring: &Handle, slot: u32
     };
     run_noise_estimate(client, &noise_ctx).expect("the estimate queues");
 
+    let still = StillField::new(client);
     let stats_ctx = TemporalStatsCtx {
         width: shape.width,
         height: shape.height,
@@ -81,7 +82,7 @@ fn launch_directly(client: &Client, state: &NoiseState, ring: &Handle, slot: u32
         input_buf: ring,
         stats_buf,
         align: shape.align,
-        motion: None,
+        motion: still.motion(),
     };
     run_temporal_noise_stats(client, &stats_ctx).expect("the stats queue");
 }
@@ -93,7 +94,7 @@ fn queued_stats_match_the_direct_launches() {
     let queued = luma_state(&client);
     let direct = luma_state(&client);
 
-    queued.queue_stats(&ring, 1, Some(0)).expect("the stats queue");
+    queued.queue_still_stats(&ring, 1, 0).expect("the stats queue");
     launch_directly(&client, &direct, &ring, 1, 0);
 
     let queued_handles = queued.reading_handles(1);
@@ -112,12 +113,12 @@ fn a_slot_with_no_previous_frame_reads_a_zeroed_record() {
     let state = luma_state(&client);
     let handles = state.reading_handles(2);
 
-    state.queue_stats(&ring, 2, Some(1)).expect("the stats queue");
+    state.queue_still_stats(&ring, 2, 1).expect("the stats queue");
     let measured = read_bits(&client, &handles);
     let measured_any = measured[2].iter().any(|&value| value != 0);
     assert!(measured_any);
 
-    state.queue_stats(&ring, 2, None).expect("the stats queue");
+    state.queue_lone_stats(&ring, 2).expect("the stats queue");
     let zeroed = read_bits(&client, &handles);
 
     let partials_any = zeroed[1].iter().any(|&value| value != 0);
@@ -133,7 +134,7 @@ fn a_state_without_temporal_stats_hands_out_no_records() {
     let shape = luma_shape(&client, false);
     let state = NoiseState::new(&client, shape, NoiseSettings::default(), DerivedValues::default());
 
-    state.queue_stats(&ring, 1, Some(0)).expect("the estimate queues");
+    state.queue_still_stats(&ring, 1, 0).expect("the estimate queues");
 
     let handles = state.reading_handles(1);
     assert_eq!(handles.len(), 2);
@@ -178,7 +179,7 @@ fn a_fixed_state_queues_nothing_and_snapshots_its_values() {
     };
     let state = NoiseState::fixed(&client, shape, fixed, None);
 
-    state.queue_stats(&ring, 1, Some(0)).expect("the stats queue");
+    state.queue_still_stats(&ring, 1, 0).expect("the stats queue");
     let launches = state.queue_reading(1).expect("the reading queues");
     state.record_reading(1, 0);
     let bounds = WindowBounds::around(0, 0);

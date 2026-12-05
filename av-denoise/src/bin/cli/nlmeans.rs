@@ -1,7 +1,6 @@
 use av_denoise::{
     ChannelIntent,
     DenoisingMode,
-    MotionCompensationMode,
     NlmTuning,
     NlmeansHqOptions,
     NlmeansOptions,
@@ -174,8 +173,7 @@ pub struct NlmeansArgs {
     /// occluded or changed content. Setting this applies temporal
     /// weights uniformly no matter how well a neighbour matches.
     ///
-    /// Only takes effect with `--motion-compensation` and
-    /// `--temporal-radius` above 0.
+    /// Only takes effect with `--temporal-radius` above 0.
     #[arg(long)]
     pub hq_no_temporal_confidence: bool,
 
@@ -211,25 +209,6 @@ pub struct NlmeansArgs {
     /// pins the noise level.
     #[arg(long)]
     pub chroma_hq_sigma_scale: Option<f32>,
-
-    /// Turn on motion compensation for temporal denoising.
-    ///
-    /// When the camera or content moves between frames, the
-    /// brightness at the same `(x, y)` is different content in each
-    /// frame.
-    ///
-    /// Without help, temporal cleanup will blur moving edges.
-    ///
-    /// Motion compensation looks at where each block of pixels
-    /// moved between frames, then shifts neighbour frames to line up
-    /// with the current frame before cleaning.
-    ///
-    /// This keeps detail sharp on anime, fast pans, and action
-    /// footage.
-    ///
-    /// Has no effect when `--temporal-radius 0`.
-    #[arg(long)]
-    pub motion_compensation: bool,
 }
 
 /// `--variant`, `--temporal-radius`, and `--search-radius` resolved
@@ -339,19 +318,6 @@ impl NlmeansArgs {
             .unwrap_or(PrefilterMode::None);
         let intent = resolve_channel_intent(&globals.channel_mode)?;
 
-        let motion_compensation = if self.motion_compensation {
-            if resolved.temporal_radius == 0 {
-                tracing::warn!(
-                    "--motion-compensation has no effect when --temporal-radius is 0; \
-                     the spatial path doesn't use temporal neighbours"
-                );
-            }
-
-            MotionCompensationMode::Pass
-        } else {
-            MotionCompensationMode::None
-        };
-
         // The search radius always resolves, from the flag or the preset, so it always
         // overrides the library tuning.
         let tuning = NlmTuning {
@@ -362,12 +328,13 @@ impl NlmeansArgs {
         };
         let nlm = NlmeansOptions {
             prefilter,
-            motion_compensation,
             tuning,
             mode,
         };
 
-        let guides_motion = self.motion_compensation && resolved.temporal_radius > 0;
+        // HQ follows motion across any temporal window, which the luma motion pass guides.
+        let hq = resolved.variant == Variant::Hq;
+        let guides_motion = hq && resolved.temporal_radius > 0;
         self.warn_on_dead_per_plane_flags(intent);
         self.warn_on_guide_pilot_strength(intent, prefilter, guides_motion);
 
@@ -489,29 +456,12 @@ mod tests {
         nlm.resolve_preset(args.preset)
     }
 
-    fn motion_of(extra: &[&str]) -> MotionCompensationMode {
-        let (args, nlm) = parse(extra);
-        let opts = nlm.build_options(&args).expect("build_options should succeed");
-
-        match opts.planes.algorithm {
-            av_denoise::Algorithm::NlmeansHq(hq) => hq.nlm.motion_compensation,
-            av_denoise::Algorithm::Nlmeans(nlm) => nlm.motion_compensation,
-            ref other => panic!("expected an nlmeans algorithm, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn the_motion_compensation_flag_runs_the_motion_pass() {
-        let mode = motion_of(&["--motion-compensation"]);
+    fn the_motion_compensation_flag_is_gone() {
+        let argv = ["av-denoise", "nlmeans", "-i", "-", "--motion-compensation"];
+        let parsed = Args::try_parse_from(argv);
 
-        assert_eq!(mode, MotionCompensationMode::Pass);
-    }
-
-    #[test]
-    fn the_slow_preset_leaves_motion_compensation_off_without_the_flag() {
-        let mode = motion_of(&["--preset", "slow"]);
-
-        assert_eq!(mode, MotionCompensationMode::None);
+        assert!(parsed.is_err(), "--motion-compensation still parses");
     }
 
     #[test]

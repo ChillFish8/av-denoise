@@ -1,5 +1,5 @@
 use crate::collab::MAX_TEMPORAL_RADIUS;
-use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, NlmParams};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 
 /// The largest [Nl4dParams::kaiser_beta] worth accepting.
 ///
@@ -67,7 +67,6 @@ impl Default for Nl4dParams {
             nlm: NlmParams {
                 temporal_radius: 2,
                 channels: ChannelMode::Luma,
-                motion_compensation: MotionCompensationMode::Pass,
                 hq: Some(HqParams::default()),
                 ..NlmParams::default()
             },
@@ -88,12 +87,6 @@ impl Nl4dParams {
     pub fn validate(&self) -> Result<(), String> {
         if self.nlm.hq.is_none() {
             let message = "nlm.hq must be Some, the front end reads its noise estimate from it";
-            return Err(message.to_string());
-        }
-
-        if !self.nlm.motion_compensation.is_active() {
-            let message = "nlm.motion_compensation must be active, the temporal grouping kernel reads \
-                           the motion field submit_machinery builds from it";
             return Err(message.to_string());
         }
 
@@ -165,23 +158,6 @@ mod tests {
         };
         let error = params.validate().expect_err("expected rejection");
         assert!(error.contains("nlm.hq"), "error should name nlm.hq, got {error}");
-    }
-
-    #[test]
-    fn validate_rejects_inactive_motion_compensation() {
-        let nlm = NlmParams {
-            motion_compensation: MotionCompensationMode::None,
-            ..Nl4dParams::default().nlm
-        };
-        let params = Nl4dParams {
-            nlm,
-            ..Nl4dParams::default()
-        };
-        let error = params.validate().expect_err("expected rejection");
-        assert!(
-            error.contains("motion_compensation"),
-            "error should name nlm.motion_compensation, got {error}"
-        );
     }
 
     #[test]

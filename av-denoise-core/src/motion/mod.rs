@@ -7,7 +7,6 @@ pub(crate) mod kernels;
 mod luma_ring;
 pub(crate) mod pass;
 mod pyramid;
-mod search;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -50,4 +49,3 @@ pub use self::pyramid::MAX_PYRAMID_LEVELS;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::pyramid::{level_dims, pyramid_slot_pixels};
 pub(crate) use self::pyramid::{pyramid_pixels_per_frame, run_pyramid_build};
-pub use self::search::MotionCompensationMode;

@@ -1,6 +1,6 @@
 use crate::error::Error;
 use crate::nl4d::{Nl4dOptions, Nl4dParams, nl4d_default_lambda_ht, nl4d_pool_ratio, resolve_params};
-use crate::nlmeans::{ChannelMode, MotionCompensationMode, NlmParams, PrefilterMode};
+use crate::nlmeans::{ChannelMode, NlmParams, PrefilterMode};
 
 const ALL_CHANNELS: [ChannelMode; 2] = [ChannelMode::Luma, ChannelMode::Chroma];
 
@@ -192,16 +192,7 @@ fn nl4d_always_runs_the_motion_pass() {
     let options = Nl4dOptions::default();
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
 
-    assert_eq!(params.nlm.motion_compensation, MotionCompensationMode::Pass);
-}
-
-#[test]
-fn nl4d_motion_search_defaults_match_the_front_ends_own_defaults() {
-    let options = Nl4dOptions::default();
-    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
-    let defaults = Nl4dParams::default();
-
-    assert_eq!(params.nlm.motion_compensation, defaults.nlm.motion_compensation);
+    assert!(params.nlm.compensates_motion());
 }
 
 #[test]

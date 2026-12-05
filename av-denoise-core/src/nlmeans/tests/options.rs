@@ -2,7 +2,6 @@ use crate::nlmeans::{
     ChannelMode,
     DenoisingMode,
     HqParams,
-    MotionCompensationMode,
     NlmParams,
     NlmTuning,
     NlmeansAlgorithm,
@@ -178,25 +177,31 @@ fn fast_unset_strength_defaults_to_legacy_default() {
 }
 
 #[test]
-fn motion_compensation_passthrough() {
+fn hq_compensates_motion_across_a_temporal_window() {
+    let nlm = NlmeansOptions {
+        mode: DenoisingMode::Temporal { radius: 1 },
+        ..NlmeansOptions::default()
+    };
+    let options = NlmeansHqOptions {
+        nlm,
+        hq: HqParams::default(),
+    };
+    let algorithm = NlmeansAlgorithm::Hq(options);
+    let params = resolve_params(&algorithm, ChannelMode::Luma);
+
+    assert!(params.compensates_motion());
+}
+
+#[test]
+fn fast_never_compensates_motion() {
     let options = NlmeansOptions {
         mode: DenoisingMode::Temporal { radius: 1 },
-        motion_compensation: MotionCompensationMode::Pass,
         ..NlmeansOptions::default()
     };
     let algorithm = fast(options);
     let params = resolve_params(&algorithm, ChannelMode::Luma);
 
-    assert_eq!(params.motion_compensation, MotionCompensationMode::Pass);
-}
-
-#[test]
-fn motion_compensation_defaults_to_none() {
-    let options = NlmeansOptions::default();
-    let algorithm = fast(options);
-    let params = resolve_params(&algorithm, ChannelMode::Luma);
-
-    assert!(matches!(params.motion_compensation, MotionCompensationMode::None));
+    assert!(!params.compensates_motion());
 }
 
 #[test]

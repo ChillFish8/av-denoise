@@ -24,12 +24,12 @@ use crate::engine::{
     SampleFormat,
 };
 use crate::error::Error;
-use crate::motion::{MotionCompensationMode, PairModelProducer, SharedMotion};
+use crate::motion::{PairModelProducer, SharedMotion};
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
 use crate::nlmeans::tests::models::{PanShape, pan_clip};
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
+use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::{ColourBlocks, ColourGrid};
 use crate::tune::EngineKernels;
 
@@ -95,36 +95,38 @@ fn specs(geometry: Geometry, luma: bool, chroma: bool) -> [EngineSpec; 2] {
     [nl4d, nlmeans]
 }
 
-/// HQ nlmeans at radius 1 compensating motion with `motion`.
-fn nlmeans_mc_algorithm(motion: MotionCompensationMode) -> NlmeansAlgorithm {
+/// Fast nlmeans at radius 1, which follows no motion.
+fn nlmeans_fast_algorithm() -> NlmeansAlgorithm {
     let nlm = NlmeansOptions {
         mode: DenoisingMode::Temporal { radius: 1 },
-        motion_compensation: motion,
+        ..NlmeansOptions::default()
+    };
+
+    NlmeansAlgorithm::Fast(nlm)
+}
+
+/// HQ nlmeans at radius 1 with a pinned sigma, which follows motion without a noise look-ahead.
+fn nlmeans_pinned_algorithm() -> NlmeansAlgorithm {
+    let nlm = NlmeansOptions {
+        mode: DenoisingMode::Temporal { radius: 1 },
         ..NlmeansOptions::default()
     };
     let hq = NlmeansHqOptions {
         nlm,
-        ..NlmeansHqOptions::default()
+        hq: HqParams::with_sigma(4.0 / 255.0),
     };
 
     NlmeansAlgorithm::Hq(hq)
 }
 
-/// An nl4d and a motion-compensated nlmeans spec, each cleaning luma and chroma.
-fn motion_specs(geometry: Geometry) -> [EngineSpec; 2] {
-    let motion = MotionCompensationMode::Pass;
-    let nl4d = EngineSpec::Nl4d {
-        luma: Some(nl4d_options()),
-        chroma: Some(nl4d_options()),
+/// A fast nlmeans spec, which follows no motion, cleaning luma when `luma` and chroma when
+/// `chroma`.
+fn fast_spec(geometry: Geometry, luma: bool, chroma: bool) -> EngineSpec {
+    EngineSpec::Nlmeans {
+        luma: luma.then(nlmeans_fast_algorithm),
+        chroma: chroma.then(nlmeans_fast_algorithm),
         geometry,
-    };
-    let nlmeans = EngineSpec::Nlmeans {
-        luma: Some(nlmeans_mc_algorithm(motion)),
-        chroma: Some(nlmeans_mc_algorithm(motion)),
-        geometry,
-    };
-
-    [nl4d, nlmeans]
+    }
 }
 
 /// `spec` with its luma pass dropped, so it cleans chroma alone.
@@ -143,9 +145,9 @@ fn without_luma(spec: EngineSpec) -> EngineSpec {
     }
 }
 
-/// [motion_specs] and the same specs cleaning chroma alone.
+/// The specs cleaning luma and chroma, and the same specs cleaning chroma alone.
 fn motion_and_chroma_only_specs(geometry: Geometry) -> Vec<EngineSpec> {
-    let both = motion_specs(geometry);
+    let both = specs(geometry, true, true);
     let chroma_only = both.map(without_luma);
 
     both.into_iter().chain(chroma_only).collect()
@@ -446,7 +448,7 @@ fn luma_output_is_unchanged_with_the_ring() {
     let clip = clip();
     let geometry = geometry(ChromaLayout::Yuv420);
 
-    for spec in motion_specs(geometry) {
+    for spec in specs(geometry, true, true) {
         assert!(spec.luma_motion_ring(&client).is_some(), "{spec:?}");
 
         let mut luma_engine = seeded_pass(&client, &spec, true, &clip);
@@ -492,7 +494,7 @@ fn chroma_only_without_motion_matches_its_pass_engine() {
     let client = client();
     let clip = clip();
     let geometry = geometry(ChromaLayout::Yuv420);
-    let [_, spec] = specs(geometry, false, true);
+    let spec = fast_spec(geometry, false, true);
     assert!(spec.luma_motion_ring(&client).is_none(), "{spec:?}");
 
     let mut chroma_engine = seeded_pass(&client, &spec, false, &clip);
@@ -514,7 +516,7 @@ fn chroma_only_matches_the_luma_plus_chroma_chroma() {
     let clip = luma_panning_over_flat_chroma(RESEED_FRAMES);
     let geometry = geometry(ChromaLayout::Yuv420);
 
-    for spec in motion_specs(geometry) {
+    for spec in specs(geometry, true, true) {
         let chroma_only = without_luma(spec);
         let mut both_engine = build(&client, &spec).expect("build");
         let mut engine = build(&client, &chroma_only).expect("build");
@@ -542,7 +544,7 @@ fn chroma_only_passes_luma_through_unchanged() {
     let clip = pan_planes(RESEED_FRAMES);
     let geometry = geometry(ChromaLayout::Yuv420);
 
-    for spec in motion_specs(geometry).map(without_luma) {
+    for spec in specs(geometry, true, true).map(without_luma) {
         let mut engine = build(&client, &spec).expect("build");
 
         for context in [CONTEXT_FRAMES, 0] {
@@ -654,8 +656,8 @@ fn mismatched_pass_settings_are_rejected() {
     let client = client();
     let geometry = geometry(ChromaLayout::Yuv420);
     let spec = EngineSpec::Nlmeans {
-        luma: Some(nlmeans_mc_algorithm(MotionCompensationMode::Pass)),
-        chroma: Some(nlmeans_algorithm()),
+        luma: Some(nlmeans_pinned_algorithm()),
+        chroma: Some(nlmeans_fast_algorithm()),
         geometry,
     };
 
@@ -677,9 +679,10 @@ fn greyscale_builds_no_ring() {
     let yuv = geometry(ChromaLayout::Yuv420);
     let [nl4d_gray, _] = specs(gray, true, false);
     let [nl4d_luma, _] = specs(yuv, true, false);
-    let [nl4d_chroma, nlmeans_chroma_without_motion] = specs(yuv, false, true);
-    let [nl4d_both, nlmeans_both] = motion_specs(yuv);
-    let [_, nlmeans_without_motion] = specs(yuv, true, true);
+    let [nl4d_chroma, _] = specs(yuv, false, true);
+    let nlmeans_chroma_without_motion = fast_spec(yuv, false, true);
+    let [nl4d_both, nlmeans_both] = specs(yuv, true, true);
+    let nlmeans_without_motion = fast_spec(yuv, true, true);
     let nlmeans_chroma = without_luma(nlmeans_both);
 
     assert!(nl4d_gray.luma_motion_ring(&client).is_none());
@@ -742,9 +745,9 @@ fn an_uncleaned_plane_comes_out_unchanged() {
         assert_passes_through(&client, &spec, true);
     }
 
-    // A chroma pass that compensates motion takes it from a luma guide, so only the one without
-    // motion matches its pass engine.
-    let [_, chroma_without_motion] = specs(geometry, false, true);
+    // A chroma pass that compensates motion takes it from a luma guide, so only the fast one, which
+    // follows no motion, matches its pass engine.
+    let chroma_without_motion = fast_spec(geometry, false, true);
     assert_passes_through(&client, &chroma_without_motion, false);
 }
 
@@ -904,22 +907,28 @@ fn push_from_matches_push_and_uploads_luma_first_when_a_pass_needs_it() {
     let geometry = geometry(ChromaLayout::Yuv420);
     let cases = [(true, true), (true, false), (false, true)];
 
+    // nl4d and HQ nlmeans always track motion, so their camera model fit asks for luma first.
+    let mut checks = Vec::new();
     for (luma, chroma) in cases {
-        for spec in specs(geometry, luma, chroma) {
-            let mut pushed = build(&client, &spec).expect("build");
-            let expected = drive(&mut pushed, &client, &clip, 0, true);
+        let tracked = specs(geometry, luma, chroma).map(|spec| (spec, true));
+        checks.extend(tracked);
 
-            let mut staged = build(&client, &spec).expect("build");
-            let (actual, requests) = drive_from(&mut staged, &client, &clip);
+        let fast = fast_spec(geometry, luma, chroma);
+        checks.push((fast, luma));
+    }
 
-            assert_eq!(actual, expected, "{spec:?}");
+    for (spec, luma_first) in checks {
+        let mut pushed = build(&client, &spec).expect("build");
+        let expected = drive(&mut pushed, &client, &clip, 0, true);
 
-            // An nl4d pass always tracks motion, so its camera model fit asks for luma first.
-            let luma_first = luma || spec.is_nl4d();
-            let order = if luma_first { [0..1, 1..3] } else { [1..3, 0..1] };
-            for frame_requests in requests {
-                assert_eq!(frame_requests, order, "{spec:?}");
-            }
+        let mut staged = build(&client, &spec).expect("build");
+        let (actual, requests) = drive_from(&mut staged, &client, &clip);
+
+        assert_eq!(actual, expected, "{spec:?}");
+
+        let order = if luma_first { [0..1, 1..3] } else { [1..3, 0..1] };
+        for frame_requests in requests {
+            assert_eq!(frame_requests, order, "{spec:?}");
         }
     }
 }

@@ -1,5 +1,6 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::nlmeans::params::sigma_eff;
 use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -27,7 +28,6 @@ fn auto_params_k0() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams {
             auto_strength: true,
             noise_floor: true,
@@ -38,12 +38,25 @@ fn auto_params_k0() -> NlmParams {
     }
 }
 
-/// A frame whose top half carries `sigma_a` noise and whose bottom half carries `sigma_b`, both at
-/// the same base level.
+/// [auto_params_k0] on the chroma planes, whose derived values follow the median and low chains.
+///
+/// A luma front takes its derived values from the scene reading instead.
+fn chroma_params_k0() -> NlmParams {
+    NlmParams {
+        channels: ChannelMode::Chroma,
+        ..auto_params_k0()
+    }
+}
+
+/// The channels of a [chroma_params_k0] frame.
+const CHROMA_CHANNELS: u32 = 2;
+
+/// A chroma frame whose top half carries `sigma_a` noise and whose bottom half carries `sigma_b`,
+/// both at the same base level.
 fn block_heterogeneous_frame(width: u32, height: u32, base: f32, sigma_a: f32, sigma_b: f32) -> Vec<f32> {
-    let top = make_noisy_gaussian_frame(width, height, 1, base, &[sigma_a]);
-    let bottom = make_noisy_gaussian_frame(width, height, 1, base, &[sigma_b]);
-    let row_len = width as usize;
+    let top = make_noisy_gaussian_frame(width, height, CHROMA_CHANNELS, base, &[sigma_a]);
+    let bottom = make_noisy_gaussian_frame(width, height, CHROMA_CHANNELS, base, &[sigma_b]);
+    let row_len = (width * CHROMA_CHANNELS) as usize;
     let half = (height / 2) as usize;
     let mut frame = top;
     for row in half..height as usize {
@@ -54,7 +67,7 @@ fn block_heterogeneous_frame(width: u32, height: u32, base: f32, sigma_a: f32, s
     frame
 }
 
-/// Uniform noise puts the block p25 close to the frame mean, so the low chain stays close to the
+/// Uniform chroma noise puts the block p25 close to the frame mean, so the low chain stays close to the
 /// median chain and `noise_offset` close to the median-based offset.
 #[test]
 fn uniform_noise_low_chain_matches_median_chain() {
@@ -62,18 +75,20 @@ fn uniform_noise_low_chain_matches_median_chain() {
     let width = 256;
     let height = 256;
     let sigma = 8.0 / 255.0;
-    let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[sigma]);
+    let frame = make_noisy_gaussian_frame(width, height, CHROMA_CHANNELS, 0.5, &[sigma]);
 
-    let params = auto_params_k0();
+    let params = chroma_params_k0();
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
     denoiser.push_frame(&frame);
     // The flush runs the pass the noise look-ahead holds back, and leaves its fold in place.
     denoiser.flush(|_| {}).unwrap();
 
     let folded = snapshot(&denoiser);
-    let median = first_channel(folded.median).expect("the flush pass folds");
+    let medians = folded.median.expect("the flush pass folds");
+    let median = medians[0];
     let low = first_channel(folded.low).expect("the flush pass folds");
     let noise_offset = folded.derived.noise_offset;
+    let chroma_medians = &medians[..CHROMA_CHANNELS as usize];
 
     let relative_error = (low - median).abs() / median;
     assert!(
@@ -81,7 +96,7 @@ fn uniform_noise_low_chain_matches_median_chain() {
         "uniform noise: low chain {low} should sit close to median chain {median} (rel err {relative_error:.3})"
     );
 
-    let expected_offset = denoiser.params.noise_offset_with(Some(&[median]));
+    let expected_offset = denoiser.params.noise_offset_with(Some(chroma_medians));
     let offset_relative_error = (noise_offset - expected_offset).abs() / expected_offset;
     assert!(
         offset_relative_error <= 0.3,
@@ -90,7 +105,7 @@ fn uniform_noise_low_chain_matches_median_chain() {
     );
 }
 
-/// Half the frame sits at a low sigma and half at a much higher one, so the low chain reads below
+/// Half the chroma frame sits at a low sigma and half at a much higher one, so the low chain reads below
 /// the median chain.
 #[test]
 fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
@@ -101,24 +116,26 @@ fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
     let sigma_b = 20.0 / 255.0;
     let frame = block_heterogeneous_frame(width, height, 0.5, sigma_a, sigma_b);
 
-    let params = auto_params_k0();
+    let params = chroma_params_k0();
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
     denoiser.push_frame(&frame);
     // The flush runs the pass the noise look-ahead holds back, and leaves its fold in place.
     denoiser.flush(|_| {}).unwrap();
 
     let folded = snapshot(&denoiser);
-    let median = first_channel(folded.median).expect("the flush pass folds");
+    let medians = folded.median.expect("the flush pass folds");
+    let median = medians[0];
     let low = first_channel(folded.low).expect("the flush pass folds");
     let noise_offset = folded.derived.noise_offset;
     let h2_inv_norm = folded.derived.h2_inv_norm;
+    let chroma_medians = &medians[..CHROMA_CHANNELS as usize];
 
     assert!(
         low < median,
         "block-heterogeneous noise: low chain {low} should read below median chain {median}"
     );
 
-    let expected_median_offset = denoiser.params.noise_offset_with(Some(&[median]));
+    let expected_median_offset = denoiser.params.noise_offset_with(Some(chroma_medians));
     assert!(
         noise_offset < expected_median_offset,
         "noise_offset {noise_offset} should track the low chain strictly below the median-based offset {expected_median_offset}"
@@ -126,7 +143,8 @@ fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
 
     // The fold scales a host coefficient by the folded sigma, so it matches the host formula to
     // within rounding rather than bit for bit.
-    let expected_h2 = denoiser.params.h2_inv_norm_with(Some(median));
+    let effective_sigma = sigma_eff(chroma_medians, ChannelMode::Chroma);
+    let expected_h2 = denoiser.params.h2_inv_norm_with(Some(effective_sigma));
     let h2_gap = relative_gap(h2_inv_norm, expected_h2);
     assert!(
         h2_gap <= MAX_RELATIVE,

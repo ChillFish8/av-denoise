@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::noise::measured_noise_shape;
+use super::noise::{measured_noise_shape, runs_motion_pass};
 use super::{lookahead_depth_for, lookahead_frames, motion_pass_sizes};
 pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
@@ -101,8 +101,7 @@ pub(crate) fn front_buffer_sizes(
         buffers.extend(reading_buffers);
     }
 
-    let motion_active = params.motion_compensation.is_active() && params.temporal_radius > 0;
-    if !motion_active {
+    if !runs_motion_pass(params) {
         return FrontSizes { buffers };
     }
 

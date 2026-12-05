@@ -53,7 +53,7 @@ impl NlmDenoiser {
         self.pyramid_reference.as_ref().unwrap_or(pyramid_input)
     }
 
-    /// Gathers the window's fields from the shared motion pass, when motion compensation is on.
+    /// Gathers the window's fields from the shared motion pass, when the front compensates motion.
     pub(super) fn gather_window_fields(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
         if self.mc_ctx.is_none() {
             return Ok(());

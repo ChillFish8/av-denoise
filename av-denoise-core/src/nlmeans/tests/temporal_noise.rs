@@ -10,6 +10,7 @@ use crate::noise::{
     BLOCK_TEXTURE_LANE,
     IMMERKAER_LANES,
     NoiseCtx,
+    StillField,
     TEMPORAL_NOISE_BLOCK,
     TemporalStatsCtx,
     aggregate_temporal_noise_stats,
@@ -46,6 +47,7 @@ fn run_temporal_stats(width: u32, height: u32, channels: u32, previous: &[f32], 
     let stats_fill_bytes = f32::as_bytes(&stats_fill);
     let stats_buf = client.create_from_slice(stats_fill_bytes);
 
+    let still = StillField::new(&client);
     let ctx = TemporalStatsCtx {
         width,
         height,
@@ -56,7 +58,7 @@ fn run_temporal_stats(width: u32, height: u32, channels: u32, previous: &[f32], 
         input_buf: &input_buf,
         stats_buf: &stats_buf,
         align,
-        motion: None,
+        motion: still.motion(),
     };
     run_temporal_noise_stats(&client, &ctx).expect("temporal noise stats dispatch failed");
 
@@ -474,7 +476,6 @@ fn hq_temporal_folds_correlated_grain_above_immerkaer_alone() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams {
             auto_strength: true,
             noise_floor: true,
@@ -569,7 +570,7 @@ const PAN_FRAMES: usize = lookahead_frames(2) as usize + 4;
 const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
 
-fn hq_reading_params(motion_compensation: MotionCompensationMode) -> NlmParams {
+fn hq_reading_params() -> NlmParams {
     NlmParams {
         temporal_radius: 2,
         search_radius: 2,
@@ -578,7 +579,6 @@ fn hq_reading_params(motion_compensation: MotionCompensationMode) -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq: Some(HqParams::default()),
     }
 }
@@ -586,8 +586,7 @@ fn hq_reading_params(motion_compensation: MotionCompensationMode) -> NlmParams {
 #[test]
 fn pan_reading_tracks_true_noise_nlmeans_hq() {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let motion_compensation = MotionCompensationMode::Pass;
-    let params = hq_reading_params(motion_compensation);
+    let params = hq_reading_params();
     let client = make_client();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
 
@@ -604,8 +603,7 @@ fn pan_reading_tracks_true_noise_nlmeans_hq() {
 fn copies_at_either_end_record_nothing() {
     const PUSHES: usize = 6;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PUSHES, PAN_SIGMA, PAN_SEED);
-    let motion_compensation = MotionCompensationMode::Pass;
-    let params = hq_reading_params(motion_compensation);
+    let params = hq_reading_params();
     let client = make_client();
     let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
 

@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 
 use super::helpers::{correlated_noisy_frame, noisy_field_over};
 use crate::engine::{DevicePlane, SampleFormat};
-use crate::motion::{MotionCompensationMode, PairModelProducer, SharedMotion};
+use crate::motion::{PairModelProducer, SharedMotion};
 use crate::tune::tests::fixtures::upload;
 
 /// Model ring slots, enough for every test front's look-ahead and window.
@@ -23,9 +23,8 @@ pub(crate) struct ModelFitter {
 }
 
 impl ModelFitter {
-    pub(crate) fn new(client: &Client, width: u32, height: u32, mode: MotionCompensationMode) -> Self {
-        let built = PairModelProducer::new(client, width, height, &mode, SampleFormat::F32, RING_DEPTH);
-        let producer = built.expect("a searching mode builds a producer");
+    pub(crate) fn new(client: &Client, width: u32, height: u32) -> Self {
+        let producer = PairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH);
 
         Self {
             client: client.clone(),

@@ -162,8 +162,7 @@ fn assert_tracks_pan_sigma(params: Nl4dParams, label: &str) {
 /// The folded sigma after a stream fed with its camera models fitted alongside, when `seeded`.
 fn seeded_pan_sigma(params: Nl4dParams, frames: &[Vec<f32>], seeded: bool) -> f32 {
     let client = make_client();
-    let mode = params.nlm.motion_compensation;
-    let mut fitter = ModelFitter::new(&client, PAN_WIDTH, PAN_HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, PAN_WIDTH, PAN_HEIGHT);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
     if seeded {

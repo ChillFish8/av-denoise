@@ -26,6 +26,7 @@ use super::spatial::{
 use super::state::{BLOCK_FIELDS, NoiseState, block_count, cube_count, spectrum_lanes};
 use super::temporal::{
     StatsMotion,
+    StillField,
     TemporalStatsCtx,
     run_temporal_noise_stats,
     temporal_stats_slot_len,
@@ -36,17 +37,12 @@ use super::temporal::{
 use crate::tune::gpu::bind;
 
 impl NoiseState {
-    /// Queues the Immerkær estimate, the band rms and the temporal statistics for the frame in
-    /// `slot` of `input`.
+    /// Queues the Immerkær estimate and the band rms for the frame in `slot` of `input`, and
+    /// zeroes its temporal statistics.
     ///
-    /// `previous` is the slot the residual is taken against. `None`, for a stream's first frame,
-    /// zeroes the record. A state that holds fixed values queues nothing.
-    pub(crate) fn queue_stats(
-        &self,
-        input: &Handle,
-        slot: u32,
-        previous: Option<u32>,
-    ) -> Result<(), anyhow::Error> {
+    /// It reads a frame with no neighbour to difference against. A state that holds fixed values
+    /// queues nothing.
+    pub(crate) fn queue_lone_stats(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
         let Some(measurement) = self.measurement.as_ref() else {
             return Ok(());
         };
@@ -59,20 +55,17 @@ impl NoiseState {
         };
 
         let shape = self.shape;
-        let Some(slot_prev) = previous else {
-            zero_temporal_stats_slot(
-                &self.client,
-                stats_buf,
-                shape.width,
-                shape.height,
-                shape.channels,
-                slot,
-                shape.align,
-            );
-            return Ok(());
-        };
+        zero_temporal_stats_slot(
+            &self.client,
+            stats_buf,
+            shape.width,
+            shape.height,
+            shape.channels,
+            slot,
+            shape.align,
+        );
 
-        self.queue_temporal_stats(input, stats_buf, slot, slot_prev, None)
+        Ok(())
     }
 
     /// Queues the Immerkær estimate and the band rms for the frame in `slot` of `input`.
@@ -157,6 +150,22 @@ impl NoiseState {
         passes + 2
     }
 
+    /// Queues the stats of the frame in `slot` of `input` against the frame in `previous`, with no
+    /// motion between the two.
+    pub(crate) fn queue_still_stats(
+        &self,
+        input: &Handle,
+        slot: u32,
+        previous: u32,
+    ) -> Result<(), anyhow::Error> {
+        self.queue_spatial_stats(input, slot)?;
+
+        let still = StillField::new(&self.client);
+        let motion = still.motion();
+
+        self.queue_compensated_stats(input, slot, previous, motion)
+    }
+
     /// Queues the temporal statistics of `slot` against `neighbour` shifted along `motion`.
     ///
     /// It overwrites the records of `slot` and runs no Immerkær pass. A state that holds fixed
@@ -176,7 +185,7 @@ impl NoiseState {
             return Ok(());
         };
 
-        self.queue_temporal_stats(input, stats_buf, slot, neighbour, Some(motion))
+        self.queue_temporal_stats(input, stats_buf, slot, neighbour, motion)
     }
 
     /// Clears the temporal statistics of `slot` when word `cut_word` of `pair_stats` flags the pair
@@ -213,7 +222,7 @@ impl NoiseState {
         stats_buf: &Handle,
         slot: u32,
         slot_prev: u32,
-        motion: Option<StatsMotion<'_>>,
+        motion: StatsMotion<'_>,
     ) -> Result<(), anyhow::Error> {
         let shape = self.shape;
         let stats_ctx = TemporalStatsCtx {

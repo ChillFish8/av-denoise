@@ -3,7 +3,6 @@ use av_denoise::{
     ChromaSiting,
     DenoisingMode,
     Depth,
-    MotionCompensationMode,
     Nl4dOptions,
     NlmeansVariant,
     PrefilterMode,
@@ -874,67 +873,6 @@ fn explicit_variant_overrides_the_preset() {
         "got {:?}",
         opts.algorithm
     );
-}
-
-// --- motion_compensation ---
-
-#[test]
-fn motion_compensation_defaults_to_false() {
-    let raw = RawParams::default();
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
-
-    match opts.algorithm {
-        av_denoise::Algorithm::NlmeansHq(hq) => {
-            assert!(matches!(hq.nlm.motion_compensation, MotionCompensationMode::None));
-        },
-        other => panic!("expected NlmeansHq algorithm, got {other:?}"),
-    }
-}
-
-#[test]
-fn motion_compensation_true_turns_it_on() {
-    let raw = RawParams {
-        motion_compensation: Some(true),
-        ..RawParams::default()
-    };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
-
-    match opts.algorithm {
-        av_denoise::Algorithm::NlmeansHq(hq) => {
-            assert_eq!(hq.nlm.motion_compensation, MotionCompensationMode::Pass);
-        },
-        other => panic!("expected NlmeansHq algorithm, got {other:?}"),
-    }
-}
-
-#[test]
-fn motion_compensation_false_stays_off() {
-    let raw = RawParams {
-        motion_compensation: Some(false),
-        ..RawParams::default()
-    };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
-
-    match opts.algorithm {
-        av_denoise::Algorithm::NlmeansHq(hq) => {
-            assert!(matches!(hq.nlm.motion_compensation, MotionCompensationMode::None));
-        },
-        other => panic!("expected NlmeansHq algorithm, got {other:?}"),
-    }
-}
-
-#[test]
-fn motion_compensation_is_rejected_for_nl4d() {
-    let raw = RawParams {
-        motion_compensation: Some(true),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.to_lowercase().contains("motion_compensation"), "got {err}");
-    assert!(err.to_lowercase().contains("nl4d"), "got {err}");
 }
 
 #[test]

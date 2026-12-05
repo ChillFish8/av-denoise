@@ -38,7 +38,7 @@ impl NlmDenoiser {
     /// Reads every held frame up to stream frame `last` on a front on the motion pass, running the
     /// pass through `last` with the frames there are.
     ///
-    /// It does nothing without motion compensation, where each frame is read as it is pushed.
+    /// It does nothing on a front off the pass, which reads each frame as it is pushed.
     pub(super) fn read_pass_frames_through(&mut self, last: u32) -> Result<(), anyhow::Error> {
         if !self.groups_on_motion_pass() {
             return Ok(());
@@ -59,7 +59,7 @@ impl NlmDenoiser {
     fn read_pass_frames(&mut self, through: Option<u32>) -> Result<(), anyhow::Error> {
         let runs_own_pass = !self.reads_pass_fields();
         if let (Some(last), true) = (through, runs_own_pass) {
-            let last_centre = u64::from(last);
+            let last_centre = self.frame_pass().pass_frame(last);
             self.run_pass_through(last_centre)?;
         }
 
@@ -102,7 +102,7 @@ impl NlmDenoiser {
             .as_ref()
             .expect("only a front on the motion pass reads along it");
 
-        let centre = u64::from(frame);
+        let centre = pass.pass_frame(frame);
 
         pass.ran_centre(centre)
     }
@@ -119,7 +119,7 @@ impl NlmDenoiser {
         let slot = lookahead.slot(frame);
 
         let Some(neighbour) = neighbour else {
-            self.noise.queue_stats(&input, slot, None)?;
+            self.noise.queue_lone_stats(&input, slot)?;
             self.noise.queue_reading(slot)?;
             self.noise.queue_colour_cells(slot, frame)?;
             self.noise.record_reading(slot, frame);
@@ -167,17 +167,19 @@ impl NlmDenoiser {
             .frame_pass
             .as_ref()
             .expect("a front with a scene reading runs the motion pass");
-        let centre = u64::from(frame);
+        let centre = pass.pass_frame(frame);
         let (ring, centre_slot, held) = pass.held_lags(centre);
-        let pair_stats = held
-            .contains(&-1)
-            .then(|| pass.reading_pair_stats(centre, centre - 1));
 
+        // The stream's first frame has no frame before it, only the pass's copies of itself.
+        let follows_a_frame = frame > 0 && held.contains(&-1);
+        let pair_stats = follows_a_frame.then(|| pass.reading_pair_stats(centre, centre - 1));
+
+        let stream_frame = u64::from(frame);
         scene.queue_frame(
             &self.client,
             ring,
             centre_slot,
-            centre,
+            stream_frame,
             &held,
             pair_stats.as_ref(),
         )
@@ -207,8 +209,8 @@ impl NlmDenoiser {
             .frame_pass
             .as_mut()
             .expect("only a front on the motion pass reads along it");
-        let centre = u64::from(frame);
-        let neighbour = u64::from(neighbour);
+        let centre = pass.pass_frame(frame);
+        let neighbour = pass.pass_frame(neighbour);
         pass.gather_reading(&client, centre, neighbour)?;
         let pair_stats = pass.reading_pair_stats(centre, neighbour);
 

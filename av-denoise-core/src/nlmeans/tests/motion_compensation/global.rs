@@ -11,7 +11,6 @@ use crate::engine::{
     PassSpec,
     SampleFormat,
 };
-use crate::motion::MotionCompensationMode;
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
@@ -52,7 +51,6 @@ fn hq_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::default()),
     }
 }
@@ -79,8 +77,7 @@ fn run_front(
     flush: bool,
 ) -> (NlmDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
-    let mode = params.motion_compensation;
-    let mut fitter = ModelFitter::new(&client, shape.width, shape.height, mode);
+    let mut fitter = ModelFitter::new(&client, shape.width, shape.height);
     let mut denoiser = NlmDenoiser::new(&client, params, shape.width, shape.height);
     if seeded {
         let motion = fitter.motion();
@@ -246,7 +243,6 @@ fn models_do_not_leak_across_reset() {
     let geometry = gray_geometry();
     let hq_options = NlmeansHqOptions {
         nlm: NlmeansOptions {
-            motion_compensation: MotionCompensationMode::Pass,
             mode: DenoisingMode::Temporal { radius: RADIUS },
             ..NlmeansOptions::default()
         },

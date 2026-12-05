@@ -7,20 +7,19 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channel
 
 /// Matches `noise::TEMPORAL_NOISE_BLOCK`.
 const TEMPORAL_BLOCK: u32 = 16;
-/// The motion grid step of the compensated rows.
+/// The motion grid step of every row.
 const MOTION_STEP: u32 = 8;
-/// The whole-pixel vector every motion block of the compensated rows holds.
+/// The whole-pixel vector every motion block holds.
 const MOTION_VECTOR: [i32; 2] = [3, -2];
 
 /// The temporal-residual noise-stats kernel over two 1080p ring slots.
 ///
-/// It diffs the slots and reduces every `16 × 16` block into its stats record. `chroma` and
-/// `compensated` pick which of the kernel's compiled variants this row times. The compensated rows
-/// follow a uniform [MOTION_VECTOR] field on a [MOTION_STEP] grid.
+/// It diffs the slots and reduces every `16 × 16` block into its stats record. `chroma` picks which
+/// of the kernel's compiled variants this row times. Every row follows a uniform [MOTION_VECTOR]
+/// field on a [MOTION_STEP] grid.
 pub struct TemporalNoiseStatsBench {
     pub client: Client,
     pub chroma: bool,
-    pub compensated: bool,
 }
 
 #[derive(Clone)]
@@ -132,7 +131,6 @@ impl Benchmark for TemporalNoiseStatsBench {
                 HEIGHT,
                 channels,
                 TEMPORAL_BLOCK,
-                self.compensated,
                 MOTION_STEP,
                 mv_blocks_x,
                 mv_blocks_y,
@@ -144,8 +142,7 @@ impl Benchmark for TemporalNoiseStatsBench {
 
     fn name(&self) -> String {
         let plane = if self.chroma { "chroma" } else { "luma" };
-        let motion = if self.compensated { "_compensated" } else { "" };
-        format!("temporal_noise_stats_1080p_{plane}{motion}")
+        format!("temporal_noise_stats_1080p_{plane}_compensated")
     }
 
     fn sync(&self) {

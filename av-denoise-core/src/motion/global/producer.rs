@@ -16,14 +16,7 @@ use crate::engine::align::StorageAlign;
 use crate::engine::{BufferSize, DevicePlane, IngestTarget, SampleFormat, ingest};
 use crate::motion::kernels::{mc_block_means, mc_box_rows, mc_high_pass_cols, mc_model_identity};
 use crate::motion::pyramid::{pyramid_pixels_per_frame, pyramid_slot_byte_offset, run_pyramid_downscale};
-use crate::motion::{
-    MAX_PYRAMID_LEVELS,
-    MatchTargets,
-    MotionCompensationMode,
-    MotionCtx,
-    RingRole,
-    run_block_search,
-};
+use crate::motion::{MAX_PYRAMID_LEVELS, MatchTargets, MotionCtx, RingRole, run_block_search};
 use crate::nlmeans::ChannelMode;
 use crate::tune::gpu::bind;
 
@@ -163,20 +156,7 @@ pub struct PairModelProducer {
 
 impl PairModelProducer {
     /// A producer fitting `luma_width` by `luma_height` frames into a ring `depth` slots deep.
-    ///
-    /// It is `None` when `mode` compensates no motion.
-    pub fn new(
-        client: &Client,
-        luma_width: u32,
-        luma_height: u32,
-        mode: &MotionCompensationMode,
-        input: SampleFormat,
-        depth: u32,
-    ) -> Option<Self> {
-        if !mode.is_active() {
-            return None;
-        }
-
+    pub fn new(client: &Client, luma_width: u32, luma_height: u32, input: SampleFormat, depth: u32) -> Self {
         let align = StorageAlign::from_client(client);
         let ctx = refit_ctx(luma_width, luma_height, align);
         let deep_ctx = acquisition_ctx(luma_width, luma_height, align);
@@ -207,7 +187,7 @@ impl PairModelProducer {
         let ring = ModelRing::new(client, depth);
         let scratch = FitScratch::new(client, blocks);
 
-        Some(Self {
+        Self {
             client: client.clone(),
             ctx,
             deep_ctx,
@@ -226,7 +206,7 @@ impl PairModelProducer {
             luma_rows,
             plane_placeholder,
             run: None,
-        })
+        }
     }
 
     pub fn ring(&self) -> &ModelRing {
@@ -464,13 +444,8 @@ pub(crate) fn producer_buffer_sizes(
     client: &Client,
     luma_width: u32,
     luma_height: u32,
-    mode: &MotionCompensationMode,
     depth: u32,
 ) -> Vec<BufferSize> {
-    if !mode.is_active() {
-        return Vec::new();
-    }
-
     let align = StorageAlign::from_client(client);
     let ctx = acquisition_ctx(luma_width, luma_height, align);
 

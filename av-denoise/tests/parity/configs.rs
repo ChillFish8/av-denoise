@@ -5,7 +5,6 @@ use av_denoise::{
     DenoisingMode,
     Depth,
     FrameLayout,
-    MotionCompensationMode,
     Nl4dOptions,
     NlmeansHqOptions,
     NlmeansOptions,
@@ -95,14 +94,7 @@ pub fn all() -> Vec<ParityConfig> {
     let yuv444_12 = layout(Subsampling::Yuv444, Depth::Twelve);
     let odd_420_8 = sized_layout(161, 127, Subsampling::Yuv420, Depth::Eight);
     let wide = DenoisingMode::Temporal { radius: 3 };
-    let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::Pass,
-        ..NlmeansOptions::default()
-    };
-    let hq_compensated_options = NlmeansHqOptions {
-        nlm: compensated,
-        ..NlmeansHqOptions::default()
-    };
+    let hq_compensated_options = NlmeansHqOptions::default();
     let hq_compensated = Algorithm::NlmeansHq(hq_compensated_options);
     let nlm_fast_spatial_8 = config(
         "nlm_fast_spatial_8",

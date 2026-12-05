@@ -24,20 +24,10 @@ pub fn unpack_plane_into(dst: &mut [u8], stride: usize, width_bytes: usize, heig
     }
 }
 
-/// The `behind + 1 + ahead` source indices around an output frame, clamped to `0..=last_frame`.
-///
-/// Under repeated edges, frame requests and window builds both call this, so the two always agree on
-/// which frames a window pulls in.
-pub fn window_indices(output_index: usize, behind: usize, ahead: usize, last_frame: usize) -> Vec<usize> {
-    (0..=behind + ahead)
-        .map(|i| (output_index + i).saturating_sub(behind).min(last_frame))
-        .collect()
-}
-
-/// The source frame range around an output frame under shifted edges.
+/// The source frame range around an output frame.
 ///
 /// The range is cut short at either end of the clip rather than repeating a boundary frame.
-pub fn shifted_window_range(
+pub fn clipped_window_range(
     output_index: usize,
     behind: usize,
     ahead: usize,

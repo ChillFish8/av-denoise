@@ -1,13 +1,6 @@
-use super::reseed::{reseed_shifted, shifted_output_count, test_plane_options, window_of_span};
+use super::reseed::{clipped_output_count, reseed_clipped, test_plane_options, window_of_span};
 use super::*;
-use crate::{
-    MotionCompensationMode,
-    Nl4dOptions,
-    NlmeansHqOptions,
-    NlmeansOptions,
-    Preset,
-    nlmeans_temporal_radius_for,
-};
+use crate::{Nl4dOptions, NlmeansHqOptions, Preset, nlmeans_temporal_radius_for};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 192;
@@ -199,8 +192,8 @@ fn nl4d_reseed_window_matches_streaming_on_a_fast_pan() {
         assert_eq!(streamed.len(), FRAMES, "{name}");
 
         for target in [FRAMES / 2, 0, FRAMES - 1] {
-            let got = reseed_shifted(&mut denoiser, &frames, target);
-            let expected_len = shifted_output_count(&denoiser, FRAMES, target);
+            let got = reseed_clipped(&mut denoiser, &frames, target);
+            let expected_len = clipped_output_count(&denoiser, FRAMES, target);
             assert_eq!(got.len(), expected_len, "{name} k={target}");
 
             for (offset, planes) in got.iter().enumerate() {
@@ -248,14 +241,7 @@ fn nl4d_reseed_matches_streaming_on_a_pan() {
 /// Mid-clip only, since a repeated-edge window at the clip's ends reads the noise of its copies.
 #[test]
 fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
-    let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::Pass,
-        ..NlmeansOptions::default()
-    };
-    let hq = NlmeansHqOptions {
-        nlm: compensated,
-        ..NlmeansHqOptions::default()
-    };
+    let hq = NlmeansHqOptions::default();
     let options = PlaneOptions {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(2)
@@ -283,14 +269,7 @@ fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
 #[test]
 fn slow_preset_reseed_equals_streaming() {
     let temporal_radius = nlmeans_temporal_radius_for(Preset::Slow);
-    let motion = MotionCompensationMode::Pass;
-    let hq = NlmeansHqOptions {
-        nlm: NlmeansOptions {
-            motion_compensation: motion,
-            ..NlmeansOptions::default()
-        },
-        ..NlmeansHqOptions::default()
-    };
+    let hq = NlmeansHqOptions::default();
     let options = PlaneOptions {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(temporal_radius)

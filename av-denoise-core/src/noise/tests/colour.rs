@@ -750,7 +750,7 @@ fn pool_frame(
     let ring = noisy_ring(client, shape.width, shape.height, luma, seed);
 
     queue_flat_means(client, blocks, geometry, codes, frame);
-    state.queue_stats(&ring, 1, Some(0)).expect("the stats queue");
+    state.queue_still_stats(&ring, 1, 0).expect("the stats queue");
     state
         .queue_colour_cells(1, frame)
         .expect("the frame's means are held");
@@ -909,7 +909,16 @@ fn greyscale_builds_no_colour_cells() {
         chroma: Some(pinned),
         geometry: geometry(ChromaLayout::Yuv420),
     };
-    let nlmeans = EngineSpec::Nlmeans {
+    let fast_options = NlmeansOptions {
+        mode: DenoisingMode::Temporal { radius: 1 },
+        ..NlmeansOptions::default()
+    };
+    let fast_nlmeans = EngineSpec::Nlmeans {
+        luma: Some(NlmeansAlgorithm::Fast(fast_options)),
+        chroma: Some(NlmeansAlgorithm::Fast(fast_options)),
+        geometry: geometry(ChromaLayout::Yuv420),
+    };
+    let hq_nlmeans_spec = EngineSpec::Nlmeans {
         luma: Some(hq_nlmeans()),
         chroma: Some(hq_nlmeans()),
         geometry: geometry(ChromaLayout::Yuv420),
@@ -918,6 +927,7 @@ fn greyscale_builds_no_colour_cells() {
     assert!(ColourBlocks::new(&client, geometry(ChromaLayout::Gray), 0).is_none());
     assert!(gray.colour_blocks(&client).is_none());
     assert!(fixed_sigma.colour_blocks(&client).is_none());
-    assert!(nlmeans.colour_blocks(&client).is_none());
+    assert!(fast_nlmeans.colour_blocks(&client).is_none());
+    assert!(hq_nlmeans_spec.colour_blocks(&client).is_some());
     assert!(colour.colour_blocks(&client).is_some());
 }

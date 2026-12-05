@@ -176,6 +176,11 @@ fn run_temporal(kernel: Kernel, width: u32, height: u32, channels: u32, ring: &[
     let stats_fill_bytes = f32::as_bytes(&stats_fill);
     let stats = client.create_from_slice(stats_fill_bytes);
 
+    // A field of one zero vector holds the frames still.
+    let zero_vector = [0i32; 2];
+    let zero_bytes = i32::as_bytes(&zero_vector);
+    let still_field = client.create_from_slice(zero_bytes);
+
     unsafe {
         let input_arg = BufferArg::from_raw_parts(input.clone(), ring.len());
         let stats_arg = BufferArg::from_raw_parts(stats.clone(), stats_len);
@@ -203,7 +208,7 @@ fn run_temporal(kernel: Kernel, width: u32, height: u32, channels: u32, ring: &[
                 channels as usize,
                 input_arg,
                 stats_arg,
-                BufferArg::from_raw_parts(input.clone(), 1),
+                BufferArg::from_raw_parts(still_field.clone(), zero_vector.len()),
                 1u32,
                 0u32,
                 0u32,
@@ -211,7 +216,6 @@ fn run_temporal(kernel: Kernel, width: u32, height: u32, channels: u32, ring: &[
                 height,
                 channels,
                 block,
-                false,
                 1u32,
                 1u32,
                 1u32,

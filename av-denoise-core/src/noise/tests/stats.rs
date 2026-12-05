@@ -138,6 +138,8 @@ fn upload_behind_decoys(client: &Client, grid: &MotionGrid) -> UploadedField {
 }
 
 /// Runs the stats kernel on `frames` and reads slot 1's records back.
+///
+/// Without a `motion` grid the kernel follows a field of zero vectors, which holds the frames still.
 fn run_stats(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
     let client = test_client();
     let frame_count = 2u32;
@@ -152,17 +154,16 @@ fn run_stats(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
     let stats_fill = vec![-7.0f32; stats_bytes / size_of::<f32>()];
     let stats_buf = upload(&client, &stats_fill);
 
-    let uploaded = motion.map(|grid| upload_behind_decoys(&client, grid));
-    let stats_motion = match (motion, uploaded.as_ref()) {
-        (Some(grid), Some(field)) => Some(StatsMotion {
-            mv_field: &field.handle,
-            mv_len: field.len,
-            mv_offset: field.offset,
-            step: grid.step,
-            blocks_x: grid.blocks_x,
-            blocks_y: grid.blocks_y,
-        }),
-        _ => None,
+    let still = MotionGrid::uniform(frames.width, frames.height, TEMPORAL_NOISE_BLOCK, [0, 0]);
+    let grid = motion.unwrap_or(&still);
+    let field = upload_behind_decoys(&client, grid);
+    let stats_motion = StatsMotion {
+        mv_field: &field.handle,
+        mv_len: field.len,
+        mv_offset: field.offset,
+        step: grid.step,
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
     };
 
     let ctx = TemporalStatsCtx {
@@ -344,7 +345,7 @@ fn compensated_stats_cancel_a_known_pan() {
 }
 
 #[test]
-fn zero_vector_compensated_stats_equal_raw_stats() {
+fn a_zero_field_reads_the_plain_frame_difference() {
     let (width, height) = (45u32, 29u32);
 
     for channels in [1u32, 2] {
@@ -357,20 +358,26 @@ fn zero_vector_compensated_stats_equal_raw_stats() {
             previous: ring[..frame_len].to_vec(),
             new: ring[frame_len..].to_vec(),
         };
-        let grid = MotionGrid::uniform(width, height, 8, [0, 0]);
-
-        let compensated = run_stats(&frames, Some(&grid));
-        let raw = run_stats(&frames, None);
-
-        let compensated_bits: Vec<u32> = compensated.iter().map(|value| value.to_bits()).collect();
-        let raw_bits: Vec<u32> = raw.iter().map(|value| value.to_bits()).collect();
-        assert_eq!(compensated_bits, raw_bits, "channels {channels}");
-
+        let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+        let sum_d2_lane = channels as usize;
         let moved_lane = 2 * channels as usize + BLOCK_MOVED_LANE as usize;
-        let record_len = frames.record_len();
-        let moved_flags = raw.chunks(record_len).map(|record| record[moved_lane]);
-        for moved in moved_flags {
-            assert_eq!(moved, 0.0);
+
+        let records = run_stats(&frames, None);
+
+        for block_y in 0..blocks_y {
+            for block_x in 0..blocks_x {
+                let record = frames.record(&records, block_x, block_y);
+                let label = format!("channels {channels}, block ({block_x}, {block_y})");
+                let expected = host_sum_d2(&frames, block_x, block_y, [0, 0]);
+                let sum_d2 = record[sum_d2_lane];
+                let relative_error = (sum_d2 - expected).abs() / expected;
+
+                assert!(
+                    relative_error <= 1e-4,
+                    "{label}: sum_d2 {sum_d2}, expected {expected}"
+                );
+                assert_eq!(record[moved_lane], 0.0, "{label}");
+            }
         }
     }
 }

@@ -36,7 +36,6 @@ fn machinery_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Pass,
         hq: Some(HqParams::with_sigma(4.0 / 255.0)),
     }
 }
@@ -45,7 +44,13 @@ fn machinery_params() -> NlmParams {
 /// window.
 fn push_translating_sequence(client: &Client) -> NlmDenoiser {
     let params = machinery_params();
-    let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
+    let denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
+
+    push_translating_frames(denoiser)
+}
+
+/// Pushes the translating frames into `denoiser`, returning it.
+fn push_translating_frames(mut denoiser: NlmDenoiser) -> NlmDenoiser {
     let total_frames = 2 * RADIUS + 1;
     for frame_index in 0..total_frames {
         let frame = translating_frame(SIZE, frame_index as i32);
@@ -161,11 +166,15 @@ fn submit_machinery_at_the_last_slot_lists_every_earlier_slot() {
 
 /// From centre 0 the neighbour at logical `2 * RADIUS` sits `2 * RADIUS` pixels to the right.
 ///
-/// It is the last neighbour submitted, so it lands at field index `2 * RADIUS - 1`.
+/// It is the last neighbour submitted, so it lands at field index `2 * RADIUS - 1`. Only a stream
+/// with shifted edges runs a window off its centre.
 #[test]
 fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
     let client = make_client();
-    let mut denoiser = push_translating_sequence(&client);
+    let params = machinery_params();
+    let mut shifted = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    shifted.set_shifted_edges(true);
+    let mut denoiser = push_translating_frames(shifted);
     let far = 2 * RADIUS;
 
     let view = denoiser

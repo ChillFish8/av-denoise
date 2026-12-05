@@ -64,7 +64,6 @@ fn bilateral_uniform_image_passthrough() {
             sigma_s: 1.0,
             sigma_r: 0.1,
         },
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -95,7 +94,6 @@ fn bilateral_noisy_image_finite() {
             sigma_s: 2.0,
             sigma_r: 0.05,
         },
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -121,7 +119,6 @@ fn nlm_spatial_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::NlmSpatial { strength_scale: 1.0 },
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     }
 }

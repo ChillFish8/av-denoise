@@ -167,7 +167,6 @@ What `--preset` fills in:
 | `--temporal-radius <N>` | How many neighbouring frames to use on each side. `0` cleans each frame on its own. This is the strongest lever in the tool.                                                                                       | from `--preset`                                                                                                                  |
 | `--hq-sigma-scale <f>`  | Nudges the measured noise level. Raise it when the result still looks noisy, lower it when texture is going. Move in steps of 0.1. `--luma-hq-sigma-scale` and `--chroma-hq-sigma-scale` replace it for one plane. | `1.0`                                                                                                                            |
 | `--strength <f>`        | How hard to filter. Under `hq` this multiplies the measured noise level, and its default is calibrated per plane and per radius. `--luma-strength` and `--chroma-strength` override one plane.                     | calibrated                                                                                                                       |
-| `--motion-compensation` | Tracks where blocks moved, so a deep window lines frames up instead of smearing them. Usually worth it on live action, often not on anime.                                                                         | off                                                                                                                              |
 | `--prefilter <mode>`    | Compares patches against a cleaned reference instead of the noisy input. `nlm[:<scale>]` or `bilateral:<sigma_s>,<sigma_r>`. Costs one extra GPU pass per frame.                                                   | `none`                                                                                                                           |
 
 <details>
@@ -394,14 +393,6 @@ av-denoise nlmeans --hq-sigma-scale 0.9 --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-**Live action with real movement.** Motion compensation keeps the temporal window finding usable
-matches instead of smearing. Anime is often better off without it.
-
-```bash
-av-denoise nlmeans --motion-compensation --input noisy.mkv \
-  | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
-```
-
 **Brightness only, for speed.** Both planes are cleaned by default. Narrow to luma when the colour
 is already clean, and you want the time back.
 
@@ -464,16 +455,14 @@ av-denoise nlmeans \
     | ffmpeg -hide_banner -loglevel info -y -f yuv4mpegpipe -i - -c:v ffv1 ./output.mkv
 ```
 
-**Y/UV Denoise - Vulkan - On GPU 0 - Temporal (radius=2) + Motion Compensation - Anime / Heavy Motion**
+**Y/UV Denoise - Vulkan - On GPU 0 - Temporal (radius=2) - Anime / Heavy Motion**
 ```bash
 av-denoise nlmeans \
-  --preset veryfast \
+  --variant hq \
   --accelerators vulkan \
   --device discrete:0 \
   --channel-mode luma,chroma \
   --temporal-radius 2 \
-  --motion-compensation \
-  --strength 1.5 \
   --input ./anime.mkv \
     | ffmpeg -hide_banner -loglevel info -y -f yuv4mpegpipe -i - -c:v ffv1 ./output.mkv
 ```

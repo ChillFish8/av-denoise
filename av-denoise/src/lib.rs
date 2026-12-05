@@ -33,7 +33,6 @@ pub use av_denoise_core::{
     GrainTable,
     HqParams,
     KERNEL_HASH,
-    MotionCompensationMode,
     Nl4dOptions,
     NlmTuning,
     NlmeansAlgorithm,
