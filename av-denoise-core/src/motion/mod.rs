@@ -8,6 +8,8 @@ mod escalate;
 mod global;
 pub(crate) mod kernels;
 mod luma_ring;
+#[expect(dead_code, reason = "the pass has no caller yet")]
+pub(crate) mod pass;
 mod pyramid;
 mod search;
 pub(crate) mod truemotion;
