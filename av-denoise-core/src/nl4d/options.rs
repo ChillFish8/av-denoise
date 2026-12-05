@@ -19,9 +19,6 @@ pub struct Nl4dOptions {
     ///
     /// It does nothing when `sigma` is set, because the estimator never runs.
     pub sigma_scale: f32,
-    /// A multiplier on how much extra SAD a block tolerates before its confidence falls. Defaults
-    /// to 1.0.
-    pub thsad_scale: f32,
     /// Half-width of the spatial candidate window in the centre frame, in `1..=16`. Defaults to 9.
     pub spatial_radius: u32,
     /// Hard-threshold multiplier on the propagated coefficient sigma.
@@ -45,8 +42,6 @@ pub struct Nl4dOptions {
     /// Defaults to 2.0, and `0.0` is uniform aggregation. See
     /// [Nl4dParams::kaiser_beta](crate::nl4d::Nl4dParams::kaiser_beta).
     pub kaiser_beta: f32,
-    /// See [Nl4dParams::field_lambda](crate::nl4d::Nl4dParams::field_lambda).
-    pub field_lambda: f32,
     /// See [Nl4dParams::noise_map](crate::nl4d::Nl4dParams::noise_map).
     pub noise_map: bool,
     /// See [Nl4dParams::frame_spectrum](crate::nl4d::Nl4dParams::frame_spectrum).
@@ -75,14 +70,12 @@ impl Default for Nl4dOptions {
             motion: MotionSearch::default(),
             sigma: hq.sigma_override,
             sigma_scale: hq.sigma_scale,
-            thsad_scale: hq.thsad_scale,
             spatial_radius: defaults.spatial_radius,
             // Resolved per plane at construction, once the plane is known.
             lambda_ht: None,
             lambda_ht_scale: 1.0,
             c_min: defaults.c_min,
             kaiser_beta: defaults.kaiser_beta,
-            field_lambda: defaults.field_lambda,
             noise_map: defaults.noise_map,
             frame_spectrum: defaults.frame_spectrum,
             texture_guard: defaults.texture_guard,
@@ -141,7 +134,6 @@ fn hq_params(options: &Nl4dOptions) -> HqParams {
     HqParams {
         sigma_override: options.sigma,
         sigma_scale: options.sigma_scale,
-        thsad_scale: options.thsad_scale,
         temporal_confidence: true,
         ..HqParams::default()
     }
@@ -178,7 +170,6 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         lambda_ht,
         c_min: options.c_min,
         kaiser_beta: options.kaiser_beta,
-        field_lambda: options.field_lambda,
         noise_map: options.noise_map,
         frame_spectrum: options.frame_spectrum,
         texture_guard: options.texture_guard,

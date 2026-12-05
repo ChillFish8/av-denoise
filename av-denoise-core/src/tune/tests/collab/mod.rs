@@ -9,7 +9,7 @@ use crate::collab::geometry::refs_along;
 use crate::collab::{PATCH_SIZE, STEP, needs_warp_uniform_search};
 use crate::nlmeans::ChannelMode;
 use crate::tune::gpu::{read_f32, sync};
-use crate::tune::sites::{Centre, CollabVariant, NeighbourWalk, Walk, tile_height, tile_width};
+use crate::tune::sites::{Centre, CollabVariant, Walk, tile_height, tile_width};
 use crate::tune::{
     DeviceLimits,
     PriorityTable,
@@ -42,24 +42,21 @@ fn collab_variant_names_round_trip_and_are_unique() {
 
 #[test]
 fn the_listed_variants_cross_every_dimension() {
-    assert_eq!(CollabVariant::ALL.len(), 60);
+    assert_eq!(CollabVariant::ALL.len(), 30);
 
     for groups in [8u32, 4, 16] {
         for walk in [Walk::Clipped, Walk::Uniform] {
             for centre in [Centre::Global, Centre::Tiled, Centre::Sliding] {
                 for batched in [false, true] {
-                    for neighbour in [NeighbourWalk::Rows, NeighbourWalk::Sliding] {
-                        let variant = CollabVariant {
-                            groups,
-                            walk,
-                            centre,
-                            batched,
-                            neighbour,
-                        };
-                        let listed = CollabVariant::ALL.contains(&variant);
-                        let builds = !(centre == Centre::Sliding && batched);
-                        assert_eq!(listed, builds, "{variant:?}");
-                    }
+                    let variant = CollabVariant {
+                        groups,
+                        walk,
+                        centre,
+                        batched,
+                    };
+                    let listed = CollabVariant::ALL.contains(&variant);
+                    let builds = !(centre == Centre::Sliding && batched);
+                    assert_eq!(listed, builds, "{variant:?}");
                 }
             }
         }
@@ -70,21 +67,14 @@ fn the_listed_variants_cross_every_dimension() {
         walk: Walk::Uniform,
         centre: Centre::Tiled,
         batched: true,
-        neighbour: NeighbourWalk::Sliding,
     };
-    assert_eq!(everything.name(), "groups16_uniform_tiled_batched_nslide");
+    assert_eq!(everything.name(), "groups16_uniform_tiled_batched");
 
     let sliding = CollabVariant {
         centre: Centre::Sliding,
         ..CollabVariant::BASELINE
     };
     assert_eq!(sliding.name(), "groups8_clipped_sliding");
-
-    let sliding_neighbours = CollabVariant {
-        neighbour: NeighbourWalk::Sliding,
-        ..CollabVariant::BASELINE
-    };
-    assert_eq!(sliding_neighbours.name(), "groups8_clipped_nslide");
 }
 
 /// Before fit checks the uniform walk holds half the listed variants.
@@ -95,11 +85,11 @@ fn a_uniform_only_runtime_is_offered_half_the_variants() {
         .filter(|variant| variant.runs_where(true))
         .count();
 
-    assert_eq!(uniform_only_count, 30);
+    assert_eq!(uniform_only_count, 15);
 }
 
 /// Asserts the site over `spec` first times the baseline and each other dimension value on top of
-/// it, 8 in all, or 7 where only the uniform walk runs and so the clipped walk is not allowed.
+/// it, 7 in all, or 6 where only the uniform walk runs and so the clipped walk is not allowed.
 fn assert_first_timed(spec: CollabSpec) {
     let client = test_client();
     let site = collab_site(&client, &spec);
@@ -109,7 +99,7 @@ fn assert_first_timed(spec: CollabSpec) {
     let fitted = fit_candidates(&site, &limits).expect("the baseline fits");
     let neutral = PriorityTable::neutral();
     let timed = first_timed(&fitted, neutral, SearchMode::Families);
-    let expected = if uniform_only { 7 } else { 8 };
+    let expected = if uniform_only { 6 } else { 7 };
 
     assert_eq!(timed, expected);
 

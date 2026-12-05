@@ -256,7 +256,7 @@ fn nvidia_cuda_and_vulkan_try_different_search_families_first() {
     let cuda_order = family_order(cuda, COLLAB_SEARCH, &search.ids);
     let vulkan_order = family_order(vulkan, COLLAB_SEARCH, &search.ids);
 
-    assert_eq!(cuda_order[1], FamilyId("neighbour_sliding"));
+    assert_eq!(cuda_order[1], FamilyId("centre_tiled"));
     assert_eq!(vulkan_order[1], FamilyId("centre_sliding"));
 }
 

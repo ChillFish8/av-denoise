@@ -2,6 +2,7 @@ use cubecl::prelude::*;
 
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::noise::tests::read_temporal_stats_slot;
 use crate::noise::{
@@ -853,7 +854,7 @@ fn moving_texture_pair_near_zero_mean_residual_recovers_true_sigma() {
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;
 const PAN_SHIFT: u32 = 3;
-const PAN_FRAMES: usize = 12;
+const PAN_FRAMES: usize = lookahead_frames(2) as usize + 4;
 const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
 

@@ -13,7 +13,7 @@ use crate::engine::{
 };
 use crate::motion::{MotionCompensationMode, MotionEstimation};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::tests::models::{
     ModelFitter,
@@ -39,7 +39,7 @@ const FAST_PAN: u32 = 30;
 const SIGMA: f32 = 2.0 / 255.0;
 const RADIUS: u32 = 2;
 /// Twelve frames leave the noise look-ahead while the stream is pushed.
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(RADIUS) as usize;
 /// Pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 4;
 

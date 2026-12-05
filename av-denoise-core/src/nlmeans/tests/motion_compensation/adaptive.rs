@@ -1,7 +1,7 @@
 use crate::bench_api::HostIo;
 use crate::motion::truemotion::DEFAULT_FIELD_LAMBDA;
 use crate::motion::{MAX_SEARCH_RADIUS, MotionCompensationMode, MotionCtx, MotionEstimation, MotionSearch};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{correlated_noisy_frame, make_client, noisy_field_over};
 use crate::nlmeans::tests::models::{PanShape, matched_flags, mean_over_blocks, pan_clip, stays_inside};
 use crate::nlmeans::*;
@@ -12,7 +12,7 @@ const HEIGHT: u32 = 192;
 const SIGMA: f32 = 2.0 / 255.0;
 const RADIUS: u32 = 2;
 /// Twelve frames leave the noise look-ahead while the stream is pushed.
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(RADIUS) as usize;
 /// Pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 4;
 /// A pan whose two-frame neighbours lie past a radius 2 search's 6 px reach and inside radius 4's.
@@ -265,7 +265,7 @@ fn object_frames() -> Vec<Vec<f32>> {
 /// centre.
 fn last_centre_frame() -> u32 {
     let newest = FRAMES as u32 - 1;
-    newest - LOOKAHEAD_FRAMES - RADIUS
+    newest - lookahead_frames(RADIUS) - RADIUS
 }
 
 /// Each neighbour's share of blocks inside the centre frame's object that follow the object.

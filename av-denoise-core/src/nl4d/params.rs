@@ -1,6 +1,5 @@
 use crate::collab::MAX_TEMPORAL_RADIUS;
 use crate::motion::DEFAULT_MAX_SEARCH_ESCALATION;
-use crate::motion::truemotion::DEFAULT_FIELD_LAMBDA;
 use crate::nlmeans::{ChannelMode, HqParams, MotionCompensationMode, MotionEstimation, NlmParams};
 
 /// The largest [Nl4dParams::kaiser_beta] worth accepting.
@@ -43,14 +42,6 @@ pub struct Nl4dParams {
     /// patch toward its edges blends those decisions instead of letting each reach its boundary at
     /// full strength. Defaults to 2.0, BM3D's own value, and `0.0` is uniform aggregation.
     pub kaiser_beta: f32,
-    /// The strength of the truemotion stage's penalty on a block's vector straying from its
-    /// neighbourhood median.
-    ///
-    /// The penalty grows with the distance from the median in pixels and with the noise. At `1.0`,
-    /// one pixel of distance on clean content weighs like a 5/255 per-pixel mismatch. Defaults to
-    /// `1.0`, and `0.0` turns the stage off in the denoiser's own searches. The camera model fit
-    /// keeps its stage at `1.0`.
-    pub field_lambda: f32,
     /// Sets the luma threshold from a per-8x8-cell noise level read from the frames around each
     /// frame, capped where a faint texture persists.
     ///
@@ -104,7 +95,6 @@ impl Default for Nl4dParams {
             lambda_ht: 4.158,
             c_min: 0.05,
             kaiser_beta: 2.0,
-            field_lambda: DEFAULT_FIELD_LAMBDA,
             noise_map: true,
             frame_spectrum: true,
             texture_guard: true,
@@ -162,12 +152,6 @@ impl Nl4dParams {
         if !(self.kaiser_beta.is_finite() && (0.0..=MAX_KAISER_BETA).contains(&self.kaiser_beta)) {
             let beta = self.kaiser_beta;
             let message = format!("kaiser_beta must be finite and in 0..={MAX_KAISER_BETA}, got {beta}");
-            return Err(message);
-        }
-
-        if !(self.field_lambda.is_finite() && self.field_lambda >= 0.0) {
-            let field_lambda = self.field_lambda;
-            let message = format!("field_lambda must be finite and at least 0, got {field_lambda}");
             return Err(message);
         }
 
@@ -308,37 +292,6 @@ mod tests {
                 ..Nl4dParams::default()
             };
             assert!(params.validate().is_err(), "c_min={bad} should be rejected");
-        }
-    }
-
-    #[test]
-    fn validate_accepts_zero_and_positive_field_lambda() {
-        for lambda in [0.0, 0.5, 4.0] {
-            let params = Nl4dParams {
-                field_lambda: lambda,
-                ..Nl4dParams::default()
-            };
-            assert!(
-                params.validate().is_ok(),
-                "field_lambda={lambda} should be accepted"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_negative_or_non_finite_field_lambda() {
-        for lambda in [-0.1, f32::NAN, f32::INFINITY] {
-            let params = Nl4dParams {
-                field_lambda: lambda,
-                ..Nl4dParams::default()
-            };
-            let error = params
-                .validate()
-                .expect_err("field_lambda={lambda} should be rejected");
-            assert!(
-                error.contains("field_lambda"),
-                "error should name field_lambda, got {error}"
-            );
         }
     }
 }

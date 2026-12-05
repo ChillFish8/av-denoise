@@ -10,7 +10,6 @@ use super::collab::{
     CollabOutputs,
     CollabShape,
     CollabValues,
-    NEIGHBOUR_DIMENSION,
     VARIANT_COUNT,
     VARIANTS,
     WALK_DIMENSION,
@@ -89,15 +88,10 @@ const _: () = assert!(
 pub const SEARCH_VARIANTS: [SearchVariant; SEARCH_VARIANT_COUNT] = search_variants();
 
 /// The collab dimensions the search varies, which leave out the group count.
-const SEARCH_DIMENSIONS: &[Dimension] = &[
-    CENTRE_DIMENSION,
-    BATCHED_DIMENSION,
-    WALK_DIMENSION,
-    NEIGHBOUR_DIMENSION,
-];
+const SEARCH_DIMENSIONS: &[Dimension] = &[CENTRE_DIMENSION, BATCHED_DIMENSION, WALK_DIMENSION];
 
 /// The collab dimension index of each search dimension.
-const COLLAB_DIMENSION_OF: [usize; 4] = [0, 1, 3, 4];
+const COLLAB_DIMENSION_OF: [usize; 3] = [0, 1, 3];
 
 /// The collab group option index the search runs, its baseline's.
 const SEARCH_GROUP_INDEX: usize = 0;
@@ -107,14 +101,14 @@ fn search_value_of(variant: SearchVariant, dimension: usize) -> usize {
     collab_value_of(variant.0, collab_dimension)
 }
 
-/// The search variant with the given centre, batched, walk and neighbour option indices, or `None` if
-/// the kernel does not build it.
+/// The search variant with the given centre, batched and walk option indices, or `None` if the kernel
+/// does not build it.
 fn search_compose(values: &[usize]) -> Option<SearchVariant> {
-    let &[centre, batched, walk, neighbour] = values else {
-        panic!("a search variant takes four option indices");
+    let &[centre, batched, walk] = values else {
+        panic!("a search variant takes three option indices");
     };
 
-    let collab_values = [centre, batched, SEARCH_GROUP_INDEX, walk, neighbour];
+    let collab_values = [centre, batched, SEARCH_GROUP_INDEX, walk];
     let variant = collab_compose(&collab_values)?;
 
     Some(SearchVariant(variant))

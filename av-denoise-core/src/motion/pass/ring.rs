@@ -14,8 +14,12 @@ pub(crate) const PAIR_STATS_WORDS: u64 = 5;
 const MIN_REACH: u32 = 2;
 
 /// How many frames either side of the centre the pass searches at `temporal_radius`.
-pub(crate) fn pass_reach(temporal_radius: u32) -> u32 {
-    temporal_radius.max(MIN_REACH)
+pub(crate) const fn pass_reach(temporal_radius: u32) -> u32 {
+    if temporal_radius > MIN_REACH {
+        return temporal_radius;
+    }
+
+    MIN_REACH
 }
 
 /// The lags of a window of `frames` frames whose centre sits at position `centre_index`, oldest

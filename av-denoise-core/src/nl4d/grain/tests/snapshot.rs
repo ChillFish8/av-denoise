@@ -22,6 +22,7 @@ use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{centre, make_client, upload_planes};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourBlocks, ColourFit, ColourGrid};
 use crate::noise::{READING_AVDS_WORDS, READING_WORDS, history_capacity};
@@ -33,7 +34,7 @@ const RADIUS: u32 = 2;
 const FRAMES: usize = 18;
 /// The frames whose fit the colour test sees as they are filtered, those a push's middle pass
 /// centres on.
-const OBSERVED_FRAMES: usize = 6;
+const OBSERVED_FRAMES: usize = FRAMES - lookahead_frames(RADIUS) as usize - 2 * RADIUS as usize;
 
 fn options(noise_map: bool) -> Nl4dOptions {
     Nl4dOptions {

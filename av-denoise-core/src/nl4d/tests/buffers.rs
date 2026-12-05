@@ -15,7 +15,7 @@ use crate::collab::kernels::aggregate::weight_scale;
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::motion::sad_noise_floor;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::mirror::MirroredBuffer;
 use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser, mc_sad_noise_floor_sigma};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
@@ -24,7 +24,7 @@ use crate::noise::{DerivedValues, NOISE_CURVE_BINS, NoiseSnapshot};
 
 const SIZE: u32 = 64;
 /// Ten frames run as centres while the stream is pushed, after the noise look-ahead fills.
-const STREAM_FRAMES: usize = 10 + LOOKAHEAD_FRAMES as usize;
+const STREAM_FRAMES: usize = 10 + lookahead_frames(2) as usize;
 
 fn run_frames(params: Nl4dParams, width: u32, height: u32, frames: &[Vec<f32>]) -> Nl4dDenoiser {
     let client = make_client();

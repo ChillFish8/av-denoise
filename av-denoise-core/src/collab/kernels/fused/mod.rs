@@ -29,7 +29,6 @@ pub use self::variant::{
     Centre,
     CollabVariant,
     GROUP_LANES,
-    NeighbourWalk,
     TRANSPOSE_REGION_FLOATS,
     Walk,
     tile_height,

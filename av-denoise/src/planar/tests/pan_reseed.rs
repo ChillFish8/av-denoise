@@ -178,6 +178,16 @@ fn assert_same_frame(got: &Planes, expected: &Planes, label: &str) {
     assert!(got.v == expected.v, "{label}: v differs from streaming");
 }
 
+/// Three reseed targets 5 frames apart whose windows of `span` lie inside the clip, and the length
+/// of that clip.
+fn mid_clip_targets(span: WindowSpan) -> (usize, [usize; 3]) {
+    let first = span.behind + 1;
+    let targets = [first, first + 5, first + 10];
+    let clip_len = targets[2] + span.ahead + 2;
+
+    (clip_len, targets)
+}
+
 #[test]
 fn nl4d_reseed_window_matches_streaming_on_a_fast_pan() {
     let options = PlaneOptions {
@@ -252,14 +262,16 @@ fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(2)
     };
+    let probe = PlanarDenoiser::create(&options, pan_layout()).unwrap();
+    let span = probe.window_span();
+    let (clip_len, targets) = mid_clip_targets(span);
 
-    for (name, frames) in clips() {
+    for (name, frames) in clips_of(clip_len) {
         let mut denoiser = PlanarDenoiser::create(&options, pan_layout()).unwrap();
         let streamed = stream(&mut denoiser, &frames);
-        assert_eq!(streamed.len(), FRAMES, "{name}");
+        assert_eq!(streamed.len(), clip_len, "{name}");
 
-        for target in [FRAMES / 2, FRAMES / 3, 2 * FRAMES / 3] {
-            let span = denoiser.window_span();
+        for target in targets {
             let window = window_of_span(&frames, target, span);
             let got = denoiser.reseed(&window).unwrap();
 
@@ -315,13 +327,18 @@ fn reseed_equals_streaming_with_a_small_first_window() {
                 assert_same_frame(planes, &nl4d_streamed[index], &label);
             }
         }
+    }
 
+    let probe = PlanarDenoiser::create(&nlmeans_options, pan_layout()).unwrap();
+    let span = probe.window_span();
+    let (clip_len, targets) = mid_clip_targets(span);
+
+    for (name, frames) in clips_of(clip_len) {
         let mut nlmeans_denoiser = PlanarDenoiser::create(&nlmeans_options, pan_layout()).unwrap();
         let nlmeans_streamed = stream(&mut nlmeans_denoiser, &frames);
-        assert_eq!(nlmeans_streamed.len(), FRAMES, "{name}");
+        assert_eq!(nlmeans_streamed.len(), clip_len, "{name}");
 
-        for target in [FRAMES / 3, FRAMES / 2, 2 * FRAMES / 3] {
-            let span = nlmeans_denoiser.window_span();
+        for target in targets {
             let window = window_of_span(&frames, target, span);
             let got = nlmeans_denoiser.reseed(&window).unwrap();
 
@@ -352,14 +369,16 @@ fn chained_reseed_equals_streaming_with_escalation() {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(temporal_radius)
     };
+    let probe = PlanarDenoiser::create(&options, pan_layout()).unwrap();
+    let span = probe.window_span();
+    let (clip_len, targets) = mid_clip_targets(span);
 
-    for (name, frames) in clips() {
+    for (name, frames) in clips_of(clip_len) {
         let mut denoiser = PlanarDenoiser::create(&options, pan_layout()).unwrap();
         let streamed = stream(&mut denoiser, &frames);
-        assert_eq!(streamed.len(), FRAMES, "{name}");
+        assert_eq!(streamed.len(), clip_len, "{name}");
 
-        for target in [FRAMES / 3, FRAMES / 2, 2 * FRAMES / 3] {
-            let span = denoiser.window_span();
+        for target in targets {
             let window = window_of_span(&frames, target, span);
             let got = denoiser.reseed(&window).unwrap();
 

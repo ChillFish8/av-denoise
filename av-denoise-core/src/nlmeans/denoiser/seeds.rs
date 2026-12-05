@@ -178,9 +178,10 @@ impl NlmDenoiser {
             self.set_pass_models(models);
         }
 
+        // A front on the motion pass runs no window or look-ahead search, so it takes no seeds.
         if motion.reads_luma_motion() {
             self.drop_motion_search();
-        } else {
+        } else if !self.groups_on_motion_pass() {
             let seeds = ModelSeeds::new(&self.client, motion, self.params.temporal_radius);
             self.seeds = Some(seeds);
         }

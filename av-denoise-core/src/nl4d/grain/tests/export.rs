@@ -37,7 +37,7 @@ use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainExport, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::snapshot::LastFields;
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::nlmeans::tests::models::ModelFitter;
 use crate::nlmeans::{
@@ -107,7 +107,7 @@ const GRID_CHROMA_HEIGHT: u32 = GRID_HEIGHT / 2;
 const CHROMA_PAN: u32 = 4;
 /// Side length of each flat chroma tile.
 const CHROMA_TILE: u32 = 24;
-const GRID_FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const GRID_FRAMES: usize = 12 + lookahead_frames(2) as usize;
 /// How far a panned lag may sit from the still one, relative to the still variance.
 const GRID_TOLERANCE: f64 = 0.02;
 const FOUR_TWO_ZERO: Subsampling = Subsampling {
@@ -1024,7 +1024,8 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let ring = LumaMotionRing::new(&client, &chroma_ctx, radius, FOUR_TWO_ZERO);
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
-    let ring = ring.for_motion_pass(&client, &grid);
+    let reading_slots = lookahead_frames(radius);
+    let ring = ring.for_motion_pass(&client, &grid, reading_slots);
     let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT, mode);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)

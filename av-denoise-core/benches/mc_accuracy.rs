@@ -29,14 +29,6 @@ struct Arm {
     params: fn() -> Nl4dParams,
 }
 
-/// The default parameters with `field_lambda` at 0.5, for context against the shipped default.
-fn with_lambda_0_5() -> Nl4dParams {
-    Nl4dParams {
-        field_lambda: 0.5,
-        ..Nl4dParams::default()
-    }
-}
-
 /// The default parameters with the motion pyramid deepened to three levels.
 ///
 /// It tests whether the extra level earns its added kernel launch.
@@ -54,10 +46,6 @@ fn arms() -> Vec<Arm> {
         Arm {
             name: "baseline",
             params: Nl4dParams::default,
-        },
-        Arm {
-            name: "lambda_0.5",
-            params: with_lambda_0_5,
         },
         Arm {
             name: "pyramid_3",

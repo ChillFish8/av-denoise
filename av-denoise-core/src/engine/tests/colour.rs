@@ -12,6 +12,7 @@ use crate::engine::{
     PlaneSource,
     SampleFormat,
 };
+use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dOptions;
 use crate::noise::colour::{
     COLOUR_CELL_COUNT,
@@ -246,6 +247,12 @@ fn every_push_path_pools_both_passes() {
     push_context(&mut engine, &client, &frame(NEUTRAL, 1));
     push(&mut engine, &client, &frame(NEUTRAL, 2));
     push_from(&mut engine, &client, &frame(NEUTRAL, 3));
+
+    // The motion pass reads a frame once it holds the frames that frame's pass reaches.
+    let reading_frames = 4 + pass_reach(1);
+    for index in 4..reading_frames {
+        push(&mut engine, &client, &frame(NEUTRAL, index));
+    }
 
     // Luma holds 12 blocks, and each chroma channel 4 blocks of its half-size plane.
     let most = [12, 8];

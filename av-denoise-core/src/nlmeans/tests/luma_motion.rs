@@ -6,7 +6,7 @@ use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling, pair_byte_offset};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::tune::tests::fixtures::noisy_field_over;
 
@@ -18,7 +18,7 @@ const CHROMA_HEIGHT: u32 = HEIGHT / 2;
 const PAN: u32 = 4;
 const SIGMA: f32 = 2.0 / 255.0;
 const TEMPORAL_RADIUS: u32 = 1;
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(TEMPORAL_RADIUS) as usize;
 /// Chroma pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 2;
 /// The pair-field direction from the newer frame to the older one.

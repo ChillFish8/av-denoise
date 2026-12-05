@@ -675,3 +675,26 @@ pub fn nlm_temporal_stats_zero(dst: &mut [f32], #[comptime] length: u32, #[compt
         idx += total_threads;
     }
 }
+
+/// Fills a slice of the temporal-stats ring with zeroes when the frame pair it measured straddles a
+/// scene cut.
+///
+/// Word `cut_word` of `pair_stats` is non-zero for a pair across a cut. Zeroed stats leave the
+/// frame with no temporal sample, as a frame with no neighbour has.
+#[cube(launch_unchecked)]
+pub fn nlm_temporal_stats_zero_on_cut(
+    dst: &mut [f32],
+    pair_stats: &[u32],
+    #[comptime] cut_word: u32,
+    #[comptime] length: u32,
+    #[comptime] total_threads: u32,
+) {
+    let cut = pair_stats[cut_word as usize];
+    if cut != 0u32 {
+        let mut idx = ABSOLUTE_POS_X;
+        while idx < length {
+            dst[idx as usize] = 0.0f32;
+            idx += total_threads;
+        }
+    }
+}

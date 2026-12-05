@@ -28,7 +28,7 @@ use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, NlmParams};
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
@@ -843,22 +843,14 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
 
 /// The shipped default parameters, with `channels` switched to `Luma` because these fixtures only
 /// synthesise a single plane.
-///
-/// The other tests here pin `field_lambda` to 0.0 so their recorded values stay stable, while the
-/// shipped default of 1.0 runs the truemotion stage with its penalty on.
 fn shipped_default_params() -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let nlm = NlmParams {
         channels: ChannelMode::Luma,
         ..defaults.nlm
     };
-    let params = Nl4dParams { nlm, ..defaults };
-    assert_eq!(
-        params.field_lambda, 1.0,
-        "this helper exists to exercise the shipped default, not an override"
-    );
 
-    params
+    Nl4dParams { nlm, ..defaults }
 }
 
 /// Runs the shipped defaults over a clean static clip, then a noisy one.
@@ -875,7 +867,7 @@ fn shipped_defaults_denoise_a_static_clip_and_track_its_field_as_zero() {
     let base = textured_base(width, height);
     let shipped_params = shipped_default_params();
     let radius = shipped_params.temporal_radius;
-    let frame_count = (3 * radius + 1 + LOOKAHEAD_FRAMES) as usize;
+    let frame_count = (3 * radius + 1 + lookahead_frames(radius)) as usize;
 
     let clean_params = shipped_default_params();
     let mut clean_denoiser = Nl4dDenoiser::new(&client, clean_params, width, height)

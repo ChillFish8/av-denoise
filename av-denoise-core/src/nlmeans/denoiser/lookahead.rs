@@ -10,6 +10,7 @@ use super::seeds::PairSeeds;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::timed;
 use crate::engine::{DevicePlane, IngestTarget, SampleFormat, copy_words_into, ingest};
+use crate::motion::pass::ring::pass_reach;
 use crate::motion::{
     self,
     Escalation,
@@ -26,15 +27,29 @@ use crate::nlmeans::dispatch::MAPPED_REFINE_RADIUS;
 use crate::nlmeans::params::NlmParams;
 use crate::noise::{DERIVED_SAD_FLOOR, NOISE_WINDOW_RADIUS, StatsMotion};
 
-/// The frames the look-ahead holds before releasing the oldest into the frame ring.
-pub(crate) const LOOKAHEAD_FRAMES: u32 = NOISE_WINDOW_RADIUS;
+/// The frames the look-ahead of a front with a `temporal_radius` window holds before releasing the
+/// oldest into the frame ring.
+///
+/// A frame's noise window reaches [NOISE_WINDOW_RADIUS] frames ahead of it, and the frame enters the
+/// ring `temporal_radius` frames before its own window runs. On the motion pass a frame is read once
+/// the pass centred on it has run, which takes the pass's whole window of frames at a stream's head.
+pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
+    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius;
+    let pass_window = 2 * pass_reach(temporal_radius) + 1;
+    if pass_window > noise_window {
+        return pass_window;
+    }
+
+    noise_window
+}
 
 /// The frames a push waits in the look-ahead of a front built from `params`.
 ///
-/// It is [LOOKAHEAD_FRAMES] for a front that measures the noise and 0 otherwise.
+/// It is [lookahead_frames] for a front that measures the noise and 0 otherwise.
 pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
     if measures_noise(params) {
-        LOOKAHEAD_FRAMES as usize
+        let frames = lookahead_frames(params.temporal_radius);
+        frames as usize
     } else {
         0
     }
@@ -48,39 +63,48 @@ const NEWER_TO_OLDER: u32 = 1;
 /// A ring of the newest pushed frames, which the noise is read from before they enter the frame
 /// ring.
 ///
-/// Each push reads the frame's noise against the frame before it, along the motion between the two
-/// when motion compensation is on, and records the reading. A frame enters the frame ring
-/// [LOOKAHEAD_FRAMES] pushes later, so every frame a noise window reaches is read by then.
+/// Each frame's noise is read against a neighbour frame, along the motion between the two when
+/// motion compensation is on, and the reading is recorded. A front with its own look-ahead search
+/// reads each frame as it is pushed, against the frame before it. A front on the motion pass reads
+/// each frame against the frame after it once the pass has searched that pair. A frame enters the
+/// frame ring [lookahead_frames] pushes later, so every frame a noise window reaches is read by then.
 pub(crate) struct LookAhead {
     /// The held frames, one slot per frame in the frame ring's layout.
-    input: Handle,
-    /// The luma pyramid of each held frame, present with motion compensation.
+    pub(super) input: Handle,
+    /// How many frames the look-ahead holds.
+    pub(super) frames: u32,
+    /// The luma pyramid of each held frame, present when the front searches or refines motion on it.
     pyramid: Option<Handle>,
     /// One single-slot table per held slot, so a search can name any held frame as its neighbour.
-    slot_tables: Vec<Handle>,
+    pub(super) slot_tables: Vec<Handle>,
     /// The motion between the newest frame and the one before it, laid out like one pair-ring slot.
+    ///
+    /// It is present when the front runs its own look-ahead search.
     pair_field: Option<Handle>,
     /// Frames pushed since the stream started.
-    pushed: u32,
+    pub(super) pushed: u32,
     /// Frames released into the frame ring since the stream started.
     released: u32,
+    /// Frames whose noise reading is recorded since the stream started.
+    pub(super) read: u32,
 }
 
 impl LookAhead {
-    /// The look-ahead of a front with `frame_bytes` per frame, searching with `mc_ctx`.
+    /// The look-ahead of a front with `frame_bytes` per frame, holding `frames` frames and searching
+    /// with `mc_ctx`.
     pub(super) fn new(
         client: &Client,
         frame_bytes: usize,
+        frames: u32,
         mc_ctx: Option<&MotionCtx>,
         width: u32,
         height: u32,
     ) -> Self {
-        let slots = LOOKAHEAD_FRAMES as usize;
-        let input = client.empty(frame_bytes * slots);
+        let input = client.empty(frame_bytes * frames as usize);
 
         let pyramid = mc_ctx.map(|motion_ctx| {
             let levels = motion_ctx.pyramid_levels;
-            pyramid_ring(client, width, height, levels, motion_ctx.align)
+            pyramid_ring(client, width, height, levels, motion_ctx.align, frames)
         });
 
         let pair_field = mc_ctx.map(|motion_ctx| {
@@ -89,24 +113,20 @@ impl LookAhead {
         });
 
         let slot_tables = if mc_ctx.is_some() {
-            (0..LOOKAHEAD_FRAMES)
-                .map(|slot| {
-                    let table = [slot];
-                    let table_bytes = u32::as_bytes(&table);
-                    client.create_from_slice(table_bytes)
-                })
-                .collect()
+            slot_tables(client, frames)
         } else {
             Vec::new()
         };
 
         Self {
             input,
+            frames,
             pyramid,
             slot_tables,
             pair_field,
             pushed: 0,
             released: 0,
+            read: 0,
         }
     }
 
@@ -115,7 +135,17 @@ impl LookAhead {
         self.pushed - self.released
     }
 
-    fn pyramid(&self) -> &Handle {
+    /// The look-ahead slot of stream frame `frame`.
+    pub(super) fn slot(&self, frame: u32) -> u32 {
+        frame % self.frames
+    }
+
+    /// Whether the look-ahead holds a pyramid of each frame.
+    pub(super) fn has_pyramid(&self) -> bool {
+        self.pyramid.is_some()
+    }
+
+    pub(super) fn pyramid(&self) -> &Handle {
         self.pyramid
             .as_ref()
             .expect("the look-ahead has a pyramid with motion compensation")
@@ -130,6 +160,14 @@ impl LookAhead {
     pub(super) fn reset(&mut self) {
         self.pushed = 0;
         self.released = 0;
+        self.read = 0;
+    }
+
+    /// Frees the look-ahead search's pyramid, slot tables and pair field.
+    pub(super) fn drop_search(&mut self) {
+        self.pyramid = None;
+        self.slot_tables.clear();
+        self.pair_field = None;
     }
 
     /// Replaces the pyramid ring with one that holds only the full-resolution level.
@@ -140,8 +178,12 @@ impl LookAhead {
         height: u32,
         align: StorageAlign,
     ) {
-        let pyramid = pyramid_ring(client, width, height, 1, align);
+        let pyramid = pyramid_ring(client, width, height, 1, align, self.frames);
         self.pyramid = Some(pyramid);
+
+        if self.slot_tables.is_empty() {
+            self.slot_tables = slot_tables(client, self.frames);
+        }
     }
 
     /// The look-ahead's buffers by the names the buffer sizes list them under.
@@ -155,17 +197,30 @@ impl LookAhead {
     }
 }
 
-/// A pyramid of `levels` levels for every held frame.
-fn pyramid_ring(client: &Client, width: u32, height: u32, levels: u32, align: StorageAlign) -> Handle {
+/// A pyramid of `levels` levels for each of `frames` held frames.
+fn pyramid_ring(
+    client: &Client,
+    width: u32,
+    height: u32,
+    levels: u32,
+    align: StorageAlign,
+    frames: u32,
+) -> Handle {
     let pyramid_pixels = motion::pyramid_pixels_per_frame(width, height, levels, align);
-    let pyramid_bytes = pyramid_pixels * LOOKAHEAD_FRAMES as usize * size_of::<f32>();
+    let pyramid_bytes = pyramid_pixels * frames as usize * size_of::<f32>();
 
     client.empty(pyramid_bytes)
 }
 
-/// The look-ahead slot of stream frame `frame`.
-fn lookahead_slot(frame: u32) -> u32 {
-    frame % LOOKAHEAD_FRAMES
+/// One single-slot table for each of `frames` held slots.
+fn slot_tables(client: &Client, frames: u32) -> Vec<Handle> {
+    (0..frames)
+        .map(|slot| {
+            let table = [slot];
+            let table_bytes = u32::as_bytes(&table);
+            client.create_from_slice(table_bytes)
+        })
+        .collect()
 }
 
 /// The pair-field directions a search between two frames writes.
@@ -184,19 +239,26 @@ impl NlmDenoiser {
         planes: &[DevicePlane<'_>],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
-        let held = self.lookahead().held();
-        if held == LOOKAHEAD_FRAMES {
-            self.release_held_frame()?;
+        let lookahead = self.lookahead();
+        let frames = lookahead.frames;
+        if lookahead.held() == frames {
+            self.release_oldest()?;
         }
 
         let frame = self.lookahead().pushed;
-        let slot = lookahead_slot(frame);
+        if frame == 0 {
+            self.clear_shared_readings();
+        }
+
+        let slot = self.lookahead().slot(frame);
         let pixels = self.width * self.height;
         let channels = self.params.channels.count();
         let frame_len = pixels * channels;
+        let input_len = frames as usize * frame_len as usize;
+        let input = self.lookahead().input.clone();
         let target = IngestTarget {
-            ring: &self.lookahead().input,
-            ring_len: LOOKAHEAD_FRAMES as usize * frame_len as usize,
+            ring: &input,
+            ring_len: input_len,
             offset: slot * frame_len,
             pixels,
             channels,
@@ -204,10 +266,11 @@ impl NlmDenoiser {
         };
 
         ingest(&self.client, planes, format, &self.placeholder, target);
-
-        let input = self.lookahead().input.clone();
-        let input_len = LOOKAHEAD_FRAMES as usize * frame_len as usize;
         self.feed_motion_pass(&input, input_len, slot * frame_len)?;
+
+        if self.groups_on_motion_pass() {
+            return self.push_onto_pass_lookahead(frame);
+        }
 
         // Each stage gets its own device span, since a span times at most one compute pass.
         let client = self.client.clone();
@@ -220,13 +283,16 @@ impl NlmDenoiser {
         }
 
         self.lookahead_mut().pushed += 1;
+        self.lookahead_mut().read += 1;
 
         Ok(())
     }
 
-    /// Moves the oldest held frame into the next frame-ring slot and runs its per-frame stages.
+    /// Records the readings of every frame the look-ahead still holds unread, then releases its
+    /// oldest frame into the next frame-ring slot.
     ///
-    /// Returns `false` when the look-ahead holds nothing.
+    /// It runs at a stream's end, once no frame follows. Returns `false` when the look-ahead holds
+    /// nothing.
     pub(crate) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
         let Some(lookahead) = self.lookahead.as_ref() else {
             return Ok(false);
@@ -236,29 +302,43 @@ impl NlmDenoiser {
             return Ok(false);
         }
 
+        let newest = lookahead.pushed - 1;
+        self.read_pass_frames_through(newest)?;
+        self.release_oldest()?;
+
+        Ok(true)
+    }
+
+    /// Moves the oldest held frame into the next frame-ring slot and runs its per-frame stages.
+    fn release_oldest(&mut self) -> Result<(), anyhow::Error> {
+        let lookahead = self.lookahead();
         let frame = lookahead.released;
         debug_assert_eq!(
             frame as usize, self.real_pushes,
             "frames leave the look-ahead in stream order"
         );
 
+        // A frame leaves only once read, which on the motion pass can take reading it early.
+        if lookahead.read <= frame {
+            self.read_pass_frames_through(frame)?;
+        }
+
+        let lookahead = self.lookahead();
         let source = lookahead.input.clone();
-        let source_slot = lookahead_slot(frame) as usize;
+        let source_slot = lookahead.slot(frame) as usize;
+        let held_slots = lookahead.frames as usize;
         let total_frames = self.params.total_frames() as usize;
         let slot = self.ring_head % total_frames;
         let input_buf = self.input_buf.clone();
         let client = self.client.clone();
 
         timed(&client, self, move |front| {
-            let held_slots = LOOKAHEAD_FRAMES as usize;
             front.copy_frame_into_slot(&input_buf, slot, &source, source_slot, held_slots);
             front.mirror_search_slot(slot);
         });
 
         self.lookahead_mut().released += 1;
-        self.run_post_upload_stages(slot)?;
-
-        Ok(true)
+        self.run_post_upload_stages(slot)
     }
 
     /// The frames the look-ahead holds, 0 for a front without one.
@@ -272,20 +352,18 @@ impl NlmDenoiser {
     ///
     /// It is 0 for a front that does not measure the noise.
     pub(crate) fn lookahead_depth(&self) -> usize {
-        if self.lookahead.is_some() {
-            LOOKAHEAD_FRAMES as usize
-        } else {
-            0
-        }
+        self.lookahead
+            .as_ref()
+            .map_or(0, |lookahead| lookahead.frames as usize)
     }
 
-    fn lookahead(&self) -> &LookAhead {
+    pub(super) fn lookahead(&self) -> &LookAhead {
         self.lookahead
             .as_ref()
             .expect("a front that measures the noise has a look-ahead")
     }
 
-    fn lookahead_mut(&mut self) -> &mut LookAhead {
+    pub(super) fn lookahead_mut(&mut self) -> &mut LookAhead {
         self.lookahead
             .as_mut()
             .expect("a front that measures the noise has a look-ahead")
@@ -301,7 +379,7 @@ impl NlmDenoiser {
             return Ok(());
         };
 
-        let slot = lookahead_slot(frame);
+        let slot = self.lookahead().slot(frame);
         let pyramid_ctx = self.refine_ctx.as_ref().unwrap_or(motion_ctx);
         self.build_lookahead_pyramid(pyramid_ctx, slot)?;
 
@@ -309,7 +387,7 @@ impl NlmDenoiser {
             return Ok(());
         };
 
-        let previous_slot = lookahead_slot(previous);
+        let previous_slot = self.lookahead().slot(previous);
         let both_ways = frame == 1 || self.is_chained();
         if self.reads_luma_motion() {
             return self.refine_lookahead_motion(frame, previous_slot, slot, both_ways);
@@ -403,7 +481,7 @@ impl NlmDenoiser {
             let mv_field = pair_field.clone().offset_start(direction_offset);
             let targets = MatchTargets {
                 pyramid: lookahead.pyramid(),
-                frame_count: LOOKAHEAD_FRAMES,
+                frame_count: lookahead.frames,
                 centre_slot,
                 neighbour_slots: &lookahead.slot_tables[neighbour_slot as usize],
                 neighbours: 1,
@@ -442,9 +520,10 @@ impl NlmDenoiser {
     /// nothing before it, so it keeps only its Immerkær values. Each reading also pools into the
     /// colour cells, on a front that measures them.
     fn read_lookahead_noise(&self, frame: u32) -> Result<(), anyhow::Error> {
-        let input = &self.lookahead().input;
-        let slot = lookahead_slot(frame);
-        let previous = frame.checked_sub(1).map(lookahead_slot);
+        let lookahead = self.lookahead();
+        let input = &lookahead.input;
+        let slot = lookahead.slot(frame);
+        let previous = frame.checked_sub(1).map(|previous| lookahead.slot(previous));
 
         let (Some(motion_ctx), Some(previous)) = (self.mc_ctx.as_ref(), previous) else {
             self.noise.queue_stats(input, slot, previous)?;
@@ -464,13 +543,17 @@ impl NlmDenoiser {
             .mc_ctx
             .as_ref()
             .expect("only a motion-compensated front re-reads the first frame");
-        let first_slot = lookahead_slot(0);
-        let second_slot = lookahead_slot(1);
+        let first_slot = self.lookahead().slot(0);
+        let second_slot = self.lookahead().slot(1);
 
         self.read_along_motion(motion_ctx, first_slot, second_slot, OLDER_TO_NEWER, 0)
     }
 
-    fn build_lookahead_pyramid(&self, motion_ctx: &MotionCtx, slot: u32) -> Result<(), anyhow::Error> {
+    pub(super) fn build_lookahead_pyramid(
+        &self,
+        motion_ctx: &MotionCtx,
+        slot: u32,
+    ) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let pyramid = lookahead.pyramid();
 
@@ -479,7 +562,7 @@ impl NlmDenoiser {
             motion_ctx,
             self.width,
             self.height,
-            LOOKAHEAD_FRAMES,
+            lookahead.frames,
             slot,
             &lookahead.input,
             pyramid,
@@ -525,7 +608,7 @@ impl NlmDenoiser {
                 motion_ctx,
                 self.width,
                 self.height,
-                LOOKAHEAD_FRAMES,
+                lookahead.frames,
                 older_slot,
                 newer_slot,
                 0,
@@ -548,7 +631,7 @@ impl NlmDenoiser {
         let newer_to_older = pair_field.clone().offset_start(direction_offset);
         let targets = MatchTargets {
             pyramid,
-            frame_count: LOOKAHEAD_FRAMES,
+            frame_count: lookahead.frames,
             centre_slot: newer_slot,
             neighbour_slots: &lookahead.slot_tables[older_slot as usize],
             neighbours: 1,

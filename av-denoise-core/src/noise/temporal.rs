@@ -6,7 +6,7 @@ use super::NOISE_BLOCK_1D;
 use super::NOISE_CHANNELS;
 #[cfg(test)]
 use super::curve::{NoiseCurve, build_noise_curve};
-use super::kernels::{nlm_temporal_noise_stats, nlm_temporal_stats_zero};
+use super::kernels::{nlm_temporal_noise_stats, nlm_temporal_stats_zero, nlm_temporal_stats_zero_on_cut};
 #[cfg(test)]
 use super::select::RankRule;
 #[cfg(test)]
@@ -280,6 +280,33 @@ pub(crate) fn zero_temporal_stats_slot(
             CubeDim::new_1d(NOISE_BLOCK_1D),
             BufferArg::from_raw_parts(slot_region, slot_len as usize),
             slot_len,
+            total_threads,
+        );
+    }
+}
+
+/// Zeroes the `records_len` words of one slot's `records` when word `cut_word` of `pair_stats`
+/// flags the frame pair they measured as straddling a scene cut.
+pub(crate) fn zero_temporal_stats_on_cut(
+    client: &Client,
+    records: Handle,
+    records_len: u32,
+    pair_stats: &Handle,
+    cut_word: u32,
+) {
+    let flag_len = cut_word as usize + 1;
+    let grid = records_len.div_ceil(NOISE_BLOCK_1D).min(MAX_GRID_1D);
+    let total_threads = grid * NOISE_BLOCK_1D;
+
+    unsafe {
+        nlm_temporal_stats_zero_on_cut::launch_unchecked(
+            client,
+            CubeCount::new_1d(grid),
+            CubeDim::new_1d(NOISE_BLOCK_1D),
+            BufferArg::from_raw_parts(records, records_len as usize),
+            BufferArg::from_raw_parts(pair_stats.clone(), flag_len),
+            cut_word,
+            records_len,
             total_threads,
         );
     }

@@ -164,7 +164,8 @@ pub(crate) fn buffer_sizes(
 
     // A front reading luma motion refines it on its own pyramids.
     let kept = |name: &str| {
-        let refine_pyramid = reads_luma_motion && name == "motion pyramid ring";
+        let pyramid = name == "motion pyramid ring" || name == "look-ahead pyramid ring";
+        let refine_pyramid = reads_luma_motion && pyramid;
 
         refine_pyramid || !WINDOW_SEARCH_BUFFERS.contains(&name)
     };
@@ -275,7 +276,6 @@ impl Nl4dDenoiser {
         let colour_gains = apply_noise_map || channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
-        front.set_field_lambda(params.field_lambda);
 
         // Only the NLM pilot reads an offset table on this front.
         let pilot_prefilter = matches!(params.nlm.prefilter, PrefilterMode::NlmSpatial { .. });

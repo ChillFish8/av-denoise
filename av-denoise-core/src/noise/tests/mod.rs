@@ -3,6 +3,7 @@ mod colour_fit;
 mod colour_normaliser;
 mod correlation;
 mod curve;
+mod cut_gate;
 mod fold;
 mod fold_frames;
 pub(crate) mod fold_reference;

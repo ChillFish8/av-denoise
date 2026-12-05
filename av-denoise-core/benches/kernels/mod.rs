@@ -36,6 +36,7 @@ pub mod noise_spectrum;
 pub mod pass_gather;
 pub mod pass_search;
 pub mod temporal_noise_stats;
+pub mod temporal_stats_cut_gate;
 pub mod vertical_weight;
 pub mod vweight_pair_accumulate;
 pub mod zero;

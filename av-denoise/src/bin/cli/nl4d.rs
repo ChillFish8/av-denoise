@@ -140,13 +140,6 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub chroma_sigma_scale: Option<f32>,
 
-    /// How badly a neighbour frame may match before its patches stop
-    /// being trusted.
-    ///
-    /// Higher values tolerate larger mismatches. Library default is 1.0.
-    #[arg(long)]
-    pub thsad_scale: Option<f32>,
-
     /// The confidence floor below which a whole neighbour block is
     /// skipped rather than scored.
     ///
@@ -167,15 +160,6 @@ pub struct Nl4dArgs {
     /// Larger tapers harder. `0` blends every patch uniformly.
     #[arg(long)]
     pub kaiser_beta: Option<f32>,
-
-    /// How strongly motion vectors are pulled toward their neighbours.
-    ///
-    /// `1.0` (the library default) is the shipped calibration and
-    /// smooths the tracked field. Raise it to smooth out stray vectors
-    /// on noisy or flat content, at the cost of following small
-    /// objects less closely. `0` leaves the tracked field as it is.
-    #[arg(long)]
-    pub field_lambda: Option<f32>,
 
     /// Turns off the luma noise map, which sets the luma threshold from a per-8x8-cell noise level
     /// read from the frames around each frame, capped where a faint texture persists. Also turns
@@ -280,7 +264,6 @@ impl Nl4dArgs {
             temporal_radius,
             sigma: self.sigma.map(|sigma| sigma / 255.0),
             sigma_scale: self.sigma_scale.unwrap_or(defaults.sigma_scale),
-            thsad_scale: self.thsad_scale.unwrap_or(defaults.thsad_scale),
             spatial_radius,
             // Left unset here because the default depends on the plane being denoised, which
             // is not known yet. The per-plane overrides and defaults apply once it is.
@@ -288,7 +271,6 @@ impl Nl4dArgs {
             lambda_ht_scale: self.lambda_ht_scale.unwrap_or(defaults.lambda_ht_scale),
             c_min: self.c_min.unwrap_or(defaults.c_min),
             kaiser_beta: self.kaiser_beta.unwrap_or(defaults.kaiser_beta),
-            field_lambda: self.field_lambda.unwrap_or(defaults.field_lambda),
             noise_map: defaults.noise_map && !self.no_noise_map,
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             texture_guard: defaults.texture_guard && !self.no_texture_guard,
@@ -411,7 +393,6 @@ mod tests {
         assert_eq!(nl4d.lambda_ht_scale, None);
         assert_eq!(nl4d.sigma, None);
         assert_eq!(nl4d.sigma_scale, None);
-        assert_eq!(nl4d.thsad_scale, None);
         assert_eq!(nl4d.c_min, None);
         assert!(!nl4d.motion.any_set());
     }
@@ -431,8 +412,6 @@ mod tests {
             "6",
             "--sigma-scale",
             "1.1",
-            "--thsad-scale",
-            "0.8",
             "--c-min",
             "0.1",
         ]);
@@ -443,7 +422,6 @@ mod tests {
         assert!((nl4d.lambda_ht_scale.unwrap() - 1.2).abs() < f32::EPSILON);
         assert!((nl4d.sigma.unwrap() - 6.0).abs() < f32::EPSILON);
         assert!((nl4d.sigma_scale.unwrap() - 1.1).abs() < f32::EPSILON);
-        assert!((nl4d.thsad_scale.unwrap() - 0.8).abs() < f32::EPSILON);
         assert!((nl4d.c_min.unwrap() - 0.1).abs() < f32::EPSILON);
     }
 
@@ -464,27 +442,6 @@ mod tests {
         let defaults = Nl4dOptions::default();
 
         assert!((nl4d_options.lambda_ht_scale - defaults.lambda_ht_scale).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn field_lambda_flows_into_the_nl4d_algorithm() {
-        let (args, nl4d) = parse(&["--field-lambda", "0.7"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
-
-        assert!((nl4d.field_lambda.unwrap() - 0.7).abs() < f32::EPSILON);
-        assert!((nl4d_options.field_lambda - 0.7).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn unset_field_lambda_resolves_to_the_library_default() {
-        let (args, nl4d) = parse(&[]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
-        let defaults = Nl4dOptions::default();
-
-        assert_eq!(nl4d.field_lambda, None);
-        assert!((nl4d_options.field_lambda - defaults.field_lambda).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -825,7 +782,6 @@ mod tests {
         assert_eq!(nl4d_options.spatial_radius, defaults.spatial_radius);
         assert_eq!(nl4d_options.sigma, defaults.sigma);
         assert!((nl4d_options.sigma_scale - defaults.sigma_scale).abs() < f32::EPSILON);
-        assert!((nl4d_options.thsad_scale - defaults.thsad_scale).abs() < f32::EPSILON);
         assert_eq!(
             nl4d_options.lambda_ht, defaults.lambda_ht,
             "unset --lambda-ht should stay None here, resolved later per plane"
@@ -866,13 +822,12 @@ mod tests {
     }
 
     #[test]
-    fn sigma_scale_and_thsad_scale_flow_into_the_nl4d_algorithm() {
-        let (args, nl4d) = parse(&["--sigma-scale", "1.2", "--thsad-scale", "0.7"]);
+    fn sigma_scale_flows_into_the_nl4d_algorithm() {
+        let (args, nl4d) = parse(&["--sigma-scale", "1.2"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
         assert!((nl4d_options.sigma_scale - 1.2).abs() < f32::EPSILON);
-        assert!((nl4d_options.thsad_scale - 0.7).abs() < f32::EPSILON);
     }
 
     #[test]

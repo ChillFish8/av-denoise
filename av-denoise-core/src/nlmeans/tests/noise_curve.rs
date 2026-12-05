@@ -1,5 +1,6 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::noise::{
     NOISE_CURVE_BINS,
@@ -561,7 +562,8 @@ fn the_first_fold_after_a_reset_holds_no_curve() {
     denoiser.set_luma_noise_fields(true);
 
     let mut curve_seen = false;
-    for i in 0..12u32 {
+    let pushes = lookahead_frames(2) + 4;
+    for i in 0..pushes {
         let frame = banded_noisy_frame(width, height, 100 + i);
         denoiser.push_frame(&frame);
         let _ = denoiser.denoise().unwrap();

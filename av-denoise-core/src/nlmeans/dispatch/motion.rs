@@ -352,6 +352,7 @@ impl NlmDenoiser {
     /// Sets the truemotion stage's penalty to `field_lambda`, which 0 turns off.
     ///
     /// It does nothing without motion compensation.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn set_field_lambda(&mut self, field_lambda: f32) {
         let tuned = self
             .mc_ctx

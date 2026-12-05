@@ -42,15 +42,18 @@ fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
     2 * temporal_radius + lookahead + RING_MARGIN
 }
 
-/// The window search buffers a front grouping on the motion pass frees.
-pub(crate) const WINDOW_SEARCH_BUFFERS: [&str; 7] = [
+/// The window and look-ahead search buffers a front grouping on the motion pass frees.
+pub(crate) const WINDOW_SEARCH_BUFFERS: [&str; 10] = [
     "motion field",
     "truemotion seeds",
     "truemotion field",
     "truemotion changes",
     "motion pyramid ring",
     "motion pair ring",
+    "motion escalation state",
     "confidence",
+    "look-ahead pyramid ring",
+    "look-ahead pair field",
 ];
 
 /// The elements of the motion pass buffers a front with a `lookahead` frame look-ahead allocates.
@@ -70,9 +73,11 @@ pub(crate) fn motion_pass_sizes(
     let neighbours = u64::from(2 * temporal_radius);
     let gathered_vectors = neighbours * u64::from(grid.mv_stride());
     let gathered = ("gathered motion field", Some(gathered_vectors));
+    let reading_vectors = u64::from(grid.mv_stride());
+    let reading = ("look-ahead reading field", Some(reading_vectors));
 
     if reads_luma_motion {
-        return vec![gathered];
+        return vec![gathered, reading];
     }
 
     let fine = PassGrid::for_level(width, height, &FINE);
@@ -82,6 +87,7 @@ pub(crate) fn motion_pass_sizes(
     let word = size_of::<u32>() as u64;
     let gathered_confidence = neighbours * u64::from(grid.conf_stride());
     let plane = u64::from(width) * u64::from(height);
+    let reading_confidence = u64::from(grid.conf_stride());
 
     vec![
         ("motion pass vectors", Some(layout.vector_bytes() / word)),
@@ -91,6 +97,8 @@ pub(crate) fn motion_pass_sizes(
         ("motion pass plane", Some(plane)),
         gathered,
         ("gathered confidence", Some(gathered_confidence)),
+        reading,
+        ("look-ahead reading confidence", Some(reading_confidence)),
     ]
 }
 
@@ -106,6 +114,10 @@ struct OwnPass {
     lag_table: MirroredBuffer,
     lag_cameras: Handle,
     step_cameras: Handle,
+    /// Where the lag a noise reading follows sits in the pass ring.
+    reading_table: MirroredBuffer,
+    /// The block confidence of the lag a noise reading follows, which the reading never reads.
+    reading_confidence: Handle,
 }
 
 /// The shared motion pass of a front, and the per-neighbour fields its window reads.
@@ -129,7 +141,7 @@ pub(crate) struct FramePass {
     /// How many frames either side of a centre the front's own window reaches.
     radius: u64,
     /// The fine block grid the gathered fields use.
-    grid: MotionCtx,
+    pub(super) grid: MotionCtx,
     /// The frames the front's look-ahead holds past its window.
     lookahead: u64,
     /// Frames added since the stream started.
@@ -138,6 +150,8 @@ pub(crate) struct FramePass {
     next_centre: u64,
     /// Each neighbour's vectors on the fine grid, in window order.
     vectors: Handle,
+    /// The vectors a look-ahead noise reading follows, one field on the fine grid.
+    pub(super) reading_vectors: Handle,
     /// The camera model ring the centres' lags compose from, when the engine fits one.
     models: Option<ModelRing>,
 }
@@ -149,6 +163,7 @@ impl FramePass {
         let grid = fine_motion_ctx(width, height, 0, align);
         let neighbours = u64::from(2 * temporal_radius);
         let vector_bytes = neighbours * grid.mv_field_bytes_per_neighbour();
+        let reading_bytes = grid.mv_field_bytes_per_neighbour();
 
         Self {
             own: None,
@@ -162,6 +177,7 @@ impl FramePass {
             added: 0,
             next_centre: 0,
             vectors: client.empty(vector_bytes as usize),
+            reading_vectors: client.empty(reading_bytes as usize),
             models: None,
         }
     }
@@ -185,6 +201,11 @@ impl FramePass {
         let cameras: Vec<f32> = (0..2 * self.reach).flat_map(|_| IDENTITY_AFFINE).collect();
         let camera_bytes = f32::as_bytes(&cameras);
 
+        let reading_entry = [0u32; GATHER_WORDS as usize];
+        let reading_entry_bytes = u32::as_bytes(&reading_entry);
+        let reading_table = MirroredBuffer::new(client, reading_entry_bytes);
+        let reading_confidence_bytes = self.grid.confidence_bytes_per_neighbour();
+
         self.own = Some(OwnPass {
             pass,
             plane: client.empty(plane_bytes),
@@ -192,6 +213,8 @@ impl FramePass {
             lag_table,
             lag_cameras: client.create_from_slice(camera_bytes),
             step_cameras: client.create_from_slice(camera_bytes),
+            reading_table,
+            reading_confidence: client.empty(reading_confidence_bytes as usize),
         });
 
         Ok(())
@@ -316,8 +339,13 @@ impl FramePass {
         Ok(())
     }
 
+    /// Whether the pass of `centre` has run.
+    pub(super) fn ran_centre(&self, centre: u64) -> bool {
+        self.next_centre > centre
+    }
+
     /// Runs every centre up to `centre` whose pass has not run, with the frames added so far.
-    fn run_through(&mut self, client: &Client, centre: u64) -> Result<(), anyhow::Error> {
+    pub(super) fn run_through(&mut self, client: &Client, centre: u64) -> Result<(), anyhow::Error> {
         while self.next_centre <= centre {
             let next = self.next_centre;
             self.run_centre(client, next)?;
@@ -364,27 +392,84 @@ impl FramePass {
         own.lag_table.update(client, table_bytes);
 
         let own = self.own();
+        let fields = GatherFields {
+            table: own.lag_table.handle(),
+            rows: neighbours.len() as u32,
+            vectors: &self.vectors,
+            confidence: &own.confidence,
+        };
+        self.launch_gather(client, &fields);
+    }
+
+    /// Copies lag `neighbour - centre` of `centre` into the reading vectors.
+    ///
+    /// The lag must be one the centre's pass searched.
+    pub(super) fn gather_reading(
+        &mut self,
+        client: &Client,
+        centre: u64,
+        neighbour: u64,
+    ) -> Result<(), anyhow::Error> {
+        let holds_lag = self.search().holds_lag(centre, neighbour);
+        anyhow::ensure!(
+            holds_lag,
+            "the pass of frame {centre} holds no motion to frame {neighbour}"
+        );
+
+        let lag = neighbour as i64 - centre as i64;
+        let entry = self.live_entry(centre, lag);
+        let entry_bytes = u32::as_bytes(&entry);
+        let own = self.own_mut();
+        own.reading_table.update(client, entry_bytes);
+
+        let own = self.own();
+        let fields = GatherFields {
+            table: own.reading_table.handle(),
+            rows: 1,
+            vectors: &self.reading_vectors,
+            confidence: &own.reading_confidence,
+        };
+        self.launch_gather(client, &fields);
+
+        Ok(())
+    }
+
+    /// The pass's stats words for lag `neighbour - centre` of `centre`, whose cut word flags a pair
+    /// across a scene cut.
+    pub(super) fn reading_pair_stats(&self, centre: u64, neighbour: u64) -> Handle {
+        let ring = self.search().ring();
+        let slot = ring.slot(centre);
+        let lag = (neighbour as i64 - centre as i64) as i32;
+        let offset = ring.stats_offset(slot, lag) as u64;
+
+        ring.stats.clone().offset_start(offset)
+    }
+
+    /// Launches [pass_gather_lags] into `fields`.
+    fn launch_gather(&self, client: &Client, fields: &GatherFields<'_>) {
+        let own = self.own();
         let ring = own.pass.ring();
         let blocks = self.grid.blocks_x * self.grid.blocks_y;
-        let rows = neighbours.len() as u32;
+        let rows = fields.rows;
         let cubes = CubeCount::new_2d(blocks.div_ceil(GATHER_THREADS), rows);
         let dim = CubeDim::new_1d(GATHER_THREADS);
         let word = size_of::<u32>();
         let vector_len = ring.layout().vector_bytes() as usize / word;
         let cost_len = ring.layout().cost_bytes() as usize / word;
         let stats_len = ring.layout().stats_bytes() as usize / word;
+        let table_len = (rows * GATHER_WORDS) as usize;
         let out_vector_len = (rows * self.grid.mv_stride()) as usize;
         let out_confidence_len = (rows * self.grid.conf_stride()) as usize;
-        let table_handle = own.lag_table.handle().clone();
+        let table_handle = fields.table.clone();
         let recalc_k = own.pass.params().recalc_k;
 
         unsafe {
             let vectors = BufferArg::from_raw_parts(ring.vectors.clone(), vector_len);
             let costs = BufferArg::from_raw_parts(ring.costs.clone(), cost_len);
             let stats = BufferArg::from_raw_parts(ring.stats.clone(), stats_len);
-            let table = BufferArg::from_raw_parts(table_handle, table.len());
-            let out_vectors = BufferArg::from_raw_parts(self.vectors.clone(), out_vector_len);
-            let out_confidence = BufferArg::from_raw_parts(own.confidence.clone(), out_confidence_len);
+            let table = BufferArg::from_raw_parts(table_handle, table_len);
+            let out_vectors = BufferArg::from_raw_parts(fields.vectors.clone(), out_vector_len);
+            let out_confidence = BufferArg::from_raw_parts(fields.confidence.clone(), out_confidence_len);
 
             pass_gather_lags::launch_unchecked(
                 client,
@@ -403,6 +488,18 @@ impl FramePass {
             );
         }
     }
+}
+
+/// The table and outputs of one [pass_gather_lags] launch.
+struct GatherFields<'a> {
+    /// The lag table, one entry per row.
+    table: &'a Handle,
+    /// The lags the table lists, one gather row each.
+    rows: u32,
+    /// The whole-pixel vectors, one field per row.
+    vectors: &'a Handle,
+    /// The match confidence, one field per row.
+    confidence: &'a Handle,
 }
 
 /// Maps a centre's `fields` on the luma `grid` into `ring` for the chroma front of `centre_frame`.
@@ -470,7 +567,8 @@ impl NlmDenoiser {
         Ok(())
     }
 
-    /// Frees the window search's buffers, which a front grouping on the motion pass never reads.
+    /// Frees the window and look-ahead searches' buffers, which a front grouping on the motion pass
+    /// never reads.
     fn drop_window_search(&mut self) {
         self.mv_field_buf = None;
         self.confidence_buf = None;
@@ -478,7 +576,12 @@ impl NlmDenoiser {
         self.truemotion_bufs = None;
         self.pyramid_input = None;
         self.pyramid_reference = None;
+        self.escalation_buf = None;
         self.ring_slot_tables.clear();
+
+        if let Some(lookahead) = self.lookahead.as_mut() {
+            lookahead.drop_search();
+        }
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

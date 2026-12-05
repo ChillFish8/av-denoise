@@ -1,6 +1,7 @@
 use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params};
 use crate::bench_api::HostIo;
 use crate::collab::kernels::transforms::dct8_basis;
+use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::tests::helpers::seeded_unit_gaussian;
@@ -168,6 +169,8 @@ fn a_chroma_denoiser_never_builds_a_curve() {
 }
 
 /// The band words the front's history holds for each of the first `frames` stream frames.
+///
+/// It pushes enough frames past them for the motion pass to have read each one.
 fn recorded_bands(noise_map: bool, frame_spectrum: bool, frames: usize) -> Vec<Vec<f32>> {
     let client = make_client();
     let map_params = ramp_params(ChannelMode::Luma, noise_map, 1.0);
@@ -175,11 +178,12 @@ fn recorded_bands(noise_map: bool, frame_spectrum: bool, frames: usize) -> Vec<V
         frame_spectrum,
         ..map_params
     };
+    let pushes = frames + pass_reach(params.nlm.temporal_radius) as usize;
     let clip = ramp_clip(1);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
 
-    for frame in &clip[..frames] {
+    for frame in &clip[..pushes] {
         denoiser.push_frame(frame);
         denoiser.denoise().expect("denoise failed");
     }

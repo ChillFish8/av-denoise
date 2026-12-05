@@ -14,7 +14,7 @@ mod subpixel;
 pub use self::clear::{CLEAR_UNITS, pass_clear_lag};
 #[cfg(test)]
 pub(crate) use self::confidence::block_confidence_host;
-pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, pass_cut_flags, pass_pool_quick};
+pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT, pass_cut_flags, pass_pool_quick};
 #[cfg(test)]
 pub(crate) use self::cut::{REPEAT_QUANTILE, REPEAT_SHARE};
 pub use self::gather::{GATHER_WORDS, pass_gather_lags};

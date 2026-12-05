@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{
     centre,
     make_client,
@@ -23,7 +23,7 @@ use crate::nlmeans::tests::helpers::{
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 /// Enough frames for a radius 1 engine to report a frame ready through the noise look-ahead.
-const READY_FRAMES: usize = 4 + LOOKAHEAD_FRAMES as usize;
+const READY_FRAMES: usize = 4 + lookahead_frames(1) as usize;
 
 fn geometry(channels: ChannelMode) -> PassGeometry {
     PassGeometry {
@@ -742,7 +742,7 @@ fn window_span_doubles_the_radius_and_adds_the_lookahead() {
     let client = make_client();
     let engine = build_engine(&client, 2, ChannelMode::Luma);
     let span = engine.window_span();
-    let expected = 4 + LOOKAHEAD_FRAMES as usize;
+    let expected = 4 + lookahead_frames(2) as usize;
     assert_eq!((span.behind, span.ahead), (expected, expected));
     assert_eq!(span.edges, EdgePadding::Shifted);
 

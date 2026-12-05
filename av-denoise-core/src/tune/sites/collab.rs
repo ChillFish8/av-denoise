@@ -7,7 +7,7 @@ use cubecl::server::Handle;
 use super::{COLLAB_FUSED, no_cubes};
 use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
-use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, NeighbourWalk, Walk, collab_fused};
+use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
 use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
@@ -27,9 +27,6 @@ const CENTRE_OPTIONS: [Centre; 3] = [Centre::Global, Centre::Tiled, Centre::Slid
 
 /// Batched centre sums off, the baseline, then on.
 const BATCHED_OPTIONS: [bool; 2] = [false, true];
-
-/// Neighbour walks, the row-major baseline first.
-const NEIGHBOUR_OPTIONS: [NeighbourWalk; 2] = [NeighbourWalk::Rows, NeighbourWalk::Sliding];
 
 /// Whether a combination of dimensions is a variant the kernel builds.
 ///
@@ -60,15 +57,12 @@ const fn count_variants() -> usize {
         centre_index += 1;
     }
 
-    count
-        * GROUP_OPTIONS.as_slice().len()
-        * WALK_OPTIONS.as_slice().len()
-        * NEIGHBOUR_OPTIONS.as_slice().len()
+    count * GROUP_OPTIONS.as_slice().len() * WALK_OPTIONS.as_slice().len()
 }
 
 pub(crate) const VARIANT_COUNT: usize = count_variants();
 
-/// Every listed variant the kernel builds, the default baseline first, with the neighbour walk varying
+/// Every listed variant the kernel builds, the default baseline first, with the batched option varying
 /// fastest.
 pub(crate) const VARIANTS: [CollabVariant; VARIANT_COUNT] = listed_variants();
 
@@ -77,8 +71,7 @@ const _: () = assert!(
     VARIANTS[0].groups == CollabVariant::BASELINE.groups
         && VARIANTS[0].walk as u8 == CollabVariant::BASELINE.walk as u8
         && VARIANTS[0].centre as u8 == CollabVariant::BASELINE.centre as u8
-        && VARIANTS[0].batched == CollabVariant::BASELINE.batched
-        && VARIANTS[0].neighbour as u8 == CollabVariant::BASELINE.neighbour as u8,
+        && VARIANTS[0].batched == CollabVariant::BASELINE.batched,
     "the first listed collab variant must be CollabVariant::BASELINE"
 );
 
@@ -140,25 +133,11 @@ pub(super) const WALK_DIMENSION: Dimension = Dimension {
     ],
 };
 
-/// One neighbour walk family per entry of [NEIGHBOUR_OPTIONS].
-pub(super) const NEIGHBOUR_DIMENSION: Dimension = Dimension {
-    name: "neighbour",
-    values: &[
-        DimensionValue {
-            id: FamilyId("neighbour_rows"),
-        },
-        DimensionValue {
-            id: FamilyId("neighbour_sliding"),
-        },
-    ],
-};
-
 const COLLAB_DIMENSIONS: &[Dimension] = &[
     CENTRE_DIMENSION,
     BATCHED_DIMENSION,
     GROUPS_DIMENSION,
     WALK_DIMENSION,
-    NEIGHBOUR_DIMENSION,
 ];
 
 // Keeps each dimension's families in step with its options.
@@ -166,8 +145,7 @@ const _: () = assert!(
     CENTRE_DIMENSION.values.len() == CENTRE_OPTIONS.as_slice().len()
         && BATCHED_DIMENSION.values.len() == BATCHED_OPTIONS.as_slice().len()
         && GROUPS_DIMENSION.values.len() == GROUP_OPTIONS.as_slice().len()
-        && WALK_DIMENSION.values.len() == WALK_OPTIONS.as_slice().len()
-        && NEIGHBOUR_DIMENSION.values.len() == NEIGHBOUR_OPTIONS.as_slice().len(),
+        && WALK_DIMENSION.values.len() == WALK_OPTIONS.as_slice().len(),
     "every collab dimension must have one family per option"
 );
 
@@ -183,16 +161,15 @@ pub(super) fn collab_value_of(variant: CollabVariant, dimension: usize) -> usize
         1 => option_index(&BATCHED_OPTIONS, &variant.batched),
         2 => option_index(&GROUP_OPTIONS, &variant.groups),
         3 => option_index(&WALK_OPTIONS, &variant.walk),
-        4 => option_index(&NEIGHBOUR_OPTIONS, &variant.neighbour),
-        _ => panic!("collab has five dimensions"),
+        _ => panic!("collab has four dimensions"),
     }
 }
 
-/// The variant with the given centre, batched, group, walk and neighbour option indices, or `None` if
-/// the kernel does not build it.
+/// The variant with the given centre, batched, group and walk option indices, or `None` if the
+/// kernel does not build it.
 pub(super) fn collab_compose(values: &[usize]) -> Option<CollabVariant> {
-    let &[centre, batched, groups, walk, neighbour] = values else {
-        panic!("a collab variant takes five option indices");
+    let &[centre, batched, groups, walk] = values else {
+        panic!("a collab variant takes four option indices");
     };
 
     let centre = CENTRE_OPTIONS[centre];
@@ -206,7 +183,6 @@ pub(super) fn collab_compose(values: &[usize]) -> Option<CollabVariant> {
         walk: WALK_OPTIONS[walk],
         centre,
         batched,
-        neighbour: NEIGHBOUR_OPTIONS[neighbour],
     })
 }
 
@@ -241,19 +217,13 @@ const fn listed_variants() -> [CollabVariant; VARIANT_COUNT] {
                     let batched = BATCHED_OPTIONS[batched_index];
 
                     if builds(centre, batched) {
-                        let mut neighbour_index = 0;
-
-                        while neighbour_index < NEIGHBOUR_OPTIONS.as_slice().len() {
-                            variants[next] = CollabVariant {
-                                groups: GROUP_OPTIONS[group_index],
-                                walk: WALK_OPTIONS[walk_index],
-                                centre,
-                                batched,
-                                neighbour: NEIGHBOUR_OPTIONS[neighbour_index],
-                            };
-                            next += 1;
-                            neighbour_index += 1;
-                        }
+                        variants[next] = CollabVariant {
+                            groups: GROUP_OPTIONS[group_index],
+                            walk: WALK_OPTIONS[walk_index],
+                            centre,
+                            batched,
+                        };
+                        next += 1;
                     }
 
                     batched_index += 1;
@@ -271,14 +241,13 @@ const fn listed_variants() -> [CollabVariant; VARIANT_COUNT] {
     variants
 }
 
-/// `groups<g>_<walk>` with the centre's suffix, `_batched` and the neighbour walk's suffix where they
-/// apply, for example `groups8_uniform_tiled_batched_nslide`.
+/// `groups<g>_<walk>` with the centre's suffix and `_batched` where they apply, for example
+/// `groups8_uniform_tiled_batched`.
 fn variant_name(variant: CollabVariant) -> String {
     let walk = variant.walk.name();
     let centre = variant.centre.name_suffix();
     let batched = if variant.batched { "_batched" } else { "" };
-    let neighbour = variant.neighbour.name_suffix();
-    format!("groups{}_{walk}{centre}{batched}{neighbour}", variant.groups)
+    format!("groups{}_{walk}{centre}{batched}", variant.groups)
 }
 
 impl SiteCandidate for CollabVariant {

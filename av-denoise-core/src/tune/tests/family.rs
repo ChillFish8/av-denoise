@@ -162,7 +162,6 @@ fn expected_id(variant: CollabVariant, dimension: &str) -> String {
         "batched" => "batched_off".to_string(),
         "groups" => format!("groups{}", variant.groups),
         "walk" => format!("walk_{}", variant.walk.name()),
-        "neighbour" => format!("neighbour_{:?}", variant.neighbour).to_lowercase(),
         _ => panic!("no collab dimension is named {dimension}"),
     }
 }

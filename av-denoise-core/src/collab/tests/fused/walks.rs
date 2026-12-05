@@ -162,102 +162,82 @@ fn f16_shared_vector_case() -> Case {
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(spatial_case()), 4 chunks,
+    assert_case_agrees(spatial_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_first_half => 0,
+        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(cross_frame_case()), 4 chunks,
+    assert_case_agrees(cross_frame_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_across_frames_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_across_frames_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_across_frames_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_across_frames_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_across_frames_in_the_first_half => 0,
+        every_variant_matches_the_baseline_across_frames_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(all_gated_case()), 4 chunks,
+    assert_case_agrees(all_gated_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(radius_one_case()), 4 chunks,
+    assert_case_agrees(radius_one_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_at_radius_one_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_at_radius_one_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_at_radius_one_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_at_radius_one_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_at_radius_one_in_the_first_half => 0,
+        every_variant_matches_the_baseline_at_radius_one_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(noise_curve_case()), 4 chunks,
+    assert_case_agrees(noise_curve_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_a_noise_curve_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_a_noise_curve_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(shared_vector_case()), 4 chunks,
+    assert_case_agrees(shared_vector_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(shared_confident_case()), 4 chunks,
+    assert_case_agrees(shared_confident_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(edge_clamped_case()), 4 chunks,
+    assert_case_agrees(edge_clamped_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(f16_cross_frame_case()), 4 chunks,
+    assert_case_agrees(f16_cross_frame_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(f16_shared_vector_case()), 4 chunks,
+    assert_case_agrees(f16_shared_vector_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_second_half => 1,
     ]
 }
 

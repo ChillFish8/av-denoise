@@ -31,6 +31,7 @@ use super::temporal::{
     run_temporal_noise_stats,
     temporal_stats_slot_len,
     temporal_stats_slot_view,
+    zero_temporal_stats_on_cut,
     zero_temporal_stats_slot,
 };
 use crate::tune::gpu::bind;
@@ -177,6 +178,34 @@ impl NoiseState {
         };
 
         self.queue_temporal_stats(input, stats_buf, slot, neighbour, Some(motion))
+    }
+
+    /// Clears the temporal statistics of `slot` when word `cut_word` of `pair_stats` flags the pair
+    /// they measured as straddling a scene cut, so the frame keeps no temporal sample.
+    ///
+    /// A state that holds fixed values or keeps no temporal stats queues nothing.
+    pub(crate) fn queue_cut_gate(&self, slot: u32, pair_stats: &Handle, cut_word: u32) {
+        let Some(measurement) = self.measurement.as_ref() else {
+            return;
+        };
+
+        let Some(stats_buf) = measurement.stats.as_ref() else {
+            return;
+        };
+
+        let shape = self.shape;
+        let records = temporal_stats_slot_view(
+            stats_buf,
+            shape.width,
+            shape.height,
+            shape.channels,
+            shape.frames,
+            slot,
+            shape.align,
+        );
+        let records_len = temporal_stats_slot_len(shape.width, shape.height, shape.channels);
+
+        zero_temporal_stats_on_cut(&self.client, records, records_len as u32, pair_stats, cut_word);
     }
 
     fn queue_temporal_stats(

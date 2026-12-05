@@ -19,7 +19,7 @@ use crate::motion::{
     producer_buffer_sizes,
 };
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::check_u32_indexable;
+use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
 use crate::noise::colour::ColourBlocks;
 use crate::tune::EngineKernels;
@@ -367,7 +367,8 @@ impl EngineSpec {
             matches!(luma_pass, PassSpec::Nl4d { .. }) && matches!(chroma_pass, PassSpec::Nl4d { .. });
         if both_nl4d {
             let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
-            let pass_ring = ring.for_motion_pass(client, &grid);
+            let reading_slots = lookahead_frames(radius);
+            let pass_ring = ring.for_motion_pass(client, &grid, reading_slots);
             return Some(pass_ring);
         }
 

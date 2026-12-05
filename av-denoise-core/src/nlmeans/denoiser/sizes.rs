@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::LOOKAHEAD_FRAMES;
+use super::lookahead_frames;
 use super::noise::measured_noise_shape;
 pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
@@ -78,7 +78,8 @@ pub(crate) fn front_buffer_sizes(
     let mut buffers = Vec::new();
 
     let noise_shape = measured_noise_shape(params, width, height, align);
-    let lookahead_frames = u64::from(LOOKAHEAD_FRAMES);
+    let held_frames = lookahead_frames(params.temporal_radius);
+    let lookahead_frames = u64::from(held_frames);
     if noise_shape.is_some() {
         let pixels = u64::from(width).checked_mul(u64::from(height));
         let frame_len = times(pixels, u64::from(channels));

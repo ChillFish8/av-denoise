@@ -2,14 +2,14 @@ use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::motion::{MAX_SEARCH_RADIUS, MotionCompensationMode};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::models::{PanShape, pan_clip};
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 128;
 const SIGMA: f32 = 2.0 / 255.0;
 /// Twelve frames leave the noise look-ahead while the stream is pushed.
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(2) as usize;
 
 /// Every frame `params` puts out for a grainy pan, fast enough that some blocks escalate.
 fn run_stream(params: Nl4dParams) -> Vec<Vec<f32>> {

@@ -162,7 +162,6 @@ fn nl4d_builds_the_front_ends_hq_params_from_its_own_fields() {
     let options = Nl4dOptions {
         sigma: Some(0.02),
         sigma_scale: 1.3,
-        thsad_scale: 0.8,
         ..Nl4dOptions::default()
     };
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
@@ -170,7 +169,6 @@ fn nl4d_builds_the_front_ends_hq_params_from_its_own_fields() {
     let hq = params.nlm.hq.expect("nl4d always runs the hq front end");
     assert_eq!(hq.sigma_override, Some(0.02));
     assert!((hq.sigma_scale - 1.3).abs() < f32::EPSILON);
-    assert!((hq.thsad_scale - 0.8).abs() < f32::EPSILON);
     assert!(
         hq.temporal_confidence,
         "the grouping kernel reads the confidence scores, so this cannot be off"

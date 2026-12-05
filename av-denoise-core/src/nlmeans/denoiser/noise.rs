@@ -1,6 +1,6 @@
 use cubecl::server::Handle;
 
-use super::{LOOKAHEAD_FRAMES, NlmDenoiser};
+use super::{NlmDenoiser, lookahead_frames};
 use crate::collab::kernels::aggregate::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
@@ -57,7 +57,7 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
         width,
         height,
         channels: params.channels.count(),
-        frames: LOOKAHEAD_FRAMES,
+        frames: lookahead_frames(params.temporal_radius),
         ring_radius: params.temporal_radius,
         // The temporal estimator needs a neighbour frame to take a difference against.
         temporal: params.temporal_radius >= 1,
@@ -175,7 +175,7 @@ impl NlmDenoiser {
     /// Folds the noise window around the stream frame at logical ring position `center_t`.
     ///
     /// The window reaches every recorded frame ahead, up to the window radius. The look-ahead
-    /// records each frame [LOOKAHEAD_FRAMES] pushes before it enters the ring, so the window is
+    /// records every frame the window reaches before the centre is cleaned, so the window is
     /// complete unless the stream ends sooner.
     pub(in crate::nlmeans) fn update_noise_estimate(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
         debug_assert!(

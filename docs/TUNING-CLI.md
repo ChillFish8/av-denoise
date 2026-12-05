@@ -54,11 +54,6 @@ av-denoise nl4d --lambda-ht-scale 1.1 --chroma-lambda-ht-scale 0.95 --input nois
 **`--spatial-radius` is the speed dial.** The centre-frame search covers `(2 * radius + 1)^2`
 positions, so it dominates the work. Dropping it from 9 to 6 roughly halves the candidates.
 
-**`--field-lambda` pulls each block's motion vector toward its neighbours.** `1.0` (the library
-default) is the shipped calibration and smooths the tracked field, more strongly as the noise
-grows. Raise it further on noisy or flat content where vectors wander, at the cost of following
-small objects less closely. `0` turns the smoothing off and leaves the tracked field as it is.
-
 **`--no-noise-map` turns off the luma noise map.** The noise map is on by default. It sets the
 luma threshold from a per-8x8-cell noise level read from the frames around each frame, capped where
 a faint texture persists. Turning it off also turns off the luma colour gains. Chroma thresholds
@@ -119,7 +114,7 @@ sources, or an encode of the original file when av-denoise dropped frames that c
 - **`--c-min`** skips a neighbour block below its confidence floor entirely. A skip that leaves a
   volume short of frames makes its group filter from the centre frame alone, so this can change
   the output.
-- **`--thsad-scale`, `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
+- **`--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
   `--mc-pyramid-levels`** tune the motion machinery's internals, changing any of these will likely
   invalidate all other defaults.
 - **`--sigma-scale`**, and it does something different. The lambda dials decide how

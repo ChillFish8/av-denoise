@@ -1,9 +1,11 @@
 use super::helpers::{make_client, noisy_frames, static_clip_params};
 use crate::bench_api::HostIo;
+use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dDenoiser;
 use crate::nlmeans::HqParams;
 
 const SIZE: u32 = 64;
+const FRAMES: u32 = 8;
 
 /// Runs an auto-sigma nl4d stream and returns every output frame.
 fn outputs(sample_every: u32) -> (Vec<Vec<f32>>, Nl4dDenoiser) {
@@ -13,7 +15,7 @@ fn outputs(sample_every: u32) -> (Vec<Vec<f32>>, Nl4dDenoiser) {
     let mut denoiser = Nl4dDenoiser::new(&client, params, SIZE, SIZE).expect("valid params");
     denoiser.sample_device_time(sample_every);
 
-    let frames = noisy_frames(SIZE, SIZE, 1, 8);
+    let frames = noisy_frames(SIZE, SIZE, 1, FRAMES as usize);
     let mut outputs = Vec::new();
     for frame in &frames {
         denoiser.push_frame(frame);
@@ -43,7 +45,11 @@ fn sampled_frames_report_device_time() {
 
     let timing = denoiser.timing();
 
+    // A push reads a frame once the motion pass has run it, which the first pushes of a stream
+    // do not.
+    let reading_pushes = FRAMES - 2 * pass_reach(1);
+
     // RADV and every desktop Vulkan driver this runs on expose timestamp queries.
-    assert_eq!(timing.device_samples, 8);
+    assert_eq!(timing.device_samples, u64::from(reading_pushes));
     assert!(timing.device_time > std::time::Duration::ZERO);
 }

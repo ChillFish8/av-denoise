@@ -73,6 +73,7 @@ use kernels::noise_spectrum::NoiseSpectrumBench;
 use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
 use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
+use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
 use kernels::zero::ZeroBench;
@@ -259,6 +260,9 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
         luma_fields: true,
         compensated: true,
+    });
+    run(TemporalStatsCutGateBench {
+        client: client.clone(),
     });
 
     run(NoiseSpectrumBench {

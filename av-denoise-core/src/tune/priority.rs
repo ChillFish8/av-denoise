@@ -43,7 +43,7 @@ const NEUTRAL: PriorityTable = PriorityTable {
 const AMD_VULKAN: PriorityTable = PriorityTable {
     sites: &[
         // groups4 -3..+6%, centre_tiled -7..+22%, groups16 +1..+6%, batched_on -1..+10%,
-        // neighbour_sliding +10..+13%, centre_sliding +9..+18%, walk_uniform +12..+24%
+        // centre_sliding +9..+18%, walk_uniform +12..+24%
         SitePriority {
             site: COLLAB_FUSED,
             basis: Basis::Measured,
@@ -53,13 +53,12 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
                 FamilyId("centre_tiled"),
                 FamilyId("groups16"),
                 FamilyId("batched_on"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_sliding"),
                 FamilyId("walk_uniform"),
             ],
             skip: &[],
         },
-        // centre_tiled -6..+17%, centre_sliding +8..+19%, walk_uniform +13..+17%, neighbour_sliding +18%,
+        // centre_tiled -6..+17%, centre_sliding +8..+19%, walk_uniform +13..+17%,
         // batched_on +23%
         SitePriority {
             site: COLLAB_SEARCH,
@@ -69,7 +68,6 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
                 FamilyId("centre_tiled"),
                 FamilyId("centre_sliding"),
                 FamilyId("walk_uniform"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("batched_on"),
             ],
             skip: &[],
@@ -115,7 +113,7 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
 /// AMD on ROCm, from R9700 timings.
 const AMD_ROCM: PriorityTable = PriorityTable {
     sites: &[
-        // centre_tiled -15..-1%, batched_on -7..-4%, neighbour_sliding -3..-2%, centre_sliding -4..-3%,
+        // centre_tiled -15..-1%, batched_on -7..-4%, centre_sliding -4..-3%,
         // walk_uniform n/a, groups4 n/a, groups16 n/a
         SitePriority {
             site: COLLAB_FUSED,
@@ -124,7 +122,6 @@ const AMD_ROCM: PriorityTable = PriorityTable {
                 BASELINE_FAMILY,
                 FamilyId("centre_tiled"),
                 FamilyId("batched_on"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_sliding"),
                 FamilyId("walk_uniform"),
                 FamilyId("groups4"),
@@ -132,7 +129,7 @@ const AMD_ROCM: PriorityTable = PriorityTable {
             ],
             skip: &[],
         },
-        // centre_tiled -20..-15%, centre_sliding -16%, neighbour_sliding n/a, batched_on n/a,
+        // centre_tiled -20..-15%, centre_sliding -16%, batched_on n/a,
         // walk_uniform n/a
         SitePriority {
             site: COLLAB_SEARCH,
@@ -141,7 +138,6 @@ const AMD_ROCM: PriorityTable = PriorityTable {
                 BASELINE_FAMILY,
                 FamilyId("centre_tiled"),
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("batched_on"),
                 FamilyId("walk_uniform"),
             ],
@@ -189,7 +185,7 @@ const AMD_ROCM: PriorityTable = PriorityTable {
 const NVIDIA: PriorityTable = PriorityTable {
     sites: &[
         // Representatives against the fastest candidate on luma: batched_on +6%,
-        // centre_sliding +10%, groups16 +15%, neighbour_sliding +15%, centre_tiled +15%,
+        // centre_sliding +10%, groups16 +15%, centre_tiled +15%,
         // walk_uniform +19%, groups4 +38%
         SitePriority {
             site: COLLAB_FUSED,
@@ -199,7 +195,6 @@ const NVIDIA: PriorityTable = PriorityTable {
                 FamilyId("batched_on"),
                 FamilyId("centre_sliding"),
                 FamilyId("groups16"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_tiled"),
                 FamilyId("walk_uniform"),
                 FamilyId("groups4"),
@@ -207,14 +202,13 @@ const NVIDIA: PriorityTable = PriorityTable {
             skip: &[],
         },
         // Representatives against the fastest candidate on luma: centre_sliding 0%,
-        // neighbour_sliding +7%, batched_on +7%, centre_tiled +10%, walk_uniform +29%
+        // batched_on +7%, centre_tiled +10%, walk_uniform +29%
         SitePriority {
             site: COLLAB_SEARCH,
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("batched_on"),
                 FamilyId("centre_tiled"),
                 FamilyId("walk_uniform"),
@@ -245,7 +239,7 @@ const NVIDIA: PriorityTable = PriorityTable {
 const NVIDIA_CUDA: PriorityTable = PriorityTable {
     sites: &[
         // Representatives against the fastest candidate on luma: batched_on +21%,
-        // neighbour_sliding +21%, centre_sliding +28%, groups4 +38%, centre_tiled +41%,
+        // centre_sliding +28%, groups4 +38%, centre_tiled +41%,
         // groups16 +43%, walk_uniform untimed
         SitePriority {
             site: COLLAB_FUSED,
@@ -253,7 +247,6 @@ const NVIDIA_CUDA: PriorityTable = PriorityTable {
             order: &[
                 BASELINE_FAMILY,
                 FamilyId("batched_on"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_sliding"),
                 FamilyId("groups4"),
                 FamilyId("centre_tiled"),
@@ -262,14 +255,13 @@ const NVIDIA_CUDA: PriorityTable = PriorityTable {
             ],
             skip: &[],
         },
-        // Representatives against the fastest candidate on luma: neighbour_sliding +13%,
-        // centre_tiled +21%, batched_on +24%, centre_sliding +33%, walk_uniform untimed
+        // Representatives against the fastest candidate on luma: centre_tiled +21%,
+        // batched_on +24%, centre_sliding +33%, walk_uniform untimed
         SitePriority {
             site: COLLAB_SEARCH,
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_tiled"),
                 FamilyId("batched_on"),
                 FamilyId("centre_sliding"),
@@ -335,7 +327,6 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
                 FamilyId("groups16"),
                 FamilyId("groups4"),
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
             ],
             skip: &[],
         },
@@ -348,7 +339,6 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
                 FamilyId("centre_tiled"),
                 FamilyId("batched_on"),
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
             ],
             skip: &[],
         },
@@ -394,7 +384,7 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
 const APPLE: PriorityTable = PriorityTable {
     sites: &[
         // Representatives against the fastest candidate on luma: centre_tiled +2.9%,
-        // neighbour_sliding +8.1%, groups4 +10.8%, groups16 +11.4%, batched_on +25.8%,
+        // groups4 +10.8%, groups16 +11.4%, batched_on +25.8%,
         // centre_sliding +27.0%, walk_uniform +84.3%
         SitePriority {
             site: COLLAB_FUSED,
@@ -402,7 +392,6 @@ const APPLE: PriorityTable = PriorityTable {
             order: &[
                 BASELINE_FAMILY,
                 FamilyId("centre_tiled"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("groups4"),
                 FamilyId("groups16"),
                 FamilyId("batched_on"),
@@ -412,14 +401,13 @@ const APPLE: PriorityTable = PriorityTable {
             skip: &[],
         },
         // Representatives against the fastest candidate on luma: centre_tiled +1.4%,
-        // neighbour_sliding +8.9%, centre_sliding +31.5%, batched_on +31.8%, walk_uniform +95.6%
+        // centre_sliding +31.5%, batched_on +31.8%, walk_uniform +95.6%
         SitePriority {
             site: COLLAB_SEARCH,
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
                 FamilyId("centre_tiled"),
-                FamilyId("neighbour_sliding"),
                 FamilyId("centre_sliding"),
                 FamilyId("batched_on"),
                 FamilyId("walk_uniform"),
@@ -479,7 +467,6 @@ const INTEL: PriorityTable = PriorityTable {
                 FamilyId("batched_on"),
                 FamilyId("groups16"),
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
             ],
             skip: &[],
         },
@@ -493,7 +480,6 @@ const INTEL: PriorityTable = PriorityTable {
                 FamilyId("walk_uniform"),
                 FamilyId("batched_on"),
                 FamilyId("centre_sliding"),
-                FamilyId("neighbour_sliding"),
             ],
             skip: &[],
         },

@@ -95,12 +95,12 @@ fn assert_search_variants_match_baseline(variants: &[SearchVariant]) {
 
 #[test]
 fn the_first_half_of_the_search_variants_write_the_baselines_members() {
-    assert_search_variants_match_baseline(&SearchVariant::ALL[..10]);
+    assert_search_variants_match_baseline(&SearchVariant::ALL[..5]);
 }
 
 #[test]
 fn the_second_half_of_the_search_variants_write_the_baselines_members() {
-    assert_search_variants_match_baseline(&SearchVariant::ALL[10..]);
+    assert_search_variants_match_baseline(&SearchVariant::ALL[5..]);
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn every_filter_candidate_matches_the_baseline() {
 
 #[test]
 fn split_site_names_round_trip_and_are_known() {
-    assert_eq!(SearchVariant::ALL.len(), 20);
+    assert_eq!(SearchVariant::ALL.len(), 10);
 
     for &variant in SearchVariant::ALL {
         let name = variant.name();

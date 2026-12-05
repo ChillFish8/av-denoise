@@ -41,5 +41,6 @@ pub use self::stats::{
     nlm_noise_reduce,
     nlm_temporal_noise_stats,
     nlm_temporal_stats_zero,
+    nlm_temporal_stats_zero_on_cut,
 };
 pub use self::window::noise_window_fold;

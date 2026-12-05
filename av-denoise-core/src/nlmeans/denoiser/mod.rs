@@ -2,6 +2,7 @@ mod lookahead;
 mod machinery;
 mod noise;
 mod pass;
+mod pass_lookahead;
 mod ring;
 mod seeds;
 mod sizes;
@@ -11,7 +12,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use self::lookahead::LookAhead;
-pub(crate) use self::lookahead::{LOOKAHEAD_FRAMES, lookahead_depth_for};
+pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
 pub(crate) use self::machinery::RingView;
 use self::noise::{measures_noise, noise_shape};
 use self::pass::FramePass;
@@ -102,7 +103,8 @@ pub struct NlmDenoiser {
     /// The noise state, which measures the noise when it is estimated automatically and holds
     /// fixed values otherwise.
     ///
-    /// Its slots are the look-ahead's slots, and each frame's reading is recorded as it is pushed.
+    /// Its slots are the look-ahead's slots, and each frame's reading is recorded while the
+    /// look-ahead holds the frame.
     pub(super) noise: NoiseState,
 
     pub(super) mc_ctx: Option<MotionCtx>,
@@ -371,8 +373,9 @@ impl NlmDenoiser {
             (None, None)
         };
 
-        let lookahead =
-            auto_noise.then(|| LookAhead::new(client, frame_bytes, mc_ctx.as_ref(), width, height));
+        let held_frames = lookahead_frames(params.temporal_radius);
+        let lookahead = auto_noise
+            .then(|| LookAhead::new(client, frame_bytes, held_frames, mc_ctx.as_ref(), width, height));
         let slot_frames = vec![0u32; total_frames as usize];
 
         let mut device_timer = DeviceTimer::default();
@@ -484,7 +487,7 @@ impl NlmDenoiser {
     /// Takes in one pushed frame.
     ///
     /// A front that measures the noise reads the frame's noise in the look-ahead and releases the
-    /// frame pushed [LOOKAHEAD_FRAMES] pushes earlier into the ring. Otherwise the frame goes
+    /// frame pushed [lookahead_frames] pushes earlier into the ring. Otherwise the frame goes
     /// straight into the next ring slot. Every per-frame stage runs on a frame as it enters the
     /// ring.
     pub(crate) fn push_planes(

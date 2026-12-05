@@ -86,6 +86,7 @@ impl MotionCtx {
     }
 
     /// This geometry with the truemotion stage's penalty at `field_lambda`, which 0 turns off.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub fn with_field_lambda(self, field_lambda: f32) -> Self {
         let truemotion = TruemotionParams {
             field_lambda,
