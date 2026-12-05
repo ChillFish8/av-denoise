@@ -83,6 +83,17 @@ fn ring_slots_do_not_overlap() {
     assert_disjoint_and_inside(stats, layout.stats_bytes());
 }
 
+#[test]
+fn memory_bytes_sum_the_four_buffers() {
+    let grid = PassGrid::for_level(100, 60, &FINE);
+    let align = StorageAlign::new(256);
+    let layout = RingLayout::new(&grid, 2, 5, align);
+    let offset_bytes = layout.vector_bytes();
+    let expected = layout.vector_bytes() + offset_bytes + layout.cost_bytes() + layout.stats_bytes();
+
+    assert_eq!(layout.memory_bytes(), expected);
+}
+
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu {
     use super::*;

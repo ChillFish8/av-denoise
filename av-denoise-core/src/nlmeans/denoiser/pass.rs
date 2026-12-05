@@ -39,8 +39,95 @@ const RING_MARGIN: u32 = 2;
 const IDENTITY_AFFINE: [f32; AFFINE_WORDS as usize] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// The centre slots the pass ring of a front holds.
-fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
+pub(crate) fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
     2 * temporal_radius + lookahead + RING_MARGIN
+}
+
+/// The last frame of the window the pass of `centre` wants.
+///
+/// It is `reach` frames past the centre, and frame `2 * reach` for a centre closer than `reach`
+/// to the stream's start.
+fn wanted_last(centre: u64, reach: u64) -> u64 {
+    centre.max(reach) + reach
+}
+
+/// The first frame and frame count of the window the pass of `centre` runs over, once `added`
+/// frames have arrived.
+///
+/// The window holds up to `2 * reach + 1` frames up to the last frame the pass wants, or up to the
+/// last frame added when that comes sooner.
+pub(crate) fn pass_window(centre: u64, reach: u64, added: u64) -> (u64, u32) {
+    let wanted = wanted_last(centre, reach);
+    let last = wanted.min(added - 1);
+    let first = last.saturating_sub(2 * reach);
+    let frames = (last + 1 - first) as u32;
+
+    (first, frames)
+}
+
+/// The camera models one centre's pass reads, for a window reaching `reach` frames either side.
+pub(crate) struct PassCameras {
+    /// One model per lag of the window, in window order.
+    pub(crate) lag_cameras: Handle,
+    /// One model per adjacent pair of the window.
+    pub(crate) step_cameras: Handle,
+    max_steps: u32,
+}
+
+impl PassCameras {
+    /// Cameras that start as no motion, which a window without composed models keeps.
+    pub(crate) fn new(client: &Client, reach: u32) -> Self {
+        let max_steps = 2 * reach;
+        let cameras: Vec<f32> = (0..max_steps).flat_map(|_| IDENTITY_AFFINE).collect();
+        let camera_bytes = f32::as_bytes(&cameras);
+
+        Self {
+            lag_cameras: client.create_from_slice(camera_bytes),
+            step_cameras: client.create_from_slice(camera_bytes),
+            max_steps,
+        }
+    }
+
+    /// Composes the models from `models` for the window from `first` holding `frames` frames around
+    /// `centre`.
+    ///
+    /// Both gap tables upload before the first dispatch, since an upload ends a device span.
+    pub(crate) fn compose(&self, client: &Client, models: &ModelRing, centre: u64, first: u64, frames: u32) {
+        let steps = frames.saturating_sub(1);
+        if steps == 0 {
+            return;
+        }
+
+        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
+            .map(|frame| frame as u32)
+            .collect();
+        let centre_index = (centre - first) as u32;
+        let max_steps = self.max_steps;
+        let lag_gaps = compose_gaps(&lag_frames, centre_index as usize, max_steps as usize, models);
+        let lag_gap_bytes = u32::as_bytes(&lag_gaps);
+        let lag_gap_table = client.create_from_slice(lag_gap_bytes);
+
+        let step_gaps: Vec<u32> = (0..u64::from(steps))
+            .flat_map(|step| {
+                let older = (first + step) as u32;
+                let pair = [older, older + 1];
+                compose_gaps(&pair, 0, 1, models)
+            })
+            .collect();
+        let step_gap_bytes = u32::as_bytes(&step_gaps);
+        let step_gap_table = client.create_from_slice(step_gap_bytes);
+
+        run_compose_models(
+            client,
+            models,
+            &lag_gap_table,
+            &self.lag_cameras,
+            steps,
+            centre_index,
+            max_steps,
+        );
+        run_compose_models(client, models, &step_gap_table, &self.step_cameras, steps, 0, 1);
+    }
 }
 
 /// The elements of the motion pass buffers a front with a `lookahead` frame look-ahead allocates.
@@ -99,8 +186,7 @@ struct OwnPass {
     confidence: Handle,
     /// Where each neighbour's lag sits in the pass ring.
     lag_table: MirroredBuffer,
-    lag_cameras: Handle,
-    step_cameras: Handle,
+    cameras: PassCameras,
     /// Where the lag a noise reading follows sits in the pass ring.
     reading_table: MirroredBuffer,
     /// The block confidence of the lag a noise reading follows, which the reading never reads.
@@ -191,8 +277,7 @@ impl FramePass {
         let table_bytes = u32::as_bytes(&table);
         let lag_table = MirroredBuffer::new(client, table_bytes);
 
-        let cameras: Vec<f32> = (0..2 * self.reach).flat_map(|_| IDENTITY_AFFINE).collect();
-        let camera_bytes = f32::as_bytes(&cameras);
+        let cameras = PassCameras::new(client, self.reach as u32);
 
         let reading_entry = [0u32; GATHER_WORDS as usize];
         let reading_entry_bytes = u32::as_bytes(&reading_entry);
@@ -204,8 +289,7 @@ impl FramePass {
             plane: client.empty(plane_bytes),
             confidence: client.empty(confidence_bytes as usize),
             lag_table,
-            lag_cameras: client.create_from_slice(camera_bytes),
-            step_cameras: client.create_from_slice(camera_bytes),
+            cameras,
             reading_table,
             reading_confidence: client.empty(reading_confidence_bytes as usize),
         });
@@ -239,56 +323,13 @@ impl FramePass {
     }
 
     /// Composes the camera models of the window from `first` holding `frames` frames around `centre`.
-    ///
-    /// Both gap tables upload before the first dispatch, since an upload ends a device span.
     fn compose_cameras(&self, client: &Client, centre: u64, first: u64, frames: u32) {
         let Some(models) = self.models.as_ref() else {
             return;
         };
 
-        let steps = frames.saturating_sub(1);
-        if steps == 0 {
-            return;
-        }
-
-        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
-            .map(|frame| frame as u32)
-            .collect();
-        let centre_index = (centre - first) as u32;
-        let max_steps = 2 * self.reach as u32;
-        let lag_gaps = compose_gaps(&lag_frames, centre_index as usize, max_steps as usize, models);
-        let lag_gap_bytes = u32::as_bytes(&lag_gaps);
-        let lag_gap_table = client.create_from_slice(lag_gap_bytes);
-
-        let step_gaps: Vec<u32> = (0..u64::from(steps))
-            .flat_map(|step| {
-                let older = (first + step) as u32;
-                let pair = [older, older + 1];
-                compose_gaps(&pair, 0, 1, models)
-            })
-            .collect();
-        let step_gap_bytes = u32::as_bytes(&step_gaps);
-        let step_gap_table = client.create_from_slice(step_gap_bytes);
-
         let own = self.own();
-        run_compose_models(
-            client,
-            models,
-            &lag_gap_table,
-            &own.lag_cameras,
-            steps,
-            centre_index,
-            max_steps,
-        );
-        run_compose_models(client, models, &step_gap_table, &own.step_cameras, steps, 0, 1);
-    }
-
-    /// The last frame of the window `centre`'s pass wants.
-    ///
-    /// It is `reach` frames past the centre, and frame `2 * reach` for a centre closer than `reach`
-    /// to the stream's start.
-    fn wanted_last(&self, centre: u64) -> u64 {
-        centre.max(self.reach) + self.reach
+        own.cameras.compose(client, models, centre, first, frames);
     }
 
     /// The frame whose arrival lets the pass of `centre` run.
@@ -297,18 +338,15 @@ impl FramePass {
     /// centre's fields, if that comes sooner.
     fn ready_frame(&self, centre: u64) -> u64 {
         let gathered_last = centre.max(self.radius) + self.radius + self.lookahead;
-        let wanted_last = self.wanted_last(centre);
+        let wanted = wanted_last(centre, self.reach);
 
-        wanted_last.min(gathered_last)
+        wanted.min(gathered_last)
     }
 
     /// Runs the pass of `centre`, over the `2 * reach + 1` frames up to its wanted last frame, or up
     /// to the last frame added when that comes sooner.
     fn run_centre(&mut self, client: &Client, centre: u64) -> Result<(), anyhow::Error> {
-        let wanted_last = self.wanted_last(centre);
-        let last = wanted_last.min(self.added - 1);
-        let first = last.saturating_sub(2 * self.reach);
-        let frames = (last + 1 - first) as u32;
+        let (first, frames) = pass_window(centre, self.reach, self.added);
 
         self.compose_cameras(client, centre, first, frames);
 
@@ -316,8 +354,8 @@ impl FramePass {
         let window = WindowFrames {
             first,
             frames,
-            lag_cameras: &own.lag_cameras,
-            step_cameras: &own.step_cameras,
+            lag_cameras: &own.cameras.lag_cameras,
+            step_cameras: &own.cameras.step_cameras,
         };
         own.pass.run_centre(client, centre, &window)?;
         self.next_centre = centre + 1;

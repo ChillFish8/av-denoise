@@ -21,6 +21,7 @@ mod noise_equivalence;
 mod noise_reference;
 mod options;
 mod params;
+mod pass_window;
 mod prefilter;
 mod residual_correlation;
 mod search_ring;

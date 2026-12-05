@@ -1,11 +1,17 @@
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, ensure};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use crate::engine::align::StorageAlign;
+use crate::engine::{DevicePlane, SampleFormat};
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::LevelGuide;
 use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout, pass_reach, window_lags};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
 use crate::motion::pass::stats::{
@@ -15,6 +21,12 @@ use crate::motion::pass::stats::{
     run_level3_stats,
     run_quick_noise,
 };
+use crate::motion::{MotionCompensationMode, PairModelProducer};
+use crate::nl4d::params::Nl4dParams;
+use crate::nlmeans::denoiser::{PassCameras, lookahead_depth_for, pass_window, ring_depth};
+
+/// Camera model slots kept beyond one pass window.
+const MODEL_MARGIN: u32 = 2;
 
 /// The grain variance the fixtures report, white grain of 4 code values on the blur 1.0 guide.
 const FIXTURE_V: f32 = 2.0e-5;
@@ -425,4 +437,231 @@ impl PassRunFixture {
 
         self.pass.run_centre(client, self.centre, &window)
     }
+}
+
+/// The bytes of the motion pass ring a default nl4d front holds for `width` by `height` frames.
+pub fn pass_ring_bytes(client: &Client, width: u32, height: u32) -> u64 {
+    let mut params = Nl4dParams::default();
+    let radius = params.temporal_radius;
+    params.nlm.temporal_radius = radius;
+    let lookahead = lookahead_depth_for(&params.nlm) as u32;
+    let depth = ring_depth(radius, lookahead);
+    let reach = pass_reach(radius);
+    let grid = PassGrid::for_level(width, height, &FINE);
+    let align = StorageAlign::from_client(client);
+    let layout = RingLayout::new(&grid, reach, depth, align);
+
+    layout.memory_bytes()
+}
+
+/// One lag's pass fields for one centre frame, one entry per fine block in row order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LagFields {
+    pub lag: i32,
+    /// Each block's whole-pixel vector as `dx, dy`.
+    pub vectors: Vec<i32>,
+    /// Each block's sub-pixel offset as `dx, dy`.
+    pub offsets: Vec<f32>,
+    pub costs: Vec<f32>,
+    /// The pair's `quick_v`, `quick_area`, `v`, `area` and `cut` words.
+    pub stats: Vec<f32>,
+}
+
+/// One centre frame's pass fields for every lag of its window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CentreFields {
+    pub centre: u64,
+    /// The first frame of the window the pass ran over.
+    pub first: u64,
+    pub lags: Vec<LagFields>,
+}
+
+/// The fine block grid of a `width` by `height` frame, as blocks across and down.
+pub fn fine_grid_dims(width: u32, height: u32) -> (u32, u32) {
+    let grid = PassGrid::for_level(width, height, &FINE);
+
+    (grid.blocks_x, grid.blocks_y)
+}
+
+/// Runs the motion pass over a clip as a front does and reads back every centre's fields.
+///
+/// Each frame is a `width` by `height` luma plane between 0 and 1. Frames upload one at a time as
+/// windows reach them. Every adjacent pair gets a fitted camera model, and each centre runs over the
+/// same window a front's own pass uses.
+pub fn pass_fields(
+    client: &Client,
+    width: u32,
+    height: u32,
+    frames: &[Vec<f32>],
+    temporal_radius: u32,
+) -> Result<Vec<CentreFields>, anyhow::Error> {
+    ensure!(!frames.is_empty(), "the clip holds no frames");
+
+    let reach = pass_reach(temporal_radius);
+    let model_depth = 2 * reach + 1 + MODEL_MARGIN;
+    let mode = MotionCompensationMode::Pass;
+    let built = PairModelProducer::new(client, width, height, &mode, SampleFormat::F32, model_depth);
+    let mut producer = built.context("the pass mode builds a producer")?;
+
+    let params = PassParams::default();
+    let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params)?;
+    let cameras = PassCameras::new(client, reach);
+
+    let grid = PassGrid::for_level(width, height, &FINE);
+    let blocks = grid.blocks() as usize;
+    let clip_frames = frames.len() as u64;
+    let mut next_frame = 0u64;
+    let mut centres = Vec::with_capacity(frames.len());
+
+    for centre in 0..clip_frames {
+        let (first, window_frames) = pass_window(centre, u64::from(reach), clip_frames);
+        let end = first + u64::from(window_frames);
+        while next_frame < end {
+            let samples = &frames[next_frame as usize];
+            let bytes = f32::as_bytes(samples);
+            let plane = client.create_from_slice(bytes);
+            let luma = DevicePlane::new(&plane, width, height);
+            producer.push(&luma, next_frame as u32)?;
+            pass.add_frame(client, next_frame, &plane);
+            next_frame += 1;
+        }
+
+        let models = producer.ring();
+        cameras.compose(client, models, centre, first, window_frames);
+
+        let window = WindowFrames {
+            first,
+            frames: window_frames,
+            lag_cameras: &cameras.lag_cameras,
+            step_cameras: &cameras.step_cameras,
+        };
+        pass.run_centre(client, centre, &window)?;
+
+        let fields = read_centre(client, pass.ring(), blocks, centre, first, window_frames)?;
+        centres.push(fields);
+    }
+
+    Ok(centres)
+}
+
+/// Runs [pass_fields] and writes the fields into `out_dir`.
+///
+/// `fields.json` holds the grid and each centre's window and lags. `vectors.i32`, `offsets.f32`,
+/// `costs.f32` and `stats.f32` hold the fields in native byte order, centre by centre and lag by
+/// lag in that order.
+pub fn dump_fields(
+    client: &Client,
+    width: u32,
+    height: u32,
+    frames: &[Vec<f32>],
+    temporal_radius: u32,
+    out_dir: &Path,
+) -> Result<(), anyhow::Error> {
+    let centres = pass_fields(client, width, height, frames, temporal_radius)?;
+    let (blocks_x, blocks_y) = fine_grid_dims(width, height);
+
+    let mut vectors = Vec::new();
+    let mut offsets = Vec::new();
+    let mut costs = Vec::new();
+    let mut stats = Vec::new();
+    let mut entries = Vec::with_capacity(centres.len());
+
+    for centre in &centres {
+        let lags: Vec<i32> = centre.lags.iter().map(|fields| fields.lag).collect();
+        for fields in &centre.lags {
+            vectors.extend_from_slice(&fields.vectors);
+            offsets.extend_from_slice(&fields.offsets);
+            costs.extend_from_slice(&fields.costs);
+            stats.extend_from_slice(&fields.stats);
+        }
+
+        let entry = serde_json::json!({
+            "centre": centre.centre,
+            "first": centre.first,
+            "lags": lags,
+        });
+        entries.push(entry);
+    }
+
+    let header = serde_json::json!({
+        "width": width,
+        "height": height,
+        "blocks_x": blocks_x,
+        "blocks_y": blocks_y,
+        "block": FINE.block,
+        "step": FINE.step,
+        "temporal_radius": temporal_radius,
+        "stats_words": PAIR_STATS_WORDS,
+        "centres": entries,
+    });
+    let header_text = serde_json::to_string_pretty(&header)?;
+    let vector_bytes = i32::as_bytes(&vectors);
+    let offset_bytes = f32::as_bytes(&offsets);
+    let cost_bytes = f32::as_bytes(&costs);
+    let stats_bytes = f32::as_bytes(&stats);
+
+    fs::create_dir_all(out_dir).with_context(|| format!("failed to create {}", out_dir.display()))?;
+    write_file(out_dir, "fields.json", header_text.as_bytes())?;
+    write_file(out_dir, "vectors.i32", vector_bytes)?;
+    write_file(out_dir, "offsets.f32", offset_bytes)?;
+    write_file(out_dir, "costs.f32", cost_bytes)?;
+    write_file(out_dir, "stats.f32", stats_bytes)?;
+
+    Ok(())
+}
+
+fn write_file(out_dir: &Path, name: &str, bytes: &[u8]) -> Result<(), anyhow::Error> {
+    let path = out_dir.join(name);
+
+    fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Reads one centre's fields for every lag of its window back from `ring`, which holds `blocks`
+/// fine blocks per lag.
+fn read_centre(
+    client: &Client,
+    ring: &PassRing,
+    blocks: usize,
+    centre: u64,
+    first: u64,
+    frames: u32,
+) -> Result<CentreFields, anyhow::Error> {
+    let vector_bytes = client.read_one(ring.vectors.clone())?;
+    let offset_bytes = client.read_one(ring.offsets.clone())?;
+    let cost_bytes = client.read_one(ring.costs.clone())?;
+    let stats_bytes = client.read_one(ring.stats.clone())?;
+    let vector_words = i32::from_bytes(&vector_bytes);
+    let offset_words = f32::from_bytes(&offset_bytes);
+    let cost_words = f32::from_bytes(&cost_bytes);
+    let stats_words = f32::from_bytes(&stats_bytes);
+
+    let slot = ring.slot(centre);
+    let word = size_of::<u32>();
+    let centre_index = (centre - first) as u32;
+    let lags = window_lags(centre_index, frames);
+    let mut lag_fields = Vec::with_capacity(lags.len());
+
+    for lag in lags {
+        let vector_start = ring.vector_offset(slot, lag) / word;
+        let vector_end = vector_start + 2 * blocks;
+        let cost_start = ring.cost_offset(slot, lag) / word;
+        let cost_end = cost_start + blocks;
+        let stats_start = ring.stats_offset(slot, lag) / word;
+        let stats_end = stats_start + PAIR_STATS_WORDS as usize;
+
+        let fields = LagFields {
+            lag,
+            vectors: vector_words[vector_start..vector_end].to_vec(),
+            offsets: offset_words[vector_start..vector_end].to_vec(),
+            costs: cost_words[cost_start..cost_end].to_vec(),
+            stats: stats_words[stats_start..stats_end].to_vec(),
+        };
+        lag_fields.push(fields);
+    }
+
+    Ok(CentreFields {
+        centre,
+        first,
+        lags: lag_fields,
+    })
 }

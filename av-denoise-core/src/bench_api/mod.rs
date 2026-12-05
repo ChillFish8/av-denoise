@@ -5,6 +5,9 @@ pub mod motion_pass;
 pub mod noise_colour;
 pub mod noise_reading;
 
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+mod tests;
+
 pub mod collab {
     pub use crate::collab::*;
 }

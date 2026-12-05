@@ -107,6 +107,13 @@ impl RingLayout {
         self.slices() * self.stats_stride_bytes
     }
 
+    /// The bytes of all four buffers, with the offsets sized like the vectors.
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let vectors_and_offsets = 2 * self.vector_bytes();
+
+        vectors_and_offsets + self.cost_bytes() + self.stats_bytes()
+    }
+
     fn slice_index(&self, centre_slot: u32, lag: i32) -> u64 {
         assert!(
             centre_slot < self.depth,
