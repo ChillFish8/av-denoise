@@ -41,8 +41,8 @@ pub struct Nl4dParams {
     /// patch toward its edges blends those decisions instead of letting each reach its boundary at
     /// full strength. Defaults to 2.0, BM3D's own value, and `0.0` is uniform aggregation.
     pub kaiser_beta: f32,
-    /// Sets the luma threshold from a per-8x8-cell noise level read from the frames around each
-    /// frame, capped where a faint texture persists.
+    /// Sets the luma threshold per 8x8 cell from the grain level the scene's colour model predicts
+    /// for that cell's colour.
     ///
     /// On by default. Turning it off also turns off the luma colour gains. Chroma thresholds
     /// always follow each plane's colour grain.
@@ -52,10 +52,9 @@ pub struct Nl4dParams {
     ///
     /// It evens out grain that pulses from frame to frame. On by default.
     pub frame_spectrum: bool,
-    /// Lowers each luma noise map cell to the level that keeps most of its faint still texture.
+    /// Reserved for a texture guard on the luma noise map.
     ///
-    /// It looks for patterns that hold across the frames around the centre and keeps all but 5% of
-    /// their energy above the threshold. It only acts with the noise map on. On by default.
+    /// It currently has no effect. On by default.
     pub texture_guard: bool,
     /// Judges each transform coefficient together with its frequency neighbours instead of alone.
     ///

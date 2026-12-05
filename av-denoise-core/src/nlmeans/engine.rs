@@ -18,6 +18,7 @@ use crate::engine::{
 };
 use crate::error::Error;
 use crate::motion::SharedMotion;
+use crate::noise::colour::ColourSource;
 use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
@@ -314,5 +315,9 @@ impl FramePass for Nlmeans {
 
     fn guides_only(&self) -> bool {
         self.front.guides_only()
+    }
+
+    fn measure_colour(&mut self, source: ColourSource) {
+        self.front.read_scene_colour(source);
     }
 }

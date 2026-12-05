@@ -14,11 +14,10 @@ pub(crate) mod variant;
 
 use cubecl::prelude::*;
 
-pub(crate) use self::cell_map::raw_sigma;
-use self::cell_map::{cell_map_value, mapped_luma_scale};
+pub(crate) use self::cell_map::cell_map_value;
+use self::cell_map::mapped_luma_scale;
 use self::centre::centre_search;
-use self::colour::threshold_gains;
-pub(crate) use self::colour::{PatchColour, luma_curve_ratio, patch_colour};
+use self::colour::{PatchColour, luma_curve_ratio, patch_colour, threshold_gains};
 use self::grid::{grid_fwd, grid_inv};
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};

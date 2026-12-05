@@ -305,7 +305,7 @@ impl ColourSource {
     }
 
     /// Stream frame `frame`'s block means, or an error when they are no longer held.
-    fn held_means(&self, frame: u32) -> Result<Handle, anyhow::Error> {
+    pub(crate) fn held_means(&self, frame: u32) -> Result<Handle, anyhow::Error> {
         let means = self.held(frame);
         let Some(means) = means else {
             let message = format!("the block colour of stream frame {frame} is not held");

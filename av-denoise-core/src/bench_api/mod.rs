@@ -1,9 +1,9 @@
 //! Internal items and host helpers shared by the benches and tests. Not a stable interface.
 
-pub mod cell_map;
 pub mod motion_pass;
 pub mod noise_colour;
 pub mod noise_reading;
+pub mod scene;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;
@@ -44,7 +44,24 @@ pub mod pass_kernels {
 
 pub mod scene_kernels {
     pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
-    pub use crate::noise::scene::kernels::{CELL_UNITS, MEMBER_WORDS, STACK_MEMBERS, scene_cell_readings};
+    pub use crate::noise::scene::kernels::{
+        CELL_UNITS,
+        COEFF_BETA,
+        COEFF_HUE,
+        COEFF_LUMA,
+        COEFF_SATURATION,
+        COEFF_WORDS,
+        COLOUR_UNITS,
+        MEMBER_WORDS,
+        PREDICT_UNITS,
+        STACK_MEMBERS,
+        scene_cell_colour,
+        scene_cell_readings,
+        scene_map_predict,
+    };
+
+    /// The values each block of colour means holds.
+    pub const COLOUR_MEAN_FIELDS: u32 = crate::noise::colour::COLOUR_MEAN_FIELDS;
 }
 
 pub mod scene_fit {

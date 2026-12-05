@@ -119,7 +119,7 @@ pub(super) fn channel_at<N: Size>(
 
 /// Moves `value` by `shift` and clamps it into `0..limit`.
 #[cube]
-pub(crate) fn clamp_shift(value: u32, shift: i32, #[comptime] limit: u32) -> u32 {
+fn clamp_shift(value: u32, shift: i32, #[comptime] limit: u32) -> u32 {
     let moved = value as i32 + shift;
     let low = i32::max(moved, 0i32);
     let clamped = i32::min(low, limit as i32 - 1i32);
@@ -128,7 +128,7 @@ pub(crate) fn clamp_shift(value: u32, shift: i32, #[comptime] limit: u32) -> u32
 
 /// The motion block of a cell, clamped into the block grid.
 #[cube]
-pub(crate) fn block_for(
+fn block_for(
     cell_x: u32,
     cell_y: u32,
     #[comptime] blocks_x: u32,

@@ -130,10 +130,10 @@ pub(crate) trait FramePass: PassEngine {
     /// Whether the pass only shares its motion, so its emits write nothing out.
     fn guides_only(&self) -> bool;
 
-    /// Pools the pass's grain into colour cells with the block means `source` holds, before the
-    /// first push.
+    /// Hands the pass the block means `source` holds, before the first push.
     ///
-    /// A pass that measures no grain per colour ignores it.
+    /// They give a scene reading its cell colours and pool the grain into colour cells. A pass
+    /// that reads neither ignores them.
     fn measure_colour(&mut self, _source: ColourSource) {}
 
     /// The colour cells the pass pools, `None` for a pass that pools none.

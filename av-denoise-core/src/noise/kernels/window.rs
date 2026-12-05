@@ -373,7 +373,9 @@ fn sampled_channels(
 ///
 /// A channel without a sampled frame takes its unboosted low chain as its sigma. Its temporal-only
 /// value is the same while another channel holds the chain, and 0 while no channel does. The rho
-/// follows channel 0's samples.
+/// follows channel 0's samples. A `scene_sigma` of 0 or more replaces channel 0's chains in every
+/// derived value, scaled by the sigma scale and floored at the sigma floor like the chains, and the
+/// derived values then take a rho of 0.
 ///
 /// Run by thread 0 of cube 0 once every median is in `medians`.
 #[cube]
@@ -390,11 +392,15 @@ fn write_window_state(
     table_inputs: &mut Shared<[f32]>,
     sampled_mask: u32,
     curve_present: bool,
+    scene_sigma: f32,
     #[comptime] channels: u32,
     #[comptime] table_radius: u32,
 ) {
     let rho_valid = (sampled_mask & 1u32) != 0u32;
     let any_sampled = sampled_mask != 0u32;
+    let scene_on = scene_sigma >= 0.0f32;
+    let unfloored_scene = scene_sigma * fold_settings[FOLD_SIGMA_SCALE as usize];
+    let scaled_scene = f32::max(unfloored_scene, SIGMA_FLOOR);
     let mut median_sum = 0.0f32;
     let mut low_sum = 0.0f32;
 
@@ -412,13 +418,19 @@ fn write_window_state(
         state[(STATE_LOW + 1 + channel) as usize] = low;
         state[(STATE_LOW_UNBOOSTED + 1 + channel) as usize] = unboosted;
         state[(STATE_TEMPORAL_ONLY + 1 + channel) as usize] = select(channel_sampled, temporal, fallback);
-        derived[(DERIVED_SIGMA + channel) as usize] = select(channel_sampled, temporal, unboosted);
+
+        let measured = select(channel_sampled, temporal, unboosted);
+        let replaced = scene_on && channel == 0u32;
+        derived[(DERIVED_SIGMA + channel) as usize] = select(replaced, scaled_scene, measured);
     }
 
     #[unroll]
     for channel in 0..channels {
-        let median = medians[(CHAIN_MEDIAN * NOISE_CHANNELS + channel) as usize];
-        let low = medians[(CHAIN_LOW * NOISE_CHANNELS + channel) as usize];
+        let chain_median = medians[(CHAIN_MEDIAN * NOISE_CHANNELS + channel) as usize];
+        let chain_low = medians[(CHAIN_LOW * NOISE_CHANNELS + channel) as usize];
+        let replaced = scene_on && channel == 0u32;
+        let median = select(replaced, scaled_scene, chain_median);
+        let low = select(replaced, scaled_scene, chain_low);
 
         median_sum += median * median;
         low_sum += low * low;
@@ -462,7 +474,7 @@ fn write_window_state(
         median_sum,
         low_sum,
         curve_valid,
-        rho,
+        rho: select(scene_on, 0.0f32, rho),
     };
 
     write_derived(
@@ -490,6 +502,9 @@ fn write_window_state(
 /// Cube 0's threads each take one median between them, then thread 0 writes the state and the
 /// derived values. With a `table_radius` above 0, cube 0 then writes both offset tables. A
 /// `table_radius` of 0 leaves both table bindings untouched.
+///
+/// A `scene_sigma` of 0 or more is the luma sigma of the scene reading, which replaces channel 0's
+/// chains in the derived values. A negative one leaves them.
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
@@ -507,6 +522,7 @@ pub fn noise_window_fold(
     centre: u32,
     first: u32,
     last: u32,
+    scene_sigma: f32,
     #[comptime] capacity: u32,
     #[comptime] channels: u32,
     #[comptime] table_radius: u32,
@@ -548,6 +564,7 @@ pub fn noise_window_fold(
                 &mut table_inputs,
                 sampled_mask,
                 curve_present,
+                scene_sigma,
                 channels,
                 table_radius,
             );

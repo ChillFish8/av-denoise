@@ -350,9 +350,9 @@ fn short_scene_windows_cover_the_whole_scene() {
     let longest = 20;
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, longest, PAN_SIGMA, PAN_SEED);
     let whole_scene_limit = NOISE_WINDOW_RADIUS as usize + 1;
-    // Each frame's reading pairs it with the frame after it, so the first window's last reading
-    // also reads the frame past the window.
-    let first_window = &frames[..whole_scene_limit + 1];
+    // Each frame's cells are read from a stack two frames either side of it, so the first
+    // window's last reading also reads the two frames past the window.
+    let first_window = &frames[..whole_scene_limit + 2];
     let first_window_sigmas = scene_pass_sigmas(first_window);
 
     for length in [1, 8, longest] {
@@ -391,8 +391,8 @@ fn short_scene_windows_cover_the_whole_scene() {
         }
 
         // The first centre's window stops at the scene start, so it holds the scene's first
-        // `NOISE_WINDOW_RADIUS + 1` frames and reads like a scene of only those and the frame its
-        // last reading pairs with.
+        // `NOISE_WINDOW_RADIUS + 1` frames and reads like a scene of only those and the frames
+        // its last stack reads.
         assert_eq!(sigmas[0], first_window_sigmas[0]);
     }
 }

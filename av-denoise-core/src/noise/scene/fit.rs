@@ -222,7 +222,18 @@ pub struct SceneFit {
 }
 
 impl SceneFit {
-    fn flat(level: f32) -> Self {
+    /// A fit with `groups` and design column weights `beta`, and no leak.
+    #[cfg(test)]
+    pub(crate) fn with_groups(groups: ColourGroups, beta: Vec<f32>) -> Self {
+        Self {
+            groups,
+            beta,
+            gamma: [0.0; LEAK_FEATURES],
+            flat_level: None,
+        }
+    }
+
+    pub(crate) fn flat(level: f32) -> Self {
         Self {
             groups: ColourGroups::default(),
             beta: Vec::new(),

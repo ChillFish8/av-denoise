@@ -24,6 +24,7 @@ mod params;
 mod pass_window;
 mod prefilter;
 mod residual_correlation;
+mod scene_sigma;
 mod search_ring;
 mod separable;
 mod sizes;

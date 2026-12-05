@@ -123,7 +123,7 @@ impl NlmDenoiser {
             self.noise.queue_reading(slot)?;
             self.noise.queue_colour_cells(slot, frame)?;
             self.noise.record_reading(slot, frame);
-            return Ok(());
+            return self.queue_scene_cells(frame);
         };
 
         let pair_stats = self.follow_reading_motion(frame, neighbour)?;
@@ -151,7 +151,36 @@ impl NlmDenoiser {
         self.noise.queue_colour_cells(slot, frame)?;
         self.noise.record_reading(slot, frame);
 
-        Ok(())
+        self.queue_scene_cells(frame)
+    }
+
+    /// Reads the cells of stream frame `frame` along its pass, on a front with a scene reading.
+    ///
+    /// The cut flag of the pair ending at the frame comes from the frame's own lag to the frame
+    /// before it.
+    fn queue_scene_cells(&mut self, frame: u32) -> Result<(), anyhow::Error> {
+        let Some(scene) = self.scene.as_mut() else {
+            return Ok(());
+        };
+
+        let pass = self
+            .frame_pass
+            .as_ref()
+            .expect("a front with a scene reading runs the motion pass");
+        let centre = u64::from(frame);
+        let (ring, centre_slot, held) = pass.held_lags(centre);
+        let pair_stats = held
+            .contains(&-1)
+            .then(|| pass.reading_pair_stats(centre, centre - 1));
+
+        scene.queue_frame(
+            &self.client,
+            ring,
+            centre_slot,
+            centre,
+            &held,
+            pair_stats.as_ref(),
+        )
     }
 
     /// Writes the motion from stream frame `frame` to `neighbour` into the pass's reading vectors,

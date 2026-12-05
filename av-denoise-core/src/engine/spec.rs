@@ -18,7 +18,7 @@ use crate::motion::{
     producer_buffer_sizes,
 };
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames};
+use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
 use crate::noise::colour::ColourBlocks;
 use crate::tune::EngineKernels;
@@ -85,10 +85,13 @@ impl PassSpec {
         active.then_some((mode, radius))
     }
 
-    /// Whether the pass pools its grain into colour cells, which only nl4d does.
+    /// Whether the pass reads the block means of each frame's colour.
     fn measures_colour(&self) -> bool {
         match self {
-            PassSpec::Nlmeans { .. } => false,
+            PassSpec::Nlmeans { algorithm, geometry } => {
+                let params = resolve_params(algorithm, geometry.channels);
+                reads_scene(&params)
+            },
             PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
         }
     }

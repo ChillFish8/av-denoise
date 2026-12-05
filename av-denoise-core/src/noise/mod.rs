@@ -7,13 +7,6 @@ mod fold;
 mod history;
 pub(crate) mod kernels;
 mod reading;
-#[cfg_attr(
-    not(all(test, any(feature = "vulkan", feature = "metal"))),
-    expect(
-        dead_code,
-        reason = "the scene readings and fit have no reader outside the tests"
-    )
-)]
 pub(crate) mod scene;
 pub(crate) mod select;
 mod slot;
@@ -51,6 +44,8 @@ pub(crate) use self::derived::{
     DerivedCoefficients,
     NoiseConsumer,
 };
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::estimator::SIGMA_FLOOR;
 pub(crate) use self::fold::{FoldSettings, NoiseSettings};
 pub(crate) use self::history::{
     NOISE_WINDOW_LEN,
@@ -69,11 +64,16 @@ pub(crate) use self::reading::{
     READING_RATIOS,
     READING_RHO,
     READING_SAMPLE_VALID_BASE,
-    READING_SIGMA,
-    READING_SIGMA_LOW,
     READING_STATIC_FRACTION,
 };
-pub(crate) use self::reading::{READING_AVDS_WORDS, READING_WORDS, TAG_QUARTER, TAG_RHO};
+pub(crate) use self::reading::{
+    READING_AVDS_WORDS,
+    READING_SIGMA,
+    READING_SIGMA_LOW,
+    READING_WORDS,
+    TAG_QUARTER,
+    TAG_RHO,
+};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::snapshot::NoiseSnapshot;
 pub(crate) use self::spatial::IMMERKAER_LANES;

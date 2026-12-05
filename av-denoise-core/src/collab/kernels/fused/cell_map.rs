@@ -2,12 +2,6 @@ use cubecl::prelude::*;
 
 use crate::collab::geometry::CELL_SIZE;
 
-/// The lowest luma threshold scale a cell map sets.
-const MAP_SCALE_MIN: f32 = 0.1;
-
-/// The highest luma threshold scale a cell map sets.
-const MAP_SCALE_MAX: f32 = 6.0;
-
 /// The 8-bit scale of the map's values.
 const MAP_CODE_RANGE: f32 = 255.0;
 
@@ -70,7 +64,7 @@ pub(crate) fn cell_map_value(
 
 /// The derived sigma without `sigma_scale`, or 0 when `sigma_scale` is at or below 0.
 #[cube]
-pub(crate) fn raw_sigma(derived_sigma: f32, sigma_scale: f32) -> f32 {
+fn raw_sigma(derived_sigma: f32, sigma_scale: f32) -> f32 {
     let scale_valid = sigma_scale > 0.0f32;
     let safe_scale = select(scale_valid, sigma_scale, 1.0f32);
 
@@ -89,7 +83,7 @@ pub(crate) fn mapped_luma_scale(map_value: f32, derived_sigma: f32, sigma_scale:
     let has_value = map_value > 0.0f32;
     let sigma_valid = frame_sigma > 0.0f32;
     let sigma_codes = select(sigma_valid, frame_sigma * MAP_CODE_RANGE, 1.0f32);
-    let mapped = f32::clamp(map_value / sigma_codes, MAP_SCALE_MIN, MAP_SCALE_MAX);
+    let mapped = map_value / sigma_codes;
     let sigma_checked = select(sigma_valid, mapped, fallback);
 
     select(has_value, sigma_checked, fallback)

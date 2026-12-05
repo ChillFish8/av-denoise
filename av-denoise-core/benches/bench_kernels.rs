@@ -12,7 +12,6 @@ use cubecl::prelude::*;
 use kernels::accumulate::AccumulateBench;
 use kernels::bilateral::BilateralBench;
 use kernels::cast_f16::CastF16Bench;
-use kernels::cell_map::{CellMapReadingsBench, CellMapStep, CellMapStepBench};
 use kernels::collab_aggregate::{CollabNormaliseBench, CollabZeroAccumBench};
 use kernels::collab_fused::{CollabFusedBench, fitted_variants};
 use kernels::collab_split::{CollabSplitBench, fitted_split_kernels};
@@ -57,6 +56,7 @@ use kernels::noise_spectrum::NoiseSpectrumBench;
 use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
 use kernels::pass_search::{PassCutBench, PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
 use kernels::scene_cells::SceneCellsBench;
+use kernels::scene_map::{SceneColourBench, ScenePredictBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
@@ -253,20 +253,6 @@ fn run_all(backend: &str, client: Client) {
     run(NoiseSpectrumBench {
         client: client.clone(),
     });
-
-    for texture_guard in [false, true] {
-        run(CellMapReadingsBench {
-            client: client.clone(),
-            texture_guard,
-        });
-    }
-
-    for step in [CellMapStep::Pool, CellMapStep::Finish] {
-        run(CellMapStepBench {
-            client: client.clone(),
-            step,
-        });
-    }
 
     // The radix select on the luma sample batch, and its last pass on the curve batch.
     let select_rows = [
@@ -577,6 +563,12 @@ fn run_all(backend: &str, client: Client) {
     });
 
     run(SceneCellsBench {
+        client: client.clone(),
+    });
+    run(SceneColourBench {
+        client: client.clone(),
+    });
+    run(ScenePredictBench {
         client: client.clone(),
     });
 

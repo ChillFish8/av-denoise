@@ -4,15 +4,14 @@ use std::ops::Range;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::cell_map::CellMap;
-use super::denoiser::{AccumClear, LumaNoiseMap, Nl4dDenoiser, accumulator_lens};
+use super::denoiser::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use super::nl4d_pool_ratio;
 use super::snapshot::LastFields;
 use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::grid_frames;
 use crate::collab::kernels::aggregate::collab_zero_accum;
 use crate::engine::timing::timed;
-use crate::nlmeans::{MAX_GRID_1D, NlmDenoiser, RingView};
+use crate::nlmeans::{MAX_GRID_1D, RingView};
 use crate::noise::colour::ColourGainInputs;
 use crate::tune::sites::{
     CollabFilterSite,
@@ -102,14 +101,7 @@ impl Nl4dDenoiser {
 
         self.passes_run += 1;
 
-        let guard_lambda = self.texture_guard.then_some(self.lambda_ht);
-        let noise_map = match &self.luma_map {
-            LumaNoiseMap::Cells(cell_map) => {
-                let colour = colour.as_ref();
-                queue_cell_map(&client, &mut self.front, cell_map, view, colour, guard_lambda)
-            },
-            LumaNoiseMap::Empty(empty) => empty.clone(),
-        };
+        let noise_map = self.luma_map_handle();
 
         let mv_field = view.mv_field.clone();
         let confidence = view.confidence.clone();
@@ -332,22 +324,4 @@ impl Nl4dDenoiser {
             self.kernels.run(&site)
         }
     }
-}
-
-/// Queues `cell_map` for the pass centred on `view`, timed on `front`, and returns its map.
-///
-/// `guard_lambda` is the luma lambda the texture cap divides by, or `None` with the guard off.
-fn queue_cell_map(
-    client: &Client,
-    front: &mut NlmDenoiser,
-    cell_map: &CellMap,
-    view: &RingView,
-    colour: Option<&ColourGainInputs>,
-    guard_lambda: Option<f32>,
-) -> Handle {
-    timed(client, front, |front| {
-        cell_map.queue(client, view, front, colour, guard_lambda);
-    });
-
-    cell_map.map_handle().clone()
 }

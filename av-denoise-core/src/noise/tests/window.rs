@@ -212,7 +212,7 @@ fn run_window(
     let history = upload_history(&client, records, newest);
 
     state
-        .fold_history(&history, bounds)
+        .fold_history(&history, bounds, None)
         .expect("the window fold queues");
 
     let snapshot = state.snapshot().expect("the snapshot reads back");

@@ -13,6 +13,7 @@ use cubecl::server::Handle;
 use self::lookahead::LookAhead;
 pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
 pub(crate) use self::machinery::RingView;
+pub(crate) use self::noise::reads_scene;
 use self::noise::{measures_noise, noise_shape};
 use self::pass::{FramePass, PassFields};
 pub(crate) use self::pass::{PassCameras, motion_pass_sizes, pass_window, ring_depth};
@@ -24,7 +25,9 @@ use crate::engine::align::StorageAlign;
 use crate::engine::timing::DeviceTimer;
 use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::pass::ring::pass_reach;
 use crate::motion::{MotionCtx, RingRole};
+use crate::noise::scene::{SceneReading, SceneShape};
 use crate::noise::{DerivedValues, NoiseState};
 use crate::tune::KernelSelector;
 
@@ -119,6 +122,9 @@ pub struct NlmDenoiser {
     pub(super) window_fields: Option<PassFields>,
     /// The confidence binding's placeholder when confidence weighting is off.
     pub(super) confidence_dummy: Handle,
+    /// The scene reading that sets the luma sigma, present on a luma front that measures the
+    /// noise along the motion pass.
+    pub(super) scene: Option<SceneReading>,
 
     /// Samples the device time of this denoiser's frames.
     pub(crate) device_timer: DeviceTimer,
@@ -231,6 +237,18 @@ impl NlmDenoiser {
         let frame_pass = compensates.then(|| FramePass::new(client, width, height, radius, lookahead_depth));
         let slot_frames = vec![0u32; total_frames as usize];
 
+        let scene = reads_scene(&params).then(|| {
+            let shape = SceneShape {
+                width,
+                height,
+                reach: pass_reach(radius),
+                delay: lookahead_depth + radius,
+                bit_depth: 8,
+            };
+            let ring_slots = ring_depth(radius, lookahead_depth);
+            SceneReading::new(client, shape, ring_slots)
+        });
+
         let mut device_timer = DeviceTimer::default();
         let ledger = kernels.ledger().cloned();
         device_timer.set_ledger(ledger);
@@ -273,6 +291,7 @@ impl NlmDenoiser {
             frame_pass,
             window_fields: None,
             confidence_dummy,
+            scene,
             device_timer,
             shifted_edges: false,
             guides_only: false,
@@ -296,6 +315,7 @@ impl NlmDenoiser {
     /// under that prefilter.
     pub(crate) fn set_guides_only(&mut self) {
         self.guides_only = true;
+        self.scene = None;
         self.search_buf = None;
         self.compensated_input_buf = None;
         self.compensated_reference_buf = None;
@@ -442,6 +462,10 @@ impl NlmDenoiser {
         self.real_pushes = 0;
         self.noise.reset_stream();
         self.reset_motion_pass();
+
+        if let Some(scene) = self.scene.as_mut() {
+            scene.reset();
+        }
 
         if let Some(lookahead) = self.lookahead.as_mut() {
             lookahead.reset();

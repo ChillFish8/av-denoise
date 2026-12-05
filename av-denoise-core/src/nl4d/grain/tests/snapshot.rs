@@ -25,7 +25,7 @@ use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{centre, make_client, upload_planes};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourBlocks, ColourFit, ColourGrid};
-use crate::noise::{READING_AVDS_WORDS, READING_WORDS, history_capacity};
+use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS, history_capacity};
 
 pub(super) const WIDTH: u32 = 128;
 pub(super) const HEIGHT: u32 = 96;
@@ -269,6 +269,9 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     let client = make_client();
     let params = resolve_params(&options(true), ChannelMode::Luma).expect("resolve");
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build");
+    let scene = denoiser.scene_mut().expect("a luma denoiser reads the scene");
+    scene.start_trace();
+
     let frames = noisy_frames(WIDTH, HEIGHT, 1, FRAMES);
     for frame in &frames {
         denoiser.push_frame(frame);
@@ -276,6 +279,13 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     }
 
     denoiser.flush(|_| {}).expect("flush");
+
+    let scene = denoiser.scene_mut().expect("a luma denoiser reads the scene");
+    let trace = scene.take_trace();
+    let mut scene_sigmas = [f32::NAN; FRAMES];
+    for fit in &trace.fits {
+        scene_sigmas[fit.centre as usize] = fit.sigma;
+    }
 
     let chunks = denoiser.drain_grain_chunks().expect("drain");
     let noise = denoiser
@@ -293,9 +303,12 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     for frame in 0..FRAMES {
         let slot = frame % history.capacity() as usize;
         let recorded_start = slot * reading_words;
-        let recorded = &records[recorded_start..recorded_start + kept_words];
+        let mut recorded = records[recorded_start..recorded_start + kept_words].to_vec();
+        recorded[READING_SIGMA as usize] = scene_sigmas[frame];
+        recorded[READING_SIGMA_LOW as usize] = scene_sigmas[frame];
+
         let kept = &frame_noise[frame * kept_words..(frame + 1) * kept_words];
-        assert_eq!(kept, recorded, "frame {frame}");
+        assert_eq!(kept, recorded.as_slice(), "frame {frame}");
     }
 }
 

@@ -6,7 +6,7 @@ use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::nlmeans::dispatch::pilot_h2_inv_norm;
-use crate::nlmeans::params::NlmParams;
+use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseCurve;
@@ -15,6 +15,7 @@ use crate::noise::NoiseSnapshot;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseState;
 use crate::noise::colour::{ColourFit, ColourGainInputs, ColourSource};
+use crate::noise::scene::SceneReading;
 use crate::noise::{
     DerivedCoefficients,
     DerivedValues,
@@ -48,6 +49,16 @@ pub(super) fn measured_noise_shape(
 /// Whether the front measures the noise, which it does unless HQ is off or the sigma is pinned.
 pub(super) fn measures_noise(params: &NlmParams) -> bool {
     params.hq.is_some_and(|hq| hq.sigma_override.is_none())
+}
+
+/// Whether a front built from `params` reads its luma sigma from a scene reading.
+///
+/// That needs a luma front that measures the noise along a motion pass.
+pub(crate) fn reads_scene(params: &NlmParams) -> bool {
+    let compensates = params.motion_compensation.is_active() && params.temporal_radius > 0;
+    let luma = params.channels == ChannelMode::Luma;
+
+    measures_noise(params) && compensates && luma
 }
 
 /// The geometry of the front's noise state, whether or not it measures the noise.
@@ -168,7 +179,7 @@ impl NlmDenoiser {
         let recorded = self.noise.stream_frame_count();
         let newest = recorded.saturating_sub(1);
         let first_frame = WindowBounds::around(0, newest);
-        self.noise.queue_window_fold(first_frame)
+        self.fold_noise_window(first_frame, newest)
     }
 
     /// Folds the noise window around the stream frame at logical ring position `center_t`.
@@ -188,7 +199,23 @@ impl NlmDenoiser {
         let newest = recorded.saturating_sub(1);
         let bounds = WindowBounds::around(centre, newest);
 
-        self.noise.queue_window_fold(bounds)
+        self.fold_noise_window(bounds, newest)
+    }
+
+    /// Folds the noise window `bounds`, whose frames reach stream frame `newest` at most.
+    ///
+    /// A front with a scene reading first fits the scene of the window's centre, whose frame sigma
+    /// then stands in for the luma chains.
+    fn fold_noise_window(&mut self, bounds: WindowBounds, newest: u32) -> Result<(), anyhow::Error> {
+        let Some(scene) = self.scene.as_mut() else {
+            return self.noise.queue_window_fold(bounds);
+        };
+
+        let centre = u64::from(bounds.centre());
+        let last = u64::from(newest);
+        let sigma = scene.fit_centre(&self.client, centre, last)?;
+
+        self.noise.queue_scene_fold(bounds, sigma)
     }
 
     /// The noise settings a new noise state starts from, with the default reading and consumer and
@@ -284,6 +311,33 @@ impl NlmDenoiser {
     /// Returns an error when the block means of `frame` are not held.
     pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
         self.noise.colour_gain_inputs(frame)
+    }
+
+    /// Makes the scene reading predict the luma map, before the first push.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn set_scene_map(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.write_map();
+        }
+    }
+
+    /// Hands the scene reading the block means `source` holds, which give each cell its colour.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn read_scene_colour(&mut self, source: ColourSource) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.read_colour(source);
+        }
+    }
+
+    /// The scene reading, `None` unless the front reads the luma sigma from the scene.
+    pub(crate) fn scene(&self) -> Option<&SceneReading> {
+        self.scene.as_ref()
+    }
+
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
+        self.scene.as_mut()
     }
 
     /// The readings of the latest stream frames, `None` unless the front measures the noise.

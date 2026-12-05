@@ -161,9 +161,9 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub kaiser_beta: Option<f32>,
 
-    /// Turns off the luma noise map, which sets the luma threshold from a per-8x8-cell noise level
-    /// read from the frames around each frame, capped where a faint texture persists. Also turns
-    /// off the luma colour gains.
+    /// Turns off the luma noise map, which sets the luma threshold per 8x8 cell from the grain
+    /// level the scene's colour model predicts for that cell's colour. Also turns off the luma
+    /// colour gains.
     #[arg(long)]
     pub no_noise_map: bool,
 
@@ -173,8 +173,7 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub no_frame_spectrum: bool,
 
-    /// Turns off the texture guard, which lowers the luma noise map where faint still texture
-    /// holds across frames so the texture survives. It only acts with the noise map on.
+    /// Turns off the texture guard, which currently has no effect.
     #[arg(long)]
     pub no_texture_guard: bool,
 

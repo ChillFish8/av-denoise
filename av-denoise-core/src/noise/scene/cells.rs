@@ -2,12 +2,22 @@ use anyhow::ensure;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::kernels::{CELL_UNITS, MEMBER_WORDS, STACK_MEMBERS, scene_cell_readings};
+use super::kernels::{
+    CELL_UNITS,
+    COLOUR_UNITS,
+    MEMBER_WORDS,
+    STACK_MEMBERS,
+    scene_cell_colour,
+    scene_cell_readings,
+};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::engine::ChromaLayout;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{PassRing, lag_slice};
+use crate::nlmeans::mirror::MirroredBuffer;
+use crate::noise::colour::COLOUR_MEAN_FIELDS;
+use crate::noise::temporal_stats_blocks;
 
 /// The values of one cell reading, in 8-bit codes or codes squared.
 ///
@@ -182,6 +192,45 @@ fn member_table(ring: &PassRing, centre_slot: u32, members: &[StackMember]) -> V
     table
 }
 
+/// The lag table of each pass ring slot, kept on the device between launches.
+///
+/// A slot's table uploads only when its members' lags change.
+pub(crate) struct MemberTables {
+    tables: Vec<Option<MirroredBuffer>>,
+}
+
+impl MemberTables {
+    /// Tables for a ring of `slots` centre slots.
+    pub(crate) fn new(slots: u32) -> Self {
+        let tables = (0..slots).map(|_| None).collect();
+        Self { tables }
+    }
+
+    /// The device table of `members` around `centre_slot`.
+    fn table(
+        &mut self,
+        client: &Client,
+        ring: &PassRing,
+        centre_slot: u32,
+        members: &[StackMember],
+    ) -> Handle {
+        let words = member_table(ring, centre_slot, members);
+        let bytes = u32::as_bytes(&words);
+        let entry = &mut self.tables[centre_slot as usize];
+
+        match entry {
+            Some(table) => table.update(client, bytes),
+            None => {
+                let table = MirroredBuffer::new(client, bytes);
+                *entry = Some(table);
+            },
+        }
+
+        let table = entry.as_ref().expect("the slot's table was just written");
+        table.handle().clone()
+    }
+}
+
 /// Checks that `members` fit a stack and that each reads its own slice of a ring of `span` slices.
 fn check_members(members: &[StackMember], span: u32) -> Result<(), anyhow::Error> {
     ensure!(
@@ -213,12 +262,13 @@ fn check_members(members: &[StackMember], span: u32) -> Result<(), anyhow::Error
 /// Reads every cell of `stack` into `out`, [cell_readings_len] values.
 ///
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
-/// member whose lag the pass flagged cut is left out.
+/// member whose lag the pass flagged cut is left out. `tables` keeps the lag table of each slot.
 pub(crate) fn run_scene_cells(
     client: &Client,
     ring: &PassRing,
     centre_slot: u32,
     stack: &CellStack,
+    tables: &mut MemberTables,
     out: &Handle,
 ) -> Result<(), anyhow::Error> {
     let members = stack.members;
@@ -228,9 +278,8 @@ pub(crate) fn run_scene_cells(
     let width = stack.width;
     let height = stack.height;
     let grid = PassGrid::for_level(width, height, &FINE);
-    let table = member_table(ring, centre_slot, members);
-    let table_bytes = u32::as_bytes(&table);
-    let table_handle = client.create_from_slice(table_bytes);
+    let table_handle = tables.table(client, ring, centre_slot, members);
+    let table_len = (STACK_MEMBERS * MEMBER_WORDS) as usize;
     let chroma = ChromaBinding::new(stack);
 
     let planes: Vec<Handle> = (0..STACK_MEMBERS as usize)
@@ -261,7 +310,7 @@ pub(crate) fn run_scene_cells(
         let vectors_arg = BufferArg::from_raw_parts(ring.vectors.clone(), vector_len);
         let offsets_arg = BufferArg::from_raw_parts(ring.offsets.clone(), vector_len);
         let stats_arg = BufferArg::from_raw_parts(ring.stats.clone(), stats_len);
-        let table_arg = BufferArg::from_raw_parts(table_handle, table.len());
+        let table_arg = BufferArg::from_raw_parts(table_handle, table_len);
         let out_arg = BufferArg::from_raw_parts(out.clone(), out_len);
 
         scene_cell_readings::launch_unchecked(
@@ -292,4 +341,31 @@ pub(crate) fn run_scene_cells(
     }
 
     Ok(())
+}
+
+/// Writes the Cb and Cr of every cell in `readings` from `means`, the luma grid's block means of the
+/// same `width` by `height` frame.
+pub(crate) fn run_cell_colour(client: &Client, means: &Handle, readings: &Handle, width: u32, height: u32) {
+    let cells_x = width.div_ceil(CELL_SIZE);
+    let cells_y = height.div_ceil(CELL_SIZE);
+    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+    let means_len = (blocks_x * blocks_y * COLOUR_MEAN_FIELDS) as usize;
+    let readings_len = cell_readings_len(width, height);
+    let cubes = (cells_x * cells_y).div_ceil(COLOUR_UNITS);
+
+    unsafe {
+        let means_arg = BufferArg::from_raw_parts(means.clone(), means_len);
+        let readings_arg = BufferArg::from_raw_parts(readings.clone(), readings_len);
+
+        scene_cell_colour::launch_unchecked(
+            client,
+            CubeCount::new_1d(cubes),
+            CubeDim::new_1d(COLOUR_UNITS),
+            means_arg,
+            readings_arg,
+            cells_x,
+            cells_y,
+            blocks_x,
+        );
+    }
 }

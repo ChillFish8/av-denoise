@@ -19,7 +19,7 @@ use crate::nlmeans::mirror::MirroredBuffer;
 use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
-use crate::noise::{DerivedValues, NOISE_CURVE_BINS, NoiseSnapshot};
+use crate::noise::{DerivedValues, NOISE_CHANNELS, NOISE_CURVE_BINS, NoiseSnapshot, SIGMA_FLOOR};
 
 const SIZE: u32 = 64;
 /// Ten frames run as centres while the stream is pushed, after the noise look-ahead fills.
@@ -63,7 +63,38 @@ fn gpu_snapshot(denoiser: &Nl4dDenoiser) -> NoiseSnapshot {
         .expect("every front has a noise snapshot")
 }
 
-/// The derived values the fold's formulas give for the chains and curve of `snapshot`.
+/// The scene reading's last frame sigma, scaled by the sigma scale and floored as the fold floors
+/// it, `None` without a scene reading.
+fn scaled_scene_sigma(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> Option<f32> {
+    let scene = front.scene()?;
+    let handle = scene.sigma_handle().clone();
+    let words: Vec<f32> = read_handle(handle);
+
+    let scaled = words[0] * snapshot.derived.sigma_scale;
+
+    Some(scaled.max(SIGMA_FLOOR))
+}
+
+/// `snapshot` with channel 0's chains replaced by the scene sigma, as the fold replaces them.
+fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot {
+    let replace = |chain: Option<[f32; NOISE_CHANNELS as usize]>| {
+        let mut values = chain.unwrap_or_default();
+        values[0] = scene_sigma;
+        Some(values)
+    };
+
+    NoiseSnapshot {
+        median: replace(snapshot.median),
+        low: replace(snapshot.low),
+        low_unboosted: replace(snapshot.low_unboosted),
+        temporal_only: replace(snapshot.temporal_only),
+        rho: Some(0.0),
+        ..snapshot.clone()
+    }
+}
+
+/// The derived values the fold's formulas give for the chains and curve of `snapshot`, with a
+/// scene reading's sigma in place of the luma chains.
 fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> DerivedValues {
     let (_, _, channel_mode) = front.frame_shape();
     let channels = channel_mode.count() as usize;
@@ -71,7 +102,12 @@ fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> Derived
     let coefficients = settings.fold.coefficients;
     let consumer = settings.fold.consumer;
 
-    coefficients.derive_host(snapshot, channels, consumer)
+    let Some(scene_sigma) = scaled_scene_sigma(front, snapshot) else {
+        return coefficients.derive_host(snapshot, channels, consumer);
+    };
+
+    let replaced = with_scene_sigma(snapshot, scene_sigma);
+    coefficients.derive_host(&replaced, channels, consumer)
 }
 
 /// Runs the ramp clip and checks the derived curve flag against `expected` and against the rules
@@ -116,16 +152,17 @@ fn an_estimated_derived_buffer_holds_the_gpu_sigma_and_weight_scale() {
     let denoiser = run_stream(params, STREAM_FRAMES);
     let front = denoiser.front_for_test();
 
-    let sigmas = front.current_sigmas_temporal_only();
+    let snapshot = gpu_snapshot(&denoiser);
+    let scene_sigma = scaled_scene_sigma(front, &snapshot).expect("a luma front reads the scene");
     let profile = dct_noise_profile(0.0);
-    let expected_scale = weight_scale(sigmas[0], &profile);
+    let expected_scale = weight_scale(scene_sigma, &profile);
     let derived = read_derived(&denoiser);
 
     let sigma_bits = derived.sigma[0].to_bits();
-    let expected_sigma_bits = sigmas[0].to_bits();
+    let expected_sigma_bits = scene_sigma.to_bits();
     let scale_gap = relative_gap(derived.weight_scale, expected_scale);
 
-    assert!(sigmas[0] > 0.0, "the noisy stream measures a sigma");
+    assert!(scene_sigma > 0.0, "the noisy stream measures a sigma");
     assert_eq!(sigma_bits, expected_sigma_bits);
     assert!(
         scale_gap <= MAX_RELATIVE,

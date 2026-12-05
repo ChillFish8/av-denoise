@@ -21,7 +21,7 @@ use crate::engine::{
 use crate::error::Error;
 use crate::motion::SharedMotion;
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for};
+use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for, reads_scene};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour::ColourSource;
@@ -221,16 +221,18 @@ impl Nl4d {
         held_frames(options.temporal_radius, lookahead)
     }
 
-    /// Whether an engine built from `options` pools its grain into colour cells.
+    /// Whether an engine built from `options` reads the block means of each frame's colour.
     ///
-    /// That needs the noise measured, from residuals against a neighbour frame, and a gain to
-    /// apply. Luma takes colour gains only with the noise map, chroma always.
+    /// They give a scene reading its cell colours, and pool the grain into colour cells. Pooling
+    /// needs the noise measured, from residuals against a neighbour frame, and a gain to apply.
+    /// Luma takes colour gains only with the noise map, chroma always.
     pub fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let front_params = nlm_params(options, channels);
         let lookahead = lookahead_depth_for(&front_params);
         let gains_apply = options.noise_map || channels == ChannelMode::Chroma;
+        let pools = lookahead > 0 && options.temporal_radius >= 1 && gains_apply;
 
-        lookahead > 0 && options.temporal_radius >= 1 && gains_apply
+        pools || reads_scene(&front_params)
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -403,6 +405,9 @@ impl FramePass for Nl4d {
     }
 
     fn measure_colour(&mut self, source: ColourSource) {
+        let scene_source = source.clone();
+        self.inner.front.read_scene_colour(scene_source);
+
         if !self.inner.colour_gains {
             return;
         }

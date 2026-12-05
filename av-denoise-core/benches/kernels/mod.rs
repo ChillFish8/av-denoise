@@ -1,7 +1,6 @@
 pub mod accumulate;
 pub mod bilateral;
 pub mod cast_f16;
-pub mod cell_map;
 pub mod collab_aggregate;
 pub mod collab_fused;
 pub mod collab_split;
@@ -32,6 +31,7 @@ pub mod noise_spectrum;
 pub mod pass_gather;
 pub mod pass_search;
 pub mod scene_cells;
+pub mod scene_map;
 pub mod temporal_noise_stats;
 pub mod temporal_stats_cut_gate;
 pub mod vertical_weight;

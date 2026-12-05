@@ -37,6 +37,9 @@ pub(crate) const FOLD_SPECTRUM: u32 = 14;
 /// The `f32` words of the fold settings buffer.
 pub(crate) const FOLD_WORDS: u32 = 15;
 
+/// The scene sigma a fold takes when no scene reading replaces the luma chains.
+const NO_SCENE_SIGMA: f32 = -1.0;
+
 /// The words of one chain, its valid flag then one sigma per channel.
 pub(crate) const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
 /// The median chain, which drives the strength.
@@ -164,12 +167,26 @@ impl NoiseState {
     ///
     /// Returns an error when `bounds` reaches past the frames recorded since the last reset.
     pub(crate) fn queue_window_fold(&self, bounds: WindowBounds) -> Result<(), anyhow::Error> {
+        self.queue_fold(bounds, None)
+    }
+
+    /// [Self::queue_window_fold] with `luma_sigma`, the scene reading's frame sigma, in place of
+    /// channel 0's chains in the derived values.
+    pub(crate) fn queue_scene_fold(
+        &self,
+        bounds: WindowBounds,
+        luma_sigma: f32,
+    ) -> Result<(), anyhow::Error> {
+        self.queue_fold(bounds, Some(luma_sigma))
+    }
+
+    fn queue_fold(&self, bounds: WindowBounds, luma_sigma: Option<f32>) -> Result<(), anyhow::Error> {
         let Some(measurement) = self.measurement.as_ref() else {
             return Ok(());
         };
 
         self.check_recorded(bounds)?;
-        self.fold_history(&measurement.history, bounds)?;
+        self.fold_history(&measurement.history, bounds, luma_sigma)?;
         self.queue_colour_window(bounds);
 
         Ok(())
@@ -178,11 +195,13 @@ impl NoiseState {
     /// Queues one fold of the history frames `bounds` names into the stream state, the derived
     /// values, the current curve and the offset tables, in one launch.
     ///
-    /// A state that holds fixed values queues nothing.
+    /// `luma_sigma`, when set, replaces channel 0's chains in the derived values. A state that
+    /// holds fixed values queues nothing.
     pub(super) fn fold_history(
         &self,
         history: &ReadingHistory,
         bounds: WindowBounds,
+        luma_sigma: Option<f32>,
     ) -> Result<(), anyhow::Error> {
         let Some(measurement) = self.measurement.as_ref() else {
             return Ok(());
@@ -205,6 +224,7 @@ impl NoiseState {
         let records = history.records();
         let results = history.results();
         let table_args = self.table_args();
+        let scene_sigma = luma_sigma.unwrap_or(NO_SCENE_SIGMA);
 
         unsafe {
             noise_window_fold::launch_unchecked(
@@ -222,6 +242,7 @@ impl NoiseState {
                 bounds.centre(),
                 bounds.first(),
                 bounds.last(),
+                scene_sigma,
                 capacity,
                 self.shape.channels,
                 table_args.radius,

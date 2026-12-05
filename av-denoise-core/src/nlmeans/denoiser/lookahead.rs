@@ -134,6 +134,14 @@ impl LookAhead {
     }
 }
 
+/// The bit depth of frames pushed in `format`, 8 for float frames.
+fn format_bit_depth(format: SampleFormat) -> u32 {
+    match format {
+        SampleFormat::U16 { depth } => u32::from(depth),
+        SampleFormat::U8 | SampleFormat::F32 => 8,
+    }
+}
+
 /// The full-resolution pyramid level for each of `frames` held frames.
 fn pyramid_ring(client: &Client, width: u32, height: u32, align: StorageAlign, frames: u32) -> Handle {
     let pyramid_pixels = motion::pyramid_pixels_per_frame(width, height, 1, align);
@@ -188,6 +196,17 @@ impl NlmDenoiser {
 
         ingest(&self.client, planes, format, &self.placeholder, target);
         self.feed_motion_pass(&input, input_len, slot * frame_len)?;
+
+        if let Some(scene) = self.scene.as_mut() {
+            if frame == 0 {
+                let bit_depth = format_bit_depth(format);
+                scene.set_bit_depth(bit_depth);
+            }
+
+            let offset = slot * frame_len;
+            let stream_frame = u64::from(frame);
+            scene.store_plane(&self.client, &input, input_len, offset, stream_frame);
+        }
 
         if self.groups_on_motion_pass() {
             return self.push_onto_pass_lookahead(frame);

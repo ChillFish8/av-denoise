@@ -9,7 +9,7 @@ use crate::motion::pass::ring::PassRing;
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
 use crate::motion::pass::tests::reference::Plane;
 use crate::noise::scene::cells::cell_fields::{FIELDS, LEVEL, LOOKS};
-use crate::noise::scene::cells::{CellStack, StackMember, cell_readings_len, run_scene_cells};
+use crate::noise::scene::cells::{CellStack, MemberTables, StackMember, cell_readings_len, run_scene_cells};
 use crate::testing::test_client;
 use crate::tune::tests::fixtures::hashed_unit;
 
@@ -417,7 +417,8 @@ fn launcher_rejects_lags_the_ring_cannot_hold() {
             chroma: None,
         };
 
-        let result = run_scene_cells(&client, &ring, CENTRE_SLOT, &stack, &out);
+        let mut tables = MemberTables::new(1);
+        let result = run_scene_cells(&client, &ring, CENTRE_SLOT, &stack, &mut tables, &out);
         assert!(result.is_err(), "lags {lags:?} were accepted");
     }
 }

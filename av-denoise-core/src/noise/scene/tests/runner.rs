@@ -4,7 +4,14 @@ use super::reference::HostStack;
 use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::PassRing;
 use crate::noise::scene::cells::cell_fields::FIELDS;
-use crate::noise::scene::cells::{CellStack, CentreChroma, StackMember, cell_readings_len, run_scene_cells};
+use crate::noise::scene::cells::{
+    CellStack,
+    CentreChroma,
+    MemberTables,
+    StackMember,
+    cell_readings_len,
+    run_scene_cells,
+};
 
 /// The ring slot every test centre uses.
 pub(super) const CENTRE_SLOT: u32 = 0;
@@ -90,7 +97,8 @@ pub(super) fn gpu_cell_readings(client: &Client, stack: &HostStack) -> Vec<[f32;
     };
     let out_len = cell_readings_len(stack.width, stack.height);
     let out = client.empty(out_len * size_of::<f32>());
-    run_scene_cells(client, &ring, CENTRE_SLOT, &cell_stack, &out).expect("cell reading failed");
+    let mut tables = MemberTables::new(1);
+    run_scene_cells(client, &ring, CENTRE_SLOT, &cell_stack, &mut tables, &out).expect("cell reading failed");
 
     let bytes = client.read_one(out).expect("readback failed");
     let values = f32::from_bytes(&bytes);

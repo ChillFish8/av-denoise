@@ -9,7 +9,7 @@ use crate::engine::timing::timed;
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::kernels::{GATHER_WORDS, pass_frame_plane, pass_gather_lags};
 use crate::motion::pass::params::{FINE, PassParams};
-use crate::motion::pass::ring::{RingLayout, pass_reach};
+use crate::motion::pass::ring::{PassRing, RingLayout, pass_reach};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::{
     AFFINE_WORDS,
@@ -461,6 +461,23 @@ impl FramePass {
         self.launch_gather(client, &fields);
 
         Ok(())
+    }
+
+    /// The pass ring, the ring slot of `centre` and every lag its pass holds, nearest first.
+    pub(super) fn held_lags(&self, centre: u64) -> (&PassRing, u32, Vec<i32>) {
+        let search = self.search();
+        let ring = search.ring();
+        let slot = ring.slot(centre);
+        let reach = self.reach as i64;
+        let held = (-reach..=reach)
+            .filter(|lag| {
+                let neighbour = centre as i64 + lag;
+                neighbour >= 0 && search.holds_lag(centre, neighbour as u64)
+            })
+            .map(|lag| lag as i32)
+            .collect();
+
+        (ring, slot, held)
     }
 
     /// The pass's stats words for lag `neighbour - centre` of `centre`, whose cut word flags a pair

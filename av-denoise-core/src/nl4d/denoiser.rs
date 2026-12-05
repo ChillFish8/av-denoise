@@ -1,7 +1,6 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::cell_map::CellMap;
 use super::grain::{GrainChunk, GrainExport, GrainGeometry, GrainParts, MeasuredPlanes, PassSources};
 use super::params::Nl4dParams;
 use super::snapshot::{LastFields, MotionSnapshot, read_snapshot};
@@ -26,6 +25,7 @@ use crate::noise::NoiseConsumer;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour::{ColourFit, ColourSource};
+use crate::noise::scene::SceneReading;
 use crate::tune::{KernelSelector, PipelineProfile, check_plane_size};
 
 /// Which accumulator regions a pass zeroes before scattering.
@@ -48,8 +48,9 @@ pub(crate) struct CompletedRegion {
 
 /// The luma noise map the filter reads.
 pub(super) enum LumaNoiseMap {
-    /// The per-cell map, built when the luma filter applies the noise map to a measured noise.
-    Cells(Box<CellMap>),
+    /// The map the front's scene reading predicts, when the luma filter applies the noise map to a
+    /// measured noise.
+    Scene,
     /// A map with no value in any cell.
     Empty(Handle),
 }
@@ -84,8 +85,6 @@ pub struct Nl4dDenoiser {
     pub(super) temporal_radius: u32,
     pub(super) spatial_radius: u32,
     pub(super) lambda_ht: f32,
-    /// Whether the texture cap lowers the cell map's levels.
-    pub(super) texture_guard: bool,
     /// Whether the thresholds scale by the colour gains the front fits, which the luma noise map
     /// turns on for luma and chroma always takes.
     pub(super) colour_gains: bool,
@@ -309,12 +308,11 @@ impl Nl4dDenoiser {
         let kaiser_bytes = f32::as_bytes(&kaiser_taps);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
 
-        // A pinned sigma measures no noise, so the luma threshold follows the pin.
-        let measures_noise = front.reading_history().is_some();
-        let luma_map = if apply_noise_map && measures_noise {
-            let cell_map = CellMap::new(client, width, height);
-            let boxed = Box::new(cell_map);
-            LumaNoiseMap::Cells(boxed)
+        // A pinned sigma reads no scene, so the luma threshold follows the pin.
+        let reads_scene = front.scene().is_some();
+        let luma_map = if apply_noise_map && reads_scene {
+            front.set_scene_map();
+            LumaNoiseMap::Scene
         } else {
             let empty = nan_cell_map(client, width, height);
             LumaNoiseMap::Empty(empty)
@@ -364,7 +362,6 @@ impl Nl4dDenoiser {
             temporal_radius: params.temporal_radius,
             spatial_radius: params.spatial_radius,
             lambda_ht: params.lambda_ht,
-            texture_guard: params.texture_guard,
             colour_gains,
             c_min: params.c_min,
             k_max,
@@ -728,21 +725,26 @@ impl Nl4dDenoiser {
         Some((words, centre_frame, neighbour_frames))
     }
 
+    /// The front's scene reading, `None` unless the front reads the luma sigma from the scene.
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
+        self.front.scene_mut()
+    }
+
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn front_for_test(&self) -> &NlmDenoiser {
         &self.front
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn has_cell_map(&self) -> bool {
-        matches!(self.luma_map, LumaNoiseMap::Cells(_))
+    pub(crate) fn has_scene_map(&self) -> bool {
+        matches!(self.luma_map, LumaNoiseMap::Scene)
     }
 
-    /// Reads back the map the filter binds without a cell map.
+    /// Reads back the map the filter binds without a scene map.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
         let LumaNoiseMap::Empty(empty) = &self.luma_map else {
-            panic!("the denoiser built a cell map");
+            panic!("the denoiser reads the scene map");
         };
 
         let client = self.front.compute_client();
@@ -751,12 +753,18 @@ impl Nl4dDenoiser {
         f32::from_bytes(&bytes).to_vec()
     }
 
-    /// Drops the cell map, so the filter reads the noise curve and colour gains alone.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn drop_cell_map_for_test(&mut self) {
-        let client = self.front.compute_client();
-        let empty = nan_cell_map(client, self.width, self.height);
-        self.luma_map = LumaNoiseMap::Empty(empty);
+    /// The map the filter binds, which the front's scene reading predicts when it is on.
+    pub(super) fn luma_map_handle(&self) -> Handle {
+        match &self.luma_map {
+            LumaNoiseMap::Scene => {
+                let scene = self
+                    .front
+                    .scene()
+                    .expect("a scene map comes from the scene reading");
+                scene.map().clone()
+            },
+            LumaNoiseMap::Empty(empty) => empty.clone(),
+        }
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -818,10 +826,12 @@ impl Nl4dDenoiser {
         let client = self.front.compute_client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour);
 
+        let scene = self.front.scene();
         let sources = PassSources {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
             colour: self.front.colour_fit(),
+            scene_sigma: scene.map(SceneReading::sigma_handle),
         };
         grain.keep_snapshots(client, &sources, centre_slot);
     }
