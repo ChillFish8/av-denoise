@@ -31,6 +31,7 @@ pub mod noise_partial;
 pub mod noise_spectrum;
 pub mod pass_gather;
 pub mod pass_search;
+pub mod scene_cells;
 pub mod temporal_noise_stats;
 pub mod temporal_stats_cut_gate;
 pub mod vertical_weight;

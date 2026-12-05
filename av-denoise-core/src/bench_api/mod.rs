@@ -42,6 +42,11 @@ pub mod pass_kernels {
     pub use crate::motion::pass::kernels::{GATHER_WORDS, pass_frame_plane, pass_gather_lags};
 }
 
+pub mod scene_kernels {
+    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
+    pub use crate::noise::scene::kernels::{CELL_UNITS, MEMBER_WORDS, STACK_MEMBERS, scene_cell_readings};
+}
+
 pub mod noise_kernels {
     pub use crate::noise::kernels::*;
 }

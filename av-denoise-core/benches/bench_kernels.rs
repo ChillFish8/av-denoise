@@ -56,6 +56,7 @@ use kernels::noise_partial::NoisePartialBench;
 use kernels::noise_spectrum::NoiseSpectrumBench;
 use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
 use kernels::pass_search::{PassCutBench, PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
+use kernels::scene_cells::SceneCellsBench;
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
 use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
@@ -572,6 +573,10 @@ fn run_all(backend: &str, client: Client) {
     }
 
     run(PassGatherBench {
+        client: client.clone(),
+    });
+
+    run(SceneCellsBench {
         client: client.clone(),
     });
 
