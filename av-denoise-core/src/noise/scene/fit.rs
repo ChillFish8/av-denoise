@@ -21,8 +21,32 @@ const MOTION_CAP: f64 = 4.0;
 /// The leak features, gradient, detail, gradient times motion and lag growth.
 const LEAK_FEATURES: usize = 4;
 
+/// The index of lag growth among the leak features.
+const LAG_GROWTH: usize = 3;
+
 /// The rounds of the alternating leak and colour fit.
 const ITERATIONS: usize = 6;
+
+/// The pseudo-cells the colour fit's prior holds at each luma knot, and over the saturated hues.
+const PRIOR_CELLS: f64 = 75.0;
+
+/// The fully saturated hues of the prior's pseudo-cells, as cosine and sine.
+const ANCHOR_HUES: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+
+/// The speed, in pixels per frame, that adds 1 to a cell's leak score.
+const LEAK_SCORE_SPEED: f64 = 2.0;
+
+/// The quantile of the cells' leak scores that reads as a typical score.
+const TYPICAL_SCORE_QUANTILE: f64 = 0.5;
+
+/// The leak score that halves a cell's calm weight, over the typical score.
+const HALVING_SPREAD: f64 = 2.0;
+
+/// The smallest leak score that halves a cell's calm weight.
+const HALVING_FLOOR: f64 = 1.0;
+
+/// How steeply the calm weight falls past the halving score.
+const HALVING_POWER: i32 = 4;
 
 /// The ridge added to the colour fit's gram diagonal.
 const RIDGE: f64 = 1.0e-3;
@@ -101,6 +125,16 @@ impl CellSample {
     }
 }
 
+/// One pseudo-cell of the colour fit's prior.
+struct PriorRow {
+    /// The design row of the pseudo-cell's colour.
+    row: [f64; MAX_COLUMNS],
+    /// Whether it reads the flat level, or else 0.
+    reads_flat: bool,
+    /// The cells it counts as.
+    weight: f64,
+}
+
 /// The colour groups a scene fit keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ColourGroups {
@@ -134,7 +168,7 @@ impl ColourGroups {
     }
 
     fn columns(self) -> usize {
-        let luma_columns = if self.luma { LUMA_KNOTS.len() } else { 1 };
+        let luma_columns = self.luma_columns();
         let saturation_columns = if self.saturation { 2 } else { 0 };
         let hue_columns = if self.hue { 2 } else { 0 };
 
@@ -168,6 +202,64 @@ impl ColourGroups {
         }
 
         columns
+    }
+
+    fn luma_columns(self) -> usize {
+        if self.luma { LUMA_KNOTS.len() } else { 1 }
+    }
+
+    /// The prior's pseudo-cells.
+    ///
+    /// [PRIOR_CELLS] grey cells at each luma knot read the flat level. A fit without luma hats puts
+    /// all five knots' cells on its constant column. When the fit keeps saturation or hue terms,
+    /// [PRIOR_CELLS] more, spread over the fully saturated [ANCHOR_HUES], cover those terms alone and
+    /// read 0. A colour far from the calm cells then takes the level of its luma.
+    fn prior_rows(self) -> Vec<PriorRow> {
+        let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len());
+
+        for luma in LUMA_KNOTS {
+            let grey = Colour {
+                luma,
+                saturation: 0.0,
+                hue_cos: 0.0,
+                hue_sin: 0.0,
+            };
+            let mut row = [0.0; MAX_COLUMNS];
+            self.design_row(&grey, &mut row);
+
+            let pseudo = PriorRow {
+                row,
+                reads_flat: true,
+                weight: PRIOR_CELLS,
+            };
+            rows.push(pseudo);
+        }
+
+        if !self.saturation && !self.hue {
+            return rows;
+        }
+
+        let luma_columns = self.luma_columns();
+        for (hue_cos, hue_sin) in ANCHOR_HUES {
+            let saturated = Colour {
+                luma: 0.0,
+                saturation: 1.0,
+                hue_cos,
+                hue_sin,
+            };
+            let mut row = [0.0; MAX_COLUMNS];
+            self.design_row(&saturated, &mut row);
+            row[..luma_columns].fill(0.0);
+
+            let pseudo = PriorRow {
+                row,
+                reads_flat: false,
+                weight: PRIOR_CELLS / ANCHOR_HUES.len() as f64,
+            };
+            rows.push(pseudo);
+        }
+
+        rows
     }
 }
 
@@ -264,7 +356,9 @@ impl SceneFit {
 /// Fits a scene's grain level to the cells of its window.
 ///
 /// Cells with a NaN or infinite level are dropped. Cells touching `limits`, the clip limits in 8-bit codes,
-/// take no part in the colour fit. Each colour group is kept only when it lowers the BIC. A window
+/// take no part in the colour fit. Cells count in the colour fit by how calm they are, and
+/// pseudo-cells at the calm cells' level pull every colour towards it, so a colour that few calm
+/// cells support predicts that level. Each colour group is kept only when it lowers the BIC. A window
 /// with fewer than [SCENE_MIN_CELLS] usable cells is flat at its median level, and an empty one
 /// reads 0.
 pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
@@ -273,12 +367,11 @@ pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
         return SceneFit::flat(0.0);
     }
 
-    let cells = SceneCells::new(&finite, limits);
-    if cells.usable < SCENE_MIN_CELLS {
+    let Some(cells) = SceneCells::new(&finite, limits) else {
         let levels: Vec<f64> = finite.iter().map(|sample| f64::from(sample.level)).collect();
         let level = median(&levels);
         return SceneFit::flat(level as f32);
-    }
+    };
 
     let usable = cells.usable as f64;
     let count = (usable / CELL_CORRELATION).max(MIN_COUNT);
@@ -332,12 +425,17 @@ struct SceneCells {
     /// 1 for a usable cell, 0 for one that touches the clip limits or reads 0.
     trust: Vec<f64>,
     usable: usize,
+    /// Each cell's calm weight, 1 for the calmest and near 0 for a leaking one.
+    calm: Vec<f64>,
+    /// The log level of the calm cells, which colours without calm support predict.
+    flat_eta: f64,
 }
 
 impl SceneCells {
-    fn new(samples: &[&CellSample], limits: (f32, f32)) -> Self {
+    /// The prepared cells, `None` when fewer than [SCENE_MIN_CELLS] are usable.
+    fn new(samples: &[&CellSample], limits: (f32, f32)) -> Option<Self> {
         let (low, high) = limits;
-        let values = samples
+        let values: Vec<f64> = samples
             .iter()
             .map(|sample| f64::from(sample.level).max(LEVEL_FLOOR))
             .collect();
@@ -354,15 +452,27 @@ impl SceneCells {
             })
             .collect();
         let usable = trust.iter().filter(|value| **value > 0.0).count();
-        let leak = leak_features(samples);
+        if usable < SCENE_MIN_CELLS {
+            return None;
+        }
 
-        Self {
+        let leak = leak_features(samples);
+        let motions: Vec<f64> = samples.iter().map(|sample| f64::from(sample.motion)).collect();
+        let calm = calm_weights(&values, &motions, &leak, &trust);
+        let flat_level = weighted_median(&values, &calm, &trust);
+        let flat_eta = flat_level.ln();
+
+        let cells = Self {
             values,
             colours,
             leak,
             trust,
             usable,
-        }
+            calm,
+            flat_eta,
+        };
+
+        Some(cells)
     }
 }
 
@@ -427,6 +537,78 @@ fn signal_part(feature: &[f64], grain_in_mean: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Each cell's calm weight, which falls as its motion and lag growth rise.
+///
+/// A cell's leak score is its speed over [LEAK_SCORE_SPEED] squared, plus its lag growth over the
+/// median level of still cells. A cell with no finite motion reads as leaking. The score that halves
+/// the weight is [HALVING_SPREAD] times the [TYPICAL_SCORE_QUANTILE] quantile of the usable cells'
+/// finite scores, at least [HALVING_FLOOR]. A scene that moves as a whole keeps most of its cells, and
+/// only cells well past the typical score lose their weight.
+fn calm_weights(values: &[f64], motions: &[f64], leak: &[[f64; LEAK_FEATURES]], trust: &[f64]) -> Vec<f64> {
+    let speeds: Vec<f64> = motions
+        .iter()
+        .map(|motion| {
+            if motion.is_finite() {
+                motion / LEAK_SCORE_SPEED
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect();
+    let still: Vec<f64> = speeds.iter().map(|speed| 1.0 / (1.0 + speed * speed)).collect();
+    let level = weighted_median(values, &still, trust);
+
+    let scores: Vec<f64> = speeds
+        .iter()
+        .zip(leak)
+        .map(|(speed, features)| speed * speed + features[LAG_GROWTH] / level)
+        .collect();
+    let usable_scores: Vec<f64> = scores
+        .iter()
+        .zip(trust)
+        .filter(|(score, trust)| **trust > 0.0 && score.is_finite())
+        .map(|(score, _)| *score)
+        .collect();
+    let typical = quantile(&usable_scores, TYPICAL_SCORE_QUANTILE);
+    let halving = (HALVING_SPREAD * typical).max(HALVING_FLOOR);
+
+    scores
+        .iter()
+        .map(|score| {
+            let relative = score / halving;
+            1.0 / (1.0 + relative.powi(HALVING_POWER))
+        })
+        .collect()
+}
+
+/// The median of the usable `values`, each counted by its `weights`.
+///
+/// It is the smallest value whose cumulative weight reaches half the total, and NaN when no value is
+/// usable.
+fn weighted_median(values: &[f64], weights: &[f64], trust: &[f64]) -> f64 {
+    let mut pairs: Vec<(f64, f64)> = values
+        .iter()
+        .zip(weights)
+        .zip(trust)
+        .filter(|(_, trust)| **trust > 0.0)
+        .map(|((value, weight), _)| (*value, *weight))
+        .collect();
+    pairs.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
+
+    let total: f64 = pairs.iter().map(|(_, weight)| weight).sum();
+    let half = 0.5 * total;
+    let mut cumulative = 0.0;
+
+    for (value, weight) in &pairs {
+        cumulative += weight;
+        if cumulative >= half {
+            return *value;
+        }
+    }
+
+    pairs.last().map_or(f64::NAN, |(value, _)| *value)
+}
+
 /// One colour group set's fit.
 struct GroupFit {
     beta: Vec<f64>,
@@ -455,13 +637,19 @@ fn fit_groups(cells: &SceneCells, groups: ColourGroups) -> GroupFit {
     let mut gamma = [0.0; LEAK_FEATURES];
     let mut beta = Vec::new();
     let mut weights = cells.trust.clone();
+    let prior = groups.prior_rows();
 
     for _ in 0..ITERATIONS {
         gamma = fit_leak(cells, &grain);
 
         let corrected = Corrected::new(cells, &grain, &gamma);
-        let solve_weights = corrected.leak_weights(&weights);
-        beta = fit_colour(&rows, columns, &corrected.targets, &solve_weights);
+        let solve_weights = corrected.solve_weights(&weights, &cells.calm);
+        let observations = Observations {
+            rows: &rows,
+            targets: &corrected.targets,
+            weights: &solve_weights,
+        };
+        beta = fit_colour(&observations, &prior, columns, cells.flat_eta);
 
         eta = rows.iter().map(|row| dot(&row[..columns], &beta)).collect();
         grain = eta.iter().map(|value| value.exp()).collect();
@@ -476,7 +664,7 @@ fn fit_groups(cells: &SceneCells, groups: ColourGroups) -> GroupFit {
     }
 
     let corrected = Corrected::new(cells, &grain, &gamma);
-    let score_weights = corrected.leak_weights(&weights);
+    let score_weights = corrected.solve_weights(&weights, &cells.calm);
     let mut weighted_sum = 0.0;
     let mut weight_total = 0.0;
     for ((target, fitted), weight) in corrected.targets.iter().zip(&eta).zip(&score_weights) {
@@ -521,16 +709,31 @@ fn fit_leak(cells: &SceneCells, grain: &[f64]) -> [f64; LEAK_FEATURES] {
     gamma
 }
 
+/// The weighted log targets of the colour fit, one per cell.
+struct Observations<'a> {
+    rows: &'a [[f64; MAX_COLUMNS]],
+    targets: &'a [f64],
+    weights: &'a [f64],
+}
+
 /// The colour curve weights, a ridge-weighted least squares fit of the log targets.
-fn fit_colour(rows: &[[f64; MAX_COLUMNS]], columns: usize, targets: &[f64], weights: &[f64]) -> Vec<f64> {
+///
+/// The `prior` pseudo-cells pull a colour with few calm cells towards `flat_eta`, the flat level.
+fn fit_colour(observations: &Observations, prior: &[PriorRow], columns: usize, flat_eta: f64) -> Vec<f64> {
     let mut equations = NormalEquations::new(columns);
 
-    for ((row, target), weight) in rows.iter().zip(targets).zip(weights) {
+    let cells = observations.rows.iter().zip(observations.targets);
+    for ((row, target), weight) in cells.zip(observations.weights) {
         if *weight == 0.0 {
             continue;
         }
 
         equations.add_row(&row[..columns], *target, *weight);
+    }
+
+    for pseudo in prior {
+        let target = if pseudo.reads_flat { flat_eta } else { 0.0 };
+        equations.add_row(&pseudo.row[..columns], target, pseudo.weight);
     }
 
     equations.solve_ridge(RIDGE)
@@ -562,12 +765,13 @@ impl Corrected {
         Self { targets, leak_shares }
     }
 
-    /// `weights` lowered by `1 / (1 + leak_share²)`.
-    fn leak_weights(&self, weights: &[f64]) -> Vec<f64> {
+    /// `weights` lowered by `1 / (1 + leak_share²)` and times each cell's `calm` weight.
+    fn solve_weights(&self, weights: &[f64], calm: &[f64]) -> Vec<f64> {
         weights
             .iter()
             .zip(&self.leak_shares)
-            .map(|(weight, share)| weight / (1.0 + share * share))
+            .zip(calm)
+            .map(|((weight, share), calm)| weight / (1.0 + share * share) * calm)
             .collect()
     }
 }

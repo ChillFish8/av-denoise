@@ -1,7 +1,8 @@
 //! Times the scene grain model fit on a full synthetic window
 //!
 //! The window holds the most cells a fit sees, every frame of a scene window at its per-frame cap.
-//! Cells carry a luma curve, a saturation term, texture leak on a share of cells and log noise.
+//! Cells carry a luma curve, a saturation term, log noise, and texture leak and fast motion on a
+//! share of cells.
 //!
 //! ```text
 //! cargo bench -p av-denoise-core --bench scene_fit -- --iterations 20
@@ -67,12 +68,14 @@ fn synthetic_sample(index: u64) -> CellSample {
     let leaks = index.is_multiple_of(LEAK_EVERY);
     let gradient = if leaks { 64.0 * hashed_unit(index, 5) } else { 0.0 };
     let level = grain + 0.5 * gradient;
+    let speed = hashed_unit(index, 6);
+    let motion = if leaks { 4.0 + 8.0 * speed } else { 2.0 * speed };
 
     CellSample {
         level: level as f32,
         gradient: gradient as f32,
         detail: 0.0,
-        motion: (2.0 * hashed_unit(index, 6)) as f32,
+        motion: motion as f32,
         lag1: level as f32,
         lag2: level as f32,
         luma: luma as f32,
