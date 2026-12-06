@@ -16,10 +16,8 @@ _All_ algorithms are temporal aware and have inbuilt motion compensation kernels
 VapourSynth's API restricts how av-denoise can operate and as a result, can produce a worse
 denoising experience compared to the CLI or direct Rust library usage.
 
-The plugin smooths the noise estimate over the stream's history, like the CLI. A render from the start
-is consistent. Frames after a seek, or after a burst of requests wider than twice the thread count, can
-differ slightly for a while. In tests the drift lasted 20 or more frames after a seek. Unlike the CLI,
-the plugin does not reset the estimate at scene cuts.
+The plugin fits the noise level from a grain model for each scene inside the temporal window. A seek
+gives the same frames as a render from the start.
 
 
 ## Table of contents

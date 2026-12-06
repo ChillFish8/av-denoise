@@ -244,8 +244,9 @@ make_filter_function! {
 
     /// Creates an `avd.NLMeansHQ` filter.
     ///
-    /// The automatic noise level is smoothed over the stream's history. A seek gives the same frames
-    /// as a render from the start. Passing `sigma` pins the noise level and skips the estimator.
+    /// The automatic noise level comes from a grain model fitted inside the temporal window. A seek
+    /// gives the same frames as a render from the start. Passing `sigma` pins the noise level and
+    /// skips the estimator.
     #[expect(
         clippy::too_many_arguments,
         reason = "each parameter is a VapourSynth filter argument, so they cannot be grouped"
@@ -311,8 +312,9 @@ make_filter_function! {
 
     /// Creates an `avd.NL4D` filter.
     ///
-    /// The automatic noise level is smoothed over the stream's history. A seek gives the same frames
-    /// as a render from the start. Passing `sigma` pins the noise level and skips the estimator.
+    /// The automatic noise level comes from a grain model fitted inside the temporal window. A seek
+    /// gives the same frames as a render from the start. Passing `sigma` pins the noise level and
+    /// skips the estimator.
     #[expect(
         clippy::too_many_arguments,
         reason = "each parameter is a VapourSynth filter argument, so they cannot be grouped"

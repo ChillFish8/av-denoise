@@ -81,7 +81,8 @@ axes, so it can tell grain, which changes through time, from detail, which holds
 ## NLMeans-HQ (NLMeans High Quality)
 
 The same front end as [NL4D](#nl4d) which includes the noise measurement, motion tracking and confidence weighting
-stopping short of the collaborative filtering stage.
+stopping short of the collaborative filtering stage. Both share one GPU motion pass, which has a coarse level
+for fast moving objects. The noise level comes from a grain model fitted for each scene inside the temporal window.
 
 <details>
 <summary><b>How it works</b></summary>

@@ -27,11 +27,10 @@ Two things change what tuning feels like here, both worth knowing before you sta
 only resolves the numeric dials, mainly the temporal window. `NlmHQ(clip, preset="veryfast")` is a
 spatial-only NLMeans-HQ run, and `Nlm(clip, preset="slow")` is plain NLMeans with a 9-frame window.
 
-**There is no scene detection.** Like the CLI, the plugin smooths the noise estimate over the
-stream's history. Unlike the CLI, it does not reset the estimate at a
-scene cut. Seeking gives the same frames as a render from the start. Tuning still works the same way, but if you have wildly
-different-looking scenes in one clip, trimming and denoising them separately gives each one its own
-dials.
+**The noise level comes from the temporal window.** The plugin fits a grain model for each scene
+from the frames inside the window, so a seek gives the same frames as a render from the start. Tuning
+works the same way as on the CLI, but if you have wildly different-looking scenes in one clip,
+trimming and denoising them separately gives each one its own dials.
 
 Every numeric parameter is optional. An unset one falls back to what `preset` resolves for it, and
 anything you set explicitly wins over the preset.
@@ -48,8 +47,9 @@ clean = avd.Nl4d(clip)
 clean.set_output()
 ```
 
-NL4D runs only the `base` preset. `temporal_radius` sets how many neighbouring frames are searched on each side, between 1 and 8, and defaults to 2. NL4D always
-needs at least 1, since it has nothing to group without neighbours.
+NL4D runs only the `base` preset. `temporal_radius` sets how many neighbouring frames are searched on each
+side, between 1 and 8, and defaults to 2. NL4D always needs at least 1, since it has nothing to group
+without neighbours.
 
 ### The NL4D dials
 
@@ -178,9 +178,9 @@ fixes the cause rather than the symptom.
 - **Fast motion looks smeary.** NLMeans-HQ always lines neighbour frames up along the motion it
   tracks. If a scene still trails, drop one preset (a shallower window has less material to
   mis-blend).
-- **Mixed content in one clip.** With no scene detection the estimate carries across cuts and
-  adapts slowly, so a clip that swings between very clean and very grainy material is better
-  served by trimming it and giving each part its own call.
+- **Mixed content in one clip.** The noise level is fitted for each scene inside the temporal
+  window, but the dials are shared by the whole clip. A clip that swings between very clean and very
+  grainy material is better served by trimming it and giving each part its own call.
 
 ### What not to touch in NLMeans-HQ
 
