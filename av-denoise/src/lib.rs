@@ -38,7 +38,6 @@ pub use av_denoise_core::{
     NlmeansAlgorithm,
     NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant,
     PrefilterMode,
     Preset,
     SampleFormat,
@@ -49,7 +48,6 @@ pub use av_denoise_core::{
     frame_rows,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
     parse_prefilter,
 };
 

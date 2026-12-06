@@ -132,7 +132,7 @@ on your GPU than NL4D is by default.
   at which point NL4D is better in every way.
 - Still slower than regular NLMeans which does no noise measurement, confidence, etc...
 - A single image or a held frame gives it nothing to measure the noise against, so it needs a pinned noise level
-  (`--hq-sigma`).
+  (`--sigma`).
 
 ## NLMeans
 
@@ -212,7 +212,7 @@ so the search gets a calmer image without losing the boundaries it uses to tell 
   and small values are the point. A large one stops the filter being edge-aware at all.
 - `bilateral:3.0,0.02` is a good starting point and the one to reach for first.
 
-This is the cheaper of the two and the one we recommend for the fast variant.
+This is the cheaper of the two and the one we recommend for plain NLMeans.
 
 ##### NLM - `--prefilter nlm` / `--prefilter nlm:<strength_scale>`**
 

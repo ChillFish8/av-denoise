@@ -81,6 +81,25 @@ def plugin_loads():
 
 
 @test
+def nlmeans_hq_is_registered():
+    assert hasattr(core.avd, "NLMeansHQ")
+    assert hasattr(core.avd, "NLMeans")
+
+
+@test
+def nlmeans_rejects_sigma():
+    src = synthetic_clip(length=4)
+    for name in ("sigma", "sigma_scale", "luma_sigma_scale", "chroma_sigma_scale"):
+        expect_error(lambda: core.avd.NLMeans(src, **{name: 1.0}), name)
+
+
+@test
+def nlmeans_rejects_the_variant_argument():
+    src = synthetic_clip(length=4)
+    expect_error(lambda: core.avd.NLMeans(src, variant="hq"), "variant")
+
+
+@test
 def nl4d_renders_and_preserves_clip_properties():
     src = synthetic_clip()
     out = core.avd.NL4D(src)
@@ -198,8 +217,8 @@ def _check_sequential_run_after_seek(make_filter, label, assert_frame):
         assert_frame(seeked, n, linear, label)
 
 
-def _nlmeans_pinned(src):
-    return core.avd.NLMeans(src, **PINNED_SIGMA)
+def _nlmeans_hq_pinned(src):
+    return core.avd.NLMeansHQ(src, **PINNED_SIGMA)
 
 
 def _nl4d_pinned(src):
@@ -212,13 +231,18 @@ def random_access_stays_close_to_sequential_access_nlmeans():
 
 
 @test
+def random_access_stays_close_to_sequential_access_nlmeans_hq():
+    _check_random_access(core.avd.NLMeansHQ, "nlmeans-hq", _assert_frame_close)
+
+
+@test
 def random_access_stays_close_to_sequential_access_nl4d():
     _check_random_access(core.avd.NL4D, "nl4d", _assert_frame_close)
 
 
 @test
-def random_access_matches_sequential_access_with_pinned_sigma_nlmeans():
-    _check_random_access(_nlmeans_pinned, "nlmeans pinned", _assert_frame_matches)
+def random_access_matches_sequential_access_with_pinned_sigma_nlmeans_hq():
+    _check_random_access(_nlmeans_hq_pinned, "nlmeans-hq pinned", _assert_frame_matches)
 
 
 @test
@@ -232,13 +256,18 @@ def a_sequential_run_after_a_seek_stays_close_nlmeans():
 
 
 @test
+def a_sequential_run_after_a_seek_stays_close_nlmeans_hq():
+    _check_sequential_run_after_seek(core.avd.NLMeansHQ, "nlmeans-hq", _assert_frame_close)
+
+
+@test
 def a_sequential_run_after_a_seek_stays_close_nl4d():
     _check_sequential_run_after_seek(core.avd.NL4D, "nl4d", _assert_frame_close)
 
 
 @test
-def a_sequential_run_after_a_seek_matches_with_pinned_sigma_nlmeans():
-    _check_sequential_run_after_seek(_nlmeans_pinned, "nlmeans pinned", _assert_frame_matches)
+def a_sequential_run_after_a_seek_matches_with_pinned_sigma_nlmeans_hq():
+    _check_sequential_run_after_seek(_nlmeans_hq_pinned, "nlmeans-hq pinned", _assert_frame_matches)
 
 
 @test
@@ -319,6 +348,11 @@ def parallel_bursts_match_sequential_access_nl4d():
 @test
 def parallel_bursts_match_sequential_access_nlmeans():
     _assert_parallel_render_matches(core.avd.NLMeans, "nlmeans", _render_in_parallel_bursts)
+
+
+@test
+def parallel_bursts_match_sequential_access_nlmeans_hq():
+    _assert_parallel_render_matches(core.avd.NLMeansHQ, "nlmeans-hq", _render_in_parallel_bursts)
 
 
 def _render_bursts_after_seek(node):

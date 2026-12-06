@@ -111,7 +111,7 @@ always what you actually want.
 
 ## [NlmHQ (NLMeans-HQ)](https://github.com/ChillFish8/av-denoise/blob/HEAD/docs/CHOOSING_AN_ALGORITHM.md#nlmeans-hq-nlmeans-high-quality)
 
-`NlmHQ` is the high-quality NLMeans variant, wrapping `avd.NLMeans` with `variant="hq"`.
+`NlmHQ` is the high-quality NLMeans, wrapping `avd.NLMeansHQ`.
 It runs a per-scene noise estimator and reads its result into `sigma_scale` rather than
 leaving noise level to a hand-set `strength`. Use it over `Nlm` when you want the
 estimator to pick the noise level for you.
@@ -129,7 +129,7 @@ clean.set_output()
 | Parameter             | Type            | CLI equivalent          | Recommended            |
 |-----------------------|-----------------|-------------------------|------------------------|
 | `preset`              | string          | `--preset`              | yes                    |
-| `sigma_scale`         | float           | `--hq-sigma-scale`      | yes, the main dial     |
+| `sigma_scale`         | float           | `--sigma-scale`         | yes, the main dial     |
 | `chroma_strength`     | float           | `--chroma-strength`     | yes                    |
 | `channel_mode`        | string          | channel-mode flags      | situational            |
 | `strength`            | float           | `--strength`            | situational, see below |
@@ -143,7 +143,7 @@ Correcting `sigma_scale` instead is the right move.
 
 ## [Nlm (NLMeans)](https://github.com/ChillFish8/av-denoise/blob/HEAD/docs/CHOOSING_AN_ALGORITHM.md#nlmeans)
 
-`Nlm` is the fast NLMeans variant, wrapping `avd.NLMeans` with `variant="fast"`. It has no
+`Nlm` is the plain NLMeans, wrapping `avd.NLMeans`. It has no
 noise estimator, so it runs quickly and expects you to set `strength` yourself. Reach for
 it when speed matters more than squeezing out the last bit of noise.
 

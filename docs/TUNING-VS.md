@@ -22,11 +22,10 @@ you're following the guide for the algorithm you're using specifically.
 
 Two things change what tuning feels like here, both worth knowing before you start.
 
-**`preset` does not pick the algorithm.** On the CLI, `--preset veryfast` selects the plain NLMeans
-variant and everything above it selects NLMeans-HQ. In Python you pick the algorithm by calling
-`Nlm`, `NlmHQ` or `Nl4d`, so `preset` only resolves the numeric dials, mainly the temporal window.
-`NlmHQ(clip, preset="veryfast")` is a spatial-only NLMeans-HQ run, and `Nlm(clip, preset="slow")` is
-the fast variant with a 9-frame window, neither of which the CLI can express through `--preset`.
+**`preset` does not pick the algorithm.** On the CLI, you pick the algorithm with the `nlmeans`,
+`nlmeans-hq` or `nl4d` command. In Python you pick it by calling `Nlm`, `NlmHQ` or `Nl4d`, so `preset`
+only resolves the numeric dials, mainly the temporal window. `NlmHQ(clip, preset="veryfast")` is a
+spatial-only NLMeans-HQ run, and `Nlm(clip, preset="slow")` is plain NLMeans with a 9-frame window.
 
 **There is no scene detection.** Like the CLI, the plugin smooths the noise estimate over the
 stream's history. Unlike the CLI, it does not reset the estimate at a
@@ -122,9 +121,8 @@ clean.set_output()
 ```
 
 `preset` sets the temporal window and the search radius, from no window at all at `veryfast`
-through 3 frames at `fast` to 17 at `veryslow`. The variant is already fixed to HQ by calling
-`NlmHQ`, so unlike the CLI, `preset="veryfast"` here still runs the noise estimator, just with
-nothing but the current frame to work from.
+through 3 frames at `fast` to 17 at `veryslow`. `preset="veryfast"` on `NlmHQ` still runs the noise
+estimator, just with nothing but the current frame to work from.
 
 | Symptom                        | First thing to try                 | Second                     |
 |--------------------------------|------------------------------------|----------------------------|
@@ -221,7 +219,7 @@ clean.set_output()
 
 `Nlm` has no noise estimator, so there is no measured level to correct and nothing for a scale
 parameter to nudge. `sigma` and `sigma_scale` raise `vs.Error` here. That leaves `strength` as the
-dial that carries the noise level *and* the aggression, which is why this variant needs the most
+dial that carries the noise level *and* the aggression, which is why this algorithm needs the most
 hand-tuning of the three and gives the least back.
 
 `strength` matches FFmpeg's nlmeans scaling, so a value you already trust from that filter
@@ -245,7 +243,7 @@ clean = avd.Nlm(clip, luma_strength=1.2, chroma_strength=1.5)
 
 **`preset` still sets the temporal window**, from spatial-only at `veryfast` to a 17-frame window
 at `veryslow`. A deeper window removes noise more effectively than any strength increase, but
-without an estimator behind it the fast variant blurs sooner, so a preset bump on `Nlm` is more
+without an estimator behind it plain NLMeans blurs sooner, so a preset bump on `Nlm` is more
 likely to cost detail than the same bump on `NlmHQ`.
 
 ### What not to touch in NLMeans

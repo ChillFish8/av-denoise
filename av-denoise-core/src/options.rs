@@ -1,8 +1,7 @@
 /// Speed vs quality dial.
 ///
-/// `nlmeans` fills in its knobs from it with
-/// [nlmeans_variant_for](crate::nlmeans_variant_for),
-/// [nlmeans_temporal_radius_for](crate::nlmeans_temporal_radius_for), and
+/// `nlmeans` and `nlmeans-hq` fill in their knobs from it with
+/// [nlmeans_temporal_radius_for](crate::nlmeans_temporal_radius_for) and
 /// [nlmeans_search_radius_for](crate::nlmeans_search_radius_for).
 /// `nl4d` runs only `base`, which is its library defaults.
 ///

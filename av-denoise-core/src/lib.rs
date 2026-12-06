@@ -65,11 +65,9 @@ pub use self::nlmeans::{
     NlmeansAlgorithm,
     NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant,
     PrefilterMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
     parse_prefilter,
 };
 pub use self::options::Preset;

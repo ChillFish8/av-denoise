@@ -15,7 +15,7 @@ use av_denoise_core::tune::{SiteRanking, choose};
 use clap::CommandFactory;
 use clap::error::ErrorKind;
 
-use super::{Args, Nl4dArgs, NlmeansArgs};
+use super::{Args, Nl4dArgs, NlmeansArgs, NlmeansHqArgs};
 use crate::pipeline::{budget_request, tune_input};
 
 /// Tunes kernels for this device ahead of time, or shows or clears what is stored.
@@ -52,6 +52,7 @@ impl TuneArgs {
     pub fn check_conflicts(&self) -> Result<(), clap::Error> {
         let budget = match &self.algorithm {
             Some(TuneAlgorithm::Nlmeans(nlmeans)) => nlmeans.common.tune_budget,
+            Some(TuneAlgorithm::NlmeansHq(hq)) => hq.common.tune_budget,
             Some(TuneAlgorithm::Nl4d(nl4d)) => nl4d.common.tune_budget,
             None => None,
         };
@@ -71,6 +72,9 @@ impl TuneArgs {
 pub enum TuneAlgorithm {
     /// Tunes the kernels `av-denoise nlmeans` runs with these options.
     Nlmeans(NlmeansArgs),
+    /// Tunes the kernels `av-denoise nlmeans-hq` runs with these options.
+    #[command(name = "nlmeans-hq")]
+    NlmeansHq(NlmeansHqArgs),
     /// Tunes the kernels `av-denoise nl4d` runs with these options.
     Nl4d(Nl4dArgs),
 }
@@ -90,6 +94,11 @@ pub fn run_tune(tune: &TuneArgs, globals: &Args) -> Result<(), anyhow::Error> {
             nlmeans.build_options(globals)?,
             &nlmeans.common.input,
             nlmeans.common.index_cache(),
+        ),
+        TuneAlgorithm::NlmeansHq(hq) => (
+            hq.build_options(globals)?,
+            &hq.common.input,
+            hq.common.index_cache(),
         ),
         TuneAlgorithm::Nl4d(nl4d) => (
             nl4d.build_options(globals)?,
@@ -281,6 +290,39 @@ mod tests {
         let result = Args::try_parse_from(["av-denoise", "tune", "nl4d", "-i", "a.mkv", "--no-index-cache"]);
 
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn tune_accepts_nlmeans_hq() {
+        let args =
+            Args::try_parse_from(["av-denoise", "tune", "nlmeans-hq", "-i", "-"]).expect("the flags parse");
+
+        let Command::Tune(tune) = args.command else {
+            panic!("expected tune");
+        };
+
+        assert!(matches!(tune.algorithm, Some(TuneAlgorithm::NlmeansHq(_))));
+    }
+
+    #[test]
+    fn report_conflicts_with_the_nlmeans_hq_tune_budget() {
+        let args = Args::try_parse_from([
+            "av-denoise",
+            "tune",
+            "--report",
+            "nlmeans-hq",
+            "-i",
+            "-",
+            "--tune-budget",
+            "30",
+        ])
+        .expect("clap alone accepts the pair");
+
+        let Command::Tune(tune) = args.command else {
+            panic!("expected tune");
+        };
+
+        assert!(tune.check_conflicts().is_err());
     }
 
     #[test]

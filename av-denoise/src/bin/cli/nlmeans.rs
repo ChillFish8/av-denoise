@@ -2,37 +2,22 @@ use av_denoise::{
     ChannelIntent,
     DenoisingMode,
     NlmTuning,
-    NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant as Variant,
     PlaneOptions,
     PrefilterMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
     parse_prefilter,
 };
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 
+/// The flags `nlmeans` and `nlmeans-hq` both take.
 #[derive(Debug, Clone, clap::Args)]
-pub struct NlmeansArgs {
-    #[command(flatten)]
-    pub common: CommonArgs,
-
-    /// Which variant to run.
-    ///
-    /// `fast` uses fixed weighting and is the cheapest option. `hq`
-    /// calibrates its weighting to the noise level, measured
-    /// automatically per frame (see `--hq-sigma` to override).
-    ///
-    /// Defaults to whatever `--preset` selects.
-    #[arg(long)]
-    pub variant: Option<Variant>,
-
+pub struct NlmeansCommonArgs {
     /// Reference image used when comparing patches.
     ///
-    /// Omitted (the default) means no prefilter, for both variants.
+    /// Omitted (the default) means no prefilter.
     ///
     /// `none` forces the noisy input directly (the cheapest option).
     /// This is the same as leaving the flag unset.
@@ -99,12 +84,11 @@ pub struct NlmeansArgs {
     ///
     /// Must be a finite number greater than 0.
     ///
-    /// The default depends on the variant. `fast` defaults to 1.2.
-    /// `hq` interprets strength as a multiplier on the measured noise
+    /// `nlmeans` reads it as an absolute value and defaults to 1.2.
+    /// `nlmeans-hq` reads it as a multiplier on the measured noise
     /// level. Its default is calibrated automatically, adapting to the
     /// temporal radius and to which plane (luma or chroma) is being
-    /// denoised, so lower and higher radii each get their own measured
-    /// value.
+    /// denoised.
     ///
     /// This value applies to both planes unless `--luma-strength`
     /// or `--chroma-strength` is set.
@@ -138,93 +122,33 @@ pub struct NlmeansArgs {
     /// similar patch was found nearby).
     #[arg(long)]
     pub self_weight: Option<f32>,
-
-    /// How noisy the source is. Leave it unset for almost all uses.
-    ///
-    /// The noise level is measured automatically per scene when this
-    /// is not set. Set it only when the automatic estimate misjudges
-    /// a source and you want to pin the value.
-    ///
-    /// Small values mean light grain and larger values mean heavier
-    /// noise. `3` is subtle grain, `6` is clearly visible grain, `12`
-    /// and up is heavy noise.
-    ///
-    /// Always expressed on an 8-bit scale from 0 to 255, no matter the
-    /// source's actual bit depth.
-    #[arg(long)]
-    pub hq_sigma: Option<f32>,
-
-    /// Treat `--strength` as an absolute value instead of a
-    /// multiplier on `--hq-sigma`.
-    #[arg(long)]
-    pub hq_no_auto_strength: bool,
-
-    /// Keep the expected-noise floor inside patch distances instead
-    /// of subtracting it.
-    #[arg(long)]
-    pub hq_no_noise_floor: bool,
-
-    /// Disable per-block temporal confidence weighting for the `hq`
-    /// variant.
-    ///
-    /// By default HQ weights each temporal neighbour by how well the
-    /// motion pass matched it against the centre frame, so a poor match
-    /// suppresses that neighbour's contribution instead of blurring in
-    /// occluded or changed content. Setting this applies temporal
-    /// weights uniformly no matter how well a neighbour matches.
-    ///
-    /// Only takes effect with `--temporal-radius` above 0.
-    #[arg(long)]
-    pub hq_no_temporal_confidence: bool,
-
-    /// Nudges the automatically measured noise level up or down.
-    ///
-    /// `1.0` (the library default) keeps the measurement as-is. Raise
-    /// it a little when the cleaned result still looks noisy. Lower
-    /// it when detail is getting scrubbed.
-    ///
-    /// This differs from `--strength` because the noise level also
-    /// sets the patch-distance noise floor, not just the weighting.
-    ///
-    /// Has no effect when `--hq-sigma` pins the noise level.
-    #[arg(long)]
-    pub hq_sigma_scale: Option<f32>,
-
-    /// `--hq-sigma-scale` override for the luma plane only.
-    ///
-    /// Replaces `--hq-sigma-scale` for luma rather than multiplying it.
-    /// Falls back to `--hq-sigma-scale` when not set.
-    ///
-    /// Ignored when luma is not being denoised, or when `--hq-sigma`
-    /// pins the noise level.
-    #[arg(long)]
-    pub luma_hq_sigma_scale: Option<f32>,
-
-    /// `--hq-sigma-scale` override for the colour planes only.
-    ///
-    /// Replaces `--hq-sigma-scale` for chroma rather than multiplying
-    /// it. Falls back to `--hq-sigma-scale` when not set.
-    ///
-    /// Ignored when chroma is not being denoised, or when `--hq-sigma`
-    /// pins the noise level.
-    #[arg(long)]
-    pub chroma_hq_sigma_scale: Option<f32>,
 }
 
-/// `--variant`, `--temporal-radius`, and `--search-radius` resolved
-/// from either an explicit flag or the active `--preset`.
+/// `--temporal-radius` and `--search-radius` resolved from either an explicit flag or the active
+/// `--preset`.
 #[derive(Debug, Copy, Clone)]
 pub struct ResolvedPreset {
-    pub variant: Variant,
     pub temporal_radius: u32,
     pub search_radius: u32,
 }
 
-impl NlmeansArgs {
+impl ResolvedPreset {
+    /// The temporal mode the resolved radius selects.
+    pub fn denoising_mode(&self) -> DenoisingMode {
+        if self.temporal_radius == 0 {
+            DenoisingMode::Spacial
+        } else {
+            DenoisingMode::Temporal {
+                radius: self.temporal_radius,
+            }
+        }
+    }
+}
+
+impl NlmeansCommonArgs {
     /// Fills the unset dial-driven flags in from `preset`.
     pub fn resolve_preset(&self, preset: Preset) -> ResolvedPreset {
         ResolvedPreset {
-            variant: self.variant.unwrap_or_else(|| nlmeans_variant_for(preset)),
             temporal_radius: self
                 .temporal_radius
                 .unwrap_or_else(|| nlmeans_temporal_radius_for(preset)),
@@ -234,184 +158,124 @@ impl NlmeansArgs {
         }
     }
 
-    /// Builds the library's [Algorithm](av_denoise::Algorithm) from the resolved preset and
-    /// the flags the chosen variant reads.
-    ///
-    /// Flags that are set but do nothing for this configuration are reported as warnings.
-    pub fn resolve_algorithm(
-        &self,
-        resolved: ResolvedPreset,
-        nlm: NlmeansOptions,
-    ) -> Result<av_denoise::Algorithm, anyhow::Error> {
-        let sigma_scale_is_set = self.hq_sigma_scale.is_some_and(|scale| scale != 1.0);
-        let per_plane_sigma_scale_is_set =
-            self.luma_hq_sigma_scale.is_some() || self.chroma_hq_sigma_scale.is_some();
-
-        match resolved.variant {
-            Variant::Fast => {
-                if self.hq_sigma.is_some()
-                    || self.hq_no_auto_strength
-                    || self.hq_no_noise_floor
-                    || self.hq_no_temporal_confidence
-                    || sigma_scale_is_set
-                    || per_plane_sigma_scale_is_set
-                {
-                    tracing::warn!("--hq-* options are ignored unless --variant hq is selected");
-                }
-
-                Ok(av_denoise::Algorithm::Nlmeans(nlm))
-            },
-            Variant::Hq => {
-                // Checked in 8-bit units so the error reports the number the user typed. The
-                // library's own check runs after the /255 normalisation, in 0..=1 units.
-                if let Some(sigma) = self.hq_sigma
-                    && (!sigma.is_finite() || sigma <= 0.0 || sigma > 255.0)
-                {
-                    anyhow::bail!(
-                        "--hq-sigma must be a finite value above 0 and at most 255 in 8-bit units \
-                         (got {sigma})"
-                    );
-                }
-
-                if self.hq_sigma.is_some() && sigma_scale_is_set {
-                    tracing::warn!("--hq-sigma-scale has no effect when --hq-sigma pins the noise level");
-                }
-
-                if self.hq_sigma.is_some() && per_plane_sigma_scale_is_set {
-                    tracing::warn!(
-                        "--luma-hq-sigma-scale and --chroma-hq-sigma-scale have no effect when \
-                         --hq-sigma pins the noise level"
-                    );
-                }
-
-                let hq = av_denoise::HqParams {
-                    auto_strength: !self.hq_no_auto_strength,
-                    noise_floor: !self.hq_no_noise_floor,
-                    sigma_override: self.hq_sigma.map(|sigma| sigma / 255.0),
-                    temporal_confidence: !self.hq_no_temporal_confidence,
-                    sigma_scale: self.hq_sigma_scale.unwrap_or(1.0),
-                };
-                let options = NlmeansHqOptions { nlm, hq };
-
-                Ok(av_denoise::Algorithm::NlmeansHq(options))
-            },
-        }
-    }
-
-    /// Builds the run options from these flags and the global flags.
-    pub fn build_options(&self, globals: &Args) -> Result<RunOptions, anyhow::Error> {
-        let resolved = self.resolve_preset(globals.preset);
-
-        let mode = if resolved.temporal_radius == 0 {
-            DenoisingMode::Spacial
-        } else {
-            DenoisingMode::Temporal {
-                radius: resolved.temporal_radius,
-            }
-        };
-
-        let prefilter = self
+    /// Parses `--prefilter`, which is no prefilter when unset.
+    pub fn prefilter_mode(&self) -> Result<PrefilterMode, anyhow::Error> {
+        let mode = self
             .prefilter
             .as_deref()
             .map(parse_prefilter)
             .transpose()?
             .unwrap_or(PrefilterMode::None);
-        let intent = resolve_channel_intent(&globals.channel_mode)?;
 
-        // The search radius always resolves, from the flag or the preset, so it always
-        // overrides the library tuning.
+        Ok(mode)
+    }
+
+    /// Builds the NLM options these flags describe.
+    ///
+    /// The search radius always resolves, from the flag or the preset, so it always overrides the
+    /// library tuning.
+    pub fn nlm_options(
+        &self,
+        resolved: ResolvedPreset,
+        mode: DenoisingMode,
+        prefilter: PrefilterMode,
+    ) -> NlmeansOptions {
         let tuning = NlmTuning {
             search_radius: Some(resolved.search_radius),
             patch_radius: self.patch_radius,
             strength: self.strength,
             self_weight: self.self_weight,
         };
-        let nlm = NlmeansOptions {
+
+        NlmeansOptions {
             prefilter,
             tuning,
             mode,
-        };
+        }
+    }
+}
 
-        // HQ follows motion across any temporal window, which the luma motion pass guides.
-        let hq = resolved.variant == Variant::Hq;
-        let guides_motion = hq && resolved.temporal_radius > 0;
-        self.warn_on_dead_per_plane_flags(intent);
-        self.warn_on_guide_pilot_strength(intent, prefilter, guides_motion);
+/// Warns about per-plane flags that the channel intent leaves unused.
+///
+/// Each list pairs a flag with whether it was set.
+pub fn warn_on_dead_per_plane_flags(
+    intent: ChannelIntent,
+    luma_flags: &[(&str, bool)],
+    chroma_flags: &[(&str, bool)],
+) {
+    let (dead_flags, plane) = match intent {
+        ChannelIntent::Luma => (chroma_flags, "chroma"),
+        ChannelIntent::Chroma => (luma_flags, "luma"),
+        ChannelIntent::LumaChroma => return,
+    };
 
-        let algorithm = self.resolve_algorithm(resolved, nlm)?;
+    for (flag, is_set) in dead_flags {
+        if *is_set {
+            tracing::warn!("{flag} is ignored when {plane} is not being denoised");
+        }
+    }
+}
+
+/// Wraps planes and the shared flags into the options of a run that writes no grain data.
+pub fn run_options(
+    common: &CommonArgs,
+    globals: &Args,
+    planes: PlaneOptions,
+) -> Result<RunOptions, anyhow::Error> {
+    let tune_budget = common.checked_tune_budget()?;
+
+    Ok(RunOptions {
+        planes,
+        progress: globals.progress,
+        avds: None,
+        tune_budget,
+        timing_report: common.timing_report,
+        shared_device: common.shared_device,
+    })
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct NlmeansArgs {
+    #[command(flatten)]
+    pub common: CommonArgs,
+
+    #[command(flatten)]
+    pub shared: NlmeansCommonArgs,
+}
+
+impl NlmeansArgs {
+    /// Builds the run options from these flags and the global flags.
+    pub fn build_options(&self, globals: &Args) -> Result<RunOptions, anyhow::Error> {
+        let resolved = self.shared.resolve_preset(globals.preset);
+        let mode = resolved.denoising_mode();
+        let prefilter = self.shared.prefilter_mode()?;
+        let intent = resolve_channel_intent(&globals.channel_mode)?;
+        let nlm = self.shared.nlm_options(resolved, mode, prefilter);
+
+        let luma_flags = [("--luma-strength", self.shared.luma_strength.is_some())];
+        let chroma_flags = [("--chroma-strength", self.shared.chroma_strength.is_some())];
+        warn_on_dead_per_plane_flags(intent, &luma_flags, &chroma_flags);
+
         let planes = PlaneOptions {
             accelerators: globals.accelerators.clone(),
             device: globals.device.clone(),
             intent,
             mode,
-            algorithm,
-            luma_strength: self.luma_strength,
-            chroma_strength: self.chroma_strength,
+            algorithm: av_denoise::Algorithm::Nlmeans(nlm),
+            luma_strength: self.shared.luma_strength,
+            chroma_strength: self.shared.chroma_strength,
             // `nlmeans` has no grouping stage for a threshold to apply to.
             luma_lambda_ht: None,
             chroma_lambda_ht: None,
-            luma_sigma_scale: self.luma_hq_sigma_scale,
-            chroma_sigma_scale: self.chroma_hq_sigma_scale,
+            luma_sigma_scale: None,
+            chroma_sigma_scale: None,
             luma_lambda_ht_scale: None,
             chroma_lambda_ht_scale: None,
             tuning: self.common.tuning_mode(),
             deterministic: self.common.deterministic,
         };
 
-        Ok(RunOptions {
-            planes,
-            progress: globals.progress,
-            avds: None,
-            tune_budget: self.common.checked_tune_budget()?,
-            timing_report: self.common.timing_report,
-            shared_device: self.common.shared_device,
-        })
-    }
-
-    fn warn_on_dead_per_plane_flags(&self, intent: ChannelIntent) {
-        let chroma_flags = [
-            ("--chroma-strength", self.chroma_strength.is_some()),
-            ("--chroma-hq-sigma-scale", self.chroma_hq_sigma_scale.is_some()),
-        ];
-        let luma_flags = [
-            ("--luma-strength", self.luma_strength.is_some()),
-            ("--luma-hq-sigma-scale", self.luma_hq_sigma_scale.is_some()),
-        ];
-
-        let (dead_flags, plane) = match intent {
-            ChannelIntent::Luma => (chroma_flags, "chroma"),
-            ChannelIntent::Chroma => (luma_flags, "luma"),
-            ChannelIntent::LumaChroma => return,
-        };
-
-        for (flag, is_set) in dead_flags {
-            if is_set {
-                tracing::warn!("{flag} is ignored when {plane} is not being denoised");
-            }
-        }
-    }
-
-    /// Warns when a chroma only run's luma motion follows a per-plane strength.
-    ///
-    /// The luma guide of a chroma only run takes the chroma strength, and the NLM pilot it searches
-    /// on scales with that strength. Its motion, and so the chroma output, then differs from a
-    /// `luma,chroma` run's.
-    fn warn_on_guide_pilot_strength(
-        &self,
-        intent: ChannelIntent,
-        prefilter: PrefilterMode,
-        guides_motion: bool,
-    ) {
-        let pilot = matches!(prefilter, PrefilterMode::NlmSpatial { .. });
-        let per_plane_strength = self.luma_strength.is_some() || self.chroma_strength.is_some();
-        let chroma_only = intent == ChannelIntent::Chroma;
-
-        if chroma_only && pilot && guides_motion && per_plane_strength {
-            tracing::warn!(
-                "--prefilter nlm with --channel-mode chroma searches luma motion on a pilot at the \
-                 chroma strength, so chroma differs from a luma,chroma run with per-plane strengths"
-            );
-        }
+        run_options(&self.common, globals, planes)
     }
 }
 
@@ -453,7 +317,7 @@ mod tests {
 
     fn resolve(extra: &[&str]) -> ResolvedPreset {
         let (args, nlm) = parse(extra);
-        nlm.resolve_preset(args.preset)
+        nlm.shared.resolve_preset(args.preset)
     }
 
     #[test]
@@ -465,64 +329,35 @@ mod tests {
     }
 
     #[test]
+    fn variant_flag_is_gone() {
+        let argv = ["av-denoise", "nlmeans", "-i", "-", "--variant", "hq"];
+        let parsed = Args::try_parse_from(argv);
+
+        assert!(parsed.is_err(), "--variant still parses");
+    }
+
+    #[test]
+    fn nlmeans_rejects_hq_flags() {
+        let flags = [
+            ["--sigma", "4"],
+            ["--sigma-scale", "1.2"],
+            ["--luma-sigma-scale", "1.2"],
+            ["--chroma-sigma-scale", "1.2"],
+            ["--hq-sigma", "4"],
+        ];
+
+        for flag in flags {
+            let argv = ["av-denoise", "nlmeans", "-i", "-", flag[0], flag[1]];
+            let error = Args::try_parse_from(argv).expect_err("an hq flag parsed on nlmeans");
+
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{flag:?}");
+        }
+    }
+
+    #[test]
     fn default_preset_is_base() {
         let resolved = resolve(&[]);
 
-        assert_eq!(resolved.variant, Variant::Hq);
-        assert_eq!(resolved.temporal_radius, 2);
-        assert_eq!(resolved.search_radius, 2);
-    }
-
-    #[test]
-    fn veryfast_matches_former_defaults() {
-        let resolved = resolve(&["--preset", "veryfast"]);
-
-        assert_eq!(resolved.variant, Variant::Fast);
-        assert_eq!(resolved.temporal_radius, 0);
-        assert_eq!(resolved.search_radius, 2);
-    }
-
-    #[test]
-    fn fast_grid_row() {
-        let resolved = resolve(&["--preset", "fast"]);
-
-        assert_eq!(resolved.variant, Variant::Hq);
-        assert_eq!(resolved.temporal_radius, 1);
-        assert_eq!(resolved.search_radius, 2);
-    }
-
-    #[test]
-    fn base_grid_row() {
-        let resolved = resolve(&["--preset", "base"]);
-
-        assert_eq!(resolved.variant, Variant::Hq);
-        assert_eq!(resolved.temporal_radius, 2);
-        assert_eq!(resolved.search_radius, 2);
-    }
-
-    #[test]
-    fn slow_grid_row() {
-        let resolved = resolve(&["--preset", "slow"]);
-
-        assert_eq!(resolved.variant, Variant::Hq);
-        assert_eq!(resolved.temporal_radius, 4);
-        assert_eq!(resolved.search_radius, 4);
-    }
-
-    #[test]
-    fn veryslow_grid_row() {
-        let resolved = resolve(&["--preset", "veryslow"]);
-
-        assert_eq!(resolved.variant, Variant::Hq);
-        assert_eq!(resolved.temporal_radius, 8);
-        assert_eq!(resolved.search_radius, 4);
-    }
-
-    #[test]
-    fn explicit_variant_overrides_the_preset() {
-        let resolved = resolve(&["--preset", "base", "--variant", "fast"]);
-
-        assert_eq!(resolved.variant, Variant::Fast);
         assert_eq!(resolved.temporal_radius, 2);
         assert_eq!(resolved.search_radius, 2);
     }
@@ -531,7 +366,6 @@ mod tests {
     fn explicit_temporal_radius_overrides_the_preset() {
         let resolved = resolve(&["--preset", "base", "--temporal-radius", "6"]);
 
-        assert_eq!(resolved.variant, Variant::Hq);
         assert_eq!(resolved.temporal_radius, 6);
         assert_eq!(resolved.search_radius, 2);
     }
@@ -540,7 +374,6 @@ mod tests {
     fn explicit_search_radius_overrides_the_preset() {
         let resolved = resolve(&["--preset", "veryslow", "--search-radius", "1"]);
 
-        assert_eq!(resolved.variant, Variant::Hq);
         assert_eq!(resolved.temporal_radius, 8);
         assert_eq!(resolved.search_radius, 1);
     }
@@ -680,104 +513,6 @@ mod tests {
             matches!(intent, av_denoise::ChannelIntent::LumaChroma),
             "expected LumaChroma, got {intent:?}",
         );
-    }
-
-    #[test]
-    fn variant_flag_is_case_insensitive() {
-        let (_, nlm) = parse(&["--variant", "HQ"]);
-
-        assert_eq!(nlm.variant, Some(Variant::Hq));
-    }
-
-    #[test]
-    fn hq_sigma_scale_parses_to_the_typed_value() {
-        let (_, nlm) = parse(&["--hq-sigma-scale", "2.0"]);
-
-        assert_eq!(nlm.hq_sigma_scale, Some(2.0));
-    }
-
-    #[test]
-    fn unset_hq_sigma_scale_resolves_to_the_library_default_of_one() {
-        let (args, nlm) = parse(&["--variant", "hq"]);
-        let resolved = nlm.resolve_preset(args.preset);
-        let nlm_options = NlmeansOptions::default();
-        let algorithm = nlm
-            .resolve_algorithm(resolved, nlm_options)
-            .expect("resolution should succeed");
-
-        match algorithm {
-            av_denoise::Algorithm::NlmeansHq(opts) => assert_eq!(opts.hq.sigma_scale, 1.0),
-            other => panic!("expected NlmeansHq, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn per_plane_hq_sigma_scales_flow_into_cli_options_independently() {
-        let (args, nlm) = parse(&[
-            "--variant",
-            "hq",
-            "--hq-sigma-scale",
-            "1.1",
-            "--luma-hq-sigma-scale",
-            "1.4",
-        ]);
-        let opts = nlm.build_options(&args).expect("build_options should succeed");
-
-        match opts.planes.algorithm {
-            av_denoise::Algorithm::NlmeansHq(hq) => assert_eq!(hq.hq.sigma_scale, 1.1),
-            other => panic!("expected NlmeansHq, got {other:?}"),
-        }
-        assert_eq!(opts.planes.luma_sigma_scale, Some(1.4));
-        assert_eq!(opts.planes.chroma_sigma_scale, None);
-    }
-
-    #[test]
-    fn hq_flags_on_the_fast_variant_still_resolve_to_nlmeans() {
-        let (args, nlm) = parse(&["--variant", "fast", "--hq-sigma-scale", "2.0"]);
-        let resolved = nlm.resolve_preset(args.preset);
-        let nlm_options = NlmeansOptions::default();
-        let algorithm = nlm
-            .resolve_algorithm(resolved, nlm_options)
-            .expect("resolution should succeed");
-
-        assert!(matches!(algorithm, av_denoise::Algorithm::Nlmeans(_)));
-    }
-
-    #[test]
-    fn hq_sigma_and_sigma_scale_both_resolve() {
-        let (args, nlm) = parse(&["--variant", "hq", "--hq-sigma", "6", "--hq-sigma-scale", "2.0"]);
-        let resolved = nlm.resolve_preset(args.preset);
-        let nlm_options = NlmeansOptions::default();
-        let algorithm = nlm
-            .resolve_algorithm(resolved, nlm_options)
-            .expect("resolution should succeed");
-
-        match algorithm {
-            av_denoise::Algorithm::NlmeansHq(opts) => {
-                assert!(
-                    matches!(
-                        opts.hq.sigma_override,
-                        Some(sigma) if (sigma - 6.0 / 255.0).abs() < f32::EPSILON
-                    ),
-                    "expected sigma_override Some(6/255), got {:?}",
-                    opts.hq.sigma_override,
-                );
-                assert_eq!(opts.hq.sigma_scale, 2.0);
-            },
-            other => panic!("expected NlmeansHq, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn out_of_range_hq_sigma_is_rejected() {
-        let (args, nlm) = parse(&["--variant", "hq", "--hq-sigma", "300"]);
-        let resolved = nlm.resolve_preset(args.preset);
-        let nlm_options = NlmeansOptions::default();
-        let error = nlm
-            .resolve_algorithm(resolved, nlm_options)
-            .expect_err("300 is out of range");
-
-        assert!(error.to_string().contains("--hq-sigma"), "got {error}");
     }
 
     #[test]

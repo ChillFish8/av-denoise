@@ -130,6 +130,13 @@ fn run_command(args: &Args) -> anyhow::Result<()> {
             nlm.common.workers,
             nlm.common.frame_budget,
         ),
+        Command::NlmeansHq(hq) => (
+            hq.build_options(args)?,
+            &hq.common.input,
+            hq.common.index_cache(),
+            hq.common.workers,
+            hq.common.frame_budget,
+        ),
         Command::Nl4d(nl4d) => (
             nl4d.build_options(args)?,
             &nl4d.common.input,

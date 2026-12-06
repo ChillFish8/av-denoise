@@ -31,10 +31,8 @@ pub use self::options::{
     NlmeansAlgorithm,
     NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
 };
 pub use self::params::HqParams;
 pub(crate) use self::params::{ChannelMode, NlmParams, hq_default_strength};

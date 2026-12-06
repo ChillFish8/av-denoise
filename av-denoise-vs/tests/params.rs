@@ -4,13 +4,11 @@ use av_denoise::{
     DenoisingMode,
     Depth,
     Nl4dOptions,
-    NlmeansVariant,
     PrefilterMode,
     Preset,
     Subsampling,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
 };
 use av_denoise_vs::params::{AlgorithmKind, RawFormat, RawParams, layout_from_format, plane_options_from};
 use vapoursynth::format::{ColorFamily, SampleType};
@@ -338,31 +336,12 @@ fn sigma_reaches_nl4d_options() {
 }
 
 #[test]
-fn sigma_is_rejected_for_nlmeans_fast() {
+fn sigma_reaches_hq_sigma_override_on_nlmeans_hq() {
     let raw = RawParams {
         sigma: Some(6.0),
-        variant: Some("fast".to_string()),
         ..RawParams::default()
     };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.to_lowercase().contains("sigma"), "got {err}");
-    assert!(
-        err.to_lowercase().contains("fast"),
-        "error should name the variant, got {err}"
-    );
-}
-
-#[test]
-fn sigma_reaches_hq_sigma_override_under_variant_hq() {
-    let raw = RawParams {
-        sigma: Some(6.0),
-        variant: Some("hq".to_string()),
-        ..RawParams::default()
-    };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     match opts.algorithm {
         av_denoise::Algorithm::NlmeansHq(hq) => {
@@ -373,12 +352,11 @@ fn sigma_reaches_hq_sigma_override_under_variant_hq() {
 }
 
 #[test]
-fn variant_hq_produces_the_hq_algorithm() {
+fn nlmeans_hq_produces_the_hq_algorithm() {
     let raw = RawParams {
-        variant: Some("hq".to_string()),
         ..RawParams::default()
     };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     assert!(
         matches!(opts.algorithm, av_denoise::Algorithm::NlmeansHq(_)),
@@ -388,46 +366,14 @@ fn variant_hq_produces_the_hq_algorithm() {
 }
 
 #[test]
-fn variant_fast_produces_the_fast_algorithm() {
-    let raw = RawParams {
-        variant: Some("fast".to_string()),
-        ..RawParams::default()
-    };
+fn nlmeans_produces_the_plain_algorithm() {
+    let raw = RawParams::default();
     let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
 
     assert!(
         matches!(opts.algorithm, av_denoise::Algorithm::Nlmeans(_)),
         "got {:?}",
         opts.algorithm
-    );
-}
-
-#[test]
-fn no_variant_given_defaults_to_the_hq_algorithm() {
-    let raw = RawParams::default();
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
-
-    assert!(
-        matches!(opts.algorithm, av_denoise::Algorithm::NlmeansHq(_)),
-        "got {:?}",
-        opts.algorithm
-    );
-}
-
-#[test]
-fn unrecognised_variant_errors_clearly() {
-    let raw = RawParams {
-        variant: Some("turbo".to_string()),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.contains("turbo"), "got {err}");
-    assert!(
-        err.to_lowercase().contains("fast") && err.to_lowercase().contains("hq"),
-        "error should name the accepted values, got {err}"
     );
 }
 
@@ -469,13 +415,12 @@ fn a_large_search_radius_is_rejected_when_the_stack_is_not_raised() {
 // --- sigma_scale ---
 
 #[test]
-fn sigma_scale_reaches_hq_params_under_variant_hq() {
+fn sigma_scale_reaches_hq_params_on_nlmeans_hq() {
     let raw = RawParams {
-        variant: Some("hq".to_string()),
         sigma_scale: Some(1.5),
         ..RawParams::default()
     };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     match opts.algorithm {
         av_denoise::Algorithm::NlmeansHq(hq) => {
@@ -499,24 +444,6 @@ fn sigma_scale_reaches_nl4d_options() {
         },
         other => panic!("expected Nl4d algorithm, got {other:?}"),
     }
-}
-
-#[test]
-fn sigma_scale_is_rejected_for_nlmeans_fast() {
-    let raw = RawParams {
-        sigma_scale: Some(1.5),
-        variant: Some("fast".to_string()),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.to_lowercase().contains("sigma_scale"), "got {err}");
-    assert!(
-        err.to_lowercase().contains("fast"),
-        "error should name the variant, got {err}"
-    );
 }
 
 // --- per-plane scales ---
@@ -546,59 +473,28 @@ fn per_plane_scales_reach_nl4d_plane_options() {
 #[test]
 fn per_plane_sigma_scales_reach_hq_plane_options() {
     let raw = RawParams {
-        variant: Some("hq".to_string()),
         luma_sigma_scale: Some(1.3),
         ..RawParams::default()
     };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     assert_eq!(opts.luma_sigma_scale, Some(1.3));
     assert_eq!(opts.chroma_sigma_scale, None);
 }
 
 #[test]
-fn per_plane_sigma_scales_are_rejected_for_nlmeans_fast() {
-    for (name, raw) in [
-        (
-            "luma_sigma_scale",
-            RawParams {
-                variant: Some("fast".to_string()),
-                luma_sigma_scale: Some(1.3),
-                ..RawParams::default()
-            },
-        ),
-        (
-            "chroma_sigma_scale",
-            RawParams {
-                variant: Some("fast".to_string()),
-                chroma_sigma_scale: Some(1.3),
-                ..RawParams::default()
-            },
-        ),
-    ] {
-        let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-            .unwrap_err()
-            .to_string();
-
-        assert!(err.contains(name), "got {err}");
-        assert!(err.contains("fast"), "error should name the variant, got {err}");
-    }
-}
-
-#[test]
 fn per_plane_lambda_ht_scales_are_rejected_for_nlmeans() {
     let raw = RawParams {
-        variant: Some("hq".to_string()),
         luma_lambda_ht_scale: Some(1.2),
         ..RawParams::default()
     };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
+    let err = plane_options_from(&raw, AlgorithmKind::NlmeansHq)
         .unwrap_err()
         .to_string();
 
     assert!(err.contains("luma_lambda_ht_scale"), "got {err}");
     assert!(
-        err.contains("nlmeans"),
+        err.contains("NLMeansHQ"),
         "error should name the algorithm, got {err}"
     );
 }
@@ -636,7 +532,7 @@ fn prefilter_none_and_empty_parse() {
             prefilter: Some(raw_prefilter.to_string()),
             ..RawParams::default()
         };
-        let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+        let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
         match opts.algorithm {
             av_denoise::Algorithm::NlmeansHq(hq) => {
@@ -653,7 +549,7 @@ fn prefilter_bilateral_parses() {
         prefilter: Some("bilateral:3.0,0.02".to_string()),
         ..RawParams::default()
     };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     match opts.algorithm {
         av_denoise::Algorithm::NlmeansHq(hq) => match hq.nlm.prefilter {
@@ -673,7 +569,7 @@ fn prefilter_nlm_variants_parse() {
         prefilter: Some("nlm:0.8".to_string()),
         ..RawParams::default()
     };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+    let opts = plane_options_from(&raw, AlgorithmKind::NlmeansHq).unwrap();
 
     match opts.algorithm {
         av_denoise::Algorithm::NlmeansHq(hq) => match hq.nlm.prefilter {
@@ -732,49 +628,42 @@ fn prefilter_is_rejected_for_nl4d() {
 // --- preset ---
 
 #[test]
-fn preset_resolves_the_same_dials_as_core_for_nlmeans() {
-    for name in ["veryfast", "fast", "base", "slow", "veryslow"] {
-        let preset: Preset = name.parse().unwrap();
-        let raw = RawParams {
-            preset: Some(name.to_string()),
-            ..RawParams::default()
-        };
-        let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+fn preset_resolves_the_same_dials_as_core_for_both_nlmeans_filters() {
+    for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
+        for name in ["veryfast", "fast", "base", "slow", "veryslow"] {
+            let preset: Preset = name.parse().unwrap();
+            let raw = RawParams {
+                preset: Some(name.to_string()),
+                ..RawParams::default()
+            };
+            let opts = plane_options_from(&raw, kind).unwrap();
 
-        let want_variant = nlmeans_variant_for(preset);
-        let want_temporal_radius = nlmeans_temporal_radius_for(preset);
-        let want_search_radius = nlmeans_search_radius_for(preset);
+            let want_temporal_radius = nlmeans_temporal_radius_for(preset);
+            let want_search_radius = nlmeans_search_radius_for(preset);
 
-        let want_mode = if want_temporal_radius == 0 {
-            DenoisingMode::Spacial
-        } else {
-            DenoisingMode::Temporal {
-                radius: want_temporal_radius,
-            }
-        };
+            let want_mode = if want_temporal_radius == 0 {
+                DenoisingMode::Spacial
+            } else {
+                DenoisingMode::Temporal {
+                    radius: want_temporal_radius,
+                }
+            };
 
-        assert_eq!(
-            opts.mode, want_mode,
-            "preset {name} resolved the wrong temporal radius"
-        );
-
-        let got_variant_is_hq = matches!(opts.algorithm, av_denoise::Algorithm::NlmeansHq(_));
-
-        assert_eq!(
-            got_variant_is_hq,
-            want_variant == NlmeansVariant::Hq,
-            "preset {name} resolved the wrong variant"
-        );
-
-        if let av_denoise::Algorithm::NlmeansHq(hq) = opts.algorithm {
             assert_eq!(
-                hq.nlm.tuning.search_radius,
-                Some(want_search_radius),
-                "preset {name} resolved the wrong search radius"
+                opts.mode, want_mode,
+                "preset {name} resolved the wrong temporal radius"
             );
-        } else if let av_denoise::Algorithm::Nlmeans(nlm) = opts.algorithm {
+
+            let search_radius = match (kind, opts.algorithm) {
+                (AlgorithmKind::Nlmeans, av_denoise::Algorithm::Nlmeans(nlm)) => nlm.tuning.search_radius,
+                (AlgorithmKind::NlmeansHq, av_denoise::Algorithm::NlmeansHq(hq)) => {
+                    hq.nlm.tuning.search_radius
+                },
+                (_, other) => panic!("preset {name} built the wrong algorithm, got {other:?}"),
+            };
+
             assert_eq!(
-                nlm.tuning.search_radius,
+                search_radius,
                 Some(want_search_radius),
                 "preset {name} resolved the wrong search radius"
             );
@@ -856,23 +745,6 @@ fn explicit_temporal_radius_overrides_the_preset() {
     let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
 
     assert_eq!(opts.mode, DenoisingMode::Temporal { radius: 3 });
-}
-
-#[test]
-fn explicit_variant_overrides_the_preset() {
-    let raw = RawParams {
-        // `base` resolves to the `hq` variant, so the explicit `variant` must win.
-        preset: Some("base".to_string()),
-        variant: Some("fast".to_string()),
-        ..RawParams::default()
-    };
-    let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
-
-    assert!(
-        matches!(opts.algorithm, av_denoise::Algorithm::Nlmeans(_)),
-        "got {:?}",
-        opts.algorithm
-    );
 }
 
 #[test]

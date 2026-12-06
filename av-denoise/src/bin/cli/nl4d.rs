@@ -489,7 +489,6 @@ mod tests {
     #[test]
     fn nlmeans_only_flags_are_rejected() {
         let valued = [
-            "--variant",
             "--prefilter",
             "--search-radius",
             "--patch-radius",
@@ -497,13 +496,11 @@ mod tests {
             "--luma-strength",
             "--chroma-strength",
             "--self-weight",
-            "--hq-sigma",
-            "--hq-sigma-scale",
         ];
         let switches = [
-            "--hq-no-auto-strength",
-            "--hq-no-noise-floor",
-            "--hq-no-temporal-confidence",
+            "--no-auto-strength",
+            "--no-noise-floor",
+            "--no-temporal-confidence",
         ];
 
         for flag in valued {

@@ -3,6 +3,7 @@ mod input;
 mod list_devices;
 mod nl4d;
 mod nlmeans;
+mod nlmeans_hq;
 mod synthesize;
 mod tune;
 
@@ -22,6 +23,7 @@ pub use self::input::InputSource;
 pub use self::list_devices::run_list_devices;
 pub use self::nl4d::Nl4dArgs;
 pub use self::nlmeans::NlmeansArgs;
+pub use self::nlmeans_hq::NlmeansHqArgs;
 #[cfg(all(test, feature = "vulkan"))]
 pub use self::synthesize::{Av1FgsArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text};
 pub use self::synthesize::{SynthesizeArgs, run_synthesize};
@@ -86,15 +88,14 @@ const DENOISE_OPTIONS: &str = "Denoise options";
 #[derive(Debug, Parser)]
 #[command(about = "Fast and efficient video denoising", long_about = None, version)]
 pub struct Args {
-    /// Speed vs quality dial for `nlmeans`.
+    /// Speed vs quality dial for `nlmeans` and `nlmeans-hq`.
     ///
     /// `veryfast` is the fastest and lowest-quality end of the dial.
-    /// It runs the `fast` variant with no temporal window.
+    /// It uses no temporal window.
     ///
     /// Going up the list widens the temporal window, from a 1-frame
-    /// radius at `fast` to an 8-frame radius at `veryslow`. `fast` and
-    /// above also run the `hq` variant, and `slow` and `veryslow` widen
-    /// its search radius.
+    /// radius at `fast` to an 8-frame radius at `veryslow`. `slow` and
+    /// `veryslow` also widen the search radius.
     ///
     /// `nl4d` runs only `base`, the default.
     #[arg(
@@ -183,19 +184,28 @@ pub struct Args {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Denoise with the non-local means family.
+    /// Denoise with plain non-local means.
     ///
     /// `nlmeans` compares small patches of pixels and averages the ones
     /// that look alike, either inside a single frame or across a
-    /// temporal window.
+    /// temporal window. Its weighting is fixed and takes no noise measurement.
     Nlmeans(NlmeansArgs),
+
+    /// Denoise with non-local means that measures the noise itself.
+    ///
+    /// `nlmeans-hq` takes the same patch search as `nlmeans`, and calibrates
+    /// its weighting to the noise level measured in each scene. It follows
+    /// motion between frames and weights each neighbour by how well it
+    /// matched.
+    #[command(name = "nlmeans-hq")]
+    NlmeansHq(NlmeansHqArgs),
 
     /// Denoise by grouping matching patches across several noisy frames.
     ///
     /// Patches are grouped straight out of the noisy frames, and no
     /// non-local means pass runs. `nl4d` measures the noise level,
     /// tracks motion, and scores how well each neighbour frame matches,
-    /// the same way `nlmeans hq` does. Each group searches the centre
+    /// the same way `nlmeans-hq` does. Each group searches the centre
     /// frame spatially and each neighbour frame around where a patch is
     /// predicted to have moved, then the group's coefficients are shrunk
     /// jointly.

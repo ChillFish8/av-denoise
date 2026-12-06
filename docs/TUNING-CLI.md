@@ -108,20 +108,20 @@ sources, or an encode of the original file when av-denoise dropped frames that c
   Be aware that the sigma estimator is generally very accurate, and you want to reduce the `--lambda-ht-scale`
   rather than adjust the `--sigma-scale` due to the extent the sigma estimation impacts the algorithm.
 
-## NLMeans
+## NLMeans-HQ
 
 ```bash
-av-denoise nlmeans --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
+av-denoise nlmeans-hq --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-`--preset` picks the variant as well as the window: `veryfast` runs the `fast` variant with no
-temporal window at all, and everything above it runs NLMeans-HQ with a window from 3 frames at `fast`
-to 17 at `veryslow`.
+`--preset` sets the temporal window, from none at `veryfast` through 3 frames at `fast` to 17 at
+`veryslow`. Plain `av-denoise nlmeans` takes the same preset and has no noise measurement, so it
+has none of the `--sigma` flags below.
 
 | Symptom                        | First thing to try                 | Second                      |
 |--------------------------------|------------------------------------|-----------------------------|
-| Grain or noise still visible   | `--hq-sigma-scale 1.1`             | one preset higher           |
-| Fine texture getting scrubbed  | `--hq-sigma-scale 0.9`             | lower `--strength` slightly |
+| Grain or noise still visible   | `--sigma-scale 1.1`                | one preset higher           |
+| Fine texture getting scrubbed  | `--sigma-scale 0.9`                | lower `--strength` slightly |
 | Smearing or ghosting on motion | one preset lower                   | -                           |
 | Colour speckle survives        | `--chroma-strength` up             | -                           |
 | Too slow                       | check the GPU is actually selected | one preset lower            |
@@ -131,22 +131,22 @@ to 17 at `veryslow`.
 
 Work through these in order.
 
-1. **Nudge `--hq-sigma-scale` up** (try 1.1, then 1.2). This tells the denoiser the noise is a
+1. **Nudge `--sigma-scale` up** (try 1.1, then 1.2). This tells the denoiser the noise is a
    little stronger than it measured, and everything downstream (strength, patch matching, motion
    confidence) adapts together. Increase in steps of 0.1, judging by eye each time. It costs
    nothing in throughput, which is why it comes first. When only one plane looks noisy,
-   `--luma-hq-sigma-scale` or `--chroma-hq-sigma-scale` nudges that plane alone.
+   `--luma-sigma-scale` or `--chroma-sigma-scale` nudges that plane alone.
 2. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
    window removes them more effectively than any strength increase. This is the strongest lever in
    the tool, and the most expensive, so save it for once the scale has stopped helping.
 
 ### Losing detail
 
-The same dial works the other way: `--hq-sigma-scale 0.9` tells NLMeans-HQ the source is cleaner than measured.
+The same dial works the other way: `--sigma-scale 0.9` tells NLMeans-HQ the source is cleaner than measured.
 
 The rule of thumb for choosing between the two:
 
-- `--hq-sigma-scale` says *how noisy the source really is*
+- `--sigma-scale` says *how noisy the source really is*
 - `--strength` / `--luma-strength` / `--chroma-strength` says *how aggressively to clean at that noise level*.
     * Remember that strength for luma and chroma planes are different. You should use this as a last resort.
 
@@ -160,7 +160,7 @@ fixes the cause rather than the symptom.
 
 - **Old live action, heavy film grain.** Real grain is spatially correlated and hides from naive
   estimators. The estimator here measures it from frame-to-frame residuals, so if the result reads
-  slightly weak to your eye, `--hq-sigma-scale 1.1` is the intended fix. Only then go up a
+  slightly weak to your eye, `--sigma-scale 1.1` is the intended fix. Only then go up a
   preset.
 - **Colour speckle.** Chroma already gets its own measured strength, but stubborn colour noise can
   take `--chroma-strength` above the default without touching luma.
@@ -168,18 +168,18 @@ fixes the cause rather than the symptom.
   tracks. If a scene still trails, drop one preset (a shallower window has less material to
   mis-blend).
 
-### What not to touch in NLMeans
+### What not to touch in NLMeans-HQ
 
 These exist for debugging, calibration work, and unusual sources. Reaching for these usually
 makes things worse.
 
-- **`--hq-sigma`** pins the noise level to a fixed value, which disables the per-scene measurement
-  entirely. `--hq-sigma-scale` keeps the measurement and nudges it, which is almost always what
+- **`--sigma`** pins the noise level to a fixed value, which disables the per-scene measurement
+  entirely. `--sigma-scale` keeps the measurement and nudges it, which is almost always what
   you actually want.
 - **Raising `--strength` to fight leftover grain.** Grain that survives means the noise level read
   low, and extra strength scrubs detail before it removes grain. Fix the level
-  (`--hq-sigma-scale`) instead.
-- **`--hq-no-noise-floor`, `--hq-no-auto-strength`, `--hq-no-temporal-confidence`** switch off
+  (`--sigma-scale`) instead.
+- **`--no-noise-floor`, `--no-auto-strength`, `--no-temporal-confidence`** switch off
   measured machinery. They are comparison and debugging switches, not quality options.
 - **`--prefilter`** (the NLMeans pilot and bilateral modes) changes what patch matching sees, and
   under NLMeans-HQ's calibrated automatic handling both modes measured neutral at best on

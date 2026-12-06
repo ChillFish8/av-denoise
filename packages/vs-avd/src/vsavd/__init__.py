@@ -27,6 +27,15 @@ def _nlmeans_filter() -> "vs.Function":
     return core.avd.NLMeans
 
 
+def _nlmeans_hq_filter() -> "vs.Function":
+    """Returns the bound `avd.NLMeansHQ` plugin function, loading the plugin first."""
+    import vapoursynth as vs
+
+    core = vs.core
+    _plugin.ensure_loaded(core)
+    return core.avd.NLMeansHQ
+
+
 def _nl4d_filter() -> "vs.Function":
     """Returns the bound `avd.NL4D` plugin function, loading the plugin first."""
     import vapoursynth as vs
@@ -82,8 +91,8 @@ def Nlm(
         A new `vs.VideoNode` holding the denoised clip.
 
     Raises:
-        vs.Error: If a parameter that does not apply to the fast variant is passed, or if the clip's format
-            is not supported.
+        vs.Error: If a parameter that `Nlm` does not take is passed, or if the clip's format is not
+            supported.
     """
 
     accelerators_string: str | None = None
@@ -93,7 +102,6 @@ def Nlm(
     return _forward(
         _nlmeans_filter(),
         clip,
-        variant="fast",
         preset=preset,
         channel_mode=channel_mode,
         device=device,
@@ -159,8 +167,8 @@ def NlmHQ(
         A new `vs.VideoNode` holding the denoised clip.
 
     Raises:
-        vs.Error: If a parameter that does not apply to the hq variant is
-            passed, or if the clip's format is not supported.
+        vs.Error: If a parameter that `NlmHQ` does not take is passed, or if the clip's format is
+            not supported.
     """
 
     accelerators_string: str | None = None
@@ -168,9 +176,8 @@ def NlmHQ(
         accelerators_string = ",".join(accelerators)
 
     return _forward(
-        _nlmeans_filter(),
+        _nlmeans_hq_filter(),
         clip,
-        variant="hq",
         preset=preset,
         channel_mode=channel_mode,
         device=device,

@@ -26,16 +26,6 @@ pub struct NlmeansHqOptions {
     pub hq: HqParams,
 }
 
-/// Which nlmeans implementation a preset, or an explicit choice, selects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, strum_macros::EnumString)]
-#[strum(ascii_case_insensitive)]
-pub enum NlmeansVariant {
-    /// The fast path, with fixed weighting and no noise measurement.
-    Fast,
-    /// The quality path, which calibrates its weighting to the noise measured in each frame.
-    Hq,
-}
-
 /// Which nlmeans variant to build, with its settings.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum NlmeansAlgorithm {
@@ -49,14 +39,6 @@ impl NlmeansAlgorithm {
             NlmeansAlgorithm::Fast(options) => options.mode,
             NlmeansAlgorithm::Hq(options) => options.nlm.mode,
         }
-    }
-}
-
-/// Which [NlmeansVariant] a preset runs.
-pub fn nlmeans_variant_for(preset: Preset) -> NlmeansVariant {
-    match preset {
-        Preset::Veryfast => NlmeansVariant::Fast,
-        Preset::Fast | Preset::Base | Preset::Slow | Preset::Veryslow => NlmeansVariant::Hq,
     }
 }
 
