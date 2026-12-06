@@ -13,13 +13,13 @@ use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::testing::test_client;
 
 /// The ring depth of the tests, short enough that centres share slots.
-const RING_DEPTH: u32 = 3;
+pub(super) const RING_DEPTH: u32 = 3;
 
 /// The pan per frame of the fast pan test, beyond level 1's reach at lag 2.
 const FAST_PAN: i32 = 14;
 
 /// How far inside the object a block must sit to count, half a level-1 block.
-const OBJECT_MARGIN: i32 = 32;
+pub(super) const OBJECT_MARGIN: i32 = 32;
 
 /// How far a block's vector plus offset may sit from the truth on each axis, in pixels.
 const SUBPIXEL_TOLERANCE: f32 = 0.5;
@@ -58,8 +58,8 @@ const TURN_PER_FRAME: f64 = 5.0 * std::f64::consts::PI / 180.0;
 const TURNING_GRAIN: f32 = 2.0 / 255.0;
 
 /// A clip on the GPU and the camera models every centre reads.
-struct Clip {
-    planes: Vec<Handle>,
+pub(super) struct Clip {
+    pub(super) planes: Vec<Handle>,
     lag_models: Vec<Affine>,
     step_model: Affine,
     lag_cameras: Handle,
@@ -68,7 +68,12 @@ struct Clip {
 
 impl Clip {
     /// Uploads `frames`, with one camera model per lag and `step_model` for every adjacent pair.
-    fn new(client: &Client, frames: &[Plane], lag_models: Vec<Affine>, step_model: Affine) -> Self {
+    pub(super) fn new(
+        client: &Client,
+        frames: &[Plane],
+        lag_models: Vec<Affine>,
+        step_model: Affine,
+    ) -> Self {
         let planes = frames
             .iter()
             .map(|frame| upload(client, &frame.samples))
@@ -95,7 +100,7 @@ impl Clip {
         (first, last)
     }
 
-    fn run_centre(&self, client: &Client, pass: &mut MotionPass, centre: u64, reach: u64) {
+    pub(super) fn run_centre(&self, client: &Client, pass: &mut MotionPass, centre: u64, reach: u64) {
         let (first, last) = self.window_range(centre, reach);
 
         self.run_window(client, pass, centre, first, last);
@@ -119,7 +124,7 @@ impl Clip {
 }
 
 /// A grained frame per plate shift, each with its own grain.
-fn grained_frames(width: u32, height: u32, shifts: &[(i32, i32)], seed: u32) -> Vec<Plane> {
+pub(super) fn grained_frames(width: u32, height: u32, shifts: &[(i32, i32)], seed: u32) -> Vec<Plane> {
     let plates = fbm_frames(width, height, shifts);
 
     plates
@@ -133,12 +138,12 @@ fn grained_frames(width: u32, height: u32, shifts: &[(i32, i32)], seed: u32) -> 
 }
 
 /// One lag's ring slice, read back.
-struct LagSlice {
-    field: VectorField,
-    costs: Vec<f32>,
-    offsets: Vec<[f32; 2]>,
-    stats: Vec<f32>,
-    cut: u32,
+pub(super) struct LagSlice {
+    pub(super) field: VectorField,
+    pub(super) costs: Vec<f32>,
+    pub(super) offsets: Vec<[f32; 2]>,
+    pub(super) stats: Vec<f32>,
+    pub(super) cut: u32,
 }
 
 /// The words of one ring slice, starting `offset` bytes in.
@@ -148,7 +153,13 @@ fn slice_words<T: Copy>(words: &[T], offset: usize, count: usize) -> Vec<T> {
     words[start..start + count].to_vec()
 }
 
-fn read_slice(client: &Client, ring: &PassRing, grid: &PassGrid, centre: u64, lag: i32) -> LagSlice {
+pub(super) fn read_slice(
+    client: &Client,
+    ring: &PassRing,
+    grid: &PassGrid,
+    centre: u64,
+    lag: i32,
+) -> LagSlice {
     let slot = ring.slot(centre);
     let blocks = grid.blocks() as usize;
     let vector_words = read_i32(client, &ring.vectors);
@@ -271,22 +282,31 @@ fn assert_boxed_hard_cut(width: u32, height: u32, boxed: impl Fn(Plane) -> Plane
 }
 
 /// A rectangle of the centre frame as left, top, right and bottom edges in pixels.
-type Rect = [i32; 4];
+pub(super) type Rect = [i32; 4];
 
-/// A textured object over a still textured background, moving `pan` px along x per frame.
+/// A textured object over a still textured background, moving by `motion` px per frame.
 ///
 /// The object covers `rect` in frame `centre` and carries its own texture with it.
-fn panning_object(width: u32, height: u32, rect: Rect, frames: i32, centre: i32, pan: i32) -> Vec<Plane> {
+pub(super) fn moving_object(
+    width: u32,
+    height: u32,
+    rect: Rect,
+    frames: i32,
+    centre: i32,
+    motion: [i32; 2],
+) -> Vec<Plane> {
     let background = fbm_frames(width, height, &[(500, 300)]).remove(0);
-    let shifts: Vec<(i32, i32)> = (0..frames).map(|frame| (pan * (frame - centre), 0)).collect();
+    let shifts: Vec<(i32, i32)> = (0..frames)
+        .map(|frame| (motion[0] * (frame - centre), motion[1] * (frame - centre)))
+        .collect();
     let objects = fbm_frames(width, height, &shifts);
 
     let mut planes = Vec::with_capacity(frames as usize);
     for (frame, object) in objects.iter().enumerate() {
-        let shift = pan * (frame as i32 - centre);
+        let (shift_x, shift_y) = shifts[frame];
         let mut samples = background.samples.clone();
-        for y in rect[1]..rect[3] {
-            for x in rect[0] + shift..rect[2] + shift {
+        for y in rect[1] + shift_y..rect[3] + shift_y {
+            for x in rect[0] + shift_x..rect[2] + shift_x {
                 let index = (y * width as i32 + x) as usize;
                 samples[index] = object.samples[index];
             }
@@ -302,7 +322,7 @@ fn panning_object(width: u32, height: u32, rect: Rect, frames: i32, centre: i32,
 }
 
 /// The fine blocks whose footprint, grown by `margin` px on every side, lies inside `rect`.
-fn blocks_inside(grid: &PassGrid, rect: Rect, margin: i32) -> Vec<(u32, u32)> {
+pub(super) fn blocks_inside(grid: &PassGrid, rect: Rect, margin: i32) -> Vec<(u32, u32)> {
     let block = FINE.block as i32;
 
     let mut blocks = Vec::new();
@@ -327,7 +347,7 @@ fn fast_pan_is_tracked_at_lag_four() {
     let reach = 4u32;
     let centre = 4u64;
     let object: Rect = [144, 48, 368, 208];
-    let frames = panning_object(width, height, object, 9, centre as i32, FAST_PAN);
+    let frames = moving_object(width, height, object, 9, centre as i32, [FAST_PAN, 0]);
 
     // The camera follows the still background, so only the extrapolated seed reaches the object
     // from lag 2 out.
@@ -791,6 +811,7 @@ fn assert_run_matches_host(centre: u64, first: usize, last: usize) {
         lags: &lags,
         lag_cameras: &clip.lag_models,
         step_cameras: &step_cameras,
+        coarse: true,
     };
     let host = host_pass(&window, &params);
 

@@ -1,8 +1,11 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::kernels::{pass_guide_cols, pass_guide_rows};
-use super::params::LevelSpec;
+use super::kernels::{pass_downsample, pass_guide_cols, pass_guide_rows};
+use super::params::{COARSE_SCALE, LevelSpec};
+
+/// Units along each axis of one cube of the guide kernels.
+const GUIDE_UNITS: u32 = 16;
 
 /// How far the Gaussian taps reach, in multiples of the blur.
 const TAP_REACH: f32 = 3.0;
@@ -60,12 +63,10 @@ impl LevelGuide {
         scratch: &Handle,
         guide: &Handle,
     ) {
-        let block_x = 16u32;
-        let block_y = 16u32;
         let plane_len = (width * height) as usize;
-        let dim = CubeDim::new_2d(block_x, block_y);
-        let cubes_x = width.div_ceil(block_x);
-        let cubes_y = height.div_ceil(block_y);
+        let dim = CubeDim::new_2d(GUIDE_UNITS, GUIDE_UNITS);
+        let cubes_x = width.div_ceil(GUIDE_UNITS);
+        let cubes_y = height.div_ceil(GUIDE_UNITS);
 
         unsafe {
             let plane_arg = BufferArg::from_raw_parts(plane.clone(), plane_len);
@@ -104,5 +105,43 @@ impl LevelGuide {
                 self.radius,
             );
         }
+    }
+}
+
+/// The size of the coarse guide of a `width` by `height` frame.
+pub(crate) fn coarse_dims(width: u32, height: u32) -> (u32, u32) {
+    let coarse_width = width.div_ceil(COARSE_SCALE);
+    let coarse_height = height.div_ceil(COARSE_SCALE);
+
+    (coarse_width, coarse_height)
+}
+
+/// Writes the coarse guide of the `width` by `height` `guide` to `coarse`, each sample the mean of
+/// a [COARSE_SCALE] square.
+pub(crate) fn run_downsample(client: &Client, guide: &Handle, width: u32, height: u32, coarse: &Handle) {
+    let (coarse_width, coarse_height) = coarse_dims(width, height);
+    let plane_len = (width * height) as usize;
+    let coarse_len = (coarse_width * coarse_height) as usize;
+    let dim = CubeDim::new_2d(GUIDE_UNITS, GUIDE_UNITS);
+    let cubes_x = coarse_width.div_ceil(GUIDE_UNITS);
+    let cubes_y = coarse_height.div_ceil(GUIDE_UNITS);
+
+    unsafe {
+        let guide_arg = BufferArg::from_raw_parts(guide.clone(), plane_len);
+        let coarse_arg = BufferArg::from_raw_parts(coarse.clone(), coarse_len);
+        let grid = CubeCount::new_2d(cubes_x, cubes_y);
+
+        pass_downsample::launch_unchecked(
+            client,
+            grid,
+            dim,
+            guide_arg,
+            coarse_arg,
+            width,
+            height,
+            coarse_width,
+            coarse_height,
+            COARSE_SCALE,
+        );
     }
 }

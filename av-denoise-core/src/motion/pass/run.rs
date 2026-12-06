@@ -4,7 +4,7 @@ use cubecl::server::Handle;
 
 use super::fine::{FineInputs, run_fine};
 use super::grid::PassGrid;
-use super::guide::LevelGuide;
+use super::guide::{LevelGuide, coarse_dims, run_downsample};
 use super::kernels::{
     CLEAR_UNITS,
     CUT_UNITS,
@@ -16,9 +16,9 @@ use super::kernels::{
     pass_extrapolate_seeds,
     pass_pool_quick,
 };
-use super::params::{FINE, LEVELS, PassParams};
+use super::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
 use super::ring::{PAIR_STATS_WORDS, PassRing, lag_slice, pass_reach, window_lags};
-use super::search::{LevelInputs, LevelOutputs, run_level_search};
+use super::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use super::stats::{Level3Inputs, QuickInputs, StatsScratch, run_level3_stats, run_quick_noise};
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
@@ -69,10 +69,19 @@ struct CentreWindow {
     end: u64,
 }
 
-/// One frame's guides, one per level from the coarsest, and the frame they were built from.
+/// One frame's guides.
+#[derive(Clone)]
+struct GuideSet {
+    /// One guide per level of [LEVELS], from the coarsest.
+    levels: Vec<Handle>,
+    /// The coarse level's guide, the level-1 guide averaged down.
+    coarse: Handle,
+}
+
+/// One frame's guides and the frame they were built from.
 struct GuideSlot {
     frame: Option<u64>,
-    guides: Vec<Handle>,
+    guides: GuideSet,
 }
 
 /// The guides of the window's frames, kept by frame so each frame is blurred once.
@@ -85,13 +94,17 @@ struct GuideCache {
 impl GuideCache {
     fn new(client: &Client, width: u32, height: u32, depth: u32) -> Self {
         let plane_bytes = (width * height) as usize * size_of::<f32>();
+        let (coarse_width, coarse_height) = coarse_dims(width, height);
+        let coarse_bytes = (coarse_width * coarse_height) as usize * size_of::<f32>();
         let builders = LEVELS
             .iter()
             .map(|level| LevelGuide::new(client, level))
             .collect();
         let mut slots = Vec::with_capacity(depth as usize);
         for _ in 0..depth {
-            let guides = LEVELS.iter().map(|_| client.empty(plane_bytes)).collect();
+            let levels = LEVELS.iter().map(|_| client.empty(plane_bytes)).collect();
+            let coarse = client.empty(coarse_bytes);
+            let guides = GuideSet { levels, coarse };
             let slot = GuideSlot { frame: None, guides };
             slots.push(slot);
         }
@@ -109,7 +122,7 @@ impl GuideCache {
         (frame % self.slots.len() as u64) as usize
     }
 
-    /// Blurs `plane` into the guides of `frame`, unless its slot already holds them.
+    /// Builds the guides of `frame` from `plane`, unless its slot already holds them.
     fn build(&mut self, client: &Client, frame: u64, plane: &Handle, width: u32, height: u32) {
         let index = self.slot_index(frame);
         let slot = &mut self.slots[index];
@@ -117,9 +130,11 @@ impl GuideCache {
             return;
         }
 
-        for (builder, guide) in self.builders.iter().zip(&slot.guides) {
+        for (builder, guide) in self.builders.iter().zip(&slot.guides.levels) {
             builder.run(client, plane, width, height, &self.scratch, guide);
         }
+
+        run_downsample(client, &slot.guides.levels[0], width, height, &slot.guides.coarse);
 
         slot.frame = Some(frame);
     }
@@ -130,7 +145,7 @@ impl GuideCache {
         self.slots[index].frame == Some(frame)
     }
 
-    fn guides(&self, frame: u64) -> Vec<Handle> {
+    fn guides(&self, frame: u64) -> GuideSet {
         let index = self.slot_index(frame);
         let slot = &self.slots[index];
         assert_eq!(slot.frame, Some(frame), "frame {frame} has no guides");
@@ -224,14 +239,16 @@ impl StepCache {
 
 /// One pair's search through the levels.
 struct PairSearch<'a> {
-    centre: &'a [Handle],
-    neighbour: &'a [Handle],
+    centre: &'a GuideSet,
+    neighbour: &'a GuideSet,
     seeds: Option<&'a Handle>,
     camera: &'a Handle,
     camera_index: u32,
     stats: &'a Handle,
     /// Where the first level writes its costs.
     first_costs: &'a Handle,
+    /// The coarse level, when it runs and level 1 also starts from it.
+    coarse: Option<LevelSpec>,
 }
 
 /// The shared motion pass, run once per centre frame for every lag.
@@ -251,6 +268,8 @@ pub(crate) struct MotionPass {
     stats_scratch: StatsScratch,
     level_vectors: Vec<Handle>,
     level_costs: Vec<Handle>,
+    coarse_vectors: Handle,
+    coarse_costs: Handle,
     seeds: Handle,
     /// One word bound in place of a parent or seeds a level search does not read.
     unused: Handle,
@@ -293,6 +312,12 @@ impl MotionPass {
             level_costs.push(costs);
         }
 
+        let (coarse_width, coarse_height) = coarse_dims(width, height);
+        let coarse_grid = PassGrid::for_level(coarse_width, coarse_height, &COARSE);
+        let coarse_blocks = coarse_grid.blocks() as usize;
+        let coarse_vectors = client.empty(coarse_blocks * 2 * size_of::<i32>());
+        let coarse_costs = client.empty(coarse_blocks * size_of::<f32>());
+
         let seed_bytes = first_grid.blocks() as usize * 2 * size_of::<i32>();
         let seeds = client.empty(seed_bytes);
         let pooled = client.empty(POOLED_WORDS as usize * size_of::<f32>());
@@ -309,6 +334,8 @@ impl MotionPass {
             stats_scratch,
             level_vectors,
             level_costs,
+            coarse_vectors,
+            coarse_costs,
             seeds,
             unused,
             pooled,
@@ -359,9 +386,10 @@ impl MotionPass {
     ///
     /// The pass first flags the lags that cross a scene cut and pools the quick grain estimate
     /// over the window's adjacent pairs. Lags then run in order of increasing distance. Each lag
-    /// takes the pooled quick estimate, or its own when no pair pooled, levels 1 to 3, the level-3
-    /// grain stats, the recalculation and the sub-pixel offsets. From lag 2 out, level 1 also
-    /// searches around the motion extrapolated from the two lags nearer the centre.
+    /// takes the pooled quick estimate, or its own when no pair pooled, the coarse level, levels 1
+    /// to 3, the level-3 grain stats, the recalculation and the sub-pixel offsets. Level 1 also
+    /// searches around the coarse level's motion, and from lag 2 out around the motion
+    /// extrapolated from the two lags nearer the centre.
     ///
     /// The window must hold the centre and at most `2 * reach + 1` frames, and may sit off centre.
     /// The pass runs every lag of the window. A lag the window lacks reads as cut, with zero
@@ -423,6 +451,9 @@ impl MotionPass {
 
     /// Measures the quick stats, level-1 costs and level-1 unrelated energies of the pair from
     /// frame `first + step` to the next, unless the cache holds them.
+    ///
+    /// The coarse level reaches less far than a lag's, since a wider search finds matches across a
+    /// scene cut.
     fn run_step(&mut self, client: &Client, window: &WindowFrames, step: u64) -> Result<(), anyhow::Error> {
         let frame = window.first + step;
         if self.steps.holds(frame) {
@@ -441,6 +472,7 @@ impl MotionPass {
             camera_index: step as u32,
             stats: &stats,
             first_costs: &costs,
+            coarse: Some(COARSE_STEP),
         };
         self.run_quick(client, &search)?;
         self.search_levels(client, &search, 1)?;
@@ -453,8 +485,8 @@ impl MotionPass {
         };
         let unrelated_inputs = UnrelatedInputs {
             vectors: &self.level_vectors[0],
-            centre: &centre[0],
-            neighbour: &neighbour[0],
+            centre: &centre.levels[0],
+            neighbour: &neighbour.levels[0],
             width: self.width,
             height: self.height,
         };
@@ -493,6 +525,7 @@ impl MotionPass {
             camera_index,
             stats: &stats,
             first_costs: &self.level_costs[0],
+            coarse: Some(COARSE),
         };
         self.run_quick(client, &search)?;
         self.apply_pooled(client, &stats);
@@ -500,8 +533,8 @@ impl MotionPass {
 
         let level3 = Level3Inputs {
             vectors: &self.level_vectors[FINEST],
-            centre: &centre[FINEST],
-            neighbour: &neighbour[FINEST],
+            centre: &centre.levels[FINEST],
+            neighbour: &neighbour.levels[FINEST],
             width: self.width,
             height: self.height,
         };
@@ -509,8 +542,8 @@ impl MotionPass {
 
         let fine = FineInputs {
             parent: &self.level_vectors[FINEST],
-            centre: &centre[FINEST],
-            neighbour: &neighbour[FINEST],
+            centre: &centre.levels[FINEST],
+            neighbour: &neighbour.levels[FINEST],
             width: self.width,
             height: self.height,
             params: self.params,
@@ -558,8 +591,8 @@ impl MotionPass {
 
     fn run_quick(&self, client: &Client, search: &PairSearch) -> Result<(), anyhow::Error> {
         let quick = QuickInputs {
-            centre: &search.centre[FINEST],
-            neighbour: &search.neighbour[FINEST],
+            centre: &search.centre.levels[FINEST],
+            neighbour: &search.neighbour.levels[FINEST],
             camera: search.camera,
             camera_index: search.camera_index,
             width: self.width,
@@ -586,16 +619,24 @@ impl MotionPass {
         }
     }
 
-    /// Searches the first `depth` levels of one pair, each seeded by the one before.
+    /// Searches the first `depth` levels of one pair, each seeded by the one before, after the
+    /// coarse level when the search takes it.
     fn search_levels(&self, client: &Client, search: &PairSearch, depth: usize) -> Result<(), anyhow::Error> {
+        if let Some(coarse_level) = &search.coarse {
+            self.search_coarse(client, search, coarse_level)?;
+        }
+
         for (index, level) in LEVELS.iter().take(depth).enumerate() {
             let first = index == 0;
-            let parent = if first {
-                None
+            let coarse = search.coarse.map(|_| &self.coarse_vectors);
+            let starts = if first {
+                LevelStarts::Camera {
+                    seeds: search.seeds,
+                    coarse,
+                }
             } else {
-                Some(&self.level_vectors[index - 1])
+                LevelStarts::Parent(&self.level_vectors[index - 1])
             };
-            let seeds = if first { search.seeds } else { None };
             let costs = if first {
                 search.first_costs
             } else {
@@ -603,10 +644,9 @@ impl MotionPass {
             };
 
             let inputs = LevelInputs {
-                centre: &search.centre[index],
-                neighbour: &search.neighbour[index],
-                parent,
-                seeds,
+                centre: &search.centre.levels[index],
+                neighbour: &search.neighbour.levels[index],
+                starts,
                 unused: &self.unused,
                 camera: search.camera,
                 camera_index: search.camera_index,
@@ -623,6 +663,33 @@ impl MotionPass {
         }
 
         Ok(())
+    }
+
+    /// Searches `coarse_level` of one pair into the coarse vectors.
+    fn search_coarse(
+        &self,
+        client: &Client,
+        search: &PairSearch,
+        coarse_level: &LevelSpec,
+    ) -> Result<(), anyhow::Error> {
+        let (coarse_width, coarse_height) = coarse_dims(self.width, self.height);
+        let coarse_inputs = LevelInputs {
+            centre: &search.centre.coarse,
+            neighbour: &search.neighbour.coarse,
+            starts: LevelStarts::Coarse,
+            unused: &self.unused,
+            camera: search.camera,
+            camera_index: search.camera_index,
+            guide_stats: search.stats,
+            width: coarse_width,
+            height: coarse_height,
+            params: self.params,
+        };
+        let coarse_outputs = LevelOutputs {
+            vectors: &self.coarse_vectors,
+            costs: &self.coarse_costs,
+        };
+        run_level_search(client, coarse_level, &coarse_inputs, &coarse_outputs)
     }
 
     /// Writes level 1's extra starts for `lag`, from the fine fields of the two lags nearer the

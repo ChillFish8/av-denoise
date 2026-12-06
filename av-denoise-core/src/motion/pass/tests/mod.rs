@@ -1,4 +1,6 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod coarse;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod fine;
 pub(crate) mod fixtures;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -424,11 +424,11 @@ fn temporal_conf_params(temporal_confidence: bool) -> NlmParams {
 }
 
 /// The side of the square [mismatched_previous] brightens.
-const MISMATCH_SIDE: u32 = 64;
+const MISMATCH_SIDE: u32 = 320;
 /// Where that square starts on both axes.
 const MISMATCH_ORIGIN: u32 = 32;
 /// Pixels [square_deviation] skips inside each edge of the square, past the motion pass's reach.
-const MISMATCH_INSET: u32 = 16;
+const MISMATCH_INSET: u32 = 128;
 
 /// `frame` with a [MISMATCH_SIDE] square brightened by 0.05, whose middle no vector of the motion
 /// pass reaches out of.
@@ -473,8 +473,8 @@ fn square_deviation(plane: &[f32], reference: &[f32], width: u32) -> f32 {
 #[test]
 fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
     let client = make_client();
-    let width = 128;
-    let height = 128;
+    let width = 384;
+    let height = 384;
 
     let centre = make_uniform_frame(width, height, 1, 0.5);
     let mismatched = mismatched_previous(&centre, width);

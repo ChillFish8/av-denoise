@@ -4,9 +4,26 @@ use cubecl::server::Handle;
 
 use super::grid::PassGrid;
 use super::kernels::{SEARCH_UNITS, pass_level_search};
-use super::params::{LevelSpec, PassParams};
+use super::params::{COARSE_SCALE, LevelSpec, PassParams};
 use super::ring::PAIR_STATS_WORDS;
 use crate::motion::AFFINE_WORDS;
+
+/// Where one level's search starts.
+#[derive(Clone, Copy)]
+pub(crate) enum LevelStarts<'a> {
+    /// Around the camera and zero on the coarse guide, with the camera as predictor.
+    Coarse,
+    /// Around the camera and zero, with the camera as predictor.
+    Camera {
+        /// One extra start per block, two `i32` words each.
+        seeds: Option<&'a Handle>,
+        /// The coarse level's vectors. Each block also starts at the one of its coarse block's 3x3
+        /// neighbourhood that matches it best.
+        coarse: Option<&'a Handle>,
+    },
+    /// Around the coarser level's vectors, with the median of their 3x3 neighbourhood as predictor.
+    Parent(&'a Handle),
+}
 
 /// What one level's search reads.
 pub(crate) struct LevelInputs<'a> {
@@ -14,10 +31,8 @@ pub(crate) struct LevelInputs<'a> {
     pub centre: &'a Handle,
     /// The neighbour frame's guide for the level.
     pub neighbour: &'a Handle,
-    /// The coarser level's vectors, or `None` on the first level.
-    pub parent: Option<&'a Handle>,
-    /// One extra start per block of the first level, two `i32` words each.
-    pub seeds: Option<&'a Handle>,
+    /// Where the level's search starts.
+    pub starts: LevelStarts<'a>,
     /// One word bound in place of a parent or seeds the launch does not read.
     pub unused: &'a Handle,
     /// Camera models of [AFFINE_WORDS](crate::motion::AFFINE_WORDS) words each.
@@ -26,9 +41,9 @@ pub(crate) struct LevelInputs<'a> {
     pub camera_index: u32,
     /// The pair's [PAIR_STATS_WORDS](super::ring::PAIR_STATS_WORDS) words.
     pub guide_stats: &'a Handle,
-    /// The frame width.
+    /// The guide's width, the coarse guide's on the coarse level.
     pub width: u32,
-    /// The frame height.
+    /// The guide's height, the coarse guide's on the coarse level.
     pub height: u32,
     pub params: PassParams,
 }
@@ -43,7 +58,7 @@ pub(crate) struct LevelOutputs<'a> {
 
 /// Runs one level of the motion search over every block of the level's grid.
 ///
-/// A child level's grid must step half as far as its parent's. Only the first level takes seeds.
+/// A level that starts from a parent must step half as far as the parent's grid.
 pub(crate) fn run_level_search(
     client: &Client,
     level: &LevelSpec,
@@ -61,21 +76,27 @@ pub(crate) fn run_level_search(
     let grid = PassGrid::for_level(inputs.width, inputs.height, level);
     let guide_len = (inputs.width * inputs.height) as usize;
     let blocks = grid.blocks() as usize;
-    let first = inputs.parent.is_none();
-    let seeded = inputs.seeds.is_some();
-    ensure!(first || !seeded, "only the first level takes seeds");
-
-    let (seeds, seeds_len) = match inputs.seeds {
-        Some(handle) => (handle.clone(), blocks * 2),
-        None => (inputs.unused.clone(), 1),
-    };
-
     let parent_blocks_x = grid.blocks_x.div_ceil(2);
     let parent_blocks_y = grid.blocks_y.div_ceil(2);
     let parent_len = (parent_blocks_x * parent_blocks_y * 2) as usize;
-    let (parent, parent_len) = match inputs.parent {
+    let unused = (inputs.unused.clone(), 1);
+
+    let (camera_led, scale, seeds, parent) = match inputs.starts {
+        LevelStarts::Coarse => (true, COARSE_SCALE, None, None),
+        LevelStarts::Camera { seeds, coarse } => (true, 1, seeds, coarse),
+        LevelStarts::Parent(parent) => (false, 1, None, Some(parent)),
+    };
+    let seeded = seeds.is_some();
+    let parented = camera_led && parent.is_some();
+    let parent_scale = if parented { COARSE_SCALE } else { 1 };
+
+    let (seeds, seeds_len) = match seeds {
+        Some(handle) => (handle.clone(), blocks * 2),
+        None => unused.clone(),
+    };
+    let (parent, parent_len) = match parent {
         Some(handle) => (handle.clone(), parent_len),
-        None => (inputs.unused.clone(), 1),
+        None => unused,
     };
 
     let camera_len = ((inputs.camera_index + 1) * AFFINE_WORDS) as usize;
@@ -115,8 +136,11 @@ pub(crate) fn run_level_search(
             block,
             step,
             radius,
-            first,
+            camera_led,
             seeded,
+            parented,
+            scale,
+            parent_scale,
         );
     }
 

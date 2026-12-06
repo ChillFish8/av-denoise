@@ -9,7 +9,7 @@ use crate::motion::pass::fine::{FineInputs, run_fine};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
-use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
+use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
     QuickInputs,
@@ -160,7 +160,8 @@ fn run_pass(
     }
 }
 
-/// Searches levels 1 to 3, each seeded by the one before, and returns the level-3 vectors.
+/// Searches levels 1 to 3 without the coarse level, each seeded by the one before, and returns
+/// the level-3 vectors.
 fn search_levels(
     client: &Client,
     guides: &[(Handle, Handle)],
@@ -178,11 +179,17 @@ fn search_levels(
         let blocks = grid.blocks() as usize;
         let vectors = client.empty(blocks * 2 * size_of::<i32>());
         let costs = client.empty(blocks * size_of::<f32>());
+        let starts = match &parent {
+            Some(parent) => LevelStarts::Parent(parent),
+            None => LevelStarts::Camera {
+                seeds: None,
+                coarse: None,
+            },
+        };
         let inputs = LevelInputs {
             centre: centre_guide,
             neighbour: neighbour_guide,
-            parent: parent.as_ref(),
-            seeds: None,
+            starts,
             unused: &unused,
             camera,
             camera_index: 1,

@@ -19,11 +19,11 @@ pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT, pass_c
 #[cfg(test)]
 pub(crate) use self::cut::{REPEAT_QUANTILE, REPEAT_SHARE};
 pub use self::gather::{GATHER_WORDS, pass_gather_lags};
-pub use self::guide::{pass_guide_cols, pass_guide_rows};
+pub use self::guide::{pass_downsample, pass_guide_cols, pass_guide_rows};
 pub use self::plane::pass_frame_plane;
 pub use self::recalc::pass_recalculate;
 #[cfg(test)]
-pub(crate) use self::search::{MIN_NOISE_ENERGY, NO_MATCH_COST};
+pub(crate) use self::search::{COARSE_AREA_SHARE, COARSE_V_SHARE, MIN_NOISE_ENERGY, NO_MATCH_COST};
 pub use self::search::{SEARCH_UNITS, pass_level_search};
 pub use self::seed::{SEED_UNITS, pass_extrapolate_seeds};
 #[cfg(test)]

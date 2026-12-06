@@ -22,8 +22,19 @@ pub const STATS_QUICK_V: u32 = 0;
 /// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding `quick_area`.
 pub const STATS_QUICK_AREA: u32 = 1;
 
+/// The share of `quick_v` the coarse guide's grain keeps after its blur and 4x4 average.
+pub const COARSE_V_SHARE: f32 = 0.2;
+
+/// The share of `quick_area` the coarse guide's grain keeps, since its pixels span most of the
+/// grain's clumps.
+pub const COARSE_AREA_SHARE: f32 = 0.05;
+
 /// The most search starts one block has.
 const MAX_STARTS: u32 = 4;
+
+/// The parent vectors a block led by the camera chooses its parent start from, a 3x3
+/// neighbourhood.
+const PARENT_CHOICES: u32 = 9;
 
 /// A whole-pixel motion vector.
 #[derive(CubeType, Clone, Copy)]
@@ -34,14 +45,23 @@ pub(crate) struct LevelVector {
 
 /// Searches one level's guide for each block's motion toward the neighbour.
 ///
-/// One cube runs per block of the level's grid, and its units stride over the candidates. The candidates
-/// are windows of `radius` samples around the parent's vector, the median of the parent's 3x3
-/// neighbourhood (the predictor), zero and the camera's motion at the block centre. The first
-/// level has no parent and searches around the camera and zero with the camera as predictor.
-/// When `seeded`, it also searches around the block's entry in `seeds`.
+/// One cube runs per block of the level's grid, and its units stride over the candidates. The
+/// candidates are windows of `radius` samples around each of the block's starts.
+///
+/// A `camera_led` level starts at the camera's motion at the block centre and at zero, with the
+/// camera as predictor. When `seeded` it also starts at the block's entry in `seeds`. When
+/// `parented` it also starts at the vector of its parent's 3x3 neighbourhood, times `parent_scale`,
+/// that matches the block best. The parent's vector then wins only where it beats the camera on
+/// this level's cost. A level of a guide `scale` times coarser than the frame reads the camera in
+/// its own pixels.
+///
+/// Any other level starts at the parent's vector, the median of the parent's 3x3 neighbourhood
+/// (the predictor), zero and the camera.
 ///
 /// A candidate costs its SSD plus `lambda * v * sqrt(8 * n * area)` per pixel of L1 distance
-/// from the predictor, where `lambda` falls as the block's texture rises above the grain. Ties go
+/// from the predictor, where `lambda` falls as the block's texture rises above the grain. The
+/// coarse level scales `v` and `area` by [COARSE_V_SHARE] and [COARSE_AREA_SHARE] to read its own
+/// guide's grain. Ties go
 /// to the lower distance, then to the earlier candidate. Each block writes its winner and the
 /// winner's SSD. A block with no comparable candidate writes the predictor and [NO_MATCH_COST].
 /// Samples past the guide's edges repeat the edge.
@@ -68,8 +88,11 @@ pub fn pass_level_search(
     #[comptime] block: u32,
     #[comptime] step: u32,
     #[comptime] radius: u32,
-    #[comptime] first: bool,
+    #[comptime] camera_led: bool,
     #[comptime] seeded: bool,
+    #[comptime] parented: bool,
+    #[comptime] scale: u32,
+    #[comptime] parent_scale: u32,
 ) {
     let block_x = CUBE_POS_X;
     let block_y = CUBE_POS_Y;
@@ -88,8 +111,10 @@ pub fn pass_level_search(
 
     let mut shared_weight = Shared::<[f32]>::new_slice(1usize);
     if unit == 0 {
-        let v = guide_stats[STATS_QUICK_V as usize];
-        let area = guide_stats[STATS_QUICK_AREA as usize];
+        let v_share = comptime!(if scale > 1 { COARSE_V_SHARE } else { 1.0f32 });
+        let area_share = comptime!(if scale > 1 { COARSE_AREA_SHARE } else { 1.0f32 });
+        let v = guide_stats[STATS_QUICK_V as usize] * v_share;
+        let area = guide_stats[STATS_QUICK_AREA as usize] * area_share;
         shared_weight[0] = deviation_weight(&samples, v, area, lambda_flat, ratio_knee, lambda_min, block);
     }
 
@@ -97,16 +122,25 @@ pub fn pass_level_search(
 
     let weight = shared_weight[0];
 
-    let camera_start = camera_vector(camera, camera_index, block_x, block_y, width, height, step);
+    let camera_start =
+        scaled_camera_vector(camera, camera_index, block_x, block_y, width, height, step, scale);
 
     let mut start_x = Array::<i32>::new(MAX_STARTS as usize);
     let mut start_y = Array::<i32>::new(MAX_STARTS as usize);
     let mut predictor_x = camera_start.dx;
     let mut predictor_y = camera_start.dy;
-    let first_starts = comptime!(if seeded { 3u32 } else { 2u32 });
-    let start_count = comptime!(if first { first_starts } else { MAX_STARTS });
+    let seed_starts = comptime!(if seeded { 1u32 } else { 0u32 });
+    let parent_starts = comptime!(if parented { 1u32 } else { 0u32 });
+    let camera_starts = comptime!(2u32 + seed_starts + parent_starts);
+    let start_count = comptime!(if camera_led { camera_starts } else { MAX_STARTS });
 
-    if first {
+    let parent_blocks_x = blocks_x.div_ceil(2);
+    let parent_blocks_y = CUBE_COUNT_Y.div_ceil(2);
+    let parent_x = block_x / 2;
+    let parent_y = block_y / 2;
+    let own_index = ((parent_y * parent_blocks_x + parent_x) * 2) as usize;
+
+    if camera_led {
         start_x[0] = camera_start.dx;
         start_y[0] = camera_start.dy;
         start_x[1] = 0i32;
@@ -117,12 +151,31 @@ pub fn pass_level_search(
             start_x[2] = seeds[seed_index];
             start_y[2] = seeds[seed_index + 1];
         }
+
+        if parented {
+            let parent_slot = comptime!((2u32 + seed_starts) as usize);
+            let place = ParentPlace {
+                parent_x,
+                parent_y,
+                parent_blocks_x,
+                parent_blocks_y,
+                origin_x,
+                origin_y,
+            };
+            let closest = closest_parent(
+                neighbour,
+                &samples,
+                parent,
+                place,
+                width,
+                height,
+                block,
+                parent_scale,
+            );
+            start_x[parent_slot] = closest.dx;
+            start_y[parent_slot] = closest.dy;
+        }
     } else {
-        let parent_blocks_x = blocks_x.div_ceil(2);
-        let parent_blocks_y = CUBE_COUNT_Y.div_ceil(2);
-        let parent_x = block_x / 2;
-        let parent_y = block_y / 2;
-        let own_index = ((parent_y * parent_blocks_x + parent_x) * 2) as usize;
         let median = parent_median(parent, parent_x, parent_y, parent_blocks_x, parent_blocks_y);
 
         start_x[0] = parent[own_index];
@@ -167,6 +220,80 @@ pub fn pass_level_search(
     }
 }
 
+/// Where a block and its parent sit on their grids.
+#[derive(CubeType, Clone, Copy)]
+struct ParentPlace {
+    parent_x: u32,
+    parent_y: u32,
+    parent_blocks_x: u32,
+    parent_blocks_y: u32,
+    origin_x: i32,
+    origin_y: i32,
+}
+
+/// The vector of the parent's 3x3 neighbourhood, times `parent_scale`, whose SSD on the staged
+/// block is lowest.
+///
+/// The parent's own block comes first, then its neighbours in row order from the one after it,
+/// clamped to the parent grid. Ties and incomparable SSDs keep the earlier vector. Every unit
+/// returns the same vector.
+#[cube]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the choice binds the neighbour, the staged block, the parent field and the guide's shape"
+)]
+fn closest_parent(
+    neighbour: &[f32],
+    samples: &Shared<[f32]>,
+    parent: &[i32],
+    place: ParentPlace,
+    width: u32,
+    height: u32,
+    #[comptime] block: u32,
+    #[comptime] parent_scale: u32,
+) -> LevelVector {
+    let unit = UNIT_POS_X;
+    let factor = comptime!(parent_scale as i32);
+    let mut vectors_x = Shared::<[i32]>::new_slice(PARENT_CHOICES as usize);
+    let mut vectors_y = Shared::<[i32]>::new_slice(PARENT_CHOICES as usize);
+    let mut ssds = Shared::<[f32]>::new_slice(PARENT_CHOICES as usize);
+
+    if unit < PARENT_CHOICES {
+        // Choice 0 is the parent itself, the centre of the row-order neighbourhood.
+        let neighbour_index = (unit + 4) % PARENT_CHOICES;
+        let column = place.parent_x as i32 + (neighbour_index % 3) as i32 - 1;
+        let row = place.parent_y as i32 + (neighbour_index / 3) as i32 - 1;
+        let clamped_column = clamp_position(column, place.parent_blocks_x);
+        let clamped_row = clamp_position(row, place.parent_blocks_y);
+        let index = ((clamped_row * place.parent_blocks_x + clamped_column) * 2) as usize;
+        let vector_x = parent[index] * factor;
+        let vector_y = parent[index + 1] * factor;
+        let moved_x = place.origin_x + vector_x;
+        let moved_y = place.origin_y + vector_y;
+
+        vectors_x[unit as usize] = vector_x;
+        vectors_y[unit as usize] = vector_y;
+        ssds[unit as usize] = block_ssd(neighbour, samples, moved_x, moved_y, width, height, block);
+    }
+
+    sync_cube();
+
+    let mut best = 0u32;
+    let mut best_ssd = ssds[0];
+    for choice in 1..PARENT_CHOICES {
+        let ssd = ssds[choice as usize];
+        if ssd < best_ssd {
+            best = choice;
+            best_ssd = ssd;
+        }
+    }
+
+    LevelVector {
+        dx: vectors_x[best as usize],
+        dy: vectors_y[best as usize],
+    }
+}
+
 /// The cheapest candidate of a window search, and whether any candidate had a comparable cost.
 #[derive(CubeType, Clone, Copy)]
 pub(crate) struct SearchWinner {
@@ -178,8 +305,9 @@ pub(crate) struct SearchWinner {
 /// Searches windows of `radius` samples around each start for the staged block's motion.
 ///
 /// A candidate costs its SSD plus `weight` per pixel of L1 distance from the predictor. Ties go to
-/// the lower distance, then to the earlier candidate. The cube's [SEARCH_UNITS] units stride over
-/// the candidates and every unit returns the same winner.
+/// the lower distance, then to the earlier candidate. A start equal to an earlier one is searched
+/// once, which leaves the winner unchanged. The cube's [SEARCH_UNITS] units stride over the
+/// candidates and every unit returns the same winner.
 #[cube]
 #[expect(
     clippy::too_many_arguments,
@@ -204,8 +332,33 @@ pub(crate) fn search_windows(
     let unit = UNIT_POS_X;
     let side = comptime!(2 * radius + 1);
     let window = comptime!(side * side);
-    let candidates = comptime!(window * start_count);
     let reach = comptime!(radius as i32);
+
+    let mut distinct_x = Array::<i32>::new(start_count as usize);
+    let mut distinct_y = Array::<i32>::new(start_count as usize);
+    let mut distinct = 0u32;
+
+    #[unroll]
+    for start in 0..start_count {
+        let current_x = start_x[start as usize];
+        let current_y = start_y[start as usize];
+        let mut repeated = false;
+
+        #[unroll]
+        for earlier in 0..start {
+            let same_x = start_x[earlier as usize] == current_x;
+            let same_y = start_y[earlier as usize] == current_y;
+            repeated = repeated || (same_x && same_y);
+        }
+
+        if !repeated {
+            distinct_x[distinct as usize] = current_x;
+            distinct_y[distinct as usize] = current_y;
+            distinct += 1;
+        }
+    }
+
+    let candidates = distinct * window;
 
     // Huge starts rather than constants, which cubecl's macro does not lift into variables.
     let mut best_cost = 1.0e30f32;
@@ -217,8 +370,8 @@ pub(crate) fn search_windows(
     while index < candidates {
         let start = (index / window) as usize;
         let offset = index % window;
-        let candidate_x = start_x[start] + (offset % side) as i32 - reach;
-        let candidate_y = start_y[start] + (offset / side) as i32 - reach;
+        let candidate_x = distinct_x[start] + (offset % side) as i32 - reach;
+        let candidate_y = distinct_y[start] + (offset / side) as i32 - reach;
         let moved_x = origin_x + candidate_x;
         let moved_y = origin_y + candidate_y;
         let ssd = block_ssd(neighbour, samples, moved_x, moved_y, width, height, block);
@@ -285,8 +438,8 @@ pub(crate) fn search_windows(
     let safe_winner = select(found, winner, 0u32);
     let start = (safe_winner / window) as usize;
     let offset = safe_winner % window;
-    let found_x = start_x[start] + (offset % side) as i32 - reach;
-    let found_y = start_y[start] + (offset / side) as i32 - reach;
+    let found_x = distinct_x[start] + (offset % side) as i32 - reach;
+    let found_y = distinct_y[start] + (offset / side) as i32 - reach;
 
     SearchWinner {
         found,
@@ -384,6 +537,26 @@ pub(crate) fn camera_vector(
     height: u32,
     #[comptime] step: u32,
 ) -> LevelVector {
+    scaled_camera_vector(camera, camera_index, block_x, block_y, width, height, step, 1u32)
+}
+
+/// The camera's motion at the block centre of a guide `scale` times coarser than the frame, in
+/// the guide's pixels, rounded and capped to the guide.
+#[cube]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the vector binds the camera models, the block and the guide's shape"
+)]
+fn scaled_camera_vector(
+    camera: &[f32],
+    camera_index: u32,
+    block_x: u32,
+    block_y: u32,
+    width: u32,
+    height: u32,
+    #[comptime] step: u32,
+    #[comptime] scale: u32,
+) -> LevelVector {
     let base = (camera_index * AFFINE_WORDS) as usize;
     let m00 = camera[base];
     let m01 = camera[base + 1];
@@ -393,12 +566,21 @@ pub(crate) fn camera_vector(
     let ty = camera[base + 5];
 
     let half_step = comptime!(step / 2);
-    let centre_x = (block_x * step + half_step) as f32;
-    let centre_y = (block_y * step + half_step) as f32;
+    let mut centre_x = (block_x * step + half_step) as f32;
+    let mut centre_y = (block_y * step + half_step) as f32;
+    if comptime!(scale > 1) {
+        centre_x *= comptime!(scale as f32);
+        centre_y *= comptime!(scale as f32);
+    }
+
     let mapped_x = m00 * centre_x + m01 * centre_y + tx;
     let mapped_y = m10 * centre_x + m11 * centre_y + ty;
-    let level_dx = mapped_x - centre_x;
-    let level_dy = mapped_y - centre_y;
+    let mut level_dx = mapped_x - centre_x;
+    let mut level_dy = mapped_y - centre_y;
+    if comptime!(scale > 1) {
+        level_dx *= comptime!(1.0f32 / scale as f32);
+        level_dy *= comptime!(1.0f32 / scale as f32);
+    }
 
     let limit_x = width as f32;
     let limit_y = height as f32;

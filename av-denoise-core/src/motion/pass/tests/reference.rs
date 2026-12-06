@@ -1,6 +1,8 @@
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
 use crate::motion::pass::kernels::{
+    COARSE_AREA_SHARE,
+    COARSE_V_SHARE,
     LK_NARROW,
     LK_WIDE,
     MAX_RHO,
@@ -8,7 +10,7 @@ use crate::motion::pass::kernels::{
     NO_MATCH_COST,
     UNRELATED_PART,
 };
-use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
+use crate::motion::pass::params::{COARSE_SCALE, FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
 
 /// A plane of samples in row order.
@@ -116,6 +118,30 @@ pub(crate) fn host_blur(plane: &Plane, blur: f32) -> Plane {
     Plane::new(plane.width, plane.height, blurred)
 }
 
+/// Averages each [COARSE_SCALE] square of `plane`, as the downsample kernel does.
+pub(crate) fn host_downsample(plane: &Plane) -> Plane {
+    let scale = COARSE_SCALE as i32;
+    let width = plane.width.div_ceil(COARSE_SCALE);
+    let height = plane.height.div_ceil(COARSE_SCALE);
+    let inverse_area = 1.0f32 / (scale * scale) as f32;
+
+    let mut samples = Vec::with_capacity((width * height) as usize);
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            let mut total = 0.0f32;
+            for row in 0..scale {
+                for column in 0..scale {
+                    total += plane.at(x * scale + column, y * scale + row);
+                }
+            }
+
+            samples.push(total * inverse_area);
+        }
+    }
+
+    Plane::new(width, height, samples)
+}
+
 /// The per-component median of the 3x3 parent neighbourhood, clamped to the grid.
 fn neighbour_median(parent: &VectorField, block_x: i32, block_y: i32) -> [i32; 2] {
     let mut values_x = Vec::with_capacity(9);
@@ -136,10 +162,25 @@ fn neighbour_median(parent: &VectorField, block_x: i32, block_y: i32) -> [i32; 2
 
 /// The camera motion at a point, rounded and capped to the plane.
 fn camera_vector(camera: &Affine, centre_x: f32, centre_y: f32, plane: &Plane) -> [i32; 2] {
-    let mapped_x = camera[0] * centre_x + camera[1] * centre_y + camera[4];
-    let mapped_y = camera[2] * centre_x + camera[3] * centre_y + camera[5];
-    let level_dx = mapped_x - centre_x;
-    let level_dy = mapped_y - centre_y;
+    scaled_camera_vector(camera, centre_x, centre_y, plane, 1)
+}
+
+/// The camera motion at a point of a plane `scale` times coarser than the frame, in the plane's
+/// pixels, rounded and capped to the plane.
+fn scaled_camera_vector(
+    camera: &Affine,
+    centre_x: f32,
+    centre_y: f32,
+    plane: &Plane,
+    scale: u32,
+) -> [i32; 2] {
+    let frame_x = centre_x * scale as f32;
+    let frame_y = centre_y * scale as f32;
+    let mapped_x = camera[0] * frame_x + camera[1] * frame_y + camera[4];
+    let mapped_y = camera[2] * frame_x + camera[3] * frame_y + camera[5];
+    let inverse_scale = 1.0 / scale as f32;
+    let level_dx = (mapped_x - frame_x) * inverse_scale;
+    let level_dy = (mapped_y - frame_y) * inverse_scale;
     let limit_x = plane.width as f32;
     let limit_y = plane.height as f32;
     let capped_dx = level_dx.clamp(-limit_x, limit_x);
@@ -226,6 +267,39 @@ fn candidate_ssd(
     ssd
 }
 
+/// The scaled vector of the coarse block's 3x3 neighbourhood whose SSD on `samples` is lowest.
+///
+/// The coarse block itself comes first, then its neighbours in row order from the one after it.
+/// Ties keep the earlier vector.
+fn closest_coarse(
+    neighbour: &Plane,
+    samples: &[f32],
+    origin: (i32, i32),
+    coarse: &VectorField,
+    place: (i32, i32),
+    block: u32,
+) -> [i32; 2] {
+    let scale = COARSE_SCALE as i32;
+
+    let mut best: Option<([i32; 2], f32)> = None;
+    for choice in 0..9 {
+        let neighbour_index = (choice + 4) % 9;
+        let column = place.0 + neighbour_index % 3 - 1;
+        let row = place.1 + neighbour_index / 3 - 1;
+        let coarse_vector = coarse.at(column, row);
+        let vector = [coarse_vector[0] * scale, coarse_vector[1] * scale];
+        let ssd = candidate_ssd(neighbour, samples, origin, vector, block);
+
+        let cheaper = best.is_none_or(|(_, best_ssd)| ssd < best_ssd);
+        if cheaper {
+            best = Some((vector, ssd));
+        }
+    }
+
+    let (vector, _) = best.expect("the neighbourhood holds nine vectors");
+    vector
+}
+
 /// One block's window search, as the kernels' shared search runs it.
 struct WindowSearch<'a> {
     neighbour: &'a Plane,
@@ -280,10 +354,22 @@ impl WindowSearch<'_> {
     }
 }
 
+/// Where one level's host search starts, as
+/// [LevelStarts](crate::motion::pass::search::LevelStarts) sets it.
+#[derive(Clone, Copy)]
+pub(crate) enum HostStarts<'a> {
+    Coarse,
+    Camera {
+        seeds: Option<&'a VectorField>,
+        coarse: Option<&'a VectorField>,
+    },
+    Parent(&'a VectorField),
+}
+
 /// The host twin of the level search kernel.
 ///
-/// `centre` and `neighbour` are the level's guides. `seeds` adds one start per block on the first
-/// level. It returns each block's vector and the SSD of each winner.
+/// `centre` and `neighbour` are the level's guides. It returns each block's vector and the SSD of
+/// each winner.
 #[expect(
     clippy::too_many_arguments,
     reason = "the reference takes every input the kernel binds"
@@ -291,8 +377,7 @@ impl WindowSearch<'_> {
 pub(crate) fn host_level_search(
     centre: &Plane,
     neighbour: &Plane,
-    parent: Option<&VectorField>,
-    seeds: Option<&VectorField>,
+    starts: HostStarts,
     camera: &Affine,
     v: f32,
     area: f32,
@@ -302,6 +387,11 @@ pub(crate) fn host_level_search(
     let block = level.block;
     let step = level.step;
     let grid = PassGrid::for_level(centre.width, centre.height, level);
+
+    let (v, area) = match starts {
+        HostStarts::Coarse => (v * COARSE_V_SHARE, area * COARSE_AREA_SHARE),
+        _ => (v, area),
+    };
 
     let blocks = grid.blocks() as usize;
     let mut vectors = Vec::with_capacity(blocks);
@@ -314,26 +404,37 @@ pub(crate) fn host_level_search(
 
             let centre_x = (block_x * step + step / 2) as f32;
             let centre_y = (block_y * step + step / 2) as f32;
-            let camera_start = camera_vector(camera, centre_x, centre_y, centre);
+            let scale = match starts {
+                HostStarts::Coarse => COARSE_SCALE,
+                _ => 1,
+            };
+            let camera_start = scaled_camera_vector(camera, centre_x, centre_y, centre, scale);
+            let parent_x = (block_x / 2) as i32;
+            let parent_y = (block_y / 2) as i32;
 
-            let (starts, predictor) = match parent {
-                None => {
-                    let mut starts = vec![camera_start, [0, 0]];
+            let (block_starts, predictor) = match starts {
+                HostStarts::Coarse => (vec![camera_start, [0, 0]], camera_start),
+                HostStarts::Camera { seeds, coarse } => {
+                    let mut block_starts = vec![camera_start, [0, 0]];
                     if let Some(seeds) = seeds {
                         let seed = seeds.at(block_x as i32, block_y as i32);
-                        starts.push(seed);
+                        block_starts.push(seed);
                     }
 
-                    (starts, camera_start)
+                    if let Some(coarse) = coarse {
+                        let closest =
+                            closest_coarse(neighbour, &samples, origin, coarse, (parent_x, parent_y), block);
+                        block_starts.push(closest);
+                    }
+
+                    (block_starts, camera_start)
                 },
-                Some(parent) => {
-                    let parent_x = (block_x / 2) as i32;
-                    let parent_y = (block_y / 2) as i32;
+                HostStarts::Parent(parent) => {
                     let own = parent.at(parent_x, parent_y);
                     let median = neighbour_median(parent, parent_x, parent_y);
-                    let starts = vec![own, median, [0, 0], camera_start];
+                    let block_starts = vec![own, median, [0, 0], camera_start];
 
-                    (starts, median)
+                    (block_starts, median)
                 },
             };
 
@@ -346,7 +447,7 @@ pub(crate) fn host_level_search(
                 predictor,
                 weight,
             };
-            let (vector, cost) = search.run(&starts);
+            let (vector, cost) = search.run(&block_starts);
             vectors.push(vector);
             costs.push(cost);
         }

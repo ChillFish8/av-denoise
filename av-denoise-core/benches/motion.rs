@@ -13,6 +13,7 @@ use av_denoise_core::bench_api::motion::PairModelProducer;
 use av_denoise_core::bench_api::motion_pass::{
     PassFineKind,
     PassRunFixture,
+    PassSearchLevel,
     PassStatsKind,
     pass_level_count,
 };
@@ -32,7 +33,13 @@ use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
 use kernels::mc_downscale::DownscaleBench;
 use kernels::mc_warp::WarpBench;
-use kernels::pass_search::{PassFineBench, PassGuideBench, PassSearchBench, PassStatsBench};
+use kernels::pass_search::{
+    PassDownsampleBench,
+    PassFineBench,
+    PassGuideBench,
+    PassSearchBench,
+    PassStatsBench,
+};
 use kernels::{BENCH_NEIGHBOURS, CHANNELS, make_synthetic_frame, print_header, run};
 
 const WIDTH: u32 = 1920;
@@ -292,6 +299,14 @@ fn run_kernels(backend: &str, client: &Client) {
         });
     }
 
+    run(PassDownsampleBench {
+        client: client.clone(),
+    });
+    run(PassSearchBench {
+        client: client.clone(),
+        level: PassSearchLevel::Coarse,
+    });
+
     for level_index in 0..pass_level_count() {
         run(PassGuideBench {
             client: client.clone(),
@@ -299,7 +314,7 @@ fn run_kernels(backend: &str, client: &Client) {
         });
         run(PassSearchBench {
             client: client.clone(),
-            level_index,
+            level: PassSearchLevel::Level(level_index),
         });
     }
 

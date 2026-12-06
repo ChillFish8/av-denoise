@@ -3,8 +3,10 @@ use std::collections::HashMap;
 use super::fixtures::PairStats;
 use super::reference::{
     Affine,
+    HostStarts,
     Plane,
     VectorField,
+    host_downsample,
     host_level_search,
     host_level3_stats,
     host_quick_noise,
@@ -14,7 +16,7 @@ use super::reference::{
 };
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::kernels::{REPEAT_QUANTILE, REPEAT_SHARE, UNRELATED_PART};
-use crate::motion::pass::params::{FINE, LEVELS, PassParams, V_FLOOR};
+use crate::motion::pass::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams, V_FLOOR};
 
 /// One frame's guides, one per level from the coarsest.
 pub(crate) type FrameGuides = Vec<Plane>;
@@ -30,6 +32,8 @@ pub(crate) struct HostWindow<'a> {
     pub lag_cameras: &'a [Affine],
     /// One camera model per adjacent pair of the window, in frame order.
     pub step_cameras: &'a [Affine],
+    /// Whether level 1 also starts from the coarse level, as the pass does.
+    pub coarse: bool,
 }
 
 /// What the pass writes for one lag whose frame lies in the window.
@@ -244,34 +248,99 @@ pub(crate) fn host_cut_flags(
     }
 }
 
-/// Runs levels 1 to 3 for one pair, the first level seeded by `seeds`, and returns the level-3
-/// field.
+/// What one pair's search reads beside its guides.
+#[derive(Clone, Copy)]
+struct HostPair<'a> {
+    seeds: Option<&'a VectorField>,
+    camera: &'a Affine,
+    quick: (f32, f32),
+    /// The coarse level, when level 1 also starts from it.
+    coarse: Option<LevelSpec>,
+}
+
+/// Searches the coarse level, when the pair has one, and level 1 of one pair, and returns the
+/// level-1 field and costs.
+fn host_first_levels(
+    centre: &FrameGuides,
+    neighbour: &FrameGuides,
+    pair: HostPair,
+    params: &PassParams,
+) -> (VectorField, Vec<f32>) {
+    let HostPair {
+        seeds,
+        camera,
+        quick,
+        coarse,
+    } = pair;
+    let Some(coarse_level) = coarse else {
+        let starts = HostStarts::Camera { seeds, coarse: None };
+
+        return host_level_search(
+            &centre[0],
+            &neighbour[0],
+            starts,
+            camera,
+            quick.0,
+            quick.1,
+            &LEVELS[0],
+            params,
+        );
+    };
+
+    let centre_coarse = host_downsample(&centre[0]);
+    let neighbour_coarse = host_downsample(&neighbour[0]);
+    let (coarse, _) = host_level_search(
+        &centre_coarse,
+        &neighbour_coarse,
+        HostStarts::Coarse,
+        camera,
+        quick.0,
+        quick.1,
+        &coarse_level,
+        params,
+    );
+
+    let starts = HostStarts::Camera {
+        seeds,
+        coarse: Some(&coarse),
+    };
+
+    host_level_search(
+        &centre[0],
+        &neighbour[0],
+        starts,
+        camera,
+        quick.0,
+        quick.1,
+        &LEVELS[0],
+        params,
+    )
+}
+
+/// Runs the first levels and levels 2 and 3 for one pair, and returns the level-3 field.
 fn host_levels(
     centre: &FrameGuides,
     neighbour: &FrameGuides,
-    seeds: Option<&VectorField>,
-    camera: &Affine,
-    quick: (f32, f32),
+    pair: HostPair,
     params: &PassParams,
 ) -> VectorField {
-    let mut parent: Option<VectorField> = None;
-    for (index, level) in LEVELS.iter().enumerate() {
-        let level_seeds = if index == 0 { seeds } else { None };
+    let HostPair { camera, quick, .. } = pair;
+    let (mut parent, _) = host_first_levels(centre, neighbour, pair, params);
+    for (index, level) in LEVELS.iter().enumerate().skip(1) {
         let (field, _) = host_level_search(
             &centre[index],
             &neighbour[index],
-            parent.as_ref(),
-            level_seeds,
+            HostStarts::Parent(&parent),
             camera,
             quick.0,
             quick.1,
             level,
             params,
         );
-        parent = Some(field);
+        parent = field;
     }
 
-    parent.expect("three levels ran")
+    parent
 }
 
 /// The host twin of [MotionPass::run_centre](crate::motion::pass::run::MotionPass::run_centre).
@@ -290,9 +359,13 @@ pub(crate) fn host_pass(window: &HostWindow, params: &PassParams) -> HostPass {
         let older = &window.guides[step];
         let newer = &window.guides[step + 1];
         let quick = host_quick_noise(&older[finest], &newer[finest], camera, params.guide_quantile);
-        let (field, costs) = host_level_search(
-            &older[0], &newer[0], None, None, camera, quick.0, quick.1, &LEVELS[0], params,
-        );
+        let pair = HostPair {
+            seeds: None,
+            camera,
+            quick,
+            coarse: window.coarse.then_some(COARSE_STEP),
+        };
+        let (field, costs) = host_first_levels(older, newer, pair, params);
         let unrelated = host_unrelated_energy(&older[0], &newer[0], &field, &LEVELS[0]);
         step_quick.push(quick);
         step_costs.push(costs);
@@ -334,7 +407,13 @@ pub(crate) fn host_pass(window: &HostWindow, params: &PassParams) -> HostPass {
             None
         };
 
-        let level3 = host_levels(centre, neighbour, seeds.as_ref(), camera, quick, params);
+        let pair = HostPair {
+            seeds: seeds.as_ref(),
+            camera,
+            quick,
+            coarse: window.coarse.then_some(COARSE),
+        };
+        let level3 = host_levels(centre, neighbour, pair, params);
         let (v, area) = host_level3_stats(&centre[finest], &neighbour[finest], &level3);
         let recalculated = host_recalculate(&centre[finest], &neighbour[finest], &level3, v, area, params);
         let field = recalculated.field;

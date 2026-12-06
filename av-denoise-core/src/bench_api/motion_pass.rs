@@ -10,12 +10,12 @@ use crate::engine::{DevicePlane, SampleFormat};
 use crate::motion::PairModelProducer;
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::guide::LevelGuide;
+use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
 use crate::motion::pass::kernels::{CUT_UNITS, POOLED_WORDS, pass_cut_flags};
-use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::params::{COARSE, FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout, pass_reach, window_lags};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
-use crate::motion::pass::search::{LevelInputs, LevelOutputs, run_level_search};
+use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
     QuickInputs,
@@ -89,11 +89,60 @@ impl PassGuideFixture {
     }
 }
 
+/// One frame's level-1 guide and the coarse guide averaged down from it.
+#[derive(Clone)]
+pub struct PassDownsampleFixture {
+    width: u32,
+    height: u32,
+    guide: Handle,
+    coarse: Handle,
+}
+
+impl PassDownsampleFixture {
+    pub fn new(client: &Client, width: u32, height: u32, plane: &[f32]) -> Self {
+        let plane_bytes = f32::as_bytes(plane);
+        let plane = client.create_from_slice(plane_bytes);
+        let guide = level_guide(client, &plane, width, height, &LEVELS[0]);
+        let (coarse_width, coarse_height) = coarse_dims(width, height);
+        let coarse_len = (coarse_width * coarse_height) as usize;
+        let coarse = client.empty(coarse_len * size_of::<f32>());
+
+        Self {
+            width,
+            height,
+            guide,
+            coarse,
+        }
+    }
+
+    pub fn launch(&self, client: &Client) {
+        run_downsample(client, &self.guide, self.width, self.height, &self.coarse);
+    }
+}
+
+/// Which motion pass level a [PassSearchFixture] searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassSearchLevel {
+    /// The coarse level before level 1.
+    Coarse,
+    /// Level `index + 1` of levels 1 to 3.
+    Level(usize),
+}
+
+/// Where a [PassSearchFixture]'s level starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixtureStarts {
+    Coarse,
+    Camera,
+    Parent,
+}
+
 /// A frame pair's guides and buffers for one motion pass level's search, seeded by the coarser
 /// levels.
 #[derive(Clone)]
 pub struct PassSearchFixture {
     level: LevelSpec,
+    starts: FixtureStarts,
     width: u32,
     height: u32,
     centre: Handle,
@@ -107,15 +156,15 @@ pub struct PassSearchFixture {
 }
 
 impl PassSearchFixture {
-    /// Builds the guides of every level up to `level_index` and runs the coarser levels once to
-    /// seed it, with an identity camera.
+    /// Builds the guides of every level up to `level` and runs the coarser levels once to seed
+    /// it, with an identity camera.
     pub fn new(
         client: &Client,
         width: u32,
         height: u32,
         centre: &[f32],
         neighbour: &[f32],
-        level_index: usize,
+        level: PassSearchLevel,
     ) -> Result<Self, anyhow::Error> {
         let centre_bytes = f32::as_bytes(centre);
         let centre_plane = client.create_from_slice(centre_bytes);
@@ -129,23 +178,62 @@ impl PassSearchFixture {
         let stats = client.create_from_slice(stats_bytes);
         let unused = client.empty(size_of::<i32>());
 
-        let mut fixture: Option<Self> = None;
-        for level in &LEVELS[..=level_index] {
+        let (coarse_width, coarse_height) = coarse_dims(width, height);
+        let coarse_len = (coarse_width * coarse_height) as usize;
+        let first_centre = level_guide(client, &centre_plane, width, height, &LEVELS[0]);
+        let first_neighbour = level_guide(client, &neighbour_plane, width, height, &LEVELS[0]);
+        let coarse_centre = client.empty(coarse_len * size_of::<f32>());
+        let coarse_neighbour = client.empty(coarse_len * size_of::<f32>());
+        run_downsample(client, &first_centre, width, height, &coarse_centre);
+        run_downsample(client, &first_neighbour, width, height, &coarse_neighbour);
+
+        let coarse_grid = PassGrid::for_level(coarse_width, coarse_height, &COARSE);
+        let coarse_blocks = coarse_grid.blocks() as usize;
+        let coarse_vectors = client.empty(coarse_blocks * 2 * size_of::<i32>());
+        let coarse_costs = client.empty(coarse_blocks * size_of::<f32>());
+        let coarse = Self {
+            level: COARSE,
+            starts: FixtureStarts::Coarse,
+            width: coarse_width,
+            height: coarse_height,
+            centre: coarse_centre,
+            neighbour: coarse_neighbour,
+            parent: None,
+            unused: unused.clone(),
+            camera: camera.clone(),
+            stats: stats.clone(),
+            vectors: coarse_vectors,
+            costs: coarse_costs,
+        };
+        coarse.launch(client)?;
+
+        let PassSearchLevel::Level(level_index) = level else {
+            return Ok(coarse);
+        };
+
+        let mut fixture = coarse;
+        for (index, level) in LEVELS[..=level_index].iter().enumerate() {
+            let first = index == 0;
             let centre_guide = level_guide(client, &centre_plane, width, height, level);
             let neighbour_guide = level_guide(client, &neighbour_plane, width, height, level);
             let grid = PassGrid::for_level(width, height, level);
             let blocks = grid.blocks() as usize;
             let vectors = client.empty(blocks * 2 * size_of::<i32>());
             let costs = client.empty(blocks * size_of::<f32>());
-            let parent = fixture.map(|coarser| coarser.vectors);
+            let starts = if first {
+                FixtureStarts::Camera
+            } else {
+                FixtureStarts::Parent
+            };
 
             let current = Self {
                 level: *level,
+                starts,
                 width,
                 height,
                 centre: centre_guide,
                 neighbour: neighbour_guide,
-                parent,
+                parent: Some(fixture.vectors),
                 unused: unused.clone(),
                 camera: camera.clone(),
                 stats: stats.clone(),
@@ -153,19 +241,29 @@ impl PassSearchFixture {
                 costs,
             };
             current.launch(client)?;
-            fixture = Some(current);
+            fixture = current;
         }
 
-        let built = fixture.expect("every level index covers at least one level");
-        Ok(built)
+        Ok(fixture)
     }
 
     pub fn launch(&self, client: &Client) -> Result<(), anyhow::Error> {
+        let parent = self.parent.as_ref();
+        let starts = match self.starts {
+            FixtureStarts::Coarse => LevelStarts::Coarse,
+            FixtureStarts::Camera => LevelStarts::Camera {
+                seeds: None,
+                coarse: parent,
+            },
+            FixtureStarts::Parent => {
+                let parent = parent.expect("a child level has a parent");
+                LevelStarts::Parent(parent)
+            },
+        };
         let inputs = LevelInputs {
             centre: &self.centre,
             neighbour: &self.neighbour,
-            parent: self.parent.as_ref(),
-            seeds: None,
+            starts,
             unused: &self.unused,
             camera: &self.camera,
             camera_index: 0,
@@ -323,7 +421,8 @@ impl PassFineFixture {
         kind: PassFineKind,
     ) -> Result<Self, anyhow::Error> {
         let last_level = LEVELS.len() - 1;
-        let search = PassSearchFixture::new(client, width, height, centre, neighbour, last_level)?;
+        let level = PassSearchLevel::Level(last_level);
+        let search = PassSearchFixture::new(client, width, height, centre, neighbour, level)?;
         let grid = PassGrid::for_level(width, height, &FINE);
         let ring = PassRing::new(client, grid, 2, 1);
         let stats_offset = ring.stats_offset(0, FINE_LAG) as u64;
@@ -408,7 +507,8 @@ impl PassCutFixture {
         neighbour: &[f32],
         kind: PassCutKind,
     ) -> Result<Self, anyhow::Error> {
-        let search = PassSearchFixture::new(client, width, height, centre, neighbour, 0)?;
+        let level = PassSearchLevel::Level(0);
+        let search = PassSearchFixture::new(client, width, height, centre, neighbour, level)?;
         let blocks = PassGrid::for_level(width, height, &LEVELS[0]).blocks() as usize;
         let unrelated = client.empty(blocks * size_of::<f32>());
         let parts = client.empty(blocks * size_of::<f32>());

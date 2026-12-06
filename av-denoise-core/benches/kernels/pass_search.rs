@@ -1,10 +1,12 @@
 use av_denoise_core::bench_api::motion_pass::{
     PassCutFixture,
     PassCutKind,
+    PassDownsampleFixture,
     PassFineFixture,
     PassFineKind,
     PassGuideFixture,
     PassSearchFixture,
+    PassSearchLevel,
     PassStatsFixture,
     PassStatsKind,
     pass_level_block,
@@ -84,10 +86,40 @@ impl Benchmark for PassGuideBench {
     }
 }
 
+/// Averages a 1080p level-1 guide down to the coarse level's guide.
+pub struct PassDownsampleBench {
+    pub client: Client,
+}
+
+impl Benchmark for PassDownsampleBench {
+    type Input = PassDownsampleFixture;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let plane = textured_plane(0);
+
+        PassDownsampleFixture::new(&self.client, WIDTH, HEIGHT, &plane)
+    }
+
+    fn execute(&self, input: Self::Input) -> Result<(), String> {
+        input.launch(&self.client);
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        "pass_downsample".to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
 /// Searches one motion pass level over a 1080p frame pair, seeded by the coarser levels.
 pub struct PassSearchBench {
     pub client: Client,
-    pub level_index: usize,
+    pub level: PassSearchLevel,
 }
 
 impl Benchmark for PassSearchBench {
@@ -97,8 +129,7 @@ impl Benchmark for PassSearchBench {
     fn prepare(&self) -> Self::Input {
         let centre = textured_plane(0);
         let neighbour = textured_plane(PAN);
-        let built =
-            PassSearchFixture::new(&self.client, WIDTH, HEIGHT, &centre, &neighbour, self.level_index);
+        let built = PassSearchFixture::new(&self.client, WIDTH, HEIGHT, &centre, &neighbour, self.level);
 
         built.expect("pass search fixture")
     }
@@ -110,8 +141,13 @@ impl Benchmark for PassSearchBench {
     }
 
     fn name(&self) -> String {
-        let block = pass_level_block(self.level_index);
-        format!("pass_level_search/{block}")
+        match self.level {
+            PassSearchLevel::Coarse => "pass_level_search/coarse".to_string(),
+            PassSearchLevel::Level(index) => {
+                let block = pass_level_block(index);
+                format!("pass_level_search/{block}")
+            },
+        }
     }
 
     fn sync(&self) {

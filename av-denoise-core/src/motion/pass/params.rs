@@ -78,6 +78,29 @@ pub(crate) const LEVELS: [LevelSpec; 3] = [
     },
 ];
 
+/// How many frame pixels along each axis one pixel of the coarse level's guide averages.
+pub(crate) const COARSE_SCALE: u32 = 4;
+
+/// The level before level 1, which finds fast motion the camera does not predict.
+///
+/// It searches the level-1 guide averaged over [COARSE_SCALE] squares, so its sizes are in
+/// coarse pixels. Its block covers 128 frame pixels and its radius reaches 96.
+pub(crate) const COARSE: LevelSpec = LevelSpec {
+    block: 32,
+    step: 16,
+    radius: 24,
+    blur: LEVELS[0].blur,
+};
+
+/// The coarse level of adjacent frames, whose shorter reach keeps far matches from hiding a cut.
+pub(crate) const COARSE_STEP: LevelSpec = LevelSpec { radius: 12, ..COARSE };
+
+// A coarse block under 16 pixels matches grain rather than the picture.
+const _: () = assert!(COARSE.block >= 16);
+
+// Level 1 reads the coarse grid as its parent at half its resolution.
+const _: () = assert!(COARSE.step * COARSE_SCALE == 2 * LEVELS[0].step);
+
 /// The last level of the search, whose field the grain stats and the fine level read.
 pub(crate) const LEVEL3: LevelSpec = LEVELS[LEVELS.len() - 1];
 
