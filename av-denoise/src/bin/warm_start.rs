@@ -74,6 +74,7 @@ mod tests {
             subsampling: Subsampling::Yuv420,
             depth: Depth::Eight,
             chroma_siting: ChromaSiting::Unknown,
+            full_range: false,
         };
 
         let direct = PlanarDenoiser::create(&opts, layout)

@@ -463,6 +463,55 @@ def sixteen_bit_input_preserves_full_range_and_bypassed_chroma():
     assert np.all(frame_to_array(frame, 2) == 65534)
 
 
+def _dark_grain_clip(length=12, seed=11):
+    """A clip whose luma sits between codes 1 and 16, with two grain levels.
+
+    Every luma code is legal in full range but below the TV black level,
+    so the noise reading keeps these cells only when the clip is full range.
+    """
+    base = core.std.BlankClip(width=160, height=120, length=length, format=vs.YUV420P8)
+
+    def draw(n, f):
+        out = f.copy()
+        rng = np.random.default_rng((seed, n))
+        luma = np.asarray(out[0])
+        h, w = luma.shape
+        level = np.where(np.arange(w) < w // 2, 5, 10)
+        amplitude = np.where(np.arange(w) < w // 2, 2, 5)
+        noise = rng.integers(-1, 2, size=(h, w)) * amplitude
+        luma[:] = np.clip(level + noise, 1, 16).astype(luma.dtype)
+        for plane in (1, 2):
+            np.asarray(out[plane])[:] = 128
+        return out
+
+    return core.std.ModifyFrame(base, base, draw)
+
+
+def _render_luma(node):
+    return [frame_to_array(node.get_frame(n), 0) for n in range(node.num_frames)]
+
+
+@test
+def a_full_range_tag_reaches_the_noise_reading():
+    src = _dark_grain_clip()
+    full = core.resize.Point(src, range_in_s="full", range_s="full")
+    limited = core.resize.Point(src, range_in_s="limited", range_s="limited")
+    assert full.get_frame(0).props["_Range"] == vs.RANGE_FULL
+    assert limited.get_frame(0).props["_Range"] == vs.RANGE_LIMITED
+
+    untagged_out = _render_luma(core.avd.NLMeansHQ(src))
+    full_out = _render_luma(core.avd.NLMeansHQ(full))
+    limited_out = _render_luma(core.avd.NLMeansHQ(limited))
+
+    for n, (untagged, limited_frame) in enumerate(zip(untagged_out, limited_out)):
+        assert np.array_equal(untagged, limited_frame), f"frame {n}: a limited tag changed the output"
+
+    changed = any(
+        not np.array_equal(untagged, full_frame) for untagged, full_frame in zip(untagged_out, full_out)
+    )
+    assert changed, "a full range tag left the output unchanged"
+
+
 @test
 def a_large_search_radius_is_guarded():
     """Never allowed to abort the process with no message."""

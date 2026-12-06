@@ -41,6 +41,7 @@ fn sized_geometry(width: u32, height: u32, channels: ChannelMode) -> PassGeometr
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -91,6 +92,7 @@ mod with_handles {
             channels,
             input: SampleFormat::U8,
             output: SampleFormat::U8,
+            full_range: false,
         }
     }
 

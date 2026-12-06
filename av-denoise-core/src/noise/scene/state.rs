@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Once;
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 
@@ -79,6 +80,8 @@ pub(crate) struct SceneShape {
     pub delay: u32,
     /// The bit depth of the frames, which sets the clip limits.
     pub bit_depth: u32,
+    /// Whether the frames use the full code range, which sets the clip limits.
+    pub full_range: bool,
 }
 
 /// One frame's luma plane, kept for the stacks that read it.
@@ -107,11 +110,11 @@ struct PrefetchedFit {
     centre: u64,
     /// The last frame of the window it reads.
     last: u64,
-    worker: JoinHandle<(SceneFit, f32)>,
+    worker: JoinHandle<WindowFit>,
 }
 
 impl PrefetchedFit {
-    fn join(self) -> Result<(SceneFit, f32), anyhow::Error> {
+    fn join(self) -> Result<WindowFit, anyhow::Error> {
         let message = format!("the scene fit of stream frame {} panicked", self.centre);
         let joined = self.worker.join();
 
@@ -119,12 +122,43 @@ impl PrefetchedFit {
     }
 }
 
+/// The window a fit read and the frame sigma it gave.
+#[derive(Debug, Clone, Copy)]
+struct FittedCentre {
+    centre: u64,
+    /// The last frame of the window.
+    last: u64,
+    sigma: f32,
+}
+
+/// What the fit of one window gave.
+struct WindowFit {
+    fit: SceneFit,
+    /// The frame sigma of the window's centre, normalised so 1 is 255 codes.
+    sigma: f32,
+    /// Whether any cell of the window read a level.
+    readable: bool,
+}
+
 /// The scene fit of a window's `samples` and the frame sigma of its centre's `readings`.
-fn fit_window(samples: &[CellSample], readings: &[f32], limits: (f32, f32)) -> (SceneFit, f32) {
+fn fit_window(samples: &[CellSample], readings: &[f32], limits: (f32, f32)) -> WindowFit {
     let fit = fit_scene(samples, limits);
     let sigma = frame_sigma(&fit, readings, limits);
+    let readable = samples.iter().any(|sample| sample.level.is_finite());
 
-    (fit, sigma)
+    WindowFit { fit, sigma, readable }
+}
+
+/// Warns, once per process, that a window held no cell with a level to read.
+fn warn_unreadable_window() {
+    static WARNED: Once = Once::new();
+
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "the luma noise reading found no grain to measure, as on a single frame or a held \
+             clip, so it cleans at the lowest strength. Pin `sigma` to set the strength"
+        );
+    });
 }
 
 /// What one fit gave, kept when tracing.
@@ -170,6 +204,8 @@ pub(crate) struct SceneReading {
     trace: Option<SceneTrace>,
     /// The fit of the next centre, started on a worker after the last fold.
     prefetched: Option<PrefetchedFit>,
+    /// The window of the last fit and the frame sigma it gave.
+    fitted: Option<FittedCentre>,
 }
 
 impl SceneReading {
@@ -201,7 +237,7 @@ impl SceneReading {
         let history_frames = (NOISE_WINDOW_RADIUS + shape.delay + 1) as usize;
         let cells = cell_history(shape, history_frames);
         let cuts = CutHistory::new(history_frames);
-        let limits = clip_limits(shape.bit_depth, false);
+        let limits = clip_limits(shape.bit_depth, shape.full_range);
         let map = nan_cell_map(client, shape.width, shape.height);
         let sigma_words = [0.0f32];
         let sigma_bytes = f32::as_bytes(&sigma_words);
@@ -224,6 +260,7 @@ impl SceneReading {
             sigma,
             trace: None,
             prefetched: None,
+            fitted: None,
         }
     }
 
@@ -240,7 +277,28 @@ impl SceneReading {
     /// Sets the bit depth of the frames, which sets the clip limits.
     pub(crate) fn set_bit_depth(&mut self, bit_depth: u32) {
         self.shape.bit_depth = bit_depth;
-        self.limits = clip_limits(bit_depth, false);
+        self.limits = clip_limits(bit_depth, self.shape.full_range);
+    }
+
+    /// Sets whether the frames use the full code range, which sets the clip limits.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        self.shape.full_range = full_range;
+        self.limits = clip_limits(self.shape.bit_depth, full_range);
+    }
+
+    /// The levels below and above which a cell counts as clipped, in the 8-bit codes cells use.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn limits(&self) -> (f32, f32) {
+        self.limits
+    }
+
+    /// The centre and last frame of the fit running on a worker, and the worker, `None` without one.
+    #[cfg(test)]
+    pub(crate) fn prefetched_for_test(&self) -> Option<(u64, u64, std::thread::ThreadId)> {
+        let prefetched = self.prefetched.as_ref()?;
+        let worker = prefetched.worker.thread().id();
+
+        Some((prefetched.centre, prefetched.last, worker))
     }
 
     /// Keeps a [SceneTrace] of every fit and cut flag from now on.
@@ -276,6 +334,7 @@ impl SceneReading {
 
         self.drain_pending();
         self.prefetched = None;
+        self.fitted = None;
         self.cells = cell_history(self.shape, self.history_frames);
         self.cuts = CutHistory::new(self.history_frames);
     }
@@ -472,7 +531,8 @@ impl SceneReading {
     /// normalised so 1 is 255 codes.
     ///
     /// `newest` is the last frame the window may reach. Every frame within the window's radius up
-    /// to it must have been queued, so a missing frame only ever marks the stream's edge.
+    /// to it must have been queued, so a missing frame only ever marks the stream's edge. A centre
+    /// fitted again over the same window keeps its last fit, sigma and map.
     pub(crate) fn fit_centre(
         &mut self,
         client: &Client,
@@ -484,13 +544,24 @@ impl SceneReading {
         self.resolve_through(last)?;
         self.check_window(centre, last)?;
 
+        let refit = self
+            .fitted
+            .filter(|fitted| fitted.centre == centre && fitted.last == last);
+        if let Some(fitted) = refit {
+            self.prefetch(centre + 1, newest)?;
+            return Ok(fitted.sigma);
+        }
+
         let prefetched = self.prefetched.take();
         let matching = prefetched.filter(|fit| fit.centre == centre && fit.last == last);
         let fitted = match matching {
             Some(prefetched) => prefetched.join()?,
             None => self.fit_now(centre),
         };
-        let (fit, sigma) = fitted;
+        let WindowFit { fit, sigma, readable } = fitted;
+        if !readable {
+            warn_unreadable_window();
+        }
 
         let sigma_words = [sigma];
         let sigma_bytes = f32::as_bytes(&sigma_words);
@@ -508,6 +579,7 @@ impl SceneReading {
             trace.fits.push(entry);
         }
 
+        self.fitted = Some(FittedCentre { centre, last, sigma });
         self.prefetch(centre + 1, newest)?;
 
         Ok(sigma)
@@ -529,8 +601,8 @@ impl SceneReading {
         Ok(())
     }
 
-    /// Fits the window of `centre` on this thread, returning the fit and the frame sigma.
-    fn fit_now(&self, centre: u64) -> (SceneFit, f32) {
+    /// Fits the window of `centre` on this thread.
+    fn fit_now(&self, centre: u64) -> WindowFit {
         let samples = window_samples(centre, &self.cells, &self.cuts, NOISE_WINDOW_RADIUS);
         let centre_readings = self.cells.readings(centre).expect("the centre is recorded");
 
@@ -540,11 +612,20 @@ impl SceneReading {
     /// Starts fitting the window of `centre` on a worker thread, when every frame of its full
     /// window up to `newest` is already queued.
     ///
-    /// The fit then runs while the device works through the next push.
+    /// The fit then runs while the device works through the next push. A fit of the same window
+    /// already running is kept.
     fn prefetch(&mut self, centre: u64, newest: u64) -> Result<(), anyhow::Error> {
         let radius = u64::from(NOISE_WINDOW_RADIUS);
         let last = centre + radius;
         if last > newest {
+            return Ok(());
+        }
+
+        let running = self
+            .prefetched
+            .as_ref()
+            .is_some_and(|fit| fit.centre == centre && fit.last == last);
+        if running {
             return Ok(());
         }
 

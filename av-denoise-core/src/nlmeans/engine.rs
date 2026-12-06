@@ -93,6 +93,8 @@ impl Nlmeans {
 
         let selector = KernelSelector::new(client, kernels);
         let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector);
+        front.set_full_range(geometry.full_range);
+
         if let Some(motion) = motion {
             front.set_shared_motion(motion);
         }
@@ -319,5 +321,11 @@ impl FramePass for Nlmeans {
 
     fn measure_colour(&mut self, source: ColourSource) {
         self.front.read_scene_colour(source);
+    }
+
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let scene = self.front.scene()?;
+        Some(scene.limits())
     }
 }

@@ -44,6 +44,7 @@ mod reseed {
             subsampling: Subsampling::Yuv420,
             depth: Depth::Eight,
             chroma_siting: ChromaSiting::Unknown,
+            full_range: false,
         }
     }
 
@@ -996,6 +997,7 @@ mod reseed {
             subsampling: Subsampling::Yuv420,
             depth: Depth::Eight,
             chroma_siting: ChromaSiting::Unknown,
+            full_range: false,
         };
         let options = nlmeans_hq_pinned_plane_options(2);
         let frames = ramp_clip(&harness_layout, 14);

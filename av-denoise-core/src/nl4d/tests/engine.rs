@@ -32,6 +32,7 @@ fn geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -596,6 +597,7 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
         width: WIDTH,
         height: HEIGHT,
         channels: ChannelMode::Luma,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,
@@ -712,6 +714,7 @@ fn f32_chroma_matches_u8_chroma_after_centring() {
         width: WIDTH,
         height: HEIGHT,
         channels: ChannelMode::Chroma,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,
@@ -797,7 +800,7 @@ fn push_and_sample(
 }
 
 #[test]
-fn a_seeked_frame_reads_close_to_sequential() {
+fn a_seeked_frame_reads_as_sequential() {
     let radius = 2u32;
     let client = make_client();
     let mut sequential = build_engine(&client, radius, ChannelMode::Luma);
@@ -832,15 +835,11 @@ fn a_seeked_frame_reads_close_to_sequential() {
     );
 
     assert_eq!(seeked_sigmas.len(), 2 * radius as usize + 1);
-    for (seeked_sigma, sequential_sigma) in seeked_sigmas.iter().zip(&sequential_sigmas) {
+    for sequential_sigma in &sequential_sigmas {
         assert!(*sequential_sigma > 0.0, "a scattering pass has read the noise");
-
-        let relative = (seeked_sigma - sequential_sigma).abs() / sequential_sigma;
-        assert!(
-            relative <= 0.05,
-            "the seeked sigma {seeked_sigma} is {relative} from the sequential {sequential_sigma}"
-        );
     }
+
+    assert_eq!(seeked_sigmas, sequential_sigmas);
 
     let target_output = seeked_outputs.last().expect("the seek emits its target");
     assert_eq!(target_output, &streamed[target]);

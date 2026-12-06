@@ -198,6 +198,7 @@ fn gray_geometry() -> Geometry {
         input: SampleFormat::F32,
         output: SampleFormat::F32,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

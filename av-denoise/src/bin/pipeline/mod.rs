@@ -140,6 +140,7 @@ where
         height = layout.height,
         subsampling = ?layout.subsampling,
         depth = ?layout.depth,
+        full_range = layout.full_range,
         estimated_frames = ?info.estimated_frames,
         workers,
         "input opened",

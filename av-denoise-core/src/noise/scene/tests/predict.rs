@@ -151,6 +151,7 @@ fn scene_reading(client: &Client) -> SceneReading {
         reach: 2,
         delay: DELAY,
         bit_depth: 10,
+        full_range: false,
     };
     let mut scene = SceneReading::new(client, shape, 8);
     scene.write_map();
@@ -299,4 +300,53 @@ fn a_prefetched_fit_matches_a_fit_on_the_spot() {
 
     assert_eq!(streamed_sigma, spot_sigma);
     assert_eq!(streamed_map, spot_map);
+}
+
+#[test]
+fn a_centre_fitted_again_over_its_window_fits_once_and_keeps_the_prefetch() {
+    let client = test_client();
+    let newest = SEEK_NEWEST + 2;
+    let next_centre = SEEK_CENTRE + 1;
+
+    let mut seeded = scene_reading(&client);
+    record_frames(&client, &mut seeded, 0..=newest);
+    seeded.start_trace();
+
+    let first_sigma = seeded
+        .fit_centre(&client, SEEK_CENTRE, newest - 1)
+        .expect("the centre fits");
+    let first_prefetch = seeded
+        .prefetched_for_test()
+        .expect("the next centre is prefetched");
+    let again_sigma = seeded
+        .fit_centre(&client, SEEK_CENTRE, newest)
+        .expect("the centre fits again");
+    let again_prefetch = seeded.prefetched_for_test();
+    let seeded_map = read_scene_map(&client, &seeded);
+    let seeded_next = seeded
+        .fit_centre(&client, next_centre, newest)
+        .expect("the next centre fits");
+
+    let (prefetched_centre, prefetched_last, _) = first_prefetch;
+    assert_eq!((prefetched_centre, prefetched_last), (next_centre, newest - 1));
+    assert_eq!(again_prefetch, Some(first_prefetch), "the prefetch was replaced");
+
+    let trace = seeded.take_trace();
+    let centres: Vec<u64> = trace.fits.iter().map(|fit| fit.centre).collect();
+    assert_eq!(centres, vec![SEEK_CENTRE, next_centre]);
+
+    let mut spot = scene_reading(&client);
+    record_frames(&client, &mut spot, 0..=newest);
+    let spot_sigma = spot
+        .fit_centre(&client, SEEK_CENTRE, newest)
+        .expect("the centre fits");
+    let spot_map = read_scene_map(&client, &spot);
+    let spot_next = spot
+        .fit_centre(&client, next_centre, newest)
+        .expect("the next centre fits");
+
+    assert_eq!(first_sigma, spot_sigma);
+    assert_eq!(again_sigma, spot_sigma);
+    assert_eq!(seeded_map, spot_map);
+    assert_eq!(seeded_next, spot_next);
 }

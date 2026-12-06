@@ -52,6 +52,7 @@ fn sized_layout(width: u32, height: u32, subsampling: Subsampling, depth: Depth)
         subsampling,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

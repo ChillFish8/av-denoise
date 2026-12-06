@@ -40,6 +40,7 @@ fn geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -500,7 +501,8 @@ fn a_gpu_failure_poisons_until_reset() {
 
 #[test]
 fn reset_mid_stream_with_a_ready_frame_matches_a_fresh_engine() {
-    let frames = frames(6 + lookahead(2), 1);
+    let frame_count = 6 + lookahead(2);
+    let frames = frames(frame_count, 1);
     let client = make_client();
     let mut engine = build_engine(&client, 2, ChannelMode::Luma);
 
@@ -577,6 +579,7 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
         channels: ChannelMode::Luma,
         input: SampleFormat::U8,
         output: SampleFormat::U8,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,

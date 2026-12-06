@@ -21,7 +21,8 @@ use crate::noise::temporal_stats_blocks;
 
 /// The values of one cell reading, in 8-bit codes or codes squared.
 ///
-/// A reading holds [FIELDS](crate::noise::scene::cells::cell_fields::FIELDS) values, one per field index below.
+/// A reading holds [FIELDS](crate::noise::scene::cells::cell_fields::FIELDS) values, one per field
+/// index below.
 pub(crate) mod cell_fields {
     /// The grain level, the per-pixel temporal variance of the merged stack averaged over the cell.
     ///

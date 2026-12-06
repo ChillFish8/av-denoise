@@ -4,12 +4,12 @@ pub(crate) mod centre;
 mod colour;
 pub(crate) mod distance;
 pub(crate) mod grid;
+pub(crate) mod motion_members;
 pub(crate) mod pooled;
 pub(crate) mod shape;
 pub(crate) mod sliding;
 mod split;
 pub(crate) mod tile;
-pub(crate) mod trajectory;
 pub(crate) mod variant;
 
 use cubecl::prelude::*;
@@ -19,11 +19,11 @@ use self::cell_map::mapped_luma_scale;
 use self::centre::centre_search;
 use self::colour::{PatchColour, patch_colour, threshold_gains};
 use self::grid::{grid_fwd, grid_inv};
+use self::motion_members::place_motion_members;
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};
 pub use self::split::{MEMBER_WORDS, collab_filter, collab_search};
 use self::tile::load_centre_tile;
-use self::trajectory::trajectory_search;
 pub use self::variant::{
     Centre,
     CollabVariant,
@@ -491,7 +491,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
                 }
             }
 
-            trajectory_search(
+            place_motion_members(
                 ring,
                 search_ring,
                 mv_field,

@@ -200,8 +200,9 @@ pub fn mc_block_match_coarse(
 /// Searches a coarse block around no motion and, with `model_candidate`, the camera model's
 /// prediction in `predictions`.
 ///
-/// The model window replaces the zero window only when its SAD is lower. An identity prediction, or one within `search_radius` of zero, adds no window. Only thread 0's
-/// result is meaningful, and every thread must call it.
+/// The model window replaces the zero window only when its SAD is lower. An identity prediction, or
+/// one within `search_radius` of zero, adds no window. Only thread 0's result is meaningful, and every
+/// thread must call it.
 #[cube]
 #[expect(
     clippy::too_many_arguments,

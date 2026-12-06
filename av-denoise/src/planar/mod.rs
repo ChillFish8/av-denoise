@@ -52,6 +52,8 @@ pub struct FrameLayout {
     pub depth: Depth,
     /// Where the chroma samples sit. It is carried for callers and never changes the output.
     pub chroma_siting: ChromaSiting,
+    /// Whether the samples use the full code range rather than the TV range.
+    pub full_range: bool,
 }
 
 impl FrameLayout {
@@ -211,6 +213,7 @@ impl PlaneOptions {
             .maybe_chroma_lambda_ht_scale(self.chroma_lambda_ht_scale)
             .depth(layout.depth)
             .chroma_siting(layout.chroma_siting)
+            .full_range(layout.full_range)
             .tuning(self.tuning)
             .deterministic(self.deterministic)
             .build()

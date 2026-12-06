@@ -44,6 +44,7 @@ fn planes_from_v_frame_u8_matching_layout_succeeds() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let width = NonZeroUsize::new(2).expect("width is non-zero");
     let height = NonZeroUsize::new(2).expect("height is non-zero");
@@ -67,6 +68,7 @@ fn planes_from_v_frame_u16_matching_layout_succeeds() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Ten,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let width = NonZeroUsize::new(2).expect("width is non-zero");
     let height = NonZeroUsize::new(2).expect("height is non-zero");
@@ -97,6 +99,7 @@ fn planes_from_v_frame_u8_mismatched_layout_errors() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
 
     let err = planes_from_v_frame_u8(&frame, layout).expect_err("a smaller frame should not pass");

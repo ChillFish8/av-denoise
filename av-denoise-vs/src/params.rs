@@ -85,7 +85,21 @@ pub fn layout_from_format(format: RawFormat, width: u32, height: u32) -> Result<
         subsampling,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     })
+}
+
+/// Whether a frame whose `_Range` prop is `range` and whose `_ColorRange` prop is `color_range` is
+/// full range.
+///
+/// `_Range` is 1 for full range and wins when both are set. `_ColorRange` is 0 for full range. A frame
+/// with neither is TV range.
+pub fn full_range_from_props(range: Option<i64>, color_range: Option<i64>) -> bool {
+    match (range, color_range) {
+        (Some(range), _) => range == 1,
+        (None, Some(color_range)) => color_range == 0,
+        (None, None) => false,
+    }
 }
 
 /// Which denoising algorithm a filter function runs.

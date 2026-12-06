@@ -147,6 +147,12 @@ pub(crate) trait FramePass: PassEngine {
     fn colour_gains_for_test(&self) -> Option<&Handle> {
         None
     }
+
+    /// The clip limits of the pass's scene reading, `None` for a pass that reads no scene.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        None
+    }
 }
 
 /// Uploads a frame's planes when an [Engine] asks for them.

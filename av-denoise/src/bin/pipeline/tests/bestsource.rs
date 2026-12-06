@@ -267,7 +267,7 @@ fn the_sar_becomes_the_pixel_aspect() {
 }
 
 #[test]
-fn a_full_range_file_tags_full_range() {
+fn a_full_range_file_is_tagged_and_read_as_full_range() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let Some(path) = ffmpeg_clip(
         directory.path(),
@@ -288,6 +288,7 @@ fn a_full_range_file_tags_full_range() {
         .collect();
 
     assert_eq!(tags, vec![b"COLORRANGE=FULL".as_slice()]);
+    assert!(info.layout.full_range);
 }
 
 #[test]

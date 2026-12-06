@@ -80,6 +80,7 @@ impl ColourMeasurement {
             input: SampleFormat::U8,
             output: SampleFormat::U8,
             chroma_siting: ChromaSiting::Unknown,
+            full_range: false,
         };
         let (chroma_width, chroma_height) = geometry.plane_dims(1);
         let luma_plane = hashed_plane(width, height, 1);

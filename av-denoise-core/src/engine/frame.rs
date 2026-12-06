@@ -78,6 +78,10 @@ pub struct Geometry {
     pub output: SampleFormat,
     /// Where the chroma samples sit. It is carried for callers and never changes the output.
     pub chroma_siting: ChromaSiting,
+    /// Whether the samples use the full code range rather than the TV range.
+    ///
+    /// It sets the levels the luma noise reading treats as clipped.
+    pub full_range: bool,
 }
 
 impl Geometry {

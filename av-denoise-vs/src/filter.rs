@@ -8,7 +8,14 @@ use vapoursynth::video_info::{Resolution, VideoInfo};
 
 use crate::driver::{ClipShape, StreamDriver};
 use crate::frames::{pack_plane, unpack_plane_into};
-use crate::params::{AlgorithmKind, RawFormat, RawParams, layout_from_format, plane_options_from};
+use crate::params::{
+    AlgorithmKind,
+    RawFormat,
+    RawParams,
+    full_range_from_props,
+    layout_from_format,
+    plane_options_from,
+};
 use crate::{init_logging, pin_plugin_library};
 
 /// A denoising filter backed by one [StreamDriver] shared by every request.
@@ -24,7 +31,8 @@ impl<'core> Denoise<'core> {
     /// Builds an `avd.NLMeans` or `avd.NL4D` filter.
     ///
     /// Rejects the source's format and resolution before touching the GPU, including a
-    /// variable-resolution source, which [FrameLayout] has no way to represent.
+    /// variable-resolution source, which [FrameLayout] has no way to represent. The colour range is
+    /// read from the first frame's props.
     pub(crate) fn create(
         _api: API,
         core: CoreRef<'core>,
@@ -61,7 +69,9 @@ impl<'core> Denoise<'core> {
             color_family: format.color_family(),
         };
 
-        let layout = layout_from_format(raw_format, width, height)?;
+        let mut layout = layout_from_format(raw_format, width, height)?;
+        layout.full_range = first_frame_is_full_range(&source)?;
+
         let mut plane_options = plane_options_from(raw, algorithm_kind)?;
         plane_options.tuning = tuning_mode_from_env(plane_options.tuning);
 
@@ -122,6 +132,18 @@ impl<'core> Denoise<'core> {
 
         Ok(output_frame.into())
     }
+}
+
+/// Whether the first frame of `source` is tagged as full range.
+fn first_frame_is_full_range(source: &Node) -> Result<bool, Error> {
+    let frame = source
+        .get_frame(0)
+        .map_err(|error| anyhow!("couldn't read the range of source frame 0: {error}"))?;
+    let props = frame.props();
+    let range = props.get_int("_Range").ok();
+    let color_range = props.get_int("_ColorRange").ok();
+
+    Ok(full_range_from_props(range, color_range))
 }
 
 /// Packs one source frame's three planes into a [Planes], dropping each plane's row padding.

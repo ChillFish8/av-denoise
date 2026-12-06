@@ -16,7 +16,7 @@ use v_frame::frame::{Frame, FrameBuilder};
 use v_frame::plane::Plane;
 
 use super::convert::SourcePixel;
-use super::source::{SourceInfo, color_range_extension, layout_from_details};
+use super::source::{SourceInfo, color_range_extension, is_full_range, layout_from_details};
 use crate::y4m_format::siting_from_chroma_location;
 
 /// Planes in a YUV frame.
@@ -88,7 +88,8 @@ pub fn open_bestsource(
     let color_range = first_frame.range();
     layout.chroma_siting = siting_from_chroma_location(chroma_location);
     let range = color_range_extension(color_range);
-    let vendor_extensions = range.into_iter().collect();
+    let vendor_extensions: Vec<_> = range.into_iter().collect();
+    layout.full_range = is_full_range(&vendor_extensions);
     let pixel_aspect = pixel_aspect_from_sar(properties.sar.0, properties.sar.1);
     let estimated_frames = usize::try_from(properties.num_frames).ok();
 

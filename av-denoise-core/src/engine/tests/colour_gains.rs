@@ -41,6 +41,7 @@ fn engine(client: &Client) -> PlanarEngine {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let spec = EngineSpec::Nl4d {
         luma: Some(options),

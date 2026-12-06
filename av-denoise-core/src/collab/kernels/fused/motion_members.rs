@@ -54,7 +54,7 @@ pub(crate) fn nearest_block(
     clippy::too_many_arguments,
     reason = "every argument is a buffer or comptime shape the kernel binds"
 )]
-pub(crate) fn trajectory_search<S: Float, N: Size>(
+pub(crate) fn place_motion_members<S: Float, N: Size>(
     ring: &[Vector<f32, N>],
     search_ring: &[Vector<S, N>],
     mv_field: &[i32],

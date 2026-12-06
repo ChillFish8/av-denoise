@@ -564,6 +564,7 @@ fn high_bit_depth_maps_to_the_same_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let (chroma_width, chroma_height) = base.plane_dims(1);
     let codes = colour_planes(width, height, chroma_width, chroma_height);
@@ -745,6 +746,7 @@ fn pool_frame(
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let luma = f32::from(codes[0]);
     let ring = noisy_ring(client, shape.width, shape.height, luma, seed);
@@ -778,6 +780,7 @@ fn a_frame_read_again_replaces_its_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let first_read = [120, 128, 128];
     let second_read = [70, 160, 100];
@@ -808,6 +811,7 @@ fn a_stream_reset_windows_only_the_new_stream() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let scene_a = [120, 128, 128];
     let scene_b = [70, 160, 100];
@@ -852,6 +856,7 @@ fn a_frame_without_held_means_is_an_error() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
     let state = colour_state(&client, &blocks, geometry.width, geometry.height);
@@ -893,6 +898,7 @@ fn greyscale_builds_no_colour_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let gray = EngineSpec::Nl4d {
         luma: Some(options),

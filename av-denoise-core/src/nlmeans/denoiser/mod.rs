@@ -252,6 +252,7 @@ impl NlmDenoiser {
                 reach: pass_reach(radius),
                 delay: scene_delay,
                 bit_depth: 8,
+                full_range: false,
             };
             let ring_slots = ring_depth(radius, lookahead_depth);
             SceneReading::new(client, shape, ring_slots)

@@ -76,6 +76,7 @@ fn engine(client: &Client) -> PlanarEngine {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let spec = EngineSpec::Nl4d {
         luma: Some(luma_options),
@@ -248,15 +249,20 @@ fn every_push_path_pools_both_passes() {
     let client = client();
     let mut engine = engine(&client);
 
-    push_context(&mut engine, &client, &frame(NEUTRAL, 0));
-    push_context(&mut engine, &client, &frame(NEUTRAL, 1));
-    push(&mut engine, &client, &frame(NEUTRAL, 2));
-    push_from(&mut engine, &client, &frame(NEUTRAL, 3));
+    let first_frame = frame(NEUTRAL, 0);
+    let second_frame = frame(NEUTRAL, 1);
+    let third_frame = frame(NEUTRAL, 2);
+    let fourth_frame = frame(NEUTRAL, 3);
+    push_context(&mut engine, &client, &first_frame);
+    push_context(&mut engine, &client, &second_frame);
+    push(&mut engine, &client, &third_frame);
+    push_from(&mut engine, &client, &fourth_frame);
 
     // The motion pass reads a frame once it holds the frames that frame's pass reaches.
     let reading_frames = 4 + pass_reach(1);
     for index in 4..reading_frames {
-        push(&mut engine, &client, &frame(NEUTRAL, index));
+        let planes = frame(NEUTRAL, index);
+        push(&mut engine, &client, &planes);
     }
 
     // Luma holds 12 blocks, and each chroma channel 4 blocks of its half-size plane.
@@ -282,10 +288,12 @@ fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &Client)) {
     let (neutral, coloured) = neutral_and_coloured_cells();
 
     for index in 0..STREAM_FRAMES {
-        push(&mut engine, &client, &frame(NEUTRAL, index));
+        let planes = frame(NEUTRAL, index);
+        push(&mut engine, &client, &planes);
     }
 
-    let first_window = window(&client, both_cells(&engine)[0]);
+    let luma_cells = both_cells(&engine)[0];
+    let first_window = window(&client, luma_cells);
     assert!(
         window_cell_blocks(&first_window, neutral) > 0.0,
         "the neutral stream pools"
@@ -294,7 +302,8 @@ fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &Client)) {
     end(&mut engine, &client);
 
     for index in 0..STREAM_FRAMES {
-        push(&mut engine, &client, &frame(COLOURED, 100 + index));
+        let planes = frame(COLOURED, 100 + index);
+        push(&mut engine, &client, &planes);
     }
 
     for cells in both_cells(&engine) {

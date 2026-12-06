@@ -100,6 +100,7 @@ fn f32_geometry(width: u32, height: u32, channels: ChannelMode) -> PassGeometry 
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 

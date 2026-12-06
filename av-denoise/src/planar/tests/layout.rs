@@ -7,6 +7,7 @@ fn layout(depth: Depth) -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

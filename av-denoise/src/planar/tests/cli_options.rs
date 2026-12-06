@@ -9,6 +9,7 @@ fn layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -179,6 +180,21 @@ fn the_spec_carries_the_layouts_chroma_siting() {
         let spec = plane_spec(&plane_options, frame_layout);
 
         assert_eq!(spec.geometry().chroma_siting, siting);
+    }
+}
+
+#[test]
+fn the_spec_carries_the_layouts_range() {
+    let plane_options = base_options(DenoisingMode::Spacial, Algorithm::default(), None, None);
+
+    for full_range in [false, true] {
+        let frame_layout = FrameLayout {
+            full_range,
+            ..layout()
+        };
+        let spec = plane_spec(&plane_options, frame_layout);
+
+        assert_eq!(spec.geometry().full_range, full_range);
     }
 }
 

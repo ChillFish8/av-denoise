@@ -496,6 +496,11 @@ impl Nl4dDenoiser {
         self.front.set_shared_motion(motion);
     }
 
+    /// Sets whether the frames use the full code range, before the first push.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        self.front.set_full_range(full_range);
+    }
+
     pub(crate) fn guides_only(&self) -> bool {
         self.guides_only
     }

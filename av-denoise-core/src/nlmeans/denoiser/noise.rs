@@ -318,6 +318,15 @@ impl NlmDenoiser {
         }
     }
 
+    /// Sets whether the frames use the full code range, before the first push.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_full_range(full_range);
+        }
+    }
+
     /// The scene reading, `None` unless the front reads the luma sigma from the scene.
     pub(crate) fn scene(&self) -> Option<&SceneReading> {
         self.scene.as_ref()

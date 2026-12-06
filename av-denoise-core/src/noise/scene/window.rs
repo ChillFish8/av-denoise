@@ -110,8 +110,8 @@ impl CutHistory {
 /// The cell samples of the frames within `radius` of `centre` that share its scene.
 ///
 /// The window stops before a scene cut or a pair with no recorded flag. A frame with no readings
-/// reads as a stream end. Each frame gives the same cells, at most [FRAME_SAMPLE_CELLS], chosen by a hash of their
-/// position.
+/// reads as a stream end. Each frame gives the same cells, at most [FRAME_SAMPLE_CELLS], chosen by a
+/// hash of their position.
 pub(crate) fn window_samples(
     centre: u64,
     cells: &CellHistory,

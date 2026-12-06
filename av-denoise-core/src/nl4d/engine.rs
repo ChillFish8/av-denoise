@@ -119,6 +119,8 @@ impl Nl4d {
             guides_only,
         );
         let mut inner = inner.map_err(Error::InvalidOptions)?;
+        inner.set_full_range(geometry.full_range);
+
         if let Some(motion) = motion {
             inner.set_shared_motion(motion);
         }
@@ -425,5 +427,11 @@ impl FramePass for Nl4d {
     fn colour_gains_for_test(&self) -> Option<&Handle> {
         let noise = self.inner.front.measured_noise()?;
         noise.colour_gains()
+    }
+
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let scene = self.inner.front.scene()?;
+        Some(scene.limits())
     }
 }

@@ -171,6 +171,7 @@ impl EngineSpec {
             channels: ChannelMode::Chroma,
             input: geometry.input,
             output: geometry.output,
+            full_range: geometry.full_range,
         });
 
         match *self {
@@ -209,6 +210,7 @@ impl EngineSpec {
             channels: ChannelMode::Luma,
             input: geometry.input,
             output: geometry.output,
+            full_range: geometry.full_range,
         }
     }
 

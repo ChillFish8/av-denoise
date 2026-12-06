@@ -61,6 +61,7 @@ fn pass_geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -72,6 +73,7 @@ fn frame_geometry() -> Geometry {
         input: SampleFormat::F32,
         output: SampleFormat::F32,
         chroma_siting: ChromaSiting::Left,
+        full_range: false,
     }
 }
 

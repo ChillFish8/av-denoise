@@ -139,6 +139,7 @@ pub fn tiny_layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -236,6 +237,7 @@ pub(super) fn scene_clip_layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

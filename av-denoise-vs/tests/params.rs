@@ -10,7 +10,14 @@ use av_denoise::{
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
 };
-use av_denoise_vs::params::{AlgorithmKind, RawFormat, RawParams, layout_from_format, plane_options_from};
+use av_denoise_vs::params::{
+    AlgorithmKind,
+    RawFormat,
+    RawParams,
+    full_range_from_props,
+    layout_from_format,
+    plane_options_from,
+};
 use vapoursynth::format::{ColorFamily, SampleType};
 
 fn test_format_yuv(subsampling_w: u8, subsampling_h: u8, bits_per_sample: u8) -> RawFormat {
@@ -103,7 +110,23 @@ fn accepts_the_three_supported_subsamplings_at_eight_bit() {
         assert_eq!(layout.subsampling, expected);
         assert_eq!(layout.depth, Depth::Eight);
         assert_eq!(layout.chroma_siting, ChromaSiting::Unknown);
+        assert!(!layout.full_range);
     }
+}
+
+#[test]
+fn the_range_props_set_full_range() {
+    assert!(full_range_from_props(Some(1), None));
+    assert!(!full_range_from_props(Some(0), None));
+    assert!(full_range_from_props(None, Some(0)));
+    assert!(!full_range_from_props(None, Some(1)));
+    assert!(!full_range_from_props(None, None));
+}
+
+#[test]
+fn the_range_prop_wins_over_the_colour_range_prop() {
+    assert!(full_range_from_props(Some(1), Some(1)));
+    assert!(!full_range_from_props(Some(0), Some(0)));
 }
 
 #[test]
