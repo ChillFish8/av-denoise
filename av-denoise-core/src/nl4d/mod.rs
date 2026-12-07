@@ -8,7 +8,7 @@
 //! - [Nl4dOptions] and the per-preset defaults it is built from
 //! - per-frame film grain measurements for a grain data file and AV1 grain tables
 
-mod collab_pass;
+pub(crate) mod collab_pass;
 pub(crate) mod denoiser;
 mod engine;
 pub mod grain;

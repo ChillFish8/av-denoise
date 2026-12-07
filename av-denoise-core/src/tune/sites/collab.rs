@@ -8,7 +8,7 @@ use super::{COLLAB_FUSED, no_cubes};
 use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
 use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
-use crate::noise::DERIVED_WORDS;
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
 use crate::tune::gpu::{bind, read_f32, read_i32, zero_words, zeroed_words};
@@ -302,6 +302,8 @@ pub struct CollabInputs {
     pub dct_profile: Handle,
     /// [PATCH_SIZE](crate::collab::PATCH_SIZE) taps.
     pub kaiser: Handle,
+    /// The centre frame's grain autocovariance, 64 values, read only with grain matching on.
+    pub grain_autocov: Handle,
 }
 
 /// The runtime values `collab_fused` reads.
@@ -338,6 +340,8 @@ pub struct CollabShape {
     pub refs_x: u32,
     pub refs_y: u32,
     pub pooled: bool,
+    /// Whether the centre search removes the grain's expected share from each distance.
+    pub grain_matching: bool,
     /// Only `Walk::Uniform` may run, on CUDA and on devices without independent thread scheduling.
     pub uniform_walk_only: bool,
 }
@@ -497,6 +501,7 @@ impl<S: Float> CollabSite<S> {
         let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
         let dct_profile = bind(&inputs.dct_profile, 8);
         let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
+        let grain_autocov = bind(&inputs.grain_autocov, GRAIN_AUTOCOV_WORDS as usize);
         let accum = bind(&outputs.accum, outputs.accum_len);
         let wsum = bind(&outputs.wsum, outputs.wsum_len);
         let group_weight = bind(&outputs.group_weight, outputs.refs);
@@ -520,6 +525,7 @@ impl<S: Float> CollabSite<S> {
                 noise_map,
                 dct_profile,
                 kaiser,
+                grain_autocov,
                 accum,
                 wsum,
                 group_weight,
@@ -546,6 +552,7 @@ impl<S: Float> CollabSite<S> {
                 shape.refs_x,
                 values.pool_ratio,
                 shape.pooled,
+                shape.grain_matching,
                 candidate,
             );
         }
@@ -610,6 +617,7 @@ pub(crate) fn blank_collab_inputs(client: &Client) -> CollabInputs {
         noise_map_len: 1,
         dct_profile: zeroed_words(client, 8),
         kaiser: zeroed_words(client, PATCH_SIZE as usize),
+        grain_autocov: zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize),
     }
 }
 

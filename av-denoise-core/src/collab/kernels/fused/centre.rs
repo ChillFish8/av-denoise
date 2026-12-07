@@ -2,6 +2,7 @@ use cubecl::prelude::*;
 
 use super::batched::batched_centre_walk;
 use super::distance::{candidate_partial, pack_reference};
+use super::grain_distance::centre_grain_distance;
 use super::shape::{SearchCursor, SearchShape};
 use super::sliding::sliding_centre_walk;
 use super::tile::tile_partial;
@@ -39,6 +40,7 @@ pub(crate) fn centre_search<S: Float, N: Size>(
     search_ring: &[Vector<S, N>],
     tile: &Shared<[S]>,
     current: &[f32],
+    autocov: &[f32],
     cursor: &SearchCursor,
     best_d: &mut f32,
     best_pos: &mut u32,
@@ -72,6 +74,7 @@ pub(crate) fn centre_search<S: Float, N: Size>(
             search_ring,
             current,
             reference.as_slice(),
+            autocov,
             &rect,
             cursor,
             best_d,
@@ -86,6 +89,7 @@ pub(crate) fn centre_search<S: Float, N: Size>(
             tile,
             current,
             reference.as_slice(),
+            autocov,
             &rect,
             cursor,
             best_d,
@@ -100,6 +104,7 @@ pub(crate) fn centre_search<S: Float, N: Size>(
             tile,
             current,
             reference.as_slice(),
+            autocov,
             &rect,
             cursor,
             best_d,
@@ -114,6 +119,7 @@ pub(crate) fn centre_search<S: Float, N: Size>(
             tile,
             current,
             reference.as_slice(),
+            autocov,
             &rect,
             cursor,
             best_d,
@@ -145,6 +151,7 @@ pub(crate) fn uniform_centre_walk<S: Float, N: Size>(
     tile: &Shared<[S]>,
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -179,7 +186,9 @@ pub(crate) fn uniform_centre_walk<S: Float, N: Size>(
                     variant,
                     shape,
                 );
-                let masked = select(live_pos, scored, UNFILLED_DISTANCE);
+                let corrected =
+                    centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+                let masked = select(live_pos, corrected, UNFILLED_DISTANCE);
                 let dist = pin_self_match(masked, live_pos, candidate_x, candidate_y, cursor.rx, cursor.ry);
 
                 if plane_any(dist < worst) {
@@ -207,6 +216,7 @@ pub(crate) fn clipped_centre_walk<S: Float, N: Size>(
     tile: &Shared<[S]>,
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -232,7 +242,8 @@ pub(crate) fn clipped_centre_walk<S: Float, N: Size>(
                 variant,
                 shape,
             );
-            let dist = pin_self_match(scored, true, candidate_x, candidate_y, cursor.rx, cursor.ry);
+            let corrected = centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+            let dist = pin_self_match(corrected, true, candidate_x, candidate_y, cursor.rx, cursor.ry);
 
             let packed = pack_pos_t(candidate_x, candidate_y, 0u32);
             shift_insert8_cached(

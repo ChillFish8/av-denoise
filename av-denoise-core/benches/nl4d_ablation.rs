@@ -15,7 +15,15 @@ use av_denoise_core::bench_api::collab::kernels::aggregate::{
 use av_denoise_core::bench_api::collab::kernels::fused::{CollabVariant, collab_fused};
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
 use av_denoise_core::bench_api::collab::{PATCH_SIZE, grid_frames, nan_cell_map, supports_f16_search};
-use av_denoise_core::bench_api::{BLOCK_X, BLOCK_Y, DERIVED_WORDS, DerivedValues, Device, NOISE_CHANNELS};
+use av_denoise_core::bench_api::{
+    BLOCK_X,
+    BLOCK_Y,
+    DERIVED_WORDS,
+    DerivedValues,
+    Device,
+    GRAIN_AUTOCOV_WORDS,
+    NOISE_CHANNELS,
+};
 use av_denoise_core::testing;
 use clap::Parser;
 use cubecl::benchmark::{Benchmark, BenchmarkComputations, TimingMethod};
@@ -103,6 +111,8 @@ struct Rig {
     dct_profile: Handle,
     /// One zero word, bound as the colour gains and means a luma pass never reads.
     zero_colour: Handle,
+    /// A zeroed grain table, bound where the search never reads it.
+    zero_grain: Handle,
     /// A noise map with no value in any cell, so the kernel keeps its own threshold scale.
     noise_map: Handle,
     noise_map_len: usize,
@@ -188,6 +198,9 @@ impl Rig {
         let zero_colour_host = [0.0f32; 1];
         let zero_colour_bytes = f32::as_bytes(&zero_colour_host);
         let zero_colour = client.create_from_slice(zero_colour_bytes);
+        let zero_grain_host = [0.0f32; GRAIN_AUTOCOV_WORDS as usize];
+        let zero_grain_bytes = f32::as_bytes(&zero_grain_host);
+        let zero_grain = client.create_from_slice(zero_grain_bytes);
         let noise_map = nan_cell_map(&client, geometry.width, geometry.height);
         let noise_map_len = cell_map_len(geometry.width, geometry.height);
         let kaiser_off_host = kaiser_window(0.0);
@@ -208,6 +221,7 @@ impl Rig {
             noise,
             dct_profile,
             zero_colour,
+            zero_grain,
             noise_map,
             noise_map_len,
             kaiser_off,
@@ -295,6 +309,7 @@ impl Rig {
                 BufferArg::from_raw_parts(self.noise_map.clone(), self.noise_map_len),
                 BufferArg::from_raw_parts(self.dct_profile.clone(), 8),
                 BufferArg::from_raw_parts(kaiser.clone(), PATCH_SIZE as usize),
+                BufferArg::from_raw_parts(self.zero_grain.clone(), GRAIN_AUTOCOV_WORDS as usize),
                 BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.group_weight.clone(), refs),
@@ -321,6 +336,7 @@ impl Rig {
                 refs_x,
                 POOL_RATIO,
                 pooled,
+                false,
                 variant,
             );
         }

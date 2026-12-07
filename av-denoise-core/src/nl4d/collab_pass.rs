@@ -13,6 +13,7 @@ use crate::collab::kernels::aggregate::collab_zero_accum;
 use crate::engine::timing::timed;
 use crate::nlmeans::{MAX_GRID_1D, RingView};
 use crate::noise::colour::ColourGainInputs;
+use crate::noise::{ReadingHistory, launch_grain_autocov};
 use crate::tune::sites::{
     CollabFilterSite,
     CollabInputs,
@@ -38,6 +39,15 @@ struct FusedPass {
     accum_ring_len: usize,
     wsum_ring_len: usize,
     neighbours: u32,
+    /// Whether the centre search reads the grain table the pass queued.
+    grain_matching: bool,
+}
+
+/// Whether a pass over `channels` channels corrects its centre distances for the grain.
+///
+/// Only luma does, and only with a reading history to derive the grain from.
+pub(crate) fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
+    channels == 1 && history.is_some()
 }
 
 impl Nl4dDenoiser {
@@ -72,6 +82,22 @@ impl Nl4dDenoiser {
         } else {
             None
         };
+
+        let history = self.front.reading_history();
+        let grain_on = grain_matching(channels, history);
+        if let Some(history) = history
+            && grain_on
+        {
+            let derived = self.front.derived_handle();
+            launch_grain_autocov(
+                &client,
+                history,
+                &derived,
+                &self.grain_weights_buf,
+                &self.grain_table_buf,
+                centre_frame,
+            );
+        }
 
         let cleared_slots = match clear {
             AccumClear::WholeRing => 0..total_frames,
@@ -125,6 +151,7 @@ impl Nl4dDenoiser {
             accum_ring_len,
             wsum_ring_len,
             neighbours,
+            grain_matching: grain_on,
         };
 
         timed(&client, self, move |denoiser| {
@@ -241,6 +268,7 @@ impl Nl4dDenoiser {
             noise_map_len: cell_map_len(self.width, self.height),
             dct_profile: self.dct_profile_buf.clone(),
             kaiser: self.kaiser_buf.clone(),
+            grain_autocov: self.grain_table_buf.clone(),
         };
 
         // The kernel's centre slot must be the ring view's centre, or a member is grouped against
@@ -272,6 +300,7 @@ impl Nl4dDenoiser {
             refs_x,
             refs_y,
             pooled: self.pooled_threshold,
+            grain_matching: pass.grain_matching,
             uniform_walk_only: self.uniform_walk_only,
         };
         let outputs = CollabOutputs {

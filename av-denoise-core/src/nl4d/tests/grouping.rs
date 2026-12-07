@@ -12,8 +12,9 @@ use crate::collab::kernels::fused::{CollabVariant, Walk, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, STEP, grid_frames, nan_cell_map};
 use crate::motion::neighbour_idx_for_k;
-use crate::noise::DERIVED_WORDS;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
+use crate::tune::gpu::zeroed_words;
 
 /// The motion block side length these fixtures score confidence against.
 ///
@@ -109,6 +110,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let profile_buf = client.create_from_slice(profile_bytes);
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
     let unused_colour = client.create_from_slice(unused_bytes);
+    let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
     let noise_map = nan_cell_map(&client, width, height);
     let noise_map_len = cell_map_len(width, height);
 
@@ -157,6 +159,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(accum, pixels * frames),
             BufferArg::from_raw_parts(wsum.clone(), pixels * frames),
             BufferArg::from_raw_parts(group_weight.clone(), refs),
@@ -182,6 +185,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             knobs.spatial_radius,
             refs_x,
             0.0f32,
+            false,
             false,
             variant,
         );

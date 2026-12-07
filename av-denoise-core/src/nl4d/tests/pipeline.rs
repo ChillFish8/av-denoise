@@ -31,8 +31,9 @@ use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, NlmParams};
-use crate::noise::DERIVED_WORDS;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
+use crate::tune::gpu::zeroed_words;
 
 #[test]
 fn denoises_a_static_noisy_clip() {
@@ -409,6 +410,7 @@ fn run_spatial_only(
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
     let unused_bytes = f32::as_bytes(&unused_words);
     let unused_colour = client.create_from_slice(unused_bytes);
+    let unused_table = zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize);
     let noise_map = nan_cell_map(client, width, height);
     let noise_map_len = cell_map_len(width, height);
 
@@ -462,6 +464,7 @@ fn run_spatial_only(
             BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(dct_profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(accum.clone(), frame_len),
             BufferArg::from_raw_parts(wsum.clone(), pixels),
             BufferArg::from_raw_parts(group_weight, refs),
@@ -487,6 +490,7 @@ fn run_spatial_only(
             spatial_radius,
             refs_x,
             0.0f32,
+            false,
             false,
             variant,
         );
@@ -660,6 +664,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
         let unused_bytes = f32::as_bytes(&unused_words);
         let unused_colour = client.create_from_slice(unused_bytes);
+        let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
         let noise_map = nan_cell_map(&client, width, height);
         let noise_map_len = cell_map_len(width, height);
 
@@ -710,6 +715,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 BufferArg::from_raw_parts(noise_map, noise_map_len),
                 BufferArg::from_raw_parts(profile_buf, 8),
                 BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
+                BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
                 BufferArg::from_raw_parts(accum.clone(), pixels * total_frames as usize),
                 BufferArg::from_raw_parts(wsum.clone(), pixels * total_frames as usize),
                 BufferArg::from_raw_parts(group_weight, refs),
@@ -735,6 +741,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 SPATIAL_RADIUS,
                 refs_x,
                 0.0f32,
+                false,
                 false,
                 variant,
             );

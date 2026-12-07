@@ -1,7 +1,7 @@
 use super::{Setup, chroma_cross_frame_setup, cross_frame_setup, run_fused_variant, unique_frame};
 use crate::collab::kernels::fused::CollabVariant;
 use crate::tune::SiteCandidate;
-use crate::tune::tests::fixtures::variant_chunk_tests;
+use crate::tune::tests::fixtures::{decaying_grain_table, variant_chunk_tests};
 
 /// One labelled launch the variants are compared on.
 type Case = (&'static str, Setup);
@@ -221,6 +221,57 @@ variant_chunk_tests! {
     [
         every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_first_half => 0,
         every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_second_half => 1,
+    ]
+}
+
+/// The grain level of the walk cases, large enough next to [unique_frame]'s distances to reorder
+/// centre candidates.
+const WALK_GRAIN_LEVEL: f32 = 0.02;
+
+/// Checks the table reorders the baseline's groups, then that every variant agrees with it.
+fn assert_grain_case_agrees(case: Case, variants: &[CollabVariant]) {
+    let (label, mut setup) = case;
+    let corrected = run_fused_variant(&setup, CollabVariant::BASELINE);
+    let table = setup.grain_autocov.take();
+    let plain = run_fused_variant(&setup, CollabVariant::BASELINE);
+
+    assert_ne!(
+        corrected.accum, plain.accum,
+        "{label}: the table changed no group"
+    );
+
+    setup.grain_autocov = table;
+    assert_listed_variants_agree(label, &setup, variants);
+}
+
+fn grain_cross_frame_case() -> Case {
+    let mut setup = cross_frame_setup(64, 64, 2);
+    let table = decaying_grain_table(WALK_GRAIN_LEVEL);
+    setup.grain_autocov = Some(table);
+
+    ("grain cross frame", setup)
+}
+
+fn f16_grain_cross_frame_case() -> Case {
+    let (_, mut setup) = grain_cross_frame_case();
+    setup.f16_search = true;
+
+    ("f16 grain cross frame", setup)
+}
+
+variant_chunk_tests! {
+    assert_grain_case_agrees(grain_cross_frame_case()), 2 chunks,
+    [
+        every_variant_matches_the_baseline_with_grain_matching_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_grain_matching_in_the_second_half => 1,
+    ]
+}
+
+variant_chunk_tests! {
+    assert_grain_case_agrees(f16_grain_cross_frame_case()), 2 chunks,
+    [
+        every_variant_matches_the_baseline_with_grain_matching_and_the_f16_search_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_grain_matching_and_the_f16_search_in_the_second_half => 1,
     ]
 }
 

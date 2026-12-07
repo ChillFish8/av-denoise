@@ -37,6 +37,7 @@ pub fn collab_search<S: Float, N: Size>(
     mv_field: &[i32],
     confidence: &[f32],
     neighbour_slots: &[u32],
+    grain_autocov: &[f32],
     members: &mut [u32],
     centre_slot: u32,
     c_min: f32,
@@ -55,6 +56,7 @@ pub fn collab_search<S: Float, N: Size>(
     #[comptime] k_max: u32,
     #[comptime] spatial_radius: u32,
     #[comptime] refs_x: u32,
+    #[comptime] grain_matching: bool,
     #[comptime] variant: CollabVariant,
 ) {
     let thread_id = UNIT_POS_X;
@@ -71,6 +73,7 @@ pub fn collab_search<S: Float, N: Size>(
         width,
         height,
         channels,
+        grain_matching,
     });
 
     let centre = comptime!(variant.centre);
@@ -131,6 +134,7 @@ pub fn collab_search<S: Float, N: Size>(
         confidence,
         neighbour_slots,
         current.as_slice(),
+        grain_autocov,
         &cursor,
         c_min,
         member_pos.as_mut_slice(),

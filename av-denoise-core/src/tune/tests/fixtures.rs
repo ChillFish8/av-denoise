@@ -10,7 +10,7 @@ use crate::collab::{MAX_K, grid_frames, nan_cell_map, needs_warp_uniform_search}
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer, nlm_noise_buffer};
-use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM};
+use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
 use crate::tune::SiteCandidate;
 use crate::tune::gpu::{zero_words, zeroed_words};
 use crate::tune::sites::{
@@ -384,6 +384,7 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         noise_map_len: cell_map_len(spec.width, spec.height),
         dct_profile,
         kaiser,
+        grain_autocov: zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize),
     };
     let accum_scale = cross_frame_accum_scale(spatial_radius, spec.radius);
     let pool_ratio = if spec.pooled {
@@ -422,6 +423,7 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         refs_x,
         refs_y,
         pooled: spec.pooled,
+        grain_matching: false,
         uniform_walk_only,
     };
     let outputs = CollabOutputs {
@@ -441,6 +443,28 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         outputs,
         search: PhantomData,
     }
+}
+
+/// A grain autocovariance of `level` squared at lag 0 that halves with each step along either axis.
+pub(crate) fn decaying_grain_table(level: f32) -> Vec<f32> {
+    let lag_zero = level * level;
+    let mut table = Vec::with_capacity(GRAIN_AUTOCOV_WORDS as usize);
+
+    for dy in 0..GRAIN_LAGS {
+        for dx in 0..GRAIN_LAGS {
+            let decay = 0.5f32.powi((dx + dy) as i32);
+            table.push(lag_zero * decay);
+        }
+    }
+
+    table
+}
+
+/// Binds [decaying_grain_table] at `level` to `site` and turns grain matching on.
+pub(crate) fn with_grain_matching<S: Float>(site: &mut CollabSite<S>, level: f32) {
+    let table = decaying_grain_table(level);
+    site.inputs.grain_autocov = upload(&site.client, &table);
+    site.shape.grain_matching = true;
 }
 
 /// [collab_site] scoring its candidates from an f16 copy of the ring.

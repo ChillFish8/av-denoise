@@ -16,8 +16,9 @@ use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y};
-use crate::noise::DERIVED_WORDS;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
+use crate::tune::gpu::zeroed_words;
 
 /// Runs [collab_normalise] over a hand-built accumulator and patch-weight map, through `kaiser`.
 fn run_normalise(
@@ -328,6 +329,7 @@ fn run_scatter_stage_windowed(
     let unused_words = [0.0f32];
     let unused_bytes = f32::as_bytes(&unused_words);
     let unused_colour = client.create_from_slice(unused_bytes);
+    let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
     let noise_map = nan_cell_map(&client, width, height);
     let noise_map_len = cell_map_len(width, height);
 
@@ -379,6 +381,7 @@ fn run_scatter_stage_windowed(
             BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(accum.clone(), pixels),
             BufferArg::from_raw_parts(wsum.clone(), pixels),
             BufferArg::from_raw_parts(group_weight, refs),
@@ -404,6 +407,7 @@ fn run_scatter_stage_windowed(
             9u32,
             refs_x,
             0.0f32,
+            false,
             false,
             variant,
         );

@@ -2,6 +2,7 @@ use cubecl::prelude::*;
 
 use super::centre::{SearchRect, pin_self_match};
 use super::distance::{pair_squared_difference, pair_sum_total};
+use super::grain_distance::centre_grain_distance;
 use super::shape::{SearchCursor, SearchShape};
 use crate::collab::PATCH_SIZE;
 use crate::collab::kernels::group::pack_pos_t;
@@ -165,6 +166,7 @@ pub(crate) fn sliding_centre_walk<S: Float, N: Size>(
     search_ring: &[Vector<S, N>],
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -178,6 +180,7 @@ pub(crate) fn sliding_centre_walk<S: Float, N: Size>(
             search_ring,
             current,
             reference,
+            autocov,
             rect,
             cursor,
             best_d,
@@ -190,6 +193,7 @@ pub(crate) fn sliding_centre_walk<S: Float, N: Size>(
             search_ring,
             current,
             reference,
+            autocov,
             rect,
             cursor,
             best_d,
@@ -210,6 +214,7 @@ fn clipped_sliding_walk<S: Float, N: Size>(
     search_ring: &[Vector<S, N>],
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -238,7 +243,8 @@ fn clipped_sliding_walk<S: Float, N: Size>(
 
         while candidate_y <= rect.bottom {
             let scored = window_distance(window.as_slice(), current, reference, cursor.scale, shape);
-            let dist = pin_self_match(scored, true, candidate_x, candidate_y, cursor.rx, cursor.ry);
+            let corrected = centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+            let dist = pin_self_match(corrected, true, candidate_x, candidate_y, cursor.rx, cursor.ry);
 
             let packed = pack_pos_t(candidate_x, candidate_y, 0u32);
             shift_insert8_ordered_cached(
@@ -280,6 +286,7 @@ fn uniform_sliding_walk<S: Float, N: Size>(
     search_ring: &[Vector<S, N>],
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -317,7 +324,9 @@ fn uniform_sliding_walk<S: Float, N: Size>(
                 if plane_any(live_pos) {
                     let candidate_y = u32::min(wanted_y, rect.bottom);
                     let scored = window_distance(window.as_slice(), current, reference, cursor.scale, shape);
-                    let masked = select(live_pos, scored, UNFILLED_DISTANCE);
+                    let corrected =
+                        centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+                    let masked = select(live_pos, corrected, UNFILLED_DISTANCE);
                     let dist =
                         pin_self_match(masked, live_pos, candidate_x, candidate_y, cursor.rx, cursor.ry);
 

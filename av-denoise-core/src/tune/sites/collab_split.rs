@@ -33,7 +33,7 @@ use crate::collab::kernels::fused::{
     collab_filter,
     collab_search,
 };
-use crate::noise::DERIVED_WORDS;
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers};
 use crate::tune::gpu::{bind, read_i32, zero_words, zeroed_words};
@@ -372,6 +372,7 @@ impl<S: Float> CollabSearchSite<S> {
         let mv_field = bind(&inputs.mv_field, inputs.mv_len);
         let confidence = bind(&inputs.confidence, inputs.conf_len);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
+        let grain_autocov = bind(&inputs.grain_autocov, GRAIN_AUTOCOV_WORDS as usize);
         let members = bind(&outputs.members, words);
 
         unsafe {
@@ -385,6 +386,7 @@ impl<S: Float> CollabSearchSite<S> {
                 mv_field,
                 confidence,
                 neighbour_slots,
+                grain_autocov,
                 members,
                 values.centre_slot,
                 values.c_min,
@@ -403,6 +405,7 @@ impl<S: Float> CollabSearchSite<S> {
                 shape.k_max,
                 shape.spatial_radius,
                 shape.refs_x,
+                shape.grain_matching,
                 candidate.0,
             );
         }
@@ -439,8 +442,15 @@ impl VariantSite for CollabFilterSite {
     }
 
     /// The exact compile-time shape, which the bucketed key leaves out.
+    ///
+    /// Grain matching is left out because the filter never reads it.
     fn compile_identity(&self) -> String {
-        format!("{:?}", self.shape)
+        let shape = CollabShape {
+            grain_matching: false,
+            ..self.shape
+        };
+
+        format!("{shape:?}")
     }
 
     fn shape(&self, candidate: FilterCandidate) -> LaunchShape {

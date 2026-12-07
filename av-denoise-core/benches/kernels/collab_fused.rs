@@ -17,7 +17,7 @@ use av_denoise_core::bench_api::tune_sites::{
     CollabValues,
     CollabVariant,
 };
-use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS};
+use av_denoise_core::bench_api::{DerivedValues, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS, NOISE_CHANNELS};
 use av_denoise_core::tune::{DeviceLimits, SiteCandidate, VariantSite, fit_candidates};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -109,6 +109,21 @@ fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
         .collect()
 }
 
+/// A grain autocovariance of `level` squared at lag 0 that halves with each step along either axis.
+fn decaying_grain_table(level: f32) -> Vec<f32> {
+    let lag_zero = level * level;
+    let mut table = Vec::with_capacity(GRAIN_AUTOCOV_WORDS as usize);
+
+    for dy in 0..GRAIN_LAGS {
+        for dx in 0..GRAIN_LAGS {
+            let decay = 0.5f32.powi((dx + dy) as i32);
+            table.push(lag_zero * decay);
+        }
+    }
+
+    table
+}
+
 /// How far apart two neighbouring blocks' vectors sit in the split field, in pixels.
 const SPLIT_MV_SPACING: i32 = 8;
 
@@ -125,6 +140,8 @@ pub struct CollabFusedInput {
     ///
     /// The bench measures the kernel's own cost, and a taper changes none of the work it does.
     pub kaiser: Handle,
+    /// A grain autocovariance at `SIGMA` that halves with each lag step, read only by luma.
+    pub grain_autocov: Handle,
     pub accum: Handle,
     pub wsum: Handle,
     pub group_weight: Handle,
@@ -174,6 +191,7 @@ impl CollabFusedBench {
             noise_map_len: cell_map_len(WIDTH, HEIGHT),
             dct_profile: args.dct_profile.clone(),
             kaiser: args.kaiser.clone(),
+            grain_autocov: args.grain_autocov.clone(),
         };
         let values = CollabValues {
             centre_slot: CENTRE_SLOT,
@@ -203,6 +221,7 @@ impl CollabFusedBench {
             refs_x,
             refs_y,
             pooled: self.pooled,
+            grain_matching: self.channels == 1,
             uniform_walk_only,
         };
         let outputs = CollabOutputs {
@@ -283,6 +302,9 @@ impl Benchmark for CollabFusedBench {
         let kaiser_host = kaiser_window(0.0);
         let kaiser_bytes = f32::as_bytes(&kaiser_host);
         let kaiser = self.client.create_from_slice(kaiser_bytes);
+        let grain_host = decaying_grain_table(SIGMA);
+        let grain_bytes = f32::as_bytes(&grain_host);
+        let grain_autocov = self.client.create_from_slice(grain_bytes);
 
         // One accumulator region per ring slot, the same shape `Nl4dDenoiser` allocates, so the
         // scatter crosses the same address range it does in the pipeline.
@@ -308,6 +330,7 @@ impl Benchmark for CollabFusedBench {
             noise,
             dct_profile,
             kaiser,
+            grain_autocov,
             accum,
             wsum,
             group_weight,

@@ -3,6 +3,7 @@ mod cell_map;
 mod channel_sigma;
 mod colour;
 mod corpus;
+mod grain_distance;
 mod pooled;
 mod recorded;
 mod spectrum;
@@ -26,7 +27,7 @@ use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_scaled_buffer, collab_spectrum_buffer};
-use crate::noise::{DERIVED_WORDS, DerivedValues, SPECTRUM_FACTORS};
+use crate::noise::{DERIVED_WORDS, DerivedValues, GRAIN_AUTOCOV_WORDS, SPECTRUM_FACTORS};
 use crate::tune::SiteCandidate;
 
 /// The spatial search radius most runs use.
@@ -113,6 +114,9 @@ pub(super) struct Setup {
     pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
     /// The cell map the luma threshold reads. `None` launches with no value in any cell.
     pub(super) cell_map: Option<SetupCellMap>,
+    /// The grain autocovariance the luma centre search corrects by. `None` launches with grain
+    /// matching off.
+    pub(super) grain_autocov: Option<Vec<f32>>,
 }
 
 /// The cell map inputs one launch reads.
@@ -171,6 +175,7 @@ impl Setup {
             colour: None,
             spectrum: None,
             cell_map: None,
+            grain_autocov: None,
         }
     }
 
@@ -376,6 +381,7 @@ pub(super) struct Buffers {
     noise_map_len: usize,
     dct_profile: Handle,
     kaiser: Handle,
+    grain_autocov: Handle,
     accum: Handle,
     wsum: Handle,
     group_weight: Handle,
@@ -469,6 +475,17 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let cell_bytes = f32::as_bytes(cells);
     let noise_map = client.create_from_slice(cell_bytes);
 
+    // With grain matching off the kernel never reads the table, so zeros stand in.
+    let zero_table = vec![0.0f32; GRAIN_AUTOCOV_WORDS as usize];
+    let table = setup.grain_autocov.as_ref().unwrap_or(&zero_table);
+    assert_eq!(
+        table.len(),
+        GRAIN_AUTOCOV_WORDS as usize,
+        "one value per lag pair"
+    );
+    let table_bytes = f32::as_bytes(table);
+    let grain_autocov = client.create_from_slice(table_bytes);
+
     Buffers {
         ring,
         search_ring,
@@ -484,6 +501,7 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         noise_map_len: map_len,
         dct_profile,
         kaiser,
+        grain_autocov,
         accum,
         wsum,
         group_weight,
@@ -571,6 +589,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
     let pooled_ratio = setup.pooled.unwrap_or(0.0);
     let colour_scale = setup.colour.as_ref().map_or(0.0, |colour| colour.scale);
     let colour_on = u32::from(setup.colour.is_some());
+    let grain_matching = setup.grain_autocov.is_some();
 
     unsafe {
         let ring_scalar = BufferArg::from_raw_parts(handles.ring.clone(), setup.ring.len());
@@ -591,6 +610,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             BufferArg::from_raw_parts(handles.noise_map.clone(), handles.noise_map_len),
             BufferArg::from_raw_parts(handles.dct_profile.clone(), 8),
             BufferArg::from_raw_parts(handles.kaiser.clone(), PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(handles.grain_autocov.clone(), GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(handles.accum.clone(), handles.accum_len),
             BufferArg::from_raw_parts(handles.wsum.clone(), handles.wsum_len),
             BufferArg::from_raw_parts(handles.group_weight.clone(), handles.refs),
@@ -617,6 +637,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             handles.refs_x,
             pooled_ratio,
             setup.pooled.is_some(),
+            grain_matching,
             variant,
         );
     }

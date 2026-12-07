@@ -21,11 +21,12 @@ use crate::motion::SharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, PrefilterMode, RingView};
-use crate::noise::NoiseConsumer;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour::{ColourFit, ColourSource};
 use crate::noise::scene::SceneReading;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
+use crate::tune::gpu::zeroed_words;
 use crate::tune::{KernelSelector, PipelineProfile, check_plane_size};
 
 /// Which accumulator regions a pass zeroes before scattering.
@@ -106,6 +107,10 @@ pub struct Nl4dDenoiser {
     pub(super) dct_profile_buf: Handle,
     /// The aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
     pub(super) kaiser_buf: Handle,
+    /// The DCT lag weights the grain autocovariance derives from.
+    pub(super) grain_weights_buf: Handle,
+    /// The centre frame's grain autocovariance, rewritten before each luma pass that reads it.
+    pub(super) grain_table_buf: Handle,
     pub(super) luma_map: LumaNoiseMap,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     ///
@@ -306,6 +311,11 @@ impl Nl4dDenoiser {
         let kaiser_bytes = f32::as_bytes(&kaiser_taps);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
 
+        let grain_weights = grain_lag_weights();
+        let grain_weights_bytes = f32::as_bytes(&grain_weights);
+        let grain_weights_buf = client.create_from_slice(grain_weights_bytes);
+        let grain_table_buf = zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize);
+
         // A pinned sigma reads no scene, so the luma threshold follows the pin.
         let reads_scene = front.scene().is_some();
         let luma_map = if luma_filter && reads_scene {
@@ -373,6 +383,8 @@ impl Nl4dDenoiser {
             group_weight,
             dct_profile_buf,
             kaiser_buf,
+            grain_weights_buf,
+            grain_table_buf,
             luma_map,
             accum,
             wsum,

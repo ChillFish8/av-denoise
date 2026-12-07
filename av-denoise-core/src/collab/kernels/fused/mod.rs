@@ -3,6 +3,7 @@ mod cell_map;
 pub(crate) mod centre;
 mod colour;
 pub(crate) mod distance;
+pub(crate) mod grain_distance;
 pub(crate) mod grid;
 pub(crate) mod motion_members;
 pub(crate) mod pooled;
@@ -148,6 +149,11 @@ const _: () = assert!(
 /// same order as the ring.
 /// `batched` scores 8 centre candidates per round of shuffles and inserts them in walk order.
 ///
+/// With `grain_matching` set, every centre-frame candidate distance drops the grain's expected
+/// share under the autocovariance in `grain_autocov`, as
+/// [grain_corrected_distance](crate::collab::kernels::fused::grain_distance::grain_corrected_distance)
+/// computes it. Without it `grain_autocov` is never read.
+///
 /// `search_ring` is an f16 copy of `ring`, with `S` as `half::f16`, that the candidate distances
 /// read when `f16_search` is set. The reference columns always come from `ring`, and the member
 /// stack reads each value as a single float from `ring_scalar`. With `f16_search` unset
@@ -171,6 +177,7 @@ pub fn collab_fused<S: Float, N: Size>(
     noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
+    grain_autocov: &[f32],
     accum: &mut [Atomic<i32>],
     wsum: &mut [Atomic<i32>],
     group_weight: &mut [f32],
@@ -197,6 +204,7 @@ pub fn collab_fused<S: Float, N: Size>(
     #[comptime] refs_x: u32,
     pool_ratio: f32,
     #[comptime] pooled: bool,
+    #[comptime] grain_matching: bool,
     #[comptime] variant: CollabVariant,
 ) {
     let thread_id = UNIT_POS_X;
@@ -213,6 +221,7 @@ pub fn collab_fused<S: Float, N: Size>(
         width,
         height,
         channels,
+        grain_matching,
     });
 
     let transpose_floats = comptime!(groups * TRANSPOSE_REGION_FLOATS);
@@ -280,6 +289,7 @@ pub fn collab_fused<S: Float, N: Size>(
         confidence,
         neighbour_slots,
         current.as_slice(),
+        grain_autocov,
         &cursor,
         c_min,
         member_pos.as_mut_slice(),
@@ -403,6 +413,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
     confidence: &[f32],
     neighbour_slots: &[u32],
     current: &[f32],
+    grain_autocov: &[f32],
     cursor: &SearchCursor,
     c_min: f32,
     member_pos: &mut [u32],
@@ -433,6 +444,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
         search_ring,
         tile,
         current,
+        grain_autocov,
         cursor,
         &mut best_d,
         &mut best_pos,

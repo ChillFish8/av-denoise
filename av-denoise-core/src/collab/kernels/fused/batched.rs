@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 
 use super::centre::{SearchRect, centre_partial, pin_self_match};
+use super::grain_distance::centre_grain_distance;
 use super::shape::{SearchCursor, SearchShape};
 use super::variant::{CollabVariant, Walk};
 use crate::collab::kernels::group::pack_pos_t;
@@ -27,6 +28,7 @@ pub(crate) fn batched_centre_walk<S: Float, N: Size>(
     tile: &Shared<[S]>,
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -78,6 +80,7 @@ pub(crate) fn batched_centre_walk<S: Float, N: Size>(
                 tile,
                 current,
                 reference,
+                autocov,
                 rect,
                 cursor,
                 best_d,
@@ -112,6 +115,7 @@ fn score_batch<S: Float, N: Size>(
     tile: &Shared<[S]>,
     current: &[f32],
     reference: &[Vector<S, Const<2>>],
+    autocov: &[f32],
     rect: &SearchRect,
     cursor: &SearchCursor,
     best_d: &mut f32,
@@ -153,7 +157,8 @@ fn score_batch<S: Float, N: Size>(
     let candidate_x = u32::min(own_x, rect.right);
     let candidate_y = u32::min(own_y, rect.bottom);
     let scored = total * cursor.scale;
-    let masked = select(own_live, scored, UNFILLED_DISTANCE);
+    let corrected = centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+    let masked = select(own_live, corrected, UNFILLED_DISTANCE);
     let dist = pin_self_match(masked, own_live, candidate_x, candidate_y, cursor.rx, cursor.ry);
 
     let packed = pack_pos_t(candidate_x, candidate_y, 0u32);

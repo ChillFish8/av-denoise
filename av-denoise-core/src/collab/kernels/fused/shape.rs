@@ -3,7 +3,8 @@ use cubecl::prelude::*;
 /// The comptime frame and patch shape the collab searches read.
 ///
 /// `f16_search` scores candidates from the f16 search ring. `spatial_radius` is the centre
-/// search's reach around the reference.
+/// search's reach around the reference. `grain_matching` removes the grain's expected share from
+/// each centre-frame distance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SearchShape {
     pub(crate) f16_search: bool,
@@ -11,6 +12,7 @@ pub(crate) struct SearchShape {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) channels: u32,
+    pub(crate) grain_matching: bool,
 }
 
 /// One lane's position in its group's centre search.
