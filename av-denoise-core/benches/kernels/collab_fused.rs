@@ -8,6 +8,7 @@ use av_denoise_core::bench_api::collab::kernels::aggregate::{
 };
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
 use av_denoise_core::bench_api::collab::{grid_frames, nan_cell_map, needs_warp_uniform_search};
+use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
 use av_denoise_core::bench_api::noise_colour::{colour_gain_words, colour_mean_words};
 use av_denoise_core::bench_api::tune_sites::{
     CollabInputs,
@@ -17,7 +18,7 @@ use av_denoise_core::bench_api::tune_sites::{
     CollabValues,
     CollabVariant,
 };
-use av_denoise_core::bench_api::{DerivedValues, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS, NOISE_CHANNELS};
+use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS};
 use av_denoise_core::tune::{DeviceLimits, SiteCandidate, VariantSite, fit_candidates};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -107,21 +108,6 @@ fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
             spread * (2.0 * unit - 1.0)
         })
         .collect()
-}
-
-/// A grain autocovariance of `level` squared at lag 0 that halves with each step along either axis.
-fn decaying_grain_table(level: f32) -> Vec<f32> {
-    let lag_zero = level * level;
-    let mut table = Vec::with_capacity(GRAIN_AUTOCOV_WORDS as usize);
-
-    for dy in 0..GRAIN_LAGS {
-        for dx in 0..GRAIN_LAGS {
-            let decay = 0.5f32.powi((dx + dy) as i32);
-            table.push(lag_zero * decay);
-        }
-    }
-
-    table
 }
 
 /// How far apart two neighbouring blocks' vectors sit in the split field, in pixels.

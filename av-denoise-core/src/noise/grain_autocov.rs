@@ -54,6 +54,7 @@ pub(crate) fn launch_grain_autocov(
     let capacity = history.capacity();
     let history_slot = frame % capacity;
     let records_len = (capacity * READING_WORDS) as usize;
+    let weights_len = GRAIN_AUTOCOV_WORDS as usize;
     let table_len = GRAIN_AUTOCOV_WORDS as usize;
 
     unsafe {
@@ -63,7 +64,7 @@ pub(crate) fn launch_grain_autocov(
             CubeDim::new_1d(GRAIN_AUTOCOV_WORDS),
             bind(history.records(), records_len),
             bind(derived, DERIVED_WORDS as usize),
-            bind(weights, table_len),
+            bind(weights, weights_len),
             bind(table, table_len),
             history_slot,
         );

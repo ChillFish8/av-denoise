@@ -1,7 +1,8 @@
 use super::{Setup, chroma_cross_frame_setup, cross_frame_setup, run_fused_variant, unique_frame};
+use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::kernels::fused::CollabVariant;
 use crate::tune::SiteCandidate;
-use crate::tune::tests::fixtures::{decaying_grain_table, variant_chunk_tests};
+use crate::tune::tests::fixtures::variant_chunk_tests;
 
 /// One labelled launch the variants are compared on.
 type Case = (&'static str, Setup);

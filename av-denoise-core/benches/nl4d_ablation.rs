@@ -15,6 +15,7 @@ use av_denoise_core::bench_api::collab::kernels::aggregate::{
 use av_denoise_core::bench_api::collab::kernels::fused::{CollabVariant, collab_fused};
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
 use av_denoise_core::bench_api::collab::{PATCH_SIZE, grid_frames, nan_cell_map, supports_f16_search};
+use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
 use av_denoise_core::bench_api::{
     BLOCK_X,
     BLOCK_Y,
@@ -111,8 +112,8 @@ struct Rig {
     dct_profile: Handle,
     /// One zero word, bound as the colour gains and means a luma pass never reads.
     zero_colour: Handle,
-    /// A zeroed grain table, bound where the search never reads it.
-    zero_grain: Handle,
+    /// A grain autocovariance at `SIGMA` that halves with each lag step, read by the luma prod rows.
+    grain_table: Handle,
     /// A noise map with no value in any cell, so the kernel keeps its own threshold scale.
     noise_map: Handle,
     noise_map_len: usize,
@@ -198,9 +199,9 @@ impl Rig {
         let zero_colour_host = [0.0f32; 1];
         let zero_colour_bytes = f32::as_bytes(&zero_colour_host);
         let zero_colour = client.create_from_slice(zero_colour_bytes);
-        let zero_grain_host = [0.0f32; GRAIN_AUTOCOV_WORDS as usize];
-        let zero_grain_bytes = f32::as_bytes(&zero_grain_host);
-        let zero_grain = client.create_from_slice(zero_grain_bytes);
+        let grain_host = decaying_grain_table(SIGMA);
+        let grain_bytes = f32::as_bytes(&grain_host);
+        let grain_table = client.create_from_slice(grain_bytes);
         let noise_map = nan_cell_map(&client, geometry.width, geometry.height);
         let noise_map_len = cell_map_len(geometry.width, geometry.height);
         let kaiser_off_host = kaiser_window(0.0);
@@ -221,7 +222,7 @@ impl Rig {
             noise,
             dct_profile,
             zero_colour,
-            zero_grain,
+            grain_table,
             noise_map,
             noise_map_len,
             kaiser_off,
@@ -245,28 +246,40 @@ impl Rig {
     /// Eight references share one 64-lane cube, so the grid is an eighth as wide along x as the
     /// reference grid and the cube is 1D. One row covers matching, filtering and scatter together.
     fn fused(&self) {
-        self.fused_with(&self.kaiser_off, false);
+        self.fused_with(&self.kaiser_off, false, false);
     }
 
     /// [Self::fused] with the aggregation window on.
     fn fused_kaiser(&self) {
-        self.fused_with(&self.kaiser_on, false);
+        self.fused_with(&self.kaiser_on, false, false);
     }
 
     /// The program production launches, with the aggregation window and the pooled threshold on.
+    ///
+    /// Luma also matches with the grain correction, as it does with a reading history.
     fn fused_prod(&self) {
-        self.fused_with(&self.kaiser_on, true);
+        let grain_matching = self.geometry.channels == 1;
+        self.fused_with(&self.kaiser_on, true, grain_matching);
     }
 
     /// [Self::fused_prod] with candidate distances read from the f16 search ring.
     fn fused_prod_f16(&self) {
-        self.fused_launch::<half::f16>(&self.kaiser_on, true, &self.search_ring, self.ring_len, true);
+        let grain_matching = self.geometry.channels == 1;
+        let search_ring = &self.search_ring;
+        self.fused_launch::<half::f16>(
+            &self.kaiser_on,
+            true,
+            search_ring,
+            self.ring_len,
+            true,
+            grain_matching,
+        );
     }
 
     /// The f32 search, with the f32 ring bound as its placeholder search ring.
-    fn fused_with(&self, kaiser: &Handle, pooled: bool) {
+    fn fused_with(&self, kaiser: &Handle, pooled: bool, grain_matching: bool) {
         let placeholder_len = self.geometry.channels as usize;
-        self.fused_launch::<f32>(kaiser, pooled, &self.ring, placeholder_len, false);
+        self.fused_launch::<f32>(kaiser, pooled, &self.ring, placeholder_len, false, grain_matching);
     }
 
     fn fused_launch<S: Float>(
@@ -276,6 +289,7 @@ impl Rig {
         search_ring: &Handle,
         search_len: usize,
         f16_search: bool,
+        grain_matching: bool,
     ) {
         let geometry = self.geometry;
         let refs = ref_count(geometry.width, geometry.height);
@@ -309,7 +323,7 @@ impl Rig {
                 BufferArg::from_raw_parts(self.noise_map.clone(), self.noise_map_len),
                 BufferArg::from_raw_parts(self.dct_profile.clone(), 8),
                 BufferArg::from_raw_parts(kaiser.clone(), PATCH_SIZE as usize),
-                BufferArg::from_raw_parts(self.zero_grain.clone(), GRAIN_AUTOCOV_WORDS as usize),
+                BufferArg::from_raw_parts(self.grain_table.clone(), GRAIN_AUTOCOV_WORDS as usize),
                 BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.group_weight.clone(), refs),
@@ -336,7 +350,7 @@ impl Rig {
                 refs_x,
                 POOL_RATIO,
                 pooled,
-                false,
+                grain_matching,
                 variant,
             );
         }

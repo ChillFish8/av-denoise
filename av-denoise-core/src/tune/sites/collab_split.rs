@@ -251,9 +251,11 @@ impl<S: Float> VariantSite for CollabSearchSite<S> {
 
     fn key(&self) -> SiteKey {
         let shape = &self.shape;
-        let builder = collab_key_builder(COLLAB_SEARCH, shape);
+        let builder = collab_key_builder(COLLAB_SEARCH, shape)
+            .param("f16", u8::from(shape.f16_search))
+            .param("grain", u8::from(shape.grain_matching));
 
-        builder.param("f16", u8::from(shape.f16_search)).build()
+        builder.build()
     }
 
     /// The exact compile-time shape and the search type, which the bucketed key leaves out.

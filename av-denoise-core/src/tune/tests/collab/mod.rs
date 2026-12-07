@@ -2,7 +2,7 @@ mod chunks;
 
 use std::collections::HashSet;
 
-use super::fixtures::{CollabSpec, collab_site, collab_site_f16};
+use super::fixtures::{CollabSpec, collab_site, collab_site_f16, split_sites, with_grain_matching};
 use super::probe::small_device_limits;
 use super::runtime::test_client;
 use crate::collab::geometry::refs_along;
@@ -284,8 +284,28 @@ fn collab_keys_name_every_compiled_value() {
     assert_eq!(
         key.as_str(),
         "collab_fused|w64|h64|ch=1|radius=2|grid=4|blksize=16|step=8|kmax=8|\
-         spatial=9|pooled=0|f16=0"
+         spatial=9|pooled=0|f16=0|grain=0"
     );
+}
+
+#[test]
+fn collab_keys_split_grain_matching() {
+    let client = test_client();
+    let spec = luma_spec();
+    let plain = collab_site(&client, &spec);
+    let mut grain = collab_site(&client, &spec);
+    with_grain_matching(&mut grain, 0.02);
+
+    let (plain_search, _) = split_sites(&plain);
+    let (grain_search, _) = split_sites(&grain);
+
+    let plain_key = plain.key();
+    let grain_key = grain.key();
+    let plain_search_key = plain_search.key();
+    let grain_search_key = grain_search.key();
+
+    assert_ne!(plain_key.as_str(), grain_key.as_str());
+    assert_ne!(plain_search_key.as_str(), grain_search_key.as_str());
 }
 
 /// The baseline launches on any plane width, so only the other variants drop.

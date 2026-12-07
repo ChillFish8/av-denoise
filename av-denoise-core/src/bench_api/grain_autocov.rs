@@ -4,6 +4,7 @@ use cubecl::server::Handle;
 use crate::noise::{
     DerivedValues,
     GRAIN_AUTOCOV_WORDS,
+    GRAIN_LAGS,
     ReadingHistory,
     grain_lag_weights,
     launch_grain_autocov,
@@ -12,6 +13,21 @@ use crate::tune::gpu::zeroed_words;
 
 /// The temporal radius of nl4d's default window, which sizes the bench's history.
 const BENCH_RING_RADIUS: u32 = 2;
+
+/// A grain autocovariance of `level` squared at lag 0 that halves with each step along either axis.
+pub fn decaying_grain_table(level: f32) -> Vec<f32> {
+    let lag_zero = level * level;
+    let mut table = Vec::with_capacity(GRAIN_AUTOCOV_WORDS as usize);
+
+    for dy in 0..GRAIN_LAGS {
+        for dx in 0..GRAIN_LAGS {
+            let decay = 0.5f32.powi((dx + dy) as i32);
+            table.push(lag_zero * decay);
+        }
+    }
+
+    table
+}
 
 /// The buffers one grain autocovariance launch reads and writes.
 pub struct GrainAutocov {

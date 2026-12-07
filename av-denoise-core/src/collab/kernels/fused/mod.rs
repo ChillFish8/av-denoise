@@ -19,6 +19,7 @@ pub(crate) use self::cell_map::cell_map_value;
 use self::cell_map::mapped_luma_scale;
 use self::centre::centre_search;
 use self::colour::{PatchColour, patch_colour, threshold_gains};
+use self::grain_distance::{grain_share_unit, lag_zero_share};
 use self::grid::{grid_fwd, grid_inv};
 use self::motion_members::place_motion_members;
 use self::pooled::pooled_threshold;
@@ -269,6 +270,8 @@ pub fn collab_fused<S: Float, N: Size>(
 
     // The channel scale multiplies the completed 64-pixel distance, not each squared difference.
     let scale = channel_scale(channels);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, shape);
 
     let cursor = SearchCursor {
         rx: ref_x,
@@ -279,6 +282,8 @@ pub fn collab_fused<S: Float, N: Size>(
         sub,
         base,
         scale,
+        grain_unit,
+        grain_zero,
     };
     let mut member_pos = Array::<u32>::new(MAX_K as usize);
     let group_word = search_group(

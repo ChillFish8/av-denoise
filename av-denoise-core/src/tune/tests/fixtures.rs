@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{cross_frame_accum_scale, kaiser_window, weight_scale};
 use crate::collab::kernels::transforms::dct_noise_profile;
@@ -10,7 +11,7 @@ use crate::collab::{MAX_K, grid_frames, nan_cell_map, needs_warp_uniform_search}
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer, nlm_noise_buffer};
-use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
+use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, GRAIN_AUTOCOV_WORDS};
 use crate::tune::SiteCandidate;
 use crate::tune::gpu::{zero_words, zeroed_words};
 use crate::tune::sites::{
@@ -443,21 +444,6 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         outputs,
         search: PhantomData,
     }
-}
-
-/// A grain autocovariance of `level` squared at lag 0 that halves with each step along either axis.
-pub(crate) fn decaying_grain_table(level: f32) -> Vec<f32> {
-    let lag_zero = level * level;
-    let mut table = Vec::with_capacity(GRAIN_AUTOCOV_WORDS as usize);
-
-    for dy in 0..GRAIN_LAGS {
-        for dx in 0..GRAIN_LAGS {
-            let decay = 0.5f32.powi((dx + dy) as i32);
-            table.push(lag_zero * decay);
-        }
-    }
-
-    table
 }
 
 /// Binds [decaying_grain_table] at `level` to `site` and turns grain matching on.

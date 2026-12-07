@@ -130,7 +130,6 @@ pub const SAMPLE_RUN_RHO: u32 = crate::noise::SAMPLE_RUN_RHO;
 pub const TAG_RHO: u32 = crate::noise::TAG_RHO;
 pub const DERIVED_WORDS: u32 = crate::noise::DERIVED_WORDS;
 pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
-pub const GRAIN_LAGS: u32 = crate::noise::GRAIN_LAGS;
 pub const GRAIN_AUTOCOV_WORDS: u32 = crate::noise::GRAIN_AUTOCOV_WORDS;
 
 /// A readback in flight, resolving to one buffer per handle read.

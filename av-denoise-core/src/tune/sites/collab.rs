@@ -391,7 +391,8 @@ impl<S: Float> VariantSite for CollabSite<S> {
         let shape = &self.shape;
         let builder = collab_key_builder(COLLAB_FUSED, shape)
             .param("pooled", u8::from(shape.pooled))
-            .param("f16", u8::from(shape.f16_search));
+            .param("f16", u8::from(shape.f16_search))
+            .param("grain", u8::from(shape.grain_matching));
 
         builder.build()
     }

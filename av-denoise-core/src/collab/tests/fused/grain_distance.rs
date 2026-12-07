@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::collab::kernels::fused::grain_distance::grain_corrected_distance;
+use crate::collab::kernels::fused::grain_distance::{grain_corrected_distance, grain_share_unit};
 use crate::collab::tests::helpers::make_client;
 use crate::nl4d::collab_pass::grain_matching;
 use crate::nlmeans::ChannelMode;
@@ -24,10 +24,13 @@ fn corrected_distances(
     #[comptime] count: u32,
 ) {
     let index = ABSOLUTE_POS_X;
+    let unit = grain_share_unit(scale);
+    let zero_share = unit * autocov[0];
+
     if index < count {
         let dx = lags[(index * 2) as usize];
         let dy = lags[(index * 2 + 1) as usize];
-        output[index as usize] = grain_corrected_distance(distance, dx, dy, autocov, scale);
+        output[index as usize] = grain_corrected_distance(distance, dx, dy, autocov, unit, zero_share);
     }
 }
 

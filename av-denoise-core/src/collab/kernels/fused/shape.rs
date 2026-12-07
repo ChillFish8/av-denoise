@@ -19,7 +19,9 @@ pub(crate) struct SearchShape {
 ///
 /// `(rx, ry)` is the reference's top-left and `(tile_x0, tile_y0)` the cube's centre tile corner.
 /// `sub` is the lane's column in its group and `base` the group's first lane in the plane. `scale`
-/// multiplies every completed distance.
+/// multiplies every completed distance. `grain_unit` and `grain_zero` are the grain terms of
+/// [grain_corrected_distance](crate::collab::kernels::fused::grain_distance::grain_corrected_distance),
+/// read once per reference.
 #[derive(CubeType, Clone, Copy)]
 pub(crate) struct SearchCursor {
     pub(crate) rx: u32,
@@ -30,4 +32,6 @@ pub(crate) struct SearchCursor {
     pub(crate) sub: u32,
     pub(crate) base: u32,
     pub(crate) scale: f32,
+    pub(crate) grain_unit: f32,
+    pub(crate) grain_zero: f32,
 }

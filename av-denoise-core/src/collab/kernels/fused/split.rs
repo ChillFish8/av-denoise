@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 
 use super::colour::patch_colour;
+use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::shape::{SearchCursor, SearchShape};
 use super::tile::load_centre_tile;
 use super::variant::{Centre, CollabVariant, TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
@@ -114,6 +115,8 @@ pub fn collab_search<S: Float, N: Size>(
 
     let current = load_reference_column(ring, ref_x, ref_y, centre_slot, sub, width, height, channels);
     let scale = channel_scale(channels);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, shape);
 
     let cursor = SearchCursor {
         rx: ref_x,
@@ -124,6 +127,8 @@ pub fn collab_search<S: Float, N: Size>(
         sub,
         base,
         scale,
+        grain_unit,
+        grain_zero,
     };
     let mut member_pos = Array::<u32>::new(MAX_K as usize);
     let group_word = search_group(
