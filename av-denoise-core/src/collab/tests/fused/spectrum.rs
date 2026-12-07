@@ -327,7 +327,8 @@ fn centre_patch_acs(ring: &[f32], centre_slot: u32, width: u32, height: u32) -> 
             for row in 0..patch {
                 let row_start = (top + row) * width as usize + left;
                 let row_values = &frame[row_start..row_start + patch];
-                values.extend(row_values.iter().map(|&value| value as f64));
+                let widened = row_values.iter().map(|&value| value as f64);
+                values.extend(widened);
             }
 
             let mean = values.iter().sum::<f64>() / values.len() as f64;

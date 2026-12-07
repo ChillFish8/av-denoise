@@ -465,8 +465,8 @@ fn write_window_state(
 /// against the median of the frames that measured the band.
 ///
 /// Cube 0's threads each take one median between them, then thread 0 writes the state and the
-/// derived values. With a `table_radius` above 0, cube 0 then writes both offset tables. A
-/// `table_radius` of 0 leaves both table bindings untouched.
+/// derived values, along with the centre frame's flat cut. With a `table_radius` above 0, cube 0
+/// then writes both offset tables. A `table_radius` of 0 leaves both table bindings untouched.
 ///
 /// A `scene_sigma` of 0 or more is the luma sigma of the scene reading, which replaces channel 0's
 /// chains in the derived values. A negative one leaves them.
