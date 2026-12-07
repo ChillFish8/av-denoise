@@ -22,6 +22,7 @@ use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
 use crate::noise::reading::{
     READING_BANDS,
+    READING_FLAT_CUT,
     READING_WORDS,
     ReadingRecord,
     SPECTRUM_BANDS,
@@ -350,6 +351,12 @@ impl NoiseState {
         let end = start + SPECTRUM_BANDS as usize;
 
         words[start..end].to_vec()
+    }
+
+    pub(crate) fn read_flat_cut(&self, slot: u32) -> f32 {
+        let words = self.read_reading_words(slot);
+
+        words[READING_FLAT_CUT as usize]
     }
 
     fn read_reading_words(&self, slot: u32) -> Vec<f32> {

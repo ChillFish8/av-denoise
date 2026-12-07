@@ -33,6 +33,7 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     rho: 0.0,
     sigma_scale: 1.0,
     spectrum: [1.0; SPECTRUM_FACTORS as usize],
+    flat_cut: 0.0,
 };
 
 fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {

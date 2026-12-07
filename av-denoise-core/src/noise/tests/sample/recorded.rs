@@ -29,12 +29,12 @@ fn recorded_luma_blocks() -> Vec<BlockSpec> {
 /// The reading words of [recorded_luma_blocks], recorded before each channel had its own checks.
 ///
 /// The fourth word is channel 1's sample flag, which came after the recording and reads 0. So do
-/// the band words at the end, which the reading never writes.
+/// the band and flat cut words at the end, which the reading never writes.
 const RECORDED_LUMA_WORDS: [u32; READING_WORDS as usize] = [
     0x3adaa02c, 0x00000000, 0x3f800000, 0x00000000, 0x3c3c3903, 0x00000000, 0x3c1cd525, 0x00000000,
     0x3e8cd626, 0x3f73ffff, 0x43370000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000,
+    0x00000000, 0x00000000,
 ];
 
 #[test]

@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::derive::{FoldedNoise, TABLE_INPUTS, correlation_factor, write_derived, write_offset_tables};
-use crate::noise::derived::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_SPECTRUM};
+use crate::noise::derived::{DERIVED_FLAT_CUT, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_SPECTRUM};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{
     FOLD_IMMERKAER_FACTOR,
@@ -17,6 +17,7 @@ use crate::noise::fold::{
 use crate::noise::history::NOISE_WINDOW_LEN;
 use crate::noise::reading::{
     READING_BANDS,
+    READING_FLAT_CUT,
     READING_IMMERKAER_LOW,
     READING_RHO,
     READING_SAMPLE_VALID_BASE,
@@ -527,6 +528,10 @@ pub fn noise_window_fold(
                 channels,
                 table_radius,
             );
+
+            let centre_slot = centre % capacity;
+            let flat_cut = records[(centre_slot * READING_WORDS + READING_FLAT_CUT) as usize];
+            derived[DERIVED_FLAT_CUT as usize] = flat_cut;
         }
     }
 

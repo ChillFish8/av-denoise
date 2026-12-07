@@ -27,8 +27,10 @@ pub(crate) const DERIVED_RHO: u32 = DERIVED_INPUT_NOISE_OFFSET + 1;
 pub(crate) const DERIVED_SIGMA_SCALE: u32 = DERIVED_RHO + 1;
 /// The threshold factor of each DCT band, one word per `u+v` from 0 to 14. Word 0 is always 1.
 pub(crate) const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
+/// The centre frame's lower-quartile 8x8 cell AC energy, 0 without a frame spectrum.
+pub(crate) const DERIVED_FLAT_CUT: u32 = DERIVED_SPECTRUM + SPECTRUM_FACTORS;
 /// The `f32` words of the derived buffer.
-pub(crate) const DERIVED_WORDS: u32 = DERIVED_SPECTRUM + SPECTRUM_FACTORS;
+pub(crate) const DERIVED_WORDS: u32 = DERIVED_FLAT_CUT + 1;
 
 const SIGMA_WORDS: usize = NOISE_CHANNELS as usize;
 const SPECTRUM_WORDS: usize = SPECTRUM_FACTORS as usize;
@@ -46,6 +48,7 @@ pub struct DerivedValues {
     pub rho: f32,
     pub sigma_scale: f32,
     pub spectrum: [f32; SPECTRUM_WORDS],
+    pub flat_cut: f32,
 }
 
 impl Default for DerivedValues {
@@ -60,6 +63,7 @@ impl Default for DerivedValues {
             rho: 0.0,
             sigma_scale: 1.0,
             spectrum: [1.0; SPECTRUM_WORDS],
+            flat_cut: 0.0,
         }
     }
 }
@@ -80,6 +84,7 @@ impl DerivedValues {
 
         let spectrum_start = DERIVED_SPECTRUM as usize;
         words[spectrum_start..spectrum_start + SPECTRUM_WORDS].copy_from_slice(&self.spectrum);
+        words[DERIVED_FLAT_CUT as usize] = self.flat_cut;
 
         words
     }
@@ -106,6 +111,7 @@ impl DerivedValues {
             rho: words[DERIVED_RHO as usize],
             sigma_scale: words[DERIVED_SIGMA_SCALE as usize],
             spectrum,
+            flat_cut: words[DERIVED_FLAT_CUT as usize],
         }
     }
 }
@@ -192,6 +198,7 @@ impl DerivedCoefficients {
             rho: snapshot.rho.unwrap_or(0.0),
             sigma_scale: 1.0,
             spectrum: [1.0; SPECTRUM_WORDS],
+            flat_cut: 0.0,
         }
     }
 }

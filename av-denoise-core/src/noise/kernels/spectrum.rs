@@ -3,7 +3,14 @@ use cubecl::prelude::*;
 use super::select::{clear_batch, order_key, resolve_queries, select_result};
 use crate::collab::kernels::plane_ops::transpose8;
 use crate::collab::kernels::transforms::dct8_reg_fwd;
-use crate::noise::reading::{READING_BANDS, READING_WORDS, SPECTRUM_BANDS, SPECTRUM_QUERIES, SPECTRUM_TAGS};
+use crate::noise::reading::{
+    READING_BANDS,
+    READING_FLAT_CUT,
+    READING_WORDS,
+    SPECTRUM_BANDS,
+    SPECTRUM_QUERIES,
+    SPECTRUM_TAGS,
+};
 use crate::noise::select::SELECT_SLOT_WORDS;
 
 /// The side of one spectrum cell in pixels.
@@ -132,11 +139,11 @@ pub fn noise_spectrum_cells(
 }
 
 /// Writes the band rms of the cells at or below the lower quartile of the AC energy into the band
-/// words of `slot`'s reading.
+/// words of `slot`'s reading, and that cut into its flat cut word.
 ///
 /// A band's rms is the root of its mean coefficient square over those cells. Picking the flattest
 /// cells reads white noise at about 0.89 of its sigma. A frame with no whole cell writes 0 into
-/// every band word. The cube takes
+/// every band word and the flat cut. The cube takes
 /// [resolve_cube_threads](crate::noise::select::resolve_cube_threads) threads.
 #[cube(launch_unchecked)]
 #[expect(
@@ -238,5 +245,10 @@ pub fn noise_spectrum_finish(
         let rms = f32::sqrt(energy / divisor);
 
         readings[(slot * READING_WORDS + READING_BANDS + thread) as usize] = rms;
+    }
+
+    if thread == 0 {
+        let cut = select(selecting, threshold, 0.0f32);
+        readings[(slot * READING_WORDS + READING_FLAT_CUT) as usize] = cut;
     }
 }

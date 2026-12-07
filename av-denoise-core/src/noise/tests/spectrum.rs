@@ -154,6 +154,23 @@ fn host_bands(cells: &[CellEnergy], rank: usize) -> Vec<f32> {
         .collect()
 }
 
+fn host_flat_cut(cells: &[CellEnergy], rank: usize) -> f32 {
+    let mut ac: Vec<f64> = cells.iter().map(|cell| cell[0]).collect();
+    ac.sort_by(f64::total_cmp);
+
+    ac[rank] as f32
+}
+
+fn gpu_flat_cut(plane: Plane, frame: &[f32]) -> f32 {
+    let client = test_client();
+    let state = luma_state(&client, plane, true);
+    let ring = upload(&client, frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+
+    state.read_flat_cut(0)
+}
+
 fn quartile_rank(cells: usize) -> usize {
     (cells - 1) / 4
 }
@@ -289,6 +306,55 @@ fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
 
     assert!(!state.has_spectrum());
     assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
+}
+
+#[test]
+fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+    let white = noise_frame(FULL_HD, 7);
+    let mut fine = vec![0.0f32; white.len()];
+    let width = WIDTH as usize;
+    let cells_x = FULL_HD.cells_x();
+
+    for cell_y in 0..FULL_HD.cells_y() {
+        for cell_x in 0..cells_x {
+            let cell = (cell_y * cells_x + cell_x) as u32;
+            let origin = cell_y * CELL * width + cell_x * CELL;
+            write_fine_grain_cell(&mut fine, origin, cell);
+        }
+    }
+
+    for (name, frame) in [("white noise", white), ("fine grain", fine)] {
+        let cells = cell_energies(FULL_HD, &frame, 0);
+        let rank = quartile_rank(cells.len());
+        let expected = host_flat_cut(&cells, rank);
+        let cut = gpu_flat_cut(FULL_HD, &frame);
+
+        assert!(expected > 0.0, "{name} has a host cut");
+        assert!(
+            (cut / expected - 1.0).abs() <= 1.0e-4,
+            "{name} reads {cut}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn the_flat_cut_stays_zero_with_the_frame_spectrum_off() {
+    let client = test_client();
+    let state = luma_state(&client, FULL_HD, false);
+    let frame = noise_frame(FULL_HD, 5);
+    let ring = upload(&client, &frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+
+    assert_eq!(state.read_flat_cut(0), 0.0);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+    let plane = Plane { width: 6, height: 5 };
+    let frame = noise_frame(plane, 17);
+
+    assert_eq!(gpu_flat_cut(plane, &frame), 0.0);
 }
 
 #[test]

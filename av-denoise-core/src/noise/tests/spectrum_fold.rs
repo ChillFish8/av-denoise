@@ -4,7 +4,13 @@ use crate::engine::align::StorageAlign;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
-use crate::noise::reading::{READING_BANDS, READING_SAMPLE_VALID_BASE, READING_WORDS, SPECTRUM_BANDS};
+use crate::noise::reading::{
+    READING_BANDS,
+    READING_FLAT_CUT,
+    READING_SAMPLE_VALID_BASE,
+    READING_WORDS,
+    SPECTRUM_BANDS,
+};
 use crate::noise::spatial::RESULTS_PER_SLOT;
 use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
 use crate::tune::gpu::sync;
@@ -60,6 +66,11 @@ impl BandStream {
 
     /// Records the next stream frame with `rms` in band `BAND` and a sample of channel 0.
     fn push(&mut self, rms: f32) {
+        self.push_with_cut(rms, 0.0);
+    }
+
+    /// Records the next stream frame as [Self::push] does, with `cut` as its flat cut.
+    fn push_with_cut(&mut self, rms: f32, cut: f32) {
         let frame = self.pushed;
         let slot = frame % RING_FRAMES;
         let start = (slot * READING_WORDS) as usize;
@@ -67,6 +78,7 @@ impl BandStream {
         record.fill(0.0);
         record[READING_SAMPLE_VALID_BASE as usize] = 1.0;
         record[(READING_BANDS + BAND - 1) as usize] = rms;
+        record[READING_FLAT_CUT as usize] = cut;
 
         let sums = vec![[0.0f32; RESULTS_PER_SLOT]; RING_FRAMES as usize];
         self.state.set_reading_words_for_test(&self.ring, &sums);
@@ -87,6 +99,12 @@ impl BandStream {
 
     /// The band factors of the window centred on `centre`.
     fn factors(&self, centre: u32) -> Vec<f32> {
+        let derived = self.derived(centre);
+
+        derived.spectrum.to_vec()
+    }
+
+    fn derived(&self, centre: u32) -> DerivedValues {
         let newest = self.pushed - 1;
         let bounds = WindowBounds::around(centre, newest);
         self.state.queue_window_fold(bounds).expect("the window folds");
@@ -94,7 +112,7 @@ impl BandStream {
 
         let snapshot = self.state.snapshot().expect("the snapshot reads back");
 
-        snapshot.derived.spectrum.to_vec()
+        snapshot.derived
     }
 }
 
@@ -204,4 +222,33 @@ fn a_centre_without_a_band_reading_gives_a_unit_factor() {
     let factors = stream.factors(8);
 
     assert!(factors.iter().all(|factor| *factor == 1.0), "{factors:?}");
+}
+
+#[test]
+fn the_fold_carries_the_centre_frames_flat_cut() {
+    let mut stream = BandStream::new(true);
+
+    for frame in 0..WINDOW_FRAMES {
+        let cut = 10.0 + frame as f32;
+        stream.push_with_cut(1.0, cut);
+    }
+
+    for centre in [8, 5, 12] {
+        let derived = stream.derived(centre);
+
+        assert_eq!(derived.flat_cut, 10.0 + centre as f32, "centre {centre}");
+    }
+}
+
+#[test]
+fn derived_values_round_trip_the_flat_cut() {
+    let values = DerivedValues {
+        flat_cut: 2.5,
+        ..DerivedValues::default()
+    };
+
+    let words = values.to_words();
+    let restored = DerivedValues::from_words(&words);
+
+    assert_eq!(restored, values);
 }
