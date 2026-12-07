@@ -49,13 +49,25 @@ use super::transforms::{
 use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, STEP};
 use crate::engine::kernels::read_line;
 use crate::nlmeans::kernels::helpers::channel_scale;
-use crate::noise::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_SPECTRUM, DERIVED_WEIGHT_SCALE};
+use crate::noise::{
+    DERIVED_FLAT_CUT,
+    DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
+    DERIVED_SPECTRUM,
+    DERIVED_WEIGHT_SCALE,
+};
 
 /// The bits of a group word that hold the member count.
 pub const GROUP_SIZE_MASK: u32 = 0xFF;
 
 /// The group word bit set when the group is a volume grid.
 pub const GROUP_USES_GRID: u32 = 0x100;
+
+/// The patch-to-flat-cut AC ratio at and below which a luma band takes its full factor.
+pub(crate) const LOCAL_RAISE_LO: f32 = 1.0;
+
+/// The patch-to-flat-cut AC ratio at and above which a luma band keeps a factor of 1.
+pub(crate) const LOCAL_RAISE_HI: f32 = 3.0;
 
 // The widest neighbour index packed is `2 * radius`, and `pack_pos_t`'s 6-bit `t` field silently
 // corrupts the word at 64 or more.
@@ -609,12 +621,18 @@ pub(crate) fn filter_group(
     // scale is exactly 1 with its input off, which leaves each threshold as it was.
     let mut first_lambda = lambda_ht;
     let mut second_lambda = lambda_ht;
+    let mut raise_weight = 0.0f32;
     if comptime!(channels == 1) {
         let map_value = cell_map_value(noise_map, ref_x, ref_y, width, height);
         let derived_sigma = noise[DERIVED_SIGMA as usize];
         let sigma_scale = noise[DERIVED_SIGMA_SCALE as usize];
         let luma_scale = mapped_luma_scale(map_value, derived_sigma, sigma_scale);
         first_lambda = lambda_ht * luma_scale;
+
+        // Every lane reaches the reductions, so the group stays converged.
+        let patch_ac = reference_patch_ac(ring_scalar, ref_x, ref_y, centre_slot, sub, width, height);
+        let flat_cut = noise[DERIVED_FLAT_CUT as usize];
+        raise_weight = local_raise_weight(patch_ac, flat_cut);
     }
 
     if comptime!(channels > 1) {
@@ -691,8 +709,8 @@ pub(crate) fn filter_group(
 
         let channel_lambda = select(c == 0u32, first_lambda, second_lambda);
         // Lane `sub` holds band `i + sub` at slot `i`, so its factors are the 8 words from band
-        // `sub`. Word 0 is always 1, which keeps the spatial DC at its plain threshold. Chroma reads
-        // no factors.
+        // `sub`, each raised to the patch's raise weight. Word 0 is always 1, which keeps the
+        // spatial DC at its plain threshold. Chroma reads no factors.
         let mut retained_v = 0.0f32;
         if comptime!(pooled) {
             let threshold = channel_lambda * pool_ratio;
@@ -701,7 +719,8 @@ pub(crate) fn filter_group(
                 #[unroll]
                 for i in 0..PATCH_SIZE {
                     let band_index = DERIVED_SPECTRUM + i + sub;
-                    band[i as usize] = noise[band_index as usize];
+                    let factor = noise[band_index as usize];
+                    band[i as usize] = f32::powf(factor, raise_weight);
                 }
 
                 retained_v = pooled_threshold(
@@ -737,7 +756,9 @@ pub(crate) fn filter_group(
                 let factor = dct_profile[i as usize] * prof_sub;
                 let band_index = comptime!(DERIVED_SPECTRUM + i);
                 let slot_lambda = if comptime!(channels == 1) {
-                    channel_lambda * noise[(band_index + sub) as usize]
+                    let band_factor = noise[(band_index + sub) as usize];
+                    let local_factor = f32::powf(band_factor, raise_weight);
+                    channel_lambda * local_factor
                 } else {
                     channel_lambda
                 };
@@ -841,6 +862,58 @@ pub(crate) fn filter_group(
             }
         }
     }
+}
+
+/// The AC energy of the reference patch at `ref_x, ref_y` on the centre frame.
+///
+/// It is the sum of squared deviations from the patch mean. Lane `sub` reads column `sub` and
+/// every lane gets the group's total.
+#[cube]
+fn reference_patch_ac(
+    ring_scalar: &[f32],
+    ref_x: u32,
+    ref_y: u32,
+    centre_slot: u32,
+    sub: u32,
+    #[comptime] width: u32,
+    #[comptime] height: u32,
+) -> f32 {
+    let mut column = Array::<f32>::new(PATCH_SIZE as usize);
+    let mut column_sum = 0.0f32;
+    #[unroll]
+    for r in 0..PATCH_SIZE {
+        let line_index = (centre_slot * height + ref_y + r) * width + ref_x + sub;
+        let value = ring_scalar[line_index as usize];
+        column[r as usize] = value;
+        column_sum += value;
+    }
+
+    let patch_sum = plane_ssd_reduce8(column_sum);
+    let patch_mean = patch_sum / comptime!(PATCH_AREA as f32);
+
+    let mut column_energy = 0.0f32;
+    #[unroll]
+    for r in 0..PATCH_SIZE {
+        let centred = column[r as usize] - patch_mean;
+        column_energy += centred * centred;
+    }
+
+    plane_ssd_reduce8(column_energy)
+}
+
+/// The power a patch raises each luma band factor to.
+///
+/// It is 1 for a patch at or below [LOCAL_RAISE_LO] times the frame's flat cut, and falls linearly
+/// to 0 at [LOCAL_RAISE_HI] times it. A frame with no flat cut gives 0.
+#[cube]
+fn local_raise_weight(patch_ac: f32, flat_cut: f32) -> f32 {
+    let safe_cut = f32::max(flat_cut, 1.0e-20f32);
+    let ratio = patch_ac / safe_cut;
+    let span = comptime!(LOCAL_RAISE_HI - LOCAL_RAISE_LO);
+    let blend = (LOCAL_RAISE_HI - ratio) / span;
+    let weight = f32::clamp(blend, 0.0f32, 1.0f32);
+
+    select(flat_cut > 0.0f32, weight, 0.0f32)
 }
 
 /// The ring slot of the frame a packed member position lies in.

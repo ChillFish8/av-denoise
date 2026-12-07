@@ -13,7 +13,7 @@ type Case = (&'static str, Setup);
 /// [UNFILLED_DISTANCE](crate::collab::kernels::plane_ops::UNFILLED_DISTANCE), which cannot displace
 /// a slot. A difference therefore means a variant let a dead position in or dropped a live one, not
 /// that floating point drifted.
-fn assert_listed_variants_agree(label: &str, setup: &Setup, variants: &[CollabVariant]) {
+pub(super) fn assert_listed_variants_agree(label: &str, setup: &Setup, variants: &[CollabVariant]) {
     let baseline = run_fused_variant(setup, CollabVariant::BASELINE);
     let aggregated = baseline.group_weight.iter().any(|weight| *weight > 0.0);
 

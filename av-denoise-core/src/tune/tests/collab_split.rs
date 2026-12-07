@@ -18,7 +18,7 @@ use crate::tune::sites::{
 };
 use crate::tune::{Fidelity, SiteCandidate, VariantSite};
 
-fn assert_split_matches_fused<S: Float>(client: &Client, fused: &CollabSite<S>, label: &str) {
+pub(crate) fn assert_split_matches_fused<S: Float>(client: &Client, fused: &CollabSite<S>, label: &str) {
     let (search, filter) = split_sites(fused);
 
     let want = fused.scratch_outputs();

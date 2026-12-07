@@ -27,6 +27,7 @@ pub use self::derived::DerivedValues;
 #[cfg(test)]
 pub(crate) use self::derived::SPECTRUM_FACTORS;
 pub(crate) use self::derived::{
+    DERIVED_FLAT_CUT,
     DERIVED_H2_INV_NORM,
     DERIVED_NOISE_OFFSET,
     DERIVED_PILOT_H2_INV_NORM,

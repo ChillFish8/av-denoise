@@ -26,6 +26,7 @@ use cubecl::server::Handle;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::temporal::temporal_stats_slot_view;
 use super::{
+    DERIVED_FLAT_CUT,
     DERIVED_NOISE_OFFSET,
     DERIVED_SIGMA,
     DERIVED_SIGMA_SCALE,
@@ -69,23 +70,24 @@ pub(crate) struct CollabNoise<'a> {
 }
 
 /// A derived buffer holding `noise` in the words the collab filter reads, with every band factor
-/// at 1.
+/// at 1 and a flat cut of 0.
 ///
 /// Every other word, the sigma of each channel past the live ones included, holds its own large
 /// negative value. A kernel that reads the wrong word then thresholds with a nonsense sigma or
 /// scatters a negative weight.
 pub(crate) fn collab_noise_buffer(client: &Client, noise: CollabNoise) -> Handle {
     let unit_spectrum = DerivedValues::default().spectrum;
-    collab_spectrum_buffer(client, noise, &unit_spectrum)
+    collab_spectrum_buffer(client, noise, &unit_spectrum, 0.0)
 }
 
-/// [collab_noise_buffer] with `spectrum` as the band factors.
+/// [collab_noise_buffer] with `spectrum` as the band factors and `flat_cut` as the flat cut.
 pub(crate) fn collab_spectrum_buffer(
     client: &Client,
     noise: CollabNoise,
     spectrum: &[f32; SPECTRUM_FACTORS as usize],
+    flat_cut: f32,
 ) -> Handle {
-    let words = collab_words(noise, spectrum);
+    let words = collab_words(noise, spectrum, flat_cut);
     let bytes = f32::as_bytes(&words);
 
     client.create_from_slice(bytes)
@@ -96,21 +98,23 @@ pub(crate) fn collab_scaled_buffer(
     client: &Client,
     noise: CollabNoise,
     spectrum: &[f32; SPECTRUM_FACTORS as usize],
+    flat_cut: f32,
     sigma_scale: f32,
 ) -> Handle {
-    let mut words = collab_words(noise, spectrum);
+    let mut words = collab_words(noise, spectrum, flat_cut);
     words[DERIVED_SIGMA_SCALE as usize] = sigma_scale;
     let bytes = f32::as_bytes(&words);
 
     client.create_from_slice(bytes)
 }
 
-fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize]) -> Vec<f32> {
+fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize], flat_cut: f32) -> Vec<f32> {
     let mut words = unread_words();
 
     let spectrum_start = DERIVED_SPECTRUM as usize;
     let spectrum_end = spectrum_start + spectrum.len();
     words[spectrum_start..spectrum_end].copy_from_slice(spectrum);
+    words[DERIVED_FLAT_CUT as usize] = flat_cut;
 
     let sigma_start = DERIVED_SIGMA as usize;
     let sigma_end = sigma_start + noise.sigma.len();

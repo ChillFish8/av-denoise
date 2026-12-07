@@ -112,6 +112,8 @@ pub(super) struct Setup {
     pub(super) colour: Option<SetupColour>,
     /// The derived buffer's band factors. `None` launches with every factor at 1.
     pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
+    /// The derived buffer's flat cut. `None` launches with a cut of 0, so no band takes its factor.
+    pub(super) flat_cut: Option<f32>,
     /// The cell map the luma threshold reads. `None` launches with no value in any cell.
     pub(super) cell_map: Option<SetupCellMap>,
     /// The grain autocovariance the luma centre search corrects by. `None` launches with grain
@@ -174,6 +176,7 @@ impl Setup {
             f16_search: false,
             colour: None,
             spectrum: None,
+            flat_cut: None,
             cell_map: None,
             grain_autocov: None,
         }
@@ -416,10 +419,11 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     };
     let unit_spectrum = DerivedValues::default().spectrum;
     let spectrum = setup.spectrum.unwrap_or(unit_spectrum);
+    let flat_cut = setup.flat_cut.unwrap_or(0.0);
     let sigma_scale = setup.cell_map.as_ref().map(|map| map.sigma_scale);
     let noise = match sigma_scale {
-        Some(sigma_scale) => collab_scaled_buffer(&client, noise_values, &spectrum, sigma_scale),
-        None => collab_spectrum_buffer(&client, noise_values, &spectrum),
+        Some(sigma_scale) => collab_scaled_buffer(&client, noise_values, &spectrum, flat_cut, sigma_scale),
+        None => collab_spectrum_buffer(&client, noise_values, &spectrum, flat_cut),
     };
 
     let kaiser = kaiser_window(setup.kaiser_beta);
