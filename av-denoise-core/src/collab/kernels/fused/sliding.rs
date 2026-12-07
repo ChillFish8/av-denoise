@@ -2,7 +2,13 @@ use cubecl::prelude::*;
 
 use super::centre::{SearchRect, pin_self_match};
 use super::distance::{pair_squared_difference, pair_sum_total};
-use super::grain_distance::centre_grain_distance;
+use super::grain_distance::{
+    centre_grain_column,
+    centre_grain_distance,
+    fill_step_rows,
+    step_grain_distance,
+    step_rows_len,
+};
 use super::shape::{SearchCursor, SearchShape};
 use crate::collab::PATCH_SIZE;
 use crate::collab::kernels::group::pack_pos_t;
@@ -299,6 +305,11 @@ fn uniform_sliding_walk<S: Float, N: Size>(
     let mut worst_pos = 0u32;
     let mut window = Array::<Vector<S, N>>::new(PATCH_SIZE as usize);
 
+    // Every column takes the same steps down, so each step's grain row is read once per cube.
+    let rows_len = comptime!(step_rows_len(shape));
+    let mut grain_rows = Shared::<[f32]>::new_slice(rows_len as usize);
+    fill_step_rows(&mut grain_rows, rect.top, rect.bottom, cursor, autocov, shape);
+
     for dx in 0..span {
         let wanted_x = rect.left + dx;
         let column_live = wanted_x <= rect.right;
@@ -316,6 +327,8 @@ fn uniform_sliding_walk<S: Float, N: Size>(
                 shape,
             );
 
+            let grain = centre_grain_column(candidate_x, cursor);
+
             #[unroll]
             for dy in 0..span {
                 let wanted_y = rect.top + dy;
@@ -324,8 +337,7 @@ fn uniform_sliding_walk<S: Float, N: Size>(
                 if plane_any(live_pos) {
                     let candidate_y = u32::min(wanted_y, rect.bottom);
                     let scored = window_distance(window.as_slice(), current, reference, cursor.scale, shape);
-                    let corrected =
-                        centre_grain_distance(scored, candidate_x, candidate_y, cursor, autocov, shape);
+                    let corrected = step_grain_distance(scored, &grain, &grain_rows, cursor, dy, shape);
                     let masked = select(live_pos, corrected, UNFILLED_DISTANCE);
                     let dist =
                         pin_self_match(masked, live_pos, candidate_x, candidate_y, cursor.rx, cursor.ry);
