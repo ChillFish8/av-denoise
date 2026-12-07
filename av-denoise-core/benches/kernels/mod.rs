@@ -14,6 +14,7 @@ pub mod egress;
 pub mod finish;
 pub mod fused_window;
 pub mod grain;
+pub mod grain_autocov;
 pub mod horizontal_sum;
 pub mod horizontal_sum_pair;
 pub mod ingest;

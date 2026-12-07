@@ -6,6 +6,7 @@ mod fold;
 mod fold_frames;
 pub(crate) mod fold_reference;
 pub(crate) mod frames;
+mod grain_autocov;
 mod records;
 mod sample;
 mod select;

@@ -38,6 +38,7 @@ use kernels::grain::{
     GrainReducePartialsBench,
     GrainSaveVectorsBench,
 };
+use kernels::grain_autocov::GrainAutocovBench;
 use kernels::horizontal_sum::HSumBench;
 use kernels::horizontal_sum_pair::HSumPairBench;
 use kernels::ingest::{IngestBench, IngestFormat};
@@ -241,6 +242,10 @@ fn run_all(backend: &str, client: Client) {
     });
 
     run(NoiseSpectrumBench {
+        client: client.clone(),
+    });
+
+    run(GrainAutocovBench {
         client: client.clone(),
     });
 

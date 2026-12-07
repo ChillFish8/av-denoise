@@ -1,6 +1,7 @@
 mod colour;
 mod colour_fit;
 mod derive;
+pub(crate) mod grain_autocov;
 mod history;
 mod sample;
 mod select;

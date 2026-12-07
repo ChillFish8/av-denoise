@@ -3,6 +3,7 @@ mod correlation;
 mod derived;
 mod estimator;
 mod fold;
+mod grain_autocov;
 mod history;
 pub(crate) mod kernels;
 mod reading;
@@ -40,6 +41,12 @@ pub(crate) use self::derived::{
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::estimator::SIGMA_FLOOR;
 pub(crate) use self::fold::{FoldSettings, NoiseSettings};
+pub(crate) use self::grain_autocov::{
+    GRAIN_AUTOCOV_WORDS,
+    GRAIN_LAGS,
+    grain_lag_weights,
+    launch_grain_autocov,
+};
 pub(crate) use self::history::{
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
