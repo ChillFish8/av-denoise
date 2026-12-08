@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 use cubecl::prelude::Client;
 
 use crate::bench_api::Device;
+#[cfg(feature = "vulkan")]
+use crate::gpu::{GpuClient, OpenOptions};
 
 const ACCELERATOR_ENV: &str = "AVD_TEST_ACCELERATOR";
 const DEVICE_ENV: &str = "AVD_TEST_DEVICE";
@@ -33,14 +35,34 @@ pub fn test_client() -> Client {
 /// It is for test processes only. When the process exits, it waits for the device thread to finish
 /// its queued tasks.
 pub fn test_device() -> cubecl::Device {
-    let label = test_device_label();
-    let parsed = Device::from_str(&label);
-    let selector = parsed.unwrap_or_else(|message| panic!("{DEVICE_ENV}={label}: {message}"));
+    let selector = test_selector();
     let accelerator = test_accelerator();
     let device = device_on(accelerator, selector);
     drain_at_exit(&device);
 
     device
+}
+
+/// Opens a GPU client on the device `AVD_TEST_DEVICE` names.
+#[cfg(feature = "vulkan")]
+pub fn test_gpu_client() -> GpuClient {
+    let options = OpenOptions::default();
+    test_gpu_client_with(options)
+}
+
+/// Opens a GPU client with `options` on the device `AVD_TEST_DEVICE` names.
+#[cfg(feature = "vulkan")]
+pub fn test_gpu_client_with(options: OpenOptions) -> GpuClient {
+    let selector = test_selector();
+    let opened = GpuClient::open_with(selector, options);
+    opened.unwrap_or_else(|error| panic!("{DEVICE_ENV}={selector:?}: {error}"))
+}
+
+/// The device selector `AVD_TEST_DEVICE` names, parsed.
+fn test_selector() -> Device {
+    let label = test_device_label();
+    let parsed = Device::from_str(&label);
+    parsed.unwrap_or_else(|message| panic!("{DEVICE_ENV}={label}: {message}"))
 }
 
 /// Waits for the device thread to finish its queued tasks when the process exits.

@@ -1,0 +1,359 @@
+use std::ffi::{CStr, c_char};
+use std::fmt::Display;
+
+use ash::vk;
+
+use crate::bench_api::Device;
+use crate::gpu::{DeviceProperties, GpuError};
+
+/// The subgroup operations every shader module declares.
+const SUBGROUP_OPERATIONS: &[(vk::SubgroupFeatureFlags, &str)] = &[
+    (vk::SubgroupFeatureFlags::BASIC, "subgroup basic"),
+    (vk::SubgroupFeatureFlags::VOTE, "subgroup vote"),
+    (vk::SubgroupFeatureFlags::ARITHMETIC, "subgroup arithmetic"),
+    (vk::SubgroupFeatureFlags::BALLOT, "subgroup ballot"),
+    (vk::SubgroupFeatureFlags::SHUFFLE, "subgroup shuffle"),
+    (
+        vk::SubgroupFeatureFlags::SHUFFLE_RELATIVE,
+        "subgroup shuffle relative",
+    ),
+];
+
+/// A Vulkan instance and the logical device opened on one of its physical devices.
+pub(super) struct VulkanDevice {
+    pub instance: ash::Instance,
+    pub physical: vk::PhysicalDevice,
+    pub device: ash::Device,
+    /// The queue family every queue comes from.
+    pub family: u32,
+    /// Whether `VK_EXT_memory_budget` is enabled.
+    pub memory_budget: bool,
+    pub memory: vk::PhysicalDeviceMemoryProperties,
+    pub properties: DeviceProperties,
+    /// Keeps the Vulkan loader loaded while the instance lives.
+    _entry: ash::Entry,
+}
+
+impl VulkanDevice {
+    /// Opens the device `selector` names, with every feature the shader modules need.
+    pub fn open(selector: Device) -> Result<VulkanDevice, GpuError> {
+        // SAFETY: loading the Vulkan loader runs its initialisation code, which is sound for any
+        // conforming loader. The entry is kept alive for as long as the instance.
+        let loaded = unsafe { ash::Entry::load() };
+        let entry = loaded.map_err(|error| device_error("load Vulkan", error))?;
+        let instance = create_instance(&entry)?;
+
+        let opened = open_on(&instance, selector);
+        match opened {
+            Ok(parts) => Ok(VulkanDevice {
+                instance,
+                physical: parts.physical,
+                device: parts.device,
+                family: parts.family,
+                memory_budget: parts.memory_budget,
+                memory: parts.memory,
+                properties: parts.properties,
+                _entry: entry,
+            }),
+            Err(error) => {
+                // SAFETY: nothing created from the instance outlives this failed open.
+                unsafe { instance.destroy_instance(None) };
+                Err(error)
+            },
+        }
+    }
+}
+
+impl Drop for VulkanDevice {
+    fn drop(&mut self) {
+        // SAFETY: the owner destroys every object made on the device before dropping it, and the
+        // device is the only object made on the instance.
+        unsafe {
+            self.device.destroy_device(None);
+            self.instance.destroy_instance(None);
+        }
+    }
+}
+
+/// The parts of a [VulkanDevice] made on an existing instance.
+struct DeviceParts {
+    physical: vk::PhysicalDevice,
+    device: ash::Device,
+    family: u32,
+    memory_budget: bool,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    properties: DeviceProperties,
+}
+
+fn create_instance(entry: &ash::Entry) -> Result<ash::Instance, GpuError> {
+    let application = vk::ApplicationInfo::default()
+        .application_name(c"av-denoise")
+        .engine_name(c"av-denoise")
+        .api_version(vk::API_VERSION_1_3);
+    let create_info = vk::InstanceCreateInfo::default().application_info(&application);
+
+    // SAFETY: the create info and the application info it points to live across the call.
+    let created = unsafe { entry.create_instance(&create_info, None) };
+    created.map_err(|error| device_error("create a Vulkan instance", error))
+}
+
+fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, GpuError> {
+    let physical = select_physical(instance, selector)?;
+    let support = Support::query(instance, physical)?;
+    support.check()?;
+
+    let family = compute_family(instance, physical)?;
+    let device = create_device(instance, physical, family, support.memory_budget)?;
+
+    // SAFETY: `physical` came from this instance.
+    let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+    let properties = support.device_properties(&memory);
+
+    Ok(DeviceParts {
+        physical,
+        device,
+        family,
+        memory_budget: support.memory_budget,
+        memory,
+        properties,
+    })
+}
+
+/// Picks the physical device `selector` names, in the order Vulkan lists them.
+///
+/// An index counts only devices of its own type, so `discrete:1` is the second discrete GPU. The
+/// default is the first discrete GPU, then integrated, other and virtual ones in turn.
+fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::PhysicalDevice, GpuError> {
+    // SAFETY: the instance is valid for the call.
+    let listed = unsafe { instance.enumerate_physical_devices() };
+    let physicals = listed.map_err(|error| device_error("list devices", error))?;
+
+    let typed: Vec<(vk::PhysicalDevice, vk::PhysicalDeviceType)> = physicals
+        .into_iter()
+        .map(|physical| {
+            // SAFETY: `physical` came from this instance.
+            let properties = unsafe { instance.get_physical_device_properties(physical) };
+            (physical, properties.device_type)
+        })
+        .collect();
+    let nth_of_type = |wanted: vk::PhysicalDeviceType, index: usize| {
+        typed
+            .iter()
+            .filter(|(_, device_type)| *device_type == wanted)
+            .nth(index)
+            .map(|(physical, _)| *physical)
+    };
+
+    let found = match selector {
+        Device::Discrete(index) => nth_of_type(vk::PhysicalDeviceType::DISCRETE_GPU, index),
+        Device::Integrated(index) => nth_of_type(vk::PhysicalDeviceType::INTEGRATED_GPU, index),
+        Device::Default => {
+            let preference = [
+                vk::PhysicalDeviceType::DISCRETE_GPU,
+                vk::PhysicalDeviceType::INTEGRATED_GPU,
+                vk::PhysicalDeviceType::OTHER,
+                vk::PhysicalDeviceType::VIRTUAL_GPU,
+            ];
+            preference
+                .into_iter()
+                .find_map(|device_type| nth_of_type(device_type, 0))
+        },
+        Device::Virtual(_) | Device::Cpu => {
+            let message =
+                format!("{selector:?} is not supported, expected default, discrete[:N] or integrated[:N]");
+            return Err(GpuError::Device(message));
+        },
+    };
+
+    let Some(physical) = found else {
+        let count = typed.len();
+        let message = format!("no Vulkan device matches {selector:?}, {count} listed");
+        return Err(GpuError::Device(message));
+    };
+
+    Ok(physical)
+}
+
+/// What a physical device reports about the features the shader modules need.
+struct Support {
+    name: String,
+    properties: vk::PhysicalDeviceProperties,
+    subgroup_size: u32,
+    subgroup_stages: vk::ShaderStageFlags,
+    subgroup_operations: vk::SubgroupFeatureFlags,
+    storage_buffer_16bit: bool,
+    shader_float16: bool,
+    memory_model: bool,
+    memory_model_device_scope: bool,
+    timeline_semaphore: bool,
+    memory_budget: bool,
+}
+
+impl Support {
+    fn query(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Support, GpuError> {
+        let mut vulkan11_properties = vk::PhysicalDeviceVulkan11Properties::default();
+        let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut vulkan11_properties);
+        // SAFETY: `physical` came from this instance and the chain outlives the call.
+        unsafe { instance.get_physical_device_properties2(physical, &mut properties2) };
+        let properties = properties2.properties;
+
+        let mut vulkan11_features = vk::PhysicalDeviceVulkan11Features::default();
+        let mut vulkan12_features = vk::PhysicalDeviceVulkan12Features::default();
+        let mut features2 = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut vulkan11_features)
+            .push_next(&mut vulkan12_features);
+        // SAFETY: `physical` came from this instance and the chain outlives the call.
+        unsafe { instance.get_physical_device_features2(physical, &mut features2) };
+
+        // SAFETY: `physical` came from this instance.
+        let listed = unsafe { instance.enumerate_device_extension_properties(physical) };
+        let extensions = listed.map_err(|error| device_error("list extensions", error))?;
+        let memory_budget = extensions.iter().any(|extension| {
+            let name = extension.extension_name_as_c_str();
+            name == Ok(ash::ext::memory_budget::NAME)
+        });
+
+        let raw_name = properties.device_name_as_c_str();
+        let name = raw_name.map(CStr::to_string_lossy).unwrap_or_default();
+
+        Ok(Support {
+            name: name.into_owned(),
+            properties,
+            subgroup_size: vulkan11_properties.subgroup_size,
+            subgroup_stages: vulkan11_properties.subgroup_supported_stages,
+            subgroup_operations: vulkan11_properties.subgroup_supported_operations,
+            storage_buffer_16bit: vulkan11_features.storage_buffer16_bit_access == vk::TRUE,
+            shader_float16: vulkan12_features.shader_float16 == vk::TRUE,
+            memory_model: vulkan12_features.vulkan_memory_model == vk::TRUE,
+            memory_model_device_scope: vulkan12_features.vulkan_memory_model_device_scope == vk::TRUE,
+            timeline_semaphore: vulkan12_features.timeline_semaphore == vk::TRUE,
+            memory_budget,
+        })
+    }
+
+    /// Fails with every requirement the device lacks.
+    fn check(&self) -> Result<(), GpuError> {
+        let mut missing = Vec::new();
+
+        let api_version = self.properties.api_version;
+        let major = vk::api_version_major(api_version);
+        let minor = vk::api_version_minor(api_version);
+        if (major, minor) < (1, 3) {
+            let requirement = format!("Vulkan 1.3 (it has {major}.{minor})");
+            missing.push(requirement);
+        }
+
+        let features = [
+            (self.shader_float16, "shaderFloat16"),
+            (self.storage_buffer_16bit, "storageBuffer16BitAccess"),
+            (self.memory_model, "vulkanMemoryModel"),
+            (self.memory_model_device_scope, "vulkanMemoryModelDeviceScope"),
+            (self.timeline_semaphore, "timelineSemaphore"),
+        ];
+        for (supported, name) in features {
+            if !supported {
+                let requirement = name.to_string();
+                missing.push(requirement);
+            }
+        }
+
+        if !self.subgroup_stages.contains(vk::ShaderStageFlags::COMPUTE) {
+            let requirement = "subgroup operations in compute shaders".to_string();
+            missing.push(requirement);
+        }
+
+        for (operation, name) in SUBGROUP_OPERATIONS {
+            if !self.subgroup_operations.contains(*operation) {
+                let requirement = name.to_string();
+                missing.push(requirement);
+            }
+        }
+
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let listed = missing.join(", ");
+        let message = format!("`{}` lacks {listed}", self.name);
+        Err(GpuError::Device(message))
+    }
+
+    fn device_properties(&self, memory: &vk::PhysicalDeviceMemoryProperties) -> DeviceProperties {
+        let host_mapped = vk::MemoryPropertyFlags::DEVICE_LOCAL
+            | vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let host_mapped_device_memory = memory
+            .memory_types_as_slice()
+            .iter()
+            .any(|memory_type| memory_type.property_flags.contains(host_mapped));
+
+        DeviceProperties {
+            name: self.name.clone(),
+            vendor_id: self.properties.vendor_id,
+            device_id: self.properties.device_id,
+            driver_version: self.properties.driver_version,
+            subgroup_size: self.subgroup_size,
+            supports_f16: self.shader_float16,
+            max_workgroups: self.properties.limits.max_compute_work_group_count,
+            host_mapped_device_memory,
+        }
+    }
+}
+
+/// The first queue family with compute support.
+fn compute_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<u32, GpuError> {
+    // SAFETY: `physical` came from this instance.
+    let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+    let position = families
+        .iter()
+        .position(|family| family.queue_flags.contains(vk::QueueFlags::COMPUTE));
+
+    let Some(index) = position else {
+        let message = "the device has no compute queue".to_string();
+        return Err(GpuError::Device(message));
+    };
+
+    Ok(index as u32)
+}
+
+fn create_device(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    family: u32,
+    memory_budget: bool,
+) -> Result<ash::Device, GpuError> {
+    let priorities = [1.0];
+    let queue_info = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(family)
+        .queue_priorities(&priorities);
+    let queue_infos = [queue_info];
+
+    let mut extensions: Vec<*const c_char> = Vec::new();
+    if memory_budget {
+        let memory_budget_name = ash::ext::memory_budget::NAME.as_ptr();
+        extensions.push(memory_budget_name);
+    }
+
+    let mut vulkan11_features =
+        vk::PhysicalDeviceVulkan11Features::default().storage_buffer16_bit_access(true);
+    let mut vulkan12_features = vk::PhysicalDeviceVulkan12Features::default()
+        .shader_float16(true)
+        .vulkan_memory_model(true)
+        .vulkan_memory_model_device_scope(true)
+        .timeline_semaphore(true);
+    let create_info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queue_infos)
+        .enabled_extension_names(&extensions)
+        .push_next(&mut vulkan11_features)
+        .push_next(&mut vulkan12_features);
+
+    // SAFETY: every feature and extension enabled here was checked as supported, and the create
+    // info chain outlives the call.
+    let created = unsafe { instance.create_device(physical, &create_info, None) };
+    created.map_err(|error| device_error("create the device", error))
+}
+
+fn device_error(action: &str, error: impl Display) -> GpuError {
+    let message = format!("cannot {action}, {error}");
+    GpuError::Device(message)
+}

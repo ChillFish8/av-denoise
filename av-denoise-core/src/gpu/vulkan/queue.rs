@@ -1,0 +1,285 @@
+use std::collections::VecDeque;
+
+use ash::vk;
+
+use crate::gpu::GpuError;
+
+/// Commands recorded before the open command buffer is submitted.
+const COMMANDS_PER_SUBMIT: u32 = 256;
+
+/// The kind of work a submission carries.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(super) enum QueueRole {
+    Compute,
+    Upload,
+    Readback,
+}
+
+/// The device's queues, the role each serves, and the timeline semaphore every submission signals.
+///
+/// Every role maps to the one compute queue.
+pub(super) struct QueueSet {
+    family: u32,
+    queues: Vec<vk::Queue>,
+    timeline: vk::Semaphore,
+}
+
+impl QueueSet {
+    pub fn new(device: &ash::Device, family: u32) -> Result<QueueSet, GpuError> {
+        // SAFETY: the device was created with one queue in `family`.
+        let compute = unsafe { device.get_device_queue(family, 0) };
+
+        let mut timeline_info = vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let create_info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline_info);
+        // SAFETY: timeline semaphores are enabled, and the create info chain outlives the call.
+        let created = unsafe { device.create_semaphore(&create_info, None) };
+        let timeline = created.map_err(|error| backend_error("create the timeline semaphore", error))?;
+
+        Ok(QueueSet {
+            family,
+            queues: vec![compute],
+            timeline,
+        })
+    }
+
+    /// The index of the queue `role` submits to.
+    pub fn lane(&self, role: QueueRole) -> usize {
+        match role {
+            QueueRole::Compute | QueueRole::Upload | QueueRole::Readback => 0,
+        }
+    }
+
+    pub fn queues(&self) -> &[vk::Queue] {
+        &self.queues
+    }
+
+    pub fn family(&self) -> u32 {
+        self.family
+    }
+
+    /// The highest timeline value the GPU has finished.
+    pub fn completed(&self, device: &ash::Device) -> Result<u64, GpuError> {
+        // SAFETY: the semaphore is a live timeline semaphore on this device.
+        let counter = unsafe { device.get_semaphore_counter_value(self.timeline) };
+        counter.map_err(|error| backend_error("read the timeline semaphore", error))
+    }
+
+    /// Blocks until the GPU finishes the submission that signals `value`.
+    ///
+    /// `value` must already be submitted.
+    pub fn wait(&self, device: &ash::Device, value: u64) -> Result<(), GpuError> {
+        let semaphores = [self.timeline];
+        let values = [value];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+
+        // SAFETY: the semaphore is live, and every value waited on is already submitted, so the
+        // wait ends unless the device is lost.
+        let waited = unsafe { device.wait_semaphores(&wait_info, u64::MAX) };
+        waited.map_err(|error| backend_error("wait for the GPU", error))
+    }
+
+    /// Submits `command_buffer` to `queue`, signalling `value` when it finishes.
+    ///
+    /// The caller holds the lock that guards every submission.
+    fn submit(
+        &self,
+        device: &ash::Device,
+        queue: vk::Queue,
+        command_buffer: vk::CommandBuffer,
+        value: u64,
+    ) -> Result<(), GpuError> {
+        let command_buffers = [command_buffer];
+        let semaphores = [self.timeline];
+        let values = [value];
+        let mut timeline_info = vk::TimelineSemaphoreSubmitInfo::default().signal_semaphore_values(&values);
+        let submit_info = vk::SubmitInfo::default()
+            .command_buffers(&command_buffers)
+            .signal_semaphores(&semaphores)
+            .push_next(&mut timeline_info);
+
+        // SAFETY: the command buffer is fully recorded, the caller serialises access to the
+        // queue, and `value` is higher than every value signalled before.
+        let submitted = unsafe { device.queue_submit(queue, &[submit_info], vk::Fence::null()) };
+        submitted.map_err(|error| backend_error("submit work", error))
+    }
+
+    /// Destroys the semaphore. The device must be idle.
+    pub fn destroy(&self, device: &ash::Device) {
+        // SAFETY: the device is idle, so no submission still uses the semaphore.
+        unsafe { device.destroy_semaphore(self.timeline, None) };
+    }
+}
+
+/// Records commands for one queue into an open command buffer.
+///
+/// A memory barrier comes before every command, so each command sees the writes of every command
+/// submitted before it.
+pub(super) struct Recorder {
+    queue: vk::Queue,
+    pool: vk::CommandPool,
+    open: Option<vk::CommandBuffer>,
+    commands: u32,
+    /// Submitted command buffers and the timeline value each signals, oldest first.
+    in_flight: VecDeque<(vk::CommandBuffer, u64)>,
+}
+
+impl Recorder {
+    pub fn new(device: &ash::Device, queues: &QueueSet, queue: vk::Queue) -> Result<Recorder, GpuError> {
+        let create_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(queues.family())
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        // SAFETY: the create info is valid for this device.
+        let created = unsafe { device.create_command_pool(&create_info, None) };
+        let pool = created.map_err(|error| backend_error("create a command pool", error))?;
+
+        Ok(Recorder {
+            queue,
+            pool,
+            open: None,
+            commands: 0,
+            in_flight: VecDeque::new(),
+        })
+    }
+
+    pub fn has_commands(&self) -> bool {
+        self.commands > 0
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.commands >= COMMANDS_PER_SUBMIT
+    }
+
+    /// Opens a command buffer if none is, and records the barrier that comes before a command.
+    ///
+    /// The returned command buffer takes exactly one command, then [Recorder::finish_command].
+    pub fn begin_command(
+        &mut self,
+        device: &ash::Device,
+        queues: &QueueSet,
+    ) -> Result<vk::CommandBuffer, GpuError> {
+        let command_buffer = match self.open {
+            Some(open) => open,
+            None => self.open_command_buffer(device, queues)?,
+        };
+
+        let barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::TRANSFER_READ
+                    | vk::AccessFlags::TRANSFER_WRITE,
+            );
+        let stages = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+
+        // SAFETY: the command buffer is in the recording state and only used under the lock.
+        unsafe {
+            device.cmd_pipeline_barrier(
+                command_buffer,
+                stages,
+                stages,
+                vk::DependencyFlags::empty(),
+                &[barrier],
+                &[],
+                &[],
+            );
+        }
+
+        Ok(command_buffer)
+    }
+
+    pub fn finish_command(&mut self) {
+        self.commands += 1;
+    }
+
+    /// Submits the open command buffer, signalling `value`.
+    ///
+    /// Returns false when there was nothing to submit.
+    pub fn submit(&mut self, device: &ash::Device, queues: &QueueSet, value: u64) -> Result<bool, GpuError> {
+        let Some(command_buffer) = self.open.take() else {
+            return Ok(false);
+        };
+        self.commands = 0;
+
+        // SAFETY: the command buffer is in the recording state.
+        let ended = unsafe { device.end_command_buffer(command_buffer) };
+        ended.map_err(|error| backend_error("end a command buffer", error))?;
+
+        queues.submit(device, self.queue, command_buffer, value)?;
+        self.in_flight.push_back((command_buffer, value));
+
+        Ok(true)
+    }
+
+    /// Opens a command buffer, reusing one the GPU has finished with when there is one.
+    fn open_command_buffer(
+        &mut self,
+        device: &ash::Device,
+        queues: &QueueSet,
+    ) -> Result<vk::CommandBuffer, GpuError> {
+        let finished = self.take_finished(device, queues)?;
+
+        let command_buffer = if let Some(finished) = finished {
+            // SAFETY: the GPU has finished the submission that used this command buffer.
+            let reset =
+                unsafe { device.reset_command_buffer(finished, vk::CommandBufferResetFlags::empty()) };
+            reset.map_err(|error| backend_error("reset a command buffer", error))?;
+            finished
+        } else {
+            let allocate_info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            // SAFETY: the pool is live and only used under the lock.
+            let allocated = unsafe { device.allocate_command_buffers(&allocate_info) };
+            let mut allocated =
+                allocated.map_err(|error| backend_error("allocate a command buffer", error))?;
+            allocated.remove(0)
+        };
+
+        let begin_info =
+            vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: the command buffer is in the initial state.
+        let begun = unsafe { device.begin_command_buffer(command_buffer, &begin_info) };
+        begun.map_err(|error| backend_error("begin a command buffer", error))?;
+
+        self.open = Some(command_buffer);
+        Ok(command_buffer)
+    }
+
+    /// Takes the oldest submitted command buffer if the GPU has finished it.
+    fn take_finished(
+        &mut self,
+        device: &ash::Device,
+        queues: &QueueSet,
+    ) -> Result<Option<vk::CommandBuffer>, GpuError> {
+        let Some((command_buffer, value)) = self.in_flight.front().copied() else {
+            return Ok(None);
+        };
+
+        let completed = queues.completed(device)?;
+        if value > completed {
+            return Ok(None);
+        }
+
+        self.in_flight.pop_front();
+        Ok(Some(command_buffer))
+    }
+
+    /// Destroys the pool and every command buffer in it. The device must be idle.
+    pub fn destroy(&mut self, device: &ash::Device) {
+        // SAFETY: the device is idle, so no submission still uses the pool's command buffers.
+        unsafe { device.destroy_command_pool(self.pool, None) };
+        self.open = None;
+        self.in_flight.clear();
+    }
+}
+
+pub(super) fn backend_error(action: &str, error: vk::Result) -> GpuError {
+    let message = format!("cannot {action}, {error}");
+    GpuError::Backend(message)
+}
