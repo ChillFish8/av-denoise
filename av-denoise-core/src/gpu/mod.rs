@@ -8,6 +8,8 @@ mod launch;
 mod shader_index;
 mod shaders;
 #[cfg(feature = "vulkan")]
+mod timing;
+#[cfg(feature = "vulkan")]
 mod vulkan;
 
 #[cfg(test)]

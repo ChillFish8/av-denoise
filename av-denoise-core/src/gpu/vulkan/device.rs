@@ -35,6 +35,10 @@ pub(super) struct VulkanDevice {
     /// The device's `maxPushConstantsSize`.
     pub max_push_bytes: u32,
     pub push_descriptor: ash::khr::push_descriptor::Device,
+    /// Nanoseconds per timestamp tick.
+    pub timestamp_period: f32,
+    /// The bits a timestamp on the compute queue carries. Zero means the queue has no timestamps.
+    pub timestamp_valid_bits: u32,
     /// Keeps the Vulkan loader loaded while the instance lives.
     _entry: ash::Entry,
 }
@@ -61,6 +65,8 @@ impl VulkanDevice {
                 pipeline_cache_uuid: parts.pipeline_cache_uuid,
                 max_push_bytes: parts.max_push_bytes,
                 push_descriptor: parts.push_descriptor,
+                timestamp_period: parts.timestamp_period,
+                timestamp_valid_bits: parts.timestamp_valid_bits,
                 _entry: entry,
             }),
             Err(error) => {
@@ -94,6 +100,8 @@ struct DeviceParts {
     pipeline_cache_uuid: [u8; vk::UUID_SIZE],
     max_push_bytes: u32,
     push_descriptor: ash::khr::push_descriptor::Device,
+    timestamp_period: f32,
+    timestamp_valid_bits: u32,
 }
 
 fn create_instance(entry: &ash::Entry) -> Result<ash::Instance, GpuError> {
@@ -114,6 +122,7 @@ fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, Gp
     support.check()?;
 
     let family = compute_family(instance, physical)?;
+    let timestamp_valid_bits = timestamp_valid_bits(instance, physical, family);
     let device = create_device(instance, physical, family, support.memory_budget)?;
 
     // SAFETY: `physical` came from this instance.
@@ -131,6 +140,8 @@ fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, Gp
         pipeline_cache_uuid: support.properties.pipeline_cache_uuid,
         max_push_bytes: support.properties.limits.max_push_constants_size,
         push_descriptor,
+        timestamp_period: support.properties.limits.timestamp_period,
+        timestamp_valid_bits,
     })
 }
 
@@ -336,6 +347,15 @@ fn compute_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Res
     };
 
     Ok(index as u32)
+}
+
+/// The bits a timestamp written on a queue of `family` carries.
+fn timestamp_valid_bits(instance: &ash::Instance, physical: vk::PhysicalDevice, family: u32) -> u32 {
+    // SAFETY: `physical` came from this instance.
+    let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+    families
+        .get(family as usize)
+        .map_or(0, |properties| properties.timestamp_valid_bits)
 }
 
 fn create_device(

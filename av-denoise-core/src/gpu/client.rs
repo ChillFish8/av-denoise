@@ -58,11 +58,11 @@ pub enum Placement {
 /// to their buffer before returning.
 #[derive(Clone)]
 pub struct GpuClient {
-    backend: Arc<Backend>,
+    pub(super) backend: Arc<Backend>,
 }
 
 /// The GPU API a client drives.
-enum Backend {
+pub(super) enum Backend {
     #[cfg(feature = "vulkan")]
     Vulkan(VulkanBackend),
 }

@@ -14,4 +14,6 @@ mod memory;
 mod pipeline_cache;
 mod shaders;
 #[cfg(feature = "vulkan")]
+mod timing;
+#[cfg(feature = "vulkan")]
 mod transfer;

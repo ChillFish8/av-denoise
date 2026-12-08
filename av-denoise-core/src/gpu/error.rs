@@ -27,6 +27,10 @@ pub enum GpuError {
         bytes: u32,
         limit: u32,
     },
+    #[error("the device cannot time GPU work")]
+    TimestampsUnsupported,
+    #[error("cannot profile inside another profile on the same thread")]
+    NestedProfile,
     #[error("backend error, {0}")]
     Backend(String),
 }

@@ -3,6 +3,7 @@ mod memory;
 mod pipeline;
 mod pipeline_cache;
 mod queue;
+mod timestamps;
 mod transfer;
 
 use std::mem::ManuallyDrop;
@@ -30,6 +31,9 @@ pub(crate) use self::pipeline_cache::{
     unseal,
 };
 use self::queue::{QueueRole, QueueSet, Recorder};
+use self::timestamps::Timestamps;
+#[cfg(test)]
+pub(crate) use self::timestamps::elapsed_between;
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{Ring, Slot, record_copy, record_host_read_barrier};
@@ -89,6 +93,7 @@ struct Core {
     staging: Ring,
     readback: Ring,
     pipelines: Pipelines,
+    timestamps: Timestamps,
     state: Mutex<State>,
 }
 
@@ -172,6 +177,7 @@ impl VulkanBackend {
             staging: Ring::new(),
             readback: Ring::new(),
             pipelines,
+            timestamps: Timestamps::new(),
             state: Mutex::new(state),
         };
 
@@ -647,6 +653,7 @@ impl Drop for Core {
 
         self.pipelines.save_if_changed(device);
         self.pipelines.destroy(device);
+        self.timestamps.destroy(device);
 
         let state = self.state.get_mut();
         let state = state.unwrap_or_else(PoisonError::into_inner);
