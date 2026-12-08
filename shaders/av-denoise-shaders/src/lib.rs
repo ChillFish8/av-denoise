@@ -5,3 +5,4 @@
 mod helpers;
 
 pub mod engine;
+pub mod tests;

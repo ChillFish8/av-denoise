@@ -22,7 +22,41 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xd1b066c4e5951e21,
+    source_hash: 0xcd70685055ff5804,
 };
 
-pub(crate) const ALL: &[&KernelEntry] = &[&COPY_WORDS];
+pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
+    name: "helper_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::helper_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/helper_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_helper_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/helper_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: 2,
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0xf60e689a632d9295,
+};
+
+pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
+    name: "ingest_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "engine::io::ingest_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/ingest_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "engine_io_ingest_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/ingest_f32.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: 3,
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0x885fc86078da1d25,
+};
+
+pub(crate) const ALL: &[&KernelEntry] = &[&COPY_WORDS, &HELPER_PROBE, &INGEST_F32];

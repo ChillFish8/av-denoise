@@ -50,3 +50,182 @@ kernel void engine_io_copy_words(device _12& _4 [[buffer(0)]], device _12& _5 [[
     }
 }
 
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _15
+{
+    float _m0[1];
+};
+
+constant uint _30 = {};
+
+struct _10
+{
+    uint _m0;
+    float _m1;
+};
+
+struct _16
+{
+    _10 _m0;
+};
+
+constant uint _11 = AVD_SPEC_0;
+constant uint _12 = AVD_SPEC_1;
+constant uint _13 = AVD_SPEC_2;
+
+kernel void engine_io_ingest_f32(device _15& _4 [[buffer(0)]], device _15& _5 [[buffer(1)]], device _15& _6 [[buffer(2)]], constant _16& _3 [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    bool _47;
+    uint _43;
+    uint _42 = gl_GlobalInvocationID.x;
+    for (;;)
+    {
+        _47 = _42 < _11;
+        if (_47)
+        {
+            uint _54 = _3._m0._m0 + (_42 * _12);
+            _6._m0[_54] = _4._m0[_42] + _3._m0._m1;
+            if (_12 > 1u)
+            {
+                _6._m0[_54 + 1u] = _5._m0[_42] + _3._m0._m1;
+            }
+            else
+            {
+            }
+            _43 = _42 + _13;
+        }
+        else
+        {
+            _43 = _30;
+        }
+        if (_47)
+        {
+            _42 = _43;
+            continue;
+        }
+        else
+        {
+            break;
+        }
+    }
+}
+
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+#include <metal_atomic>
+
+using namespace metal;
+
+template<typename T>
+inline T spvSubgroupShuffleXor(T value, ushort mask)
+{
+    return simd_shuffle_xor(value, mask);
+}
+
+template<>
+inline bool spvSubgroupShuffleXor(bool value, ushort mask)
+{
+    return !!simd_shuffle_xor((ushort)value, mask);
+}
+
+template<uint N>
+inline vec<bool, N> spvSubgroupShuffleXor(vec<bool, N> value, ushort mask)
+{
+    return (vec<bool, N>)simd_shuffle_xor((vec<ushort, N>)value, mask);
+}
+
+struct _15
+{
+    uint _m0;
+    uint _m1;
+};
+
+struct _16
+{
+    _15 _m0;
+};
+
+struct _18
+{
+    float _m0[1];
+};
+
+struct _20
+{
+    uint _m0[1];
+};
+
+kernel void tests_probe_helper_probe(device _18& _6 [[buffer(0)]], device _20& _7 [[buffer(1)]], constant _16& _5 [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]], uint gl_SubgroupInvocationID [[thread_index_in_simdgroup]])
+{
+    if (gl_GlobalInvocationID.x >= _5._m0._m1)
+    {
+    }
+    else
+    {
+        if (_5._m0._m0 == 0u)
+        {
+            _7._m0[gl_GlobalInvocationID.x] = as_type<uint>(fast::min(fast::max(_6._m0[gl_GlobalInvocationID.x], 0.0), 1.0));
+        }
+        else
+        {
+            if (_5._m0._m0 == 1u)
+            {
+                _7._m0[gl_GlobalInvocationID.x] = uint(int(_6._m0[gl_GlobalInvocationID.x]));
+            }
+            else
+            {
+                if (_5._m0._m0 == 2u)
+                {
+                    _7._m0[gl_GlobalInvocationID.x] = uint(_6._m0[gl_GlobalInvocationID.x]);
+                }
+                else
+                {
+                    if (_5._m0._m0 == 3u)
+                    {
+                        uint _96 = gl_GlobalInvocationID.x * 3u;
+                        _7._m0[gl_GlobalInvocationID.x] = as_type<uint>(float(fma(half(_6._m0[_96]), half(_6._m0[_96 + 1u]), half(_6._m0[_96 + 2u]))));
+                    }
+                    else
+                    {
+                        if (_5._m0._m0 == 4u)
+                        {
+                            _7._m0[gl_GlobalInvocationID.x] = as_type<uint>(simd_sum(float(gl_SubgroupInvocationID)));
+                        }
+                        else
+                        {
+                            if (_5._m0._m0 == 5u)
+                            {
+                                _7._m0[gl_GlobalInvocationID.x] = as_type<uint>(spvSubgroupShuffleXor(float(gl_SubgroupInvocationID), 1u));
+                            }
+                            else
+                            {
+                                if (_5._m0._m0 == 6u)
+                                {
+                                    uint _135 = atomic_fetch_add_explicit((device atomic_uint*)&_7._m0[0u], 1u, memory_order_relaxed);
+                                }
+                                else
+                                {
+                                    if (_5._m0._m0 == 7u)
+                                    {
+                                        _7._m0[gl_GlobalInvocationID.x] = gl_SubgroupInvocationID;
+                                    }
+                                    else
+                                    {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
