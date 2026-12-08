@@ -36,6 +36,7 @@ let geometry = Geometry {
     input: SampleFormat::U16 { depth: 10 },
     output: SampleFormat::U16 { depth: 10 },
     chroma_siting: ChromaSiting::Unknown,
+    full_range: false,
 };
 let spec = EngineSpec::Nl4d {
     luma: Some(Nl4dOptions::default()),

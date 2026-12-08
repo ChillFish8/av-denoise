@@ -1,21 +1,19 @@
 use cubecl::server::Handle;
 
-use super::{LOOKAHEAD_FRAMES, NlmDenoiser};
+use super::{NlmDenoiser, lookahead_frames};
 use crate::collab::kernels::aggregate::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
-use crate::motion::sad_noise_floor;
-use crate::nlmeans::dispatch::{mc_sad_noise_floor_sigma, pilot_h2_inv_norm};
-use crate::nlmeans::params::NlmParams;
+use crate::nlmeans::dispatch::pilot_h2_inv_norm;
+use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::noise::NoiseCurve;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseState;
 use crate::noise::colour::{ColourFit, ColourGainInputs, ColourSource};
+use crate::noise::scene::SceneReading;
 use crate::noise::{
     DerivedCoefficients,
     DerivedValues,
@@ -51,13 +49,30 @@ pub(super) fn measures_noise(params: &NlmParams) -> bool {
     params.hq.is_some_and(|hq| hq.sigma_override.is_none())
 }
 
+/// Whether a front built from `params` reads its luma sigma from a scene reading.
+///
+/// Every luma front that measures the noise does, at any temporal radius.
+pub(crate) fn reads_scene(params: &NlmParams) -> bool {
+    let luma = params.channels == ChannelMode::Luma;
+
+    measures_noise(params) && luma
+}
+
+/// Whether a front built from `params` runs or reads the shared motion pass.
+///
+/// A front that compensates motion groups along the pass, and one that reads the scene measures
+/// its cells along it.
+pub(crate) fn runs_motion_pass(params: &NlmParams) -> bool {
+    params.compensates_motion() || reads_scene(params)
+}
+
 /// The geometry of the front's noise state, whether or not it measures the noise.
 pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: StorageAlign) -> NoiseShape {
     NoiseShape {
         width,
         height,
         channels: params.channels.count(),
-        frames: LOOKAHEAD_FRAMES,
+        frames: lookahead_frames(params.temporal_radius),
         ring_radius: params.temporal_radius,
         // The temporal estimator needs a neighbour frame to take a difference against.
         temporal: params.temporal_radius >= 1,
@@ -97,10 +112,6 @@ impl NlmDenoiser {
         self.refresh_fixed_derived();
     }
 
-    fn change_reading_settings(&mut self, change: impl FnOnce(&mut ReadingSettings)) {
-        self.change_noise_settings(|settings| change(&mut settings.reading));
-    }
-
     /// Sets what the consuming denoiser makes of the noise, before the first push.
     pub(crate) fn set_noise_consumer(&mut self, consumer: NoiseConsumer) {
         self.change_noise_settings(|settings| settings.fold.consumer = consumer);
@@ -113,18 +124,13 @@ impl NlmDenoiser {
         self.change_noise_settings(|settings| settings.fold.offset_tables = radius);
     }
 
-    pub(crate) fn set_luma_noise_fields(&mut self, on: bool) {
-        self.change_reading_settings(|settings| settings.luma_fields = on);
-    }
-
-    /// The current noise curve, read back from the GPU state.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn current_noise_curve(&self) -> Option<NoiseCurve> {
-        let snapshot = self.gpu_snapshot_for_test();
-        snapshot.curve.map(|(ratios, sigma_quarter_median)| NoiseCurve {
-            ratios,
-            sigma_quarter_median,
-        })
+    /// Sets whether a luma noise state reads each frame's band rms and folds it into band factors,
+    /// before the first push.
+    pub(crate) fn set_frame_spectrum(&mut self, on: bool) {
+        self.change_noise_settings(|settings| {
+            settings.reading.frame_spectrum = on;
+            settings.fold.spectrum = on;
+        });
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -160,13 +166,13 @@ impl NlmDenoiser {
         let recorded = self.noise.stream_frame_count();
         let newest = recorded.saturating_sub(1);
         let first_frame = WindowBounds::around(0, newest);
-        self.noise.queue_window_fold(first_frame)
+        self.fold_noise_window(first_frame, newest)
     }
 
     /// Folds the noise window around the stream frame at logical ring position `center_t`.
     ///
     /// The window reaches every recorded frame ahead, up to the window radius. The look-ahead
-    /// records each frame [LOOKAHEAD_FRAMES] pushes before it enters the ring, so the window is
+    /// records every frame the window reaches before the centre is cleaned, so the window is
     /// complete unless the stream ends sooner.
     pub(in crate::nlmeans) fn update_noise_estimate(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
         debug_assert!(
@@ -180,7 +186,23 @@ impl NlmDenoiser {
         let newest = recorded.saturating_sub(1);
         let bounds = WindowBounds::around(centre, newest);
 
-        self.noise.queue_window_fold(bounds)
+        self.fold_noise_window(bounds, newest)
+    }
+
+    /// Folds the noise window `bounds`, whose frames reach stream frame `newest` at most.
+    ///
+    /// A front with a scene reading first fits the scene of the window's centre, whose frame sigma
+    /// then stands in for the luma chains.
+    fn fold_noise_window(&mut self, bounds: WindowBounds, newest: u32) -> Result<(), anyhow::Error> {
+        let Some(scene) = self.scene.as_mut() else {
+            return self.noise.queue_window_fold(bounds);
+        };
+
+        let centre = u64::from(bounds.centre());
+        let last = u64::from(newest);
+        let sigma = scene.fit_centre(&self.client, centre, last)?;
+
+        self.noise.queue_scene_fold(bounds, sigma)
     }
 
     /// The noise settings a new noise state starts from, with the default reading and consumer and
@@ -193,6 +215,7 @@ impl NlmDenoiser {
             consumer: NoiseConsumer::default(),
             coefficients,
             offset_tables: Some(self.params.search_radius),
+            spectrum: true,
         };
 
         NoiseSettings {
@@ -223,23 +246,12 @@ impl NlmDenoiser {
             _ => (1.0, true),
         };
 
-        let sad_per_sigma = self.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-            let residual_fraction = mc_sad_noise_floor_sigma(params.prefilter, 1.0);
-            sad_noise_floor(motion_ctx.blksize, residual_fraction)
-        });
-        let confidence_sad_per_sigma = self
-            .confidence_ctx
-            .as_ref()
-            .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, 1.0));
-
         DerivedCoefficients {
             h2_per_inverse_variance,
             h2_fixed,
             pilot_h2_factor,
             offset_per_variance,
             main_offset,
-            sad_per_sigma,
-            confidence_sad_per_sigma,
         }
     }
 
@@ -288,6 +300,42 @@ impl NlmDenoiser {
         self.noise.colour_gain_inputs(frame)
     }
 
+    /// Makes the scene reading predict the luma map, before the first push.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn set_scene_map(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.write_map();
+        }
+    }
+
+    /// Hands the scene reading the block means `source` holds, which give each cell its colour.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn read_scene_colour(&mut self, source: ColourSource) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.read_colour(source);
+        }
+    }
+
+    /// Sets whether the frames use the full code range, before the first push.
+    ///
+    /// It does nothing on a front without a scene reading.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_full_range(full_range);
+        }
+    }
+
+    /// The scene reading, `None` unless the front reads the luma sigma from the scene.
+    pub(crate) fn scene(&self) -> Option<&SceneReading> {
+        self.scene.as_ref()
+    }
+
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
+        self.scene.as_mut()
+    }
+
     /// The readings of the latest stream frames, `None` unless the front measures the noise.
     pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
         self.noise.reading_history()
@@ -331,15 +379,9 @@ impl NlmDenoiser {
         offsets.clone()
     }
 
-    /// The noise curve buffer the kernels bind, zeros while the consumer applies no curve.
-    pub(crate) fn noise_curve_handle(&self) -> Handle {
-        self.noise.curve().clone()
-    }
-
     /// The derived values of a front with no estimate, at the pinned sigma or at zero.
     ///
-    /// A pinned or fast front keeps these values. There is no curve, and the grain reads as white
-    /// noise.
+    /// A pinned or fast front keeps these values, and the grain reads as white noise.
     pub(super) fn fixed_derived_values(&self) -> DerivedValues {
         let params = &self.params;
         let consumer = self.noise.settings().fold.consumer;
@@ -358,26 +400,16 @@ impl NlmDenoiser {
             _ => (h2_inv_norm, input_noise_offset),
         };
 
-        let sad_floor = self.mc_ctx.as_ref().map_or(0.0, |motion_ctx| {
-            let sigma = mc_sad_noise_floor_sigma(params.prefilter, sigma_y);
-            sad_noise_floor(motion_ctx.blksize, sigma)
-        });
-        let confidence_sad_floor = self
-            .confidence_ctx
-            .as_ref()
-            .map_or(0.0, |geometry| sad_noise_floor(geometry.blksize, sigma_y));
-
         DerivedValues {
             sigma: [sigma_y; NOISE_CHANNELS as usize],
             weight_scale: weight,
-            curve_valid: false,
-            sad_noise_floor: sad_floor,
-            confidence_sad_noise_floor: confidence_sad_floor,
             h2_inv_norm,
             pilot_h2_inv_norm: pilot_h2,
             noise_offset,
             input_noise_offset,
             rho: 0.0,
+            sigma_scale: 1.0,
+            ..DerivedValues::default()
         }
     }
 

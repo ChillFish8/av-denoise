@@ -5,8 +5,9 @@ use super::helpers::make_client;
 use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_clip, stays_inside};
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
-use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling, pair_byte_offset};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::tune::tests::fixtures::noisy_field_over;
 
@@ -18,11 +19,9 @@ const CHROMA_HEIGHT: u32 = HEIGHT / 2;
 const PAN: u32 = 4;
 const SIGMA: f32 = 2.0 / 255.0;
 const TEMPORAL_RADIUS: u32 = 1;
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(TEMPORAL_RADIUS) as usize;
 /// Chroma pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 2;
-/// The pair-field direction from the newer frame to the older one.
-const NEWER_TO_OLDER: u32 = 1;
 const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_x: 1,
     shift_y: 1,
@@ -67,7 +66,6 @@ fn params(channels: ChannelMode) -> NlmParams {
         patch_radius: 2,
         channels,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::mvtools_default(),
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     }
@@ -75,9 +73,8 @@ fn params(channels: ChannelMode) -> NlmParams {
 
 fn chroma_ctx(client: &Client) -> MotionCtx {
     let align = StorageAlign::from_client(client);
-    let mode = MotionCompensationMode::mvtools_default();
 
-    MotionCtx::new(mode, CHROMA_WIDTH, CHROMA_HEIGHT, align).expect("a searching mode")
+    fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align)
 }
 
 fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
@@ -89,10 +86,9 @@ fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
     }
 }
 
-/// The chroma pass's motion after the last frame, its window fields and its look-ahead pair.
+/// The chroma pass's window vectors after the last frame.
 struct ChromaMotion {
     window: Vec<i32>,
-    lookahead: Vec<i32>,
 }
 
 fn read_words(client: &Client, handle: &Handle) -> Vec<i32> {
@@ -105,10 +101,16 @@ fn read_words(client: &Client, handle: &Handle) -> Vec<i32> {
 /// reading luma motion when `shared`.
 fn chroma_motion(shared: bool) -> ChromaMotion {
     let client = make_client();
-    let mode = MotionCompensationMode::mvtools_default();
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
-    let ring = LumaMotionRing::new(&client, &chroma_ctx, TEMPORAL_RADIUS, FOUR_TWO_ZERO);
+    let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
+    let ring = LumaMotionRing::new(
+        &client,
+        &chroma_ctx,
+        TEMPORAL_RADIUS,
+        FOUR_TWO_ZERO,
+        reading_slots,
+    );
     let mut luma = NlmDenoiser::new(&client, params(ChannelMode::Luma), WIDTH, HEIGHT);
     let mut chroma = NlmDenoiser::new(&client, params(ChannelMode::Chroma), CHROMA_WIDTH, CHROMA_HEIGHT);
 
@@ -131,22 +133,13 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
         chroma.denoise().expect("chroma denoise");
     }
 
-    let window_field = chroma.mv_field_buf.as_ref().expect("a motion field");
-    let window = read_words(&client, window_field);
-
-    let buffers = chroma
-        .lookahead
+    let fields = chroma
+        .window_fields
         .as_ref()
-        .expect("a look-ahead")
-        .buffers_for_test();
-    let pair_field = buffers
-        .into_iter()
-        .find_map(|(name, handle)| (name == "look-ahead pair field").then_some(handle))
-        .flatten()
-        .expect("a look-ahead pair field");
-    let lookahead = read_words(&client, pair_field);
+        .expect("the window gathers its fields");
+    let window = read_words(&client, &fields.vectors);
 
-    ChromaMotion { window, lookahead }
+    ChromaMotion { window }
 }
 
 /// The share of blocks inside both frames whose vector in `field` lies within a chroma pixel of a
@@ -182,16 +175,6 @@ fn window_shares(motion_ctx: &MotionCtx, motion: &ChromaMotion) -> Vec<f32> {
         .collect()
 }
 
-/// The followed share of the look-ahead pair's newer-to-older field.
-fn lookahead_share(motion_ctx: &MotionCtx, motion: &ChromaMotion) -> f32 {
-    let offset_bytes = pair_byte_offset(motion_ctx, 0, NEWER_TO_OLDER);
-    let offset = offset_bytes as usize / size_of::<i32>();
-    let field = &motion.lookahead[offset..];
-    let shift_x = (PAN / 2) as i32;
-
-    followed_share(motion_ctx, field, shift_x)
-}
-
 #[test]
 fn nlmeans_chroma_uses_luma_vectors() {
     let client = make_client();
@@ -210,21 +193,4 @@ fn nlmeans_chroma_uses_luma_vectors() {
     for (neighbour, &share) in shares.iter().enumerate() {
         assert_eq!(share, 1.0, "neighbour {neighbour}, all {shares:?}");
     }
-}
-
-#[test]
-fn the_chroma_lookahead_follows_luma_motion() {
-    let client = make_client();
-    let motion_ctx = chroma_ctx(&client);
-
-    let unshared = chroma_motion(false);
-    let unshared_share = lookahead_share(&motion_ctx, &unshared);
-    assert!(
-        unshared_share < 0.5,
-        "test premise: a chroma search on flat chroma misses the pan, got {unshared_share}"
-    );
-
-    let shared = chroma_motion(true);
-    let share = lookahead_share(&motion_ctx, &shared);
-    assert_eq!(share, 1.0);
 }

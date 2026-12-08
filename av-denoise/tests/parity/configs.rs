@@ -5,8 +5,6 @@ use av_denoise::{
     DenoisingMode,
     Depth,
     FrameLayout,
-    MotionCompensationMode,
-    MotionSearch,
     Nl4dOptions,
     NlmeansHqOptions,
     NlmeansOptions,
@@ -54,6 +52,7 @@ fn sized_layout(width: u32, height: u32, subsampling: Subsampling, depth: Depth)
         subsampling,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -96,15 +95,7 @@ pub fn all() -> Vec<ParityConfig> {
     let yuv444_12 = layout(Subsampling::Yuv444, Depth::Twelve);
     let odd_420_8 = sized_layout(161, 127, Subsampling::Yuv420, Depth::Eight);
     let wide = DenoisingMode::Temporal { radius: 3 };
-    let motion_search = MotionSearch::default();
-    let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::from(motion_search),
-        ..NlmeansOptions::default()
-    };
-    let hq_compensated_options = NlmeansHqOptions {
-        nlm: compensated,
-        ..NlmeansHqOptions::default()
-    };
+    let hq_compensated_options = NlmeansHqOptions::default();
     let hq_compensated = Algorithm::NlmeansHq(hq_compensated_options);
     let nlm_fast_spatial_8 = config(
         "nlm_fast_spatial_8",
@@ -205,8 +196,8 @@ pub fn all() -> Vec<ParityConfig> {
         12,
         false,
     );
-    let nlm_hq_chained_8 = config(
-        "nlm_hq_chained_8",
+    let nlm_hq_wide_8 = config(
+        "nlm_hq_wide_8",
         ChannelIntent::Luma,
         wide,
         hq_compensated,
@@ -214,8 +205,8 @@ pub fn all() -> Vec<ParityConfig> {
         12,
         false,
     );
-    let nl4d_chained_8 = config(
-        "nl4d_chained_8",
+    let nl4d_wide_8 = config(
+        "nl4d_wide_8",
         ChannelIntent::Luma,
         wide,
         nl4d,
@@ -245,8 +236,8 @@ pub fn all() -> Vec<ParityConfig> {
         nl4d_grain_8,
         nlm_hq_reseed_8,
         nlm_hq_mc_8,
-        nlm_hq_chained_8,
-        nl4d_chained_8,
+        nlm_hq_wide_8,
+        nl4d_wide_8,
         nl4d_reseed_8,
     ];
 

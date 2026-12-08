@@ -2,25 +2,20 @@ use cubecl::prelude::*;
 
 use crate::noise::correlation::CORRELATION_FACTOR_TABLE;
 use crate::noise::derived::{
-    DERIVED_CONFIDENCE_SAD_FLOOR,
-    DERIVED_CURVE_VALID,
     DERIVED_H2_INV_NORM,
     DERIVED_INPUT_NOISE_OFFSET,
     DERIVED_NOISE_OFFSET,
     DERIVED_PILOT_H2_INV_NORM,
     DERIVED_RHO,
-    DERIVED_SAD_FLOOR,
     DERIVED_WEIGHT_SCALE,
 };
 use crate::noise::fold::{
-    FOLD_CONFIDENCE_SAD_PER_SIGMA,
     FOLD_H2_AUTO,
     FOLD_H2_FIXED,
     FOLD_H2_PER_INVERSE_VARIANCE,
     FOLD_MAIN_OFFSET,
     FOLD_OFFSET_PER_VARIANCE,
     FOLD_PILOT_H2_FACTOR,
-    FOLD_SAD_PER_SIGMA,
     FOLD_SEGMENT_RECIPROCALS,
     FOLD_WEIGHT_FLOOR,
     FOLD_WEIGHT_G_MAX,
@@ -131,14 +126,10 @@ pub(super) fn write_offset_tables(
 pub(super) struct FoldedNoise {
     /// Channel 0's derived sigma.
     pub(super) sigma0: f32,
-    /// Channel 0's median chain.
-    pub(super) median0: f32,
     /// The sum of the squared median chain over the active channels.
     pub(super) median_sum: f32,
     /// The sum of the squared low chain over the active channels.
     pub(super) low_sum: f32,
-    /// Whether the curve exists and the consumer applies it.
-    pub(super) curve_valid: bool,
     /// The grain correlation, 0 while unset.
     pub(super) rho: f32,
 }
@@ -162,7 +153,6 @@ pub(super) fn write_derived(
     let norm = sigma0 * sigma0 * g_max * g_max;
     let usable = !norm.is_nan() && !norm.is_inf() && norm > weight_floor;
 
-    let median0 = folded.median0;
     let h2_auto = fold_settings[FOLD_H2_AUTO as usize] != 0.0f32;
     let per_inverse_variance = fold_settings[FOLD_H2_PER_INVERSE_VARIANCE as usize];
     let channel_count = comptime!(channels as f32);
@@ -174,10 +164,6 @@ pub(super) fn write_derived(
     let rho = folded.rho;
 
     derived[DERIVED_WEIGHT_SCALE as usize] = select(usable, norm, weight_floor);
-    derived[DERIVED_CURVE_VALID as usize] = select(folded.curve_valid, 1.0f32, 0.0f32);
-    derived[DERIVED_SAD_FLOOR as usize] = fold_settings[FOLD_SAD_PER_SIGMA as usize] * median0;
-    derived[DERIVED_CONFIDENCE_SAD_FLOOR as usize] =
-        fold_settings[FOLD_CONFIDENCE_SAD_PER_SIGMA as usize] * median0;
     derived[DERIVED_H2_INV_NORM as usize] = h2;
     derived[DERIVED_PILOT_H2_INV_NORM as usize] = h2 * fold_settings[FOLD_PILOT_H2_FACTOR as usize];
     derived[DERIVED_NOISE_OFFSET as usize] = noise_offset;

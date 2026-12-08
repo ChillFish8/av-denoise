@@ -247,6 +247,13 @@ impl PlanarEngine {
         [luma, chroma].map(|pass| pass.and_then(|pass| pass.colour_gains_for_test()))
     }
 
+    /// The clip limits of the luma pass's scene reading, `None` when it reads no scene.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let luma = self.luma.as_deref()?;
+        luma.scene_limits_for_test()
+    }
+
     #[cfg(test)]
     pub(crate) fn models(&self) -> Option<&ModelRing> {
         let producer = self.producer.as_ref();

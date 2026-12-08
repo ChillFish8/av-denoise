@@ -96,6 +96,8 @@ pub(crate) struct PassGeometry {
     pub channels: ChannelMode,
     pub input: SampleFormat,
     pub output: SampleFormat,
+    /// Whether the samples use the full code range rather than the TV range.
+    pub full_range: bool,
 }
 
 impl PassGeometry {

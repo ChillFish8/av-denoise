@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{
     centre,
     make_client,
@@ -23,7 +23,7 @@ use crate::nlmeans::tests::helpers::{
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 /// Enough frames for a radius 1 engine to report a frame ready through the noise look-ahead.
-const READY_FRAMES: usize = 4 + LOOKAHEAD_FRAMES as usize;
+const READY_FRAMES: usize = 4 + lookahead_frames(1) as usize;
 
 fn geometry(channels: ChannelMode) -> PassGeometry {
     PassGeometry {
@@ -32,6 +32,7 @@ fn geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -596,6 +597,7 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
         width: WIDTH,
         height: HEIGHT,
         channels: ChannelMode::Luma,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,
@@ -712,6 +714,7 @@ fn f32_chroma_matches_u8_chroma_after_centring() {
         width: WIDTH,
         height: HEIGHT,
         channels: ChannelMode::Chroma,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,
@@ -742,7 +745,7 @@ fn window_span_doubles_the_radius_and_adds_the_lookahead() {
     let client = make_client();
     let engine = build_engine(&client, 2, ChannelMode::Luma);
     let span = engine.window_span();
-    let expected = 4 + LOOKAHEAD_FRAMES as usize;
+    let expected = 4 + lookahead_frames(2) as usize;
     assert_eq!((span.behind, span.ahead), (expected, expected));
     assert_eq!(span.edges, EdgePadding::Shifted);
 
@@ -797,7 +800,7 @@ fn push_and_sample(
 }
 
 #[test]
-fn a_seeked_frame_reads_close_to_sequential() {
+fn a_seeked_frame_reads_as_sequential() {
     let radius = 2u32;
     let client = make_client();
     let mut sequential = build_engine(&client, radius, ChannelMode::Luma);
@@ -832,15 +835,11 @@ fn a_seeked_frame_reads_close_to_sequential() {
     );
 
     assert_eq!(seeked_sigmas.len(), 2 * radius as usize + 1);
-    for (seeked_sigma, sequential_sigma) in seeked_sigmas.iter().zip(&sequential_sigmas) {
+    for sequential_sigma in &sequential_sigmas {
         assert!(*sequential_sigma > 0.0, "a scattering pass has read the noise");
-
-        let relative = (seeked_sigma - sequential_sigma).abs() / sequential_sigma;
-        assert!(
-            relative <= 0.05,
-            "the seeked sigma {seeked_sigma} is {relative} from the sequential {sequential_sigma}"
-        );
     }
+
+    assert_eq!(seeked_sigmas, sequential_sigmas);
 
     let target_output = seeked_outputs.last().expect("the seek emits its target");
     assert_eq!(target_output, &streamed[target]);
@@ -887,30 +886,6 @@ fn a_ring_past_u32_elements_is_invalid_geometry() {
     let engine_options = options(2, false);
     let built = Nl4d::new(&client, engine_options, oversized);
     assert!(matches!(built, Err(Error::InvalidGeometry(_))));
-}
-
-/// A 32768x24576 luma frame ring of five frames fits in `u32`, but its motion pyramid ring holds at
-/// least 1.25 times as many elements and does not.
-///
-/// The sigma is pinned, so no noise look-ahead ring is sized first.
-#[test]
-fn a_motion_pyramid_past_u32_elements_is_invalid_geometry() {
-    let client = make_client();
-    let oversized = PassGeometry {
-        width: 32_768,
-        height: 24_576,
-        ..geometry(ChannelMode::Luma)
-    };
-
-    let engine_options = Nl4dOptions {
-        sigma: Some(4.0 / 255.0),
-        ..options(2, false)
-    };
-    let built = Nl4d::new(&client, engine_options, oversized);
-    let Err(Error::InvalidGeometry(message)) = built else {
-        panic!("expected InvalidGeometry");
-    };
-    assert!(message.contains("pyramid"), "{message}");
 }
 
 #[test]

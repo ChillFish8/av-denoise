@@ -8,17 +8,10 @@ use super::{ChromaLayout, EdgePadding, Engine, FramePass, Geometry, PassGeometry
 use crate::error::Error;
 #[cfg(test)]
 use crate::motion::ModelRing;
-use crate::motion::{
-    LumaMotionRing,
-    MotionCompensationMode,
-    MotionCtx,
-    PairModelProducer,
-    RingRole,
-    SharedMotion,
-    producer_buffer_sizes,
-};
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{LumaMotionRing, PairModelProducer, RingRole, SharedMotion, producer_buffer_sizes};
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::check_u32_indexable;
+use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
 use crate::noise::colour::ColourBlocks;
 use crate::tune::EngineKernels;
@@ -71,24 +64,26 @@ impl PassSpec {
         }
     }
 
-    /// The motion search the pass runs and its temporal radius, when it compensates motion.
-    pub(crate) fn motion(&self) -> Option<(MotionCompensationMode, u32)> {
-        let (mode, radius) = match self {
+    /// The pass's temporal radius, when it compensates motion.
+    pub(crate) fn motion(&self) -> Option<u32> {
+        let (compensates, radius) = match self {
             PassSpec::Nlmeans { algorithm, geometry } => {
                 let params = resolve_params(algorithm, geometry.channels);
-                (params.motion_compensation, params.temporal_radius)
+                (params.compensates_motion(), params.temporal_radius)
             },
-            PassSpec::Nl4d { options, .. } => (options.motion.into(), options.temporal_radius),
+            PassSpec::Nl4d { options, .. } => (options.temporal_radius > 0, options.temporal_radius),
         };
 
-        let active = mode.is_active() && radius > 0;
-        active.then_some((mode, radius))
+        compensates.then_some(radius)
     }
 
-    /// Whether the pass pools its grain into colour cells, which only nl4d does.
+    /// Whether the pass reads the block means of each frame's colour.
     fn measures_colour(&self) -> bool {
         match self {
-            PassSpec::Nlmeans { .. } => false,
+            PassSpec::Nlmeans { algorithm, geometry } => {
+                let params = resolve_params(algorithm, geometry.channels);
+                reads_scene(&params)
+            },
             PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
         }
     }
@@ -176,6 +171,7 @@ impl EngineSpec {
             channels: ChannelMode::Chroma,
             input: geometry.input,
             output: geometry.output,
+            full_range: geometry.full_range,
         });
 
         match *self {
@@ -214,6 +210,7 @@ impl EngineSpec {
             channels: ChannelMode::Luma,
             input: geometry.input,
             output: geometry.output,
+            full_range: geometry.full_range,
         }
     }
 
@@ -353,13 +350,14 @@ impl EngineSpec {
         chroma_pass.motion()?;
 
         let luma_pass = self.luma_motion_pass()?;
-        let (mode, radius) = luma_pass.motion()?;
+        let radius = luma_pass.motion()?;
 
         let chroma_geometry = chroma_pass.geometry();
         let align = StorageAlign::from_client(client);
-        let chroma_ctx = MotionCtx::new(mode, chroma_geometry.width, chroma_geometry.height, align)?;
+        let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
         let subsampling = self.geometry().chroma.subsampling();
-        let ring = LumaMotionRing::new(client, &chroma_ctx, radius, subsampling);
+        let reading_slots = lookahead_frames(radius);
+        let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots);
 
         Some(ring)
     }
@@ -421,39 +419,26 @@ impl EngineSpec {
 
     /// The producer of the frame pair camera models, when any pass compensates motion.
     ///
-    /// It fits on the luma plane with the search of the pass that searches luma motion. Its ring
-    /// covers the frames the passes hold and their temporal window.
+    /// It fits on the luma plane of the pass that runs the luma motion pass. Its ring covers the
+    /// frames the passes hold and their temporal window.
     pub(crate) fn pair_model_producer(&self, client: &Client) -> Result<Option<PairModelProducer>, Error> {
         let luma_pass = self.luma_motion_pass();
         let luma_motion = luma_pass.and_then(|pass| pass.motion());
-        let Some((mode, radius)) = luma_motion else {
+        let Some(radius) = luma_motion else {
             return Ok(None);
         };
-
-        let validated = mode.validate();
-        validated.map_err(|error| {
-            let message = error.to_string();
-            Error::InvalidOptions(message)
-        })?;
 
         let geometry = self.geometry();
         let held = self.max_held_frames() as u32;
         let window = 2 * radius + 1;
         let depth = held + window + MODEL_RING_MARGIN;
 
-        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, &mode, depth);
+        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, depth);
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
 
-        let producer = PairModelProducer::new(
-            client,
-            geometry.width,
-            geometry.height,
-            &mode,
-            geometry.input,
-            depth,
-        );
-        Ok(producer)
+        let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth);
+        Ok(Some(producer))
     }
 
     fn build_planar(

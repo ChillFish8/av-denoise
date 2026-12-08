@@ -13,7 +13,6 @@ fn uniform_image_passthrough() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -42,7 +41,6 @@ fn uniform_chroma_passthrough() {
         self_weight: 1.0,
         channels: ChannelMode::Chroma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -75,7 +73,6 @@ fn noisy_region_suppressed() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -109,7 +106,6 @@ fn high_strength_smooths_heavily() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -147,7 +143,6 @@ fn low_strength_preserves_original() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -180,7 +175,6 @@ fn self_weight_zero_uniform() {
         self_weight: 0.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -232,7 +226,6 @@ fn symmetry_preserved() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -277,7 +270,6 @@ fn clamp_to_edge_no_darkening() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 

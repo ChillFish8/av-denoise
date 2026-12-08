@@ -1,5 +1,5 @@
-use super::noise_curve::stepped_curve;
 use super::{Setup, chroma_cross_frame_setup, cross_frame_setup, run_fused_variant, unique_frame};
+use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::kernels::fused::CollabVariant;
 use crate::tune::SiteCandidate;
 use crate::tune::tests::fixtures::variant_chunk_tests;
@@ -13,7 +13,7 @@ type Case = (&'static str, Setup);
 /// [UNFILLED_DISTANCE](crate::collab::kernels::plane_ops::UNFILLED_DISTANCE), which cannot displace
 /// a slot. A difference therefore means a variant let a dead position in or dropped a live one, not
 /// that floating point drifted.
-fn assert_listed_variants_agree(label: &str, setup: &Setup, variants: &[CollabVariant]) {
+pub(super) fn assert_listed_variants_agree(label: &str, setup: &Setup, variants: &[CollabVariant]) {
     let baseline = run_fused_variant(setup, CollabVariant::BASELINE);
     let aggregated = baseline.group_weight.iter().any(|weight| *weight > 0.0);
 
@@ -60,19 +60,18 @@ fn spatial_case() -> Case {
     ("spatial", setup)
 }
 
-/// [cross_frame_setup] pushes some refine windows off the frame and its confidences straddle `c_min`,
-/// the two things that give groups sharing a warp different trip counts under the clipped walk.
+/// [cross_frame_setup] pushes some members off the frame and its confidences straddle `c_min`, so
+/// groups sharing a warp keep different members.
 fn cross_frame_case() -> Case {
     let setup = cross_frame_setup(64, 64, 2);
 
     ("cross frame", setup)
 }
 
-/// The uniform walk reads a gated motion block the clipped walk never touches, so the `seen_*` slot
-/// it leaves must stay empty or it would hide positions a later covering block still owes the search.
+/// Every motion block is gated, so no neighbour gives a member and every group falls back.
 fn all_gated_case() -> Case {
     let mut setup = cross_frame_setup(64, 64, 2);
-    // Above every planted confidence, so every `seen_*` slot is one the uniform walk wrote.
+    // Above every planted confidence.
     setup.c_min = 2.0;
 
     ("all gated", setup)
@@ -85,16 +84,8 @@ fn radius_one_case() -> Case {
     ("radius one", setup)
 }
 
-fn noise_curve_case() -> Case {
-    let mut setup = cross_frame_setup(64, 64, 2);
-    let curve = stepped_curve();
-    setup.noise_curve = Some(curve);
-
-    ("noise curve", setup)
-}
-
-/// [cross_frame_setup] with every motion block of a neighbour carrying one vector, so the refine
-/// rectangles covering an anchor coincide.
+/// [cross_frame_setup] with every motion block of a neighbour carrying one vector, so every anchor
+/// in a frame moves the same way.
 fn shared_vector_setup(radius: u32) -> Setup {
     let mut setup = cross_frame_setup(64, 64, radius);
 
@@ -109,8 +100,8 @@ fn shared_vector_setup(radius: u32) -> Setup {
     setup
 }
 
-/// [cross_frame_setup] with vectors that push most refine windows past the right and bottom edges by
-/// slightly different amounts, so clamping makes rectangles equal or nested.
+/// [cross_frame_setup] with vectors that push most members past the right and bottom edges by
+/// slightly different amounts, so clamping lands them on the same positions.
 fn edge_clamped_setup(radius: u32) -> Setup {
     let mut setup = cross_frame_setup(64, 64, radius);
 
@@ -163,102 +154,125 @@ fn f16_shared_vector_case() -> Case {
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(spatial_case()), 4 chunks,
+    assert_case_agrees(spatial_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_first_half => 0,
+        every_variant_matches_the_baseline_on_the_spatial_pass_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(cross_frame_case()), 4 chunks,
+    assert_case_agrees(cross_frame_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_across_frames_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_across_frames_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_across_frames_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_across_frames_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_across_frames_in_the_first_half => 0,
+        every_variant_matches_the_baseline_across_frames_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(all_gated_case()), 4 chunks,
+    assert_case_agrees(all_gated_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_every_neighbour_is_gated_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(radius_one_case()), 4 chunks,
+    assert_case_agrees(radius_one_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_at_radius_one_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_at_radius_one_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_at_radius_one_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_at_radius_one_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_at_radius_one_in_the_first_half => 0,
+        every_variant_matches_the_baseline_at_radius_one_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(noise_curve_case()), 4 chunks,
+    assert_case_agrees(shared_vector_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_a_noise_curve_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(shared_vector_case()), 4 chunks,
+    assert_case_agrees(shared_confident_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_covering_blocks_share_a_vector_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(shared_confident_case()), 4 chunks,
+    assert_case_agrees(edge_clamped_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_every_shared_block_is_confident_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_first_half => 0,
+        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(edge_clamped_case()), 4 chunks,
+    assert_case_agrees(f16_cross_frame_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_when_edges_clamp_rectangles_together_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(f16_cross_frame_case()), 4 chunks,
+    assert_case_agrees(f16_shared_vector_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_the_f16_search_across_frames_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_second_half => 1,
+    ]
+}
+
+/// The grain level of the walk cases, large enough next to [unique_frame]'s distances to reorder
+/// centre candidates.
+const WALK_GRAIN_LEVEL: f32 = 0.02;
+
+/// Checks the table reorders the baseline's groups, then that every variant agrees with it.
+fn assert_grain_case_agrees(case: Case, variants: &[CollabVariant]) {
+    let (label, mut setup) = case;
+    let corrected = run_fused_variant(&setup, CollabVariant::BASELINE);
+    let table = setup.grain_autocov.take();
+    let plain = run_fused_variant(&setup, CollabVariant::BASELINE);
+
+    assert_ne!(
+        corrected.accum, plain.accum,
+        "{label}: the table changed no group"
+    );
+
+    setup.grain_autocov = table;
+    assert_listed_variants_agree(label, &setup, variants);
+}
+
+fn grain_cross_frame_case() -> Case {
+    let mut setup = cross_frame_setup(64, 64, 2);
+    let table = decaying_grain_table(WALK_GRAIN_LEVEL);
+    setup.grain_autocov = Some(table);
+
+    ("grain cross frame", setup)
+}
+
+fn f16_grain_cross_frame_case() -> Case {
+    let (_, mut setup) = grain_cross_frame_case();
+    setup.f16_search = true;
+
+    ("f16 grain cross frame", setup)
+}
+
+variant_chunk_tests! {
+    assert_grain_case_agrees(grain_cross_frame_case()), 2 chunks,
+    [
+        every_variant_matches_the_baseline_with_grain_matching_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_grain_matching_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_agrees(f16_shared_vector_case()), 4 chunks,
+    assert_grain_case_agrees(f16_grain_cross_frame_case()), 2 chunks,
     [
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_first_quarter => 0,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_second_quarter => 1,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_third_quarter => 2,
-        every_variant_matches_the_baseline_with_the_f16_search_on_a_shared_vector_in_the_fourth_quarter => 3,
+        every_variant_matches_the_baseline_with_grain_matching_and_the_f16_search_in_the_first_half => 0,
+        every_variant_matches_the_baseline_with_grain_matching_and_the_f16_search_in_the_second_half => 1,
     ]
 }
 

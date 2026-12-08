@@ -4,9 +4,6 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 pub(super) use self::motion::MAPPED_REFINE_RADIUS;
-pub(crate) use self::motion::mc_sad_noise_floor_sigma;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(super) use self::motion::{BILATERAL_RESIDUAL_FRACTION, NLM_SPATIAL_RESIDUAL_FRACTION};
 use super::denoiser::NlmDenoiser;
 use super::kernels::{
     gpu_zero_buffers,
@@ -172,17 +169,26 @@ impl NlmDenoiser {
         Some(reference.clone())
     }
 
+    /// Whether the temporal kernels weigh each neighbour by the motion pass's confidence.
+    pub(in crate::nlmeans) fn weighs_confidence(&self) -> bool {
+        let enabled = self.params.hq.is_some_and(|hq| hq.temporal_confidence);
+
+        enabled && self.mc_ctx.is_some()
+    }
+
     /// Binds the confidence slices for the temporal pair at the nonzero offset `q_k`.
     ///
     /// The forward frame reads the neighbour at `+q_k` and the backward frame the one at `-q_k`,
-    /// so each takes its confidence from that neighbour's slice. Weighting runs only when
-    /// `confidence_buf` exists and block geometry is available. Otherwise the binding is disabled and
-    /// both slices are the placeholder the kernel never reads.
+    /// so each takes its confidence from that neighbour's slice. Weighting runs only with HQ temporal
+    /// confidence on and the window's fields gathered from the motion pass. Otherwise the binding is
+    /// disabled and both slices are the placeholder the kernel never reads.
     fn confidence_binding(&self, q_k: i32) -> ConfidenceBinding {
-        let confidence_geometry = self.confidence_ctx.as_ref();
-        let geometry = self.mc_ctx.as_ref().or(confidence_geometry);
+        let weighs = self.weighs_confidence();
+        let fields = self.window_fields.as_ref().filter(|_| weighs);
+        let geometry = self.mc_ctx.as_ref();
 
-        if let (Some(confidence_buf), Some(geometry)) = (self.confidence_buf.as_ref(), geometry) {
+        if let (Some(fields), Some(geometry)) = (fields, geometry) {
+            let confidence_buf = &fields.confidence;
             let radius = self.params.temporal_radius;
             let forward_idx = neighbour_idx_for_k(radius, q_k);
             let backward_idx = neighbour_idx_for_k(radius, -q_k);
@@ -628,29 +634,24 @@ impl NlmDenoiser {
         let center_t = self.params.temporal_radius;
         let client = self.client.clone();
 
-        // Only the motion and confidence launches read the tables, and the uploads come before
-        // their first dispatch because an upload ends a device span's timed pass.
-        if self.mc_ctx.is_some() || self.confidence_ctx.is_some() {
+        // Only the motion launches read the table, and the upload comes before their first
+        // dispatch because an upload ends a device span's timed pass.
+        if self.mc_ctx.is_some() {
             let neighbour_slots = self.window_neighbour_slots(center_t);
             self.update_neighbour_slots(&neighbour_slots);
         }
 
-        self.update_window_seeds(center_t);
-
-        // The look-ahead has read every frame the window reaches, so the fold runs first and both
-        // confidence scores read this centre's own derived values.
+        // The look-ahead has read every frame the window reaches, so the fold runs first.
         if self.noise.is_measured() {
             self.update_noise_estimate(center_t)?;
         }
 
         if self.guides_only {
-            return self.run_motion_machinery(center_t);
+            return self.gather_window_fields(center_t);
         }
 
-        // Both run before any NLM dispatch so the temporal kernels read aligned neighbours.
-        // `confidence_ctx` only exists with motion compensation off, so at most one does work.
+        // It runs before any NLM dispatch so the temporal kernels read aligned neighbours.
         self.run_motion_compensation(center_t)?;
-        timed(&client, self, move |front| front.run_confidence_pass(center_t))?;
 
         if self.use_separable {
             return self.run_separable_kernels(output_slot);

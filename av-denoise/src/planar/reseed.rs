@@ -24,11 +24,9 @@ impl PlanarDenoiser {
     /// frame by frame, so the caller can carry on with [Self::push] and
     /// [Self::recv] for the frame after the target.
     ///
-    /// For the NLM algorithms, callers clamp the window's indices at a
-    /// clip's ends, matching how their streams repeat the first and last
-    /// frames. For nl4d, a window whose first or last frame is a clip end
-    /// goes through [Self::reseed_window] instead. Its stream never repeats
-    /// a frame, so a clamped window gives different output.
+    /// A window that reaches a clip end goes through
+    /// [Self::reseed_window] instead. A stream never pushes a clip end's
+    /// frame twice, so a clamped window gives different output.
     ///
     /// # Why nl4d's window is wider
     ///
@@ -97,15 +95,13 @@ impl PlanarDenoiser {
     /// when the window ends at the clip's end. A window that starts at
     /// the clip's start runs every frame as a real push, so the head
     /// passes match a stream. A window that ends at the clip's end
-    /// flushes, so the tail passes match a stream.
+    /// flushes, so the tail passes match a stream. Either way the
+    /// denoiser adds any copies of the clip's end frames itself, as a
+    /// stream does.
     pub fn reseed_window(&mut self, window: ReseedWindow<'_>) -> Result<Vec<Planes>, anyhow::Error> {
         self.live_host()?;
 
         let span = self.window_span();
-        if span.edges != EdgePadding::Shifted {
-            anyhow::bail!("reseed_window needs an algorithm with shifted edges, use reseed");
-        }
-
         let frames = window.frames;
         if window.target >= frames.len() {
             anyhow::bail!(

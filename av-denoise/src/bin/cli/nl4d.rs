@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions, search_escalation_for};
+use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions};
 
-use super::{Args, CommonArgs, MotionArgs, Preset, RunOptions, resolve_channel_intent};
+use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 
 /// Flags for the `nl4d` subcommand.
 ///
@@ -35,14 +35,6 @@ pub struct Nl4dArgs {
     /// Defaults to `9`.
     #[arg(long)]
     pub spatial_radius: Option<u32>,
-
-    /// Half-width of the refine window searched around each neighbour
-    /// frame's motion-predicted position.
-    ///
-    /// Raise it when motion tracking lands close but not exact.
-    /// Between `1` and `4`. Library default is 2.
-    #[arg(long)]
-    pub refine: Option<u32>,
 
     /// How aggressively small transform coefficients are zeroed out.
     ///
@@ -148,13 +140,6 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub chroma_sigma_scale: Option<f32>,
 
-    /// How badly a neighbour frame may match before its patches stop
-    /// being trusted.
-    ///
-    /// Higher values tolerate larger mismatches. Library default is 1.0.
-    #[arg(long)]
-    pub thsad_scale: Option<f32>,
-
     /// The confidence floor below which a whole neighbour block is
     /// skipped rather than scored.
     ///
@@ -176,19 +161,11 @@ pub struct Nl4dArgs {
     #[arg(long)]
     pub kaiser_beta: Option<f32>,
 
-    /// How strongly motion vectors are pulled toward their neighbours.
-    ///
-    /// `1.0` (the library default) is the shipped calibration and
-    /// smooths the tracked field. Raise it to smooth out stray vectors
-    /// on noisy or flat content, at the cost of following small
-    /// objects less closely. `0` leaves the tracked field as it is.
+    /// Turns off the frame spectrum, which raises the luma threshold per frequency band on frames
+    /// whose grain is stronger than their neighbours'. It evens out grain that pulses from frame
+    /// to frame.
     #[arg(long)]
-    pub field_lambda: Option<f32>,
-
-    /// Turns off the luma noise map, which scales the luma threshold by how noisy each brightness
-    /// level and colour is. Also turns off the luma colour gains.
-    #[arg(long)]
-    pub no_noise_map: bool,
+    pub no_frame_spectrum: bool,
 
     /// Turns off the pooled threshold, which judges each frequency together with its neighbours
     /// so faint texture survives.
@@ -202,9 +179,6 @@ pub struct Nl4dArgs {
     /// luma to be denoised.
     #[arg(long, value_name = "PATH")]
     pub export_avds: Option<PathBuf>,
-
-    #[command(flatten)]
-    pub motion: MotionArgs,
 }
 
 impl Nl4dArgs {
@@ -228,10 +202,10 @@ impl Nl4dArgs {
 
     /// Builds the run options from these flags and the global flags.
     pub fn build_options(&self, globals: &Args) -> Result<RunOptions, anyhow::Error> {
-        if !matches!(globals.preset, Preset::Base | Preset::Slow) {
+        if globals.preset != Preset::Base {
             anyhow::bail!(
-                "nl4d only runs the base and slow presets, use --temporal-radius and \
-                 --spatial-radius to trade speed for quality"
+                "nl4d only runs the base preset, use --temporal-radius and --spatial-radius to \
+                 trade speed for quality"
             );
         }
 
@@ -268,16 +242,12 @@ impl Nl4dArgs {
         self.warn_on_dead_per_plane_flags(intent);
 
         let temporal_radius = self.temporal_radius(&defaults)?;
-        let preset_ceiling = search_escalation_for(globals.preset);
 
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
         let nl4d_options = Nl4dOptions {
-            motion: self.motion.to_motion_search(preset_ceiling),
             temporal_radius,
             sigma: self.sigma.map(|sigma| sigma / 255.0),
             sigma_scale: self.sigma_scale.unwrap_or(defaults.sigma_scale),
-            thsad_scale: self.thsad_scale.unwrap_or(defaults.thsad_scale),
-            refine: self.refine.unwrap_or(defaults.refine),
             spatial_radius,
             // Left unset here because the default depends on the plane being denoised, which
             // is not known yet. The per-plane overrides and defaults apply once it is.
@@ -285,8 +255,7 @@ impl Nl4dArgs {
             lambda_ht_scale: self.lambda_ht_scale.unwrap_or(defaults.lambda_ht_scale),
             c_min: self.c_min.unwrap_or(defaults.c_min),
             kaiser_beta: self.kaiser_beta.unwrap_or(defaults.kaiser_beta),
-            field_lambda: self.field_lambda.unwrap_or(defaults.field_lambda),
-            noise_map: defaults.noise_map && !self.no_noise_map,
+            frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
         };
@@ -399,7 +368,6 @@ mod tests {
         let (_, nl4d) = parse(&[]);
 
         assert_eq!(nl4d.temporal_radius, None);
-        assert_eq!(nl4d.refine, None);
         assert_eq!(nl4d.spatial_radius, None);
         assert_eq!(nl4d.lambda_ht, None);
         assert_eq!(nl4d.luma_lambda_ht, None);
@@ -407,17 +375,13 @@ mod tests {
         assert_eq!(nl4d.lambda_ht_scale, None);
         assert_eq!(nl4d.sigma, None);
         assert_eq!(nl4d.sigma_scale, None);
-        assert_eq!(nl4d.thsad_scale, None);
         assert_eq!(nl4d.c_min, None);
-        assert!(!nl4d.motion.any_set());
     }
 
     #[test]
     fn nl4d_flags_parse_to_the_typed_values() {
         let (_, nl4d) = parse(&[
             "--temporal-radius",
-            "3",
-            "--refine",
             "3",
             "--spatial-radius",
             "12",
@@ -429,20 +393,16 @@ mod tests {
             "6",
             "--sigma-scale",
             "1.1",
-            "--thsad-scale",
-            "0.8",
             "--c-min",
             "0.1",
         ]);
 
         assert_eq!(nl4d.temporal_radius, Some(3));
-        assert_eq!(nl4d.refine, Some(3));
         assert_eq!(nl4d.spatial_radius, Some(12));
         assert!((nl4d.lambda_ht.unwrap() - 2.0).abs() < f32::EPSILON);
         assert!((nl4d.lambda_ht_scale.unwrap() - 1.2).abs() < f32::EPSILON);
         assert!((nl4d.sigma.unwrap() - 6.0).abs() < f32::EPSILON);
         assert!((nl4d.sigma_scale.unwrap() - 1.1).abs() < f32::EPSILON);
-        assert!((nl4d.thsad_scale.unwrap() - 0.8).abs() < f32::EPSILON);
         assert!((nl4d.c_min.unwrap() - 0.1).abs() < f32::EPSILON);
     }
 
@@ -466,47 +426,35 @@ mod tests {
     }
 
     #[test]
-    fn field_lambda_flows_into_the_nl4d_algorithm() {
-        let (args, nl4d) = parse(&["--field-lambda", "0.7"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
+    fn the_removed_noise_map_and_texture_guard_flags_do_not_parse() {
+        for flag in ["--no-noise-map", "--no-texture-guard"] {
+            let error = parse_err(&[flag]);
 
-        assert!((nl4d.field_lambda.unwrap() - 0.7).abs() < f32::EPSILON);
-        assert!((nl4d_options.field_lambda - 0.7).abs() < f32::EPSILON);
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{flag}");
+        }
     }
 
     #[test]
-    fn unset_field_lambda_resolves_to_the_library_default() {
-        let (args, nl4d) = parse(&[]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
-        let defaults = Nl4dOptions::default();
-
-        assert_eq!(nl4d.field_lambda, None);
-        assert!((nl4d_options.field_lambda - defaults.field_lambda).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn noise_map_defaults_to_on() {
+    fn frame_spectrum_defaults_to_on() {
         let (args, nl4d) = parse(&[]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert!(nl4d_options.noise_map);
+        assert!(nl4d_options.frame_spectrum);
     }
 
     #[test]
-    fn no_noise_map_turns_it_off() {
-        let (args, nl4d) = parse(&["--no-noise-map"]);
+    fn no_frame_spectrum_turns_it_off() {
+        let (args, nl4d) = parse(&["--no-frame-spectrum"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert!(!nl4d_options.noise_map);
+        assert!(!nl4d_options.frame_spectrum);
     }
 
     #[test]
-    fn there_is_no_positive_noise_map_flag() {
-        let error = parse_err(&["--noise-map"]);
+    fn there_is_no_positive_frame_spectrum_flag() {
+        let error = parse_err(&["--frame-spectrum"]);
 
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
@@ -541,7 +489,6 @@ mod tests {
     #[test]
     fn nlmeans_only_flags_are_rejected() {
         let valued = [
-            "--variant",
             "--prefilter",
             "--search-radius",
             "--patch-radius",
@@ -549,15 +496,11 @@ mod tests {
             "--luma-strength",
             "--chroma-strength",
             "--self-weight",
-            "--hq-sigma",
-            "--hq-sigma-scale",
-            "--hq-thsad-scale",
         ];
         let switches = [
-            "--motion-compensation",
-            "--hq-no-auto-strength",
-            "--hq-no-noise-floor",
-            "--hq-no-temporal-confidence",
+            "--no-auto-strength",
+            "--no-noise-floor",
+            "--no-temporal-confidence",
         ];
 
         for flag in valued {
@@ -600,57 +543,23 @@ mod tests {
     }
 
     #[test]
-    fn motion_flags_flow_into_the_motion_search() {
-        let (args, nl4d) = parse(&[
-            "--mc-blksize",
-            "32",
-            "--mc-overlap",
-            "16",
-            "--mc-search",
-            "6",
-            "--mc-max-search-escalation",
-            "7",
-            "--mc-pyramid-levels",
-            "1",
-        ]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
+    fn the_removed_motion_search_flags_are_rejected() {
+        for flag in [
+            "--mc-blksize=16",
+            "--mc-overlap=8",
+            "--mc-search=4",
+            "--mc-max-search-escalation=8",
+            "--mc-pyramid-levels=2",
+            "--hq-thsad-scale=1.0",
+        ] {
+            let error = parse_err(&[flag]);
 
-        assert_eq!(motion.blksize, 32);
-        assert_eq!(motion.overlap, 16);
-        assert_eq!(motion.search_radius, 6);
-        assert_eq!(motion.max_search_escalation, 7);
-        assert_eq!(motion.pyramid_levels, 1);
-    }
-
-    #[test]
-    fn the_escalation_ceiling_defaults_to_the_search_radius() {
-        let (args, nl4d) = parse(&[]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-
-        assert_eq!(motion.search_radius, 4);
-        assert_eq!(motion.max_search_escalation, 4);
-    }
-
-    #[test]
-    fn an_unset_escalation_ceiling_follows_a_narrower_search() {
-        let (args, nl4d) = parse(&["--mc-search", "2"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-
-        assert_eq!(motion.search_radius, 2);
-        assert_eq!(motion.max_search_escalation, 2);
-    }
-
-    #[test]
-    fn an_unset_escalation_ceiling_follows_a_wider_search() {
-        let (args, nl4d) = parse(&["--mc-search", "6"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-
-        assert_eq!(motion.search_radius, 6);
-        assert_eq!(motion.max_search_escalation, 6);
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{flag} must no longer parse, got {error}"
+            );
+        }
     }
 
     #[test]
@@ -664,77 +573,18 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_other_than_base_or_slow_is_rejected() {
-        for preset in ["veryfast", "fast", "veryslow"] {
+    fn a_preset_other_than_base_is_rejected() {
+        for preset in ["veryfast", "fast", "slow", "veryslow"] {
             let (args, nl4d) = parse(&["--preset", preset]);
             let error = nl4d
                 .build_options(&args)
-                .expect_err("nl4d must reject presets other than base and slow");
+                .expect_err("nl4d must reject presets other than base");
 
             assert!(
-                error.to_string().contains("base and slow presets"),
+                error.to_string().contains("only runs the base preset"),
                 "{preset}: got {error}"
             );
         }
-    }
-
-    #[test]
-    fn the_slow_preset_is_base_with_a_ceiling_of_eight() {
-        let (base_args, base_nl4d) = parse(&[]);
-        let (slow_args, slow_nl4d) = parse(&["--preset", "slow"]);
-        let base_opts = base_nl4d.build_options(&base_args).expect("base should resolve");
-        let slow_opts = slow_nl4d.build_options(&slow_args).expect("slow should resolve");
-        let base = expect_nl4d(&base_opts);
-        let slow = expect_nl4d(&slow_opts);
-
-        let base_with_ceiling = av_denoise::MotionSearch {
-            max_search_escalation: 8,
-            ..base.motion
-        };
-        assert_eq!(slow.motion, base_with_ceiling);
-
-        let slow_with_base_motion = Nl4dOptions {
-            motion: base.motion,
-            ..slow
-        };
-        assert_eq!(slow_with_base_motion, base);
-        assert_eq!(slow_opts.planes.mode, base_opts.planes.mode);
-    }
-
-    #[test]
-    fn explicit_motion_flags_outrank_the_slow_preset() {
-        let (args, nl4d) = parse(&["--preset", "slow", "--mc-search", "6"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-
-        assert_eq!(motion.search_radius, 6);
-        assert_eq!(motion.max_search_escalation, 8);
-
-        let (args, nl4d) = parse(&["--preset", "slow", "--mc-max-search-escalation", "5"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-
-        assert_eq!(motion.max_search_escalation, 5);
-    }
-
-    #[test]
-    fn an_explicit_ceiling_below_the_search_radius_is_rejected_under_slow() {
-        let (args, nl4d) = parse(&[
-            "--preset",
-            "slow",
-            "--mc-search",
-            "6",
-            "--mc-max-search-escalation",
-            "5",
-        ]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let motion = expect_nl4d(&opts).motion;
-        let mode = av_denoise::MotionCompensationMode::from(motion);
-
-        assert!(
-            mode.validate().is_err(),
-            "a ceiling of 5 below a radius of 6 must fail"
-        );
     }
 
     #[test]
@@ -761,12 +611,9 @@ mod tests {
             DenoisingMode::Temporal { radius: 2 },
             "nl4d defaults to temporal radius 2"
         );
-        assert_eq!(nl4d_options.motion, defaults.motion);
-        assert_eq!(nl4d_options.refine, defaults.refine);
         assert_eq!(nl4d_options.spatial_radius, defaults.spatial_radius);
         assert_eq!(nl4d_options.sigma, defaults.sigma);
         assert!((nl4d_options.sigma_scale - defaults.sigma_scale).abs() < f32::EPSILON);
-        assert!((nl4d_options.thsad_scale - defaults.thsad_scale).abs() < f32::EPSILON);
         assert_eq!(
             nl4d_options.lambda_ht, defaults.lambda_ht,
             "unset --lambda-ht should stay None here, resolved later per plane"
@@ -776,11 +623,10 @@ mod tests {
 
     #[test]
     fn explicit_grouping_flags_override_the_library_defaults() {
-        let (args, nl4d) = parse(&["--refine", "4", "--spatial-radius", "6", "--c-min", "0.2"]);
+        let (args, nl4d) = parse(&["--spatial-radius", "6", "--c-min", "0.2"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert_eq!(nl4d_options.refine, 4);
         assert_eq!(nl4d_options.spatial_radius, 6);
         assert!((nl4d_options.c_min - 0.2).abs() < f32::EPSILON);
     }
@@ -808,13 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn sigma_scale_and_thsad_scale_flow_into_the_nl4d_algorithm() {
-        let (args, nl4d) = parse(&["--sigma-scale", "1.2", "--thsad-scale", "0.7"]);
+    fn sigma_scale_flows_into_the_nl4d_algorithm() {
+        let (args, nl4d) = parse(&["--sigma-scale", "1.2"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
         assert!((nl4d_options.sigma_scale - 1.2).abs() < f32::EPSILON);
-        assert!((nl4d_options.thsad_scale - 0.7).abs() < f32::EPSILON);
     }
 
     #[test]

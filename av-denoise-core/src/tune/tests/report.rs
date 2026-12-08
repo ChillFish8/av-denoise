@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::tune::report::{format_report, replay, replay_profiles};
-use crate::tune::sites::{Centre, CollabVariant, NeighbourWalk, TruemotionCandidate, Walk};
+use crate::tune::sites::{Centre, CollabVariant, Walk, WindowCandidate};
 use crate::tune::{
     BASELINE_FAMILY,
     Basis,
@@ -83,12 +83,12 @@ const SKIPS_B: PriorityTable = PriorityTable {
     profiles: &PipelineProfile::ALL,
 };
 
-const SKIPS_NEIGHBOUR_SLIDING: PriorityTable = PriorityTable {
+const SKIPS_CENTRE_SLIDING: PriorityTable = PriorityTable {
     sites: &[SitePriority {
         site: CollabVariant::SITE,
         basis: Basis::Expected,
         order: &[],
-        skip: &[FamilyId("neighbour_sliding")],
+        skip: &[FamilyId("centre_sliding")],
     }],
     profiles_basis: Basis::Expected,
     profiles: &PipelineProfile::ALL,
@@ -464,8 +464,8 @@ fn run_search<C: SiteCandidate>(
     search_candidates(&mut sampler, space, &limits, precompile, check).expect("the search runs")
 }
 
-/// Batching loses alone and wins with the tiled centre, the sliding neighbour walk gains 3%, and 4
-/// groups gains under the build-up threshold.
+/// Batching loses alone and wins with the tiled centre, and 4 groups gains under the build-up
+/// threshold.
 fn collab_nanos(variant: CollabVariant) -> u64 {
     let centre: f64 = match variant.centre {
         Centre::Global => 1.0,
@@ -486,23 +486,20 @@ fn collab_nanos(variant: CollabVariant) -> u64 {
         Walk::Clipped => 1.0,
         Walk::Uniform => 1.1,
     };
-    let neighbour = match variant.neighbour {
-        NeighbourWalk::Rows => 1.0,
-        NeighbourWalk::Sliding => 0.97,
-    };
-    let scale = centre * batched * groups * walk * neighbour;
+    let scale = centre * batched * groups * walk;
 
     (10_000_000.0 * scale).round() as u64
 }
 
-/// The cooperative family leads, and the serial family stays shut although it holds a member faster
+/// The separable family leads, and the direct family stays shut although it holds a member faster
 /// than its representative.
-fn truemotion_nanos(candidate: TruemotionCandidate) -> u64 {
+fn window_nanos(candidate: WindowCandidate) -> u64 {
     match candidate {
-        TruemotionCandidate::Serial8x8 => 10_000_000,
-        TruemotionCandidate::Serial8x4 => 9_800_000,
-        TruemotionCandidate::Serial4x4 => 10_400_000,
-        TruemotionCandidate::Coop32 => 9_000_000,
+        WindowCandidate::Block32x8 => 10_000_000,
+        WindowCandidate::Block32x16 => 9_800_000,
+        WindowCandidate::Separable32x8 => 9_000_000,
+        WindowCandidate::Separable32x16 => 9_100_000,
+        WindowCandidate::Separable16x16 => 9_200_000,
     }
 }
 
@@ -512,7 +509,7 @@ fn replay_matches_the_families_search_on_a_dimension_site() {
     let neutral = PriorityTable::neutral();
 
     assert_replay_matches_the_search(allowed, collab_nanos, neutral);
-    assert_replay_matches_the_search(allowed, collab_nanos, &SKIPS_NEIGHBOUR_SLIDING);
+    assert_replay_matches_the_search(allowed, collab_nanos, &SKIPS_CENTRE_SLIDING);
 }
 
 #[test]
@@ -533,10 +530,10 @@ fn replay_matches_the_families_search_without_an_illegal_representative() {
 
 #[test]
 fn replay_matches_the_families_search_on_a_flat_site() {
-    let allowed = TruemotionCandidate::ALL;
+    let allowed = WindowCandidate::ALL;
     let neutral = PriorityTable::neutral();
 
-    assert_replay_matches_the_search(allowed, truemotion_nanos, neutral);
+    assert_replay_matches_the_search(allowed, window_nanos, neutral);
 }
 
 #[test]

@@ -29,6 +29,7 @@ fn the_planar_host_runs_the_spec_its_options_predict() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
 
     let planar = PlanarDenoiser::create(&options, layout).expect("the denoiser builds");

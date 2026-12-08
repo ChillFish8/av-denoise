@@ -5,29 +5,13 @@ use cubecl::server::Handle;
 
 use super::{frame_shifted_by, prediction_buffer};
 use crate::engine::align::StorageAlign;
-use crate::motion::kernels::{
-    BLOCK_MATCH_THREADS,
-    MODEL_CANDIDATE_BIAS,
-    mc_block_match_coarse,
-    mc_block_match_fine,
-};
-use crate::motion::{
-    MatchTargets,
-    MotionCompensationMode,
-    MotionCtx,
-    MotionEstimation,
-    level_dims,
-    pyramid_slot_pixels,
-    run_analyse,
-};
-use crate::noise::tests::sad_floor_buffer;
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
+use crate::motion::kernels::{BLOCK_MATCH_THREADS, mc_block_match_coarse, mc_block_match_fine};
+use crate::motion::{MatchTargets, MotionCtx, level_dims, pyramid_slot_pixels, run_block_search};
 use crate::tune::gpu::{bind, read_f32, read_i32, zeroed_words};
 use crate::tune::tests::fixtures::upload;
 use crate::tune::tests::runtime::test_client;
 
-const THSAD: f32 = 5.12;
-/// Unwritten values between each neighbour's confidence and SAD slices.
+/// Unwritten values after each neighbour's SAD slice.
 const CONF_PADDING: u32 = 3;
 
 /// A hashed texture with every value between 0.2 and 0.8.
@@ -70,13 +54,11 @@ struct FineSearch {
     blksize: u32,
     step: u32,
     search_radius: u32,
-    sad_floor: f32,
     write_sad: bool,
 }
 
 struct FineOutput {
     vectors: Vec<i32>,
-    confidence: Vec<f32>,
     /// The winning SADs, then the window means, each in the confidence layout.
     sad: Vec<f32>,
 }
@@ -113,7 +95,6 @@ impl FineSearch {
         let neighbour_count = neighbours.len() as u32;
         let (pyramid, neighbour_slots, pyramid_len) = slot_frames(&client, centre, neighbours);
         let (prediction_words, prediction_len, model_candidate) = prediction_buffer(&client, predictions);
-        let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, self.sad_floor);
 
         let mv_stride = 2 * self.blocks();
         let mv_len = (mv_stride * neighbour_count) as usize;
@@ -127,7 +108,6 @@ impl FineSearch {
         let mv_field = client.create_from_slice(seed_bytes);
         let use_seed = u32::from(seed.is_some());
         let unwritten = vec![f32::NAN; sad_len];
-        let confidence = upload(&client, &unwritten[..conf_len]);
         let sad = upload(&client, &unwritten);
 
         let blocks_y = self.height.div_ceil(self.step);
@@ -138,10 +118,8 @@ impl FineSearch {
         let pyramid_arg = bind(&pyramid, pyramid_len);
         let slots_arg = bind(&neighbour_slots, neighbours.len());
         let mv_field_arg = bind(&mv_field, mv_len);
-        let confidence_arg = bind(&confidence, conf_len);
         let sad_arg = bind(&sad, sad_len);
         let predictions_arg = bind(&prediction_words, prediction_len);
-        let noise_arg = bind(&noise, DERIVED_WORDS as usize);
 
         // SAFETY: every binding covers the values its buffer was allocated with.
         unsafe {
@@ -152,16 +130,11 @@ impl FineSearch {
                 pyramid_arg,
                 slots_arg,
                 mv_field_arg,
-                confidence_arg,
                 sad_arg,
                 predictions_arg,
                 0u32,
-                true,
                 self.write_sad,
                 model_candidate,
-                noise_arg,
-                DERIVED_SAD_FLOOR,
-                THSAD,
                 self.width,
                 self.height,
                 slot_pixels,
@@ -176,14 +149,9 @@ impl FineSearch {
         }
 
         let vectors = read_i32(&client, &mv_field, mv_len).expect("the field reads back");
-        let confidence = read_f32(&client, &confidence, conf_len).expect("confidence reads back");
         let sad = read_f32(&client, &sad, sad_len).expect("the SAD reads back");
 
-        FineOutput {
-            vectors,
-            confidence,
-            sad,
-        }
+        FineOutput { vectors, sad }
     }
 
     fn vector(&self, output: &FineOutput, neighbour: u32, col: u32, row: u32) -> (i32, i32) {
@@ -192,9 +160,9 @@ impl FineSearch {
         (output.vectors[index], output.vectors[index + 1])
     }
 
-    fn confidence(&self, output: &FineOutput, col: u32, row: u32) -> f32 {
+    fn winning_sad(&self, output: &FineOutput, col: u32, row: u32) -> f32 {
         let block = row * self.blocks_x() + col;
-        output.confidence[block as usize]
+        output.sad[block as usize]
     }
 }
 
@@ -210,14 +178,14 @@ fn pan_search() -> FineSearch {
         blksize: 16,
         step: 8,
         search_radius: 4,
-        sad_floor: 0.0,
         write_sad: false,
     }
 }
 
 #[test]
 fn a_pan_beyond_reach_takes_the_model_candidate() {
-    let search = pan_search();
+    let mut search = pan_search();
+    search.write_sad = true;
     let centre = texture(search.width, search.height, 1);
     let neighbour = frame_shifted_by(&centre, search.width, search.height, 20, 0);
     let neighbours = [neighbour];
@@ -231,11 +199,11 @@ fn a_pan_beyond_reach_takes_the_model_candidate() {
         for col in 0..=124 / search.step {
             let unseeded = search.vector(&without_model, 0, col, row);
             let seeded = search.vector(&with_model, 0, col, row);
-            let confidence = search.confidence(&with_model, col, row);
+            let best_sad = search.winning_sad(&with_model, col, row);
 
             assert_ne!(unseeded, (20, 0), "premise: block ({col}, {row}) is out of reach");
             assert_eq!(seeded, (20, 0), "block ({col}, {row})");
-            assert!(confidence > 0.99, "block ({col}, {row}) confidence {confidence}");
+            assert!(best_sad < 1e-3, "block ({col}, {row}) SAD {best_sad}");
         }
     }
 }
@@ -243,7 +211,6 @@ fn a_pan_beyond_reach_takes_the_model_candidate() {
 #[test]
 fn static_content_keeps_the_existing_seed() {
     let mut search = pan_search();
-    search.sad_floor = 0.5;
     search.write_sad = true;
     let centre = texture(search.width, search.height, 2);
     let neighbours = [centre.clone()];
@@ -253,7 +220,6 @@ fn static_content_keeps_the_existing_seed() {
     let with_model = search.run(&centre, &neighbours, Some(&predictions));
 
     assert_eq!(with_model.vectors, without_model.vectors);
-    assert_eq!(bits(&with_model.confidence), bits(&without_model.confidence));
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
@@ -266,7 +232,6 @@ fn offset_pair(seed_offset: f32, model_offset: f32) -> (i32, i32) {
         blksize: 16,
         step: 16,
         search_radius: 0,
-        sad_floor: 1.0,
         write_sad: false,
     };
     let centre = texture(search.width, search.height, 3);
@@ -295,7 +260,6 @@ fn an_identity_prediction_keeps_a_non_zero_seed() {
         blksize: 16,
         step: 16,
         search_radius: 0,
-        sad_floor: 0.0,
         write_sad: true,
     };
     let centre = texture(search.width, search.height, 5);
@@ -313,22 +277,16 @@ fn an_identity_prediction_keeps_a_non_zero_seed() {
 }
 
 #[test]
-fn a_near_tie_keeps_the_existing_seed() {
-    // 256 pixels apart by 0.0003 give a SAD gap of 0.077, inside the 0.125 bias of a unit floor.
-    assert_eq!(
-        MODEL_CANDIDATE_BIAS, 0.125,
-        "premise: the bias the offsets straddle"
-    );
-
-    let vector = offset_pair(0.01, 0.0097);
+fn an_exact_tie_keeps_the_existing_seed() {
+    let vector = offset_pair(0.0, 0.0);
 
     assert_eq!(vector, (0, 0));
 }
 
 #[test]
-fn a_win_beyond_the_bias_takes_the_model_candidate() {
-    // A gap of 0.001 per pixel gives a SAD gap of 0.256, outside the 0.125 bias of a unit floor.
-    let vector = offset_pair(0.01, 0.009);
+fn a_slightly_lower_sad_takes_the_model_candidate() {
+    // 256 pixels apart by 0.0003 give a SAD gap of 0.077.
+    let vector = offset_pair(0.01, 0.0097);
 
     assert_eq!(vector, (20, 0));
 }
@@ -342,7 +300,6 @@ fn match_two_pixels_away(predictions: Option<&[f32]>) -> FineOutput {
         blksize: 16,
         step: 16,
         search_radius: 1,
-        sad_floor: 1.0,
         write_sad: true,
     };
     let centre = texture(search.width, search.height, 7);
@@ -372,7 +329,6 @@ fn a_model_inside_the_seed_window_gives_the_seed_only_result() {
         "premise: the seed window cannot reach the match"
     );
     assert_eq!(with_model.vectors, without_model.vectors);
-    assert_eq!(bits(&with_model.confidence), bits(&without_model.confidence));
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
@@ -394,7 +350,6 @@ fn match_two_pixels_down(predictions: Option<&[f32]>) -> FineOutput {
         blksize: 16,
         step: 16,
         search_radius: 1,
-        sad_floor: 1.0,
         write_sad: true,
     };
     let centre = texture(search.width, search.height, 17);
@@ -424,7 +379,6 @@ fn a_model_inside_the_seed_window_on_y_gives_the_seed_only_result() {
         "premise: the seed window cannot reach the match"
     );
     assert_eq!(with_model.vectors, without_model.vectors);
-    assert_eq!(bits(&with_model.confidence), bits(&without_model.confidence));
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
@@ -532,7 +486,6 @@ fn roll_predictions_differ_per_block() {
         blksize: 8,
         step: 16,
         search_radius: 0,
-        sad_floor: 0.0,
         write_sad: false,
     };
     let size = search.width as usize;
@@ -583,14 +536,13 @@ fn roll_predictions_differ_per_block() {
 }
 
 #[test]
-fn the_winning_sad_lands_in_the_confidence_layout() {
+fn the_winning_sad_lands_in_each_neighbours_slice() {
     let search = FineSearch {
         width: 64,
         height: 16,
         blksize: 16,
         step: 16,
         search_radius: 0,
-        sad_floor: 0.0,
         write_sad: true,
     };
     let centre = vec![0.25f32; 64 * 16];
@@ -660,7 +612,6 @@ fn the_window_mean_averages_every_offset() {
         blksize: 16,
         step: 16,
         search_radius: 1,
-        sad_floor: 0.0,
         write_sad: true,
     };
     let centre = texture(search.width, search.height, 15);
@@ -724,7 +675,6 @@ impl CoarseSearch {
         let neighbours = [neighbour.to_vec()];
         let (pyramid, neighbour_slots, pyramid_len) = slot_frames(&client, centre, &neighbours);
         let (prediction_words, prediction_len, model_candidate) = prediction_buffer(&client, predictions);
-        let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, 1.0);
 
         let mv_len = (2 * self.fine_blocks_x() * self.fine_blocks_y()) as usize;
         let zeros = vec![0i32; mv_len];
@@ -738,7 +688,6 @@ impl CoarseSearch {
         let pyramid_arg = bind(&pyramid, pyramid_len);
         let slots_arg = bind(&neighbour_slots, 1);
         let mv_field_arg = bind(&mv_field, mv_len);
-        let noise_arg = bind(&noise, DERIVED_WORDS as usize);
         let predictions_arg = bind(&prediction_words, prediction_len);
 
         // SAFETY: every binding covers the values its buffer was allocated with.
@@ -750,10 +699,8 @@ impl CoarseSearch {
                 pyramid_arg,
                 slots_arg,
                 mv_field_arg,
-                noise_arg,
                 predictions_arg,
                 0u32,
-                0.25,
                 model_candidate,
                 self.level_width,
                 self.level_height,
@@ -911,15 +858,13 @@ fn two_level_pyramid(frames: &[Vec<f32>], width: u32, height: u32, align: Storag
     pyramid
 }
 
-/// Runs the two-level analyse over one neighbour and returns its field.
+/// Runs the two-level block search over one neighbour and returns its field.
 fn analyse_pan(client: &Client, ctx: &MotionCtx, pyramid: &Handle, predictions: Option<&Handle>) -> Vec<i32> {
     let neighbour_table = [1u32];
     let neighbour_bytes = u32::as_bytes(&neighbour_table);
     let neighbour_slots = client.create_from_slice(neighbour_bytes);
     let mv_len = ctx.mv_stride() as usize;
     let mv_field = zeroed_words(client, mv_len);
-    let placeholder = zeroed_words(client, 1);
-    let noise = zeroed_words(client, DERIVED_WORDS as usize);
 
     let targets = MatchTargets {
         pyramid,
@@ -929,32 +874,19 @@ fn analyse_pan(client: &Client, ctx: &MotionCtx, pyramid: &Handle, predictions: 
         neighbours: 1,
         mv_field: &mv_field,
         mv_len,
-        confidence: &placeholder,
-        conf_len: 1,
-        write_confidence: false,
         predictions,
         sad: None,
-        escalation: None,
-        truemotion: None,
     };
-    run_analyse(client, ctx, 192, 64, &targets, &noise, DERIVED_SAD_FLOOR, 1.0).expect("the analyse runs");
+    run_block_search(client, ctx, 192, 64, &targets);
 
     read_i32(client, &mv_field, mv_len).expect("the field reads back")
 }
 
 #[test]
-fn run_analyse_follows_a_pan_beyond_reach_with_predictions() {
+fn the_block_search_follows_a_pan_beyond_reach_with_predictions() {
     let client = test_client();
-    let mode = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
     let align = StorageAlign::from_client(&client);
-    let ctx = MotionCtx::new(mode, 192, 64, align).expect("the geometry is valid");
+    let ctx = MotionCtx::new(16, 8, 4, 2, 192, 64, align);
     let centre = texture(192, 64, 14);
     let neighbour = frame_shifted_by(&centre, 192, 64, 30, 0);
     let frames = [centre, neighbour];

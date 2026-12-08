@@ -5,10 +5,13 @@ use crate::collab::kernels::fused::pooled::pooled_threshold;
 use crate::collab::kernels::fused::{CollabVariant, Walk};
 use crate::collab::tests::helpers::make_client;
 use crate::collab::{PATCH_AREA, PATCH_SIZE};
+use crate::noise::SPECTRUM_FACTORS;
 
 const SIDE: usize = PATCH_SIZE as usize;
 const AREA: usize = PATCH_AREA as usize;
 const FLOOR: f32 = 1.0e-20;
+const BANDS: usize = SPECTRUM_FACTORS as usize;
+const UNIT_BANDS: [f32; BANDS] = [1.0; BANDS];
 
 /// One 8-lane group's coefficients, indexed `[sub][j][i]`.
 type Group = [[[f32; SIDE]; SIDE]; SIDE];
@@ -18,6 +21,7 @@ fn pooled_kernel(
     input: &[f32],
     variances: &[f32],
     profile: &[f32],
+    bands: &[f32],
     output: &mut [f32],
     retained: &mut [f32],
     k_use: u32,
@@ -25,6 +29,12 @@ fn pooled_kernel(
     dc_lambda: f32,
 ) {
     let sub = UNIT_POS_X;
+
+    let mut band = Array::<f32>::new(PATCH_SIZE as usize);
+    #[unroll]
+    for i in 0..PATCH_SIZE {
+        band[i as usize] = bands[(sub + i) as usize];
+    }
 
     let mut stack = Array::<f32>::new(PATCH_AREA as usize);
     #[unroll]
@@ -37,11 +47,13 @@ fn pooled_kernel(
         stack.as_mut_slice(),
         variances,
         profile,
+        band.as_slice(),
         prof_sub,
         sub,
         k_use,
         threshold,
         dc_lambda,
+        true,
     );
 
     #[unroll]
@@ -52,7 +64,7 @@ fn pooled_kernel(
     retained[sub as usize] = kept;
 }
 
-/// Runs [pooled_threshold] over one group on the GPU.
+/// Runs [pooled_threshold] over one group on the GPU with every band factor at 1.
 fn run_kernel(
     group: &Group,
     variances: &[f32; SIDE],
@@ -60,6 +72,30 @@ fn run_kernel(
     k_use: u32,
     threshold: f32,
     dc_lambda: f32,
+) -> (Group, f32) {
+    let thresholds = Thresholds {
+        k_use,
+        threshold,
+        dc_lambda,
+    };
+    run_banded_kernel(group, variances, profile, &UNIT_BANDS, thresholds)
+}
+
+/// The threshold arguments one [pooled_threshold] launch takes.
+#[derive(Clone, Copy)]
+struct Thresholds {
+    k_use: u32,
+    threshold: f32,
+    dc_lambda: f32,
+}
+
+/// Runs [pooled_threshold] over one group on the GPU, with `bands[b]` as band `b`'s factor.
+fn run_banded_kernel(
+    group: &Group,
+    variances: &[f32; SIDE],
+    profile: &[f32; SIDE],
+    bands: &[f32; BANDS],
+    thresholds: Thresholds,
 ) -> (Group, f32) {
     let flat: Vec<f32> = group.iter().flatten().flatten().copied().collect();
 
@@ -70,6 +106,8 @@ fn run_kernel(
     let variance_buf = client.create_from_slice(variance_bytes);
     let profile_bytes = f32::as_bytes(profile);
     let profile_buf = client.create_from_slice(profile_bytes);
+    let band_bytes = f32::as_bytes(bands);
+    let band_buf = client.create_from_slice(band_bytes);
     let output_buf = client.empty(SIDE * AREA * size_of::<f32>());
     let retained_buf = client.empty(SIDE * size_of::<f32>());
 
@@ -81,11 +119,12 @@ fn run_kernel(
             BufferArg::from_raw_parts(input_buf, flat.len()),
             BufferArg::from_raw_parts(variance_buf, SIDE),
             BufferArg::from_raw_parts(profile_buf, SIDE),
+            BufferArg::from_raw_parts(band_buf, BANDS),
             BufferArg::from_raw_parts(output_buf.clone(), SIDE * AREA),
             BufferArg::from_raw_parts(retained_buf.clone(), SIDE),
-            k_use,
-            threshold,
-            dc_lambda,
+            thresholds.k_use,
+            thresholds.threshold,
+            thresholds.dc_lambda,
         );
     }
 
@@ -106,7 +145,7 @@ fn run_kernel(
     (result, retained)
 }
 
-/// The host copy of the pooled keep rule.
+/// The host copy of the pooled keep rule with every band factor at 1.
 fn reference(
     group: &Group,
     variances: &[f32; SIDE],
@@ -115,12 +154,36 @@ fn reference(
     threshold: f32,
     dc_lambda: f32,
 ) -> (Group, f32) {
+    let thresholds = Thresholds {
+        k_use: k_use as u32,
+        threshold,
+        dc_lambda,
+    };
+    banded_reference(group, variances, profile, &UNIT_BANDS, thresholds)
+}
+
+/// The host copy of the pooled keep rule, with `bands[b]` as band `b`'s factor.
+fn banded_reference(
+    group: &Group,
+    variances: &[f32; SIDE],
+    profile: &[f32; SIDE],
+    bands: &[f32; BANDS],
+    thresholds: Thresholds,
+) -> (Group, f32) {
+    let Thresholds {
+        k_use,
+        threshold,
+        dc_lambda,
+    } = thresholds;
+    let k_use = k_use as usize;
+
     let variance = |sub: usize, j: usize, i: usize| variances[j] * profile[i] * profile[sub];
-    // The row's variance and the column's profile are floored and inverted separately.
+    // The row's variance and the column's banded profile are floored and inverted separately.
     let energy = |sub: usize, j: usize, i: usize| {
         let coeff = group[sub][j][i];
+        let factor = bands[sub + i];
         let row_inverse = 1.0 / (variances[j] * profile[sub]).max(FLOOR);
-        let column_inverse = 1.0 / profile[i].max(FLOOR);
+        let column_inverse = 1.0 / (profile[i] * factor * factor).max(FLOOR);
         coeff * coeff * row_inverse * column_inverse
     };
 
@@ -131,7 +194,8 @@ fn reference(
             for i in 0..SIDE {
                 let is_dc = sub == 0 && i == 0;
                 let keep = if is_dc {
-                    let own = group[sub][j][i].abs() >= dc_lambda * variance(sub, j, i).sqrt();
+                    let dc_bar = dc_lambda * bands[0] * variance(sub, j, i).sqrt();
+                    let own = group[sub][j][i].abs() >= dc_bar;
                     own || j == 0
                 } else {
                     let mut sum = energy(sub, j, i);
@@ -216,6 +280,55 @@ fn the_kernel_matches_the_host_reference() {
             "{got_retained} vs {want_retained}"
         );
     }
+}
+
+#[test]
+fn the_kernel_matches_the_host_reference_with_band_factors() {
+    let profile = [1.3, 1.1, 1.0, 0.95, 0.9, 0.9, 0.9, 0.95];
+    let variances = [1.0, 1.0, 1.0, 1.0, 1.2, 1.2, 1.2, 1.2];
+    let bands = [
+        1.0, 1.0, 1.05, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2,
+    ];
+
+    for (seed, k_use) in [(1u32, 8u32), (2, 8), (3, 4), (4, 2)] {
+        let group = seeded_group(seed);
+        let thresholds = Thresholds {
+            k_use,
+            threshold: 1.6,
+            dc_lambda: 2.7,
+        };
+        let (got, got_retained) = run_banded_kernel(&group, &variances, &profile, &bands, thresholds);
+        let (want, want_retained) = banded_reference(&group, &variances, &profile, &bands, thresholds);
+
+        assert_groups_equal(&got, &want);
+        assert!(
+            (got_retained - want_retained).abs() <= want_retained * 1.0e-5,
+            "{got_retained} vs {want_retained}"
+        );
+    }
+}
+
+#[test]
+fn a_raised_band_zeroes_a_coefficient_its_unit_factor_keeps() {
+    let mut group = [[[0.0f32; SIDE]; SIDE]; SIDE];
+    group[3][1][3] = 2.0;
+    group[3][1][2] = 2.0;
+    group[3][1][4] = 2.0;
+    group[2][1][3] = 2.0;
+    group[4][1][3] = 2.0;
+
+    let thresholds = Thresholds {
+        k_use: 8,
+        threshold: 1.0,
+        dc_lambda: 1.0,
+    };
+    let (unit, _) = run_banded_kernel(&group, &UNIT, &UNIT, &UNIT_BANDS, thresholds);
+    let mut raised_bands = UNIT_BANDS;
+    raised_bands[5..].fill(3.0);
+    let (raised, _) = run_banded_kernel(&group, &UNIT, &UNIT, &raised_bands, thresholds);
+
+    assert_eq!(unit[3][1][3], 2.0);
+    assert_eq!(raised[3][1][3], 0.0);
 }
 
 #[test]

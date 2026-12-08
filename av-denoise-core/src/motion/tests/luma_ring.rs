@@ -1,22 +1,23 @@
 use crate::engine::align::StorageAlign;
-use crate::motion::{LumaMotionRing, MotionCompensationMode, MotionCtx, Subsampling};
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{LumaMotionRing, Subsampling};
 use crate::tune::tests::runtime::test_client;
 
 const RADIUS: u32 = 2;
 const FRAME: u32 = 3;
 const SLOTS: u32 = 2 * RADIUS + 1;
+const READING_SLOTS: u32 = 4;
 
 fn ring() -> LumaMotionRing {
     let client = test_client();
     let align = StorageAlign::from_client(&client);
-    let mode = MotionCompensationMode::mvtools_default();
-    let chroma = MotionCtx::new(mode, 64, 48, align).expect("a searching mode");
+    let chroma = fine_motion_ctx(64, 48, 0, align);
     let subsampling = Subsampling {
         shift_x: 1,
         shift_y: 1,
     };
 
-    LumaMotionRing::new(&client, &chroma, RADIUS, subsampling)
+    LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS)
 }
 
 #[test]
@@ -45,19 +46,21 @@ fn clear_empties_every_slot() {
 }
 
 #[test]
-fn a_lookahead_pair_reads_back_only_for_its_frame() {
+fn a_reading_reads_back_only_for_its_frame() {
     let ring = ring();
-    ring.lookahead_slot(FRAME);
+    ring.reading_slot(FRAME);
+    let own = ring.read_reading(FRAME);
+    let sharing = ring.read_reading(FRAME + READING_SLOTS);
 
-    assert!(ring.read_lookahead(FRAME).is_some());
-    assert!(ring.read_lookahead(FRAME + 1).is_none());
+    assert!(own.is_some());
+    assert!(sharing.is_none());
 }
 
 #[test]
-fn clear_empties_the_lookahead_slot() {
+fn clear_empties_the_reading_slots() {
     let ring = ring();
-    ring.lookahead_slot(FRAME);
+    ring.reading_slot(FRAME);
     ring.clear();
 
-    assert!(ring.read_lookahead(FRAME).is_none());
+    assert!(ring.read_reading(FRAME).is_none());
 }

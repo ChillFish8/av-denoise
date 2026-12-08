@@ -81,6 +81,25 @@ def plugin_loads():
 
 
 @test
+def nlmeans_hq_is_registered():
+    assert hasattr(core.avd, "NLMeansHQ")
+    assert hasattr(core.avd, "NLMeans")
+
+
+@test
+def nlmeans_rejects_sigma():
+    src = synthetic_clip(length=4)
+    for name in ("sigma", "sigma_scale", "luma_sigma_scale", "chroma_sigma_scale"):
+        expect_error(lambda: core.avd.NLMeans(src, **{name: 1.0}), name)
+
+
+@test
+def nlmeans_rejects_the_variant_argument():
+    src = synthetic_clip(length=4)
+    expect_error(lambda: core.avd.NLMeans(src, variant="hq"), "variant")
+
+
+@test
 def nl4d_renders_and_preserves_clip_properties():
     src = synthetic_clip()
     out = core.avd.NL4D(src)
@@ -198,8 +217,8 @@ def _check_sequential_run_after_seek(make_filter, label, assert_frame):
         assert_frame(seeked, n, linear, label)
 
 
-def _nlmeans_pinned(src):
-    return core.avd.NLMeans(src, **PINNED_SIGMA)
+def _nlmeans_hq_pinned(src):
+    return core.avd.NLMeansHQ(src, **PINNED_SIGMA)
 
 
 def _nl4d_pinned(src):
@@ -212,13 +231,18 @@ def random_access_stays_close_to_sequential_access_nlmeans():
 
 
 @test
+def random_access_stays_close_to_sequential_access_nlmeans_hq():
+    _check_random_access(core.avd.NLMeansHQ, "nlmeans-hq", _assert_frame_close)
+
+
+@test
 def random_access_stays_close_to_sequential_access_nl4d():
     _check_random_access(core.avd.NL4D, "nl4d", _assert_frame_close)
 
 
 @test
-def random_access_matches_sequential_access_with_pinned_sigma_nlmeans():
-    _check_random_access(_nlmeans_pinned, "nlmeans pinned", _assert_frame_matches)
+def random_access_matches_sequential_access_with_pinned_sigma_nlmeans_hq():
+    _check_random_access(_nlmeans_hq_pinned, "nlmeans-hq pinned", _assert_frame_matches)
 
 
 @test
@@ -232,13 +256,18 @@ def a_sequential_run_after_a_seek_stays_close_nlmeans():
 
 
 @test
+def a_sequential_run_after_a_seek_stays_close_nlmeans_hq():
+    _check_sequential_run_after_seek(core.avd.NLMeansHQ, "nlmeans-hq", _assert_frame_close)
+
+
+@test
 def a_sequential_run_after_a_seek_stays_close_nl4d():
     _check_sequential_run_after_seek(core.avd.NL4D, "nl4d", _assert_frame_close)
 
 
 @test
-def a_sequential_run_after_a_seek_matches_with_pinned_sigma_nlmeans():
-    _check_sequential_run_after_seek(_nlmeans_pinned, "nlmeans pinned", _assert_frame_matches)
+def a_sequential_run_after_a_seek_matches_with_pinned_sigma_nlmeans_hq():
+    _check_sequential_run_after_seek(_nlmeans_hq_pinned, "nlmeans-hq pinned", _assert_frame_matches)
 
 
 @test
@@ -319,6 +348,11 @@ def parallel_bursts_match_sequential_access_nl4d():
 @test
 def parallel_bursts_match_sequential_access_nlmeans():
     _assert_parallel_render_matches(core.avd.NLMeans, "nlmeans", _render_in_parallel_bursts)
+
+
+@test
+def parallel_bursts_match_sequential_access_nlmeans_hq():
+    _assert_parallel_render_matches(core.avd.NLMeansHQ, "nlmeans-hq", _render_in_parallel_bursts)
 
 
 def _render_bursts_after_seek(node):
@@ -427,6 +461,55 @@ def sixteen_bit_input_preserves_full_range_and_bypassed_chroma():
     assert np.max(np.abs(frame_to_array(frame, 0).astype(np.int32) - 49153)) <= 2
     assert np.all(frame_to_array(frame, 1) == 32769)
     assert np.all(frame_to_array(frame, 2) == 65534)
+
+
+def _dark_grain_clip(length=12, seed=11):
+    """A clip whose luma sits between codes 1 and 16, with two grain levels.
+
+    Every luma code is legal in full range but below the TV black level,
+    so the noise reading keeps these cells only when the clip is full range.
+    """
+    base = core.std.BlankClip(width=160, height=120, length=length, format=vs.YUV420P8)
+
+    def draw(n, f):
+        out = f.copy()
+        rng = np.random.default_rng((seed, n))
+        luma = np.asarray(out[0])
+        h, w = luma.shape
+        level = np.where(np.arange(w) < w // 2, 5, 10)
+        amplitude = np.where(np.arange(w) < w // 2, 2, 5)
+        noise = rng.integers(-1, 2, size=(h, w)) * amplitude
+        luma[:] = np.clip(level + noise, 1, 16).astype(luma.dtype)
+        for plane in (1, 2):
+            np.asarray(out[plane])[:] = 128
+        return out
+
+    return core.std.ModifyFrame(base, base, draw)
+
+
+def _render_luma(node):
+    return [frame_to_array(node.get_frame(n), 0) for n in range(node.num_frames)]
+
+
+@test
+def a_full_range_tag_reaches_the_noise_reading():
+    src = _dark_grain_clip()
+    full = core.resize.Point(src, range_in_s="full", range_s="full")
+    limited = core.resize.Point(src, range_in_s="limited", range_s="limited")
+    assert full.get_frame(0).props["_Range"] == vs.RANGE_FULL
+    assert limited.get_frame(0).props["_Range"] == vs.RANGE_LIMITED
+
+    untagged_out = _render_luma(core.avd.NLMeansHQ(src))
+    full_out = _render_luma(core.avd.NLMeansHQ(full))
+    limited_out = _render_luma(core.avd.NLMeansHQ(limited))
+
+    for n, (untagged, limited_frame) in enumerate(zip(untagged_out, limited_out)):
+        assert np.array_equal(untagged, limited_frame), f"frame {n}: a limited tag changed the output"
+
+    changed = any(
+        not np.array_equal(untagged, full_frame) for untagged, full_frame in zip(untagged_out, full_out)
+    )
+    assert changed, "a full range tag left the output unchanged"
 
 
 @test

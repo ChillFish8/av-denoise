@@ -32,11 +32,8 @@ fn client() -> Client {
     crate::testing::test_client()
 }
 
-fn engine(client: &Client, noise_map: bool) -> PlanarEngine {
-    let options = Nl4dOptions {
-        noise_map,
-        ..Nl4dOptions::default()
-    };
+fn engine(client: &Client) -> PlanarEngine {
+    let options = Nl4dOptions::default();
     let geometry = Geometry {
         width: WIDTH,
         height: HEIGHT,
@@ -44,6 +41,7 @@ fn engine(client: &Client, noise_map: bool) -> PlanarEngine {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let spec = EngineSpec::Nl4d {
         luma: Some(options),
@@ -82,17 +80,11 @@ fn split_plane(width: u32, height: u32, left: (f32, f32), right: (f32, f32), see
 }
 
 /// Frame `index` of a static clip whose luma grain is heavier where the chroma is coloured.
-///
-/// With `swapped`, the chroma of the two halves trades places and the luma stays the same.
-fn frame(index: u32, swapped: bool) -> Planes {
+fn frame(index: u32) -> Planes {
     let seed = 4 * u64::from(index);
     let luma = split_plane(WIDTH, HEIGHT, (LUMA, NEUTRAL_GRAIN), (LUMA, COLOURED_GRAIN), seed);
 
-    let (left, right) = if swapped {
-        (COLOURED, NEUTRAL)
-    } else {
-        (NEUTRAL, COLOURED)
-    };
+    let (left, right) = (NEUTRAL, COLOURED);
     let cb = split_plane(
         CHROMA_WIDTH,
         CHROMA_HEIGHT,
@@ -172,10 +164,10 @@ fn push_context(engine: &mut PlanarEngine, client: &Client, planes: &Planes) {
 }
 
 /// Every output of the whole clip, its flushed tail included.
-fn stream(engine: &mut PlanarEngine, client: &Client, swapped: bool) -> Vec<Planes> {
+fn stream(engine: &mut PlanarEngine, client: &Client) -> Vec<Planes> {
     let mut outputs = Vec::new();
     for index in 0..FRAMES {
-        let planes = frame(index, swapped);
+        let planes = frame(index);
         let emitted = push(engine, client, &planes);
         outputs.extend(emitted);
     }
@@ -188,11 +180,12 @@ fn stream(engine: &mut PlanarEngine, client: &Client, swapped: bool) -> Vec<Plan
     outputs
 }
 
-/// The largest log gain in the luma pass's table.
-fn largest_luma_log_gain(client: &Client, engine: &PlanarEngine) -> f32 {
-    let [luma, _] = engine.colour_gains_for_test();
-    let luma = luma.expect("the luma pass fits gains");
-    let gains = read_f32(client, luma, COLOUR_CELLS as usize).expect("the luma gains read back");
+/// The largest log gain in the chroma pass's tables.
+fn largest_chroma_log_gain(client: &Client, engine: &PlanarEngine) -> f32 {
+    let [_, chroma] = engine.colour_gains_for_test();
+    let chroma = chroma.expect("the chroma pass fits gains");
+    let chroma_len = 2 * COLOUR_CELLS as usize;
+    let gains = read_f32(client, chroma, chroma_len).expect("the chroma gains read back");
 
     gains.iter().fold(0.0f32, |largest, gain| largest.max(gain.abs()))
 }
@@ -200,7 +193,7 @@ fn largest_luma_log_gain(client: &Client, engine: &PlanarEngine) -> f32 {
 #[test]
 fn reseed_equals_streaming() {
     let client = client();
-    let mut engine = engine(&client, true);
+    let mut engine = engine(&client);
     let span = engine.window_span();
     let behind = span.behind as u32;
     let ahead = span.ahead as u32;
@@ -208,29 +201,26 @@ fn reseed_equals_streaming() {
     let mut streamed = Vec::new();
     let mut largest_gain = 0.0f32;
     for index in 0..FRAMES {
-        let planes = frame(index, false);
+        let planes = frame(index);
         let emitted = push(&mut engine, &client, &planes);
         streamed.extend(emitted);
 
-        let gain = largest_luma_log_gain(&client, &engine);
+        let gain = largest_chroma_log_gain(&client, &engine);
         largest_gain = largest_gain.max(gain);
     }
 
-    assert!(
-        largest_gain > 0.1,
-        "the luma gains stay near 1, at most {largest_gain}"
-    );
+    assert!(largest_gain > 0.0, "the chroma gains stay at 1");
 
     for target in [behind, FRAMES / 2, FRAMES - 1 - ahead] {
         engine.reset();
         for index in target - behind..target {
-            let planes = frame(index, false);
+            let planes = frame(index);
             push_context(&mut engine, &client, &planes);
         }
 
         let mut reseeded = Vec::new();
         for index in target..=target + ahead {
-            let planes = frame(index, false);
+            let planes = frame(index);
             let emitted = push(&mut engine, &client, &planes);
             reseeded.extend(emitted);
         }
@@ -253,41 +243,17 @@ fn reseed_equals_streaming() {
 }
 
 #[test]
-fn no_noise_map_turns_off_luma_gains_only() {
+fn only_the_chroma_pass_fits_colour_gains() {
     let client = client();
+    let mut engine = engine(&client);
+    stream(&mut engine, &client);
 
-    let mut mapped = engine(&client, true);
-    let mapped_plain = stream(&mut mapped, &client, false);
-    mapped.reset();
-    let mapped_swapped = stream(&mut mapped, &client, true);
+    let [luma, chroma] = engine.colour_gains_for_test();
+    assert!(luma.is_none(), "the luma pass fits colour gains");
 
-    let mut unmapped = engine(&client, false);
-    let unmapped_plain = stream(&mut unmapped, &client, false);
-    unmapped.reset();
-    let unmapped_swapped = stream(&mut unmapped, &client, true);
-
-    let mapped_luma_moves = mapped_plain
-        .iter()
-        .zip(&mapped_swapped)
-        .any(|(plain, swapped)| plain[0] != swapped[0]);
-    assert!(mapped_luma_moves, "with the noise map, luma ignores the colour");
-
-    for (index, (plain, swapped)) in unmapped_plain.iter().zip(&unmapped_swapped).enumerate() {
-        assert!(
-            plain[0] == swapped[0],
-            "frame {index}: luma follows the colour without the noise map"
-        );
-    }
-
-    for (index, (mapped, unmapped)) in mapped_plain.iter().zip(&unmapped_plain).enumerate() {
-        assert!(mapped[1] == unmapped[1], "frame {index}: u follows the noise map");
-        assert!(mapped[2] == unmapped[2], "frame {index}: v follows the noise map");
-    }
-
-    let [_, chroma] = unmapped.colour_gains_for_test();
-    let chroma = chroma.expect("the chroma pass fits gains without the noise map");
+    let chroma = chroma.expect("the chroma pass fits gains");
     let chroma_len = 2 * COLOUR_CELLS as usize;
     let chroma_gains = read_f32(&client, chroma, chroma_len).expect("the chroma gains read back");
     let chroma_fitted = chroma_gains.iter().any(|&log_gain| log_gain != 0.0);
-    assert!(chroma_fitted, "the chroma gains stay at 1 without the noise map");
+    assert!(chroma_fitted, "the chroma gains stay at 1");
 }

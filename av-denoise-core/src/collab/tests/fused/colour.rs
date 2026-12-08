@@ -1,10 +1,8 @@
 use std::f32::consts::LN_2;
 
-use super::noise_curve::{assert_columns_identical, assert_identical, columns_differ};
-use super::{Aggregated, Setup, SetupColour, chroma_cross_frame_setup, run_fused};
+use super::{Aggregated, Setup, SetupColour, assert_identical, chroma_cross_frame_setup, run_fused};
 use crate::collab::tests::helpers::noisy_flat_field;
 use crate::nlmeans::ChannelMode;
-use crate::noise::NOISE_CURVE_BINS;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS, COLOUR_MEAN_FIELDS};
 
 /// The side of the square frame the luma tests filter.
@@ -61,14 +59,9 @@ fn luma_frame() -> Vec<f32> {
     noisy_flat_field(SIDE, SIDE, 0.4, 0.02)
 }
 
-fn run_luma(
-    lambda_ht: f32,
-    curve: Option<[f32; NOISE_CURVE_BINS]>,
-    colour: Option<SetupColour>,
-) -> Aggregated {
+fn run_luma(lambda_ht: f32, colour: Option<SetupColour>) -> Aggregated {
     let mut setup = Setup::spatial_only(luma_frame(), SIDE, SIDE);
     setup.lambda_ht = lambda_ht;
-    setup.noise_curve = curve;
     setup.colour = colour;
 
     run_fused(&setup)
@@ -83,62 +76,17 @@ fn luma_colour(log_gains: Vec<f32>, left_cb: f32, right_cb: f32) -> SetupColour 
 }
 
 #[test]
-fn luma_threshold_scales_by_the_colour_gain() {
+fn luma_ignores_the_colour_gains() {
     let table = coloured_table(LN_2);
     let colour = luma_colour(table, COLOURED_CB, 0.0);
-    let gained = run_luma(LAMBDA, None, Some(colour));
+    let gained = run_luma(LAMBDA, Some(colour));
 
-    let plain = run_luma(LAMBDA, None, None);
-    let doubled = run_luma(2.0 * LAMBDA, None, None);
+    let plain = run_luma(LAMBDA, None);
+    let doubled = run_luma(2.0 * LAMBDA, None);
 
-    let half = SIDE / 2;
-    let left_end = half - SEAM_MARGIN;
-    let right_start = half + SEAM_MARGIN;
-    assert_columns_identical("coloured half", &gained, &doubled, SIDE, 0, left_end);
-    assert_columns_identical("neutral half", &gained, &plain, SIDE, right_start, SIDE);
+    assert_identical("coloured luma", &gained, &plain);
 
-    let changed = columns_differ(&doubled, &plain, SIDE, 0, left_end);
-    assert!(changed, "doubling lambda changed nothing in the coloured half");
-}
-
-#[test]
-fn a_luma_gain_multiplies_the_curve_ratio() {
-    let curve = Some([1.5; NOISE_CURVE_BINS]);
-    let table = uniform_tables(1, LN_2);
-    let colour = luma_colour(table, 0.0, 0.0);
-    let gained = run_luma(LAMBDA, curve, Some(colour));
-
-    let scaled = run_luma(3.0 * LAMBDA, None, None);
-
-    assert_identical("curve 1.5 by gain 2", &gained, &scaled);
-}
-
-#[test]
-fn the_luma_curve_and_gain_clamp_at_six() {
-    let curve = Some([3.0; NOISE_CURVE_BINS]);
-    let table = uniform_tables(1, 3.0f32.ln());
-    let colour = luma_colour(table, 0.0, 0.0);
-    let gained = run_luma(LAMBDA, curve, Some(colour));
-
-    let ceiling = run_luma(6.0 * LAMBDA, None, None);
-    let old_ceiling = run_luma(3.0 * LAMBDA, None, None);
-
-    assert_identical("curve 3 by gain 3", &gained, &ceiling);
-    assert_ne!(
-        ceiling.accum, old_ceiling.accum,
-        "the wider ceiling changed nothing"
-    );
-}
-
-#[test]
-fn unit_gains_change_nothing() {
-    let table = uniform_tables(1, 0.0);
-    let colour = luma_colour(table, COLOURED_CB, 0.0);
-    let gained = run_luma(LAMBDA, None, Some(colour));
-
-    let plain = run_luma(LAMBDA, None, None);
-
-    assert_identical("unit gains", &gained, &plain);
+    assert_ne!(doubled.accum, plain.accum, "doubling lambda changed nothing");
 }
 
 /// Channel `channel`'s accumulator values, every region of the ring.

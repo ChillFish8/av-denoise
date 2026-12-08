@@ -2,7 +2,6 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::NlmDenoiser;
-use crate::motion::MotionCtx;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::nlmeans::mirror::MirroredBuffer;
 use crate::nlmeans::params::ChannelMode;
@@ -16,7 +15,7 @@ pub(crate) struct RingView {
     pub input: Handle,
     /// The f16 search ring, when the denoiser has one.
     pub search_input: Option<Handle>,
-    /// Chained motion fields, one per neighbour.
+    /// Motion fields, one per neighbour.
     pub mv_field: Handle,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: Handle,
@@ -35,13 +34,12 @@ pub(crate) struct RingView {
 impl NlmDenoiser {
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
     ///
-    /// The view is centred on logical ring position `center_t` and reads the unshifted input
-    /// ring, so a caller searches around the predicted motion itself. Returns `Ok(None)` while
-    /// the window is still filling.
+    /// The view is centred on logical ring position `center_t` and reads the unshifted input ring
+    /// with the motion pass's fields. Returns `Ok(None)` while the window is still filling.
     ///
     /// # Errors
     ///
-    /// Returns an error unless motion compensation and temporal confidence are both active.
+    /// Returns an error unless motion compensation is active.
     pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
@@ -53,50 +51,35 @@ impl NlmDenoiser {
             return Ok(None);
         }
 
-        // The table uploads come before the first motion dispatch, because an upload ends a device
+        anyhow::ensure!(
+            self.groups_on_motion_pass(),
+            "submit_machinery requires motion compensation to be active"
+        );
+
+        // The table upload comes before the first motion dispatch, because an upload ends a device
         // span's timed pass.
         let neighbour_slots = self.window_neighbour_slots(center_t);
         self.update_neighbour_slots(&neighbour_slots);
-        self.update_window_seeds(center_t);
 
-        // The look-ahead has read every frame the window reaches, so the fold runs first and the
-        // match scores confidence against this centre's own derived values.
+        // The look-ahead has read every frame the window reaches, so the fold runs first.
         if self.noise.is_measured() {
             self.update_noise_estimate(center_t)?;
         }
 
-        self.run_motion_machinery(center_t)?;
-
-        let motion_ctx = self
-            .mc_ctx
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("submit_machinery requires motion compensation to be active"))?;
-        let mv_field = self
-            .mv_field_buf
-            .as_ref()
-            .expect("mv_field allocated when mc_ctx is Some")
-            .clone();
-        let confidence = self
-            .confidence_buf
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("submit_machinery requires HQ temporal confidence to be active"))?
-            .clone();
-        let centre_slot = self.phys_frame(center_t as i32);
-        let mv_stride = motion_ctx.mv_stride();
-        let conf_stride = motion_ctx.conf_stride();
-        let neighbour_slots_buf = self.neighbour_slots_handle();
-
+        let fields = self.gather_pass_fields(center_t)?;
+        let grid = self.grouping_ctx();
         let view = RingView {
             input: self.input_buf.clone(),
             search_input: self.search_buf.clone(),
-            mv_field,
-            confidence,
-            centre_slot,
+            mv_field: fields.vectors,
+            confidence: fields.confidence,
+            centre_slot: self.phys_frame(center_t as i32),
             neighbour_slots,
-            neighbour_slots_buf,
-            mv_stride,
-            conf_stride,
+            neighbour_slots_buf: self.neighbour_slots_handle(),
+            mv_stride: grid.mv_stride(),
+            conf_stride: grid.conf_stride(),
         };
+
         Ok(Some(view))
     }
 
@@ -127,17 +110,6 @@ impl NlmDenoiser {
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn neighbour_slots_for_test(&self) -> Option<&MirroredBuffer> {
         self.neighbour_slots.as_ref()
-    }
-
-    /// The motion-compensation geometry.
-    ///
-    /// # Panics
-    ///
-    /// Panics unless motion compensation is active.
-    pub(crate) fn motion_ctx(&self) -> &MotionCtx {
-        self.mc_ctx
-            .as_ref()
-            .expect("motion_ctx called without motion compensation active")
     }
 
     pub(crate) fn compute_client(&self) -> &Client {

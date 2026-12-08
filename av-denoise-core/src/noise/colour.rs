@@ -18,7 +18,6 @@ use super::kernels::{
 };
 use super::state::NoiseState;
 use super::temporal::temporal_stats_blocks;
-use super::{DERIVED_WORDS, NOISE_CURVE_BINS};
 use crate::engine::{ChromaLayout, DevicePlane, Geometry, SampleFormat};
 use crate::tune::gpu::{bind, zeroed_words};
 
@@ -39,13 +38,6 @@ pub(crate) const COLOUR_CELLS_PER_BRIGHTNESS: u32 =
     1 + COLOUR_SATURATION_EDGES.as_slice().len() as u32 * COLOUR_HUE_BINS;
 /// The colour cells of one plane.
 pub(crate) const COLOUR_CELLS: u32 = COLOUR_BRIGHTNESS_BINS * COLOUR_CELLS_PER_BRIGHTNESS;
-/// The calibration records of the luma plane, one per brightness bin.
-///
-/// They pool the neutral blocks, whose chroma magnitude sits below
-/// [COLOUR_NEUTRAL_SATURATION], which the luma gain is calibrated against.
-pub(crate) const COLOUR_CALIBRATION_RECORDS: u32 = COLOUR_BRIGHTNESS_BINS;
-/// The chroma magnitude below which a block counts towards the luma calibration.
-pub(crate) const COLOUR_NEUTRAL_SATURATION: f32 = 8.0;
 
 /// The cell record word of the block count.
 pub(crate) const COLOUR_CELL_COUNT: u32 = 0;
@@ -134,10 +126,6 @@ pub(crate) const COLOUR_FIT_LUMA_DEAD_ZONE: f32 = 0.1;
 pub(crate) const COLOUR_CHROMA_GAIN_MIN: f32 = 0.4;
 /// The largest chroma gain.
 pub(crate) const COLOUR_CHROMA_GAIN_MAX: f32 = 3.0;
-/// The neutral blocks at which the luma gains reach half their fitted log size.
-///
-/// A window with few neutral blocks has little to calibrate against, so its gains stay near 1.
-pub(crate) const COLOUR_GAIN_NEUTRAL_RAMP: f32 = 256.0;
 /// The kept blocks at which a plane's gains reach half their fitted log size.
 pub(crate) const COLOUR_GAIN_BLOCK_RAMP: f32 = 256.0;
 
@@ -316,7 +304,7 @@ impl ColourSource {
     }
 
     /// Stream frame `frame`'s block means, or an error when they are no longer held.
-    fn held_means(&self, frame: u32) -> Result<Handle, anyhow::Error> {
+    pub(crate) fn held_means(&self, frame: u32) -> Result<Handle, anyhow::Error> {
         let means = self.held(frame);
         let Some(means) = means else {
             let message = format!("the block colour of stream frame {frame} is not held");
@@ -410,8 +398,7 @@ pub(crate) struct CellFrame<'a> {
 /// The grain of one pass's planes per colour cell, one ring slot per stream frame, and the sums of
 /// the last noise window.
 ///
-/// Each plane holds [COLOUR_CELLS] cell records of [COLOUR_CELL_WORDS] words. The luma plane also
-/// holds [COLOUR_CALIBRATION_RECORDS] calibration records after its cells. Chroma planes instead
+/// Each plane holds [COLOUR_CELLS] cell records of [COLOUR_CELL_WORDS] words. Chroma planes also
 /// hold one plane record each after every plane's cells, which pools all of the plane's blocks.
 /// Stream frame `frame` keeps its fixed-point sums in slot `frame % capacity`, and a frame read
 /// again replaces them. The window's sums are summed from the slots afresh for every window, so
@@ -443,7 +430,7 @@ impl ColourCells {
         }
     }
 
-    /// The cell and calibration records each frame holds.
+    /// The cell and plane records each frame holds.
     pub(crate) fn records(&self) -> u32 {
         record_count(self.planes, self.luma)
     }
@@ -531,7 +518,7 @@ impl ColourCells {
 }
 
 fn record_count(planes: u32, luma: bool) -> u32 {
-    let extra = if luma { COLOUR_CALIBRATION_RECORDS } else { planes };
+    let extra = if luma { 0 } else { planes };
     planes * COLOUR_CELLS + extra
 }
 
@@ -568,8 +555,8 @@ pub(crate) fn queue_colour_levels(
 /// The grain model of one pass's planes, fitted from a window's cells, and its log gain tables.
 ///
 /// Each plane's table holds [COLOUR_CELLS] log gains, one at each cell's centre, in the cell layout.
-/// [colour_gain](crate::noise::kernels::colour_gain) reads it. Luma gains are relative to the
-/// pipeline's brightness curve and chroma gains to the plane's median grain.
+/// [colour_gain_pair](crate::noise::kernels::colour_gain_pair) reads it. Chroma gains are relative
+/// to the plane's median grain, and a luma fit has none.
 pub(crate) struct ColourFit {
     planes: u32,
     luma: bool,
@@ -630,9 +617,8 @@ impl ColourFit {
     /// Queues both fits of the window's sums `window` and the gain tables, in ten launches.
     ///
     /// The first fit keeps every block. The second leaves out each cell's blocks above the first
-    /// fit's model plus log 2. A luma fit reads the brightness curve `curve` and the derived values
-    /// `derived`, which say whether the curve is valid.
-    pub(crate) fn queue(&self, client: &Client, window: &Handle, curve: &Handle, derived: &Handle) {
+    /// fit's model plus log 2. A luma fit has no gains, so its gain table stays at 0.
+    pub(crate) fn queue(&self, client: &Client, window: &Handle) {
         let cells = self.planes * COLOUR_CELLS;
         let window_len = (record_count(self.planes, self.luma) * COLOUR_CELL_WORDS) as usize;
 
@@ -661,6 +647,10 @@ impl ColourFit {
         queue_colour_levels(client, window, &self.ceilings, &self.levels, cells, self.luma);
         self.queue_model(client, window, window_len);
 
+        if self.luma {
+            return;
+        }
+
         unsafe {
             noise_colour_fit_gains::launch_unchecked(
                 client,
@@ -669,11 +659,8 @@ impl ColourFit {
                 bind(window, window_len),
                 bind(&self.table, cells as usize),
                 bind(&self.fit_planes, (self.planes * COLOUR_FIT_PLANE_WORDS) as usize),
-                bind(curve, NOISE_CURVE_BINS),
-                bind(derived, DERIVED_WORDS as usize),
                 bind(&self.gains, cells as usize),
                 self.planes,
-                self.luma,
             );
         }
     }
@@ -788,8 +775,7 @@ impl NoiseState {
     /// Queues the sums of the colour cells of the stream frames `bounds` names, and the grain model
     /// fitted from them.
     ///
-    /// The fit reads the curve and derived values the fold just wrote. A state that pools no colour
-    /// cells queues nothing.
+    /// A state that pools no colour cells queues nothing.
     pub(super) fn queue_colour_window(&self, bounds: WindowBounds) {
         let Some(colour) = self.colour.as_ref() else {
             return;
@@ -798,9 +784,7 @@ impl NoiseState {
         colour.cells.queue_window(&self.client, bounds);
 
         let window = colour.cells.window();
-        colour
-            .fit
-            .queue(&self.client, window, &self.curve_ratios, &self.derived);
+        colour.fit.queue(&self.client, window);
     }
 
     /// The colour cells, `None` for a state that pools none.

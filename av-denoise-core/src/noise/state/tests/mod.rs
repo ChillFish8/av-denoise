@@ -7,20 +7,28 @@ use super::{
     BLOCK_FLAGS,
     BLOCK_VALUES,
     BatchNames,
-    CURVE_BATCH,
     HISTORY_RECORDS,
     HISTORY_RESULTS,
     IMMERKAER_BATCH,
     READINGS,
     SAMPLE_BATCH,
+    SPECTRUM_BATCH,
+    SPECTRUM_CELLS,
     STREAM_STATE,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::noise::correlation::build_spatial_offset_lut;
-use crate::noise::curve::MIN_QUARTERS_PER_BIN;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
-use crate::noise::reading::{READING_WORDS, ReadingRecord, curve_queries, immerkaer_queries, sample_queries};
+use crate::noise::reading::{
+    READING_BANDS,
+    READING_FLAT_CUT,
+    READING_WORDS,
+    ReadingRecord,
+    SPECTRUM_BANDS,
+    immerkaer_queries,
+    sample_queries,
+};
 use crate::noise::select::{SelectBatch, SelectQuery, order_key_host};
 use crate::noise::spatial::{
     RESULTS_PER_SLOT,
@@ -201,7 +209,7 @@ impl NoiseState {
 
     /// Replaces every slot's reading and Immerkær abs sums.
     ///
-    /// The stream state, the derived values and the curve are kept.
+    /// The stream state and the derived values are kept.
     pub(crate) fn set_readings_for_test(
         &mut self,
         readings: &[ReadingRecord],
@@ -214,10 +222,19 @@ impl NoiseState {
         assert_eq!(sums_count, frames, "one row of sums per slot");
 
         let words: Vec<f32> = readings.iter().flat_map(ReadingRecord::to_words).collect();
+        self.set_reading_words_for_test(&words, immerkaer_sums);
+    }
+
+    /// Replaces every slot's reading with `words`, slot after slot, and its Immerkær abs sums.
+    pub(crate) fn set_reading_words_for_test(
+        &mut self,
+        words: &[f32],
+        immerkaer_sums: &[[f32; RESULTS_PER_SLOT]],
+    ) {
         let sums: Vec<f32> = immerkaer_sums.iter().flatten().copied().collect();
         let client = self.client.clone();
         let measurement = self.measurement_mut();
-        measurement.readings = upload_ring(&client, &words);
+        measurement.readings = upload_ring(&client, words);
         measurement.results = upload_ring(&client, &sums);
     }
 
@@ -242,15 +259,6 @@ impl NoiseState {
         tables.spatial = self.client.create_from_slice(bytes);
     }
 
-    /// Reads the current curve buffer back.
-    pub(crate) fn read_curve(&self) -> Vec<f32> {
-        let handle = self.curve().clone();
-        let bytes = self.client.read_one(handle).expect("the curve reads back");
-        let ratios = f32::from_bytes(&bytes);
-
-        ratios.to_vec()
-    }
-
     /// Fills every batch's keys and tags and the block scratch with values no reading may keep.
     ///
     /// Every lane carries tag 1 or 2 with a key far above any sigma, and every block reads as an
@@ -261,7 +269,7 @@ impl NoiseState {
         let immerkaer_queries = immerkaer_queries(shape.temporal, shape.channels);
         let measurement = self.measurement_mut();
         let immerkaer_batch = &measurement.immerkaer_batch;
-        measurement.immerkaer_batch = poisoned_batch(&client, immerkaer_batch, 0, &immerkaer_queries);
+        measurement.immerkaer_batch = poisoned_batch(&client, immerkaer_batch, &immerkaer_queries);
 
         if let Some(sample) = measurement.sample.as_mut() {
             let blocks = block_count(shape) as usize;
@@ -273,14 +281,7 @@ impl NoiseState {
             sample.block_values = client.create_from_slice(value_bytes);
             sample.block_flags = client.create_from_slice(flag_bytes);
             let sample_queries = sample_queries(shape.channels);
-            sample.batch = poisoned_batch(&client, &sample.batch, 0, &sample_queries);
-        }
-
-        if let Some(curve) = measurement.curve.as_ref() {
-            let curve_queries = curve_queries();
-            let min_count = MIN_QUARTERS_PER_BIN as u32;
-            let poisoned = poisoned_batch(&client, curve, min_count, &curve_queries);
-            measurement.curve = Some(poisoned);
+            sample.batch = poisoned_batch(&client, &sample.batch, &sample_queries);
         }
     }
 
@@ -290,7 +291,6 @@ impl NoiseState {
     pub(crate) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&Handle>)> {
         let measurement = self.measurement();
         let sample = measurement.sample.as_ref();
-        let curve = measurement.curve.as_ref();
         let mut buffers = vec![(READINGS, Some(&measurement.readings))];
 
         push_batch_handles(&mut buffers, &IMMERKAER_BATCH, Some(&measurement.immerkaer_batch));
@@ -302,7 +302,14 @@ impl NoiseState {
             buffers.push((BLOCK_VALUES, values));
             buffers.push((BLOCK_FLAGS, flags));
             push_batch_handles(&mut buffers, &SAMPLE_BATCH, sample_batch);
-            push_batch_handles(&mut buffers, &CURVE_BATCH, curve);
+        }
+
+        if self.shape.channels == 1 {
+            let spectrum = measurement.spectrum.as_ref();
+            let cells = spectrum.map(|scratch| &scratch.cells);
+            let spectrum_batch = spectrum.map(|scratch| &scratch.batch);
+            buffers.push((SPECTRUM_CELLS, cells));
+            push_batch_handles(&mut buffers, &SPECTRUM_BATCH, spectrum_batch);
         }
 
         buffers.push((STREAM_STATE, Some(&measurement.fold_state)));
@@ -314,21 +321,8 @@ impl NoiseState {
         buffers
     }
 
-    pub(crate) fn has_curve_batch(&self) -> bool {
-        self.measurement().curve.is_some()
-    }
-
-    /// Reads every lane's tag of the curve batch back, empty without one.
-    pub(crate) fn read_curve_tags(&self) -> Vec<u32> {
-        let Some(curve) = self.measurement().curve.as_ref() else {
-            return Vec::new();
-        };
-
-        let handle = curve.tags().clone();
-        let bytes = self.client.read_one(handle).expect("the curve tags read back");
-        let tags = u32::from_bytes(&bytes);
-
-        tags.to_vec()
+    pub(crate) fn has_spectrum(&self) -> bool {
+        self.measurement().spectrum.is_some()
     }
 
     /// Reads every lane's tag of the sample batch back, empty without temporal stats.
@@ -346,6 +340,26 @@ impl NoiseState {
 
     /// Reads the reading of `slot` back.
     pub(crate) fn read_reading(&self, slot: u32) -> ReadingRecord {
+        let words = self.read_reading_words(slot);
+        ReadingRecord::from_words(&words)
+    }
+
+    /// Reads the band words of `slot`'s reading back.
+    pub(crate) fn read_bands(&self, slot: u32) -> Vec<f32> {
+        let words = self.read_reading_words(slot);
+        let start = READING_BANDS as usize;
+        let end = start + SPECTRUM_BANDS as usize;
+
+        words[start..end].to_vec()
+    }
+
+    pub(crate) fn read_flat_cut(&self, slot: u32) -> f32 {
+        let words = self.read_reading_words(slot);
+
+        words[READING_FLAT_CUT as usize]
+    }
+
+    fn read_reading_words(&self, slot: u32) -> Vec<f32> {
         let row_bytes = u64::from(READING_WORDS) * size_of::<f32>() as u64;
         let total_bytes = u64::from(self.shape.frames) * row_bytes;
         let start = u64::from(slot) * row_bytes;
@@ -355,7 +369,7 @@ impl NoiseState {
         let bytes = self.client.read_one(view).expect("the reading reads back");
         let words = f32::from_bytes(&bytes);
 
-        ReadingRecord::from_words(words)
+        words.to_vec()
     }
 
     /// Reads back what the history holds for stream frame `frame`.
@@ -375,6 +389,17 @@ impl NoiseState {
         sums.copy_from_slice(&results[results_start..results_start + RESULTS_PER_SLOT]);
 
         (reading, sums)
+    }
+
+    /// Reads back the band words the history holds for stream frame `frame`.
+    pub(crate) fn read_history_bands(&self, frame: u32) -> Vec<f32> {
+        let history = &self.measurement().history;
+        let slot = (frame % history.capacity()) as usize;
+        let records = self.read_words(history.records());
+        let start = slot * READING_WORDS as usize + READING_BANDS as usize;
+        let end = start + SPECTRUM_BANDS as usize;
+
+        records[start..end].to_vec()
     }
 
     fn read_words(&self, handle: &Handle) -> Vec<f32> {
@@ -441,19 +466,12 @@ fn upload_ring(client: &Client, ring: &[f32]) -> Handle {
 }
 
 /// A batch shaped like `batch` whose every element is tagged 1 or 2 with the key of 1.0.
-///
-/// Every tag keeps `min_count`.
-fn poisoned_batch(
-    client: &Client,
-    batch: &SelectBatch,
-    min_count: u32,
-    queries: &[SelectQuery],
-) -> SelectBatch {
+fn poisoned_batch(client: &Client, batch: &SelectBatch, queries: &[SelectQuery]) -> SelectBatch {
     let len = batch.len() as usize;
     let key = order_key_host(1.0);
     let keys = vec![key; len];
     let tags: Vec<u32> = (0..len).map(|index| 1 + (index % 2) as u32).collect();
-    let min_counts = vec![min_count; batch.tag_count() as usize];
+    let min_counts = vec![0; batch.tag_count() as usize];
 
     SelectBatch::from_elements(client, &keys, &tags, &min_counts, queries)
 }

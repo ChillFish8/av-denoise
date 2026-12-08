@@ -18,14 +18,6 @@ fn edge_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
         hq: Some(HqParams::default()),
     }
 }
@@ -34,7 +26,6 @@ fn shifted_denoiser(client: &Client) -> NlmDenoiser {
     let params = edge_params();
     let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
     denoiser.set_shifted_edges(true);
-    denoiser.set_luma_noise_fields(true);
     denoiser
 }
 
@@ -105,7 +96,6 @@ fn centre_zero_reads_its_own_sample_against_the_next_frame() {
         from_previous[0]
     );
     assert_ne!(from_next, spatial, "fell back to spatial");
-    assert!(at_zero.current_noise_curve().is_some());
 }
 
 #[test]
@@ -119,7 +109,6 @@ fn centre_zero_falls_back_when_every_reading_ahead_is_rejected() {
     let temporal_only = denoiser.current_sigmas_temporal_only();
     let low_unboosted = denoiser.current_sigmas_low_unboosted();
     assert_eq!(temporal_only, low_unboosted);
-    assert!(denoiser.current_noise_curve().is_none());
 }
 
 #[test]

@@ -7,21 +7,19 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channel
 
 /// Matches `noise::TEMPORAL_NOISE_BLOCK`.
 const TEMPORAL_BLOCK: u32 = 16;
-/// The motion grid step of the compensated rows.
+/// The motion grid step of every row.
 const MOTION_STEP: u32 = 8;
-/// The whole-pixel vector every motion block of the compensated rows holds.
+/// The whole-pixel vector every motion block holds.
 const MOTION_VECTOR: [i32; 2] = [3, -2];
 
 /// The temporal-residual noise-stats kernel over two 1080p ring slots.
 ///
-/// It diffs the slots and reduces every `16 × 16` block into its stats record. `luma_fields` and
-/// `compensated` pick which of the kernel's compiled variants this row times. Rows with
-/// `luma_fields` run on luma frames and the rest on chroma frames. The compensated rows follow a
-/// uniform [MOTION_VECTOR] field on a [MOTION_STEP] grid.
+/// It diffs the slots and reduces every `16 × 16` block into its stats record. `chroma` picks which
+/// of the kernel's compiled variants this row times. Every row follows a uniform [MOTION_VECTOR]
+/// field on a [MOTION_STEP] grid.
 pub struct TemporalNoiseStatsBench {
     pub client: Client,
-    pub luma_fields: bool,
-    pub compensated: bool,
+    pub chroma: bool,
 }
 
 #[derive(Clone)]
@@ -44,10 +42,10 @@ fn mv_len() -> usize {
     (blocks_x * blocks_y * 2) as usize
 }
 
-/// The stats buffer length, with room for one `noise::temporal_stats_record_len` record per block.
+/// The stats buffer length, one `noise::temporal_stats_record_len` record per block.
 fn stats_len(channels: u32) -> usize {
     let (blocks_x, blocks_y) = blocks();
-    (blocks_x * blocks_y * (2 * channels + 39)) as usize
+    (blocks_x * blocks_y * (3 * channels + 2)) as usize
 }
 
 /// The slot whose pixel `(x, y)` is the frame's pixel `(x, y) + MOTION_VECTOR` plus 0.01.
@@ -74,7 +72,7 @@ fn shifted_slot(frame: &[f32], channels: u32) -> Vec<f32> {
 
 impl TemporalNoiseStatsBench {
     fn channels(&self) -> u32 {
-        if self.luma_fields { 1 } else { 2 }
+        if self.chroma { 2 } else { 1 }
     }
 }
 
@@ -133,8 +131,6 @@ impl Benchmark for TemporalNoiseStatsBench {
                 HEIGHT,
                 channels,
                 TEMPORAL_BLOCK,
-                self.luma_fields,
-                self.compensated,
                 MOTION_STEP,
                 mv_blocks_x,
                 mv_blocks_y,
@@ -145,10 +141,8 @@ impl Benchmark for TemporalNoiseStatsBench {
     }
 
     fn name(&self) -> String {
-        let plane = if self.luma_fields { "luma" } else { "chroma" };
-        let luma = if self.luma_fields { "_luma_fields_on" } else { "" };
-        let motion = if self.compensated { "_compensated" } else { "" };
-        format!("temporal_noise_stats_1080p_{plane}{luma}{motion}")
+        let plane = if self.chroma { "chroma" } else { "luma" };
+        format!("temporal_noise_stats_1080p_{plane}_compensated")
     }
 
     fn sync(&self) {

@@ -85,3 +85,15 @@ harness = false
 name = "gmc_fit"
 harness = false
 
+[[bench]]
+name = "pass_dump"
+harness = false
+
+[[bench]]
+name = "scene_dump"
+harness = false
+
+[[bench]]
+name = "scene_fit"
+harness = false
+

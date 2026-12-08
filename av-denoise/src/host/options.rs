@@ -99,6 +99,9 @@ pub struct DenoiserOptions {
     /// Where the chroma samples sit. It is carried on the engine geometry and never changes the output.
     #[builder(default)]
     pub chroma_siting: ChromaSiting,
+    /// Whether the samples use the full code range rather than the TV range.
+    #[builder(default)]
+    pub full_range: bool,
     /// Whether the engines use tuned kernels.
     ///
     /// [TuningMode::Cached] and [TuningMode::Auto] both build from stored results.
@@ -131,6 +134,7 @@ impl DenoiserOptions {
             input: format,
             output: format,
             chroma_siting: self.chroma_siting,
+            full_range: self.full_range,
         };
         let cleans_luma = self.intent.cleans_luma();
         let cleans_chroma = self.intent.cleans_chroma();

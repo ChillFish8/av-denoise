@@ -48,12 +48,10 @@ fn odd_width_luma_spec() -> CollabSpec {
 }
 
 variant_chunk_tests! {
-    assert_variants_match_baseline(odd_width_luma_spec()), 4 chunks,
+    assert_variants_match_baseline(odd_width_luma_spec()), 2 chunks,
     [
-        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_first_variant_quarter => 0,
-        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_second_variant_quarter => 1,
-        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_third_variant_quarter => 2,
-        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_fourth_variant_quarter => 3,
+        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_first_variant_half => 0,
+        luma_at_an_odd_width_across_frames_matches_the_baseline_in_the_second_variant_half => 1,
     ]
 }
 
@@ -109,12 +107,10 @@ fn dead_groups_spec() -> CollabSpec {
 }
 
 variant_chunk_tests! {
-    assert_variants_match_baseline(dead_groups_spec()), 4 chunks,
+    assert_variants_match_baseline(dead_groups_spec()), 2 chunks,
     [
-        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_first_variant_quarter => 0,
-        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_second_variant_quarter => 1,
-        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_third_variant_quarter => 2,
-        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_fourth_variant_quarter => 3,
+        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_first_variant_half => 0,
+        dead_groups_at_the_end_of_a_row_match_the_baseline_in_the_second_variant_half => 1,
     ]
 }
 
@@ -147,22 +143,18 @@ fn flat_spec(f16_search: bool) -> CollabSpec {
 }
 
 variant_chunk_tests! {
-    assert_variants_match_baseline(flat_spec(false)), 4 chunks,
+    assert_variants_match_baseline(flat_spec(false)), 2 chunks,
     [
-        flat_content_matches_the_baseline_in_the_first_variant_quarter => 0,
-        flat_content_matches_the_baseline_in_the_second_variant_quarter => 1,
-        flat_content_matches_the_baseline_in_the_third_variant_quarter => 2,
-        flat_content_matches_the_baseline_in_the_fourth_variant_quarter => 3,
+        flat_content_matches_the_baseline_in_the_first_variant_half => 0,
+        flat_content_matches_the_baseline_in_the_second_variant_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_variants_match_baseline(flat_spec(true)), 4 chunks,
+    assert_variants_match_baseline(flat_spec(true)), 2 chunks,
     [
-        flat_content_matches_the_baseline_with_the_f16_search_in_the_first_variant_quarter => 0,
-        flat_content_matches_the_baseline_with_the_f16_search_in_the_second_variant_quarter => 1,
-        flat_content_matches_the_baseline_with_the_f16_search_in_the_third_variant_quarter => 2,
-        flat_content_matches_the_baseline_with_the_f16_search_in_the_fourth_variant_quarter => 3,
+        flat_content_matches_the_baseline_with_the_f16_search_in_the_first_variant_half => 0,
+        flat_content_matches_the_baseline_with_the_f16_search_in_the_second_variant_half => 1,
     ]
 }
 
@@ -175,12 +167,10 @@ fn f16_pooled_luma_spec() -> CollabSpec {
 }
 
 variant_chunk_tests! {
-    assert_variants_match_baseline(f16_pooled_luma_spec()), 4 chunks,
+    assert_variants_match_baseline(f16_pooled_luma_spec()), 2 chunks,
     [
-        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_first_variant_quarter => 0,
-        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_second_variant_quarter => 1,
-        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_third_variant_quarter => 2,
-        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_fourth_variant_quarter => 3,
+        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_first_variant_half => 0,
+        the_f16_search_on_pooled_luma_matches_the_baseline_in_the_second_variant_half => 1,
     ]
 }
 
@@ -226,54 +216,34 @@ fn site_chroma_spec() -> CollabSpec {
 }
 
 variant_chunk_tests! {
-    assert_switches_match_baseline(luma_spec()), 20 chunks,
+    assert_switches_match_baseline(luma_spec()), 10 chunks,
     [
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_first_variant_twentieth => 0,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_second_variant_twentieth => 1,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_third_variant_twentieth => 2,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_fourth_variant_twentieth => 3,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_fifth_variant_twentieth => 4,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_sixth_variant_twentieth => 5,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_seventh_variant_twentieth => 6,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_eighth_variant_twentieth => 7,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_ninth_variant_twentieth => 8,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_tenth_variant_twentieth => 9,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_eleventh_variant_twentieth => 10,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_twelfth_variant_twentieth => 11,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_thirteenth_variant_twentieth => 12,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_fourteenth_variant_twentieth => 13,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_fifteenth_variant_twentieth => 14,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_sixteenth_variant_twentieth => 15,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_seventeenth_variant_twentieth => 16,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_eighteenth_variant_twentieth => 17,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_nineteenth_variant_twentieth => 18,
-        every_luma_switch_matches_the_baseline_through_the_site_in_the_twentieth_variant_twentieth => 19,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_first_variant_tenth => 0,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_second_variant_tenth => 1,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_third_variant_tenth => 2,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_fourth_variant_tenth => 3,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_fifth_variant_tenth => 4,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_sixth_variant_tenth => 5,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_seventh_variant_tenth => 6,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_eighth_variant_tenth => 7,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_ninth_variant_tenth => 8,
+        every_luma_switch_matches_the_baseline_through_the_site_in_the_tenth_variant_tenth => 9,
     ]
 }
 
 variant_chunk_tests! {
-    assert_switches_match_baseline(site_chroma_spec()), 20 chunks,
+    assert_switches_match_baseline(site_chroma_spec()), 10 chunks,
     [
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_first_variant_twentieth => 0,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_second_variant_twentieth => 1,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_third_variant_twentieth => 2,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fourth_variant_twentieth => 3,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fifth_variant_twentieth => 4,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_sixth_variant_twentieth => 5,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_seventh_variant_twentieth => 6,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_eighth_variant_twentieth => 7,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_ninth_variant_twentieth => 8,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_tenth_variant_twentieth => 9,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_eleventh_variant_twentieth => 10,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_twelfth_variant_twentieth => 11,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_thirteenth_variant_twentieth => 12,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fourteenth_variant_twentieth => 13,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fifteenth_variant_twentieth => 14,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_sixteenth_variant_twentieth => 15,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_seventeenth_variant_twentieth => 16,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_eighteenth_variant_twentieth => 17,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_nineteenth_variant_twentieth => 18,
-        every_chroma_switch_matches_the_baseline_through_the_site_in_the_twentieth_variant_twentieth => 19,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_first_variant_tenth => 0,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_second_variant_tenth => 1,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_third_variant_tenth => 2,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fourth_variant_tenth => 3,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_fifth_variant_tenth => 4,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_sixth_variant_tenth => 5,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_seventh_variant_tenth => 6,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_eighth_variant_tenth => 7,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_ninth_variant_tenth => 8,
+        every_chroma_switch_matches_the_baseline_through_the_site_in_the_tenth_variant_tenth => 9,
     ]
 }
 

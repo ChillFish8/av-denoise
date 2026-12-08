@@ -2,33 +2,12 @@ use crate::noise::NOISE_CHANNELS;
 use crate::noise::spatial::partials_len;
 use crate::noise::temporal::{
     BLOCK_MOVED_LANE,
-    QUARTER_FLATNESS,
-    QUARTER_LUMA_MAX,
-    QUARTER_LUMA_MIN,
-    QUARTER_LUMA_SUM,
-    QUARTER_SUM_D,
-    QUARTER_SUM_D2,
     STATIC_GATE,
     TEMPORAL_NOISE_BLOCK,
-    TEMPORAL_QUARTER_BASE,
-    TEMPORAL_QUARTER_FIELDS,
-    TEMPORAL_QUARTER_SIZE,
-    TEMPORAL_QUARTERS,
     temporal_stats_blocks,
     temporal_stats_record_len,
     texture_lane,
 };
-
-/// The target statistics of one 8x8 quarter of a block record.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct QuarterSpec {
-    pub mean: f32,
-    pub sigma: f32,
-    pub luma: f32,
-    pub flatness: f32,
-    pub luma_min: f32,
-    pub luma_max: f32,
-}
 
 /// The target statistics of one block record.
 ///
@@ -41,11 +20,10 @@ pub(crate) struct BlockSpec {
     pub rho: f32,
     pub texture: [f32; NOISE_CHANNELS as usize],
     pub moved: bool,
-    pub quarters: [QuarterSpec; 4],
 }
 
 impl BlockSpec {
-    /// A block whose channels all share `sigma`, with quiet quarters.
+    /// A block whose channels all share `sigma`.
     pub(crate) fn uniform(mean: f32, sigma: f32, rho: f32) -> Self {
         Self {
             mean: [mean; NOISE_CHANNELS as usize],
@@ -53,7 +31,6 @@ impl BlockSpec {
             rho,
             texture: [0.0; NOISE_CHANNELS as usize],
             moved: false,
-            quarters: [QuarterSpec::default(); 4],
         }
     }
 }
@@ -92,7 +69,6 @@ pub(crate) fn frame_records(width: u32, height: u32, channels: u32, blocks: &[Bl
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     let record_len = temporal_stats_record_len(channels) as usize;
     let block_count = (blocks_x * blocks_y) as usize;
-    let quarters_base = (2 * channels + TEMPORAL_QUARTER_BASE) as usize;
     let channel_count = channels as usize;
 
     let spec_count = blocks.len();
@@ -124,25 +100,6 @@ pub(crate) fn frame_records(width: u32, height: u32, channels: u32, blocks: &[Bl
         }
 
         record[2 * channel_count + BLOCK_MOVED_LANE as usize] = if spec.moved { 1.0 } else { 0.0 };
-
-        for quarter_index in 0..TEMPORAL_QUARTERS {
-            let offset_x = (quarter_index % 2) * TEMPORAL_QUARTER_SIZE;
-            let offset_y = (quarter_index / 2) * TEMPORAL_QUARTER_SIZE;
-            let quarter_width = block_width.saturating_sub(offset_x).min(TEMPORAL_QUARTER_SIZE);
-            let quarter_height = block_height.saturating_sub(offset_y).min(TEMPORAL_QUARTER_SIZE);
-            let quarter_pixels = (quarter_width * quarter_height) as f32;
-            let quarter = spec.quarters[quarter_index as usize];
-            let (sum_d, sum_d2) = channel_sums(quarter.mean, quarter.sigma, quarter_pixels);
-
-            let start = quarters_base + (quarter_index * TEMPORAL_QUARTER_FIELDS) as usize;
-            let fields = &mut record[start..start + TEMPORAL_QUARTER_FIELDS as usize];
-            fields[QUARTER_SUM_D as usize] = sum_d;
-            fields[QUARTER_SUM_D2 as usize] = sum_d2;
-            fields[QUARTER_LUMA_SUM as usize] = quarter.luma * quarter_pixels;
-            fields[QUARTER_FLATNESS as usize] = quarter.flatness;
-            fields[QUARTER_LUMA_MIN as usize] = quarter.luma_min;
-            fields[QUARTER_LUMA_MAX as usize] = quarter.luma_max;
-        }
     }
 
     records

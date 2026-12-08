@@ -10,7 +10,6 @@ use super::collab::{
     CollabOutputs,
     CollabShape,
     CollabValues,
-    NEIGHBOUR_DIMENSION,
     VARIANT_COUNT,
     VARIANTS,
     WALK_DIMENSION,
@@ -34,7 +33,7 @@ use crate::collab::kernels::fused::{
     collab_filter,
     collab_search,
 };
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers};
 use crate::tune::gpu::{bind, read_i32, zero_words, zeroed_words};
@@ -89,15 +88,10 @@ const _: () = assert!(
 pub const SEARCH_VARIANTS: [SearchVariant; SEARCH_VARIANT_COUNT] = search_variants();
 
 /// The collab dimensions the search varies, which leave out the group count.
-const SEARCH_DIMENSIONS: &[Dimension] = &[
-    CENTRE_DIMENSION,
-    BATCHED_DIMENSION,
-    WALK_DIMENSION,
-    NEIGHBOUR_DIMENSION,
-];
+const SEARCH_DIMENSIONS: &[Dimension] = &[CENTRE_DIMENSION, BATCHED_DIMENSION, WALK_DIMENSION];
 
 /// The collab dimension index of each search dimension.
-const COLLAB_DIMENSION_OF: [usize; 4] = [0, 1, 3, 4];
+const COLLAB_DIMENSION_OF: [usize; 3] = [0, 1, 3];
 
 /// The collab group option index the search runs, its baseline's.
 const SEARCH_GROUP_INDEX: usize = 0;
@@ -107,14 +101,14 @@ fn search_value_of(variant: SearchVariant, dimension: usize) -> usize {
     collab_value_of(variant.0, collab_dimension)
 }
 
-/// The search variant with the given centre, batched, walk and neighbour option indices, or `None` if
-/// the kernel does not build it.
+/// The search variant with the given centre, batched and walk option indices, or `None` if the kernel
+/// does not build it.
 fn search_compose(values: &[usize]) -> Option<SearchVariant> {
-    let &[centre, batched, walk, neighbour] = values else {
-        panic!("a search variant takes four option indices");
+    let &[centre, batched, walk] = values else {
+        panic!("a search variant takes three option indices");
     };
 
-    let collab_values = [centre, batched, SEARCH_GROUP_INDEX, walk, neighbour];
+    let collab_values = [centre, batched, SEARCH_GROUP_INDEX, walk];
     let variant = collab_compose(&collab_values)?;
 
     Some(SearchVariant(variant))
@@ -257,9 +251,11 @@ impl<S: Float> VariantSite for CollabSearchSite<S> {
 
     fn key(&self) -> SiteKey {
         let shape = &self.shape;
-        let builder = collab_key_builder(COLLAB_SEARCH, shape);
+        let builder = collab_key_builder(COLLAB_SEARCH, shape)
+            .param("f16", u8::from(shape.f16_search))
+            .param("grain", u8::from(shape.grain_matching));
 
-        builder.param("f16", u8::from(shape.f16_search)).build()
+        builder.build()
     }
 
     /// The exact compile-time shape and the search type, which the bucketed key leaves out.
@@ -378,6 +374,7 @@ impl<S: Float> CollabSearchSite<S> {
         let mv_field = bind(&inputs.mv_field, inputs.mv_len);
         let confidence = bind(&inputs.confidence, inputs.conf_len);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
+        let grain_autocov = bind(&inputs.grain_autocov, GRAIN_AUTOCOV_WORDS as usize);
         let members = bind(&outputs.members, words);
 
         unsafe {
@@ -391,13 +388,13 @@ impl<S: Float> CollabSearchSite<S> {
                 mv_field,
                 confidence,
                 neighbour_slots,
+                grain_autocov,
                 members,
                 values.centre_slot,
                 values.c_min,
                 shape.f16_search,
                 shape.radius,
                 shape.grid_frames,
-                shape.refine,
                 shape.mv_stride,
                 shape.conf_stride,
                 shape.blk_step,
@@ -410,6 +407,7 @@ impl<S: Float> CollabSearchSite<S> {
                 shape.k_max,
                 shape.spatial_radius,
                 shape.refs_x,
+                shape.grain_matching,
                 candidate.0,
             );
         }
@@ -446,8 +444,15 @@ impl VariantSite for CollabFilterSite {
     }
 
     /// The exact compile-time shape, which the bucketed key leaves out.
+    ///
+    /// Grain matching is left out because the filter never reads it.
     fn compile_identity(&self) -> String {
-        format!("{:?}", self.shape)
+        let shape = CollabShape {
+            grain_matching: false,
+            ..self.shape
+        };
+
+        format!("{shape:?}")
     }
 
     fn shape(&self, candidate: FilterCandidate) -> LaunchShape {
@@ -536,9 +541,9 @@ impl CollabFilterSite {
         let members = bind(&self.members, member_words);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
         let noise = bind(&inputs.noise, DERIVED_WORDS as usize);
-        let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
+        let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
         let dct_profile = bind(&inputs.dct_profile, 8);
         let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
         let accum = bind(&outputs.accum, outputs.accum_len);
@@ -557,9 +562,9 @@ impl CollabFilterSite {
                 members,
                 neighbour_slots,
                 noise,
-                noise_curve,
                 colour_gains,
                 colour_means,
+                noise_map,
                 dct_profile,
                 kaiser,
                 accum,

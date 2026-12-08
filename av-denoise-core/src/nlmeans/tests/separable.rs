@@ -13,7 +13,6 @@ fn separable_uniform_passthrough() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -46,7 +45,6 @@ fn separable_chroma_passthrough() {
         self_weight: 1.0,
         channels: ChannelMode::Chroma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 
@@ -80,7 +78,6 @@ fn separable_symmetry_preserved() {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     };
 

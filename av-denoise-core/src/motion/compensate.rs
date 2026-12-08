@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::MotionCtx;
-use super::analyse::mv_field_byte_offset;
+use super::context::mv_field_byte_offset;
 use super::kernels::mc_warp;
 
 /// Shifts one neighbour frame into line with the centre frame, into its slot of `dst`.

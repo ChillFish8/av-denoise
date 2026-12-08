@@ -1,13 +1,6 @@
 use crate::error::Error;
 use crate::nl4d::{Nl4dOptions, Nl4dParams, nl4d_default_lambda_ht, nl4d_pool_ratio, resolve_params};
-use crate::nlmeans::{
-    ChannelMode,
-    MotionCompensationMode,
-    MotionEstimation,
-    MotionSearch,
-    NlmParams,
-    PrefilterMode,
-};
+use crate::nlmeans::{ChannelMode, NlmParams, PrefilterMode};
 
 const ALL_CHANNELS: [ChannelMode; 2] = [ChannelMode::Luma, ChannelMode::Chroma];
 
@@ -60,7 +53,6 @@ fn nl4d_options_default_matches_nl4d_params_default() {
     let params = Nl4dParams::default();
     let luma_lambda_ht = nl4d_default_lambda_ht(ChannelMode::Luma);
 
-    assert_eq!(options.refine, params.refine);
     assert_eq!(options.spatial_radius, params.spatial_radius);
     assert!((options.c_min - params.c_min).abs() < f32::EPSILON);
     assert_eq!(options.lambda_ht, None);
@@ -163,7 +155,6 @@ fn nl4d_builds_the_front_ends_hq_params_from_its_own_fields() {
     let options = Nl4dOptions {
         sigma: Some(0.02),
         sigma_scale: 1.3,
-        thsad_scale: 0.8,
         ..Nl4dOptions::default()
     };
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
@@ -171,11 +162,6 @@ fn nl4d_builds_the_front_ends_hq_params_from_its_own_fields() {
     let hq = params.nlm.hq.expect("nl4d always runs the hq front end");
     assert_eq!(hq.sigma_override, Some(0.02));
     assert!((hq.sigma_scale - 1.3).abs() < f32::EPSILON);
-    assert!((hq.thsad_scale - 0.8).abs() < f32::EPSILON);
-    assert!(
-        hq.temporal_confidence,
-        "the grouping kernel reads the confidence scores, so this cannot be off"
-    );
 }
 
 #[test]
@@ -202,41 +188,11 @@ fn nl4d_leaves_the_nlm_weighting_knobs_at_their_defaults() {
 }
 
 #[test]
-fn nl4d_motion_search_becomes_an_active_mvtools_mode() {
-    let motion = MotionSearch {
-        blksize: 32,
-        overlap: 16,
-        search_radius: 6,
-        max_search_escalation: 6,
-        pyramid_levels: 1,
-        estimation: MotionEstimation::Direct,
-    };
-    let options = Nl4dOptions {
-        motion,
-        ..Nl4dOptions::default()
-    };
-    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
-
-    assert!(matches!(
-        params.nlm.motion_compensation,
-        MotionCompensationMode::Mvtools {
-            blksize: 32,
-            overlap: 16,
-            search_radius: 6,
-            max_search_escalation: 6,
-            pyramid_levels: 1,
-            estimation: MotionEstimation::Direct,
-        }
-    ));
-}
-
-#[test]
-fn nl4d_motion_search_defaults_match_the_front_ends_own_defaults() {
+fn nl4d_always_runs_the_motion_pass() {
     let options = Nl4dOptions::default();
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
-    let defaults = Nl4dParams::default();
 
-    assert_eq!(params.nlm.motion_compensation, defaults.nlm.motion_compensation);
+    assert!(params.nlm.compensates_motion());
 }
 
 #[test]

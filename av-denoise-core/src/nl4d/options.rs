@@ -1,16 +1,14 @@
 use super::Nl4dParams;
 use crate::error::Error;
-use crate::nlmeans::{ChannelMode, HqParams, MotionSearch, NlmParams};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 
 /// Settings for the nl4d denoiser.
 ///
 /// The HQ front end runs only for its frame ring, motion field and noise estimate, so no NLM
-/// weighting knobs appear here. Motion tracking is always on, because the grouping kernel reads
-/// the motion field and confidence scores it produces.
+/// weighting knobs appear here. The shared motion pass always runs, because the grouping kernel
+/// reads the motion field and confidence scores it produces.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Nl4dOptions {
-    /// How motion between frames is tracked.
-    pub motion: MotionSearch,
     /// A fixed noise standard deviation between 0 and 1, replacing the per-frame estimate.
     ///
     /// `None`, the default, measures the noise in each pushed frame and smooths it over time.
@@ -19,12 +17,6 @@ pub struct Nl4dOptions {
     ///
     /// It does nothing when `sigma` is set, because the estimator never runs.
     pub sigma_scale: f32,
-    /// A multiplier on how much extra SAD a block tolerates before its confidence falls. Defaults
-    /// to 1.0.
-    pub thsad_scale: f32,
-    /// Half-width of the refine window around each neighbour frame's motion-predicted position, in
-    /// `1..=4`. Defaults to 2.
-    pub refine: u32,
     /// Half-width of the spatial candidate window in the centre frame, in `1..=16`. Defaults to 9.
     pub spatial_radius: u32,
     /// Hard-threshold multiplier on the propagated coefficient sigma.
@@ -48,10 +40,8 @@ pub struct Nl4dOptions {
     /// Defaults to 2.0, and `0.0` is uniform aggregation. See
     /// [Nl4dParams::kaiser_beta](crate::nl4d::Nl4dParams::kaiser_beta).
     pub kaiser_beta: f32,
-    /// See [Nl4dParams::field_lambda](crate::nl4d::Nl4dParams::field_lambda).
-    pub field_lambda: f32,
-    /// See [Nl4dParams::noise_map](crate::nl4d::Nl4dParams::noise_map).
-    pub noise_map: bool,
+    /// See [Nl4dParams::frame_spectrum](crate::nl4d::Nl4dParams::frame_spectrum).
+    pub frame_spectrum: bool,
     /// See [Nl4dParams::pooled_threshold](crate::nl4d::Nl4dParams::pooled_threshold).
     pub pooled_threshold: bool,
     /// Whether the denoiser keeps every grain measurement per frame for a grain data file.
@@ -71,19 +61,15 @@ impl Default for Nl4dOptions {
         let hq = HqParams::default();
 
         Self {
-            motion: MotionSearch::default(),
             sigma: hq.sigma_override,
             sigma_scale: hq.sigma_scale,
-            thsad_scale: hq.thsad_scale,
-            refine: defaults.refine,
             spatial_radius: defaults.spatial_radius,
             // Resolved per plane at construction, once the plane is known.
             lambda_ht: None,
             lambda_ht_scale: 1.0,
             c_min: defaults.c_min,
             kaiser_beta: defaults.kaiser_beta,
-            field_lambda: defaults.field_lambda,
-            noise_map: defaults.noise_map,
+            frame_spectrum: defaults.frame_spectrum,
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
             temporal_radius: 2,
@@ -133,14 +119,10 @@ fn resolve_lambda_ht(opts: &Nl4dOptions, channels: ChannelMode) -> Result<f32, S
 }
 
 /// The front end's HQ parameters for these options.
-///
-/// `temporal_confidence` is always on, because the grouping kernel reads the confidence scores.
 fn hq_params(options: &Nl4dOptions) -> HqParams {
     HqParams {
         sigma_override: options.sigma,
         sigma_scale: options.sigma_scale,
-        thsad_scale: options.thsad_scale,
-        temporal_confidence: true,
         ..HqParams::default()
     }
 }
@@ -151,7 +133,6 @@ pub(crate) fn nlm_params(options: &Nl4dOptions, channels: ChannelMode) -> NlmPar
 
     NlmParams {
         channels,
-        motion_compensation: options.motion.into(),
         temporal_radius: options.temporal_radius,
         hq: Some(hq),
         ..NlmParams::default()
@@ -172,13 +153,11 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
     Ok(Nl4dParams {
         temporal_radius: options.temporal_radius,
         nlm,
-        refine: options.refine,
         spatial_radius: options.spatial_radius,
         lambda_ht,
         c_min: options.c_min,
         kaiser_beta: options.kaiser_beta,
-        field_lambda: options.field_lambda,
-        noise_map: options.noise_map,
+        frame_spectrum: options.frame_spectrum,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
     })

@@ -1,7 +1,4 @@
 use super::NOISE_CHANNELS;
-use super::curve::NOISE_CURVE_BINS;
-#[cfg(test)]
-use super::curve::NoiseCurve;
 use super::select::{RankRule, SelectQuery};
 #[cfg(test)]
 use super::temporal::TemporalNoiseSample;
@@ -20,16 +17,21 @@ pub(crate) const READING_RHO: u32 = READING_SIGMA_LOW + NOISE_CHANNELS;
 pub(crate) const READING_STATIC_FRACTION: u32 = READING_RHO + 1;
 /// How many blocks were accepted as static noise.
 pub(crate) const READING_ACCEPTED: u32 = READING_STATIC_FRACTION + 1;
-/// 1.0 when the slot has a noise curve, else 0.0.
-pub(crate) const READING_CURVE_VALID: u32 = READING_ACCEPTED + 1;
-/// The median sigma of the quarters the curve was built from.
-pub(crate) const READING_QUARTER_MEDIAN: u32 = READING_CURVE_VALID + 1;
-/// How many curve bins held enough quarters for a median.
-pub(crate) const READING_POPULATED_BINS: u32 = READING_QUARTER_MEDIAN + 1;
-/// The curve's ratio per luma bin, 16 words.
-pub(crate) const READING_RATIOS: u32 = READING_POPULATED_BINS + 1;
+/// The diagonal DCT bands of an 8x8 cell the spectrum reads, `u + v` from 1 to 14.
+pub(crate) const SPECTRUM_BANDS: u32 = 14;
+/// The band rms of the frame's flattest quarter of 8x8 luma cells, one word per band from
+/// `u + v = 1`, 14 words.
+///
+/// The words hold 0 whenever the measurement is off, which is on a chroma state, on a luma state
+/// with the frame spectrum off and on a frame with no whole cell.
+pub(crate) const READING_BANDS: u32 = READING_ACCEPTED + 1;
+/// The AC energy of the frame's lower-quartile luma cell, the cut the flattest quarter is picked
+/// with. It is 0 whenever the band words are.
+pub(crate) const READING_FLAT_CUT: u32 = READING_BANDS + SPECTRUM_BANDS;
 /// The `f32` words of one slot's reading.
-pub(crate) const READING_WORDS: u32 = READING_RATIOS + NOISE_CURVE_BINS as u32;
+pub(crate) const READING_WORDS: u32 = READING_FLAT_CUT + 1;
+/// The words of a reading a `.avds` grain data file keeps, every word before the bands.
+pub(crate) const READING_AVDS_WORDS: u32 = READING_BANDS;
 
 /// One slot's reading as a readback sees it.
 ///
@@ -41,8 +43,6 @@ pub(crate) struct ReadingRecord {
     pub immerkaer_low: [f32; NOISE_CHANNELS as usize],
     pub sample: Option<TemporalNoiseSample>,
     pub accepted: u32,
-    pub curve: Option<NoiseCurve>,
-    pub populated_bins: u32,
 }
 
 #[cfg(test)]
@@ -63,29 +63,14 @@ impl ReadingRecord {
             static_fraction: words[READING_STATIC_FRACTION as usize],
         });
 
-        let curve_valid = words[READING_CURVE_VALID as usize] != 0.0;
-        let ratios_start = READING_RATIOS as usize;
-        let ratios_end = ratios_start + NOISE_CURVE_BINS;
-        let curve = curve_valid.then(|| {
-            let mut ratios = [0.0f32; NOISE_CURVE_BINS];
-            ratios.copy_from_slice(&words[ratios_start..ratios_end]);
-
-            NoiseCurve {
-                ratios,
-                sigma_quarter_median: words[READING_QUARTER_MEDIAN as usize],
-            }
-        });
-
         Self {
             immerkaer_low,
             sample,
             accepted: words[READING_ACCEPTED as usize] as u32,
-            curve,
-            populated_bins: words[READING_POPULATED_BINS as usize] as u32,
         }
     }
 
-    /// The words of the reading, with every value of a missing sample or curve at 0.0.
+    /// The words of the reading, with every value of a missing sample at 0.0.
     pub(crate) fn to_words(&self) -> [f32; READING_WORDS as usize] {
         let mut words = [0.0f32; READING_WORDS as usize];
 
@@ -101,16 +86,6 @@ impl ReadingRecord {
         }
 
         words[READING_ACCEPTED as usize] = self.accepted as f32;
-
-        if let Some(curve) = self.curve {
-            let ratios_start = READING_RATIOS as usize;
-            let ratios_end = ratios_start + NOISE_CURVE_BINS;
-            words[READING_CURVE_VALID as usize] = 1.0;
-            words[READING_QUARTER_MEDIAN as usize] = curve.sigma_quarter_median;
-            words[ratios_start..ratios_end].copy_from_slice(&curve.ratios);
-        }
-
-        words[READING_POPULATED_BINS as usize] = self.populated_bins as f32;
 
         words
     }
@@ -149,7 +124,7 @@ const SAMPLE_CHANNEL_RULES: [RankRule; 4] = [
     RankRule::QuartileLow,
     RankRule::QuartileHigh,
 ];
-/// The rules of the correlation's and the quarters' queries, a median pair each.
+/// The rules of the correlation's queries, a median pair.
 const MEDIAN_RULES: [RankRule; 2] = [RankRule::MedianLow, RankRule::MedianHigh];
 
 /// The immerkaer batch's queries per channel.
@@ -211,23 +186,18 @@ pub(crate) const fn immerkaer_query_count(channels: u32) -> u32 {
 
 /// The sample batch tag of an accepted block's clamped correlation.
 pub(crate) const TAG_RHO: u32 = NOISE_CHANNELS;
-/// The sample batch tag of a static quarter's sigma.
-pub(crate) const TAG_QUARTER: u32 = TAG_RHO + 1;
 /// The sample batch tag every block channel 0 accepts joins, so its count is the accepted count.
 ///
 /// Channel `c`'s tag is `c` past it.
-pub(crate) const TAG_ACCEPTED: u32 = TAG_QUARTER + 1;
+pub(crate) const TAG_ACCEPTED: u32 = TAG_RHO + 1;
 /// The query of the correlation's lower median, followed by its upper median.
 pub(crate) const SAMPLE_QUERY_RHO: u32 = NOISE_CHANNELS * SAMPLE_CHANNEL_QUERIES;
-/// The query of the static quarters' lower median, followed by its upper median.
-pub(crate) const SAMPLE_QUERY_QUARTER: u32 = SAMPLE_QUERY_RHO + MEDIAN_RULES.len() as u32;
 /// The query whose count says how many blocks channel 0 accepted.
 ///
 /// Channel `c`'s query is `c` past it.
-pub(crate) const SAMPLE_QUERY_ACCEPTED: u32 = SAMPLE_QUERY_QUARTER + MEDIAN_RULES.len() as u32;
+pub(crate) const SAMPLE_QUERY_ACCEPTED: u32 = SAMPLE_QUERY_RHO + MEDIAN_RULES.len() as u32;
 
-/// The sample batch's tags, one per channel, the correlation, the quarters and each channel's
-/// accepted blocks.
+/// The sample batch's tags, one per channel, the correlation and each channel's accepted blocks.
 pub(crate) const fn sample_tags(channels: u32) -> u32 {
     TAG_ACCEPTED + channels
 }
@@ -236,11 +206,6 @@ pub(crate) const fn sample_tags(channels: u32) -> u32 {
 pub(crate) const fn sample_query_count(channels: u32) -> u32 {
     SAMPLE_QUERY_ACCEPTED + channels
 }
-
-/// The curve batch's tags, one per luma bin.
-pub(crate) const CURVE_TAGS: u32 = NOISE_CURVE_BINS as u32;
-/// The curve batch's queries, a median pair per bin.
-pub(crate) const CURVE_QUERIES: u32 = 2 * CURVE_TAGS;
 
 /// The immerkaer batch's queries, a quartile pair per channel and, with temporal stats, each active
 /// channel's block set queries, then each active channel's moved texture set's 40th percentile.
@@ -284,8 +249,8 @@ pub(crate) fn immerkaer_queries(temporal: bool, channels: u32) -> Vec<SelectQuer
     queries
 }
 
-/// The sample batch's queries, a median pair and a quartile pair per channel, the median pairs of
-/// the correlation and the quarters, then each active channel's accepted set's first.
+/// The sample batch's queries, a median pair and a quartile pair per channel, the median pair of
+/// the correlation, then each active channel's accepted set's first.
 pub(crate) fn sample_queries(channels: u32) -> Vec<SelectQuery> {
     let mut queries = Vec::with_capacity(sample_query_count(channels) as usize);
 
@@ -295,10 +260,8 @@ pub(crate) fn sample_queries(channels: u32) -> Vec<SelectQuery> {
         }
     }
 
-    for tag in [TAG_RHO, TAG_QUARTER] {
-        for rule in MEDIAN_RULES {
-            queries.push(SelectQuery { tag, rule });
-        }
+    for rule in MEDIAN_RULES {
+        queries.push(SelectQuery { tag: TAG_RHO, rule });
     }
 
     for channel in 0..channels {
@@ -311,20 +274,12 @@ pub(crate) fn sample_queries(channels: u32) -> Vec<SelectQuery> {
     queries
 }
 
-/// The curve batch's queries, the lower then the upper median of each bin in turn.
-pub(crate) fn curve_queries() -> Vec<SelectQuery> {
-    let mut queries = Vec::with_capacity(CURVE_QUERIES as usize);
-
-    for tag in 0..CURVE_TAGS {
-        queries.push(SelectQuery {
-            tag,
-            rule: RankRule::MedianLow,
-        });
-        queries.push(SelectQuery {
-            tag,
-            rule: RankRule::MedianHigh,
-        });
-    }
-
-    queries
-}
+/// The spectrum batch's tag count, a single tag every whole luma cell shares.
+pub(crate) const SPECTRUM_TAGS: u32 = 1;
+/// The spectrum batch's queries.
+pub(crate) const SPECTRUM_QUERIES: u32 = 1;
+/// The spectrum batch's one query, the lower quartile of the cells' AC energy.
+pub(crate) const SPECTRUM_QUERY: SelectQuery = SelectQuery {
+    tag: 0,
+    rule: RankRule::QuartileLow,
+};

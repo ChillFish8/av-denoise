@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 
 use super::colour::patch_colour;
+use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::shape::{SearchCursor, SearchShape};
 use super::tile::load_centre_tile;
 use super::variant::{Centre, CollabVariant, TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
@@ -37,13 +38,13 @@ pub fn collab_search<S: Float, N: Size>(
     mv_field: &[i32],
     confidence: &[f32],
     neighbour_slots: &[u32],
+    grain_autocov: &[f32],
     members: &mut [u32],
     centre_slot: u32,
     c_min: f32,
     #[comptime] f16_search: bool,
     #[comptime] radius: u32,
     #[comptime] grid_frames: u32,
-    #[comptime] refine: u32,
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
     #[comptime] blk_step: u32,
@@ -56,6 +57,7 @@ pub fn collab_search<S: Float, N: Size>(
     #[comptime] k_max: u32,
     #[comptime] spatial_radius: u32,
     #[comptime] refs_x: u32,
+    #[comptime] grain_matching: bool,
     #[comptime] variant: CollabVariant,
 ) {
     let thread_id = UNIT_POS_X;
@@ -72,6 +74,7 @@ pub fn collab_search<S: Float, N: Size>(
         width,
         height,
         channels,
+        grain_matching,
     });
 
     let centre = comptime!(variant.centre);
@@ -112,6 +115,8 @@ pub fn collab_search<S: Float, N: Size>(
 
     let current = load_reference_column(ring, ref_x, ref_y, centre_slot, sub, width, height, channels);
     let scale = channel_scale(channels);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, shape);
 
     let cursor = SearchCursor {
         rx: ref_x,
@@ -122,6 +127,8 @@ pub fn collab_search<S: Float, N: Size>(
         sub,
         base,
         scale,
+        grain_unit,
+        grain_zero,
     };
     let mut member_pos = Array::<u32>::new(MAX_K as usize);
     let group_word = search_group(
@@ -132,13 +139,13 @@ pub fn collab_search<S: Float, N: Size>(
         confidence,
         neighbour_slots,
         current.as_slice(),
+        grain_autocov,
         &cursor,
         c_min,
         member_pos.as_mut_slice(),
         variant,
         radius,
         grid_frames,
-        refine,
         mv_stride,
         conf_stride,
         blk_step,
@@ -184,9 +191,9 @@ pub fn collab_filter<N: Size>(
     members: &[u32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
+    noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
     accum: &mut [Atomic<i32>],
@@ -249,9 +256,9 @@ pub fn collab_filter<N: Size>(
         ring_scalar,
         neighbour_slots,
         noise,
-        noise_curve,
         colour_gains,
         colour_means,
+        noise_map,
         dct_profile,
         kaiser,
         accum,
@@ -264,6 +271,8 @@ pub fn collab_filter<N: Size>(
         column_first,
         column_second,
         &colour,
+        ref_x,
+        ref_y,
         ref_idx,
         live,
         centre_slot,

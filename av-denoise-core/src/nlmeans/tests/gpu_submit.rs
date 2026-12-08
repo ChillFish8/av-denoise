@@ -14,7 +14,6 @@ fn temporal_params(radius: u32) -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     }
 }
@@ -288,7 +287,6 @@ fn current_sigmas_broadcasts_a_pinned_sigma_override() {
             noise_floor: false,
             sigma_override: Some(6.0 / 255.0),
             temporal_confidence: false,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..temporal_params(0)
@@ -318,7 +316,6 @@ fn current_sigmas_matches_the_median_estimator_once_it_folds() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: false,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..temporal_params(0)

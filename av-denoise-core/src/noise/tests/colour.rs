@@ -354,18 +354,6 @@ fn blocks_at_the_gate_and_level_edges() {
     assert_eq!(level_count(&luma, 0, 6, 4), 1.0, "just below 44 is level 4");
     assert_eq!(level_count(&luma, 0, 6, 5), 1.0, "44 opens level 5");
 
-    let calibration = |brightness: usize| {
-        let index = COLOUR_CELLS as usize + brightness;
-        record(&luma, index)[COLOUR_CELL_COUNT as usize]
-    };
-    assert_eq!(
-        calibration(6),
-        4.0,
-        "saturation below 8 calibrates, coloured or not"
-    );
-    assert_eq!(calibration(1), 1.0);
-    assert_eq!(calibration(14), 1.0);
-
     let chroma_run = CellRun::new(width, height, 2, false);
     chroma_run.pool(&blocks);
     let chroma = chroma_run.scene();
@@ -483,10 +471,6 @@ fn extreme_chroma_values_index_inside_the_table() {
             "{block:?}"
         );
     }
-
-    let calibration = COLOUR_CELLS as usize..(COLOUR_CELLS + COLOUR_BRIGHTNESS_BINS) as usize;
-    let neutral_count = total_count(&scene, calibration);
-    assert_eq!(neutral_count, 0.0, "no saturated block calibrates");
 }
 
 /// Packs `codes` into the word layout of `format`.
@@ -580,6 +564,7 @@ fn high_bit_depth_maps_to_the_same_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let (chroma_width, chroma_height) = base.plane_dims(1);
     let codes = colour_planes(width, height, chroma_width, chroma_height);
@@ -658,7 +643,7 @@ fn high_bit_depth_maps_to_the_same_cells() {
 }
 
 #[test]
-fn letterbox_bars_do_not_shift_the_neutral_calibration() {
+fn letterbox_bars_join_no_cell() {
     let width = 64;
     let height = 64;
     let picture = ColourBlock::new(120.0, 2.0, -3.0, 1.5);
@@ -683,15 +668,8 @@ fn letterbox_bars_do_not_shift_the_neutral_calibration() {
     let picture_scene = picture_run.scene();
     assert_eq!(boxed_scene, picture_scene, "the bars add nothing");
 
-    let brightness = (picture.luma / 16.0) as usize;
-    let calibration = record(&boxed_scene, COLOUR_CELLS as usize + brightness);
-    assert_eq!(calibration[COLOUR_CELL_COUNT as usize], 8.0);
-    assert_close(
-        calibration[COLOUR_CELL_LUMA_SUM as usize],
-        8.0 * picture.luma,
-        0.1,
-        "luma",
-    );
+    let pooled = total_count(&boxed_scene, 0..COLOUR_CELLS as usize);
+    assert_eq!(pooled, 8.0);
 }
 
 /// The shape of a two-frame luma noise state over a `width` by `height` plane.
@@ -768,12 +746,13 @@ fn pool_frame(
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let luma = f32::from(codes[0]);
     let ring = noisy_ring(client, shape.width, shape.height, luma, seed);
 
     queue_flat_means(client, blocks, geometry, codes, frame);
-    state.queue_stats(&ring, 1, Some(0)).expect("the stats queue");
+    state.queue_still_stats(&ring, 1, 0).expect("the stats queue");
     state
         .queue_colour_cells(1, frame)
         .expect("the frame's means are held");
@@ -801,6 +780,7 @@ fn a_frame_read_again_replaces_its_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let first_read = [120, 128, 128];
     let second_read = [70, 160, 100];
@@ -831,6 +811,7 @@ fn a_stream_reset_windows_only_the_new_stream() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let scene_a = [120, 128, 128];
     let scene_b = [70, 160, 100];
@@ -875,6 +856,7 @@ fn a_frame_without_held_means_is_an_error() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
     let state = colour_state(&client, &blocks, geometry.width, geometry.height);
@@ -916,6 +898,7 @@ fn greyscale_builds_no_colour_cells() {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let gray = EngineSpec::Nl4d {
         luma: Some(options),
@@ -932,7 +915,16 @@ fn greyscale_builds_no_colour_cells() {
         chroma: Some(pinned),
         geometry: geometry(ChromaLayout::Yuv420),
     };
-    let nlmeans = EngineSpec::Nlmeans {
+    let fast_options = NlmeansOptions {
+        mode: DenoisingMode::Temporal { radius: 1 },
+        ..NlmeansOptions::default()
+    };
+    let fast_nlmeans = EngineSpec::Nlmeans {
+        luma: Some(NlmeansAlgorithm::Fast(fast_options)),
+        chroma: Some(NlmeansAlgorithm::Fast(fast_options)),
+        geometry: geometry(ChromaLayout::Yuv420),
+    };
+    let hq_nlmeans_spec = EngineSpec::Nlmeans {
         luma: Some(hq_nlmeans()),
         chroma: Some(hq_nlmeans()),
         geometry: geometry(ChromaLayout::Yuv420),
@@ -941,6 +933,7 @@ fn greyscale_builds_no_colour_cells() {
     assert!(ColourBlocks::new(&client, geometry(ChromaLayout::Gray), 0).is_none());
     assert!(gray.colour_blocks(&client).is_none());
     assert!(fixed_sigma.colour_blocks(&client).is_none());
-    assert!(nlmeans.colour_blocks(&client).is_none());
+    assert!(fast_nlmeans.colour_blocks(&client).is_none());
+    assert!(hq_nlmeans_spec.colour_blocks(&client).is_some());
     assert!(colour.colour_blocks(&client).is_some());
 }

@@ -1,5 +1,6 @@
 //! VapourSynth plugin exposing av-denoise as `avd` filters.
 
+pub mod driver;
 mod filter;
 pub mod frames;
 pub mod params;
@@ -119,11 +120,10 @@ fn opt_bool(value: Option<i64>) -> Option<bool> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "takes one parameter per optional argument across both VapourSynth filters"
+    reason = "takes one parameter per optional argument across the VapourSynth filters"
 )]
 fn raw_params(
     strength: Option<f64>,
-    variant: Option<&[u8]>,
     preset: Option<&[u8]>,
     prefilter: Option<&[u8]>,
     channel_mode: Option<&[u8]>,
@@ -138,12 +138,10 @@ fn raw_params(
     temporal_radius: Option<i64>,
     sigma: Option<f64>,
     sigma_scale: Option<f64>,
-    motion_compensation: Option<i64>,
     lambda_ht: Option<f64>,
     lambda_ht_scale: Option<f64>,
     spatial_radius: Option<i64>,
-    refine: Option<i64>,
-    noise_map: Option<i64>,
+    frame_spectrum: Option<i64>,
     pooled_threshold: Option<i64>,
     tune: Option<&[u8]>,
     deterministic: Option<i64>,
@@ -154,7 +152,6 @@ fn raw_params(
 ) -> Result<RawParams, Error> {
     Ok(RawParams {
         strength,
-        variant: opt_string(variant, "variant")?,
         preset: opt_string(preset, "preset")?,
         prefilter: opt_string(prefilter, "prefilter")?,
         channel_mode: opt_string(channel_mode, "channel_mode")?,
@@ -169,12 +166,10 @@ fn raw_params(
         temporal_radius,
         sigma,
         sigma_scale,
-        motion_compensation: opt_bool(motion_compensation),
         lambda_ht,
         lambda_ht_scale,
         spatial_radius,
-        refine,
-        noise_map: opt_bool(noise_map),
+        frame_spectrum: opt_bool(frame_spectrum),
         pooled_threshold: opt_bool(pooled_threshold),
         tune: opt_string(tune, "tune")?,
         deterministic: opt_bool(deterministic),
@@ -197,7 +192,70 @@ make_filter_function! {
         core: CoreRef<'core>,
         clip: Node<'core>,
         strength: Option<f64>,
-        variant: Option<&[u8]>,
+        preset: Option<&[u8]>,
+        prefilter: Option<&[u8]>,
+        channel_mode: Option<&[u8]>,
+        luma_strength: Option<f64>,
+        chroma_strength: Option<f64>,
+        device: Option<&[u8]>,
+        accelerators: Option<&[u8]>,
+        search_radius: Option<i64>,
+        patch_radius: Option<i64>,
+        temporal_radius: Option<i64>,
+        tune: Option<&[u8]>,
+        deterministic: Option<i64>,
+    ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
+        let raw = raw_params(
+            strength,
+            preset,
+            prefilter,
+            channel_mode,
+            luma_strength,
+            chroma_strength,
+            None,
+            None,
+            device,
+            accelerators,
+            search_radius,
+            patch_radius,
+            temporal_radius,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            tune,
+            deterministic,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let filter = Denoise::create(api, core, clip, AlgorithmKind::Nlmeans, &raw)?;
+        let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);
+        Ok(Some(boxed))
+    }
+}
+
+make_filter_function! {
+    NlmeansHqFunction, "NLMeansHQ"
+
+    /// Creates an `avd.NLMeansHQ` filter.
+    ///
+    /// The automatic noise level comes from a grain model fitted inside the temporal window. A seek
+    /// gives the same frames as a render from the start. Passing `sigma` pins the noise level and
+    /// skips the estimator.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each parameter is a VapourSynth filter argument, so they cannot be grouped"
+    )]
+    fn create_nlmeans_hq<'core>(
+        api: API,
+        core: CoreRef<'core>,
+        clip: Node<'core>,
+        strength: Option<f64>,
         preset: Option<&[u8]>,
         prefilter: Option<&[u8]>,
         channel_mode: Option<&[u8]>,
@@ -210,7 +268,6 @@ make_filter_function! {
         temporal_radius: Option<i64>,
         sigma: Option<f64>,
         sigma_scale: Option<f64>,
-        motion_compensation: Option<i64>,
         tune: Option<&[u8]>,
         deterministic: Option<i64>,
         luma_sigma_scale: Option<f64>,
@@ -218,7 +275,6 @@ make_filter_function! {
     ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
         let raw = raw_params(
             strength,
-            variant,
             preset,
             prefilter,
             channel_mode,
@@ -233,8 +289,6 @@ make_filter_function! {
             temporal_radius,
             sigma,
             sigma_scale,
-            motion_compensation,
-            None,
             None,
             None,
             None,
@@ -247,7 +301,7 @@ make_filter_function! {
             None,
             None,
         )?;
-        let filter = Denoise::create(api, core, clip, AlgorithmKind::Nlmeans, &raw)?;
+        let filter = Denoise::create(api, core, clip, AlgorithmKind::NlmeansHq, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);
         Ok(Some(boxed))
     }
@@ -258,9 +312,8 @@ make_filter_function! {
 
     /// Creates an `avd.NL4D` filter.
     ///
-    /// The automatic noise level is smoothed over the stream's history. Frames match a sequential
-    /// render while VapourSynth's requests stay within twice its thread count. Frames after a seek
-    /// or a wider burst of requests can differ slightly. Passing `sigma` pins the noise level and
+    /// The automatic noise level comes from a grain model fitted inside the temporal window. A seek
+    /// gives the same frames as a render from the start. Passing `sigma` pins the noise level and
     /// skips the estimator.
     #[expect(
         clippy::too_many_arguments,
@@ -284,8 +337,7 @@ make_filter_function! {
         lambda_ht: Option<f64>,
         lambda_ht_scale: Option<f64>,
         spatial_radius: Option<i64>,
-        refine: Option<i64>,
-        noise_map: Option<i64>,
+        frame_spectrum: Option<i64>,
         pooled_threshold: Option<i64>,
         tune: Option<&[u8]>,
         deterministic: Option<i64>,
@@ -295,7 +347,6 @@ make_filter_function! {
         chroma_lambda_ht_scale: Option<f64>,
     ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
         let raw = raw_params(
-            None,
             None,
             preset,
             None,
@@ -311,12 +362,10 @@ make_filter_function! {
             temporal_radius,
             sigma,
             sigma_scale,
-            None,
             lambda_ht,
             lambda_ht_scale,
             spatial_radius,
-            refine,
-            noise_map,
+            frame_spectrum,
             pooled_threshold,
             tune,
             deterministic,
@@ -338,5 +387,5 @@ export_vapoursynth_plugin! {
         name: "av-denoise",
         read_only: true,
     },
-    [NlmeansFunction::new(), Nl4dFunction::new()]
+    [NlmeansFunction::new(), NlmeansHqFunction::new(), Nl4dFunction::new()]
 }

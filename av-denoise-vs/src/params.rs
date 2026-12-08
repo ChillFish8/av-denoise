@@ -8,13 +8,10 @@ use av_denoise::{
     Device,
     FrameLayout,
     HqParams,
-    MotionCompensationMode,
-    MotionSearch,
     Nl4dOptions,
     NlmTuning,
     NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant,
     PlaneOptions,
     PrefilterMode,
     Preset,
@@ -22,9 +19,7 @@ use av_denoise::{
     TuningMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
     parse_prefilter,
-    search_escalation_for,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
 
@@ -90,28 +85,29 @@ pub fn layout_from_format(format: RawFormat, width: u32, height: u32) -> Result<
         subsampling,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     })
+}
+
+/// Whether a frame whose `_Range` prop is `range` and whose `_ColorRange` prop is `color_range` is
+/// full range.
+///
+/// `_Range` is 1 for full range and wins when both are set. `_ColorRange` is 0 for full range. A frame
+/// with neither is TV range.
+pub fn full_range_from_props(range: Option<i64>, color_range: Option<i64>) -> bool {
+    match (range, color_range) {
+        (Some(range), _) => range == 1,
+        (None, Some(color_range)) => color_range == 0,
+        (None, None) => false,
+    }
 }
 
 /// Which denoising algorithm a filter function runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgorithmKind {
     Nlmeans,
+    NlmeansHq,
     Nl4d,
-}
-
-fn variant_name(variant: NlmeansVariant) -> &'static str {
-    match variant {
-        NlmeansVariant::Fast => "fast",
-        NlmeansVariant::Hq => "hq",
-    }
-}
-
-/// Parses a `variant` name with the parser the CLI's `--variant` flag uses, so both accept the same
-/// names.
-fn parse_variant(raw: &str) -> Result<NlmeansVariant, anyhow::Error> {
-    raw.parse::<NlmeansVariant>()
-        .map_err(|_| anyhow::anyhow!("unknown variant '{raw}', expected one of fast, hq"))
 }
 
 /// Parses a `preset` name with the parser the CLI's `--preset` flag uses, so both accept the same
@@ -128,7 +124,6 @@ fn parse_preset(raw: &str) -> Result<Preset, anyhow::Error> {
 #[derive(Debug, Clone, Default)]
 pub struct RawParams {
     pub strength: Option<f64>,
-    pub variant: Option<String>,
     pub preset: Option<String>,
     pub prefilter: Option<String>,
     pub channel_mode: Option<String>,
@@ -143,12 +138,10 @@ pub struct RawParams {
     pub temporal_radius: Option<i64>,
     pub sigma: Option<f64>,
     pub sigma_scale: Option<f64>,
-    pub motion_compensation: Option<bool>,
     pub lambda_ht: Option<f64>,
     pub lambda_ht_scale: Option<f64>,
     pub spatial_radius: Option<i64>,
-    pub refine: Option<i64>,
-    pub noise_map: Option<bool>,
+    pub frame_spectrum: Option<bool>,
     pub pooled_threshold: Option<bool>,
     /// The kernel tuning mode, `auto`, `cached` or `off`.
     ///
@@ -183,28 +176,21 @@ fn parse_channel_mode(raw: &str) -> Result<ChannelIntent, anyhow::Error> {
 /// Rejects a parameter set on an algorithm that never reads it.
 ///
 /// A script parameter dictionary has no way to warn that a parameter silently does nothing, so this
-/// is an error instead. The strength, patch and search radius, variant, prefilter and motion
-/// parameters only feed the NLM weighting pass, which nl4d never runs. The `lambda_ht` family and the
-/// nl4d dials only feed nl4d. `sigma` and the `sigma_scale` family are rejected only on nlmeans
-/// `variant="fast"`, which has no noise estimator to pin or nudge.
+/// is an error instead. The strength, patch and search radius and prefilter parameters only feed the
+/// NLM weighting pass, which nl4d never runs. The `lambda_ht` family and the nl4d dials only feed
+/// nl4d.
 ///
 /// `sigma_scale` alongside `sigma` is accepted even though the estimator it nudges never runs, to
 /// match the CLI, which only warns about that combination. `temporal_radius` and `preset` are
 /// accepted everywhere because every algorithm reads them.
-fn reject_mismatched_params(
-    raw: &RawParams,
-    algorithm_kind: AlgorithmKind,
-    variant: NlmeansVariant,
-) -> Result<(), anyhow::Error> {
+fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> Result<(), anyhow::Error> {
     let nlm_only_params: &[(&str, bool)] = &[
         ("strength", raw.strength.is_some()),
         ("luma_strength", raw.luma_strength.is_some()),
         ("chroma_strength", raw.chroma_strength.is_some()),
         ("patch_radius", raw.patch_radius.is_some()),
         ("search_radius", raw.search_radius.is_some()),
-        ("variant", raw.variant.is_some()),
         ("prefilter", raw.prefilter.is_some()),
-        ("motion_compensation", raw.motion_compensation.is_some()),
     ];
     let nl4d_only_params: &[(&str, bool)] = &[
         ("luma_lambda_ht", raw.luma_lambda_ht.is_some()),
@@ -214,8 +200,7 @@ fn reject_mismatched_params(
         ("luma_lambda_ht_scale", raw.luma_lambda_ht_scale.is_some()),
         ("chroma_lambda_ht_scale", raw.chroma_lambda_ht_scale.is_some()),
         ("spatial_radius", raw.spatial_radius.is_some()),
-        ("refine", raw.refine.is_some()),
-        ("noise_map", raw.noise_map.is_some()),
+        ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
     ];
 
@@ -229,33 +214,16 @@ fn reject_mismatched_params(
                 }
             }
         },
-        AlgorithmKind::Nlmeans => {
+        AlgorithmKind::Nlmeans | AlgorithmKind::NlmeansHq => {
+            let label = match algorithm_kind {
+                AlgorithmKind::Nlmeans => "NLMeans",
+                AlgorithmKind::NlmeansHq => "NLMeansHQ",
+                AlgorithmKind::Nl4d => unreachable!("nl4d is matched above"),
+            };
+
             for (name, is_set) in nl4d_only_params {
                 if *is_set {
-                    anyhow::bail!("{name} has no effect on nlmeans, which only nl4d reads");
-                }
-            }
-
-            if variant == NlmeansVariant::Fast {
-                let variant_label = variant_name(variant);
-                if raw.sigma.is_some() {
-                    anyhow::bail!(
-                        "sigma has no effect on nlmeans variant=\"{}\", which has no noise measurement to pin. Set variant=\"hq\" to use sigma",
-                        variant_label
-                    );
-                }
-
-                let sigma_scales = [
-                    ("sigma_scale", raw.sigma_scale.is_some()),
-                    ("luma_sigma_scale", raw.luma_sigma_scale.is_some()),
-                    ("chroma_sigma_scale", raw.chroma_sigma_scale.is_some()),
-                ];
-                for (name, is_set) in sigma_scales {
-                    if is_set {
-                        anyhow::bail!(
-                            "{name} has no effect on nlmeans variant=\"{variant_label}\", which has no noise measurement to nudge. Set variant=\"hq\" to use {name}"
-                        );
-                    }
+                    anyhow::bail!("{name} has no effect on {label}, which only nl4d reads");
                 }
             }
         },
@@ -292,17 +260,6 @@ fn reject_unused_plane_params(raw: &RawParams, intent: ChannelIntent) -> Result<
     Ok(())
 }
 
-/// The default motion search with the ceiling `preset` widens failing blocks to.
-fn preset_motion_search(preset: Preset) -> MotionSearch {
-    let defaults = MotionSearch::default();
-    let ceiling = search_escalation_for(preset).unwrap_or(defaults.search_radius);
-
-    MotionSearch {
-        max_search_escalation: ceiling.max(defaults.search_radius),
-        ..defaults
-    }
-}
-
 /// Validates `raw` and builds the denoiser's [PlaneOptions].
 ///
 /// Parameters the algorithm never reads are rejected first, so `search_radius` on nl4d fails as a
@@ -313,38 +270,26 @@ pub fn plane_options_from(
     raw: &RawParams,
     algorithm_kind: AlgorithmKind,
 ) -> Result<PlaneOptions, anyhow::Error> {
-    // An explicit `variant`, `temporal_radius` or `search_radius` overrides what the preset picks,
-    // matching the CLI's precedence.
+    // An explicit `temporal_radius` or `search_radius` overrides what the preset picks, matching the
+    // CLI's precedence.
     let preset = match &raw.preset {
         None => Preset::default(),
         Some(name) => parse_preset(name)?,
     };
 
-    let runs_preset = matches!(preset, Preset::Base | Preset::Slow);
-    if algorithm_kind == AlgorithmKind::Nl4d && !runs_preset {
+    if algorithm_kind == AlgorithmKind::Nl4d && preset != Preset::Base {
         anyhow::bail!(
-            "Nl4d only runs the base and slow presets, use temporal_radius and spatial_radius to \
-             trade speed for quality"
+            "Nl4d only runs the base preset, use temporal_radius and spatial_radius to trade speed \
+             for quality"
         );
     }
-
-    let motion_search = preset_motion_search(preset);
-
-    // Only nlmeans reads `variant`, so nl4d never parses it and a set value fails as a mismatch below.
-    let variant = match algorithm_kind {
-        AlgorithmKind::Nlmeans => match raw.variant.as_deref() {
-            None => nlmeans_variant_for(preset),
-            Some(name) => parse_variant(name)?,
-        },
-        AlgorithmKind::Nl4d => NlmeansVariant::Hq,
-    };
 
     let intent = match raw.channel_mode.as_deref() {
         None => ChannelIntent::LumaChroma,
         Some(mode) => parse_channel_mode(mode)?,
     };
 
-    reject_mismatched_params(raw, algorithm_kind, variant)?;
+    reject_mismatched_params(raw, algorithm_kind)?;
     reject_unused_plane_params(raw, intent)?;
 
     if let Some(radius) = raw.search_radius
@@ -377,7 +322,7 @@ pub fn plane_options_from(
     // An explicit `temporal_radius` overrides the default, the same way the CLI resolves it. nl4d has
     // no spatial-only mode, so only the nlmeans `veryfast` preset picks the spatial mode by default.
     let preset_temporal_radius = match algorithm_kind {
-        AlgorithmKind::Nlmeans => nlmeans_temporal_radius_for(preset),
+        AlgorithmKind::Nlmeans | AlgorithmKind::NlmeansHq => nlmeans_temporal_radius_for(preset),
         AlgorithmKind::Nl4d => Nl4dOptions::default().temporal_radius,
     };
 
@@ -393,7 +338,7 @@ pub fn plane_options_from(
     };
 
     let algorithm = match algorithm_kind {
-        AlgorithmKind::Nlmeans => {
+        AlgorithmKind::Nlmeans | AlgorithmKind::NlmeansHq => {
             let search_radius = match raw.search_radius {
                 None => nlmeans_search_radius_for(preset),
                 Some(radius) => nonnegative(radius, "search_radius")?,
@@ -409,18 +354,14 @@ pub fn plane_options_from(
                 ..NlmTuning::default()
             };
 
-            let motion_compensation = match raw.motion_compensation {
-                Some(true) => MotionCompensationMode::from(motion_search),
-                Some(false) | None => MotionCompensationMode::None,
-            };
-
             let prefilter = match &raw.prefilter {
                 None => PrefilterMode::None,
                 Some(spec) => parse_prefilter(spec)?,
             };
 
-            let guides_motion =
-                motion_compensation != MotionCompensationMode::None && mode != DenoisingMode::Spacial;
+            // HQ follows motion across any temporal window, which the luma motion pass guides.
+            let hq = algorithm_kind == AlgorithmKind::NlmeansHq;
+            let guides_motion = hq && mode != DenoisingMode::Spacial;
             let pilot = matches!(prefilter, PrefilterMode::NlmSpatial { .. });
             let per_plane_strength = raw.luma_strength.is_some() || raw.chroma_strength.is_some();
             if intent == ChannelIntent::Chroma && pilot && guides_motion && per_plane_strength {
@@ -432,26 +373,24 @@ pub fn plane_options_from(
 
             let nlm = NlmeansOptions {
                 prefilter,
-                motion_compensation,
                 tuning,
                 mode,
             };
 
-            match variant {
-                NlmeansVariant::Fast => Algorithm::Nlmeans(nlm),
-                NlmeansVariant::Hq => {
-                    let hq = HqParams {
-                        sigma_override: raw.sigma.map(|value| value as f32),
-                        sigma_scale: raw
-                            .sigma_scale
-                            .map(|value| value as f32)
-                            .unwrap_or_else(|| HqParams::default().sigma_scale),
-                        ..HqParams::default()
-                    };
+            if hq {
+                let hq_params = HqParams {
+                    sigma_override: raw.sigma.map(|value| value as f32),
+                    sigma_scale: raw
+                        .sigma_scale
+                        .map(|value| value as f32)
+                        .unwrap_or_else(|| HqParams::default().sigma_scale),
+                    ..HqParams::default()
+                };
 
-                    let options = NlmeansHqOptions { nlm, hq };
-                    Algorithm::NlmeansHq(options)
-                },
+                let options = NlmeansHqOptions { nlm, hq: hq_params };
+                Algorithm::NlmeansHq(options)
+            } else {
+                Algorithm::Nlmeans(nlm)
             }
         },
         AlgorithmKind::Nl4d => {
@@ -470,19 +409,14 @@ pub fn plane_options_from(
                     Some(radius) => nonnegative(radius, "spatial_radius")?,
                     None => Nl4dOptions::default().spatial_radius,
                 },
-                refine: match raw.refine {
-                    Some(radius) => nonnegative(radius, "refine")?,
-                    None => Nl4dOptions::default().refine,
-                },
-                noise_map: match raw.noise_map {
+                frame_spectrum: match raw.frame_spectrum {
                     Some(enabled) => enabled,
-                    None => Nl4dOptions::default().noise_map,
+                    None => Nl4dOptions::default().frame_spectrum,
                 },
                 pooled_threshold: match raw.pooled_threshold {
                     Some(enabled) => enabled,
                     None => Nl4dOptions::default().pooled_threshold,
                 },
-                motion: motion_search,
                 ..Nl4dOptions::default()
             };
 

@@ -13,16 +13,20 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::MEMBER_WORDS;
 use crate::collab::kernels::transforms::{RECIPROCAL_FLOOR, dct_noise_profile};
-use crate::collab::{MAX_K, PATCH_SIZE, needs_warp_uniform_search, supports_f16_search};
+use crate::collab::{MAX_K, PATCH_SIZE, nan_cell_map, needs_warp_uniform_search, supports_f16_search};
+use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{DevicePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
 use crate::motion::SharedMotion;
+use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, PrefilterMode, RingView};
-use crate::noise::NoiseConsumer;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour::{ColourFit, ColourSource};
+use crate::noise::scene::SceneReading;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
+use crate::tune::gpu::zeroed_words;
 use crate::tune::{KernelSelector, PipelineProfile, check_plane_size};
 
 /// Which accumulator regions a pass zeroes before scattering.
@@ -41,6 +45,14 @@ pub(super) enum AccumClear {
 pub(crate) struct CompletedRegion {
     pub slot: u32,
     pub next: Option<u32>,
+}
+
+/// The luma noise map the filter reads.
+pub(super) enum LumaNoiseMap {
+    /// The map the front's scene reading predicts, when the luma filter reads a measured noise.
+    Scene,
+    /// A map with no value in any cell.
+    Empty(Handle),
 }
 
 /// How the current stream began.
@@ -71,12 +83,12 @@ pub struct Nl4dDenoiser {
     /// Whether the threshold pools each coefficient with its neighbours.
     pub(super) pooled_threshold: bool,
     pub(super) temporal_radius: u32,
-    pub(super) refine: u32,
     pub(super) spatial_radius: u32,
     pub(super) lambda_ht: f32,
-    /// Whether the thresholds scale by the colour gains the front fits, which the luma noise map
-    /// turns on for luma and chroma always takes.
+    /// Whether the thresholds scale by the colour gains the front fits, which only chroma takes.
     pub(super) colour_gains: bool,
+    /// Whether the front pools the grain into colour cells, for the chroma gains or the grain data.
+    pub(super) pools_colour: bool,
     pub(super) c_min: f32,
     pub(super) k_max: u32,
     /// Whether candidate distances read the f16 search ring.
@@ -95,6 +107,11 @@ pub struct Nl4dDenoiser {
     pub(super) dct_profile_buf: Handle,
     /// The aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
     pub(super) kaiser_buf: Handle,
+    /// The DCT lag weights the grain autocovariance derives from.
+    pub(super) grain_weights_buf: Handle,
+    /// The centre frame's grain autocovariance, rewritten before each luma pass that reads it.
+    pub(super) grain_table_buf: Handle,
+    pub(super) luma_map: LumaNoiseMap,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     ///
     /// A pass contributes to every frame in the ring, so a frame's region stays live for as long
@@ -144,7 +161,10 @@ pub(crate) fn buffer_sizes(
     let front = front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
-    if let (true, Some(blocks)) = (params.grain_data, front.motion_blocks) {
+    if params.grain_data {
+        let align = StorageAlign::from_client(client);
+        let grid = fine_motion_ctx(width, height, 0, align);
+        let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
         let ring_frames = 1 + 2 * u64::from(params.temporal_radius);
         let saved_mv = blocks.checked_mul(2 * ring_frames);
         buffers.push(("grain saved vectors", saved_mv));
@@ -232,12 +252,12 @@ impl Nl4dDenoiser {
 
         // Only the filter reads the luma noise map, so a guide skips it.
         let channels = params.nlm.channels;
-        let apply_noise_map = params.noise_map && channels != ChannelMode::Chroma && !guides_only;
-        front.set_luma_noise_fields(apply_noise_map);
-        let colour_gains = apply_noise_map || channels == ChannelMode::Chroma;
+        let luma_filter = channels != ChannelMode::Chroma && !guides_only;
+        let apply_spectrum = params.frame_spectrum && luma_filter;
+        front.set_frame_spectrum(apply_spectrum);
+        let colour_gains = channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
-        front.set_field_lambda(params.field_lambda);
 
         // Only the NLM pilot reads an offset table on this front.
         let pilot_prefilter = matches!(params.nlm.prefilter, PrefilterMode::NlmSpatial { .. });
@@ -282,7 +302,6 @@ impl Nl4dDenoiser {
 
         let weight_g_max = dct_profile.iter().copied().fold(0.0f32, f32::max);
         let consumer = NoiseConsumer {
-            curve_applies: apply_noise_map,
             weight_g_max,
             weight_floor: RECIPROCAL_FLOOR,
         };
@@ -291,6 +310,21 @@ impl Nl4dDenoiser {
         let kaiser_taps = kaiser_window(params.kaiser_beta);
         let kaiser_bytes = f32::as_bytes(&kaiser_taps);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
+
+        let grain_weights = grain_lag_weights();
+        let grain_weights_bytes = f32::as_bytes(&grain_weights);
+        let grain_weights_buf = client.create_from_slice(grain_weights_bytes);
+        let grain_table_buf = zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize);
+
+        // A pinned sigma reads no scene, so the luma threshold follows the pin.
+        let reads_scene = front.scene().is_some();
+        let luma_map = if luma_filter && reads_scene {
+            front.set_scene_map();
+            LumaNoiseMap::Scene
+        } else {
+            let empty = nan_cell_map(client, width, height);
+            LumaNoiseMap::Empty(empty)
+        };
 
         // `client.empty` memory is not zeroed, so a stream's first pass zeroes the whole ring.
         let ring_frames = 1 + 2 * params.temporal_radius;
@@ -309,7 +343,7 @@ impl Nl4dDenoiser {
                 planes,
                 noise: reads_noise,
             };
-            let motion_ctx = front.motion_ctx();
+            let motion_ctx = front.grouping_ctx();
             let geometry = GrainGeometry {
                 width,
                 height,
@@ -325,6 +359,7 @@ impl Nl4dDenoiser {
             None
         };
 
+        let pools_colour = colour_gains || grain.is_some();
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
         Ok(Self {
@@ -334,10 +369,10 @@ impl Nl4dDenoiser {
             channels,
             pooled_threshold: params.pooled_threshold,
             temporal_radius: params.temporal_radius,
-            refine: params.refine,
             spatial_radius: params.spatial_radius,
             lambda_ht: params.lambda_ht,
             colour_gains,
+            pools_colour,
             c_min: params.c_min,
             k_max,
             f16_search,
@@ -348,6 +383,9 @@ impl Nl4dDenoiser {
             group_weight,
             dct_profile_buf,
             kaiser_buf,
+            grain_weights_buf,
+            grain_table_buf,
+            luma_map,
             accum,
             wsum,
             zeroed_regions: vec![false; ring_frames as usize],
@@ -470,6 +508,11 @@ impl Nl4dDenoiser {
         self.front.set_shared_motion(motion);
     }
 
+    /// Sets whether the frames use the full code range, before the first push.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        self.front.set_full_range(full_range);
+    }
+
     pub(crate) fn guides_only(&self) -> bool {
         self.guides_only
     }
@@ -505,22 +548,27 @@ impl Nl4dDenoiser {
     pub(crate) fn finish_count(&self) -> usize {
         let held = self.front.held_frames();
         let released = self.front.real_pushes();
-        let drained = self.drained_region_count(released, held);
-        let tail = self.tail_region_count(released + held);
+        let radius = self.temporal_radius;
+        let passes = self.drained_pass_count(released, held);
+
+        // Every pass past the first `temporal_radius` completes one region.
+        let completed = passes.saturating_sub(radius);
+        let already_completed = self.passes_run.saturating_sub(radius);
+        let drained = (completed - already_completed) as usize;
+        let tail = self.tail_region_count(released + held, passes);
 
         drained + tail
     }
 
-    /// The regions the passes of `held` more frames complete, in a ring that has taken `released`.
+    /// The passes run once `held` more frames enter a ring that has taken `released`.
     ///
     /// It follows the pass count [Self::submit_passes] keeps, one middle pass per frame once the
     /// ring is full and the head passes before a scene's first.
-    fn drained_region_count(&self, released: usize, held: usize) -> usize {
+    fn drained_pass_count(&self, released: usize, held: usize) -> u32 {
         let radius = self.temporal_radius;
         let total_frames = 1 + 2 * radius as usize;
         let opens_scene = self.stream_start == StreamStart::SceneStart;
         let mut passes = self.passes_run;
-        let mut regions = 0;
 
         for taken in released + 1..=released + held {
             if taken < total_frames {
@@ -532,20 +580,18 @@ impl Nl4dDenoiser {
             }
 
             passes += 1;
-            if passes > radius {
-                regions += 1;
-            }
         }
 
-        regions
+        passes
     }
 
     /// Runs the passes a stream's end owes and returns the regions to read out, in emit order.
     ///
     /// The look-ahead must be drained first. A stream that filled its ring runs tail passes centred
-    /// on its last `temporal_radius` frames, then reads out the last `2 * temporal_radius` regions.
-    /// A shorter stream pads the ring with copies of its last frame, runs every real frame as a
-    /// centre and reads out every real frame.
+    /// on its last `temporal_radius` frames, then reads out the last `2 * temporal_radius` regions,
+    /// less a short continuation's context frames. A ring filled without any pass also centres
+    /// every frame it reads out. A shorter stream pads the ring with copies of its last frame, runs
+    /// every real frame as a centre and reads out every real frame.
     pub(crate) fn finish_passes(&mut self) -> Result<Vec<CompletedRegion>, anyhow::Error> {
         self.front.device_timer.stop_sampling();
 
@@ -564,11 +610,15 @@ impl Nl4dDenoiser {
             self.front.fill_ring_with_last_frame()?;
         }
 
-        let (centres, last_real) = if short_stream {
-            (0..emit, emit - 1)
+        let last_real = if short_stream { emit - 1 } else { 2 * radius };
+        let first_region = last_real + 1 - emit;
+        // A ring primed without a pass has centred none of the frames it emits.
+        let first_centre = if short_stream || self.passes_run == 0 {
+            first_region
         } else {
-            (radius + 1..2 * radius + 1, 2 * radius)
+            radius + 1
         };
+        let centres = first_centre..last_real + 1;
 
         // A full ring with no pass run was primed through pushes alone, so its accumulators hold
         // stale data and the first tail pass clears the whole ring.
@@ -584,7 +634,6 @@ impl Nl4dDenoiser {
             clear = AccumClear::Nothing;
         }
 
-        let first_region = last_real + 1 - emit;
         let mut regions = Vec::with_capacity(emit as usize);
         for logical in first_region..=last_real {
             let slot = self.front.ring_slot(logical);
@@ -619,7 +668,7 @@ impl Nl4dDenoiser {
     #[doc(hidden)]
     pub fn motion_snapshot(&self) -> Option<MotionSnapshot> {
         let fields = self.last_fields.as_ref()?;
-        let motion_ctx = self.front.motion_ctx();
+        let motion_ctx = self.front.grouping_ctx();
         let snapshot = read_snapshot(
             self.front.compute_client(),
             fields,
@@ -667,9 +716,72 @@ impl Nl4dDenoiser {
         self.grain.as_ref().map_or(0, |grain| grain.measured_with_entry())
     }
 
+    /// The members the last pass's search wrote, with the stream frame of the pass's centre and of
+    /// each neighbour index.
+    ///
+    /// It needs the [SplitSearch](crate::tune::PipelineProfile::SplitSearch) profile.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn group_snapshot_for_test(&self) -> Option<(Vec<u32>, u32, Vec<u32>)> {
+        let fields = self.last_fields.as_ref()?;
+        let members = self.members.as_ref()?;
+        let client = self.front.compute_client();
+        let bytes = client.read_one(members.clone()).expect("readback failed");
+        let words = u32::from_bytes(&bytes).to_vec();
+        let centre_frame = self.front.slot_frame(fields.centre_slot);
+        let radius = self.temporal_radius;
+        let centre_position = (0..2 * radius + 1)
+            .find(|&logical| self.front.ring_slot(logical) == fields.centre_slot)
+            .expect("the centre slot is in the ring");
+        let neighbour_frames = self
+            .front
+            .window_neighbour_slots(centre_position)
+            .iter()
+            .map(|&slot| self.front.slot_frame(slot))
+            .collect();
+
+        Some((words, centre_frame, neighbour_frames))
+    }
+
+    /// The front's scene reading, `None` unless the front reads the luma sigma from the scene.
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
+        self.front.scene_mut()
+    }
+
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn front_for_test(&self) -> &NlmDenoiser {
         &self.front
+    }
+
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn has_scene_map(&self) -> bool {
+        matches!(self.luma_map, LumaNoiseMap::Scene)
+    }
+
+    /// Reads back the map the filter binds without a scene map.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
+        let LumaNoiseMap::Empty(empty) = &self.luma_map else {
+            panic!("the denoiser reads the scene map");
+        };
+
+        let client = self.front.compute_client();
+        let bytes = client.read_one(empty.clone()).expect("readback failed");
+
+        f32::from_bytes(&bytes).to_vec()
+    }
+
+    /// The map the filter binds, which the front's scene reading predicts when it is on.
+    pub(super) fn luma_map_handle(&self) -> Handle {
+        match &self.luma_map {
+            LumaNoiseMap::Scene => {
+                let scene = self
+                    .front
+                    .scene()
+                    .expect("a scene map comes from the scene reading");
+                scene.map().clone()
+            },
+            LumaNoiseMap::Empty(empty) => empty.clone(),
+        }
     }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -691,15 +803,24 @@ impl Nl4dDenoiser {
     /// How many tail frames [Self::finish_passes] must emit.
     fn flush_target(&self) -> usize {
         let real_pushes = self.front.real_pushes();
-        self.tail_region_count(real_pushes)
+        self.tail_region_count(real_pushes, self.passes_run)
     }
 
-    /// The tail regions of a stream whose ring took `pushes` frames.
+    /// The tail regions of a stream whose ring took `pushes` frames and ran `passes` passes.
     ///
-    /// A stream that filled its ring holds `2 * temporal_radius` unread regions. A shorter stream
-    /// holds every frame it pushed.
-    fn tail_region_count(&self, pushes: usize) -> usize {
-        pushes.min(2 * self.temporal_radius as usize)
+    /// A stream that filled its ring holds `2 * temporal_radius` unread regions. A continuation
+    /// that ran between 1 and `temporal_radius - 1` passes holds fewer, since the frames before its
+    /// first centre are context that no pass centred. A shorter stream holds every frame it pushed.
+    fn tail_region_count(&self, pushes: usize, passes: u32) -> usize {
+        let radius = self.temporal_radius;
+        let unread = pushes.min(2 * radius as usize);
+        let context = if passes == 0 {
+            0
+        } else {
+            radius.saturating_sub(passes)
+        };
+
+        unread - context as usize
     }
 
     /// Keeps what the last pass filtered its centre frame with, for the grain measurement.
@@ -722,10 +843,12 @@ impl Nl4dDenoiser {
         let client = self.front.compute_client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour);
 
+        let scene = self.front.scene();
         let sources = PassSources {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
             colour: self.front.colour_fit(),
+            scene_sigma: scene.map(SceneReading::sigma_handle),
         };
         grain.keep_snapshots(client, &sources, centre_slot);
     }

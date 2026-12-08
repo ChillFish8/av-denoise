@@ -64,9 +64,10 @@ fn release_key(key: u128) {
 /// A rebuild of the kernel sources needs nothing here, because the stamps live in that build's own
 /// cache directory.
 pub fn kernel_key(options: &PlaneOptions, layout: FrameLayout) -> u128 {
-    // The siting never reaches a kernel, so every siting shares one key.
+    // The siting and the range never reach a kernel, so every siting and range shares one key.
     let kernel_layout = FrameLayout {
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
         ..layout
     };
 
@@ -276,6 +277,7 @@ mod tests {
             subsampling: crate::Subsampling::Yuv420,
             depth: crate::Depth::Eight,
             chroma_siting: crate::ChromaSiting::Unknown,
+            full_range: false,
         }
     }
 
@@ -311,6 +313,19 @@ mod tests {
 
             assert_eq!(sited_key, unknown_key, "{siting:?}");
         }
+    }
+
+    #[test]
+    fn a_full_range_layout_gives_the_same_key() {
+        let test_options = options();
+        let limited_key = kernel_key(&test_options, layout());
+        let full = FrameLayout {
+            full_range: true,
+            ..layout()
+        };
+        let full_key = kernel_key(&test_options, full);
+
+        assert_eq!(full_key, limited_key);
     }
 
     #[test]

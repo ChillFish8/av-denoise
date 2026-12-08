@@ -4,10 +4,9 @@ use crate::tune::sites::{
     COLLAB_SEARCH,
     CollabVariant,
     FilterCandidate,
-    MC_TRUEMOTION,
+    NLM_ACCUMULATE,
     NLM_WINDOW,
     SearchVariant,
-    TruemotionCandidate,
     WindowCandidate,
 };
 use crate::tune::{
@@ -105,7 +104,6 @@ fn every_site() -> Vec<SiteFamilies> {
         site_families(&[FilterCandidate::baseline()]),
         site_families(&[WindowCandidate::baseline()]),
         site_families(&[AccumulateCandidate::baseline()]),
-        site_families(&[TruemotionCandidate::baseline()]),
     ]
 }
 
@@ -256,7 +254,7 @@ fn nvidia_cuda_and_vulkan_try_different_search_families_first() {
     let cuda_order = family_order(cuda, COLLAB_SEARCH, &search.ids);
     let vulkan_order = family_order(vulkan, COLLAB_SEARCH, &search.ids);
 
-    assert_eq!(cuda_order[1], FamilyId("neighbour_sliding"));
+    assert_eq!(cuda_order[1], FamilyId("centre_tiled"));
     assert_eq!(vulkan_order[1], FamilyId("centre_sliding"));
 }
 
@@ -278,7 +276,7 @@ fn family_order_puts_unlisted_families_last_in_declaration_order() {
     let expected = vec![FamilyId("c"), FamilyId("a"), FamilyId("b"), FamilyId("d")];
     assert_eq!(ordered, expected);
 
-    let other_site = family_order(&table, MC_TRUEMOTION, &families);
+    let other_site = family_order(&table, NLM_ACCUMULATE, &families);
     assert_eq!(other_site, families.to_vec());
 }
 

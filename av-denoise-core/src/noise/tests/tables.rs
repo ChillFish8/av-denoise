@@ -5,7 +5,7 @@ use super::fold_reference::{COEFFICIENTS, CONSUMER, relative_gap};
 use super::records::valid_channels;
 use crate::engine::align::StorageAlign;
 use crate::noise::correlation::{build_spatial_offset_lut, spatial_offset_index};
-use crate::noise::derived::{DerivedCoefficients, DerivedValues};
+use crate::noise::derived::{DerivedCoefficients, DerivedValues, SPECTRUM_FACTORS};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
@@ -26,14 +26,14 @@ const RHOS: [f32; 3] = [0.0, 0.3, 0.65];
 const STARTING_VALUES: DerivedValues = DerivedValues {
     sigma: [0.0; 2],
     weight_scale: 0.0,
-    curve_valid: false,
-    sad_noise_floor: 0.0,
-    confidence_sad_noise_floor: 0.0,
     h2_inv_norm: 0.0,
     pilot_h2_inv_norm: 0.0,
     noise_offset: 0.5,
     input_noise_offset: 0.75,
     rho: 0.0,
+    sigma_scale: 1.0,
+    spectrum: [1.0; SPECTRUM_FACTORS as usize],
+    flat_cut: 0.0,
 };
 
 fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
@@ -49,18 +49,19 @@ fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
 }
 
 fn settings(radius: u32, coefficients: DerivedCoefficients) -> NoiseSettings {
-    let reading = ReadingSettings { luma_fields: true };
+    let reading = ReadingSettings::default();
     let fold = FoldSettings {
         sigma_scale: 1.0,
         consumer: CONSUMER,
         coefficients,
         offset_tables: Some(radius),
+        spectrum: true,
     };
 
     NoiseSettings { reading, fold }
 }
 
-/// A reading with a sample of correlation `rho` and no curve.
+/// A reading with a sample of correlation `rho`.
 fn sampled_reading(rho: f32) -> ReadingRecord {
     let sample = TemporalNoiseSample {
         valid: valid_channels(1),
@@ -74,8 +75,6 @@ fn sampled_reading(rho: f32) -> ReadingRecord {
         immerkaer_low: [1.0 / 255.0, 0.0],
         sample: Some(sample),
         accepted: 40,
-        curve: None,
-        populated_bins: 0,
     }
 }
 

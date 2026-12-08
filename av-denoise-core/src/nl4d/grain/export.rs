@@ -54,6 +54,9 @@ pub(crate) struct GrainGeometry {
     pub channels: u32,
     pub blocks_x: u32,
     pub blocks_y: u32,
+    /// The motion grid's step.
+    ///
+    /// A cell reads the block whose step cell holds the cell's first pixel.
     pub step: u32,
     pub ring_frames: u32,
 }

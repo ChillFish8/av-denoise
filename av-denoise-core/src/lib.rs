@@ -61,21 +61,16 @@ pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     DenoisingMode,
     HqParams,
-    MotionCompensationMode,
-    MotionEstimation,
-    MotionSearch,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,
     NlmeansOptions,
-    NlmeansVariant,
     PrefilterMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
-    nlmeans_variant_for,
     parse_prefilter,
 };
-pub use self::options::{Preset, search_escalation_for};
+pub use self::options::Preset;
 pub use self::tune::{
     BudgetRequest,
     SearchMode,

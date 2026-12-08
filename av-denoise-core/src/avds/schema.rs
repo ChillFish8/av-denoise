@@ -23,19 +23,14 @@ use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{
     NOISE_CHANNELS,
-    NOISE_CURVE_BINS,
     READING_ACCEPTED,
-    READING_CURVE_VALID,
+    READING_AVDS_WORDS,
     READING_IMMERKAER_LOW,
-    READING_POPULATED_BINS,
-    READING_QUARTER_MEDIAN,
-    READING_RATIOS,
     READING_RHO,
     READING_SAMPLE_VALID_BASE,
     READING_SIGMA,
     READING_SIGMA_LOW,
     READING_STATIC_FRACTION,
-    READING_WORDS,
 };
 
 pub(super) const FRAME_COLUMN: &str = "frame";
@@ -112,7 +107,7 @@ impl AvdsGroup {
             AvdsGroup::Table => FRAME_TABLE_LEN,
             AvdsGroup::Persistence => FRAME_RECORD_LEN,
             AvdsGroup::ChromaPersistence => CHROMA_RECORD_LEN,
-            AvdsGroup::Noise | AvdsGroup::ChromaNoise => READING_WORDS as usize,
+            AvdsGroup::Noise | AvdsGroup::ChromaNoise => READING_AVDS_WORDS as usize,
             AvdsGroup::Colour => colour_frame_len(1),
             AvdsGroup::ChromaColour => colour_frame_len(CHROMA_PLANES as u32),
             AvdsGroup::ChromaTable => CHROMA_PLANES * FRAME_TABLE_LEN,
@@ -312,10 +307,6 @@ fn noise_columns(group: AvdsGroup, prefix: &str) -> Vec<Column> {
         ("rho", READING_RHO, 1),
         ("static_fraction", READING_STATIC_FRACTION, 1),
         ("accepted", READING_ACCEPTED, 1),
-        ("curve_valid", READING_CURVE_VALID, 1),
-        ("quarter_median", READING_QUARTER_MEDIAN, 1),
-        ("populated_bins", READING_POPULATED_BINS, 1),
-        ("curve_ratios", READING_RATIOS, NOISE_CURVE_BINS),
     ];
 
     let mut columns = Vec::with_capacity(parts.len());

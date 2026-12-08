@@ -2,21 +2,10 @@ use cubecl::prelude::*;
 
 use super::reference::{reference_block_match_coarse, reference_block_match_fine};
 use super::{pair_pyramid, prediction_buffer};
-use crate::motion::kernels::{
-    BLOCK_MATCH_THREADS,
-    MODEL_CANDIDATE_BIAS,
-    mc_block_match_coarse,
-    mc_block_match_fine,
-};
-use crate::noise::tests::sad_floor_buffer;
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
+use crate::motion::kernels::{BLOCK_MATCH_THREADS, mc_block_match_coarse, mc_block_match_fine};
 use crate::tune::tests::runtime::test_client;
 
 const FINE_STEP: u32 = 8;
-const NOISE_FLOOR: f32 = 0.1;
-const THSAD: f32 = 5.12;
-/// The SAD floor's scale on the coarse level these tests search.
-const COARSE_FLOOR_SCALE: f32 = 0.25;
 
 #[derive(Clone, Copy)]
 enum Kernel {
@@ -79,17 +68,17 @@ fn run_fine(
 
     let seed_bytes = i32::as_bytes(seeds);
     let mv_field = client.create_from_slice(seed_bytes);
-    let unwritten = vec![f32::NAN; conf_len];
+    // The production kernel writes each block's window mean after the SADs.
+    let unwritten = vec![f32::NAN; 2 * conf_len];
     let unwritten_bytes = f32::as_bytes(&unwritten);
-    let confidence = client.create_from_slice(unwritten_bytes);
+    let sad = client.create_from_slice(unwritten_bytes);
 
     let grid = CubeCount::new_2d(blocks_x, blocks_y);
     let (prediction_words, prediction_len, model_candidate) = prediction_buffer(&client, predictions);
-    let model_bias = MODEL_CANDIDATE_BIAS * NOISE_FLOOR;
 
     unsafe {
         let mv_arg = BufferArg::from_raw_parts(mv_field.clone(), mv_len);
-        let conf_arg = BufferArg::from_raw_parts(confidence.clone(), conf_len);
+        let sad_arg = BufferArg::from_raw_parts(sad.clone(), 2 * conf_len);
         let predictions_arg = BufferArg::from_raw_parts(prediction_words, prediction_len);
 
         match kernel {
@@ -109,13 +98,10 @@ fn run_fine(
                     centre_arg,
                     neighbour_arg,
                     mv_arg,
-                    conf_arg,
+                    sad_arg,
                     predictions_arg,
-                    model_bias,
                     model_candidate,
                     true,
-                    NOISE_FLOOR,
-                    THSAD,
                     width,
                     height,
                     blksize,
@@ -131,12 +117,6 @@ fn run_fine(
                 let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
                 let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
 
-                let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, NOISE_FLOOR);
-                let noise_arg = BufferArg::from_raw_parts(noise, DERIVED_WORDS as usize);
-
-                let sad_placeholder = client.empty(size_of::<f32>());
-                let sad_arg = BufferArg::from_raw_parts(sad_placeholder, 1);
-
                 mc_block_match_fine::launch_unchecked(
                     &client,
                     grid,
@@ -144,16 +124,11 @@ fn run_fine(
                     pyramid_arg,
                     neighbour_slots_arg,
                     mv_arg,
-                    conf_arg,
                     sad_arg,
                     predictions_arg,
                     0u32,
                     true,
-                    false,
                     model_candidate,
-                    noise_arg,
-                    DERIVED_SAD_FLOOR,
-                    THSAD,
                     width,
                     height,
                     level_len as u32,
@@ -170,13 +145,13 @@ fn run_fine(
     }
 
     let mv_bytes = client.read_one(mv_field).expect("mv readback failed");
-    let conf_bytes = client.read_one(confidence).expect("confidence readback failed");
+    let sad_bytes = client.read_one(sad).expect("SAD readback failed");
     let vectors = i32::from_bytes(&mv_bytes)[..mv_len].to_vec();
-    let confidence_bits = f32::from_bytes(&conf_bytes)[..conf_len]
+    let sad_bits = f32::from_bytes(&sad_bytes)[..conf_len]
         .iter()
         .map(|value| value.to_bits())
         .collect();
-    (vectors, confidence_bits)
+    (vectors, sad_bits)
 }
 
 #[test]
@@ -240,7 +215,7 @@ fn blocked_fine_matches_the_reference_bit_for_bit_at_the_production_threads() {
         );
         assert_eq!(
             got.1, expected.1,
-            "confidence bits differ at {label} dim {production_dim:?}"
+            "SAD bits differ at {label} dim {production_dim:?}"
         );
     }
 }
@@ -273,7 +248,6 @@ fn run_coarse(
 
     let grid = CubeCount::new_2d(coarse_blocks_x, coarse_blocks_y);
     let (prediction_words, prediction_len, model_candidate) = prediction_buffer(&client, predictions);
-    let model_bias = MODEL_CANDIDATE_BIAS * NOISE_FLOOR * COARSE_FLOOR_SCALE;
 
     unsafe {
         let mv_arg = BufferArg::from_raw_parts(mv_field.clone(), mv_len);
@@ -297,7 +271,6 @@ fn run_coarse(
                     neighbour_arg,
                     mv_arg,
                     predictions_arg,
-                    model_bias,
                     model_candidate,
                     level_width,
                     level_height,
@@ -316,9 +289,6 @@ fn run_coarse(
                 let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
                 let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
 
-                let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, NOISE_FLOOR);
-                let noise_arg = BufferArg::from_raw_parts(noise, DERIVED_WORDS as usize);
-
                 mc_block_match_coarse::launch_unchecked(
                     &client,
                     grid,
@@ -326,10 +296,8 @@ fn run_coarse(
                     pyramid_arg,
                     neighbour_slots_arg,
                     mv_arg,
-                    noise_arg,
                     predictions_arg,
                     0u32,
-                    COARSE_FLOOR_SCALE,
                     model_candidate,
                     level_width,
                     level_height,
@@ -460,7 +428,7 @@ fn blocked_fine_with_the_model_candidate_matches_the_reference_bit_for_bit() {
                 let label = format!("radius {search_radius} seed {use_seed} flat {flat}");
 
                 assert_eq!(got.0, expected.0, "motion vectors differ at {label}");
-                assert_eq!(got.1, expected.1, "confidence bits differ at {label}");
+                assert_eq!(got.1, expected.1, "SAD bits differ at {label}");
             }
         }
     }

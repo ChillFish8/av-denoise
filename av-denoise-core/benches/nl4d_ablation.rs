@@ -4,7 +4,7 @@
 //! axis. A bench that ran chroma at full resolution would report four times the real work, so both
 //! planes are measured and summed into one frame's kernel cost.
 
-use av_denoise_core::bench_api::collab::geometry::{fused_cubes_x, ref_count, refs_along};
+use av_denoise_core::bench_api::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use av_denoise_core::bench_api::collab::kernels::aggregate::{
     collab_normalise,
     collab_zero_accum,
@@ -14,15 +14,16 @@ use av_denoise_core::bench_api::collab::kernels::aggregate::{
 };
 use av_denoise_core::bench_api::collab::kernels::fused::{CollabVariant, collab_fused};
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
-use av_denoise_core::bench_api::collab::{PATCH_SIZE, grid_frames, supports_f16_search};
+use av_denoise_core::bench_api::collab::{PATCH_SIZE, grid_frames, nan_cell_map, supports_f16_search};
+use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
 use av_denoise_core::bench_api::{
     BLOCK_X,
     BLOCK_Y,
     DERIVED_WORDS,
     DerivedValues,
     Device,
+    GRAIN_AUTOCOV_WORDS,
     NOISE_CHANNELS,
-    NOISE_CURVE_BINS,
 };
 use av_denoise_core::testing;
 use clap::Parser;
@@ -54,11 +55,10 @@ const PLANES: &[PlaneGeometry] = &[
 ];
 
 const RADIUS: u32 = 2;
-const REFINE: u32 = 2;
 const SPATIAL_RADIUS: u32 = 9;
 const K_MAX: u32 = 8;
-const BLK_STEP: u32 = 8;
-const BLKSIZE: u32 = 16;
+const BLK_STEP: u32 = 4;
+const BLKSIZE: u32 = 8;
 const N_FRAMES: u32 = 2 * RADIUS + 1;
 const CENTRE_SLOT: u32 = RADIUS;
 const NEIGHBOUR_SLOTS: [u32; 4] = [0, 1, 3, 4];
@@ -107,11 +107,16 @@ struct Rig {
     wsum: Handle,
     output: Handle,
     group_weight: Handle,
-    /// The derived noise values, with the curve off.
+    /// The derived noise values.
     noise: Handle,
     dct_profile: Handle,
-    /// An all-zero noise curve, bound with the curve flag unset so the kernel never applies it.
-    zero_curve: Handle,
+    /// One zero word, bound as the colour gains and means a luma pass never reads.
+    zero_colour: Handle,
+    /// A grain autocovariance at `SIGMA` that halves with each lag step, read by the luma prod rows.
+    grain_table: Handle,
+    /// A noise map with no value in any cell, so the kernel keeps its own threshold scale.
+    noise_map: Handle,
+    noise_map_len: usize,
     /// The uniform aggregation window, which the `fused` row runs with.
     kaiser_off: Handle,
     /// A `beta = 2` window, which the `fused_kaiser` and `fused_prod` rows run with.
@@ -191,9 +196,14 @@ impl Rig {
         let noise = client.create_from_slice(noise_bytes);
         let profile_bytes = f32::as_bytes(&profile_host);
         let dct_profile = client.create_from_slice(profile_bytes);
-        let zero_curve_host = [0.0f32; NOISE_CURVE_BINS];
-        let zero_curve_bytes = f32::as_bytes(&zero_curve_host);
-        let zero_curve = client.create_from_slice(zero_curve_bytes);
+        let zero_colour_host = [0.0f32; 1];
+        let zero_colour_bytes = f32::as_bytes(&zero_colour_host);
+        let zero_colour = client.create_from_slice(zero_colour_bytes);
+        let grain_host = decaying_grain_table(SIGMA);
+        let grain_bytes = f32::as_bytes(&grain_host);
+        let grain_table = client.create_from_slice(grain_bytes);
+        let noise_map = nan_cell_map(&client, geometry.width, geometry.height);
+        let noise_map_len = cell_map_len(geometry.width, geometry.height);
         let kaiser_off_host = kaiser_window(0.0);
         let kaiser_off_bytes = f32::as_bytes(&kaiser_off_host);
         let kaiser_off = client.create_from_slice(kaiser_off_bytes);
@@ -211,7 +221,10 @@ impl Rig {
             group_weight,
             noise,
             dct_profile,
-            zero_curve,
+            zero_colour,
+            grain_table,
+            noise_map,
+            noise_map_len,
             kaiser_off,
             kaiser_on,
             ring_len: ring_data.len(),
@@ -233,28 +246,40 @@ impl Rig {
     /// Eight references share one 64-lane cube, so the grid is an eighth as wide along x as the
     /// reference grid and the cube is 1D. One row covers matching, filtering and scatter together.
     fn fused(&self) {
-        self.fused_with(&self.kaiser_off, false);
+        self.fused_with(&self.kaiser_off, false, false);
     }
 
     /// [Self::fused] with the aggregation window on.
     fn fused_kaiser(&self) {
-        self.fused_with(&self.kaiser_on, false);
+        self.fused_with(&self.kaiser_on, false, false);
     }
 
     /// The program production launches, with the aggregation window and the pooled threshold on.
+    ///
+    /// Luma also matches with the grain correction, as it does with a reading history.
     fn fused_prod(&self) {
-        self.fused_with(&self.kaiser_on, true);
+        let grain_matching = self.geometry.channels == 1;
+        self.fused_with(&self.kaiser_on, true, grain_matching);
     }
 
     /// [Self::fused_prod] with candidate distances read from the f16 search ring.
     fn fused_prod_f16(&self) {
-        self.fused_launch::<half::f16>(&self.kaiser_on, true, &self.search_ring, self.ring_len, true);
+        let grain_matching = self.geometry.channels == 1;
+        let search_ring = &self.search_ring;
+        self.fused_launch::<half::f16>(
+            &self.kaiser_on,
+            true,
+            search_ring,
+            self.ring_len,
+            true,
+            grain_matching,
+        );
     }
 
     /// The f32 search, with the f32 ring bound as its placeholder search ring.
-    fn fused_with(&self, kaiser: &Handle, pooled: bool) {
+    fn fused_with(&self, kaiser: &Handle, pooled: bool, grain_matching: bool) {
         let placeholder_len = self.geometry.channels as usize;
-        self.fused_launch::<f32>(kaiser, pooled, &self.ring, placeholder_len, false);
+        self.fused_launch::<f32>(kaiser, pooled, &self.ring, placeholder_len, false, grain_matching);
     }
 
     fn fused_launch<S: Float>(
@@ -264,6 +289,7 @@ impl Rig {
         search_ring: &Handle,
         search_len: usize,
         f16_search: bool,
+        grain_matching: bool,
     ) {
         let geometry = self.geometry;
         let refs = ref_count(geometry.width, geometry.height);
@@ -292,11 +318,12 @@ impl Rig {
                 BufferArg::from_raw_parts(self.confidence.clone(), self.conf_len),
                 BufferArg::from_raw_parts(self.neighbour_slots.clone(), NEIGHBOUR_SLOTS.len()),
                 BufferArg::from_raw_parts(self.noise.clone(), DERIVED_WORDS as usize),
-                BufferArg::from_raw_parts(self.zero_curve.clone(), NOISE_CURVE_BINS),
-                BufferArg::from_raw_parts(self.zero_curve.clone(), 1),
-                BufferArg::from_raw_parts(self.zero_curve.clone(), 1),
+                BufferArg::from_raw_parts(self.zero_colour.clone(), 1),
+                BufferArg::from_raw_parts(self.zero_colour.clone(), 1),
+                BufferArg::from_raw_parts(self.noise_map.clone(), self.noise_map_len),
                 BufferArg::from_raw_parts(self.dct_profile.clone(), 8),
                 BufferArg::from_raw_parts(kaiser.clone(), PATCH_SIZE as usize),
+                BufferArg::from_raw_parts(self.grain_table.clone(), GRAIN_AUTOCOV_WORDS as usize),
                 BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
                 BufferArg::from_raw_parts(self.group_weight.clone(), refs),
@@ -309,7 +336,6 @@ impl Rig {
                 f16_search,
                 RADIUS,
                 frames_per_volume,
-                REFINE,
                 self.mv_stride,
                 self.conf_stride,
                 BLK_STEP,
@@ -324,6 +350,7 @@ impl Rig {
                 refs_x,
                 POOL_RATIO,
                 pooled,
+                grain_matching,
                 variant,
             );
         }

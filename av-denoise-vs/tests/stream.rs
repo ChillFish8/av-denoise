@@ -174,11 +174,11 @@ fn shifted_steps_flush_once_the_source_runs_past_the_clip() {
 }
 
 #[test]
-fn repeat_steps_clamp_their_source_to_the_last_frame() {
+fn repeat_steps_flush_once_the_source_runs_past_the_clip() {
     let geometry = repeat();
 
     assert_eq!(geometry.step(97), Step::Push(99));
-    assert_eq!(geometry.step(99), Step::Push(99));
+    assert_eq!(geometry.step(98), Step::Flush);
 }
 
 #[test]

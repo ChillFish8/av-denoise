@@ -15,7 +15,8 @@ use super::synthetic::{
 };
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
-use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
 use crate::nl4d::grain::consts::{
@@ -36,17 +37,10 @@ use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainExport, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::snapshot::LastFields;
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::nlmeans::tests::models::ModelFitter;
-use crate::nlmeans::{
-    ChannelMode,
-    HqParams,
-    MotionCompensationMode,
-    MotionEstimation,
-    NlmParams,
-    PrefilterMode,
-};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
@@ -106,7 +100,7 @@ const GRID_CHROMA_HEIGHT: u32 = GRID_HEIGHT / 2;
 const CHROMA_PAN: u32 = 4;
 /// Side length of each flat chroma tile.
 const CHROMA_TILE: u32 = 24;
-const GRID_FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const GRID_FRAMES: usize = 12 + lookahead_frames(2) as usize;
 /// How far a panned lag may sit from the still one, relative to the still variance.
 const GRID_TOLERANCE: f64 = 0.02;
 const FOUR_TWO_ZERO: Subsampling = Subsampling {
@@ -120,14 +114,6 @@ fn make_client() -> Client {
 }
 
 fn params(grain_data: bool) -> Nl4dParams {
-    let motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Auto,
-    };
     let hq = HqParams::with_sigma(6.0 / 255.0);
     let nlm = NlmParams {
         temporal_radius: 2,
@@ -137,7 +123,6 @@ fn params(grain_data: bool) -> Nl4dParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq: Some(hq),
     };
 
@@ -597,6 +582,7 @@ fn still_fields(client: &Client, blocks: u32) -> LastFields {
     let confidence = client.create_from_slice(confidence_bytes);
 
     LastFields {
+        centre_slot: 0,
         mv_field,
         confidence,
         mv_stride: 2 * blocks,
@@ -1015,13 +1001,12 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
         ..defaults
     };
 
-    let mode = luma_params.nlm.motion_compensation;
     let align = StorageAlign::from_client(&client);
-    let chroma_ctx =
-        MotionCtx::new(mode, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, align).expect("a searching mode");
     let radius = chroma_params.temporal_radius;
-    let ring = LumaMotionRing::new(&client, &chroma_ctx, radius, FOUR_TWO_ZERO);
-    let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT, mode);
+    let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
+    let reading_slots = lookahead_frames(radius);
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots);
+    let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
         .expect("chroma pass");

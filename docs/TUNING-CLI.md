@@ -24,10 +24,8 @@ you're following the guide for the algorithm you're using specifically.
 av-denoise nl4d --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-NL4D runs the `base` and `slow` presets. `slow` widens the search for motion blocks whose match
-fails, up to `--mc-max-search-escalation` (8), and runs slower. `--temporal-radius` sets how many
-neighbouring frames are searched on each side, between 1 and 8, and defaults to 2. NL4D always needs
-at least 1, since it has nothing to group without neighbours.
+NL4D runs only the `base` preset. `--temporal-radius` sets how many neighbouring frames are searched on each side, between 1 and 8, and defaults to 2. NL4D
+always needs at least 1, since it has nothing to group without neighbours.
 
 ### The NL4D dials
 
@@ -54,15 +52,9 @@ av-denoise nl4d --lambda-ht-scale 1.1 --chroma-lambda-ht-scale 0.95 --input nois
 **`--spatial-radius` is the speed dial.** The centre-frame search covers `(2 * radius + 1)^2`
 positions, so it dominates the work. Dropping it from 9 to 6 roughly halves the candidates.
 
-**`--field-lambda` pulls each block's motion vector toward its neighbours.** `1.0` (the library
-default) is the shipped calibration and smooths the tracked field, more strongly as the noise
-grows. Raise it further on noisy or flat content where vectors wander, at the cost of following
-small objects less closely. `0` turns the smoothing off and leaves the tracked field as it is.
-
-**`--no-noise-map` turns off the luma noise map.** The noise map is on by default. It scales the
-luma threshold by how noisy each brightness level and colour is, filtering noisy ones harder and
-clean ones more lightly. Turning it off also turns off the luma colour gains. Chroma thresholds
-always follow each plane's colour grain.
+**`--no-frame-spectrum` turns off the frame spectrum.** It is on by default. It raises the luma
+threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
+out grain that pulses from frame to frame.
 
 **`--no-pooled-threshold` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture
@@ -109,9 +101,6 @@ sources, or an encode of the original file when av-denoise dropped frames that c
 - **`--c-min`** skips a neighbour block below its confidence floor entirely. A skip that leaves a
   volume short of frames makes its group filter from the centre frame alone, so this can change
   the output.
-- **`--thsad-scale`, `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
-  `--mc-pyramid-levels`** tune the motion machinery's internals, changing any of these will likely
-  invalidate all other defaults.
 - **`--sigma-scale`**, and it does something different. The lambda dials decide how
   aggressive to be at a given noise level. `--sigma-scale` corrects the noise level itself. That
   estimate also feeds the motion confidence scoring, so when the whole result reads uniformly
@@ -119,22 +108,21 @@ sources, or an encode of the original file when av-denoise dropped frames that c
   Be aware that the sigma estimator is generally very accurate, and you want to reduce the `--lambda-ht-scale`
   rather than adjust the `--sigma-scale` due to the extent the sigma estimation impacts the algorithm.
 
-## NLMeans
+## NLMeans-HQ
 
 ```bash
-av-denoise nlmeans --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
+av-denoise nlmeans-hq --input noisy.mkv | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-`--preset` picks the variant as well as the window: `veryfast` runs the `fast` variant with no
-temporal window at all, and everything above it runs NLMeans-HQ with a window from 3 frames at `fast`
-to 17 at `veryslow`. With `--motion-compensation`, `slow` and `veryslow` also widen the search for
-motion blocks whose match fails, up to `--mc-max-search-escalation` (8), and run slower.
+`--preset` sets the temporal window, from none at `veryfast` through 3 frames at `fast` to 17 at
+`veryslow`. Plain `av-denoise nlmeans` takes the same preset and has no noise measurement, so it
+has none of the `--sigma` flags below.
 
 | Symptom                        | First thing to try                 | Second                      |
 |--------------------------------|------------------------------------|-----------------------------|
-| Grain or noise still visible   | `--hq-sigma-scale 1.1`             | one preset higher           |
-| Fine texture getting scrubbed  | `--hq-sigma-scale 0.9`             | lower `--strength` slightly |
-| Smearing or ghosting on motion | `--motion-compensation`            | one preset lower            |
+| Grain or noise still visible   | `--sigma-scale 1.1`                | one preset higher           |
+| Fine texture getting scrubbed  | `--sigma-scale 0.9`                | lower `--strength` slightly |
+| Smearing or ghosting on motion | one preset lower                   | -                           |
 | Colour speckle survives        | `--chroma-strength` up             | -                           |
 | Too slow                       | check the GPU is actually selected | one preset lower            |
 
@@ -143,26 +131,22 @@ motion blocks whose match fails, up to `--mc-max-search-escalation` (8), and run
 
 Work through these in order.
 
-1. **Nudge `--hq-sigma-scale` up** (try 1.1, then 1.2). This tells the denoiser the noise is a
+1. **Nudge `--sigma-scale` up** (try 1.1, then 1.2). This tells the denoiser the noise is a
    little stronger than it measured, and everything downstream (strength, patch matching, motion
    confidence) adapts together. Increase in steps of 0.1, judging by eye each time. It costs
    nothing in throughput, which is why it comes first. When only one plane looks noisy,
-   `--luma-hq-sigma-scale` or `--chroma-hq-sigma-scale` nudges that plane alone.
-2. **Enable `--motion-compensation`** on footage with fast movement, so the temporal window keeps
-   finding usable matches instead of falling back to the current frame.
-   * For **Anime** sources, you may not want to enable this option. Anime sources typically cope with
-    high motion much more effectively, and introducing motion compensation can work against you.
-3. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
+   `--luma-sigma-scale` or `--chroma-sigma-scale` nudges that plane alone.
+2. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
    window removes them more effectively than any strength increase. This is the strongest lever in
    the tool, and the most expensive, so save it for once the scale has stopped helping.
 
 ### Losing detail
 
-The same dial works the other way: `--hq-sigma-scale 0.9` tells NLMeans-HQ the source is cleaner than measured.
+The same dial works the other way: `--sigma-scale 0.9` tells NLMeans-HQ the source is cleaner than measured.
 
 The rule of thumb for choosing between the two:
 
-- `--hq-sigma-scale` says *how noisy the source really is*
+- `--sigma-scale` says *how noisy the source really is*
 - `--strength` / `--luma-strength` / `--chroma-strength` says *how aggressively to clean at that noise level*.
     * Remember that strength for luma and chroma planes are different. You should use this as a last resort.
 
@@ -176,28 +160,27 @@ fixes the cause rather than the symptom.
 
 - **Old live action, heavy film grain.** Real grain is spatially correlated and hides from naive
   estimators. The estimator here measures it from frame-to-frame residuals, so if the result reads
-  slightly weak to your eye, `--hq-sigma-scale 1.1` is the intended fix. Add
-  `--motion-compensation` next, and only then go up a preset.
+  slightly weak to your eye, `--sigma-scale 1.1` is the intended fix. Only then go up a
+  preset.
 - **Colour speckle.** Chroma already gets its own measured strength, but stubborn colour noise can
   take `--chroma-strength` above the default without touching luma.
-- **Fast motion looks smeary.** Enable `--motion-compensation` first. If a scene still trails,
-  drop one preset (a shallower window has less material to mis-blend).
+- **Fast motion looks smeary.** NLMeans-HQ always lines neighbour frames up along the motion it
+  tracks. If a scene still trails, drop one preset (a shallower window has less material to
+  mis-blend).
 
-### What not to touch in NLMeans
+### What not to touch in NLMeans-HQ
 
 These exist for debugging, calibration work, and unusual sources. Reaching for these usually
 makes things worse.
 
-- **`--hq-sigma`** pins the noise level to a fixed value, which disables the per-scene measurement
-  entirely. `--hq-sigma-scale` keeps the measurement and nudges it, which is almost always what
+- **`--sigma`** pins the noise level to a fixed value, which disables the per-scene measurement
+  entirely. `--sigma-scale` keeps the measurement and nudges it, which is almost always what
   you actually want.
 - **Raising `--strength` to fight leftover grain.** Grain that survives means the noise level read
   low, and extra strength scrubs detail before it removes grain. Fix the level
-  (`--hq-sigma-scale`) instead.
-- **`--hq-no-noise-floor`, `--hq-no-auto-strength`, `--hq-no-temporal-confidence`** switch off
+  (`--sigma-scale`) instead.
+- **`--no-noise-floor`, `--no-auto-strength`, `--no-temporal-confidence`** switch off
   measured machinery. They are comparison and debugging switches, not quality options.
-- **`--hq-thsad-scale`, `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-max-search-escalation`,
-  `--mc-pyramid-levels`** tune the motion machinery's internals. The defaults are calibrated together.
 - **`--prefilter`** (the NLMeans pilot and bilateral modes) changes what patch matching sees, and
   under NLMeans-HQ's calibrated automatic handling both modes measured neutral at best on
   default settings. They exist for experimentation and for library users supplying their own

@@ -23,7 +23,7 @@ denoising tools.
   manually specify a tuned `sigma` parameter for every source, offering a simple to use `sigma-scale` flag for increasing
   or decreasing the relative denoise strength.
 - **Temporal denoising with motion awareness** - up to 17-frame windows, per-neighbour block-match confidence, 
-  and opt-in on-GPU motion compensation.
+  and on-GPU motion compensation.
 - **Luma and chroma kernels** - spatial or temporal, each plane individually tunable.
 - **Library and binary** - y4m over a pipe or direct file ingestion via BestSource, both with
   scene-parallel workers.

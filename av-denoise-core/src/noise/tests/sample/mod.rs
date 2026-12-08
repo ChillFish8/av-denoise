@@ -16,8 +16,8 @@ use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState, ReadingSetting
 use crate::noise::temporal::{
     STATIC_GATE,
     TemporalNoiseSample,
-    accepted_static_blocks,
-    temporal_noise_reading,
+    accepted_channel_indices,
+    aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
 use crate::tune::tests::runtime::test_client;
@@ -81,17 +81,13 @@ struct HostReading {
 
 fn host_reading(plane: Plane, partials: &[f32], records: &[f32]) -> HostReading {
     let immerkaer_low = sigma_block_p25_from_partials(partials, plane.channels, plane.width, plane.height);
-    let reading = temporal_noise_reading(records, plane.channels, plane.width, plane.height, false);
-    let accepted_blocks = accepted_static_blocks(records, plane.channels, plane.width, plane.height);
-    let accepted = accepted_blocks
-        .unwrap_or_default()
-        .iter()
-        .map(|block| block.index)
-        .collect();
+    let sample = aggregate_temporal_noise_stats(records, plane.channels, plane.width, plane.height);
+    let accepted_indices = accepted_channel_indices(records, plane.channels, plane.width, plane.height, 0);
+    let accepted = accepted_indices.unwrap_or_default();
 
     HostReading {
         immerkaer_low,
-        sample: reading.sample,
+        sample,
         accepted,
     }
 }
@@ -209,9 +205,7 @@ fn assert_reading_matches(gpu: &ReadingRecord, gpu_accepted: &[usize], host: &Ho
     assert_sample_matches(gpu.sample, host.sample, MAX_ULPS);
     assert_eq!(gpu.accepted, host_accepted, "accepted count");
     let host_blocks = host.accepted.as_slice();
-    let has_curve = gpu.curve.is_some();
     assert_eq!(gpu_accepted, host_blocks, "accepted blocks");
-    assert!(!has_curve);
 }
 
 fn assert_sampled(gpu: &ReadingRecord, host: &HostReading, expected: bool) {

@@ -1,0 +1,399 @@
+use cubecl::prelude::*;
+
+use crate::collab::kernels::transforms::dct8_basis;
+use crate::engine::align::StorageAlign;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::{HqParams, NlmDenoiser, NlmParams};
+use crate::noise::derived::DerivedValues;
+use crate::noise::fold::NoiseSettings;
+use crate::noise::reading::SPECTRUM_BANDS;
+use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
+use crate::tune::tests::fixtures::{seeded_unit_gaussian, upload};
+use crate::tune::tests::runtime::test_client;
+
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
+const CELL: usize = 8;
+const SIGMA: f32 = 2.0 / 255.0;
+const BASE: f32 = 0.5;
+/// The first band the fine grain frame boosts.
+const FINE_BAND: usize = 10;
+const BANDS: usize = SPECTRUM_BANDS as usize;
+
+/// One cell's AC energy, then its energy in each band from `u + v = 1`.
+type CellEnergy = [f64; BANDS + 1];
+
+/// The size of one luma frame a test reads.
+#[derive(Debug, Clone, Copy)]
+struct Plane {
+    width: u32,
+    height: u32,
+}
+
+const FULL_HD: Plane = Plane {
+    width: WIDTH,
+    height: HEIGHT,
+};
+
+impl Plane {
+    fn cells_x(self) -> usize {
+        self.width as usize / CELL
+    }
+
+    fn cells_y(self) -> usize {
+        self.height as usize / CELL
+    }
+}
+
+fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
+    NoiseShape {
+        width: plane.width,
+        height: plane.height,
+        channels: 1,
+        frames: 1,
+        ring_radius: 1,
+        temporal: false,
+        align: StorageAlign::from_client(client),
+    }
+}
+
+fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState {
+    let shape = luma_shape(client, plane);
+    let reading = ReadingSettings { frame_spectrum };
+    let settings = NoiseSettings {
+        reading,
+        ..NoiseSettings::default()
+    };
+
+    NoiseState::new(client, shape, settings, DerivedValues::default())
+}
+
+fn gpu_bands(plane: Plane, frame: &[f32]) -> Vec<f32> {
+    let client = test_client();
+    let state = luma_state(&client, plane, true);
+    let ring = upload(&client, frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+
+    state.read_bands(0)
+}
+
+fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
+    let samples = plane.width * plane.height;
+    let mut frame = Vec::with_capacity(samples as usize);
+
+    for index in 0..samples {
+        let unit = seeded_unit_gaussian(index, seed);
+        frame.push(BASE + SIGMA * unit);
+    }
+
+    frame
+}
+
+/// Each whole cell's energies, from the host's orthonormal 8x8 DCT.
+fn cell_energies(plane: Plane, frame: &[f32], first_cell_x: usize) -> Vec<CellEnergy> {
+    let width = plane.width as usize;
+    let mut energies = Vec::new();
+
+    for cell_y in 0..plane.cells_y() {
+        for cell_x in first_cell_x..plane.cells_x() {
+            let origin = cell_y * CELL * width + cell_x * CELL;
+            let energy = cell_energy(plane, frame, origin);
+            energies.push(energy);
+        }
+    }
+
+    energies
+}
+
+fn cell_energy(plane: Plane, frame: &[f32], origin: usize) -> CellEnergy {
+    let width = plane.width as usize;
+    let mut energy = [0.0f64; BANDS + 1];
+
+    for u in 0..CELL {
+        for v in 0..CELL {
+            let mut coefficient = 0.0f64;
+
+            for y in 0..CELL {
+                for x in 0..CELL {
+                    let pixel = frame[origin + y * width + x];
+                    let sample = f64::from(pixel);
+                    let vertical = dct8_basis(u as u32, y as u32);
+                    let horizontal = dct8_basis(v as u32, x as u32);
+                    coefficient += sample * vertical * horizontal;
+                }
+            }
+
+            let band = u + v;
+            if band > 0 {
+                energy[band] += coefficient * coefficient;
+                energy[0] += coefficient * coefficient;
+            }
+        }
+    }
+
+    energy
+}
+
+/// The host band rms over the cells at or below the AC energy `rank` places from the lowest.
+fn host_bands(cells: &[CellEnergy], rank: usize) -> Vec<f32> {
+    let mut ac: Vec<f64> = cells.iter().map(|cell| cell[0]).collect();
+    ac.sort_by(f64::total_cmp);
+    let threshold = ac[rank];
+
+    let selected: Vec<&CellEnergy> = cells.iter().filter(|cell| cell[0] <= threshold).collect();
+    let count = selected.len() as f64;
+
+    (1..=BANDS)
+        .map(|band| {
+            let energy: f64 = selected.iter().map(|cell| cell[band]).sum();
+            let coefficients = (band + 1).min(15 - band) as f64;
+            let mean = energy / (count * coefficients);
+            mean.sqrt() as f32
+        })
+        .collect()
+}
+
+fn host_flat_cut(cells: &[CellEnergy], rank: usize) -> f32 {
+    let mut ac: Vec<f64> = cells.iter().map(|cell| cell[0]).collect();
+    ac.sort_by(f64::total_cmp);
+
+    ac[rank] as f32
+}
+
+fn gpu_flat_cut(plane: Plane, frame: &[f32]) -> f32 {
+    let client = test_client();
+    let state = luma_state(&client, plane, true);
+    let ring = upload(&client, frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+
+    state.read_flat_cut(0)
+}
+
+fn quartile_rank(cells: usize) -> usize {
+    (cells - 1) / 4
+}
+
+fn assert_within(got: &[f32], expected: &[f32], tolerance: f32, what: &str) {
+    for (band, (&got, &expected)) in got.iter().zip(expected).enumerate() {
+        let gap = (got / expected - 1.0).abs();
+        assert!(
+            gap <= tolerance,
+            "{what}: band {} reads {got}, expected {expected}",
+            band + 1,
+        );
+    }
+}
+
+#[test]
+fn white_noise_reads_the_same_rms_in_every_band() {
+    let frame = noise_frame(FULL_HD, 7);
+    let bands = gpu_bands(FULL_HD, &frame);
+    let cells = cell_energies(FULL_HD, &frame, 0);
+    let rank = quartile_rank(cells.len());
+    let expected = host_bands(&cells, rank);
+
+    assert_eq!(bands.len(), BANDS);
+    assert_within(&bands, &expected, 0.01, "the host reference");
+
+    let mean = bands.iter().sum::<f32>() / BANDS as f32;
+    let flat = vec![mean; BANDS];
+    assert_within(&bands, &flat, 0.05, "the band mean");
+}
+
+#[test]
+fn texture_outside_the_flattest_quarter_is_ignored() {
+    let mut frame = noise_frame(FULL_HD, 11);
+    let half = (WIDTH / 2) as usize;
+
+    for y in 0..HEIGHT as usize {
+        for x in 0..half {
+            let wave_x = (x as f32 * 0.7).sin();
+            let wave_y = (y as f32 * 0.9).cos();
+            frame[y * WIDTH as usize + x] += 0.3 * wave_x * wave_y;
+        }
+    }
+
+    let bands = gpu_bands(FULL_HD, &frame);
+    let all_cells = FULL_HD.cells_x() * FULL_HD.cells_y();
+    let flat_cells = cell_energies(FULL_HD, &frame, half / CELL);
+    let rank = quartile_rank(all_cells);
+    let expected = host_bands(&flat_cells, rank);
+
+    assert_within(&bands, &expected, 0.01, "the flat half alone");
+}
+
+#[test]
+fn fine_grain_reads_higher_in_the_high_bands() {
+    let width = WIDTH as usize;
+    let mut frame = vec![0.0f32; width * HEIGHT as usize];
+    let cells_x = FULL_HD.cells_x();
+
+    for cell_y in 0..FULL_HD.cells_y() {
+        for cell_x in 0..cells_x {
+            let cell = (cell_y * cells_x + cell_x) as u32;
+            let origin = cell_y * CELL * width + cell_x * CELL;
+            write_fine_grain_cell(&mut frame, origin, cell);
+        }
+    }
+
+    let bands = gpu_bands(FULL_HD, &frame);
+    let cells = cell_energies(FULL_HD, &frame, 0);
+    let rank = quartile_rank(cells.len());
+    let expected = host_bands(&cells, rank);
+    let ratio = fine_over_coarse(&bands);
+    let expected_ratio = fine_over_coarse(&expected);
+
+    assert_within(&bands, &expected, 0.01, "the host reference");
+    assert!(ratio >= 1.5, "high over low reads {ratio}, host {expected_ratio}");
+}
+
+/// The mean rms of the bands from [FINE_BAND] on over the mean rms of the bands below it.
+fn fine_over_coarse(bands: &[f32]) -> f32 {
+    let coarse = &bands[..FINE_BAND - 1];
+    let fine = &bands[FINE_BAND - 1..];
+    let coarse_mean = coarse.iter().sum::<f32>() / coarse.len() as f32;
+    let fine_mean = fine.iter().sum::<f32>() / fine.len() as f32;
+
+    fine_mean / coarse_mean
+}
+
+/// Writes one cell of grain whose bands from [FINE_BAND] on carry twice the rms of the rest.
+fn write_fine_grain_cell(frame: &mut [f32], origin: usize, cell: u32) {
+    let width = WIDTH as usize;
+    let mut coefficients = [0.0f64; CELL * CELL];
+
+    for u in 0..CELL {
+        for v in 0..CELL {
+            let index = u * CELL + v;
+            let seed_index = cell * 64 + index as u32;
+            let unit = seeded_unit_gaussian(seed_index, 3);
+            let sample = f64::from(unit);
+            let scale = if u + v >= FINE_BAND { 2.0 } else { 1.0 };
+            coefficients[index] = sample * scale * f64::from(SIGMA);
+        }
+    }
+
+    coefficients[0] = f64::from(BASE) * CELL as f64;
+
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let mut sample = 0.0f64;
+
+            for u in 0..CELL {
+                for v in 0..CELL {
+                    let vertical = dct8_basis(u as u32, y as u32);
+                    let horizontal = dct8_basis(v as u32, x as u32);
+                    sample += coefficients[u * CELL + v] * vertical * horizontal;
+                }
+            }
+
+            frame[origin + y * width + x] = sample as f32;
+        }
+    }
+}
+
+#[test]
+fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
+    let client = test_client();
+    let state = luma_state(&client, FULL_HD, false);
+    let frame = noise_frame(FULL_HD, 5);
+    let ring = upload(&client, &frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+    let bands = state.read_bands(0);
+
+    assert!(!state.has_spectrum());
+    assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
+}
+
+#[test]
+fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+    let white = noise_frame(FULL_HD, 7);
+    let mut fine = vec![0.0f32; white.len()];
+    let width = WIDTH as usize;
+    let cells_x = FULL_HD.cells_x();
+
+    for cell_y in 0..FULL_HD.cells_y() {
+        for cell_x in 0..cells_x {
+            let cell = (cell_y * cells_x + cell_x) as u32;
+            let origin = cell_y * CELL * width + cell_x * CELL;
+            write_fine_grain_cell(&mut fine, origin, cell);
+        }
+    }
+
+    for (name, frame) in [("white noise", white), ("fine grain", fine)] {
+        let cells = cell_energies(FULL_HD, &frame, 0);
+        let rank = quartile_rank(cells.len());
+        let expected = host_flat_cut(&cells, rank);
+        let cut = gpu_flat_cut(FULL_HD, &frame);
+
+        assert!(expected > 0.0, "{name} has a host cut");
+        assert!(
+            (cut / expected - 1.0).abs() <= 1.0e-4,
+            "{name} reads {cut}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn the_flat_cut_stays_zero_with_the_frame_spectrum_off() {
+    let client = test_client();
+    let state = luma_state(&client, FULL_HD, false);
+    let frame = noise_frame(FULL_HD, 5);
+    let ring = upload(&client, &frame);
+
+    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
+
+    assert_eq!(state.read_flat_cut(0), 0.0);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+    let plane = Plane { width: 6, height: 5 };
+    let frame = noise_frame(plane, 17);
+
+    assert_eq!(gpu_flat_cut(plane, &frame), 0.0);
+}
+
+#[test]
+fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
+    let plane = Plane {
+        width: 61,
+        height: 45,
+    };
+    let frame = noise_frame(plane, 13);
+    let bands = gpu_bands(plane, &frame);
+    let cells = cell_energies(plane, &frame, 0);
+    let rank = quartile_rank(cells.len());
+    let expected = host_bands(&cells, rank);
+
+    assert_eq!(cells.len(), 35);
+    assert_within(&bands, &expected, 0.001, "the whole cells alone");
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_zero_bands() {
+    let plane = Plane { width: 6, height: 5 };
+    let frame = noise_frame(plane, 17);
+    let bands = gpu_bands(plane, &frame);
+
+    assert_eq!(bands.len(), BANDS);
+    assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[test]
+fn a_plain_front_leaves_the_frame_spectrum_off() {
+    let client = test_client();
+    let params = NlmParams {
+        temporal_radius: 1,
+        hq: Some(HqParams::default()),
+        ..NlmParams::default()
+    };
+    let denoiser = NlmDenoiser::new(&client, params, 64, 48);
+    let noise = denoiser.measured_noise().expect("the noise is measured");
+
+    assert!(!noise.has_spectrum());
+}

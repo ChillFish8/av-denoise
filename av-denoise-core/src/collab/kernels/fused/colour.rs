@@ -3,7 +3,7 @@ use cubecl::prelude::*;
 use crate::collab::PATCH_SIZE;
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CHROMA_CENTRE, COLOUR_MEAN_FIELDS};
-use crate::noise::kernels::{colour_gain, colour_gain_pair};
+use crate::noise::kernels::colour_gain_pair;
 
 /// Where a reference patch reads the colour gains of its thresholds.
 ///
@@ -38,46 +38,40 @@ pub(crate) fn patch_colour(
     }
 }
 
-/// The gains of channel 0's and channel 1's thresholds at a patch of mean `patch_first` and
-/// `patch_second`, both normalised.
+/// The gains of the Cb and Cr thresholds at a patch of mean `patch_cb` and `patch_cr`, both
+/// normalised.
 ///
-/// A luma patch reads its own mean luma and its block's Cb and Cr from `colour_means`. A chroma
-/// patch reads its own Cb and Cr and its block's luma, and each channel reads its own plane's table
-/// in `colour_gains`. Every gain is 1 while `colour.on` is 0.
+/// The patch reads its own Cb and Cr and its block's luma from `colour_means`, and each channel
+/// reads its own plane's table in `colour_gains`. Every gain is 1 while `colour.on` is 0.
 #[cube]
 pub(crate) fn threshold_gains(
     colour_gains: &[f32],
     colour_means: &[f32],
     colour: &PatchColour,
-    patch_first: f32,
-    patch_second: f32,
-    #[comptime] channels: u32,
+    patch_cb: f32,
+    patch_cr: f32,
 ) -> (f32, f32) {
-    let mut first_gain = 1.0f32;
-    let mut second_gain = 1.0f32;
+    let mut cb_gain = 1.0f32;
+    let mut cr_gain = 1.0f32;
 
     if colour.on != 0u32 {
         let mean_base = colour.block * COLOUR_MEAN_FIELDS;
         let block_luma = colour_means[mean_base as usize];
-        let block_cb = colour_means[(mean_base + 1u32) as usize];
-        let block_cr = colour_means[(mean_base + 2u32) as usize];
-
-        if comptime!(channels == 1) {
-            let patch_luma = patch_first * colour.scale;
-            first_gain = colour_gain(colour_gains, 0u32, patch_luma, block_cb, block_cr);
-        }
-
-        if comptime!(channels == 2) {
-            let scaled_cb = patch_first * colour.scale;
-            let scaled_cr = patch_second * colour.scale;
-            let patch_cb = scaled_cb - COLOUR_CHROMA_CENTRE;
-            let patch_cr = scaled_cr - COLOUR_CHROMA_CENTRE;
-            let (cb_gain, cr_gain) =
-                colour_gain_pair(colour_gains, 0u32, COLOUR_CELLS, block_luma, patch_cb, patch_cr);
-            first_gain = cb_gain;
-            second_gain = cr_gain;
-        }
+        let scaled_cb = patch_cb * colour.scale;
+        let scaled_cr = patch_cr * colour.scale;
+        let centred_cb = scaled_cb - COLOUR_CHROMA_CENTRE;
+        let centred_cr = scaled_cr - COLOUR_CHROMA_CENTRE;
+        let (table_cb_gain, table_cr_gain) = colour_gain_pair(
+            colour_gains,
+            0u32,
+            COLOUR_CELLS,
+            block_luma,
+            centred_cb,
+            centred_cr,
+        );
+        cb_gain = table_cb_gain;
+        cr_gain = table_cr_gain;
     }
 
-    (first_gain, second_gain)
+    (cb_gain, cr_gain)
 }

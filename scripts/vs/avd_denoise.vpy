@@ -15,7 +15,7 @@ Run:
 not forwarded at all, so av-denoise's own default stands.
 
     --arg algo=nl4d                 nl4d | nlmhq | nlm
-    --arg preset=base               veryfast | fast | base | slow | veryslow (nl4d: base or slow)
+    --arg preset=base               veryfast | fast | base | slow | veryslow (nl4d: base only)
     --arg channel_mode=lumachroma   luma | chroma | lumachroma, and
                                     lumachroma is already the default
     --arg device=discrete:1         compute device, `cpu` is for smoke tests only
@@ -36,7 +36,6 @@ NLMeans-HQ and NLMeans:
     --arg strength=1.0              overall filter strength
     --arg luma_strength=1.0         strength override for luma
     --arg chroma_strength=1.0       strength override for chroma
-    --arg motion_compensation=1     motion-compensate neighbours before matching
     --arg sigma_scale=1.0           NLMeans-HQ only, nudges the measured noise
                                     level, reach for this first when grain
                                     survives filtering
@@ -110,7 +109,6 @@ nlmeans = dict(
     strength=opt("strength", float),
     luma_strength=opt("luma_strength", float),
     chroma_strength=opt("chroma_strength", float),
-    motion_compensation=opt("motion_compensation", flag),
 )
 
 if ALGO == "nl4d":

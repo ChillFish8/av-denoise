@@ -12,8 +12,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+use av_denoise_core::bench_api::Device;
 use av_denoise_core::bench_api::motion::{MODEL_WORDS, PairModelProducer};
-use av_denoise_core::bench_api::{Device, Nl4dParams};
 use av_denoise_core::{DevicePlane, SampleFormat, testing};
 use clap::Parser;
 use cubecl::prelude::*;
@@ -95,9 +95,7 @@ fn main() {
 
     let mut reader = LumaReader::open(&cli.input);
     let (width, height) = reader.dims();
-    let mode = Nl4dParams::default().nlm.motion_compensation;
-    let built = PairModelProducer::new(&client, width, height, &mode, SampleFormat::F32, RING_DEPTH);
-    let mut producer = built.expect("the default nl4d search builds a producer");
+    let mut producer = PairModelProducer::new(&client, width, height, SampleFormat::F32, RING_DEPTH);
 
     println!("{width} {height}");
 

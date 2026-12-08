@@ -1,7 +1,13 @@
 use cubecl::prelude::*;
 
-use crate::motion::chroma_map::{FieldLayout, Subsampling, map_luma_fields};
-use crate::tune::gpu::read_i32;
+use crate::motion::chroma_map::{
+    ConfidencePlanes,
+    FieldLayout,
+    Subsampling,
+    map_luma_confidence,
+    map_luma_fields,
+};
+use crate::tune::gpu::{read_f32, read_i32};
 use crate::tune::tests::runtime::test_client;
 
 const STEP: u32 = 8;
@@ -255,4 +261,191 @@ fn an_even_count_of_in_bounds_luma_vectors_takes_the_lower_median() {
     // The last chroma block covers luma columns 2..5 and rows 0..3, and columns 2..=3 and rows 0..=1 are
     // inside. Each axis has two live values, so the smaller one wins before halving.
     assert_eq!(vector_at(&mapped, &chroma, 0, 1, 0), (20, 0));
+}
+
+/// The value padding and unwritten blocks of a mapped confidence keep.
+const SENTINEL: f32 = -7.0;
+
+/// The `f32` values between two confidence planes, wider than the blocks so a wrong stride shows.
+fn confidence_stride(layout: &FieldLayout) -> u32 {
+    layout.blocks_x * layout.blocks_y + 5
+}
+
+/// A distinct confidence for every luma block of every field, with padding left at -1.
+fn luma_confidence(luma: &FieldLayout, fields: u32) -> Vec<f32> {
+    let stride = confidence_stride(luma) as usize;
+    let blocks = block_count(luma);
+    let mut values = vec![-1.0f32; fields as usize * stride];
+    for field in 0..fields as usize {
+        for block in 0..blocks {
+            let hashed = ((field * blocks + block) as u32).wrapping_mul(2_654_435_761);
+            values[field * stride + block] = hashed as f32 / u32::MAX as f32;
+        }
+    }
+
+    values
+}
+
+/// The luma blocks a chroma block covers along one axis.
+fn axis_covers(luma: &FieldLayout, chroma: &FieldLayout, shift: u32) -> u32 {
+    let area = chroma.blksize << shift;
+
+    area.saturating_sub(luma.blksize) / luma.step + 1
+}
+
+/// The luma blocks a chroma block reads along one axis, clamped into the grid as the kernel does.
+fn axis_blocks(
+    chroma_block: u32,
+    luma: &FieldLayout,
+    chroma: &FieldLayout,
+    shift: u32,
+    blocks: u32,
+) -> Vec<u32> {
+    let covers = axis_covers(luma, chroma, shift);
+    let origin = (chroma_block * chroma.step) << shift;
+    let start = origin / luma.step;
+    let last = (start + covers - 1).min(blocks - 1);
+    let first = start.min(last);
+
+    (0..covers).map(|offset| (first + offset).min(last)).collect()
+}
+
+/// The lowest luma confidence under each chroma block, with padding left at the sentinel.
+fn map_confidence_host(
+    luma_values: &[f32],
+    luma: &FieldLayout,
+    chroma: &FieldLayout,
+    subsampling: Subsampling,
+    fields: u32,
+) -> Vec<f32> {
+    let luma_stride = confidence_stride(luma) as usize;
+    let chroma_stride = confidence_stride(chroma) as usize;
+    let mut mapped = vec![SENTINEL; fields as usize * chroma_stride];
+    for field in 0..fields as usize {
+        for row in 0..chroma.blocks_y {
+            let rows = axis_blocks(row, luma, chroma, subsampling.shift_y, luma.blocks_y);
+            for col in 0..chroma.blocks_x {
+                let cols = axis_blocks(col, luma, chroma, subsampling.shift_x, luma.blocks_x);
+                let mut lowest = 1.0f32;
+                for &luma_row in &rows {
+                    for &luma_col in &cols {
+                        let block = (luma_row * luma.blocks_x + luma_col) as usize;
+                        lowest = lowest.min(luma_values[field * luma_stride + block]);
+                    }
+                }
+
+                let block = (row * chroma.blocks_x + col) as usize;
+                mapped[field * chroma_stride + block] = lowest;
+            }
+        }
+    }
+
+    mapped
+}
+
+fn map_confidence_gpu(
+    luma_values: &[f32],
+    luma: FieldLayout,
+    chroma: FieldLayout,
+    subsampling: Subsampling,
+    fields: u32,
+) -> Vec<f32> {
+    let client = test_client();
+    let luma_bytes = f32::as_bytes(luma_values);
+    let luma_planes = client.create_from_slice(luma_bytes);
+    let chroma_len = (fields * confidence_stride(&chroma)) as usize;
+    let sentinels = vec![SENTINEL; chroma_len];
+    let sentinel_bytes = f32::as_bytes(&sentinels);
+    let chroma_planes = client.create_from_slice(sentinel_bytes);
+
+    let luma_side = ConfidencePlanes {
+        planes: &luma_planes,
+        layout: luma,
+        stride: confidence_stride(&luma),
+    };
+    let chroma_side = ConfidencePlanes {
+        planes: &chroma_planes,
+        layout: chroma,
+        stride: confidence_stride(&chroma),
+    };
+    map_luma_confidence(&client, luma_side, chroma_side, subsampling, fields);
+
+    read_f32(&client, &chroma_planes, chroma_len).expect("the mapped confidence reads back")
+}
+
+fn assert_confidence_matches_host(luma: FieldLayout, chroma: FieldLayout, subsampling: Subsampling) {
+    let fields = 3;
+    let values = luma_confidence(&luma, fields);
+
+    let gpu = map_confidence_gpu(&values, luma, chroma, subsampling, fields);
+    let host = map_confidence_host(&values, &luma, &chroma, subsampling, fields);
+
+    assert_eq!(gpu, host);
+}
+
+#[test]
+fn four_two_zero_confidence_matches_host() {
+    assert_confidence_matches_host(layout(64, 48), layout(32, 24), FOUR_TWO_ZERO);
+}
+
+#[test]
+fn four_four_four_confidence_matches_host() {
+    let luma = layout(48, 40);
+
+    assert_confidence_matches_host(luma, luma, FOUR_FOUR_FOUR);
+}
+
+#[test]
+fn four_four_four_confidence_is_the_identity() {
+    let luma = layout(48, 40);
+    let values = luma_confidence(&luma, 2);
+
+    let mapped = map_confidence_gpu(&values, luma, luma, FOUR_FOUR_FOUR, 2);
+
+    let blocks = block_count(&luma);
+    let stride = confidence_stride(&luma) as usize;
+    for field in 0..2 {
+        let start = field * stride;
+        assert_eq!(&mapped[start..start + blocks], &values[start..start + blocks]);
+    }
+}
+
+#[test]
+fn ragged_edge_confidence_matches_host() {
+    assert_confidence_matches_host(layout(37, 35), layout(19, 18), FOUR_TWO_ZERO);
+}
+
+#[test]
+fn ragged_edge_chroma_blocks_take_the_lowest_in_bounds_confidence() {
+    let luma = layout(37, 35);
+    let chroma = layout(19, 18);
+    let mut values = vec![0.9f32; confidence_stride(&luma) as usize];
+    let last_block = (luma.blocks_y * luma.blocks_x - 1) as usize;
+    values[last_block] = 0.25;
+
+    let mapped = map_confidence_gpu(&values, luma, chroma, FOUR_TWO_ZERO, 1);
+
+    // The last chroma block covers luma blocks 4..7 on each axis, and only block (4, 4) is inside.
+    let last_chroma = (chroma.blocks_y * chroma.blocks_x - 1) as usize;
+    assert_eq!(mapped[last_chroma], 0.25);
+    assert_eq!(mapped[0], 0.9);
+}
+
+#[test]
+fn the_lowest_footprint_confidence_is_chosen() {
+    let luma = layout(64, 64);
+    let chroma = layout(32, 32);
+    let mut values = vec![0.8f32; confidence_stride(&luma) as usize];
+    let inside = (2 * luma.blocks_x + 1) as usize;
+    let outside = (3 * luma.blocks_x + 3) as usize;
+    values[inside] = 0.1;
+    values[outside] = 0.05;
+
+    let mapped = map_confidence_gpu(&values, luma, chroma, FOUR_TWO_ZERO, 1);
+
+    // Chroma block (0, 0) covers luma blocks 0..=2 on each axis, so it holds column 1 of row 2 but
+    // not column 3 of row 3. Chroma block (1, 1) covers 2..=4 and holds both.
+    assert_eq!(mapped[0], 0.1);
+    let next = (chroma.blocks_x + 1) as usize;
+    assert_eq!(mapped[next], 0.05);
 }

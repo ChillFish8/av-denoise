@@ -198,99 +198,90 @@ fn under_correlation_shaping_case() -> RecordedCase {
 /// Covers the `c_min` skip, the volume grid with its single-frame fallback, and the scatter into
 /// each member's own region of the ring.
 ///
-/// Every block has its own vector, so the search reaches positions the corner block never pointed
-/// at, and the confidences straddle `c_min`, so some groups build a grid and others fall back. No
+/// Every block has its own vector, so each anchor's members follow the block nearest it, and the
+/// confidences straddle `c_min`, so some groups build a grid and others fall back. No
 /// second implementation exists, so the digest is this kernel's own output. It carries real,
 /// non-zero coverage, which a silently broken shader cannot reproduce.
 fn across_frames_case() -> RecordedCase {
     let setup = cross_frame_setup(64, 64, 2);
-    let want = Digest {
-        covered: 16453,
-        pixel_mean: 0.441598762473,
-        pixel_rms: 0.546715666545,
-        weight_mean: 1045.608471951,
-        probes: [
-            0.837928771973,
-            0.574595237938,
-            0.300403234153,
-            0.000000000000,
-            0.775989927049,
-            0.000000000000,
-            0.237124125163,
-            0.979660034180,
-        ],
-    };
+    let want = across_frames_digest();
 
     ("cross frame", setup, want)
 }
 
+/// The digest [across_frames_case] records.
+pub(super) fn across_frames_digest() -> Digest {
+    Digest {
+        covered: 7036,
+        pixel_mean: 0.165435345895,
+        pixel_rms: 0.323560208452,
+        weight_mean: 1157.962970920,
+        probes: [
+            0.000000000000,
+            0.573802527153,
+            0.000000000000,
+            0.000000000000,
+            0.774122357918,
+            0.000000000000,
+            0.250534439902,
+            0.000000000000,
+        ],
+    }
+}
+
 variant_chunk_tests! {
-    assert_case_matches_recorded(on_unique_content_case()), 4 chunks,
+    assert_case_matches_recorded(on_unique_content_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_on_unique_content_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_on_unique_content_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_on_unique_content_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_on_unique_content_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_on_unique_content_in_the_first_half => 0,
+        fused_reproduces_recorded_output_on_unique_content_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(on_a_transposed_ramp_case()), 4 chunks,
+    assert_case_matches_recorded(on_a_transposed_ramp_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_first_half => 0,
+        fused_reproduces_recorded_output_on_a_transposed_ramp_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(when_refs_are_not_a_multiple_of_eight_case()), 4 chunks,
+    assert_case_matches_recorded(when_refs_are_not_a_multiple_of_eight_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_first_half => 0,
+        fused_reproduces_recorded_output_when_refs_are_not_a_multiple_of_eight_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(on_a_short_search_space_case()), 4 chunks,
+    assert_case_matches_recorded(on_a_short_search_space_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_on_a_short_search_space_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_on_a_short_search_space_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_on_a_short_search_space_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_on_a_short_search_space_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_on_a_short_search_space_in_the_first_half => 0,
+        fused_reproduces_recorded_output_on_a_short_search_space_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(on_noise_case()), 4 chunks,
+    assert_case_matches_recorded(on_noise_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_on_noise_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_on_noise_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_on_noise_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_on_noise_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_on_noise_in_the_first_half => 0,
+        fused_reproduces_recorded_output_on_noise_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(under_correlation_shaping_case()), 4 chunks,
+    assert_case_matches_recorded(under_correlation_shaping_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_under_correlation_shaping_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_under_correlation_shaping_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_under_correlation_shaping_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_under_correlation_shaping_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_under_correlation_shaping_in_the_first_half => 0,
+        fused_reproduces_recorded_output_under_correlation_shaping_in_the_second_half => 1,
     ]
 }
 
 variant_chunk_tests! {
-    assert_case_matches_recorded(across_frames_case()), 4 chunks,
+    assert_case_matches_recorded(across_frames_case()), 2 chunks,
     [
-        fused_reproduces_recorded_output_across_frames_in_the_first_quarter => 0,
-        fused_reproduces_recorded_output_across_frames_in_the_second_quarter => 1,
-        fused_reproduces_recorded_output_across_frames_in_the_third_quarter => 2,
-        fused_reproduces_recorded_output_across_frames_in_the_fourth_quarter => 3,
+        fused_reproduces_recorded_output_across_frames_in_the_first_half => 0,
+        fused_reproduces_recorded_output_across_frames_in_the_second_half => 1,
     ]
 }
 

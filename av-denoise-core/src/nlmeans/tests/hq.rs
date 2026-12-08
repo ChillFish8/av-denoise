@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::noise::NoiseSnapshot;
 
 fn base_params() -> NlmParams {
     NlmParams {
@@ -11,7 +12,6 @@ fn base_params() -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
     }
 }
@@ -75,7 +75,6 @@ fn hq_disabled_features_match_fast_mode() {
             noise_floor: false,
             sigma_override: Some(8.0 / 255.0),
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -113,7 +112,6 @@ fn hq_noise_floor_changes_output() {
             noise_floor: true,
             sigma_override: Some(40.0 / 255.0),
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -169,6 +167,37 @@ fn hq_temporal_smoke() {
     run_temporal_smoke(params, 16, 16);
 }
 
+/// Frames in a [grain_stream], enough for a few outputs to leave the noise look-ahead.
+const GRAIN_FRAMES: u32 = 12;
+
+/// A still grey stream under fresh grain of `sigma` in every frame.
+fn grain_stream(width: u32, height: u32, sigma: f32) -> Vec<Vec<f32>> {
+    let clean = vec![0.5f32; (width * height) as usize];
+
+    (0..GRAIN_FRAMES)
+        .map(|index| noisy_field_over(&clean, width, height, sigma, 40 + index))
+        .collect()
+}
+
+/// Pushes `frames` and returns the index and output of the last frame that leaves before the
+/// stream ends, along with the noise state as that frame was cleaned.
+fn last_streamed_output(denoiser: &mut NlmDenoiser, frames: &[Vec<f32>]) -> (usize, Vec<f32>, NoiseSnapshot) {
+    let mut last = None;
+
+    for frame in frames {
+        denoiser.push_frame(frame);
+        let Some(output) = denoiser.denoise().unwrap() else {
+            continue;
+        };
+
+        let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
+        let index = last.as_ref().map_or(0, |(index, _, _)| index + 1);
+        last = Some((index, output, snapshot));
+    }
+
+    last.expect("a frame leaves the look-ahead before the stream ends")
+}
+
 /// Pushes `frame` as a one-frame stream and returns its output.
 ///
 /// A front that measures the noise holds the frame in its look-ahead, so the flush releases it and
@@ -186,14 +215,14 @@ fn denoise_alone(denoiser: &mut NlmDenoiser, frame: &[f32]) -> Vec<f32> {
     outputs.remove(0)
 }
 
-/// Uses per-pixel Gaussian noise because the Immerkær estimator reads a solid block close to the
-/// noise floor, since only its boundary ring varies.
+/// Uses fresh grain in every frame because the scene reads the grain level from the frames around
+/// each one.
 #[test]
 fn hq_auto_sigma_denoises() {
     let client = make_client();
     let width = 32;
     let height = 32;
-    let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[8.0 / 255.0]);
+    let frames = grain_stream(width, height, 8.0 / 255.0);
 
     let params = NlmParams {
         hq: Some(HqParams {
@@ -201,14 +230,14 @@ fn hq_auto_sigma_denoises() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
     };
 
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-    let result = denoise_alone(&mut denoiser, &frame);
+    let (index, result, _) = last_streamed_output(&mut denoiser, &frames);
+    let frame = &frames[index];
 
     let mut max_diff = 0.0f32;
     for (i, (&input, &output)) in frame.iter().zip(result.iter()).enumerate() {
@@ -235,7 +264,6 @@ fn hq_auto_sigma_temporal_smoke() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -277,7 +305,6 @@ fn hq_reset_clears_noise_state() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -318,7 +345,6 @@ fn hq_pilot_temporal_end_to_end() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -327,14 +353,14 @@ fn hq_pilot_temporal_end_to_end() {
     run_temporal_smoke(params, 16, 16);
 }
 
-/// Uses per-pixel Gaussian noise because a solid block only changes patch distances around its
+/// Uses fresh per-pixel grain because a solid block only changes patch distances around its
 /// boundary ring, whether or not the pilot ran.
 #[test]
 fn hq_pilot_differs_from_unguided() {
     let client = make_client();
     let width = 32;
     let height = 32;
-    let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[10.0 / 255.0]);
+    let frames = grain_stream(width, height, 10.0 / 255.0);
 
     let hq_params = |prefilter: PrefilterMode| NlmParams {
         prefilter,
@@ -343,7 +369,6 @@ fn hq_pilot_differs_from_unguided() {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
         ..base_params()
@@ -351,11 +376,11 @@ fn hq_pilot_differs_from_unguided() {
 
     let unguided_params = hq_params(PrefilterMode::None);
     let mut unguided = NlmDenoiser::new(&client, unguided_params, width, height);
-    let unguided_out = denoise_alone(&mut unguided, &frame);
+    let (_, unguided_out, _) = last_streamed_output(&mut unguided, &frames);
 
     let piloted_params = hq_params(PrefilterMode::NlmSpatial { strength_scale: 1.0 });
     let mut piloted = NlmDenoiser::new(&client, piloted_params, width, height);
-    let piloted_out = denoise_alone(&mut piloted, &frame);
+    let (_, piloted_out, _) = last_streamed_output(&mut piloted, &frames);
 
     let mut max_diff = 0.0f32;
     let pairs = unguided_out.iter().zip(piloted_out.iter()).enumerate();
@@ -377,11 +402,8 @@ fn hq_pilot_differs_from_unguided() {
     );
 }
 
-/// HQ temporal params where a uniformly mismatched neighbour sits well past `thsad` while its plain
-/// NLM weight stays significant.
-///
-/// `strength` and `patch_radius` keep the two thresholds apart, so confidence is separable from the
-/// Welsch suppression.
+/// HQ temporal params on the motion pass where a mismatched neighbour keeps a significant plain NLM
+/// weight.
 fn temporal_conf_params(temporal_confidence: bool) -> NlmParams {
     NlmParams {
         temporal_radius: 1,
@@ -391,51 +413,93 @@ fn temporal_conf_params(temporal_confidence: bool) -> NlmParams {
         self_weight: 0.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams {
             auto_strength: false,
             noise_floor: false,
             sigma_override: Some(2.0 / 255.0),
             temporal_confidence,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
     }
 }
 
-/// The previous neighbour is flat at 0.55, a 0.05 mismatch well past the default threshold.
+/// The side of the square [mismatched_previous] brightens.
+const MISMATCH_SIDE: u32 = 320;
+/// Where that square starts on both axes.
+const MISMATCH_ORIGIN: u32 = 32;
+/// Pixels [square_deviation] skips inside each edge of the square, past the motion pass's reach.
+const MISMATCH_INSET: u32 = 128;
+
+/// `frame` with a [MISMATCH_SIDE] square brightened by 0.05, whose middle no vector of the motion
+/// pass reaches out of.
+fn mismatched_previous(frame: &[f32], width: u32) -> Vec<f32> {
+    let mut previous = frame.to_vec();
+    let end = MISMATCH_ORIGIN + MISMATCH_SIDE;
+    for y in MISMATCH_ORIGIN..end {
+        for x in MISMATCH_ORIGIN..end {
+            let index = (y * width + x) as usize;
+            previous[index] += 0.05;
+        }
+    }
+
+    previous
+}
+
+/// The mean absolute difference of two planes over the brightened square, less [MISMATCH_INSET]
+/// pixels a side.
+fn square_deviation(plane: &[f32], reference: &[f32], width: u32) -> f32 {
+    let start = MISMATCH_ORIGIN + MISMATCH_INSET;
+    let end = MISMATCH_ORIGIN + MISMATCH_SIDE - MISMATCH_INSET;
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for y in start..end {
+        for x in start..end {
+            let index = (y * width + x) as usize;
+            let difference = f64::from(plane[index] - reference[index]);
+            sum += difference.abs();
+            count += 1;
+        }
+    }
+
+    let mean = sum / count as f64;
+    mean as f32
+}
+
+/// The previous neighbour is brightened by 0.05 over one large square, so the motion pass's match in
+/// its middle costs far past the grain level.
 ///
 /// Without confidence, plain NLM still gives it a noticeable weight at this strength and the output
-/// drifts from 0.5.
+/// drifts from the output of a matching neighbour.
 #[test]
 fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
     let client = make_client();
-    let width = 16;
-    let height = 16;
+    let width = 384;
+    let height = 384;
 
-    let previous = make_uniform_frame(width, height, 1, 0.55);
     let centre = make_uniform_frame(width, height, 1, 0.5);
-    let next = make_uniform_frame(width, height, 1, 0.5);
+    let mismatched = mismatched_previous(&centre, width);
 
-    let run = |temporal_confidence: bool| {
+    let run = |temporal_confidence: bool, previous: &[f32]| {
         let params = temporal_conf_params(temporal_confidence);
         let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-        denoiser.push_frame(&previous);
+        denoiser.push_frame(previous);
         denoiser.push_frame(&centre);
-        denoiser.push_frame(&next);
+        denoiser.push_frame(&centre);
         denoiser.denoise().unwrap().unwrap()
     };
 
-    let off = run(false);
-    let on = run(true);
+    let matched_off = run(false, &centre);
+    let matched_on = run(true, &centre);
+    let off = run(false, &mismatched);
+    let on = run(true, &mismatched);
 
-    let off_deviation = (off[(8 * width + 8) as usize] - 0.5).abs();
-    let on_deviation = (on[(8 * width + 8) as usize] - 0.5).abs();
+    let off_deviation = square_deviation(&off, &matched_off, width);
+    let on_deviation = square_deviation(&on, &matched_on, width);
 
     assert!(
         off_deviation > 5e-3,
         "without confidence weighting the mismatched neighbour should pull the \
-         output measurably away from 0.5, got deviation {off_deviation}"
+         output measurably away, got deviation {off_deviation}"
     );
     assert!(
         on_deviation < off_deviation * 0.5,
@@ -444,75 +508,19 @@ fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
     );
 }
 
-/// `thsad_scale` only feeds the confidence threshold, so with confidence off a sweep must leave the
-/// output bitwise unchanged.
-#[test]
-fn hq_temporal_confidence_disabled_ignores_thsad_scale() {
-    let client = make_client();
-    let width = 16;
-    let height = 16;
-    let frames: Vec<Vec<f32>> = (0..3)
-        .map(|i| make_frame_with_noisy_region(width, height, 1, 0.5, 6 + i, 8, 2, 0.8))
-        .collect();
-
-    let run = |thsad_scale: f32| {
-        let params = NlmParams {
-            temporal_radius: 1,
-            search_radius: 2,
-            patch_radius: 2,
-            strength: 1.2,
-            self_weight: 1.0,
-            channels: ChannelMode::Luma,
-            prefilter: PrefilterMode::None,
-            motion_compensation: MotionCompensationMode::None,
-            hq: Some(HqParams {
-                auto_strength: true,
-                noise_floor: true,
-                sigma_override: Some(6.0 / 255.0),
-                temporal_confidence: false,
-                thsad_scale,
-                sigma_scale: 1.0,
-            }),
-        };
-
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-        for frame in &frames {
-            denoiser.push_frame(frame);
-        }
-
-        denoiser.denoise().unwrap().unwrap()
-    };
-
-    let base = run(1.0);
-    let scaled = run(4.0);
-
-    assert_eq!(
-        base, scaled,
-        "temporal_confidence: false must make thsad_scale inert (confidence buffer unused)"
-    );
-}
-
 #[test]
 fn hq_temporal_mc_confidence_smoke() {
     let params = NlmParams {
         temporal_radius: 1,
-        motion_compensation: MotionCompensationMode::Mvtools {
-            blksize: 8,
-            overlap: 4,
-            search_radius: 2,
-            max_search_escalation: 2,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        },
         hq: Some(HqParams::with_sigma(6.0 / 255.0)),
         ..base_params()
     };
 
-    run_temporal_smoke(params, 32, 32);
+    run_temporal_smoke(params, 64, 64);
 }
 
-/// A one-frame window takes that frame's reading directly, so doubling `sigma_scale` exactly
-/// doubles the folded estimate and quadruples `noise_offset`.
+/// The fold scales every reading and the scene sigma, so doubling `sigma_scale` exactly doubles the
+/// folded estimate and quadruples `noise_offset`.
 ///
 /// Checking both consumers from one fold shows the multiply sits before the median feeds either.
 #[test]
@@ -520,7 +528,7 @@ fn hq_sigma_scale_multiplies_the_folded_estimate() {
     let client = make_client();
     let width = 32;
     let height = 32;
-    let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[8.0 / 255.0]);
+    let frames = grain_stream(width, height, 8.0 / 255.0);
 
     let run = |sigma_scale: f32| {
         let params = NlmParams {
@@ -529,16 +537,14 @@ fn hq_sigma_scale_multiplies_the_folded_estimate() {
                 noise_floor: true,
                 sigma_override: None,
                 temporal_confidence: true,
-                thsad_scale: 1.0,
                 sigma_scale,
             }),
             ..base_params()
         };
 
         let mut denoiser = NlmDenoiser::new(&client, params, width, height);
-        denoise_alone(&mut denoiser, &frame);
+        let (_, _, snapshot) = last_streamed_output(&mut denoiser, &frames);
 
-        let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
         let median = snapshot
             .median
             .expect("estimator should hold a value after one frame");

@@ -23,6 +23,7 @@ fn gray_geometry(width: u32, height: u32) -> Geometry {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

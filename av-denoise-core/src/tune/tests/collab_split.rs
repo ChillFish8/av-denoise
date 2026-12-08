@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::equivalence::{assert_candidates_match_baseline, assert_listed_candidates_match_baseline};
-use super::fixtures::{CollabSpec, collab_site, collab_site_f16, split_sites};
+use super::fixtures::{CollabSpec, collab_site, collab_site_f16, split_sites, with_grain_matching};
 use super::runtime::test_client;
 use crate::collab::kernels::fused::{GROUP_SIZE_MASK, MEMBER_WORDS};
 use crate::collab::supports_f16_search;
@@ -18,7 +18,7 @@ use crate::tune::sites::{
 };
 use crate::tune::{Fidelity, SiteCandidate, VariantSite};
 
-fn assert_split_matches_fused<S: Float>(client: &Client, fused: &CollabSite<S>, label: &str) {
+pub(crate) fn assert_split_matches_fused<S: Float>(client: &Client, fused: &CollabSite<S>, label: &str) {
     let (search, filter) = split_sites(fused);
 
     let want = fused.scratch_outputs();
@@ -81,10 +81,68 @@ fn the_split_matches_the_fused_kernel_with_an_f16_search() {
     }
 }
 
-fn assert_search_variants_match_baseline(variants: &[SearchVariant]) {
+/// The hashed ring's own spread, so the grain share is as large as its candidate distances.
+const SPLIT_GRAIN_LEVEL: f32 = 0.17;
+
+#[test]
+fn the_split_matches_the_fused_kernel_with_grain_matching() {
+    let client = test_client();
+
+    for radius in [0u32, 2] {
+        for pooled in [false, true] {
+            let mut spec = CollabSpec::new(72, 40, ChannelMode::Luma, radius);
+            spec.pooled = pooled;
+            let mut fused = collab_site(&client, &spec);
+            with_grain_matching(&mut fused, SPLIT_GRAIN_LEVEL);
+            let label = format!("grain radius={radius} pooled={pooled}");
+
+            assert_split_matches_fused(&client, &fused, &label);
+        }
+    }
+
+    if !supports_f16_search(&client) {
+        return;
+    }
+
+    let mut spec = CollabSpec::new(72, 40, ChannelMode::Luma, 2);
+    spec.f16_search = true;
+    let mut fused = collab_site_f16(&client, &spec);
+    with_grain_matching(&mut fused, SPLIT_GRAIN_LEVEL);
+
+    assert_split_matches_fused(&client, &fused, "f16 grain radius=2");
+}
+
+#[test]
+fn grain_matching_changes_the_split_search_groups() {
     let client = test_client();
     let spec = CollabSpec::new(64, 48, ChannelMode::Luma, 2);
-    let fused = collab_site(&client, &spec);
+    let plain_site = collab_site(&client, &spec);
+    let mut grain_site = collab_site(&client, &spec);
+    with_grain_matching(&mut grain_site, SPLIT_GRAIN_LEVEL);
+
+    let (plain_search, _) = split_sites(&plain_site);
+    let (grain_search, _) = split_sites(&grain_site);
+    let plain_members = plain_search.real_outputs();
+    let grain_members = grain_search.real_outputs();
+    plain_search.launch(plain_search.baseline(), &plain_members);
+    grain_search.launch(grain_search.baseline(), &grain_members);
+
+    let plain_words = read_i32(&client, &plain_members.members, plain_members.words());
+    let grain_words = read_i32(&client, &grain_members.members, grain_members.words());
+    let plain_words = plain_words.expect("members read back");
+    let grain_words = grain_words.expect("members read back");
+
+    assert_ne!(plain_words, grain_words);
+}
+
+fn assert_search_variants_match_baseline(variants: &[SearchVariant], grain: bool) {
+    let client = test_client();
+    let spec = CollabSpec::new(64, 48, ChannelMode::Luma, 2);
+    let mut fused = collab_site(&client, &spec);
+    if grain {
+        with_grain_matching(&mut fused, SPLIT_GRAIN_LEVEL);
+    }
+
     let (search, _) = split_sites(&fused);
 
     let members = search.real_outputs();
@@ -95,12 +153,22 @@ fn assert_search_variants_match_baseline(variants: &[SearchVariant]) {
 
 #[test]
 fn the_first_half_of_the_search_variants_write_the_baselines_members() {
-    assert_search_variants_match_baseline(&SearchVariant::ALL[..10]);
+    assert_search_variants_match_baseline(&SearchVariant::ALL[..5], false);
 }
 
 #[test]
 fn the_second_half_of_the_search_variants_write_the_baselines_members() {
-    assert_search_variants_match_baseline(&SearchVariant::ALL[10..]);
+    assert_search_variants_match_baseline(&SearchVariant::ALL[5..], false);
+}
+
+#[test]
+fn the_first_half_of_the_search_variants_write_the_baselines_members_with_grain_matching() {
+    assert_search_variants_match_baseline(&SearchVariant::ALL[..5], true);
+}
+
+#[test]
+fn the_second_half_of_the_search_variants_write_the_baselines_members_with_grain_matching() {
+    assert_search_variants_match_baseline(&SearchVariant::ALL[5..], true);
 }
 
 #[test]
@@ -118,7 +186,7 @@ fn every_filter_candidate_matches_the_baseline() {
 
 #[test]
 fn split_site_names_round_trip_and_are_known() {
-    assert_eq!(SearchVariant::ALL.len(), 20);
+    assert_eq!(SearchVariant::ALL.len(), 10);
 
     for &variant in SearchVariant::ALL {
         let name = variant.name();

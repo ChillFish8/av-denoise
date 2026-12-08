@@ -3,6 +3,7 @@ use cubecl::server::Handle;
 
 use super::kernels::noise_select_histogram;
 use crate::engine::MAX_GRID_1D;
+use crate::tune::gpu::bind;
 
 /// The digit width of each of the three radix passes, from the top bit down.
 pub(crate) const SELECT_DIGIT_BITS: [u32; 3] = [11, 11, 10];
@@ -291,6 +292,33 @@ pub fn resolve_cube_threads(client: &Client) -> u32 {
     let units = client.properties().hardware.max_units_per_cube;
 
     if units >= 1024 { 1024 } else { SELECT_CUBE_THREADS }
+}
+
+/// The bindings a consumer resolves a select batch through.
+pub(crate) struct BatchArgs {
+    /// Every histogram row of the batch.
+    pub(crate) histogram: BufferArg,
+    /// The slots the histogram passes publish for each query.
+    pub(crate) state: BufferArg,
+    /// The tag and rule of each query.
+    pub(crate) queries: BufferArg,
+    /// The first query, query count and minimum count of each tag.
+    pub(crate) tag_ranges: BufferArg,
+}
+
+/// The bindings a consumer kernel resolves `batch` through, each sized to its buffer.
+pub(crate) fn batch_args(batch: &SelectBatch) -> BatchArgs {
+    let histogram_len = batch.histogram_len() as usize;
+    let state_len = batch.state_len() as usize;
+    let query_words = (batch.query_count() * SELECT_QUERY_WORDS) as usize;
+    let tag_words = (batch.tag_count() * SELECT_TAG_WORDS) as usize;
+
+    BatchArgs {
+        histogram: bind(batch.histogram(), histogram_len),
+        state: bind(batch.state(), state_len),
+        queries: bind(batch.query_table(), query_words),
+        tag_ranges: bind(batch.tag_table(), tag_words),
+    }
 }
 
 fn upload_words(client: &Client, words: &[u32]) -> Handle {

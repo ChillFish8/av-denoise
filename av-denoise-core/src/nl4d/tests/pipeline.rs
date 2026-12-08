@@ -5,7 +5,6 @@ use super::helpers::{
     LAMBDA_HT,
     RAMP_HEIGHT,
     RAMP_WIDTH,
-    REFINE,
     SIGMA,
     SPATIAL_RADIUS,
     make_client,
@@ -16,7 +15,7 @@ use super::helpers::{
     textured_base,
 };
 use crate::bench_api::HostIo;
-use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{
     ACCUM_SCALE,
     collab_normalise,
@@ -27,13 +26,14 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames};
+use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, NlmParams};
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
+use crate::tune::gpu::zeroed_words;
 
 #[test]
 fn denoises_a_static_noisy_clip() {
@@ -167,7 +167,6 @@ fn survives_a_ring_size_that_would_overflow_a_single_zero_dispatch() {
     let clip_params = static_clip_params(radius);
     let params = Nl4dParams {
         spatial_radius: 2,
-        refine: 1,
         ..clip_params
     };
     let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("construction failed");
@@ -322,7 +321,7 @@ fn flush_emits_exactly_the_pushed_frame_count() {
 /// Every output of a fresh luma denoiser with the noise map over `frames`.
 fn ramp_outputs(frames: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let client = make_client();
-    let params = ramp_params(ChannelMode::Luma, true, 1.0);
+    let params = ramp_params(ChannelMode::Luma, 1.0);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
     let mut outputs = Vec::new();
@@ -374,7 +373,6 @@ fn run_spatial_only(
     width: u32,
     height: u32,
     spatial_radius: u32,
-    refine: u32,
     c_min: f32,
     lambda_ht: f32,
     sigma: f32,
@@ -401,18 +399,20 @@ fn run_spatial_only(
     let noise_values = CollabNoise {
         sigma: &sigma_values,
         weight_scale: weight_norm,
-        curve_valid: false,
     };
     let noise_buf = collab_noise_buffer(client, noise_values);
 
     let kaiser = kaiser_window(0.0);
-    let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
+    let unused_words = [0.0f32];
     let dct_profile_bytes = f32::as_bytes(&dct_profile);
     let dct_profile_buf = client.create_from_slice(dct_profile_bytes);
     let kaiser_bytes = f32::as_bytes(&kaiser);
     let kaiser_buf = client.create_from_slice(kaiser_bytes);
-    let curve_bytes = f32::as_bytes(&zeroed_curve);
-    let zero_curve = client.create_from_slice(curve_bytes);
+    let unused_bytes = f32::as_bytes(&unused_words);
+    let unused_colour = client.create_from_slice(unused_bytes);
+    let unused_table = zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize);
+    let noise_map = nan_cell_map(client, width, height);
+    let noise_map_len = cell_map_len(width, height);
 
     let accum = client.empty(frame_len * size_of::<i32>());
     let wsum = client.empty(pixels * size_of::<i32>());
@@ -459,11 +459,12 @@ fn run_spatial_only(
             BufferArg::from_raw_parts(conf_dummy, 1),
             BufferArg::from_raw_parts(neighbour_slots_dummy, 1),
             BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
-            BufferArg::from_raw_parts(zero_curve.clone(), 1),
-            BufferArg::from_raw_parts(zero_curve, 1),
+            BufferArg::from_raw_parts(unused_colour.clone(), 1),
+            BufferArg::from_raw_parts(unused_colour, 1),
+            BufferArg::from_raw_parts(noise_map, noise_map_len),
             BufferArg::from_raw_parts(dct_profile_buf, 8),
             BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(accum.clone(), frame_len),
             BufferArg::from_raw_parts(wsum.clone(), pixels),
             BufferArg::from_raw_parts(group_weight, refs),
@@ -476,7 +477,6 @@ fn run_spatial_only(
             false,
             0u32,
             grid_frame_count,
-            refine,
             1u32,
             1u32,
             8u32,
@@ -490,6 +490,7 @@ fn run_spatial_only(
             spatial_radius,
             refs_x,
             0.0f32,
+            false,
             false,
             variant,
         );
@@ -554,7 +555,6 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
         width,
         height,
         SPATIAL_RADIUS,
-        REFINE,
         C_MIN,
         LAMBDA_HT,
         SIGMA,
@@ -653,18 +653,20 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let noise_values = CollabNoise {
             sigma: &sigma,
             weight_scale: weight_norm,
-            curve_valid: false,
         };
         let noise_buf = collab_noise_buffer(&client, noise_values);
 
         let kaiser = kaiser_window(0.0);
-        let zeroed_curve = [0.0f32; NOISE_CURVE_BINS];
+        let unused_words = [0.0f32];
         let profile_bytes = f32::as_bytes(&profile);
         let profile_buf = client.create_from_slice(profile_bytes);
         let kaiser_bytes = f32::as_bytes(&kaiser);
         let kaiser_buf = client.create_from_slice(kaiser_bytes);
-        let curve_bytes = f32::as_bytes(&zeroed_curve);
-        let zero_curve = client.create_from_slice(curve_bytes);
+        let unused_bytes = f32::as_bytes(&unused_words);
+        let unused_colour = client.create_from_slice(unused_bytes);
+        let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
+        let noise_map = nan_cell_map(&client, width, height);
+        let noise_map_len = cell_map_len(width, height);
 
         let accum_scale = cross_frame_accum_scale(SPATIAL_RADIUS, radius);
 
@@ -680,7 +682,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         let wsum = client.create_from_slice(wsum_bytes);
         let output = client.empty(pixels * size_of::<f32>());
 
-        let motion = front.motion_ctx();
+        let motion = front.grouping_ctx();
 
         let variant = CollabVariant::for_client(&client);
         let fused_x = fused_cubes_x(width, variant.groups);
@@ -708,11 +710,12 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 BufferArg::from_raw_parts(view.confidence.clone(), conf_len.max(1)),
                 BufferArg::from_raw_parts(neighbour_slots_buf, view.neighbour_slots.len().max(1)),
                 BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-                BufferArg::from_raw_parts(zero_curve.clone(), NOISE_CURVE_BINS),
-                BufferArg::from_raw_parts(zero_curve.clone(), 1),
-                BufferArg::from_raw_parts(zero_curve, 1),
+                BufferArg::from_raw_parts(unused_colour.clone(), 1),
+                BufferArg::from_raw_parts(unused_colour, 1),
+                BufferArg::from_raw_parts(noise_map, noise_map_len),
                 BufferArg::from_raw_parts(profile_buf, 8),
                 BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
+                BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
                 BufferArg::from_raw_parts(accum.clone(), pixels * total_frames as usize),
                 BufferArg::from_raw_parts(wsum.clone(), pixels * total_frames as usize),
                 BufferArg::from_raw_parts(group_weight, refs),
@@ -725,7 +728,6 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 false,
                 radius,
                 grid_frame_count,
-                REFINE,
                 view.mv_stride,
                 view.conf_stride,
                 motion.step,
@@ -739,6 +741,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 SPATIAL_RADIUS,
                 refs_x,
                 0.0f32,
+                false,
                 false,
                 variant,
             );
@@ -790,6 +793,8 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
 
 /// A clip where every frame is the previous one shifted right by 2 pixels must report
 /// `[2 * k, 0]` toward the neighbour at offset `k` once the first pass has run.
+///
+/// Each frame carries its own noise, so the motion pass reads grained content.
 #[test]
 fn motion_snapshot_reports_the_field_the_pass_used() {
     let client = make_client();
@@ -806,7 +811,7 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
                 }
             }
 
-            shifted
+            noisy_field_over(&shifted, width, height, SIGMA, k as u32)
         })
         .collect();
 
@@ -821,11 +826,11 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
 
     let snapshot = denoiser.motion_snapshot().expect("a pass has run");
     assert_eq!(snapshot.offsets, vec![-2, -1, 1, 2]);
-    assert_eq!(snapshot.step, 8);
-    assert_eq!(snapshot.blksize, 16);
+    assert_eq!(snapshot.step, 4);
+    assert_eq!(snapshot.blksize, 8);
 
-    // Block (3, 3) covers pixels 24..40, well inside the frame.
-    let block = (3 * snapshot.blocks_x + 3) as usize;
+    // Block (8, 8) covers pixels 30..38, well inside the frame.
+    let block = (8 * snapshot.blocks_x + 8) as usize;
     for (neighbour, &k) in snapshot.offsets.iter().enumerate() {
         assert_eq!(
             snapshot.vectors[neighbour][block],
@@ -839,92 +844,16 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
     }
 }
 
-/// A panning clip with one flat block, which the estimator ties on and leaves at the seed.
-///
-/// With `field_lambda` on, the snapshot shows the flat block pulled to its neighbours' vector.
-/// With it off, the snapshot shows the estimator's field.
-#[test]
-fn the_truemotion_stage_reaches_the_snapshot() {
-    let client = make_client();
-    let (width, height) = (128u32, 96u32);
-    let radius = 1u32;
-    let mut base = textured_base(width, height);
-
-    // Flatten 52..76 x 36..60 around block (7, 5). It is large enough to tie both the fine search
-    // and the coarse pyramid level for that block, but small enough that its overlapping
-    // neighbours still see texture, so only the centre block ties.
-    for y in 36..60u32 {
-        for x in 52..76u32 {
-            base[(y * width + x) as usize] = 0.5;
-        }
-    }
-
-    let frames: Vec<Vec<f32>> = (0..3i32)
-        .map(|k| {
-            let mut shifted = vec![0.0f32; (width * height) as usize];
-            for y in 0..height {
-                for x in 0..width {
-                    let source_x = (x as i32 - 3 * (k - 1)).clamp(0, width as i32 - 1) as u32;
-                    shifted[(y * width + x) as usize] = base[(y * width + source_x) as usize];
-                }
-            }
-
-            shifted
-        })
-        .collect();
-
-    let run = |lambda: f32| {
-        let clip_params = static_clip_params(radius);
-        let params = Nl4dParams {
-            field_lambda: lambda,
-            ..clip_params
-        };
-        let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("construction failed");
-        for frame in &frames {
-            denoiser.push_frame(frame);
-            let _ = denoiser.denoise().expect("denoise failed");
-        }
-
-        denoiser.motion_snapshot().expect("a pass ran")
-    };
-
-    let off = run(0.0);
-    let on = run(1.0);
-
-    // The block at (7, 5) spans pixels 56..72 x 40..56, inside the flat region on every frame.
-    let flat_block = (5 * off.blocks_x + 7) as usize;
-    let forward_neighbour = 1usize;
-    assert_ne!(
-        off.vectors[forward_neighbour][flat_block],
-        [3, 0],
-        "the flat block must not be tracked without help, or this test proves nothing"
-    );
-    assert_eq!(on.vectors[forward_neighbour][flat_block], [3, 0]);
-
-    // A textured block is unchanged by the truemotion stage.
-    let textured_block = (2 * off.blocks_x + 2) as usize;
-    assert_eq!(off.vectors[forward_neighbour][textured_block], [3, 0]);
-    assert_eq!(on.vectors[forward_neighbour][textured_block], [3, 0]);
-}
-
 /// The shipped default parameters, with `channels` switched to `Luma` because these fixtures only
 /// synthesise a single plane.
-///
-/// The other tests here pin `field_lambda` to 0.0 so their recorded values stay stable, while the
-/// shipped default of 1.0 runs the truemotion stage with its penalty on.
 fn shipped_default_params() -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let nlm = NlmParams {
         channels: ChannelMode::Luma,
         ..defaults.nlm
     };
-    let params = Nl4dParams { nlm, ..defaults };
-    assert_eq!(
-        params.field_lambda, 1.0,
-        "this helper exists to exercise the shipped default, not an override"
-    );
 
-    params
+    Nl4dParams { nlm, ..defaults }
 }
 
 /// Runs the shipped defaults over a clean static clip, then a noisy one.
@@ -941,7 +870,7 @@ fn shipped_defaults_denoise_a_static_clip_and_track_its_field_as_zero() {
     let base = textured_base(width, height);
     let shipped_params = shipped_default_params();
     let radius = shipped_params.temporal_radius;
-    let frame_count = (3 * radius + 1 + LOOKAHEAD_FRAMES) as usize;
+    let frame_count = (3 * radius + 1 + lookahead_frames(radius)) as usize;
 
     let clean_params = shipped_default_params();
     let mut clean_denoiser = Nl4dDenoiser::new(&client, clean_params, width, height)
@@ -961,7 +890,7 @@ fn shipped_defaults_denoise_a_static_clip_and_track_its_field_as_zero() {
             [0, 0],
             "neighbour k={k}: a static, noiseless clip's tracked field must read exactly \
              zero at an interior block; a nonzero vector here is what a wrong pyramid slot, \
-             neighbour index, or stride in the truemotion stage looks like"
+             neighbour index, or stride in the motion pass looks like"
         );
     }
 

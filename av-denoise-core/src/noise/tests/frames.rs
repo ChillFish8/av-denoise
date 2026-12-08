@@ -6,23 +6,22 @@ use super::records::{hashed_unit, ulp_gap};
 use super::y4m::read_y4m;
 use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
-use crate::noise::curve::{MIN_QUARTERS_PER_BIN, NOISE_CURVE_BINS, curve_bin_counts};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
-use crate::noise::reading::{CURVE_TAGS, ReadingRecord};
+use crate::noise::reading::ReadingRecord;
 use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState};
 use crate::noise::temporal::{
-    TemporalNoiseReading,
-    accepted_static_blocks,
-    temporal_noise_reading,
+    TemporalNoiseSample,
+    accepted_channel_indices,
+    aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
 use crate::tune::gpu::sync;
 use crate::tune::tests::fixtures::upload;
 use crate::tune::tests::runtime::test_client;
 
-/// The lowest share of blocks or bins whose decisions must match on any frame.
+/// The lowest share of blocks whose decisions must match on any frame.
 const MIN_AGREEMENT: f64 = 0.999;
 /// The largest relative gap any value may show on a frame whose decisions all match.
 pub(crate) const MAX_RELATIVE: f32 = 1.0e-5;
@@ -72,21 +71,10 @@ impl Plane {
     }
 }
 
-/// The luma plane's settings, with the curve.
-pub(super) fn luma_settings() -> ReadingSettings {
-    ReadingSettings { luma_fields: true }
-}
-
-/// The chroma plane's settings, without the curve.
-pub(super) fn chroma_settings() -> ReadingSettings {
-    ReadingSettings { luma_fields: false }
-}
-
 /// What the GPU wrote for one slot.
 pub(super) struct GpuSlot {
     pub(super) reading: ReadingRecord,
     block_flags: Vec<u32>,
-    bin_counts: [usize; NOISE_CURVE_BINS],
 }
 
 /// What the host reference reads from the same slot's stats.
@@ -94,17 +82,14 @@ pub(super) struct HostSlot {
     /// The Immerkær abs sums both sides fold.
     pub(super) sums: [f32; RESULTS_PER_SLOT],
     pub(super) immerkaer_low: [f32; NOISE_CHANNELS as usize],
-    pub(super) reading: TemporalNoiseReading,
+    pub(super) sample: Option<TemporalNoiseSample>,
     accepted: Vec<bool>,
-    /// The bin counts, present when the curve is built and the slot has a sample.
-    bin_counts: Option<[usize; NOISE_CURVE_BINS]>,
 }
 
 /// A noise state over a ring of `2 * radius + 1` slots that reads every pushed frame.
 pub(super) struct ReadingHarness {
     pub(super) client: Client,
     pub(super) plane: Plane,
-    settings: ReadingSettings,
     pub(super) state: NoiseState,
     /// The host copy of the input ring, uploaded whole on every push.
     ring: Vec<f32>,
@@ -112,13 +97,8 @@ pub(super) struct ReadingHarness {
 }
 
 impl ReadingHarness {
-    fn new(plane: Plane, settings: ReadingSettings) -> Self {
-        let noise_settings = NoiseSettings {
-            reading: settings,
-            ..NoiseSettings::default()
-        };
-
-        Self::with_settings(plane, noise_settings)
+    fn new(plane: Plane) -> Self {
+        Self::with_settings(plane, NoiseSettings::default())
     }
 
     pub(super) fn with_settings(plane: Plane, noise_settings: NoiseSettings) -> Self {
@@ -139,7 +119,6 @@ impl ReadingHarness {
         Self {
             client,
             plane,
-            settings: noise_settings.reading,
             state,
             ring,
             pushed: 0,
@@ -160,9 +139,11 @@ impl ReadingHarness {
         self.ring[start..start + frame_len].copy_from_slice(frame);
 
         let input = upload(&self.client, &self.ring);
-        self.state
-            .queue_stats(&input, slot, previous)
-            .expect("the stats queue");
+        let queued = match previous {
+            Some(previous) => self.state.queue_still_stats(&input, slot, previous),
+            None => self.state.queue_lone_stats(&input, slot),
+        };
+        queued.expect("the stats queue");
         self.state.queue_reading(slot).expect("the reading queues");
         self.pushed += 1;
 
@@ -185,56 +166,29 @@ impl ReadingHarness {
     fn read_gpu(&self, slot: u32) -> GpuSlot {
         let reading = self.state.read_reading(slot);
         let block_flags = self.state.read_block_flags();
-        let tags = self.state.read_curve_tags();
 
-        let mut bin_counts = [0usize; NOISE_CURVE_BINS];
-        for tag in tags {
-            if tag < CURVE_TAGS {
-                bin_counts[tag as usize] += 1;
-            }
-        }
-
-        GpuSlot {
-            reading,
-            block_flags,
-            bin_counts,
-        }
+        GpuSlot { reading, block_flags }
     }
 
     fn read_host(&self, slot: u32) -> HostSlot {
         let plane = self.plane;
-        let settings = self.settings;
         let (partials, sums, records) = self.state.read_slot_stats(slot);
         let immerkaer_low =
             sigma_block_p25_from_partials(&partials, plane.channels, plane.width, plane.height);
-        let reading = temporal_noise_reading(
-            &records,
-            plane.channels,
-            plane.width,
-            plane.height,
-            settings.luma_fields,
-        );
-        let accepted_blocks = accepted_static_blocks(&records, plane.channels, plane.width, plane.height);
+        let sample = aggregate_temporal_noise_stats(&records, plane.channels, plane.width, plane.height);
+        let accepted_indices =
+            accepted_channel_indices(&records, plane.channels, plane.width, plane.height, 0);
 
         let mut accepted = vec![false; plane.blocks()];
-        for block in accepted_blocks.iter().flatten() {
-            accepted[block.index] = true;
+        for &index in accepted_indices.iter().flatten() {
+            accepted[index] = true;
         }
-
-        let bin_counts = match (reading.sample, accepted_blocks.as_deref()) {
-            (Some(sample), Some(blocks)) if settings.luma_fields => {
-                let counts = curve_bin_counts(&records, plane.channels, blocks, sample.sigma[0]);
-                Some(counts)
-            },
-            _ => None,
-        };
 
         HostSlot {
             sums,
             immerkaer_low,
-            reading,
+            sample,
             accepted,
-            bin_counts,
         }
     }
 }
@@ -244,8 +198,6 @@ impl ReadingHarness {
 pub(super) struct Agreement {
     blocks: usize,
     block_flips: usize,
-    bins: usize,
-    bin_flips: usize,
     none_paths_agree: bool,
 }
 
@@ -263,41 +215,22 @@ impl Agreement {
             .count();
 
         let gpu_sampled = gpu.reading.sample.is_some();
-        let host_sampled = host.reading.sample.is_some();
-        let gpu_curved = gpu.reading.curve.is_some();
-        let host_curved = host.reading.curve.is_some();
-        let none_paths_agree = gpu_sampled == host_sampled && gpu_curved == host_curved;
-
-        // Bins are compared only where both sides have a sample, since only then do they tag quarters
-        // against the same flat gate.
-        let host_bins = host.bin_counts.filter(|_| gpu_sampled);
-        let (bins, bin_flips) = match host_bins {
-            Some(host_counts) => {
-                let flips = bin_flips(&gpu.bin_counts, &host_counts);
-                (NOISE_CURVE_BINS, flips)
-            },
-            None => (0, 0),
-        };
+        let host_sampled = host.sample.is_some();
+        let none_paths_agree = gpu_sampled == host_sampled;
 
         Self {
             blocks,
             block_flips,
-            bins,
-            bin_flips,
             none_paths_agree,
         }
     }
 
     pub(super) fn decisions_match(&self) -> bool {
-        let no_flips = self.block_flips == 0 && self.bin_flips == 0;
-        no_flips && self.none_paths_agree
+        self.block_flips == 0 && self.none_paths_agree
     }
 
     fn lowest(&self) -> f64 {
-        let block_share = share(self.block_flips, self.blocks);
-        let bin_share = share(self.bin_flips, self.bins);
-
-        block_share.min(bin_share)
+        share(self.block_flips, self.blocks)
     }
 }
 
@@ -307,20 +240,6 @@ fn share(flips: usize, total: usize) -> f64 {
     }
 
     1.0 - flips as f64 / total as f64
-}
-
-/// Bins whose populated state differs, or which are populated on both sides with other counts.
-fn bin_flips(gpu: &[usize; NOISE_CURVE_BINS], host: &[usize; NOISE_CURVE_BINS]) -> usize {
-    gpu.iter()
-        .zip(host)
-        .filter(|(gpu_count, host_count)| {
-            let gpu_populated = **gpu_count >= MIN_QUARTERS_PER_BIN;
-            let host_populated = **host_count >= MIN_QUARTERS_PER_BIN;
-            let populated = gpu_populated || host_populated;
-
-            populated && gpu_count != host_count
-        })
-        .count()
 }
 
 /// The largest gaps one quantity showed.
@@ -355,7 +274,7 @@ impl Gaps {
     }
 
     fn record_slot(&mut self, gpu: &GpuSlot, host: &HostSlot, channels: usize) {
-        if let (Some(gpu_sample), Some(host_sample)) = (gpu.reading.sample, host.reading.sample) {
+        if let (Some(gpu_sample), Some(host_sample)) = (gpu.reading.sample, host.sample) {
             for channel in 0..channels {
                 self.record("sigma", gpu_sample.sigma[channel], host_sample.sigma[channel]);
                 self.record(
@@ -371,18 +290,6 @@ impl Gaps {
                 gpu_sample.static_fraction,
                 host_sample.static_fraction,
             );
-        }
-
-        if let (Some(gpu_curve), Some(host_curve)) = (gpu.reading.curve, host.reading.curve) {
-            self.record(
-                "quarter_median",
-                gpu_curve.sigma_quarter_median,
-                host_curve.sigma_quarter_median,
-            );
-
-            for bin in 0..NOISE_CURVE_BINS {
-                self.record("ratio", gpu_curve.ratios[bin], host_curve.ratios[bin]);
-            }
         }
     }
 }
@@ -401,7 +308,6 @@ fn relative_gap(gpu: f32, host: f32) -> f32 {
 struct StreamSummary {
     frames: usize,
     sampled: usize,
-    curved: usize,
     /// Each frame with a flip, with its agreement.
     flipped: Vec<(usize, Agreement)>,
     /// The immerkaer quartile's gaps over every frame.
@@ -414,21 +320,17 @@ impl StreamSummary {
     fn print(&self, what: &str) {
         let frames = self.frames;
         let sampled = self.sampled;
-        let curved = self.curved;
         let flipped = self.flipped.len();
-        println!("{what}: {frames} frames, {sampled} sampled, {curved} curved, {flipped} with a flip");
+        println!("{what}: {frames} frames, {sampled} sampled, {flipped} with a flip");
 
         for (frame, agreement) in &self.flipped {
             let Agreement {
                 blocks,
                 block_flips,
-                bins,
-                bin_flips,
                 none_paths_agree,
             } = agreement;
             println!(
-                "{what}: frame {frame}: {block_flips}/{blocks} blocks, {bin_flips}/{bins} bins, none \
-                 paths agree {none_paths_agree}"
+                "{what}: frame {frame}: {block_flips}/{blocks} blocks, none paths agree {none_paths_agree}"
             );
         }
 
@@ -471,12 +373,8 @@ impl StreamSummary {
 }
 
 /// Runs `frames` through a harness and compares every slot's reading with the host's.
-fn check_stream<'a>(
-    plane: Plane,
-    settings: ReadingSettings,
-    frames: impl IntoIterator<Item = &'a [f32]>,
-) -> StreamSummary {
-    let mut harness = ReadingHarness::new(plane, settings);
+fn check_stream<'a>(plane: Plane, frames: impl IntoIterator<Item = &'a [f32]>) -> StreamSummary {
+    let mut harness = ReadingHarness::new(plane);
     let channels = plane.channels as usize;
     let mut summary = StreamSummary::default();
 
@@ -497,8 +395,7 @@ fn check_stream<'a>(
         }
 
         summary.frames += 1;
-        summary.sampled += usize::from(host.reading.sample.is_some());
-        summary.curved += usize::from(host.reading.curve.is_some());
+        summary.sampled += usize::from(host.sample.is_some());
     }
 
     sync(&harness.client).expect("the device syncs");
@@ -568,27 +465,19 @@ pub(super) fn synthetic_stream(plane: Plane, seed: u32) -> Vec<Vec<f32>> {
 fn synthetic_streams_agree_with_the_host_reading() {
     let luma = Plane::luma(256, 256);
     let chroma = Plane::chroma(128, 128);
-    let cases = [
-        (luma, luma_settings(), 3, "synthetic luma"),
-        (chroma, chroma_settings(), 5, "synthetic chroma"),
-    ];
+    let cases = [(luma, 3, "synthetic luma"), (chroma, 5, "synthetic chroma")];
 
-    for (plane, settings, seed, what) in cases {
+    for (plane, seed, what) in cases {
         let frames = synthetic_stream(plane, seed);
         let frame_slices = frames.iter().map(Vec::as_slice);
-        let summary = check_stream(plane, settings, frame_slices);
+        let summary = check_stream(plane, frame_slices);
         summary.print(what);
         summary.assert_agrees(what);
 
         // Frame 0 has no previous frame, so only the frames after it carry a sample.
         let sampled = summary.sampled;
-        let curved = summary.curved;
         let expected = frames.len() - 1;
         assert_eq!(sampled, expected, "{what}: sampled frames");
-
-        if settings.luma_fields {
-            assert!(curved > 0, "{what}: no frame has a curve");
-        }
     }
 }
 
@@ -599,19 +488,16 @@ fn check_clip(path: &str, name: &str) {
     let (chroma_width, chroma_height) = clip.chroma_dims();
     let chroma = Plane::chroma(chroma_width, chroma_height);
 
-    let cases = [
-        (luma, luma_settings(), "luma"),
-        (chroma, chroma_settings(), "chroma"),
-    ];
+    let cases = [(luma, "luma"), (chroma, "chroma")];
 
     let mut summaries = Vec::with_capacity(cases.len());
-    for (plane, settings, label) in cases {
+    for (plane, label) in cases {
         let is_luma = plane.channels == 1;
         let frames = clip.frames.iter().map(|frame| {
             let samples = if is_luma { &frame.luma } else { &frame.chroma };
             samples.as_slice()
         });
-        let summary = check_stream(plane, settings, frames);
+        let summary = check_stream(plane, frames);
         let what = format!("{name} {label}");
         summary.print(&what);
         summaries.push((what, summary));
@@ -636,8 +522,8 @@ fn edges_agrees_with_the_host_reading() {
 fn the_per_slot_path_is_byte_identical_across_runs() {
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 9);
-    let mut first = ReadingHarness::new(plane, luma_settings());
-    let mut second = ReadingHarness::new(plane, luma_settings());
+    let mut first = ReadingHarness::new(plane);
+    let mut second = ReadingHarness::new(plane);
 
     for (index, frame) in frames.iter().enumerate() {
         let first_slot = first.push_gpu(frame);
@@ -649,10 +535,6 @@ fn the_per_slot_path_is_byte_identical_across_runs() {
         assert_eq!(
             first_slot.block_flags, second_slot.block_flags,
             "frame {index} block flags"
-        );
-        assert_eq!(
-            first_slot.bin_counts, second_slot.bin_counts,
-            "frame {index} bins"
         );
     }
 

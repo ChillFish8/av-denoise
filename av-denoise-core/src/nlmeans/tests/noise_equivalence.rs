@@ -162,14 +162,7 @@ fn noise_partial_and_reduce_match_the_reference_bit_for_bit() {
     }
 }
 
-fn run_temporal(
-    kernel: Kernel,
-    width: u32,
-    height: u32,
-    channels: u32,
-    ring: &[f32],
-    luma_fields: bool,
-) -> Vec<u32> {
+fn run_temporal(kernel: Kernel, width: u32, height: u32, channels: u32, ring: &[f32]) -> Vec<u32> {
     let client = make_client();
     let block = TEMPORAL_NOISE_BLOCK;
     let blocks_x = width.div_ceil(block);
@@ -182,6 +175,11 @@ fn run_temporal(
     let stats_fill = vec![f32::NAN; stats_len];
     let stats_fill_bytes = f32::as_bytes(&stats_fill);
     let stats = client.create_from_slice(stats_fill_bytes);
+
+    // A field of one zero vector holds the frames still.
+    let zero_vector = [0i32; 2];
+    let zero_bytes = i32::as_bytes(&zero_vector);
+    let still_field = client.create_from_slice(zero_bytes);
 
     unsafe {
         let input_arg = BufferArg::from_raw_parts(input.clone(), ring.len());
@@ -202,7 +200,6 @@ fn run_temporal(
                 height,
                 channels,
                 block,
-                luma_fields,
             ),
             Kernel::Production => nlm_temporal_noise_stats::launch_unchecked(
                 &client,
@@ -211,7 +208,7 @@ fn run_temporal(
                 channels as usize,
                 input_arg,
                 stats_arg,
-                BufferArg::from_raw_parts(input.clone(), 1),
+                BufferArg::from_raw_parts(still_field.clone(), zero_vector.len()),
                 1u32,
                 0u32,
                 0u32,
@@ -219,8 +216,6 @@ fn run_temporal(
                 height,
                 channels,
                 block,
-                luma_fields,
-                false,
                 1u32,
                 1u32,
                 1u32,
@@ -239,15 +234,10 @@ fn temporal_noise_stats_match_the_reference_bit_for_bit() {
     let mut state = 9u64;
 
     for channels in [1u32, 2] {
-        for luma_fields in [false, true] {
-            let ring = noisy_ring(width, height, channels, 2, &mut state);
-            let expected = run_temporal(Kernel::Reference, width, height, channels, &ring, luma_fields);
-            let got = run_temporal(Kernel::Production, width, height, channels, &ring, luma_fields);
+        let ring = noisy_ring(width, height, channels, 2, &mut state);
+        let expected = run_temporal(Kernel::Reference, width, height, channels, &ring);
+        let got = run_temporal(Kernel::Production, width, height, channels, &ring);
 
-            assert_eq!(
-                got, expected,
-                "stats differ at {channels} channels, luma_fields {luma_fields}"
-            );
-        }
+        assert_eq!(got, expected, "stats differ at {channels} channels");
     }
 }

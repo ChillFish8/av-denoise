@@ -2,7 +2,7 @@ use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::models::{
     ModelFitter,
     NeighbourFit,
@@ -23,7 +23,7 @@ const HEIGHT: u32 = 192;
 const FAST_PAN: u32 = 30;
 const SIGMA: f32 = 2.0 / 255.0;
 /// Twelve frames leave the noise look-ahead while the stream is pushed.
-const FRAMES: usize = 12 + LOOKAHEAD_FRAMES as usize;
+const FRAMES: usize = 12 + lookahead_frames(2) as usize;
 /// Pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 4;
 
@@ -43,8 +43,7 @@ fn shape(shift: u32) -> PanShape {
 fn run_stream(frames: &[PanFrame], seeded: bool) -> (Nl4dDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
     let params = Nl4dParams::default();
-    let mode = params.nlm.motion_compensation;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT, mode);
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
     if seeded {
         let motion = fitter.motion();

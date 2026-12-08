@@ -7,8 +7,8 @@ use cubecl::server::Handle;
 use super::{COLLAB_FUSED, no_cubes};
 use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
-use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, NeighbourWalk, Walk, collab_fused};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
 use crate::tune::gpu::{bind, read_f32, read_i32, zero_words, zeroed_words};
@@ -27,9 +27,6 @@ const CENTRE_OPTIONS: [Centre; 3] = [Centre::Global, Centre::Tiled, Centre::Slid
 
 /// Batched centre sums off, the baseline, then on.
 const BATCHED_OPTIONS: [bool; 2] = [false, true];
-
-/// Neighbour walks, the row-major baseline first.
-const NEIGHBOUR_OPTIONS: [NeighbourWalk; 2] = [NeighbourWalk::Rows, NeighbourWalk::Sliding];
 
 /// Whether a combination of dimensions is a variant the kernel builds.
 ///
@@ -60,15 +57,12 @@ const fn count_variants() -> usize {
         centre_index += 1;
     }
 
-    count
-        * GROUP_OPTIONS.as_slice().len()
-        * WALK_OPTIONS.as_slice().len()
-        * NEIGHBOUR_OPTIONS.as_slice().len()
+    count * GROUP_OPTIONS.as_slice().len() * WALK_OPTIONS.as_slice().len()
 }
 
 pub(crate) const VARIANT_COUNT: usize = count_variants();
 
-/// Every listed variant the kernel builds, the default baseline first, with the neighbour walk varying
+/// Every listed variant the kernel builds, the default baseline first, with the batched option varying
 /// fastest.
 pub(crate) const VARIANTS: [CollabVariant; VARIANT_COUNT] = listed_variants();
 
@@ -77,8 +71,7 @@ const _: () = assert!(
     VARIANTS[0].groups == CollabVariant::BASELINE.groups
         && VARIANTS[0].walk as u8 == CollabVariant::BASELINE.walk as u8
         && VARIANTS[0].centre as u8 == CollabVariant::BASELINE.centre as u8
-        && VARIANTS[0].batched == CollabVariant::BASELINE.batched
-        && VARIANTS[0].neighbour as u8 == CollabVariant::BASELINE.neighbour as u8,
+        && VARIANTS[0].batched == CollabVariant::BASELINE.batched,
     "the first listed collab variant must be CollabVariant::BASELINE"
 );
 
@@ -140,25 +133,11 @@ pub(super) const WALK_DIMENSION: Dimension = Dimension {
     ],
 };
 
-/// One neighbour walk family per entry of [NEIGHBOUR_OPTIONS].
-pub(super) const NEIGHBOUR_DIMENSION: Dimension = Dimension {
-    name: "neighbour",
-    values: &[
-        DimensionValue {
-            id: FamilyId("neighbour_rows"),
-        },
-        DimensionValue {
-            id: FamilyId("neighbour_sliding"),
-        },
-    ],
-};
-
 const COLLAB_DIMENSIONS: &[Dimension] = &[
     CENTRE_DIMENSION,
     BATCHED_DIMENSION,
     GROUPS_DIMENSION,
     WALK_DIMENSION,
-    NEIGHBOUR_DIMENSION,
 ];
 
 // Keeps each dimension's families in step with its options.
@@ -166,8 +145,7 @@ const _: () = assert!(
     CENTRE_DIMENSION.values.len() == CENTRE_OPTIONS.as_slice().len()
         && BATCHED_DIMENSION.values.len() == BATCHED_OPTIONS.as_slice().len()
         && GROUPS_DIMENSION.values.len() == GROUP_OPTIONS.as_slice().len()
-        && WALK_DIMENSION.values.len() == WALK_OPTIONS.as_slice().len()
-        && NEIGHBOUR_DIMENSION.values.len() == NEIGHBOUR_OPTIONS.as_slice().len(),
+        && WALK_DIMENSION.values.len() == WALK_OPTIONS.as_slice().len(),
     "every collab dimension must have one family per option"
 );
 
@@ -183,16 +161,15 @@ pub(super) fn collab_value_of(variant: CollabVariant, dimension: usize) -> usize
         1 => option_index(&BATCHED_OPTIONS, &variant.batched),
         2 => option_index(&GROUP_OPTIONS, &variant.groups),
         3 => option_index(&WALK_OPTIONS, &variant.walk),
-        4 => option_index(&NEIGHBOUR_OPTIONS, &variant.neighbour),
-        _ => panic!("collab has five dimensions"),
+        _ => panic!("collab has four dimensions"),
     }
 }
 
-/// The variant with the given centre, batched, group, walk and neighbour option indices, or `None` if
-/// the kernel does not build it.
+/// The variant with the given centre, batched, group and walk option indices, or `None` if the
+/// kernel does not build it.
 pub(super) fn collab_compose(values: &[usize]) -> Option<CollabVariant> {
-    let &[centre, batched, groups, walk, neighbour] = values else {
-        panic!("a collab variant takes five option indices");
+    let &[centre, batched, groups, walk] = values else {
+        panic!("a collab variant takes four option indices");
     };
 
     let centre = CENTRE_OPTIONS[centre];
@@ -206,7 +183,6 @@ pub(super) fn collab_compose(values: &[usize]) -> Option<CollabVariant> {
         walk: WALK_OPTIONS[walk],
         centre,
         batched,
-        neighbour: NEIGHBOUR_OPTIONS[neighbour],
     })
 }
 
@@ -241,19 +217,13 @@ const fn listed_variants() -> [CollabVariant; VARIANT_COUNT] {
                     let batched = BATCHED_OPTIONS[batched_index];
 
                     if builds(centre, batched) {
-                        let mut neighbour_index = 0;
-
-                        while neighbour_index < NEIGHBOUR_OPTIONS.as_slice().len() {
-                            variants[next] = CollabVariant {
-                                groups: GROUP_OPTIONS[group_index],
-                                walk: WALK_OPTIONS[walk_index],
-                                centre,
-                                batched,
-                                neighbour: NEIGHBOUR_OPTIONS[neighbour_index],
-                            };
-                            next += 1;
-                            neighbour_index += 1;
-                        }
+                        variants[next] = CollabVariant {
+                            groups: GROUP_OPTIONS[group_index],
+                            walk: WALK_OPTIONS[walk_index],
+                            centre,
+                            batched,
+                        };
+                        next += 1;
                     }
 
                     batched_index += 1;
@@ -271,14 +241,13 @@ const fn listed_variants() -> [CollabVariant; VARIANT_COUNT] {
     variants
 }
 
-/// `groups<g>_<walk>` with the centre's suffix, `_batched` and the neighbour walk's suffix where they
-/// apply, for example `groups8_uniform_tiled_batched_nslide`.
+/// `groups<g>_<walk>` with the centre's suffix and `_batched` where they apply, for example
+/// `groups8_uniform_tiled_batched`.
 fn variant_name(variant: CollabVariant) -> String {
     let walk = variant.walk.name();
     let centre = variant.centre.name_suffix();
     let batched = if variant.batched { "_batched" } else { "" };
-    let neighbour = variant.neighbour.name_suffix();
-    format!("groups{}_{walk}{centre}{batched}{neighbour}", variant.groups)
+    format!("groups{}_{walk}{centre}{batched}", variant.groups)
 }
 
 impl SiteCandidate for CollabVariant {
@@ -320,18 +289,21 @@ pub struct CollabInputs {
     pub neighbour_slots_len: usize,
     /// The derived noise buffer.
     pub noise: Handle,
-    /// [NOISE_CURVE_BINS](crate::nlmeans::NOISE_CURVE_BINS) ratios.
-    pub noise_curve: Handle,
     /// One log gain table per channel, read only with the colour gains on.
     pub colour_gains: Handle,
     pub colour_gains_len: usize,
     /// The centre frame's block means, read only with the colour gains on.
     pub colour_means: Handle,
     pub colour_means_len: usize,
+    /// The luma noise level of each 8x8 cell, with NaN where a cell has none.
+    pub noise_map: Handle,
+    pub noise_map_len: usize,
     /// Eight profile values.
     pub dct_profile: Handle,
     /// [PATCH_SIZE](crate::collab::PATCH_SIZE) taps.
     pub kaiser: Handle,
+    /// The centre frame's grain autocovariance, 64 values, read only with grain matching on.
+    pub grain_autocov: Handle,
 }
 
 /// The runtime values `collab_fused` reads.
@@ -354,7 +326,6 @@ pub struct CollabShape {
     pub f16_search: bool,
     pub radius: u32,
     pub grid_frames: u32,
-    pub refine: u32,
     pub mv_stride: u32,
     pub conf_stride: u32,
     pub blk_step: u32,
@@ -369,6 +340,8 @@ pub struct CollabShape {
     pub refs_x: u32,
     pub refs_y: u32,
     pub pooled: bool,
+    /// Whether the centre search removes the grain's expected share from each distance.
+    pub grain_matching: bool,
     /// Only `Walk::Uniform` may run, on CUDA and on devices without independent thread scheduling.
     pub uniform_walk_only: bool,
 }
@@ -418,7 +391,8 @@ impl<S: Float> VariantSite for CollabSite<S> {
         let shape = &self.shape;
         let builder = collab_key_builder(COLLAB_FUSED, shape)
             .param("pooled", u8::from(shape.pooled))
-            .param("f16", u8::from(shape.f16_search));
+            .param("f16", u8::from(shape.f16_search))
+            .param("grain", u8::from(shape.grain_matching));
 
         builder.build()
     }
@@ -523,11 +497,12 @@ impl<S: Float> CollabSite<S> {
         let confidence = bind(&inputs.confidence, inputs.conf_len);
         let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
         let noise = bind(&inputs.noise, DERIVED_WORDS as usize);
-        let noise_curve = bind(&inputs.noise_curve, NOISE_CURVE_BINS);
         let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
         let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
+        let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
         let dct_profile = bind(&inputs.dct_profile, 8);
         let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
+        let grain_autocov = bind(&inputs.grain_autocov, GRAIN_AUTOCOV_WORDS as usize);
         let accum = bind(&outputs.accum, outputs.accum_len);
         let wsum = bind(&outputs.wsum, outputs.wsum_len);
         let group_weight = bind(&outputs.group_weight, outputs.refs);
@@ -546,11 +521,12 @@ impl<S: Float> CollabSite<S> {
                 confidence,
                 neighbour_slots,
                 noise,
-                noise_curve,
                 colour_gains,
                 colour_means,
+                noise_map,
                 dct_profile,
                 kaiser,
+                grain_autocov,
                 accum,
                 wsum,
                 group_weight,
@@ -563,7 +539,6 @@ impl<S: Float> CollabSite<S> {
                 shape.f16_search,
                 shape.radius,
                 shape.grid_frames,
-                shape.refine,
                 shape.mv_stride,
                 shape.conf_stride,
                 shape.blk_step,
@@ -578,6 +553,7 @@ impl<S: Float> CollabSite<S> {
                 shape.refs_x,
                 values.pool_ratio,
                 shape.pooled,
+                shape.grain_matching,
                 candidate,
             );
         }
@@ -590,7 +566,6 @@ pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> Sit
         .param("ch", shape.channels)
         .param("radius", shape.radius)
         .param("grid", shape.grid_frames)
-        .param("refine", shape.refine)
         .param("blksize", shape.blksize)
         .param("step", shape.blk_step)
         .param("kmax", shape.k_max)
@@ -635,13 +610,15 @@ pub(crate) fn blank_collab_inputs(client: &Client) -> CollabInputs {
         neighbour_slots: zeroed_words(client, 1),
         neighbour_slots_len: 1,
         noise: zeroed_words(client, DERIVED_WORDS as usize),
-        noise_curve: zeroed_words(client, NOISE_CURVE_BINS),
         colour_gains: zeroed_words(client, 1),
         colour_gains_len: 1,
         colour_means: zeroed_words(client, 1),
         colour_means_len: 1,
+        noise_map: zeroed_words(client, 1),
+        noise_map_len: 1,
         dct_profile: zeroed_words(client, 8),
         kaiser: zeroed_words(client, PATCH_SIZE as usize),
+        grain_autocov: zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize),
     }
 }
 

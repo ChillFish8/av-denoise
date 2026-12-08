@@ -228,16 +228,12 @@ fn uniform_only_devices_keep_the_combined_uniform_variants() {
         let backend = &device.identity.backend;
 
         assert_eq!(offered, uniform, "{backend}");
-        assert_eq!(offered.len(), 30, "{backend}");
+        assert_eq!(offered.len(), 15, "{backend}");
         assert_eq!(names[0], "groups8_uniform", "{backend}");
         assert!(names.contains(&"groups4_uniform"), "{backend}");
         assert!(names.contains(&"groups16_uniform"), "{backend}");
         assert!(names.contains(&"groups4_uniform_tiled"), "{backend}");
-        assert!(names.contains(&"groups16_uniform_nslide"), "{backend}");
-        assert!(
-            names.contains(&"groups16_uniform_tiled_batched_nslide"),
-            "{backend}"
-        );
+        assert!(names.contains(&"groups16_uniform_tiled_batched"), "{backend}");
     }
 
     // The HIP runtime crashes at process exit while an upload is still queued.

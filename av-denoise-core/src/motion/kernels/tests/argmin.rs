@@ -2,8 +2,6 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use crate::motion::kernels::{coarse_match_threads, mc_block_match_coarse, mc_block_match_fine};
-use crate::noise::tests::sad_floor_buffer;
-use crate::noise::{DERIVED_SAD_FLOOR, DERIVED_WORDS};
 use crate::tune::gpu::{read_i32, zero_words};
 use crate::tune::tests::fixtures::{hashed_unit, upload};
 use crate::tune::tests::runtime::test_client;
@@ -236,8 +234,6 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
     let field_len = field_values.len();
     let seed_bytes = i32::as_bytes(&field_values);
     let mv_field = client.create_from_slice(seed_bytes);
-    let confidence = client.empty(size_of::<f32>());
-    zero_words(&client, &confidence, 1);
 
     let pixels = (WIDTH * HEIGHT) as usize;
     let pyramid_len = pixels * SLOT_COUNT;
@@ -251,12 +247,8 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
     let pyramid_arg = unsafe { BufferArg::from_raw_parts(pyramid, pyramid_len) };
     let slots_arg = unsafe { BufferArg::from_raw_parts(neighbour_slots, NEIGHBOURS) };
     let field_arg = unsafe { BufferArg::from_raw_parts(mv_field_handle, field_len) };
-    let confidence_arg = unsafe { BufferArg::from_raw_parts(confidence, 1) };
 
     unsafe {
-        let noise = sad_floor_buffer(&client, DERIVED_SAD_FLOOR, 0.0);
-        let noise_arg = BufferArg::from_raw_parts(noise, DERIVED_WORDS as usize);
-
         let sad_placeholder = client.empty(size_of::<f32>());
         let predictions_placeholder = client.empty(size_of::<f32>());
         let sad_arg = BufferArg::from_raw_parts(sad_placeholder, 1);
@@ -269,16 +261,11 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
             pyramid_arg,
             slots_arg,
             field_arg,
-            confidence_arg,
             sad_arg,
             predictions_arg,
             CENTRE_SLOT,
             false,
             false,
-            false,
-            noise_arg,
-            DERIVED_SAD_FLOOR,
-            1.0,
             WIDTH,
             HEIGHT,
             pixels as u32,
@@ -357,9 +344,7 @@ fn run_coarse(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32
     let field_arg = unsafe { BufferArg::from_raw_parts(mv_field_handle, field_len) };
 
     unsafe {
-        let noise_placeholder = client.empty(size_of::<f32>());
         let predictions_placeholder = client.empty(size_of::<f32>());
-        let noise_arg = BufferArg::from_raw_parts(noise_placeholder, 1);
         let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
 
         mc_block_match_coarse::launch_unchecked(
@@ -369,10 +354,8 @@ fn run_coarse(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32
             pyramid_arg,
             slots_arg,
             field_arg,
-            noise_arg,
             predictions_arg,
             CENTRE_SLOT,
-            1.0,
             false,
             WIDTH,
             HEIGHT,

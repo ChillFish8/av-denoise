@@ -1,39 +1,34 @@
 use cubecl::prelude::*;
 
 use super::derive::{FoldedNoise, TABLE_INPUTS, correlation_factor, write_derived, write_offset_tables};
-use crate::noise::curve::NOISE_CURVE_BINS;
-use crate::noise::derived::DERIVED_SIGMA;
+use crate::noise::derived::{DERIVED_FLAT_CUT, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_SPECTRUM};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{
-    FOLD_CURVE_APPLIES,
     FOLD_IMMERKAER_FACTOR,
     FOLD_SIGMA_SCALE,
-    STATE_CURVE_VALID,
+    FOLD_SPECTRUM,
     STATE_LOW,
     STATE_LOW_UNBOOSTED,
     STATE_MEDIAN,
-    STATE_QUARTER_MEDIAN,
-    STATE_RATIOS,
     STATE_RHO,
     STATE_RHO_VALID,
     STATE_TEMPORAL_ONLY,
 };
 use crate::noise::history::NOISE_WINDOW_LEN;
 use crate::noise::reading::{
-    READING_CURVE_VALID,
+    READING_BANDS,
+    READING_FLAT_CUT,
     READING_IMMERKAER_LOW,
-    READING_QUARTER_MEDIAN,
-    READING_RATIOS,
     READING_RHO,
     READING_SAMPLE_VALID_BASE,
     READING_SIGMA,
     READING_SIGMA_LOW,
     READING_WORDS,
+    SPECTRUM_BANDS,
 };
 use crate::noise::spatial::RESULTS_PER_SLOT;
 use crate::noise::{NOISE_BLOCK_1D, NOISE_CHANNELS};
 
-const CURVE_BINS: u32 = NOISE_CURVE_BINS as u32;
 /// The chain fed by the boosted median reading.
 const CHAIN_MEDIAN: u32 = 0;
 /// The chain fed by the boosted lower-quartile reading.
@@ -47,43 +42,41 @@ const CHAINS: u32 = 4;
 /// `chain * NOISE_CHANNELS + channel`.
 const MEDIAN_CHAIN_WORDS: u32 = CHAINS * NOISE_CHANNELS;
 const MEDIAN_RHO: u32 = MEDIAN_CHAIN_WORDS;
-const MEDIAN_QUARTER: u32 = MEDIAN_RHO + 1;
-const MEDIAN_RATIOS: u32 = MEDIAN_QUARTER + 1;
+/// The factor of band `band` from 0 sits at `MEDIAN_BANDS + band`, band 0 being `u+v` of 1.
+const MEDIAN_BANDS: u32 = MEDIAN_RHO + 1;
 /// The shared words cube 0 keeps its medians in.
-const MEDIAN_WORDS: u32 = MEDIAN_RATIOS + CURVE_BINS;
+const MEDIAN_WORDS: u32 = MEDIAN_BANDS + SPECTRUM_BANDS;
 
 const _: () = assert!(
     NOISE_BLOCK_1D >= MEDIAN_WORDS,
     "cube 0 takes one median per thread"
 );
 
+/// The power a band's centre-to-median ratio is raised to.
+const SPECTRUM_POWER: f32 = 1.4;
+
 /// The frame qualifies with any reading.
 const GATE_ANY: u32 = 0;
 /// The frame qualifies with a sample of the channel.
 const GATE_SAMPLE: u32 = 1;
-/// The frame qualifies with a sample of the channel and a curve.
-const GATE_CURVE: u32 = 2;
 
 /// Where a window fold reads its frames from.
 #[derive(CubeType, Clone, Copy)]
 struct Window {
+    centre: u32,
     first: u32,
     last: u32,
 }
 
 /// Whether the frame in history slot `slot` passes `gate` on channel `channel`.
 ///
-/// The sample gate takes the channel's own sample. The curve gate takes the channel's sample and
-/// the frame's curve.
+/// The sample gate takes the channel's own sample.
 #[cube]
 fn passes(records: &[f32], slot: u32, gate: u32, channel: u32) -> bool {
     let base = slot * READING_WORDS;
     let has_sample = records[(base + READING_SAMPLE_VALID_BASE + channel) as usize] != 0.0f32;
-    let has_curve = records[(base + READING_CURVE_VALID) as usize] != 0.0f32;
-    let curve_passes = has_sample && has_curve;
-    let sample_passes = select(gate == GATE_SAMPLE, has_sample, curve_passes);
 
-    select(gate == GATE_ANY, true, sample_passes)
+    select(gate == GATE_ANY, true, has_sample)
 }
 
 /// The frames of `window` that pass `gate` on channel `channel`.
@@ -174,6 +167,40 @@ fn gated_median(
     }
 
     sorted_median(&mut values, count)
+}
+
+/// The threshold factor of band word `word`, 1 or more.
+///
+/// It is the ratio of the centre frame's band rms to the median over the window frames that
+/// measured the band, raised to [SPECTRUM_POWER]. A missing centre reading, a median of 0 or a
+/// ratio under 1 gives 1.
+#[cube]
+fn band_factor(records: &[f32], window: &Window, word: u32, #[comptime] capacity: u32) -> f32 {
+    let mut values = Array::<f32>::new(NOISE_WINDOW_LEN as usize);
+    let mut count = 0u32;
+    let mut frame = window.first;
+
+    while frame <= window.last {
+        let slot = frame % capacity;
+        let rms = records[(slot * READING_WORDS + word) as usize];
+
+        if rms > 0.0f32 {
+            values[count as usize] = rms;
+            count += 1u32;
+        }
+
+        frame += 1u32;
+    }
+
+    let median = sorted_median(&mut values, count);
+    let centre_slot = window.centre % capacity;
+    let centre_rms = records[(centre_slot * READING_WORDS + word) as usize];
+    let usable = centre_rms > 0.0f32 && median > 0.0f32;
+    let safe_median = select(usable, median, 1.0f32);
+    let ratio = f32::max(1.0f32, centre_rms / safe_median);
+    let factor = f32::powf(ratio, SPECTRUM_POWER);
+
+    select(usable, factor, 1.0f32)
 }
 
 /// One frame's reading for `chain` on `channel`, as the fold combines and scales it.
@@ -280,15 +307,26 @@ fn window_median_task(
         }
 
         medians[task as usize] = median;
+    } else if task == MEDIAN_RHO {
+        medians[task as usize] = gated_median(
+            records,
+            records,
+            window,
+            READING_WORDS,
+            READING_RHO,
+            GATE_SAMPLE,
+            capacity,
+        );
     } else if task < MEDIAN_WORDS {
-        let rho_word = READING_RHO;
-        let quarter_word = READING_QUARTER_MEDIAN;
-        let ratio_word = READING_RATIOS + task - MEDIAN_RATIOS;
-        let curve_word = select(task == MEDIAN_QUARTER, quarter_word, ratio_word);
-        let word = select(task == MEDIAN_RHO, rho_word, curve_word);
-        let gate = select(task == MEDIAN_RHO, GATE_SAMPLE, GATE_CURVE);
+        let band_word = READING_BANDS + task - MEDIAN_BANDS;
+        let enabled = fold_settings[FOLD_SPECTRUM as usize] != 0.0f32;
+        let mut factor = 1.0f32;
 
-        medians[task as usize] = gated_median(records, records, window, READING_WORDS, word, gate, capacity);
+        if enabled {
+            factor = band_factor(records, window, band_word, capacity);
+        }
+
+        medians[task as usize] = factor;
     }
 }
 
@@ -316,11 +354,13 @@ fn sampled_channels(
     mask
 }
 
-/// Writes the windowed chains, rho and curve into `state`, and every derived value.
+/// Writes the windowed chains and rho into `state`, and every derived value.
 ///
 /// A channel without a sampled frame takes its unboosted low chain as its sigma. Its temporal-only
 /// value is the same while another channel holds the chain, and 0 while no channel does. The rho
-/// follows channel 0's samples.
+/// follows channel 0's samples. A `scene_sigma` of 0 or more replaces channel 0's chains in every
+/// derived value, scaled by the sigma scale and floored at the sigma floor like the chains, and the
+/// derived values then take a rho of 0.
 ///
 /// Run by thread 0 of cube 0 once every median is in `medians`.
 #[cube]
@@ -333,15 +373,17 @@ fn write_window_state(
     fold_settings: &[f32],
     state: &mut [f32],
     derived: &mut [f32],
-    curve: &mut [f32],
     table_inputs: &mut Shared<[f32]>,
     sampled_mask: u32,
-    curve_present: bool,
+    scene_sigma: f32,
     #[comptime] channels: u32,
     #[comptime] table_radius: u32,
 ) {
     let rho_valid = (sampled_mask & 1u32) != 0u32;
     let any_sampled = sampled_mask != 0u32;
+    let scene_on = scene_sigma >= 0.0f32;
+    let unfloored_scene = scene_sigma * fold_settings[FOLD_SIGMA_SCALE as usize];
+    let scaled_scene = f32::max(unfloored_scene, SIGMA_FLOOR);
     let mut median_sum = 0.0f32;
     let mut low_sum = 0.0f32;
 
@@ -359,13 +401,19 @@ fn write_window_state(
         state[(STATE_LOW + 1 + channel) as usize] = low;
         state[(STATE_LOW_UNBOOSTED + 1 + channel) as usize] = unboosted;
         state[(STATE_TEMPORAL_ONLY + 1 + channel) as usize] = select(channel_sampled, temporal, fallback);
-        derived[(DERIVED_SIGMA + channel) as usize] = select(channel_sampled, temporal, unboosted);
+
+        let measured = select(channel_sampled, temporal, unboosted);
+        let replaced = scene_on && channel == 0u32;
+        derived[(DERIVED_SIGMA + channel) as usize] = select(replaced, scaled_scene, measured);
     }
 
     #[unroll]
     for channel in 0..channels {
-        let median = medians[(CHAIN_MEDIAN * NOISE_CHANNELS + channel) as usize];
-        let low = medians[(CHAIN_LOW * NOISE_CHANNELS + channel) as usize];
+        let chain_median = medians[(CHAIN_MEDIAN * NOISE_CHANNELS + channel) as usize];
+        let chain_low = medians[(CHAIN_LOW * NOISE_CHANNELS + channel) as usize];
+        let replaced = scene_on && channel == 0u32;
+        let median = select(replaced, scaled_scene, chain_median);
+        let low = select(replaced, scaled_scene, chain_low);
 
         median_sum += median * median;
         low_sum += low * low;
@@ -373,9 +421,7 @@ fn write_window_state(
 
     let temporal_flag = select(any_sampled, 1.0f32, 0.0f32);
     let rho_flag = select(rho_valid, 1.0f32, 0.0f32);
-    let curve_flag = select(curve_present, 1.0f32, 0.0f32);
     let rho = select(rho_valid, medians[MEDIAN_RHO as usize], 0.0f32);
-    let quarter_median = select(curve_present, medians[MEDIAN_QUARTER as usize], 0.0f32);
 
     state[STATE_MEDIAN as usize] = 1.0f32;
     state[STATE_LOW as usize] = 1.0f32;
@@ -383,27 +429,19 @@ fn write_window_state(
     state[STATE_TEMPORAL_ONLY as usize] = temporal_flag;
     state[STATE_RHO_VALID as usize] = rho_flag;
     state[STATE_RHO as usize] = rho;
-    state[STATE_CURVE_VALID as usize] = curve_flag;
-    state[STATE_QUARTER_MEDIAN as usize] = quarter_median;
 
-    let curve_applies = fold_settings[FOLD_CURVE_APPLIES as usize] != 0.0f32;
-    let curve_valid = curve_present && curve_applies;
+    derived[DERIVED_SIGMA_SCALE as usize] = fold_settings[FOLD_SIGMA_SCALE as usize];
+    derived[DERIVED_SPECTRUM as usize] = 1.0f32;
 
-    for bin in 0..CURVE_BINS {
-        let median_ratio = medians[(MEDIAN_RATIOS + bin) as usize];
-        let ratio = select(curve_present, median_ratio, 0.0f32);
-
-        state[(STATE_RATIOS + bin) as usize] = ratio;
-        curve[bin as usize] = select(curve_valid, ratio, 0.0f32);
+    for band in 0..SPECTRUM_BANDS {
+        derived[(DERIVED_SPECTRUM + 1 + band) as usize] = medians[(MEDIAN_BANDS + band) as usize];
     }
 
     let folded = FoldedNoise {
         sigma0: derived[DERIVED_SIGMA as usize],
-        median0: medians[(CHAIN_MEDIAN * NOISE_CHANNELS) as usize],
         median_sum,
         low_sum,
-        curve_valid,
-        rho,
+        rho: select(scene_on, 0.0f32, rho),
     };
 
     write_derived(
@@ -416,19 +454,22 @@ fn write_window_state(
     );
 }
 
-/// Folds the history frames `first..=last` into the stream state, the derived values, the current
-/// curve and the offset tables, in one launch.
+/// Folds the history frames `first..=last` around `centre` into the stream state, the derived
+/// values and the offset tables, in one launch.
 ///
 /// Stream frame `frame` sits in history slot `frame % capacity`. Each chain is the median over the
 /// window of each frame's reading, combined and scaled as one fold of that frame alone would, and
 /// floored at the sigma floor. Every frame feeds the median and low chains. Each channel's
 /// temporal-only chain takes only the frames with a sample of that channel. The rho takes only the
-/// frames with a sample of channel 0. The window holds a curve when at least half of those frames
-/// have one, and the ratios and the quarter median are then the elementwise median over them.
+/// frames with a sample of channel 0. Each DCT band's factor comes from the centre frame's band rms
+/// against the median of the frames that measured the band.
 ///
 /// Cube 0's threads each take one median between them, then thread 0 writes the state and the
-/// derived values. With a `table_radius` above 0, cube 0 then writes both offset tables. A
-/// `table_radius` of 0 leaves both table bindings untouched.
+/// derived values, along with the centre frame's flat cut. With a `table_radius` above 0, cube 0
+/// then writes both offset tables. A `table_radius` of 0 leaves both table bindings untouched.
+///
+/// A `scene_sigma` of 0 or more is the luma sigma of the scene reading, which replaces channel 0's
+/// chains in the derived values. A negative one leaves them.
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
@@ -440,11 +481,12 @@ pub fn noise_window_fold(
     fold_settings: &[f32],
     state: &mut [f32],
     derived: &mut [f32],
-    curve: &mut [f32],
     spatial_table: &mut [f32],
     pilot_table: &mut [f32],
+    centre: u32,
     first: u32,
     last: u32,
+    scene_sigma: f32,
     #[comptime] capacity: u32,
     #[comptime] channels: u32,
     #[comptime] table_radius: u32,
@@ -455,10 +497,8 @@ pub fn noise_window_fold(
 
     let mut table_inputs = Shared::<[f32]>::new_slice(TABLE_INPUTS as usize);
     let mut medians = Shared::<[f32]>::new_slice(MEDIAN_WORDS as usize);
-    let window = Window { first, last };
+    let window = Window { centre, first, last };
     let sampled = passing_frames(records, &window, GATE_SAMPLE, 0u32, capacity);
-    let curved = passing_frames(records, &window, GATE_CURVE, 0u32, capacity);
-    let curve_present = sampled > 0u32 && 2u32 * curved >= sampled;
 
     if CUBE_POS_X == 0 {
         window_median_task(
@@ -482,13 +522,16 @@ pub fn noise_window_fold(
                 fold_settings,
                 state,
                 derived,
-                curve,
                 &mut table_inputs,
                 sampled_mask,
-                curve_present,
+                scene_sigma,
                 channels,
                 table_radius,
             );
+
+            let centre_slot = centre % capacity;
+            let flat_cut = records[(centre_slot * READING_WORDS + READING_FLAT_CUT) as usize];
+            derived[DERIVED_FLAT_CUT as usize] = flat_cut;
         }
     }
 

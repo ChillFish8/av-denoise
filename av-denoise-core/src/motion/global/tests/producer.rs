@@ -11,10 +11,10 @@ use crate::engine::{
     PassSpec,
     SampleFormat,
 };
-use crate::motion::MotionCompensationMode;
+use crate::motion::global::producer::{REFIT_LEVELS, SEARCH_RADIUS};
 use crate::motion::global::{MODEL_WORDS, ModelRing, PairModelProducer};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
+use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::tune::EngineKernels;
 use crate::tune::gpu::read_f32;
 use crate::tune::tests::fixtures::{hashed_unit, noisy_field_over, upload};
@@ -160,25 +160,8 @@ fn read_slot(client: &Client, ring: &ModelRing, frame: u32) -> Fitted {
     }
 }
 
-fn default_mode() -> MotionCompensationMode {
-    MotionCompensationMode::mvtools_default()
-}
-
-/// How far an unseeded search reaches, the coarse reach plus the fine radius.
-fn search_reach(mode: MotionCompensationMode) -> u32 {
-    let MotionCompensationMode::Mvtools {
-        search_radius,
-        pyramid_levels,
-        ..
-    } = mode
-    else {
-        panic!("the mode searches");
-    };
-    let coarse_scale = 1u32 << (pyramid_levels - 1);
-    let coarse_reach = search_radius * coarse_scale;
-
-    coarse_reach + search_radius
-}
+/// How far the producer's refit match reaches unseeded, its coarse reach plus the fine radius.
+const REFIT_REACH: u32 = SEARCH_RADIUS * (1 << (REFIT_LEVELS - 1)) + SEARCH_RADIUS;
 
 /// Lattice spacings of the [texture] octaves, in pixels.
 const TEXTURE_CELLS: [f64; 2] = [4.0, 11.0];
@@ -246,10 +229,8 @@ fn render(camera: Similarity, width: u32, height: u32) -> Vec<f32> {
     frame
 }
 
-fn producer(client: &Client, mode: MotionCompensationMode) -> PairModelProducer {
-    let built = PairModelProducer::new(client, WIDTH, HEIGHT, &mode, SampleFormat::F32, RING_DEPTH);
-
-    built.expect("a searching mode builds a producer")
+fn producer(client: &Client) -> PairModelProducer {
+    PairModelProducer::new(client, WIDTH, HEIGHT, SampleFormat::F32, RING_DEPTH)
 }
 
 fn push_frame(client: &Client, producer: &mut PairModelProducer, camera: Similarity, frame: u32) {
@@ -288,18 +269,17 @@ fn assert_pan_recovered(
 #[test]
 fn a_synthetic_pan_is_recovered_frame_by_frame() {
     let client = test_client();
-    let mode = default_mode();
-    let reach = search_reach(mode);
+    let reach = REFIT_REACH;
     assert!(30 > reach, "test premise: 30 px lies past the {reach} px reach");
 
-    let mut producer = producer(&client, mode);
+    let mut producer = producer(&client);
     assert_pan_recovered(&client, &mut producer, 0, 8, 30.0, PAN_TOLERANCE);
 }
 
 #[test]
 fn a_46_px_pan_is_recovered_from_frame_0() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
 
     assert_pan_recovered(&client, &mut producer, 0, 6, 46.0, PAN_TOLERANCE);
 }
@@ -330,13 +310,13 @@ fn a_pair_fits_the_same_model_in_any_run() {
     let restart = 8u32;
     let last = 11u32;
 
-    let mut streamed = producer(&client, default_mode());
+    let mut streamed = producer(&client);
 
     for frame in 0..=last {
         push_ramp_frame(&client, &mut streamed, frame, frame);
     }
 
-    let mut restarted = producer(&client, default_mode());
+    let mut restarted = producer(&client);
 
     for frame in restart..=last {
         push_ramp_frame(&client, &mut restarted, frame, frame - restart);
@@ -355,7 +335,7 @@ fn a_pair_fits_the_same_model_in_any_run() {
 #[test]
 fn a_fractional_fast_pan_is_recovered_to_the_pixel() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
 
     assert_pan_recovered(&client, &mut producer, 0, 6, 34.7, SUBPIXEL_TOLERANCE);
 }
@@ -363,7 +343,7 @@ fn a_fractional_fast_pan_is_recovered_to_the_pixel() {
 #[test]
 fn a_fast_pan_after_a_reset_is_recovered() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
     let still = Similarity::identity();
     for frame in 0..4u32 {
         push_frame(&client, &mut producer, still, frame);
@@ -379,7 +359,7 @@ fn a_fast_pan_after_a_reset_is_recovered() {
 #[test]
 fn a_cut_from_a_still_shot_into_a_fast_pan_is_recovered() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
     let still = Similarity::identity();
     for frame in 0..3u32 {
         push_frame(&client, &mut producer, still, frame);
@@ -391,7 +371,7 @@ fn a_cut_from_a_still_shot_into_a_fast_pan_is_recovered() {
 #[test]
 fn a_synthetic_roll_is_recovered_with_one_refit() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
     let step = Similarity::roll(3.0);
 
     for frame in 0..4u32 {
@@ -411,7 +391,7 @@ fn a_synthetic_roll_is_recovered_with_one_refit() {
 #[test]
 fn the_first_frame_and_after_reset_are_identity() {
     let client = test_client();
-    let mut producer = producer(&client, default_mode());
+    let mut producer = producer(&client);
     let step = Similarity::shift(4.0, 0.0);
     let camera_at = |frame: u32| Similarity::shift(4.0 * frame as f64, 0.0);
 
@@ -469,7 +449,7 @@ fn push_scene(
 
 /// Pushes four frames of a scene and checks every pair fits no camera motion.
 fn assert_still_camera(client: &Client, sample: &impl Fn(u32, f64, f64) -> f32, label: &str) {
-    let mut producer = producer(client, default_mode());
+    let mut producer = producer(client);
 
     for frame in 0..4u32 {
         push_scene(client, &mut producer, frame, SCENE_GRAIN, sample);
@@ -491,7 +471,7 @@ fn assert_scene_pan(
     expected: Similarity,
     label: &str,
 ) {
-    let mut producer = producer(client, default_mode());
+    let mut producer = producer(client);
 
     for frame in 0..4u32 {
         push_scene(client, &mut producer, frame, grain, sample);
@@ -642,19 +622,28 @@ fn a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered() {
     assert_scene_pan(&client, 0.0, &scene, expected, "a flat wall pan");
 }
 
-fn temporal_nlmeans(motion_compensation: MotionCompensationMode, radius: u32) -> NlmeansAlgorithm {
+/// HQ nlmeans with a pinned sigma when `hq`, which follows motion, and fast nlmeans otherwise.
+fn temporal_nlmeans(hq: bool, radius: u32) -> NlmeansAlgorithm {
     let mode = if radius == 0 {
         DenoisingMode::Spacial
     } else {
         DenoisingMode::Temporal { radius }
     };
     let options = NlmeansOptions {
-        motion_compensation,
         mode,
         ..NlmeansOptions::default()
     };
 
-    NlmeansAlgorithm::Fast(options)
+    if !hq {
+        return NlmeansAlgorithm::Fast(options);
+    }
+
+    let hq_options = NlmeansHqOptions {
+        nlm: options,
+        hq: HqParams::with_sigma(4.0 / 255.0),
+    };
+
+    NlmeansAlgorithm::Hq(hq_options)
 }
 
 fn f32_geometry(width: u32, height: u32) -> Geometry {
@@ -665,6 +654,7 @@ fn f32_geometry(width: u32, height: u32) -> Geometry {
         input: SampleFormat::F32,
         output: SampleFormat::F32,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -725,7 +715,7 @@ fn drive_pan(client: &Client, engine: &mut Box<dyn Engine>, context: u32, frames
 #[test]
 fn a_chroma_only_engine_still_fits_on_luma() {
     let client = test_client();
-    let algorithm = temporal_nlmeans(default_mode(), 1);
+    let algorithm = temporal_nlmeans(true, 1);
     let spec = EngineSpec::Nlmeans {
         luma: None,
         chroma: Some(algorithm),
@@ -747,7 +737,7 @@ fn a_chroma_only_engine_still_fits_on_luma() {
 #[test]
 fn context_pushes_feed_the_producer() {
     let client = test_client();
-    let algorithm = temporal_nlmeans(default_mode(), 1);
+    let algorithm = temporal_nlmeans(true, 1);
     let spec = EngineSpec::Nlmeans {
         luma: Some(algorithm),
         chroma: None,
@@ -773,12 +763,10 @@ fn context_pushes_feed_the_producer() {
 fn the_producer_is_absent_when_no_pass_has_motion() {
     let client = test_client();
     let geometry = f32_geometry(64, 48);
-    let searching = default_mode();
-    let still = MotionCompensationMode::None;
     let cases = [
-        (temporal_nlmeans(still, 1), false),
-        (temporal_nlmeans(searching, 0), false),
-        (temporal_nlmeans(searching, 1), true),
+        (temporal_nlmeans(false, 1), false),
+        (temporal_nlmeans(true, 0), false),
+        (temporal_nlmeans(true, 1), true),
     ];
 
     for (algorithm, expected) in cases {
@@ -802,13 +790,4 @@ fn the_producer_is_absent_when_no_pass_has_motion() {
     };
     let (_engine, ring) = models_of(&client, &nl4d);
     assert!(ring.is_some(), "nl4d always tracks motion");
-}
-
-#[test]
-fn a_mode_without_a_search_builds_no_producer() {
-    let client = test_client();
-    let mode = MotionCompensationMode::None;
-    let built = PairModelProducer::new(&client, WIDTH, HEIGHT, &mode, SampleFormat::F32, RING_DEPTH);
-
-    assert!(built.is_none());
 }

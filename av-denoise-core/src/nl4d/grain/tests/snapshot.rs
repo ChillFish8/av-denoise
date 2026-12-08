@@ -22,9 +22,10 @@ use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{centre, make_client, upload_planes};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourBlocks, ColourFit, ColourGrid};
-use crate::noise::{READING_WORDS, history_capacity};
+use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS, history_capacity};
 
 pub(super) const WIDTH: u32 = 128;
 pub(super) const HEIGHT: u32 = 96;
@@ -33,12 +34,11 @@ const RADIUS: u32 = 2;
 const FRAMES: usize = 18;
 /// The frames whose fit the colour test sees as they are filtered, those a push's middle pass
 /// centres on.
-const OBSERVED_FRAMES: usize = 6;
+const OBSERVED_FRAMES: usize = FRAMES - lookahead_frames(RADIUS) as usize - 2 * RADIUS as usize;
 
-fn options(noise_map: bool) -> Nl4dOptions {
+fn options() -> Nl4dOptions {
     Nl4dOptions {
         temporal_radius: RADIUS,
-        noise_map,
         grain_data: true,
         ..Nl4dOptions::default()
     }
@@ -61,6 +61,7 @@ fn pass_geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -72,6 +73,7 @@ fn frame_geometry() -> Geometry {
         input: SampleFormat::F32,
         output: SampleFormat::F32,
         chroma_siting: ChromaSiting::Left,
+        full_range: false,
     }
 }
 
@@ -255,7 +257,7 @@ fn assert_each_frame_filled(values: &[f32], frame_len: usize, label: &str) {
 
 #[test]
 fn the_documented_frame_lengths_hold() {
-    assert_eq!(READING_WORDS, 30);
+    assert_eq!(READING_AVDS_WORDS, 11);
     assert_eq!(colour_frame_len(1), 1974);
     assert_eq!(FRAME_RECORD_LEN, 24);
     assert_eq!(CHROMA_RECORD_LEN, 6);
@@ -266,8 +268,11 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     assert!(FRAMES <= history_capacity(RADIUS) as usize);
 
     let client = make_client();
-    let params = resolve_params(&options(true), ChannelMode::Luma).expect("resolve");
+    let params = resolve_params(&options(), ChannelMode::Luma).expect("resolve");
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build");
+    let scene = denoiser.scene_mut().expect("a luma denoiser reads the scene");
+    scene.start_trace();
+
     let frames = noisy_frames(WIDTH, HEIGHT, 1, FRAMES);
     for frame in &frames {
         denoiser.push_frame(frame);
@@ -275,6 +280,13 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     }
 
     denoiser.flush(|_| {}).expect("flush");
+
+    let scene = denoiser.scene_mut().expect("a luma denoiser reads the scene");
+    let trace = scene.take_trace();
+    let mut scene_sigmas = [f32::NAN; FRAMES];
+    for fit in &trace.fits {
+        scene_sigmas[fit.centre as usize] = fit.sigma;
+    }
 
     let chunks = denoiser.drain_grain_chunks().expect("drain");
     let noise = denoiser
@@ -285,14 +297,19 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     let records = read_words(&client, history.records());
     let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
     let reading_words = READING_WORDS as usize;
+    let kept_words = READING_AVDS_WORDS as usize;
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert_eq!(frame_noise.len(), FRAMES * reading_words);
+    assert_eq!(frame_noise.len(), FRAMES * kept_words);
     for frame in 0..FRAMES {
         let slot = frame % history.capacity() as usize;
-        let recorded = &records[slot * reading_words..(slot + 1) * reading_words];
-        let kept = &frame_noise[frame * reading_words..(frame + 1) * reading_words];
-        assert_eq!(kept, recorded, "frame {frame}");
+        let recorded_start = slot * reading_words;
+        let mut recorded = records[recorded_start..recorded_start + kept_words].to_vec();
+        recorded[READING_SIGMA as usize] = scene_sigmas[frame];
+        recorded[READING_SIGMA_LOW as usize] = scene_sigmas[frame];
+
+        let kept = &frame_noise[frame * kept_words..(frame + 1) * kept_words];
+        assert_eq!(kept, recorded.as_slice(), "frame {frame}");
     }
 }
 
@@ -301,7 +318,7 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
     let client = make_client();
     let pinned = Nl4dOptions {
         sigma: Some(4.0 / 255.0),
-        ..options(true)
+        ..options()
     };
     let params = resolve_params(&pinned, ChannelMode::Luma).expect("resolve");
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build");
@@ -323,7 +340,7 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
 
 #[test]
 fn a_grain_data_run_keeps_the_colour_fit_per_frame() {
-    let mut run = ColourRun::new(options(true), ChannelMode::Luma);
+    let mut run = ColourRun::new(options(), ChannelMode::Luma);
     let chunks = run.drive();
     let frame_colour = joined(&chunks, |chunk| &chunk.frame_colour);
     let frame_len = colour_frame_len(1);
@@ -350,29 +367,13 @@ fn a_grain_data_run_keeps_the_colour_fit_per_frame() {
 }
 
 #[test]
-fn a_run_without_the_colour_model_keeps_no_colour_snapshot() {
-    let mut run = ColourRun::new(options(false), ChannelMode::Luma);
-    let chunks = run.drive();
-    let reading_words = READING_WORDS as usize;
-
-    assert_eq!(frame_count(&chunks), FRAMES);
-    for chunk in &chunks {
-        let frames = chunk.frames as usize;
-        assert!(chunk.frame_colour.is_empty());
-        assert_eq!(chunk.frame_noise.len(), frames * reading_words);
-        assert!(!chunk.frame_tables.is_empty());
-        assert!(!chunk.frame_records.is_empty());
-    }
-}
-
-#[test]
 fn a_chroma_pass_keeps_the_reading_and_both_planes_fit_per_frame() {
-    let mut run = ColourRun::new(options(true), ChannelMode::Chroma);
+    let mut run = ColourRun::new(options(), ChannelMode::Chroma);
     let chunks = run.drive();
     let frame_colour = joined(&chunks, |chunk| &chunk.frame_colour);
     let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
     let colour_len = colour_frame_len(2);
-    let reading_words = READING_WORDS as usize;
+    let reading_words = READING_AVDS_WORDS as usize;
 
     assert_eq!(colour_len, 3948);
     assert_eq!(frame_count(&chunks), FRAMES);

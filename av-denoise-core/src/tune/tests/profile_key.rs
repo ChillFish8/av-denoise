@@ -28,6 +28,7 @@ fn geometry(
         channels,
         input,
         output,
+        full_range: false,
     }
 }
 
@@ -62,6 +63,7 @@ fn frame_geometry(chroma: ChromaLayout) -> Geometry {
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

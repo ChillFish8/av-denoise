@@ -1,4 +1,4 @@
-use super::{MotionCompensationMode, PrefilterMode, prefilter};
+use super::{PrefilterMode, prefilter};
 
 /// The value patch distances are normalised against, 255 squared as in FFmpeg's nlmeans.
 ///
@@ -127,16 +127,13 @@ pub struct HqParams {
     ///
     /// `None`, the default, measures each pushed frame and smooths the result over time.
     pub sigma_override: Option<f32>,
-    /// Weights each temporal neighbour by how well it block-matches the centre frame. Defaults to
-    /// true.
+    /// Weights each temporal neighbour by how well the motion pass matched it to the centre frame.
+    /// Defaults to true.
     ///
     /// Occlusion or a change of content then collapses a neighbour's contribution rather than
-    /// blurring it in. It only has an effect when `temporal_radius` is above 0.
+    /// blurring it in. It only has an effect with motion compensation on and `temporal_radius`
+    /// above 0.
     pub temporal_confidence: bool,
-    /// A multiplier on the per-pixel mismatch threshold. Defaults to 1.0.
-    ///
-    /// Higher values let a block carry more extra SAD before its confidence starts to fall.
-    pub thsad_scale: f32,
     /// A multiplier on each channel's measured sigma before it joins the running estimate. Defaults
     /// to 1.0.
     ///
@@ -151,7 +148,6 @@ impl Default for HqParams {
             noise_floor: true,
             sigma_override: None,
             temporal_confidence: true,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }
     }
@@ -189,11 +185,9 @@ pub struct NlmParams {
     ///
     /// The averaged pixels always come from the original input.
     pub prefilter: PrefilterMode,
-    /// Whether temporal denoising follows motion between frames. Defaults to `None`.
-    ///
-    /// It only has an effect when `temporal_radius` is above 0.
-    pub motion_compensation: MotionCompensationMode,
     /// The quality-mode parameters, or `None` for the fast path.
+    ///
+    /// HQ always runs the shared motion pass, and follows its motion across a temporal window.
     pub hq: Option<HqParams>,
 }
 
@@ -207,13 +201,19 @@ impl Default for NlmParams {
             self_weight: 1.0,
             channels: ChannelMode::Luma,
             prefilter: PrefilterMode::None,
-            motion_compensation: MotionCompensationMode::None,
             hq: None,
         }
     }
 }
 
 impl NlmParams {
+    /// Whether the neighbours of a window are shifted along the motion pass's vectors.
+    ///
+    /// HQ always does, once the window holds neighbours.
+    pub(crate) fn compensates_motion(&self) -> bool {
+        self.hq.is_some() && self.temporal_radius > 0
+    }
+
     /// The FFmpeg-style strength the weighting uses.
     ///
     /// With HQ auto-strength, `strength` multiplies `sigma_eff`, so one setting follows sources of
@@ -328,17 +328,6 @@ impl NlmParams {
         }
 
         if let Some(hq) = self.hq
-            && !(hq.thsad_scale.is_finite() && hq.thsad_scale > 0.0)
-        {
-            anyhow::bail!(
-                "hq thsad_scale must be finite and greater than 0, got {}. A thsad_scale \
-                 of 0 collapses every block's confidence to zero no matter how well it \
-                 matches",
-                hq.thsad_scale,
-            );
-        }
-
-        if let Some(hq) = self.hq
             && !(hq.sigma_scale.is_finite() && (0.1..=10.0).contains(&hq.sigma_scale))
         {
             anyhow::bail!(
@@ -421,8 +410,6 @@ impl NlmParams {
                 );
             }
         }
-
-        self.motion_compensation.validate()?;
 
         Ok(())
     }

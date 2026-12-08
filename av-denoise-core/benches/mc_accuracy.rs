@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
-use av_denoise_core::{MotionCompensationMode, testing};
+use av_denoise_core::testing;
 use clap::Parser;
 use cubecl::prelude::*;
 
@@ -29,41 +29,11 @@ struct Arm {
     params: fn() -> Nl4dParams,
 }
 
-/// The default parameters with `field_lambda` at 0.5, for context against the shipped default.
-fn with_lambda_0_5() -> Nl4dParams {
-    Nl4dParams {
-        field_lambda: 0.5,
-        ..Nl4dParams::default()
-    }
-}
-
-/// The default parameters with the motion pyramid deepened to three levels.
-///
-/// It tests whether the extra level earns its added kernel launch.
-fn with_pyramid_3() -> Nl4dParams {
-    let mut params = Nl4dParams::default();
-    if let MotionCompensationMode::Mvtools { pyramid_levels, .. } = &mut params.nlm.motion_compensation {
-        *pyramid_levels = 3;
-    }
-
-    params
-}
-
 fn arms() -> Vec<Arm> {
-    vec![
-        Arm {
-            name: "baseline",
-            params: Nl4dParams::default,
-        },
-        Arm {
-            name: "lambda_0.5",
-            params: with_lambda_0_5,
-        },
-        Arm {
-            name: "pyramid_3",
-            params: with_pyramid_3,
-        },
-    ]
+    vec![Arm {
+        name: "baseline",
+        params: Nl4dParams::default,
+    }]
 }
 
 fn parse_still(spec: &str) -> Result<NamedStill, String> {
@@ -81,7 +51,6 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
 }
 
 fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
-    let refine = params.refine;
     let mut denoiser =
         Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
@@ -93,7 +62,7 @@ fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
         .motion_snapshot()
         .expect("a pass ran once the window filled");
 
-    score(clip, &snapshot, refine)
+    score(clip, &snapshot, 0)
 }
 
 fn print_kind(label: &str, kind: &KindScore) {

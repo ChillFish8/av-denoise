@@ -89,19 +89,29 @@ fn log_forwarded_colour(
     );
 }
 
+/// The y4m full range tag, without its leading `X`.
+const FULL_RANGE_TAG: &[u8] = b"COLORRANGE=FULL";
+
 /// Maps an FFmpeg colour range onto the y4m `XCOLORRANGE` tag, without its leading `X`.
 ///
 /// `1` is limited and `2` is full.
 pub fn color_range_extension(range: i32) -> Option<y4m::VendorExtensionString> {
     let tag: &[u8] = match range {
         1 => b"COLORRANGE=LIMITED",
-        2 => b"COLORRANGE=FULL",
+        2 => FULL_RANGE_TAG,
         _ => return None,
     };
 
     let value = tag.to_vec();
 
     y4m::VendorExtensionString::new(value).ok()
+}
+
+/// Whether `extensions` tag the source as full range.
+pub fn is_full_range(extensions: &[y4m::VendorExtensionString]) -> bool {
+    extensions
+        .iter()
+        .any(|extension| extension.value() == FULL_RANGE_TAG)
 }
 
 /// Opens a y4m stream.
@@ -123,6 +133,7 @@ pub fn open_y4m(reader: Box<dyn Read>) -> Result<OpenedSource, anyhow::Error> {
     let details = *decoder.get_video_details();
     let mut layout = layout_from_details(&details)?;
     layout.chroma_siting = chroma_siting;
+    layout.full_range = is_full_range(&vendor_extensions);
 
     let info = SourceInfo {
         details,
@@ -151,5 +162,6 @@ pub fn layout_from_details(details: &VideoDetails) -> Result<FrameLayout, anyhow
         subsampling,
         depth,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     })
 }

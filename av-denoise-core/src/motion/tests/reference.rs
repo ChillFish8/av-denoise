@@ -14,15 +14,14 @@ struct ReferenceBest {
 /// The per-candidate block match the production kernel must reproduce.
 ///
 /// With `model_candidate`, a second window centres on the rounded model displacement at the block
-/// centre, and wins only when its SAD plus `model_bias` is below the zero window's. An identity
-/// prediction never wins.
+/// centre, and wins only when its SAD is below the zero window's. An identity prediction never
+/// wins.
 #[cube(launch_unchecked)]
 pub(super) fn reference_block_match_coarse(
     centre: &[f32],
     neighbour: &[f32],
     mv_field: &mut [i32],
     predictions: &[f32],
-    model_bias: f32,
     #[comptime] model_candidate: bool,
     #[comptime] level_width: u32,
     #[comptime] level_height: u32,
@@ -99,7 +98,7 @@ pub(super) fn reference_block_match_coarse(
 
         let moves = reference_predicts_motion(predictions);
         let outside = reference_outside_window(model_dx, model_dy, 0i32, 0i32, search_radius);
-        if moves && outside && model_window.sad + model_bias < zero_window.sad {
+        if moves && outside && model_window.sad < zero_window.sad {
             best_dx = model_window.dx;
             best_dy = model_window.dy;
         }
@@ -146,20 +145,17 @@ pub(super) fn reference_block_match_coarse(
 /// The per-candidate block match the production kernel must reproduce.
 ///
 /// With `model_candidate`, a second window centres on the rounded model displacement at the block
-/// centre, and wins only when its SAD plus `model_bias` is below the seed window's. An identity
-/// prediction never wins.
+/// centre, and wins only when its SAD is below the seed window's. An identity prediction never
+/// wins. With `write_sad`, each block writes its winning SAD to `sad`.
 #[cube(launch_unchecked)]
 pub(super) fn reference_block_match_fine(
     centre: &[f32],
     neighbour: &[f32],
     mv_field: &mut [i32],
-    confidence: &mut [f32],
+    sad: &mut [f32],
     predictions: &[f32],
-    model_bias: f32,
     #[comptime] model_candidate: bool,
-    #[comptime] write_confidence: bool,
-    sad_noise_floor: f32,
-    thsad: f32,
+    #[comptime] write_sad: bool,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] blksize: u32,
@@ -229,7 +225,7 @@ pub(super) fn reference_block_match_fine(
 
         let moves = reference_predicts_motion(predictions);
         let outside = reference_outside_window(model_dx, model_dy, seed_dx, seed_dy, search_radius);
-        if moves && outside && model_window.sad + model_bias < seed_window.sad {
+        if moves && outside && model_window.sad < seed_window.sad {
             best_sad = model_window.sad;
             best_dx = model_window.dx;
             best_dy = model_window.dy;
@@ -243,20 +239,8 @@ pub(super) fn reference_block_match_fine(
     mv_field[mv_slot] = best_dx;
     mv_field[mv_slot + 1] = best_dy;
 
-    if write_confidence {
-        let mut excess = best_sad - sad_noise_floor;
-        if excess < 0.0f32 {
-            excess = 0.0f32;
-        }
-
-        let thsad_sq = thsad * thsad;
-        let excess_sq = excess * excess;
-        let mut confidence_val = (thsad_sq - excess_sq) / (thsad_sq + excess_sq);
-        if confidence_val < 0.0f32 {
-            confidence_val = 0.0f32;
-        }
-
-        confidence[(block_row * blocks_x + block_col) as usize] = confidence_val;
+    if write_sad {
+        sad[(block_row * blocks_x + block_col) as usize] = best_sad;
     }
 }
 

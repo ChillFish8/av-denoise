@@ -81,7 +81,8 @@ axes, so it can tell grain, which changes through time, from detail, which holds
 ## NLMeans-HQ (NLMeans High Quality)
 
 The same front end as [NL4D](#nl4d) which includes the noise measurement, motion tracking and confidence weighting
-stopping short of the collaborative filtering stage.
+stopping short of the collaborative filtering stage. Both share one GPU motion pass, which has a coarse level
+for fast moving objects. The noise level comes from a grain model fitted for each scene inside the temporal window.
 
 <details>
 <summary><b>How it works</b></summary>
@@ -117,8 +118,8 @@ on your GPU than NL4D is by default.
 
 #### Pros
 
-- Faster than NL4D whenever motion compensation is off, since it skips the grouping and transform stage entirely.
-- Works on a single image, with no temporal window at all.
+- Faster than NL4D at a small temporal window, since it skips the grouping and transform stage entirely.
+- Works without a temporal window, though it still reads the noise from the frames around each one.
 - Automatic per-frame noise measurement, so it needs no tuning to a source.
 - Cannot produce blocking or ringing, because there is no block grid and no transform to produce them. 
   Its failure mode is softness, which is far easier to live with.
@@ -128,9 +129,11 @@ on your GPU than NL4D is by default.
 
 - Significantly less detail retention than NL4D at matched strength. Averaging cannot separate faint detail from noise, 
   it can only choose what to average which is a hard limit on how effective this algorithm can be.
-- Once motion compensation is enabled the speed advantage largely disappears, at which point NL4D is better in 
-  every way.
+- It tracks motion the same way NL4D does, so at a deep temporal window the speed advantage largely disappears,
+  at which point NL4D is better in every way.
 - Still slower than regular NLMeans which does no noise measurement, confidence, etc...
+- A single image or a held frame gives it nothing to measure the noise against, so it needs a pinned noise level
+  (`--sigma`).
 
 ## NLMeans
 
@@ -210,7 +213,7 @@ so the search gets a calmer image without losing the boundaries it uses to tell 
   and small values are the point. A large one stops the filter being edge-aware at all.
 - `bilateral:3.0,0.02` is a good starting point and the one to reach for first.
 
-This is the cheaper of the two and the one we recommend for the fast variant.
+This is the cheaper of the two and the one we recommend for plain NLMeans.
 
 ##### NLM - `--prefilter nlm` / `--prefilter nlm:<strength_scale>`**
 

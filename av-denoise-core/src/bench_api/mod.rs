@@ -1,7 +1,13 @@
 //! Internal items and host helpers shared by the benches and tests. Not a stable interface.
 
+pub mod grain_autocov;
+pub mod motion_pass;
 pub mod noise_colour;
 pub mod noise_reading;
+pub mod scene;
+
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+mod tests;
 
 pub mod collab {
     pub use crate::collab::*;
@@ -31,6 +37,41 @@ pub mod motion {
 
 pub mod nl4d_kernels {
     pub use crate::nl4d::kernels::*;
+}
+
+pub mod pass_kernels {
+    pub use crate::motion::pass::kernels::{GATHER_WORDS, pass_frame_plane, pass_gather_lags};
+}
+
+pub mod scene_kernels {
+    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
+    pub use crate::noise::scene::kernels::{
+        CELL_UNITS,
+        COEFF_BETA,
+        COEFF_HUE,
+        COEFF_LUMA,
+        COEFF_SATURATION,
+        COEFF_WORDS,
+        COLOUR_UNITS,
+        MEMBER_WORDS,
+        PREDICT_UNITS,
+        STACK_MEMBERS,
+        scene_cell_colour,
+        scene_cell_readings,
+        scene_map_predict,
+    };
+
+    /// The values each block of colour means holds.
+    pub const COLOUR_MEAN_FIELDS: u32 = crate::noise::colour::COLOUR_MEAN_FIELDS;
+}
+
+pub mod scene_fit {
+    pub use crate::noise::scene::fit::{CellSample, SceneFit, fit_scene};
+
+    /// The most frames one scene window holds.
+    pub const NOISE_WINDOW_LEN: u32 = crate::noise::NOISE_WINDOW_LEN;
+    /// The most cells one frame gives a scene window.
+    pub const FRAME_SAMPLE_CELLS: usize = crate::noise::scene::window::FRAME_SAMPLE_CELLS;
 }
 
 pub mod noise_kernels {
@@ -86,15 +127,10 @@ pub const BLOCK_Y: u32 = crate::nlmeans::BLOCK_Y;
 pub const IMMERKAER_LANES: u32 = crate::noise::IMMERKAER_LANES;
 pub const NOISE_CHANNELS: u32 = crate::noise::NOISE_CHANNELS;
 pub const SAMPLE_RUN_RHO: u32 = crate::noise::SAMPLE_RUN_RHO;
-pub const SAMPLE_RUN_QUARTERS: u32 = crate::noise::SAMPLE_RUN_QUARTERS;
 pub const TAG_RHO: u32 = crate::noise::TAG_RHO;
-pub const TAG_QUARTER: u32 = crate::noise::TAG_QUARTER;
-pub const TEMPORAL_QUARTERS: u32 = crate::noise::TEMPORAL_QUARTERS;
-pub const NOISE_CURVE_BINS: usize = crate::noise::NOISE_CURVE_BINS;
 pub const DERIVED_WORDS: u32 = crate::noise::DERIVED_WORDS;
-pub const DERIVED_SAD_FLOOR: u32 = crate::noise::DERIVED_SAD_FLOOR;
-pub const DERIVED_CONFIDENCE_SAD_FLOOR: u32 = crate::noise::DERIVED_CONFIDENCE_SAD_FLOOR;
 pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
+pub const GRAIN_AUTOCOV_WORDS: u32 = crate::noise::GRAIN_AUTOCOV_WORDS;
 
 /// A readback in flight, resolving to one buffer per handle read.
 pub type ReadFuture = Pin<Box<dyn Future<Output = Result<Vec<Bytes>, ServerError>> + Send>>;

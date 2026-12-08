@@ -1,14 +1,16 @@
 mod kernels;
 
 use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::motion_pass::{
+    PassCutKind,
+    PassFineKind,
+    PassSearchLevel,
+    PassStatsKind,
+    pass_level_count,
+};
 use av_denoise_core::bench_api::noise_colour::ColourStage;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
-use av_denoise_core::bench_api::tune_sites::{
-    AccumulateCandidate,
-    CollabVariant,
-    TruemotionCandidate,
-    WindowCandidate,
-};
+use av_denoise_core::bench_api::tune_sites::{AccumulateCandidate, CollabVariant, WindowCandidate};
 use av_denoise_core::testing;
 use av_denoise_core::tune::SiteCandidate;
 use clap::Parser;
@@ -36,38 +38,33 @@ use kernels::grain::{
     GrainReducePartialsBench,
     GrainSaveVectorsBench,
 };
+use kernels::grain_autocov::GrainAutocovBench;
 use kernels::horizontal_sum::HSumBench;
 use kernels::horizontal_sum_pair::HSumPairBench;
 use kernels::ingest::{IngestBench, IngestFormat};
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
-use kernels::mc_chain_compose::ChainComposeBench;
-use kernels::mc_chroma_map::ChromaMapBench;
+use kernels::mc_chroma_map::{ChromaMapBench, ConfidenceMapBench};
 use kernels::mc_compose_models::ComposeModelsBench;
-use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
-use kernels::mc_escalate::{
-    EscalateStageBench,
-    FailingShare,
-    FlagFailuresBench,
-    GrainSearchBench,
-    MeasureFloorBench,
-    TrackedFineBench,
-};
 use kernels::mc_fit_model::{FitKernel, FitModelBench};
 use kernels::mc_warp::WarpBench;
-use kernels::mv_truemotion::MvTruemotionBench;
-use kernels::noise_gpu::{
-    ColourBench,
-    FoldBench,
-    FoldStage,
-    ReadingBench,
-    SelectBench,
-    SelectShape,
-    SelectStage,
-};
+use kernels::noise_gpu::{ColourBench, FoldBench, FoldStage, ReadingBench, SelectBench, SelectStage};
 use kernels::noise_partial::NoisePartialBench;
+use kernels::noise_spectrum::NoiseSpectrumBench;
+use kernels::pass_gather::{PassGatherBench, PassPlaneBench};
+use kernels::pass_search::{
+    PassCutBench,
+    PassDownsampleBench,
+    PassFineBench,
+    PassGuideBench,
+    PassSearchBench,
+    PassStatsBench,
+};
+use kernels::scene_cells::SceneCellsBench;
+use kernels::scene_map::{SceneColourBench, ScenePredictBench};
 use kernels::temporal_noise_stats::TemporalNoiseStatsBench;
+use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
 use kernels::zero::ZeroBench;
@@ -232,46 +229,36 @@ fn run_all(backend: &str, client: Client) {
         client: client.clone(),
     });
 
-    // `luma_fields` off as nlmeans and nl4d's chroma plane run it, and on as nl4d runs it with the
-    // noise map. The compensated rows follow a uniform pan, as a pass reading along its motion
-    // field does.
-    run(TemporalNoiseStatsBench {
-        client: client.clone(),
-        luma_fields: false,
-        compensated: false,
-    });
-    run(TemporalNoiseStatsBench {
-        client: client.clone(),
-        luma_fields: false,
-        compensated: true,
-    });
-    run(TemporalNoiseStatsBench {
-        client: client.clone(),
-        luma_fields: true,
-        compensated: false,
-    });
-    run(TemporalNoiseStatsBench {
-        client: client.clone(),
-        luma_fields: true,
-        compensated: true,
-    });
-
-    // The radix select on the luma sample batch, and its last pass on the curve batch.
-    let select_rows = [
-        (SelectStage::Pass(0), SelectShape::LumaSample),
-        (SelectStage::Pass(1), SelectShape::LumaSample),
-        (SelectStage::Resolve, SelectShape::LumaSample),
-        (SelectStage::Pass(2), SelectShape::Curve),
-    ];
-    for (stage, shape) in select_rows {
-        run(SelectBench {
+    // The rows follow a uniform pan, as a pass reading along its motion field does.
+    for chroma in [false, true] {
+        run(TemporalNoiseStatsBench {
             client: client.clone(),
-            stage,
-            shape,
+            chroma,
         });
     }
 
-    // Each launch of a slot's reading, on the luma plane with the quarter fields and on chroma.
+    run(TemporalStatsCutGateBench {
+        client: client.clone(),
+    });
+
+    run(NoiseSpectrumBench {
+        client: client.clone(),
+    });
+
+    run(GrainAutocovBench {
+        client: client.clone(),
+    });
+
+    // The radix select on the luma sample batch.
+    let select_stages = [SelectStage::Pass(0), SelectStage::Pass(1), SelectStage::Resolve];
+    for stage in select_stages {
+        run(SelectBench {
+            client: client.clone(),
+            stage,
+        });
+    }
+
+    // Each launch of a slot's reading, on the luma and chroma planes.
     let reading_stages = [
         ReadingStage::BlockDerive,
         ReadingStage::BlockAccept,
@@ -283,24 +270,8 @@ fn run_all(backend: &str, client: Client) {
                 client: client.clone(),
                 stage,
                 chroma,
-                curve: false,
             });
         }
-    }
-
-    // The luma curve's launches on a smooth gradient whose quarters fill every bin.
-    let curve_stages = [
-        ReadingStage::CurveBins,
-        ReadingStage::CurveBatch,
-        ReadingStage::SampleFinish,
-    ];
-    for stage in curve_stages {
-        run(ReadingBench {
-            client: client.clone(),
-            stage,
-            chroma: false,
-            curve: true,
-        });
     }
 
     // The stream state's launches, a window fold alone and with the offset tables, and the history
@@ -350,57 +321,22 @@ fn run_all(backend: &str, client: Client) {
                 neighbours,
                 model_candidate,
             });
-            run(BlockMatchFineBench {
-                client: client.clone(),
-                neighbours,
-                model_candidate,
-            });
-        }
-        run(McConfidenceBench {
-            client: client.clone(),
-            neighbours,
-        });
-    }
-
-    // Escalation runs at one neighbour and at four, with none, a tenth or all of the blocks failing.
-    for &neighbours in BENCH_NEIGHBOURS {
-        for search_radius in [2, 4] {
-            run(TrackedFineBench {
-                client: client.clone(),
-                neighbours,
-                search_radius,
-            });
-        }
-        run(MeasureFloorBench {
-            client: client.clone(),
-            neighbours,
-        });
-        run(FlagFailuresBench {
-            client: client.clone(),
-            neighbours,
-        });
-        for &share in FailingShare::ALL {
-            run(EscalateStageBench {
-                client: client.clone(),
-                neighbours,
-                stage_radius: 4,
-                share,
-            });
-        }
-        for adaptive in [false, true] {
-            run(GrainSearchBench {
-                client: client.clone(),
-                neighbours,
-                adaptive,
-            });
+            for write_sad in [false, true] {
+                run(BlockMatchFineBench {
+                    client: client.clone(),
+                    neighbours,
+                    model_candidate,
+                    write_sad,
+                });
+            }
         }
     }
 
-    run(ChainComposeBench {
+    run(ChromaMapBench {
         client: client.clone(),
     });
 
-    run(ChromaMapBench {
+    run(ConfidenceMapBench {
         client: client.clone(),
     });
 
@@ -412,28 +348,6 @@ fn run_all(backend: &str, client: Client) {
         run(FitModelBench {
             client: client.clone(),
             kernel,
-        });
-    }
-
-    // Each truemotion launch covers every neighbour, so every candidate runs at one neighbour and at four.
-    for &neighbours in BENCH_NEIGHBOURS {
-        for &candidate in TruemotionCandidate::ALL {
-            run(MvTruemotionBench {
-                client: client.clone(),
-                candidate,
-                neighbours,
-                static_field: false,
-            });
-        }
-    }
-
-    // Zero fields, where every candidate but the camera model's repeats.
-    for &candidate in TruemotionCandidate::ALL {
-        run(MvTruemotionBench {
-            client: client.clone(),
-            candidate,
-            neighbours: 4,
-            static_field: true,
         });
     }
 
@@ -482,7 +396,6 @@ fn run_all(backend: &str, client: Client) {
                 channels,
                 channel_name,
                 split_mv: false,
-                noise_curve: false,
                 colour: false,
                 pooled: false,
                 candidate,
@@ -510,35 +423,19 @@ fn run_all(backend: &str, client: Client) {
         channels: 1,
         channel_name: "luma",
         split_mv: false,
-        noise_curve: true,
-        colour: false,
-        pooled: false,
-        candidate: collab_baseline,
-    });
-    run(CollabFusedBench {
-        client: client.clone(),
-        channels: 1,
-        channel_name: "luma",
-        split_mv: false,
-        noise_curve: true,
         colour: false,
         pooled: true,
         candidate: collab_baseline,
     });
-
-    for &(channels, channel_name) in CHANNELS {
-        let luma = channels == 1;
-        run(CollabFusedBench {
-            client: client.clone(),
-            channels,
-            channel_name,
-            split_mv: false,
-            noise_curve: luma,
-            colour: true,
-            pooled: false,
-            candidate: collab_baseline,
-        });
-    }
+    run(CollabFusedBench {
+        client: client.clone(),
+        channels: 2,
+        channel_name: "chroma",
+        split_mv: false,
+        colour: true,
+        pooled: false,
+        candidate: collab_baseline,
+    });
 
     for &(channels, channel_name) in CHANNELS {
         run(CollabFusedBench {
@@ -546,7 +443,6 @@ fn run_all(backend: &str, client: Client) {
             channels,
             channel_name,
             split_mv: true,
-            noise_curve: false,
             colour: false,
             pooled: false,
             candidate: collab_baseline,
@@ -576,6 +472,68 @@ fn run_all(backend: &str, client: Client) {
             channel_name,
         });
     }
+
+    run(PassDownsampleBench {
+        client: client.clone(),
+    });
+    run(PassSearchBench {
+        client: client.clone(),
+        level: PassSearchLevel::Coarse,
+    });
+
+    for level_index in 0..pass_level_count() {
+        run(PassGuideBench {
+            client: client.clone(),
+            level_index,
+        });
+        run(PassSearchBench {
+            client: client.clone(),
+            level: PassSearchLevel::Level(level_index),
+        });
+    }
+
+    for kind in [PassStatsKind::Quick, PassStatsKind::Level3] {
+        run(PassStatsBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for kind in [PassCutKind::Unrelated, PassCutKind::Flags] {
+        run(PassCutBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for kind in [PassFineKind::Recalculate, PassFineKind::Subpixel] {
+        run(PassFineBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for &(channels, channel_name) in CHANNELS {
+        run(PassPlaneBench {
+            client: client.clone(),
+            channels,
+            channel_name,
+        });
+    }
+
+    run(PassGatherBench {
+        client: client.clone(),
+    });
+
+    run(SceneCellsBench {
+        client: client.clone(),
+    });
+    run(SceneColourBench {
+        client: client.clone(),
+    });
+    run(ScenePredictBench {
+        client: client.clone(),
+    });
 
     println!();
 }

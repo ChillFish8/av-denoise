@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 from vsavd import Nl4d, Nlm, NlmHQ
 
@@ -18,18 +20,18 @@ def fake():
     return FakePlugin()
 
 
-def test_nlm_selects_the_fast_variant(fake, monkeypatch):
+def test_nlm_calls_nlmeans(fake, monkeypatch):
     monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: pytest.fail("Nlm called NLMeansHQ"))
     Nlm("clip")
-    _, kwargs = fake.calls[0]
-    assert kwargs["variant"] == "fast"
+    assert len(fake.calls) == 1
 
 
-def test_nlmhq_selects_the_hq_variant(fake, monkeypatch):
-    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+def test_nlmhq_calls_nlmeanshq(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: fake)
+    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: pytest.fail("NlmHQ called NLMeans"))
     NlmHQ("clip")
-    _, kwargs = fake.calls[0]
-    assert kwargs["variant"] == "hq"
+    assert len(fake.calls) == 1
 
 
 def test_no_defaults_are_injected(fake, monkeypatch):
@@ -41,7 +43,7 @@ def test_no_defaults_are_injected(fake, monkeypatch):
     monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
     Nlm("clip")
     _, kwargs = fake.calls[0]
-    assert set(kwargs) == {"variant"}, f"unexpected arguments forwarded: {kwargs}"
+    assert kwargs == {}, f"unexpected arguments forwarded: {kwargs}"
 
 
 def test_nl4d_forwards_no_arguments_when_none_are_set(fake, monkeypatch):
@@ -66,17 +68,23 @@ def test_nl4d_forwards_per_plane_scales(fake, monkeypatch):
 
 
 def test_nlmhq_forwards_per_plane_sigma_scales(fake, monkeypatch):
-    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: fake)
     NlmHQ("clip", luma_sigma_scale=1.2, chroma_sigma_scale=0.8)
     _, kwargs = fake.calls[0]
-    assert kwargs == {"variant": "hq", "luma_sigma_scale": 1.2, "chroma_sigma_scale": 0.8}
+    assert kwargs == {"luma_sigma_scale": 1.2, "chroma_sigma_scale": 0.8}
 
 
-def test_nl4d_forwards_noise_map_as_a_bool(fake, monkeypatch):
+def test_nl4d_forwards_frame_spectrum_as_a_bool(fake, monkeypatch):
     monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
-    Nl4d("clip", noise_map=False)
+    Nl4d("clip", frame_spectrum=False)
     _, kwargs = fake.calls[0]
-    assert kwargs == {"noise_map": False}
+    assert kwargs == {"frame_spectrum": False}
+
+
+def test_nl4d_declares_frame_spectrum_as_a_keyword():
+    parameter = inspect.signature(Nl4d).parameters["frame_spectrum"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
 
 
 def test_nl4d_forwards_pooled_threshold_as_a_bool(fake, monkeypatch):

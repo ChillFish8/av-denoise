@@ -13,12 +13,11 @@ use super::helpers::{
 use crate::bench_api::HostIo;
 use crate::engine::{DevicePlane, PassEngine, PassGeometry, SampleFormat};
 use crate::error::Error;
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::{
     ChannelMode,
     DenoisingMode,
     HqParams,
-    MotionCompensationMode,
     NlmDenoiser,
     Nlmeans,
     NlmeansAlgorithm,
@@ -29,8 +28,10 @@ use crate::nlmeans::{
 
 const WIDTH: u32 = 48;
 const HEIGHT: u32 = 40;
-/// The pushes an HQ engine holds in its noise look-ahead before a frame enters its ring.
-const LOOKAHEAD: usize = LOOKAHEAD_FRAMES as usize;
+/// The frames the noise look-ahead of a measuring engine at `radius` holds.
+fn lookahead(radius: u32) -> usize {
+    lookahead_frames(radius) as usize
+}
 
 fn geometry(channels: ChannelMode) -> PassGeometry {
     PassGeometry {
@@ -39,6 +40,7 @@ fn geometry(channels: ChannelMode) -> PassGeometry {
         channels,
         input: SampleFormat::F32,
         output: SampleFormat::F32,
+        full_range: false,
     }
 }
 
@@ -362,12 +364,13 @@ fn push_context_is_allowed_again_after_a_finish_with_no_tail() {
 
 #[test]
 fn push_before_emitting_returns_outputs_pending_and_keeps_the_frame() {
-    let frames = frames(LOOKAHEAD + 1, 1);
+    let frame_count = lookahead(0) + 1;
+    let frames = frames(frame_count, 1);
     let client = make_client();
     let mut engine = build_engine(&client, 0, ChannelMode::Luma);
 
     let ready = push_until_ready(&mut engine, &client, &frames);
-    assert_eq!(ready, LOOKAHEAD + 1);
+    assert_eq!(ready, frame_count);
 
     let handles = upload_planes(&client, &frames[0], 1);
     let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
@@ -381,12 +384,13 @@ fn push_before_emitting_returns_outputs_pending_and_keeps_the_frame() {
 
 #[test]
 fn finish_while_a_frame_is_ready_returns_outputs_pending() {
-    let frames = frames(LOOKAHEAD + 1, 1);
+    let frame_count = lookahead(0) + 1;
+    let frames = frames(frame_count, 1);
     let client = make_client();
     let mut engine = build_engine(&client, 0, ChannelMode::Luma);
 
     let ready = push_until_ready(&mut engine, &client, &frames);
-    assert_eq!(ready, LOOKAHEAD + 1);
+    assert_eq!(ready, frame_count);
 
     let finished = engine.finish();
     assert!(matches!(finished, Err(Error::OutputsPending)));
@@ -447,9 +451,10 @@ fn misuse_errors_do_not_poison() {
     let wrong_count = engine.push(&[]);
     assert!(matches!(wrong_count, Err(Error::PlaneMismatch(_))));
 
-    let frames = frames(LOOKAHEAD + 1, 1);
+    let frame_count = lookahead(0) + 1;
+    let frames = frames(frame_count, 1);
     let ready = push_until_ready(&mut engine, &client, &frames);
-    assert_eq!(ready, LOOKAHEAD + 1);
+    assert_eq!(ready, frame_count);
 }
 
 #[test]
@@ -482,7 +487,8 @@ fn a_gpu_failure_poisons_until_reset() {
     let failure = engine.fail_through_guard_for_test();
     assert!(matches!(failure, Err(Error::Gpu(_))));
 
-    let frames = frames(LOOKAHEAD + 1, 1);
+    let frame_count = lookahead(0) + 1;
+    let frames = frames(frame_count, 1);
     let handles = upload_planes(&client, &frames[0], 1);
     let input = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
     let pushed = engine.push(&input);
@@ -490,17 +496,18 @@ fn a_gpu_failure_poisons_until_reset() {
 
     engine.reset();
     let ready = push_until_ready(&mut engine, &client, &frames);
-    assert_eq!(ready, LOOKAHEAD + 1);
+    assert_eq!(ready, frame_count);
 }
 
 #[test]
 fn reset_mid_stream_with_a_ready_frame_matches_a_fresh_engine() {
-    let frames = frames(6 + LOOKAHEAD, 1);
+    let frame_count = 6 + lookahead(2);
+    let frames = frames(frame_count, 1);
     let client = make_client();
     let mut engine = build_engine(&client, 2, ChannelMode::Luma);
 
     let ready = push_until_ready(&mut engine, &client, &frames);
-    assert_eq!(ready, 3 + LOOKAHEAD);
+    assert_eq!(ready, 3 + lookahead(2));
 
     engine.reset();
     let second = drive(&mut engine, &client, &frames, 1);
@@ -572,6 +579,7 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
         channels: ChannelMode::Luma,
         input: SampleFormat::U8,
         output: SampleFormat::U8,
+        full_range: false,
     };
     let f32_geometry = PassGeometry {
         input: SampleFormat::F32,
@@ -617,36 +625,6 @@ fn a_ring_past_u32_elements_is_invalid_geometry() {
     assert!(matches!(built, Err(Error::InvalidGeometry(_))));
 }
 
-/// A 32768x24576 luma frame ring of five frames fits in `u32`, but its two-level pyramid ring holds
-/// 1.25 times as many elements and does not.
-///
-/// The sigma is pinned, so no noise look-ahead ring is sized first.
-#[test]
-fn a_motion_pyramid_past_u32_elements_is_invalid_geometry() {
-    let client = make_client();
-    let oversized = PassGeometry {
-        width: 32_768,
-        height: 24_576,
-        ..geometry(ChannelMode::Luma)
-    };
-    let nlm_options = NlmeansOptions {
-        mode: DenoisingMode::Temporal { radius: 2 },
-        motion_compensation: MotionCompensationMode::mvtools_default(),
-        ..NlmeansOptions::default()
-    };
-    let hq = HqParams {
-        sigma_override: Some(4.0 / 255.0),
-        ..HqParams::default()
-    };
-    let algorithm = NlmeansAlgorithm::Hq(NlmeansHqOptions { nlm: nlm_options, hq });
-
-    let built = Nlmeans::new(&client, algorithm, oversized);
-    let Err(Error::InvalidGeometry(message)) = built else {
-        panic!("expected InvalidGeometry");
-    };
-    assert!(message.contains("pyramid"), "{message}");
-}
-
 #[test]
 fn hd_and_4k_geometries_construct() {
     let client = make_client();
@@ -669,7 +647,7 @@ fn window_span_and_held_frames_add_the_lookahead_to_the_radius() {
     let client = make_client();
     let engine = build_engine(&client, 3, ChannelMode::Luma);
     let span = engine.window_span();
-    let expected = 3 + LOOKAHEAD;
+    let expected = 3 + lookahead(3);
     assert_eq!((span.behind, span.ahead), (expected, expected));
 
     let held = engine.max_held_frames();

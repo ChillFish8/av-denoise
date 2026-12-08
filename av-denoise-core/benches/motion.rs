@@ -9,8 +9,14 @@ mod kernels;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use av_denoise_core::bench_api::motion::{DEFAULT_MAX_SEARCH_ESCALATION, PairModelProducer};
-use av_denoise_core::bench_api::tune_sites::TruemotionCandidate;
+use av_denoise_core::bench_api::motion::PairModelProducer;
+use av_denoise_core::bench_api::motion_pass::{
+    PassFineKind,
+    PassRunFixture,
+    PassSearchLevel,
+    PassStatsKind,
+    pass_level_count,
+};
 use av_denoise_core::bench_api::{
     ChannelMode,
     Device,
@@ -20,27 +26,26 @@ use av_denoise_core::bench_api::{
     start_read,
     wait_read,
 };
-use av_denoise_core::tune::SiteCandidate;
-use av_denoise_core::{
-    DevicePlane,
-    MotionCompensationMode,
-    MotionEstimation,
-    PrefilterMode,
-    SampleFormat,
-    testing,
-};
+use av_denoise_core::{DevicePlane, HqParams, PrefilterMode, SampleFormat, testing};
 use clap::Parser;
 use cubecl::prelude::*;
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
-use kernels::mc_confidence::McConfidenceBench;
 use kernels::mc_downscale::DownscaleBench;
 use kernels::mc_warp::WarpBench;
-use kernels::mv_truemotion::MvTruemotionBench;
+use kernels::pass_search::{
+    PassDownsampleBench,
+    PassFineBench,
+    PassGuideBench,
+    PassSearchBench,
+    PassStatsBench,
+};
 use kernels::{BENCH_NEIGHBOURS, CHANNELS, make_synthetic_frame, print_header, run};
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
+/// The sigma the motion-compensated rows pin, so they denoise without a noise look-ahead.
+const PINNED_SIGMA: f32 = 4.0 / 255.0;
 
 const WARMUP_PIPELINE: usize = 2;
 const ITERS_PIPELINE: usize = 200;
@@ -114,11 +119,10 @@ fn run_pipeline_bench(
     }
 }
 
-fn temporal_params(
-    radius: u32,
-    channels: ChannelMode,
-    motion_compensation: MotionCompensationMode,
-) -> NlmParams {
+/// Fast params, or HQ with a pinned sigma when `compensates`, which follows motion.
+fn temporal_params(radius: u32, channels: ChannelMode, compensates: bool) -> NlmParams {
+    let hq = compensates.then(|| HqParams::with_sigma(PINNED_SIGMA));
+
     NlmParams {
         temporal_radius: radius,
         search_radius: 2,
@@ -127,31 +131,7 @@ fn temporal_params(
         self_weight: 1.0,
         channels,
         prefilter: PrefilterMode::None,
-        motion_compensation,
-        hq: None,
-    }
-}
-
-fn mc_default() -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: DEFAULT_MAX_SEARCH_ESCALATION,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    }
-}
-
-/// [mc_default]'s block geometry with `Chained` estimation at the library's default refinement radius.
-fn mc_chained_default() -> MotionCompensationMode {
-    MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: DEFAULT_MAX_SEARCH_ESCALATION,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::chained_default(),
+        hq,
     }
 }
 
@@ -165,11 +145,11 @@ fn bench_eager(
     radius: u32,
     channels: ChannelMode,
     channel_name: &str,
-    motion_compensation: MotionCompensationMode,
+    compensates: bool,
     tag: &str,
 ) -> BenchResult {
     let channel_count = channels.count();
-    let params = temporal_params(radius, channels, motion_compensation);
+    let params = temporal_params(radius, channels, compensates);
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channel_count);
     let total_frames = 1 + 2 * params.temporal_radius as usize;
     let name = format!("denoise_temporal{tag}_1080p_{channel_name}");
@@ -199,11 +179,11 @@ fn bench_pipelined(
     radius: u32,
     channels: ChannelMode,
     channel_name: &str,
-    motion_compensation: MotionCompensationMode,
+    compensates: bool,
     tag: &str,
 ) -> BenchResult {
     let channel_count = channels.count();
-    let params = temporal_params(radius, channels, motion_compensation);
+    let params = temporal_params(radius, channels, compensates);
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channel_count);
     let total_frames = 1 + 2 * params.temporal_radius as usize;
     let name = format!("denoise_temporal_pipelined{tag}_1080p_{channel_name}");
@@ -257,16 +237,7 @@ fn panned(frame: &[f32]) -> Vec<f32> {
 ///
 /// Two frames a pan apart are pushed in turn, so every push fits a moving pair with a prior.
 fn bench_pair_model_producer(client: &Client, backend: &str) -> BenchResult {
-    let mode = mc_default();
-    let built = PairModelProducer::new(
-        client,
-        WIDTH,
-        HEIGHT,
-        &mode,
-        SampleFormat::F32,
-        PRODUCER_RING_DEPTH,
-    );
-    let mut producer = built.expect("a searching mode builds a producer");
+    let mut producer = PairModelProducer::new(client, WIDTH, HEIGHT, SampleFormat::F32, PRODUCER_RING_DEPTH);
 
     let still = make_synthetic_frame(WIDTH, HEIGHT, 1);
     let moved = panned(&still);
@@ -309,26 +280,14 @@ fn run_kernels(backend: &str, client: &Client) {
                 neighbours,
                 model_candidate,
             });
-            run(BlockMatchFineBench {
-                client: client.clone(),
-                neighbours,
-                model_candidate,
-            });
-        }
-        run(McConfidenceBench {
-            client: client.clone(),
-            neighbours,
-        });
-    }
-
-    for &neighbours in BENCH_NEIGHBOURS {
-        for &candidate in TruemotionCandidate::ALL {
-            run(MvTruemotionBench {
-                client: client.clone(),
-                candidate,
-                neighbours,
-                static_field: false,
-            });
+            for write_sad in [false, true] {
+                run(BlockMatchFineBench {
+                    client: client.clone(),
+                    neighbours,
+                    model_candidate,
+                    write_sad,
+                });
+            }
         }
     }
 
@@ -339,30 +298,74 @@ fn run_kernels(backend: &str, client: &Client) {
             channel_name,
         });
     }
+
+    run(PassDownsampleBench {
+        client: client.clone(),
+    });
+    run(PassSearchBench {
+        client: client.clone(),
+        level: PassSearchLevel::Coarse,
+    });
+
+    for level_index in 0..pass_level_count() {
+        run(PassGuideBench {
+            client: client.clone(),
+            level_index,
+        });
+        run(PassSearchBench {
+            client: client.clone(),
+            level: PassSearchLevel::Level(level_index),
+        });
+    }
+
+    for kind in [PassStatsKind::Quick, PassStatsKind::Level3] {
+        run(PassStatsBench {
+            client: client.clone(),
+            kind,
+        });
+    }
+
+    for kind in [PassFineKind::Recalculate, PassFineKind::Subpixel] {
+        run(PassFineBench {
+            client: client.clone(),
+            kind,
+        });
+    }
 }
 
 /// Prints each channel mode's four temporal-pipeline rows side by side.
 ///
-/// The rows cover with and without motion compensation, eager and pipelined, so the cost delta is
-/// visible at a glance.
+/// The rows cover fast nlmeans without motion compensation and pinned HQ with it, eager and
+/// pipelined, so the cost delta is visible at a glance.
 fn run_pipelines(backend: &str, client: &Client) {
     println!();
     println!("--- {backend}: temporal pipeline (with vs without MC) ---");
 
-    let motion_compensation = mc_default();
-    let variants: &[(MotionCompensationMode, &str)] = &[
-        (MotionCompensationMode::None, "_no_mc"),
-        (motion_compensation, "_mc"),
-    ];
+    let cases: &[(bool, &str)] = &[(false, "_no_mc"), (true, "_mc")];
     let channel_modes = [("luma", ChannelMode::Luma), ("chroma", ChannelMode::Chroma)];
 
     for &(channel_name, mode) in &channel_modes {
-        for &(variant, tag) in variants {
-            let eager = bench_eager(client, backend, TEMPORAL_RADIUS, mode, channel_name, variant, tag);
+        for &(compensates, tag) in cases {
+            let eager = bench_eager(
+                client,
+                backend,
+                TEMPORAL_RADIUS,
+                mode,
+                channel_name,
+                compensates,
+                tag,
+            );
             eager.print();
 
-            let pipelined =
-                bench_pipelined(client, backend, TEMPORAL_RADIUS, mode, channel_name, variant, tag);
+            let pipelined = bench_pipelined(
+                client,
+                backend,
+                TEMPORAL_RADIUS,
+                mode,
+                channel_name,
+                compensates,
+                tag,
+            );
             pipelined.print();
         }
     }
@@ -370,28 +373,40 @@ fn run_pipelines(backend: &str, client: &Client) {
     println!();
 }
 
-/// Direct and chained motion estimation throughput at radii 2 and 4, luma only.
+/// Motion-compensated throughput at radii 2 and 4, luma only.
 ///
 /// The cost delta lives entirely in the motion compensation path rather than per-channel weighting,
 /// so extra channels would add bench time without adding signal. Eager and pipelined rows for each
-/// radius and strategy print side by side.
-fn run_mc_estimation_comparison(backend: &str, client: &Client) {
+/// radius print side by side.
+fn run_mc_radius_comparison(backend: &str, client: &Client) {
     println!();
-    println!("--- {backend}: MC estimation comparison (direct vs chained, r2/r4) ---");
+    println!("--- {backend}: MC radius comparison (r2/r4) ---");
 
+    let compensates = true;
     for &radius in &[2u32, 4u32] {
-        let direct = mc_default();
-        let chained = mc_chained_default();
-        for (variant, label) in [(direct, "direct"), (chained, "chained")] {
-            let tag = format!("_mc_r{radius}_{label}");
+        let tag = format!("_mc_r{radius}");
 
-            let eager = bench_eager(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
-            eager.print();
+        let eager = bench_eager(
+            client,
+            backend,
+            radius,
+            ChannelMode::Luma,
+            "luma",
+            compensates,
+            &tag,
+        );
+        eager.print();
 
-            let pipelined =
-                bench_pipelined(client, backend, radius, ChannelMode::Luma, "luma", variant, &tag);
-            pipelined.print();
-        }
+        let pipelined = bench_pipelined(
+            client,
+            backend,
+            radius,
+            ChannelMode::Luma,
+            "luma",
+            compensates,
+            &tag,
+        );
+        pipelined.print();
     }
 
     println!();
@@ -406,11 +421,42 @@ fn run_producer(backend: &str, client: &Client) {
     result.print();
 }
 
+/// The shared motion pass per centre frame at radius 2, two frames a pan apart in turn.
+///
+/// Each centre blurs one new frame, measures one new adjacent pair, runs every lag and flags cuts.
+fn bench_pass_run(client: &Client, backend: &str) -> BenchResult {
+    let still = make_synthetic_frame(WIDTH, HEIGHT, 1);
+    let moved = panned(&still);
+    let frames = [still.as_slice(), moved.as_slice()];
+    let built = PassRunFixture::new(client, WIDTH, HEIGHT, &frames);
+    let mut fixture = built.expect("the motion pass builds");
+
+    run_pipeline_bench(
+        "pass_run/1080p/radius2",
+        backend,
+        client,
+        WARMUP_PIPELINE,
+        ITERS_PIPELINE,
+        || {
+            fixture.launch(client).unwrap();
+        },
+    )
+}
+
+fn run_pass(backend: &str, client: &Client) {
+    println!();
+    println!("--- {backend}: shared motion pass ---");
+
+    let result = bench_pass_run(client, backend);
+    result.print();
+}
+
 fn run_all(backend: &str, client: &Client) {
     run_kernels(backend, client);
     run_producer(backend, client);
+    run_pass(backend, client);
     run_pipelines(backend, client);
-    run_mc_estimation_comparison(backend, client);
+    run_mc_radius_comparison(backend, client);
 }
 
 #[derive(clap::Parser, Debug)]

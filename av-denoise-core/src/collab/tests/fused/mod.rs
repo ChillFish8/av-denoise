@@ -1,10 +1,12 @@
 mod behaviour;
+mod cell_map;
 mod channel_sigma;
 mod colour;
 mod corpus;
-mod noise_curve;
+mod grain_distance;
 mod pooled;
 mod recorded;
+mod spectrum;
 mod variants;
 mod walks;
 
@@ -12,7 +14,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::helpers::{make_client, make_unique_frame, noisy_flat_field};
-use crate::collab::geometry::{fused_cubes_x, ref_count, ref_pos, refs_along};
+use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, ref_pos, refs_along};
 use crate::collab::kernels::aggregate::{
     WEIGHT_GAIN,
     cross_frame_accum_scale,
@@ -24,8 +26,8 @@ use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::nlmeans::ChannelMode;
-use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, NOISE_CURVE_BINS};
+use crate::noise::tests::{CollabNoise, collab_scaled_buffer, collab_spectrum_buffer};
+use crate::noise::{DERIVED_WORDS, DerivedValues, GRAIN_AUTOCOV_WORDS, SPECTRUM_FACTORS};
 use crate::tune::SiteCandidate;
 
 /// The spatial search radius most runs use.
@@ -40,11 +42,11 @@ const SPATIAL_RADIUS: u32 = 4;
 /// for.
 const K_MAX: u32 = 8;
 
-/// Motion-block side length.
-const BLKSIZE: u32 = 16;
+/// Motion-block side length, the motion pass's fine block.
+const BLKSIZE: u32 = 8;
 
-/// Motion-block stride, equal to `PATCH_SIZE` so a block boundary lines up with a patch boundary.
-const BLK_STEP: u32 = 8;
+/// Motion-block stride, the motion pass's fine step.
+const BLK_STEP: u32 = 4;
 
 /// The noise level the filter shrinks against.
 ///
@@ -78,7 +80,6 @@ pub(super) struct Setup {
     pub(super) centre_slot: u32,
     pub(super) c_min: f32,
     pub(super) radius: u32,
-    pub(super) refine: u32,
     pub(super) spatial_radius: u32,
     pub(super) mv_stride: u32,
     pub(super) conf_stride: u32,
@@ -101,8 +102,6 @@ pub(super) struct Setup {
     pub(super) profile_override: Option<[f32; 8]>,
     /// The aggregation window's beta. `0.0` is uniform aggregation.
     pub(super) kaiser_beta: f32,
-    /// The frame's noise curve. `None` launches with `curve_valid = 0` and a zeroed buffer.
-    pub(super) noise_curve: Option<[f32; NOISE_CURVE_BINS]>,
     /// The pooled threshold's ratio to lambda. `None` launches the plain per-coefficient test.
     pub(super) pooled: Option<f32>,
     /// The channels the ring interleaves per pixel.
@@ -111,6 +110,24 @@ pub(super) struct Setup {
     pub(super) f16_search: bool,
     /// The colour gains the thresholds scale by. `None` launches with the gains off.
     pub(super) colour: Option<SetupColour>,
+    /// The derived buffer's band factors. `None` launches with every factor at 1.
+    pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
+    /// The derived buffer's flat cut. `None` launches with a cut of 0, so no band takes its factor.
+    pub(super) flat_cut: Option<f32>,
+    /// The cell map the luma threshold reads. `None` launches with no value in any cell.
+    pub(super) cell_map: Option<SetupCellMap>,
+    /// The grain autocovariance the luma centre search corrects by. `None` launches with grain
+    /// matching off.
+    pub(super) grain_autocov: Option<Vec<f32>>,
+}
+
+/// The cell map inputs one launch reads.
+#[derive(Clone)]
+pub(super) struct SetupCellMap {
+    /// One value per 8x8 cell in 8-bit codes, row-major.
+    pub(super) cells: Vec<f32>,
+    /// The sigma scale the derived buffer holds.
+    pub(super) sigma_scale: f32,
 }
 
 /// The colour gain inputs one launch reads.
@@ -140,7 +157,6 @@ impl Setup {
             centre_slot: 0,
             c_min: 0.0,
             radius: 0,
-            refine: 0,
             spatial_radius: SPATIAL_RADIUS,
             mv_stride: 2,
             conf_stride: 1,
@@ -155,11 +171,14 @@ impl Setup {
             rho: 0.0,
             profile_override: None,
             kaiser_beta: 0.0,
-            noise_curve: None,
             pooled: None,
             channel_mode: ChannelMode::Luma,
             f16_search: false,
             colour: None,
+            spectrum: None,
+            flat_cut: None,
+            cell_map: None,
+            grain_autocov: None,
         }
     }
 
@@ -335,6 +354,19 @@ pub(super) fn assert_matches_recorded(label: &str, got: &Aggregated, want: &Dige
     }
 }
 
+pub(super) fn assert_identical(label: &str, got: &Aggregated, want: &Aggregated) {
+    assert_eq!(
+        got.group_weight, want.group_weight,
+        "{label}: group weights differ"
+    );
+    assert_eq!(got.accum, want.accum, "{label}: accumulated values differ");
+    assert_eq!(got.wsum, want.wsum, "{label}: weight sums differ");
+    assert!(
+        want.group_weight.iter().any(|weight| *weight > 0.0),
+        "{label}: nothing aggregated, so agreeing proves nothing",
+    );
+}
+
 /// The device-side buffers one launch needs.
 pub(super) struct Buffers {
     client: Client,
@@ -344,13 +376,15 @@ pub(super) struct Buffers {
     confidence: Handle,
     neighbour_slots: Handle,
     noise: Handle,
-    curve: Handle,
     colour_gains: Handle,
     colour_gains_len: usize,
     colour_means: Handle,
     colour_means_len: usize,
+    noise_map: Handle,
+    noise_map_len: usize,
     dct_profile: Handle,
     kaiser: Handle,
+    grain_autocov: Handle,
     accum: Handle,
     wsum: Handle,
     group_weight: Handle,
@@ -382,10 +416,15 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let noise_values = CollabNoise {
         sigma: &sigma,
         weight_scale: scale,
-        curve_valid: setup.noise_curve.is_some(),
     };
-    let noise = collab_noise_buffer(&client, noise_values);
-    let curve = setup.noise_curve.unwrap_or([0.0f32; NOISE_CURVE_BINS]);
+    let unit_spectrum = DerivedValues::default().spectrum;
+    let spectrum = setup.spectrum.unwrap_or(unit_spectrum);
+    let flat_cut = setup.flat_cut.unwrap_or(0.0);
+    let sigma_scale = setup.cell_map.as_ref().map(|map| map.sigma_scale);
+    let noise = match sigma_scale {
+        Some(sigma_scale) => collab_scaled_buffer(&client, noise_values, &spectrum, flat_cut, sigma_scale),
+        None => collab_spectrum_buffer(&client, noise_values, &spectrum, flat_cut),
+    };
 
     let kaiser = kaiser_window(setup.kaiser_beta);
     // Zeroed here rather than by `collab_zero_accum`, since the scatter is the only writer in these runs.
@@ -396,7 +435,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let mv_bytes = i32::as_bytes(&setup.mv_field);
     let conf_bytes = f32::as_bytes(&setup.confidence);
     let slots_bytes = u32::as_bytes(&setup.neighbour_slots);
-    let curve_bytes = f32::as_bytes(&curve);
     let profile_bytes = f32::as_bytes(&profile);
     let kaiser_bytes = f32::as_bytes(&kaiser);
     let accum_bytes = i32::as_bytes(&zeroed_accum);
@@ -405,7 +443,6 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let mv_field = client.create_from_slice(mv_bytes);
     let confidence = client.create_from_slice(conf_bytes);
     let neighbour_slots = client.create_from_slice(slots_bytes);
-    let curve = client.create_from_slice(curve_bytes);
     let dct_profile = client.create_from_slice(profile_bytes);
     let kaiser = client.create_from_slice(kaiser_bytes);
     let accum = client.create_from_slice(accum_bytes);
@@ -435,6 +472,24 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
     let colour_gains = client.create_from_slice(colour_gains_bytes);
     let colour_means = client.create_from_slice(colour_means_bytes);
 
+    let map_len = cell_map_len(setup.width, setup.height);
+    let nan_cells = vec![f32::NAN; map_len];
+    let cells = setup.cell_map.as_ref().map_or(&nan_cells, |map| &map.cells);
+    assert_eq!(cells.len(), map_len, "one value per cell");
+    let cell_bytes = f32::as_bytes(cells);
+    let noise_map = client.create_from_slice(cell_bytes);
+
+    // With grain matching off the kernel never reads the table, so zeros stand in.
+    let zero_table = vec![0.0f32; GRAIN_AUTOCOV_WORDS as usize];
+    let table = setup.grain_autocov.as_ref().unwrap_or(&zero_table);
+    assert_eq!(
+        table.len(),
+        GRAIN_AUTOCOV_WORDS as usize,
+        "one value per lag pair"
+    );
+    let table_bytes = f32::as_bytes(table);
+    let grain_autocov = client.create_from_slice(table_bytes);
+
     Buffers {
         ring,
         search_ring,
@@ -442,13 +497,15 @@ pub(super) fn buffers(setup: &Setup) -> Buffers {
         confidence,
         neighbour_slots,
         noise,
-        curve,
         colour_gains,
         colour_gains_len: colour_gains_host.len(),
         colour_means,
         colour_means_len: colour_means_host.len(),
+        noise_map,
+        noise_map_len: map_len,
         dct_profile,
         kaiser,
+        grain_autocov,
         accum,
         wsum,
         group_weight,
@@ -536,6 +593,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
     let pooled_ratio = setup.pooled.unwrap_or(0.0);
     let colour_scale = setup.colour.as_ref().map_or(0.0, |colour| colour.scale);
     let colour_on = u32::from(setup.colour.is_some());
+    let grain_matching = setup.grain_autocov.is_some();
 
     unsafe {
         let ring_scalar = BufferArg::from_raw_parts(handles.ring.clone(), setup.ring.len());
@@ -551,11 +609,12 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             BufferArg::from_raw_parts(handles.confidence.clone(), setup.confidence.len()),
             BufferArg::from_raw_parts(handles.neighbour_slots.clone(), setup.neighbour_slots.len()),
             BufferArg::from_raw_parts(handles.noise.clone(), DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(handles.curve.clone(), NOISE_CURVE_BINS),
             BufferArg::from_raw_parts(handles.colour_gains.clone(), handles.colour_gains_len),
             BufferArg::from_raw_parts(handles.colour_means.clone(), handles.colour_means_len),
+            BufferArg::from_raw_parts(handles.noise_map.clone(), handles.noise_map_len),
             BufferArg::from_raw_parts(handles.dct_profile.clone(), 8),
             BufferArg::from_raw_parts(handles.kaiser.clone(), PATCH_SIZE as usize),
+            BufferArg::from_raw_parts(handles.grain_autocov.clone(), GRAIN_AUTOCOV_WORDS as usize),
             BufferArg::from_raw_parts(handles.accum.clone(), handles.accum_len),
             BufferArg::from_raw_parts(handles.wsum.clone(), handles.wsum_len),
             BufferArg::from_raw_parts(handles.group_weight.clone(), handles.refs),
@@ -568,7 +627,6 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             setup.f16_search,
             setup.radius,
             grid_frame_count,
-            setup.refine,
             setup.mv_stride,
             setup.conf_stride,
             BLK_STEP,
@@ -583,6 +641,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             handles.refs_x,
             pooled_ratio,
             setup.pooled.is_some(),
+            grain_matching,
             variant,
         );
     }
@@ -593,7 +652,7 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
 ///
 /// The ring is frame-major, so one [unique_frame] over a `2 * radius + 1` times taller image gives
 /// content no two 8x8 windows share, across frames as well as within one. The confidences run from
-/// below `c_min` to 1.0, so some blocks skip their whole window and the rest are searched.
+/// below `c_min` to 1.0, so some blocks give no member and the rest do.
 pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
     let frames = 2 * radius + 1;
     let blocks_x = width.div_ceil(BLK_STEP);
@@ -606,8 +665,8 @@ pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
     for t in 0..(2 * radius) {
         for block in 0..conf_stride {
             let mv_index = (t * mv_stride + block * 2) as usize;
-            // A spread of shifts in both signs, some pushing the refine window off the frame so the
-            // clip matters.
+            // A spread of shifts in both signs, some pushing a member off the frame so the clamp
+            // matters.
             mv_field[mv_index] = (block % 11) as i32 - 5 + t as i32;
             mv_field[mv_index + 1] = 4 - (block % 9) as i32 - t as i32;
             confidence[(t * conf_stride + block) as usize] = ((block * 7 + t * 3) % 11) as f32 / 10.0;
@@ -634,7 +693,6 @@ pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
         centre_slot,
         c_min: 0.5,
         radius,
-        refine: 2,
         mv_stride,
         conf_stride,
         blocks_x,
@@ -661,8 +719,7 @@ pub(super) fn chroma_cross_frame_setup(width: u32, height: u32, radius: u32) -> 
 ///
 /// An exact copy scores distance zero, which every other candidate loses to. At radius 1 the group
 /// is four volumes of two frames, and each volume's second frame is neighbour 0, which wins every
-/// tie. `refine = 0` narrows each neighbour to that one predicted position, so a volume has nothing
-/// else to pick.
+/// tie. Each neighbour offers only that predicted position, so a volume has nothing else to pick.
 pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> Setup {
     let frame = unique_frame(width, height);
     let mut ring = Vec::with_capacity(frame.len() * 3);
@@ -683,7 +740,6 @@ pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> 
         neighbour_slots: vec![0u32, 2u32],
         centre_slot: 1,
         radius: 1,
-        refine: 0,
         mv_stride,
         conf_stride,
         blocks_x,
@@ -696,7 +752,7 @@ pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> 
 ///
 /// The jitter differs per neighbour and per pixel, so which three of the four neighbours a volume
 /// keeps varies from group to group, and across a frame every neighbour is kept somewhere. The
-/// motion field is zero and `refine` is 0, so each neighbour offers exactly one position.
+/// motion field is zero, so each neighbour offers exactly one position.
 pub(super) fn five_frame_ring_with_jittered_copies(width: u32, height: u32) -> Setup {
     let radius = 2u32;
     let frame = unique_frame(width, height);
@@ -732,7 +788,6 @@ pub(super) fn five_frame_ring_with_jittered_copies(width: u32, height: u32) -> S
         neighbour_slots: vec![0u32, 1, 3, 4],
         centre_slot: radius,
         radius,
-        refine: 0,
         mv_stride,
         conf_stride,
         blocks_x,

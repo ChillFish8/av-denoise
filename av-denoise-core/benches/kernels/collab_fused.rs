@@ -1,13 +1,14 @@
 use std::marker::PhantomData;
 
-use av_denoise_core::bench_api::collab::geometry::{ref_count, refs_along};
+use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count, refs_along};
 use av_denoise_core::bench_api::collab::kernels::aggregate::{
     cross_frame_accum_scale,
     kaiser_window,
     weight_scale,
 };
 use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
-use av_denoise_core::bench_api::collab::{grid_frames, needs_warp_uniform_search};
+use av_denoise_core::bench_api::collab::{grid_frames, nan_cell_map, needs_warp_uniform_search};
+use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
 use av_denoise_core::bench_api::noise_colour::{colour_gain_words, colour_mean_words};
 use av_denoise_core::bench_api::tune_sites::{
     CollabInputs,
@@ -17,7 +18,7 @@ use av_denoise_core::bench_api::tune_sites::{
     CollabValues,
     CollabVariant,
 };
-use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS, NOISE_CURVE_BINS};
+use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS};
 use av_denoise_core::tune::{DeviceLimits, SiteCandidate, VariantSite, fit_candidates};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -32,7 +33,6 @@ use super::nl4d_geometry::{
     N_FRAMES,
     NEIGHBOUR_SLOTS,
     RADIUS,
-    REFINE,
     SIGMA,
     SPATIAL_RADIUS,
     conf_stride,
@@ -46,24 +46,16 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channel
 /// cube carries eight reference patches of eight lanes each, so the grid is an eighth as wide along
 /// x as the reference count.
 ///
-/// Confidence is uniformly 1.0, so no neighbour block is gated and every candidate runs the full
-/// patch comparison. Gating a block skips its comparisons entirely, so this measures the worst case
-/// and a bench that gates freely would report a time well under the real one.
+/// Confidence is uniformly 1.0, so every neighbour gives each volume a member.
 ///
-/// `split_mv` picks one of two motion fields that bracket the real cost of the covering-block
-/// search. `false` gives a zeroed field. Every block covering a patch then predicts the same
-/// position, the duplicate check drops three of the four rectangles and no extra pixel comparison
-/// runs, so that arm measures the duplicate check on its own. `true` gives each block a vector from
-/// its own grid parity, eight pixels apart, which is further than the refine window is wide. The
-/// four rectangles are then disjoint, nothing deduplicates and the neighbour search scores four
-/// times the positions. That arm is the worst case, and a real motion field lands between the two.
+/// `split_mv` picks one of two motion fields. `false` gives a zeroed field, so every member lands
+/// on its anchor. `true` gives each block a vector from its own grid parity, eight pixels apart, so
+/// neighbouring anchors' members scatter across the frame.
 pub struct CollabFusedBench {
     pub client: Client,
     pub channels: u32,
     pub channel_name: &'static str,
     pub split_mv: bool,
-    /// Launches with a stepped noise curve and the curve flag set.
-    pub noise_curve: bool,
     /// Launches with the colour gains on, over hashed gain tables and block means.
     pub colour: bool,
     /// Launches with the pooled threshold on.
@@ -88,7 +80,6 @@ pub fn fitted_variants(client: &Client, channels: u32, channel_name: &'static st
         channels,
         channel_name,
         split_mv: false,
-        noise_curve: false,
         colour: false,
         pooled: false,
         candidate: CollabVariant::BASELINE,
@@ -103,13 +94,6 @@ pub fn fitted_variants(client: &Client, channels: u32, channel_name: &'static st
 
 /// The luma pool ratio at the default lambda. The kernel's cost does not depend on its value.
 const POOL_RATIO: f32 = 2.2 / 3.78;
-
-/// A curve that doubles the luma threshold in the darker half and halves it in the brighter one.
-fn stepped_curve() -> [f32; NOISE_CURVE_BINS] {
-    let mut curve = [2.0f32; NOISE_CURVE_BINS];
-    curve[NOISE_CURVE_BINS / 2..].fill(0.5);
-    curve
-}
 
 /// `count` hashed values spread between `-spread` and `spread`.
 fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
@@ -127,10 +111,6 @@ fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
 }
 
 /// How far apart two neighbouring blocks' vectors sit in the split field, in pixels.
-///
-/// `REFINE` is the rectangle's half-width, so two rectangles stay disjoint once their centres are
-/// more than `2 * REFINE` apart. Eight clears that with room and keeps every predicted position
-/// well inside a 1080p frame.
 const SPLIT_MV_SPACING: i32 = 8;
 
 #[derive(Clone)]
@@ -146,16 +126,18 @@ pub struct CollabFusedInput {
     ///
     /// The bench measures the kernel's own cost, and a taper changes none of the work it does.
     pub kaiser: Handle,
+    /// A grain autocovariance at `SIGMA` that halves with each lag step, read only by luma.
+    pub grain_autocov: Handle,
     pub accum: Handle,
     pub wsum: Handle,
     pub group_weight: Handle,
     pub ring_len: usize,
-    /// The noise curve, all zeros unless the arm runs one.
-    pub noise_curve: Handle,
     /// One hashed log gain table per channel.
     pub colour_gains: Handle,
     /// Hashed block means over the frame.
     pub colour_means: Handle,
+    /// A noise map with no value in any cell.
+    pub noise_map: Handle,
 }
 
 impl CollabFusedBench {
@@ -187,13 +169,15 @@ impl CollabFusedBench {
             neighbour_slots: args.neighbour_slots.clone(),
             neighbour_slots_len: NEIGHBOUR_SLOTS.len(),
             noise: args.noise.clone(),
-            noise_curve: args.noise_curve.clone(),
             colour_gains: args.colour_gains.clone(),
             colour_gains_len: colour_gain_words(self.channels),
             colour_means: args.colour_means.clone(),
             colour_means_len: colour_mean_words(WIDTH, HEIGHT),
+            noise_map: args.noise_map.clone(),
+            noise_map_len: cell_map_len(WIDTH, HEIGHT),
             dct_profile: args.dct_profile.clone(),
             kaiser: args.kaiser.clone(),
+            grain_autocov: args.grain_autocov.clone(),
         };
         let values = CollabValues {
             centre_slot: CENTRE_SLOT,
@@ -209,7 +193,6 @@ impl CollabFusedBench {
             f16_search: false,
             radius: RADIUS,
             grid_frames: frames_per_volume,
-            refine: REFINE,
             mv_stride: neighbour_mv_stride,
             conf_stride: neighbour_conf_stride,
             blk_step: BLK_STEP,
@@ -224,6 +207,7 @@ impl CollabFusedBench {
             refs_x,
             refs_y,
             pooled: self.pooled,
+            grain_matching: self.channels == 1,
             uniform_walk_only,
         };
         let outputs = CollabOutputs {
@@ -293,7 +277,6 @@ impl Benchmark for CollabFusedBench {
         let derived = DerivedValues {
             sigma,
             weight_scale: group_weight_scale,
-            curve_valid: self.noise_curve,
             ..DerivedValues::default()
         };
         let noise_words = derived.to_words();
@@ -305,6 +288,9 @@ impl Benchmark for CollabFusedBench {
         let kaiser_host = kaiser_window(0.0);
         let kaiser_bytes = f32::as_bytes(&kaiser_host);
         let kaiser = self.client.create_from_slice(kaiser_bytes);
+        let grain_host = decaying_grain_table(SIGMA);
+        let grain_bytes = f32::as_bytes(&grain_host);
+        let grain_autocov = self.client.create_from_slice(grain_bytes);
 
         // One accumulator region per ring slot, the same shape `Nl4dDenoiser` allocates, so the
         // scatter crosses the same address range it does in the pipeline.
@@ -313,13 +299,6 @@ impl Benchmark for CollabFusedBench {
         let wsum = self.client.empty(wsum_len * size_of::<i32>());
         let refs = ref_count(WIDTH, HEIGHT);
         let group_weight = self.client.empty(refs * size_of::<f32>());
-        let curve_host = if self.noise_curve {
-            stepped_curve()
-        } else {
-            [0.0f32; NOISE_CURVE_BINS]
-        };
-        let curve_bytes = f32::as_bytes(&curve_host);
-        let noise_curve = self.client.create_from_slice(curve_bytes);
 
         let gains_host = hashed_values(colour_gain_words(self.channels), 0.5);
         let gains_bytes = f32::as_bytes(&gains_host);
@@ -327,6 +306,7 @@ impl Benchmark for CollabFusedBench {
         let means_host = hashed_values(colour_mean_words(WIDTH, HEIGHT), 100.0);
         let means_bytes = f32::as_bytes(&means_host);
         let colour_means = self.client.create_from_slice(means_bytes);
+        let noise_map = nan_cell_map(&self.client, WIDTH, HEIGHT);
 
         CollabFusedInput {
             ring,
@@ -336,13 +316,14 @@ impl Benchmark for CollabFusedBench {
             noise,
             dct_profile,
             kaiser,
+            grain_autocov,
             accum,
             wsum,
             group_weight,
             ring_len: ring_data.len(),
-            noise_curve,
             colour_gains,
             colour_means,
+            noise_map,
         }
     }
 
@@ -357,12 +338,11 @@ impl Benchmark for CollabFusedBench {
 
     fn name(&self) -> String {
         let field = if self.split_mv { "_split_mv" } else { "" };
-        let curve = if self.noise_curve { "_noise_curve" } else { "" };
         let colour = if self.colour { "_colour" } else { "" };
         let pool = if self.pooled { "_pooled" } else { "" };
 
         format!(
-            "{}/{}/1080p_{}{field}{curve}{colour}{pool}",
+            "{}/{}/1080p_{}{field}{colour}{pool}",
             CollabVariant::SITE,
             self.candidate.name(),
             self.channel_name,

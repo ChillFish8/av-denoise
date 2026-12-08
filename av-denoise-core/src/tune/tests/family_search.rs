@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::decide::ScriptedSampler;
 use super::probe::{ProbeCandidate, ProbeSite};
 use super::runtime::test_client;
-use crate::tune::sites::{Centre, CollabVariant, NeighbourWalk, Walk};
+use crate::tune::sites::{Centre, CollabVariant, Walk};
 use crate::tune::{
     Basis,
     DecideLimits,
@@ -612,9 +612,8 @@ fn the_build_up_never_compiles_a_candidate_it_does_not_reach() {
     assert_eq!(searched.sampler.served(r2c1), 0);
 }
 
-/// Batching costs 5% alone and gains 6% with the tiled centre, and the sliding neighbour walk gains
-/// 3%. So the build-up moves twice, then times 4 groups on top and stops, since 4 groups gains only
-/// 0.5%.
+/// Batching costs 5% alone and gains 6% with the tiled centre. So the build-up moves once, then
+/// times 4 groups on top and stops, since 4 groups gains only 0.5%.
 fn collab_micros(variant: CollabVariant) -> u64 {
     let centre: f64 = match variant.centre {
         Centre::Global => 1.0,
@@ -635,11 +634,7 @@ fn collab_micros(variant: CollabVariant) -> u64 {
         Walk::Clipped => 1.0,
         Walk::Uniform => 1.1,
     };
-    let neighbour = match variant.neighbour {
-        NeighbourWalk::Rows => 1.0,
-        NeighbourWalk::Sliding => 0.97,
-    };
-    let scale = centre * batched * groups * walk * neighbour;
+    let scale = centre * batched * groups * walk;
 
     (10_000.0 * scale).round() as u64
 }
@@ -654,7 +649,6 @@ fn the_build_up_finds_a_three_dimension_collab_winner() {
     let pick = CollabVariant {
         centre: Centre::Tiled,
         batched: true,
-        neighbour: NeighbourWalk::Sliding,
         ..CollabVariant::BASELINE
     };
     let regrouped = CollabVariant { groups: 4, ..pick };
@@ -671,9 +665,9 @@ fn the_build_up_finds_a_three_dimension_collab_winner() {
 
     assert_eq!(allowed[0], CollabVariant::BASELINE);
     assert_eq!(fastest.index, regrouped_index);
-    assert_eq!(candidates[pick_index].step, Some(SearchStep::BuildUp(2)));
-    assert_eq!(candidates[regrouped_index].step, Some(SearchStep::BuildUp(3)));
-    assert_eq!(searched.compiled_all().len(), 21);
+    assert_eq!(candidates[pick_index].step, Some(SearchStep::BuildUp(1)));
+    assert_eq!(candidates[regrouped_index].step, Some(SearchStep::BuildUp(2)));
+    assert_eq!(searched.compiled_all().len(), 14);
 }
 
 #[test]

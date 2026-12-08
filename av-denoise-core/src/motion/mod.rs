@@ -1,34 +1,26 @@
-mod analyse;
-mod chain;
+mod block_match;
 mod chroma_map;
 mod compensate;
-mod confidence;
 mod context;
-mod escalate;
 mod global;
 pub(crate) mod kernels;
 mod luma_ring;
+pub(crate) mod pass;
 mod pyramid;
-mod search;
-pub(crate) mod truemotion;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use self::analyse::{
-    Escalation,
-    MatchTargets,
-    confidence_byte_offset,
-    escalation_state_len,
-    mv_field_byte_offset,
-    run_analyse,
-    run_seeded_refine,
+pub(crate) use self::block_match::{MatchTargets, run_block_search, run_seeded_refine};
+pub(crate) use self::chroma_map::{
+    ConfidencePlanes,
+    FieldLayout,
+    Subsampling,
+    map_luma_confidence,
+    map_luma_fields,
 };
-pub(crate) use self::chain::{neighbour_idx_for_k, pair_byte_offset, run_pair_analyse, zero_pair_slot};
-pub(crate) use self::chroma_map::{FieldLayout, Subsampling, map_luma_fields};
 pub(crate) use self::compensate::run_compensate;
-pub(crate) use self::confidence::{THSAD_PIXEL, run_confidence, sad_noise_floor, thsad};
-pub(crate) use self::context::{MotionCtx, pair_ring_slot_count};
+pub(crate) use self::context::{MotionCtx, confidence_byte_offset, neighbour_idx_for_k};
 pub use self::global::{
     AFFINE_WORDS,
     FIT_BAND_WORDS,
@@ -53,24 +45,7 @@ pub use self::global::{
 };
 pub(crate) use self::global::{SharedMotion, producer_buffer_sizes};
 pub(crate) use self::luma_ring::{LumaMotionRing, RingRole};
-pub(crate) use self::pyramid::{
-    level_dims,
-    pyramid_pixels_per_frame,
-    pyramid_slot_pixels,
-    run_pyramid_build,
-};
-pub use self::search::{
-    CHAINED_RADIUS_THRESHOLD,
-    DEFAULT_BLKSIZE,
-    DEFAULT_MAX_SEARCH_ESCALATION,
-    DEFAULT_OVERLAP,
-    DEFAULT_PYRAMID_LEVELS,
-    DEFAULT_REFINE_RADIUS,
-    DEFAULT_SEARCH_RADIUS,
-    MAX_BLKSIZE,
-    MAX_PYRAMID_LEVELS,
-    MAX_SEARCH_RADIUS,
-    MotionCompensationMode,
-    MotionEstimation,
-    MotionSearch,
-};
+pub use self::pyramid::MAX_PYRAMID_LEVELS;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::pyramid::{level_dims, pyramid_slot_pixels};
+pub(crate) use self::pyramid::{pyramid_pixels_per_frame, run_pyramid_build};

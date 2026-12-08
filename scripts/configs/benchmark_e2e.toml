@@ -47,7 +47,7 @@
 #                              (s=1, p=7, r=15), the external speed baseline.
 #                              1080p only, see the note above the 4K group
 #   avd_nlmeans_ffmpeg_match   our NLMeans set to those same defaults
-#   avd_nlmeans_base           our NLMeans on `--preset base`
+#   avd_nlmeans_hq_base        our NLMeans-HQ on `--preset base`
 #   avd_nl4d_base              our NL4D on `--preset base`
 #   avd_vs_nl4d_base           our three denoisers reached through the
 #   avd_vs_nlmhq_base          VapourSynth plugin instead of the CLI, so what
@@ -57,10 +57,8 @@
 #   vbm3dvk2_normal/fast/lc    the same V-BM3D settings through bm3dvk2 on
 #                              Vulkan instead of HIP or CUDA
 #
-# `avd_vs_nlmhq_base` is the plugin's counterpart to `avd_nlmeans_base`, since
-# the CLI's `base` preset resolves `nlmeans` to the `hq` variant.
-# `avd_vs_nlm_base` runs the `fast` variant that no CLI arm here covers at
-# `base`.
+# `avd_vs_nlmhq_base` is the plugin's counterpart to `avd_nlmeans_hq_base`.
+# `avd_vs_nlm_base` runs plain NLMeans at `base`, which `nlmeans` without flags also does.
 #
 # The bm3dvk2 arms run from `scripts/vs-r81`, a uv project of their own.
 # bm3dvk2 needs VapourSynth R81, which no longer loads the API 3 plugins
@@ -100,9 +98,9 @@ input = "data/benchmark-samples/bench-sample-1080p.mkv"
   """
 
   [[groups.variants]]
-  name = "avd_nlmeans_base"
+  name = "avd_nlmeans_hq_base"
   command = """
-  ./target/release/av-denoise -A vulkan nlmeans --workers 2 --input {{input}} > /dev/null
+  ./target/release/av-denoise -A vulkan nlmeans-hq --workers 2 --input {{input}} > /dev/null
   """
 
   [[groups.variants]]
@@ -194,9 +192,9 @@ input = "data/benchmark-samples/bench-sample-4k-10-bit.mkv"
   """
 
   [[groups.variants]]
-  name = "avd_nlmeans_base"
+  name = "avd_nlmeans_hq_base"
   command = """
-  ./target/release/av-denoise -A vulkan nlmeans --workers 2 --input {{input}} > /dev/null
+  ./target/release/av-denoise -A vulkan nlmeans-hq --workers 2 --input {{input}} > /dev/null
   """
 
   [[groups.variants]]

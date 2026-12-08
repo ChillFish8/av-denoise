@@ -150,6 +150,7 @@ fn scene_clip_layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -179,8 +180,8 @@ fn the_cli_frame_budget_covers_the_lookahead() {
     let layout = scene_clip_layout();
     let held_frames = options.max_held_frames(layout);
 
-    // Twice the radius, plus the 8 frames the noise look-ahead holds.
-    assert_eq!(held_frames, 12);
+    // Twice the radius, plus the 8 frames and the radius the noise look-ahead holds.
+    assert_eq!(held_frames, 14);
 
     let clip = multi_scene_clip(10);
     let err = run_over_with(&options, clip, 1, 1, false).expect_err("one byte affords no frames");

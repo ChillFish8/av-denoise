@@ -16,10 +16,8 @@ _All_ algorithms are temporal aware and have inbuilt motion compensation kernels
 VapourSynth's API restricts how av-denoise can operate and as a result, can produce a worse
 denoising experience compared to the CLI or direct Rust library usage.
 
-The plugin smooths the noise estimate over the stream's history, like the CLI. A render from the start
-is consistent. Frames after a seek, or after a burst of requests wider than twice the thread count, can
-differ slightly for a while. In tests the drift lasted 20 or more frames after a seek. Unlike the CLI,
-the plugin does not reset the estimate at scene cuts.
+The plugin fits the noise level from a grain model for each scene inside the temporal window. A seek
+gives the same frames as a render from the start.
 
 
 ## Table of contents
@@ -84,11 +82,10 @@ clean.set_output()
 |-------------------|-----------------|-------------------------|------------------------|
 | `lambda_ht_scale` | float           | `--lambda-ht-scale`     | yes, the main dial     |
 | `sigma_scale`     | float           | `--sigma-scale`         | yes                    |
-| `preset`          | string          | `--preset`              | no, `base` or `slow`   |
-| `refine`          | int             | `--refine`              | yes                    |
+| `preset`          | string          | `--preset`              | no, `base` only        |
 | `spatial_radius`  | int             | `--spatial-radius`      | yes, the speed dial    |
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
-| `noise_map`       | bool            | `--no-noise-map`        | situational, see below |
+| `frame_spectrum`  | bool            | `--no-frame-spectrum`   | situational, see below |
 | `channel_mode`    | string          | channel-mode flags      | situational            |
 | `device`          | string          | `--device`              | situational            |
 | `accelerators`    | list of strings | `-A`, `--accelerators`  | situational            |
@@ -103,18 +100,16 @@ rendered comparisons).
 centre-frame search covers `(2 * radius + 1)^2` positions, so it dominates the work.
 Dropping it is the fastest way to speed a run up.
 
-`refine` is the half-width of the window searched around each neighbour frame's
-motion-predicted position. Raise it when motion tracking lands close but not exact.
-
-`noise_map` scales the luma threshold by how noisy each brightness level is, filtering noisy
-levels harder and clean ones more lightly. It is on by default, and `noise_map=False` turns it off.
+`frame_spectrum` raises the luma threshold per frequency band on frames whose grain is stronger
+than their neighbours', which evens out grain that pulses from frame to frame. It is on by default,
+and `frame_spectrum=False` turns it off.
 
 `sigma_scale` keeps the per-scene noise measurement and nudges it, which is almost
 always what you actually want.
 
 ## [NlmHQ (NLMeans-HQ)](https://github.com/ChillFish8/av-denoise/blob/HEAD/docs/CHOOSING_AN_ALGORITHM.md#nlmeans-hq-nlmeans-high-quality)
 
-`NlmHQ` is the high-quality NLMeans variant, wrapping `avd.NLMeans` with `variant="hq"`.
+`NlmHQ` is the high-quality NLMeans, wrapping `avd.NLMeansHQ`.
 It runs a per-scene noise estimator and reads its result into `sigma_scale` rather than
 leaving noise level to a hand-set `strength`. Use it over `Nlm` when you want the
 estimator to pick the noise level for you.
@@ -132,8 +127,7 @@ clean.set_output()
 | Parameter             | Type            | CLI equivalent          | Recommended            |
 |-----------------------|-----------------|-------------------------|------------------------|
 | `preset`              | string          | `--preset`              | yes                    |
-| `motion_compensation` | bool            | `--motion-compensation` | yes                    |
-| `sigma_scale`         | float           | `--hq-sigma-scale`      | yes, the main dial     |
+| `sigma_scale`         | float           | `--sigma-scale`         | yes, the main dial     |
 | `chroma_strength`     | float           | `--chroma-strength`     | yes                    |
 | `channel_mode`        | string          | channel-mode flags      | situational            |
 | `strength`            | float           | `--strength`            | situational, see below |
@@ -147,7 +141,7 @@ Correcting `sigma_scale` instead is the right move.
 
 ## [Nlm (NLMeans)](https://github.com/ChillFish8/av-denoise/blob/HEAD/docs/CHOOSING_AN_ALGORITHM.md#nlmeans)
 
-`Nlm` is the fast NLMeans variant, wrapping `avd.NLMeans` with `variant="fast"`. It has no
+`Nlm` is the plain NLMeans, wrapping `avd.NLMeans`. It has no
 noise estimator, so it runs quickly and expects you to set `strength` yourself. Reach for
 it when speed matters more than squeezing out the last bit of noise.
 
@@ -164,7 +158,6 @@ clean.set_output()
 | Parameter             | Type            | CLI equivalent          | Recommended |
 |-----------------------|-----------------|-------------------------|-------------|
 | `preset`              | string          | `--preset`              | yes         |
-| `motion_compensation` | bool            | `--motion-compensation` | yes         |
 | `chroma_strength`     | float           | `--chroma-strength`     | yes         |
 | `channel_mode`        | string          | channel-mode flags      | situational |
 | `strength`            | float           | `--strength`            | yes         |
@@ -180,9 +173,7 @@ clean.set_output()
 `preset` is the main quality-versus-speed dial for `Nlm` and `NlmHQ`. It takes one of five values,
 from fastest to slowest and best-quality: `veryfast`, `fast`, `base`, `slow`, `veryslow`.
 Each preset resolves every unset numeric and string parameter to a value tuned for that speed tier.
-`Nl4d` runs `base` and `slow`, and any other preset raises `vs.Error`. `slow` widens the search
-for motion blocks whose match fails, up to radius 8, and runs slower. `Nlm` and
-`NlmHQ` do the same at `slow` and `veryslow` when `motion_compensation=True`.
+`Nl4d` runs only `base`, and any other preset raises `vs.Error`.
 
 Any parameter you set explicitly overrides what the preset would have chosen for it,
 other fields still fall back to the preset's values. This lets you take a preset as a

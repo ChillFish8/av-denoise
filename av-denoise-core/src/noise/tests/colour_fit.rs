@@ -3,7 +3,6 @@ use std::f64::consts::{LN_2, PI, TAU};
 use cubecl::prelude::*;
 
 use super::records::{BlockSpec, frame_records, hashed_unit};
-use crate::noise::NOISE_CURVE_BINS;
 use crate::noise::colour::{
     COLOUR_BRIGHTNESS_BINS,
     COLOUR_CELL_CB_SUM,
@@ -26,7 +25,6 @@ use crate::noise::colour::{
     COLOUR_FIT_PULL,
     COLOUR_FIT_RIDGE,
     COLOUR_GAIN_BLOCK_RAMP,
-    COLOUR_GAIN_NEUTRAL_RAMP,
     COLOUR_HISTOGRAM_BINS,
     COLOUR_HISTOGRAM_LOG_MIN,
     COLOUR_HISTOGRAM_LOG_STEP,
@@ -39,9 +37,8 @@ use crate::noise::colour::{
     ColourCells,
     ColourFit,
 };
-use crate::noise::derived::DerivedValues;
 use crate::noise::history::{WindowBounds, history_capacity};
-use crate::noise::kernels::colour_gain;
+use crate::noise::kernels::colour_table_value;
 use crate::noise::temporal::temporal_stats_blocks;
 use crate::tune::gpu::{bind, read_f32};
 use crate::tune::tests::runtime::test_client;
@@ -139,15 +136,8 @@ struct FitRun {
 }
 
 impl FitRun {
-    /// Pools `blocks` into a fresh window, frame by frame, and fits it against the brightness curve
-    /// `ratios`, which counts with `curve_valid`.
-    fn new(
-        planes: u32,
-        luma: bool,
-        blocks: &[FitBlock],
-        ratios: [f32; NOISE_CURVE_BINS],
-        curve_valid: bool,
-    ) -> Self {
+    /// Pools `blocks` into a fresh window, frame by frame, and fits it.
+    fn new(planes: u32, luma: bool, blocks: &[FitBlock]) -> Self {
         let client = test_client();
         let cells = ColourCells::new(&client, planes, luma, history_capacity(1));
         let fit = ColourFit::new(&client, planes, luma);
@@ -156,7 +146,7 @@ impl FitRun {
         assert!(frames.len() <= WINDOW_FRAMES, "the blocks fit one window");
 
         for (frame, frame_blocks) in frames.iter().enumerate() {
-            pool_frame(&client, &cells, planes, frame_blocks, frame as u32);
+            pool_frame(&client, &cells, planes, frame_blocks, frame as u32, EIGHT_BIT);
         }
 
         let newest = frames.len() as u32 - 1;
@@ -164,17 +154,8 @@ impl FitRun {
         let bounds = WindowBounds::around(centre, newest);
         cells.queue_window(&client, bounds);
 
-        let ratio_bytes = f32::as_bytes(&ratios);
-        let curve = client.create_from_slice(ratio_bytes);
-        let derived_values = DerivedValues {
-            curve_valid,
-            ..DerivedValues::default()
-        };
-        let derived_words = derived_values.to_words();
-        let derived_bytes = f32::as_bytes(&derived_words);
-        let derived = client.create_from_slice(derived_bytes);
         let window = cells.window();
-        fit.queue(&client, window, &curve, &derived);
+        fit.queue(&client, window);
 
         Self {
             client,
@@ -225,6 +206,15 @@ impl FitRun {
     }
 }
 
+/// The gain the log-gain table that starts at word `base` of `table` gives a patch of mean luma
+/// `luma` and chroma `cb` and `cr`, centred on 0, all on the 8-bit scale.
+#[cube]
+fn colour_gain(table: &[f32], base: u32, luma: f32, cb: f32, cr: f32) -> f32 {
+    let log_gain = colour_table_value(table, base, luma, cb, cr);
+
+    f32::exp(log_gain)
+}
+
 /// Reads `table`'s gain at each query colour through [colour_gain].
 #[cube(launch_unchecked)]
 fn colour_gain_probe(table: &[f32], queries: &[f32], gains: &mut [f32], base: u32, #[comptime] count: u32) {
@@ -241,7 +231,14 @@ fn colour_gain_probe(table: &[f32], queries: &[f32], gains: &mut [f32], base: u3
 }
 
 /// Pools one frame of `blocks` as stream frame `frame`, padded to a full frame.
-fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBlock], frame: u32) {
+fn pool_frame(
+    client: &Client,
+    cells: &ColourCells,
+    planes: u32,
+    blocks: &[FitBlock],
+    frame: u32,
+    grain_scale: f32,
+) {
     let height = (FRAME_BLOCKS as u32 / 64) * 16;
     let (blocks_x, blocks_y) = temporal_stats_blocks(FRAME_WIDTH, height);
     let frame_len = (blocks_x * blocks_y) as usize;
@@ -252,8 +249,8 @@ fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBl
     let specs: Vec<BlockSpec> = padded
         .iter()
         .map(|block| {
-            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / EIGHT_BIT, 0.0);
-            spec.sigma[1] = block.grain[1] / EIGHT_BIT;
+            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / grain_scale, 0.0);
+            spec.sigma[1] = block.grain[1] / grain_scale;
             spec
         })
         .collect();
@@ -273,7 +270,7 @@ fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBl
         means: &means_handle,
         width: FRAME_WIDTH,
         height,
-        grain_scale: EIGHT_BIT,
+        grain_scale,
     };
 
     cells.queue_frame(client, &input, frame);
@@ -694,13 +691,7 @@ fn histogram_of(window: &[f32], record: usize) -> Vec<f64> {
 }
 
 /// Every plane's log grain table and log gain table, from the window's sums.
-fn host_reference(
-    window: &[f32],
-    planes: usize,
-    luma: bool,
-    ratios: [f32; NOISE_CURVE_BINS],
-    curve_valid: bool,
-) -> (Vec<f64>, Vec<f64>) {
+fn host_reference(window: &[f32], planes: usize, luma: bool) -> (Vec<f64>, Vec<f64>) {
     let cells = planes * CELLS;
     let open = vec![f64::from(f32::MAX); cells];
     let first_levels = host_levels(window, &open, cells, luma);
@@ -735,18 +726,10 @@ fn host_reference(
         let model = host_model(window, &second_levels, plane, luma);
         let table = model.table;
         let populated = model.populated;
-        let shifts: Vec<f64> = ratios
-            .iter()
-            .map(|&ratio| {
-                let usable = luma && curve_valid && ratio > 0.0;
-                if usable { -f64::from(ratio).ln() } else { 0.0 }
-            })
-            .collect();
 
-        let histograms: Vec<(Vec<f64>, f64)> = if luma {
-            (0..COLOUR_BRIGHTNESS_BINS as usize)
-                .map(|bin| (histogram_of(window, planes * CELLS + bin), shifts[bin]))
-                .collect()
+        // A luma fit has no gains, so its normaliser leaves every gain at 0.
+        let normaliser = if luma {
+            None
         } else {
             let mut merged = vec![0.0; COLOUR_HISTOGRAM_BINS as usize];
             for cell in 0..CELLS {
@@ -755,25 +738,15 @@ fn host_reference(
                     *total += count;
                 }
             }
-            vec![(merged, 0.0)]
+            host_median(&[(merged, 0.0)])
         };
-        let normaliser = host_median(&histograms);
 
-        // The gains ramp in with the plane's kept blocks, and luma's also with its neutral blocks.
+        // The gains ramp in with the plane's kept blocks.
         let block_ramp = f64::from(COLOUR_GAIN_BLOCK_RAMP);
-        let neutral_ramp = f64::from(COLOUR_GAIN_NEUTRAL_RAMP);
-        let mut ramp = model.blocks / (model.blocks + block_ramp);
-        if luma {
-            let neutral: f64 = histograms.iter().map(|(bins, _)| bins.iter().sum::<f64>()).sum();
-            ramp *= neutral / (neutral + neutral_ramp);
-        }
+        let ramp = model.blocks / (model.blocks + block_ramp);
 
-        for (cell, &log_grain) in table.iter().enumerate() {
+        for &log_grain in &table {
             let log_gain = match (populated, normaliser) {
-                (true, Some(normaliser)) if luma => {
-                    let brightness = cell / PER_BRIGHTNESS;
-                    log_grain - normaliser + shifts[brightness]
-                },
                 (true, Some(normaliser)) => {
                     let min = f64::from(COLOUR_CHROMA_GAIN_MIN).ln();
                     let max = f64::from(COLOUR_CHROMA_GAIN_MAX).ln();
@@ -875,15 +848,6 @@ fn planted_factor(_brightness: usize, cb: f32, cr: f32) -> f32 {
     if planted(cb, cr) { 3.0 } else { 1.0 }
 }
 
-fn flat_curve() -> [f32; NOISE_CURVE_BINS] {
-    [1.0; NOISE_CURVE_BINS]
-}
-
-/// A curve that rises from 0.7 to 1.4 with brightness.
-fn rising_curve() -> [f32; NOISE_CURVE_BINS] {
-    std::array::from_fn(|bin| 0.7 + 0.7 * bin as f32 / (NOISE_CURVE_BINS - 1) as f32)
-}
-
 fn populated_cells(window: &[f32], plane: usize) -> Vec<usize> {
     let words = COLOUR_CELL_WORDS as usize;
     (0..CELLS)
@@ -906,15 +870,11 @@ fn gpu_fit_matches_the_host_reference() {
         [cb_grain, cr_grain]
     });
 
-    let cases = [
-        (1u32, true, &luma_scene, rising_curve(), true),
-        (1u32, true, &luma_scene, rising_curve(), false),
-        (2u32, false, &chroma_scene, flat_curve(), false),
-    ];
-    for (planes, luma, scene, ratios, curve_valid) in cases {
-        let run = FitRun::new(planes, luma, scene, ratios, curve_valid);
+    let cases = [(1u32, true, &luma_scene), (2u32, false, &chroma_scene)];
+    for (planes, luma, scene) in cases {
+        let run = FitRun::new(planes, luma, scene);
         let window = run.window();
-        let (tables, gains) = host_reference(&window, planes as usize, luma, ratios, curve_valid);
+        let (tables, gains) = host_reference(&window, planes as usize, luma);
         let gpu_tables = run.table();
         let gpu_gains = run.gains();
 
@@ -958,50 +918,29 @@ fn gpu_fit_matches_the_host_reference() {
 }
 
 #[test]
-fn the_fit_recovers_a_planted_colour_field() {
+fn a_luma_fit_writes_no_gains() {
     let scene = cell_scene(220, 5, 2..14, planted_factor);
-    let run = FitRun::new(1, true, &scene, flat_curve(), true);
+    let run = FitRun::new(1, true, &scene);
     let window = run.window();
+    let table = run.table();
     let gains = run.gains();
 
     let cells = populated_cells(&window, 0);
     assert!(cells.len() >= 100, "the scene populates {} cells", cells.len());
 
-    // The scene is small next to a real window, so the ramp keeps a visible share of each gain.
-    let words = COLOUR_CELL_WORDS as usize;
-    let count_of = |record: usize| f64::from(window[record * words + COLOUR_CELL_COUNT as usize]);
-    let blocks: f64 = (0..CELLS).map(count_of).sum();
-    let neutral: f64 = (CELLS..CELLS + COLOUR_BRIGHTNESS_BINS as usize)
-        .map(count_of)
-        .sum();
-    let block_share = blocks / (blocks + f64::from(COLOUR_GAIN_BLOCK_RAMP));
-    let neutral_share = neutral / (neutral + f64::from(COLOUR_GAIN_NEUTRAL_RAMP));
-    let ramp = block_share * neutral_share;
-    // The dead zone holds every coloured cell that much short of its planted level.
-    let tolerance = 0.07 + f64::from(COLOUR_FIT_LUMA_DEAD_ZONE);
+    let fitted = cells.iter().any(|&cell| table[cell] != 0.0);
+    assert!(fitted, "the luma table holds no grain");
 
-    for cell in cells {
-        let centre = host_centre(cell);
-        let planted_gain: f64 = if planted(centre[1] as f32, centre[2] as f32) {
-            3.0
-        } else {
-            1.0
-        };
-        let expected = (ramp * planted_gain.ln()).exp();
-        let gain = f64::from(gains[cell]).exp();
-        let gap = (gain.ln() - expected.ln()).abs();
-        assert!(
-            gap <= tolerance,
-            "cell {cell} at {centre:?} has gain {gain}, planted {expected}"
-        );
+    for (cell, &log_gain) in gains.iter().enumerate() {
+        assert_eq!(log_gain, 0.0, "luma cell {cell} has log gain {log_gain}");
     }
 }
 
 #[test]
 fn a_field_without_colour_effect_gives_gains_near_one() {
     let scene = cell_scene(300, 37, 2..14, |_, _, _| 1.0);
-    let luma_run = FitRun::new(1, true, &scene, flat_curve(), true);
-    let chroma_run = FitRun::new(2, false, &scene, flat_curve(), false);
+    let luma_run = FitRun::new(1, true, &scene);
+    let chroma_run = FitRun::new(2, false, &scene);
 
     for (run, planes) in [(&luma_run, 1usize), (&chroma_run, 2)] {
         let window = run.window();
@@ -1031,8 +970,8 @@ fn a_field_without_colour_effect_gives_gains_near_one() {
 #[test]
 fn a_thin_scene_gives_gains_near_one() {
     let scene = cell_scene(5, 9, 2..14, planted_factor);
-    let luma_run = FitRun::new(1, true, &scene, flat_curve(), true);
-    let chroma_run = FitRun::new(2, false, &scene, flat_curve(), false);
+    let luma_run = FitRun::new(1, true, &scene);
+    let chroma_run = FitRun::new(2, false, &scene);
 
     for run in [&luma_run, &chroma_run] {
         let gains = run.gains();
@@ -1046,59 +985,13 @@ fn a_thin_scene_gives_gains_near_one() {
 }
 
 #[test]
-fn a_scene_with_one_or_two_brightness_bins_keeps_gains_near_one_elsewhere() {
-    // Grain rises between bins 7 and 8, and the curve follows it and holds flat past them.
-    let scene = cell_scene(
-        300,
-        61,
-        7..9,
-        |brightness, _, _| {
-            if brightness == 7 { 0.9 } else { 1.1 }
-        },
-    );
-    let ratios: [f32; NOISE_CURVE_BINS] = std::array::from_fn(|bin| if bin < 8 { 0.9 } else { 1.1 });
-    let run = FitRun::new(1, true, &scene, ratios, true);
-    let gains = run.gains();
-
-    let far_bins = (0..5).chain(11..COLOUR_BRIGHTNESS_BINS as usize);
-    for brightness in far_bins {
-        for ring in 0..PER_BRIGHTNESS {
-            let cell = brightness * PER_BRIGHTNESS + ring;
-            let log_gain = gains[cell];
-            let within = log_gain.abs() <= COLOUR_FIT_LUMA_DEAD_ZONE;
-            assert!(within, "far cell {cell} has log gain {log_gain}");
-        }
-    }
-}
-
-#[test]
-fn a_single_neutral_block_barely_moves_the_luma_gains() {
-    let mut scene = cell_scene(220, 71, 2..14, planted_factor);
-    scene.retain(|block| block.cb.hypot(block.cr) >= 8.0);
-
-    let neutral = FitBlock::in_cell(8, 0, 0, 0.0, [2.0, 1.2]);
-    scene.push(neutral);
-
-    let run = FitRun::new(1, true, &scene, flat_curve(), true);
-    let gains = run.gains();
-
-    // One neutral block keeps 1/257 of each log gain, and the planted gains are about log 3.
-    for (cell, &log_gain) in gains.iter().enumerate() {
-        assert!(log_gain.abs() <= 0.01, "cell {cell} has log gain {log_gain}");
-    }
-
-    let moved = gains.iter().any(|&log_gain| log_gain != 0.0);
-    assert!(moved, "the luma gains ramp in rather than switch off");
-}
-
-#[test]
 fn chroma_gains_preserve_the_plane_average() {
     let scene = random_scene(60_000, 53, |luma, cb, cr| {
         let cb_grain = 1.0 + 1.5 * (cb.max(0.0) / 40.0) + luma / 300.0;
         let cr_grain = 0.7 + 1.2 * ((-cr).max(0.0) / 40.0);
         [cb_grain, cr_grain]
     });
-    let run = FitRun::new(2, false, &scene, flat_curve(), false);
+    let run = FitRun::new(2, false, &scene);
     let gains = run.gains();
 
     // Dividing every block's grain by its gain keeps the plane's median grain.

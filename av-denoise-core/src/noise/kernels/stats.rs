@@ -3,21 +3,7 @@ use cubecl::prelude::*;
 use crate::engine::kernels::read_line;
 use crate::noise::spatial::IMMERKAER_LANES;
 use crate::noise::temporal::{temporal_stats_record_len, texture_lane};
-use crate::noise::{
-    BLOCK_MOVED_LANE,
-    BLOCK_TEXTURE_LANE,
-    COMPENSATION_GAIN_MAX,
-    QUARTER_FLATNESS,
-    QUARTER_LUMA_MAX,
-    QUARTER_LUMA_MIN,
-    QUARTER_LUMA_SUM,
-    QUARTER_SUM_D,
-    QUARTER_SUM_D2,
-    TEMPORAL_QUARTER_BASE,
-    TEMPORAL_QUARTER_FIELDS,
-    TEMPORAL_QUARTERS,
-    UNMEASURED_FLATNESS,
-};
+use crate::noise::{BLOCK_MOVED_LANE, BLOCK_TEXTURE_LANE, COMPENSATION_GAIN_MAX};
 
 // nlm_noise_reduce keeps one named accumulator per lane.
 const _: () = assert!(IMMERKAER_LANES == 2);
@@ -153,40 +139,27 @@ pub fn nlm_noise_reduce(
 /// than two such cells writes 0. Then `moved`, 1.0 when the block followed a non-zero motion
 /// vector, else 0.0.
 ///
-/// Each record also carries six channel-0 fields per 8x8 quarter, in top-left, top-right,
-/// bottom-left, bottom-right order.
-///
-/// - `sum_d` and `sum_d2` of the residual.
-/// - `luma_sum`, `luma_min` and `luma_max` of the new frame.
-/// - `flatness`, the mean squared neighbour difference of a 4x4 grid of 2x2 cells over the mean of
-///   both frames. A quarter smaller than 8x8 writes
-///   [UNMEASURED_FLATNESS](crate::noise::UNMEASURED_FLATNESS).
-///
-/// With `luma_fields` off, every quarter lane is written as 0 and the quarter work is skipped.
-/// `block` must be 16, because the quarter reductions assume 8x8 quarters and 64-slot segments.
+/// `block` must be 16, because the cell textures assume a 4x4 grid of 4x4-pixel cells.
 ///
 /// # Motion
 ///
-/// With `compensated` on, each block reads the whole-pixel vector of the motion block covering its
-/// origin, from the `mv_step` grid of `mv_blocks_x` by `mv_blocks_y` blocks starting at
-/// `mv_field[mv_offset..]`. The block follows the vector only when its channel-0 residual variance
-/// along it, over the pixels whose match stays in the frame, is at most
+/// Each block reads the whole-pixel vector of the motion block covering its origin, from the
+/// `mv_step` grid of `mv_blocks_x` by `mv_blocks_y` blocks starting at `mv_field[mv_offset..]`.
+/// The block follows the vector only when its channel-0 residual variance along it, over the pixels
+/// whose match stays in the frame, is at most
 /// [COMPENSATION_GAIN_MAX](crate::noise::COMPENSATION_GAIN_MAX) times the zero-vector variance.
 /// Pixel `(x, y)` of the new slot is then differenced against `(x + mvx, y + mvy)` of the previous
 /// slot, and the temporal mean uses the same shifted pixel. A block with no match inside the frame
 /// follows its vector unchecked. A followed block whose shifted extent leaves the frame writes every
-/// lane as 0. A block that keeps the zero vector writes exactly what the uncompensated variant
-/// writes. With `compensated` off, `mv_field` is never read.
+/// lane as 0. A block that keeps the zero vector writes the plain frame difference, so a field of
+/// zero vectors reads the frames as held still.
 ///
 /// # Layout
 ///
-/// Records sit at `stats[block_index * (3 * channels + 26)..]` as every `sum_d`, every `sum_d2`,
-/// then `sum_lag`, channel 0's `texture` and `moved`. Quarter `q` follows at
-/// `2 * channels + 3 + 6 * q`, with its fields at the `QUARTER_*` offsets in `noise`. Every other
-/// channel's texture follows the quarters, at
-/// [texture_lane](crate::noise::temporal::texture_lane). The stride never depends on `luma_fields`.
-/// `stats` must be bound to the new slot's own region of the ring. Thread `l` sums record lane `l`
-/// over every thread in order.
+/// Records sit at `stats[block_index * (3 * channels + 2)..]` as every `sum_d`, every `sum_d2`,
+/// then `sum_lag`, channel 0's `texture` and `moved`. Every other channel's texture follows, at
+/// [texture_lane](crate::noise::temporal::texture_lane). `stats` must be bound to the new slot's
+/// own region of the ring. Thread `l` sums record lane `l` over every thread in order.
 #[cube(launch_unchecked)]
 pub fn nlm_temporal_noise_stats<N: Size>(
     input: &[Vector<f32, N>],
@@ -199,8 +172,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     #[comptime] height: u32,
     #[comptime] channels: u32,
     #[comptime] block: u32,
-    #[comptime] luma_fields: bool,
-    #[comptime] compensated: bool,
     #[comptime] mv_step: u32,
     #[comptime] mv_blocks_x: u32,
     #[comptime] mv_blocks_y: u32,
@@ -212,8 +183,7 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     // The tile holds each channel of the new frame in turn for the texture cells, and later the
     // temporal mean.
     // A separate tile lowers occupancy enough to cost about 40% of the luma variant's throughput.
-    // The compensated variant first uses four `threads`-long runs for its variance check.
-    let quarter_lanes = comptime!(TEMPORAL_QUARTERS * TEMPORAL_QUARTER_FIELDS);
+    // The variance check first uses four `threads`-long runs of the scratch.
     let record_len = comptime!(temporal_stats_record_len(channels));
     let scratch_len = comptime!(2 * channels + 1);
     let channel_0_texture = comptime!(2 * channels + BLOCK_TEXTURE_LANE);
@@ -246,141 +216,113 @@ pub fn nlm_temporal_noise_stats<N: Size>(
     let mut shift_y = 0i32;
     let mut matched = true;
     let mut moved = 0.0f32;
-    if comptime!(compensated) {
-        let mv_col = u32::min(block_origin_x / mv_step, mv_blocks_x - 1);
-        let mv_row = u32::min(block_origin_y / mv_step, mv_blocks_y - 1);
-        let mv_idx = mv_offset + (mv_row * mv_blocks_x + mv_col) * 2;
-        let vector_x = mv_field[mv_idx as usize];
-        let vector_y = mv_field[(mv_idx + 1) as usize];
+    let mv_col = u32::min(block_origin_x / mv_step, mv_blocks_x - 1);
+    let mv_row = u32::min(block_origin_y / mv_step, mv_blocks_y - 1);
+    let mv_idx = mv_offset + (mv_row * mv_blocks_x + mv_col) * 2;
+    let vector_x = mv_field[mv_idx as usize];
+    let vector_y = mv_field[(mv_idx + 1) as usize];
 
-        let in_frame = global_x < width && global_y < height;
-        let match_x = global_x as i32 + vector_x;
-        let match_y = global_y as i32 + vector_y;
-        let match_in_frame =
-            match_x >= 0 && match_x < width as i32 && match_y >= 0 && match_y < height as i32;
+    let in_frame = global_x < width && global_y < height;
+    let match_x = global_x as i32 + vector_x;
+    let match_y = global_y as i32 + vector_y;
+    let match_in_frame = match_x >= 0 && match_x < width as i32 && match_y >= 0 && match_y < height as i32;
 
-        let mut zero_residual = 0.0f32;
-        let mut vector_residual = 0.0f32;
-        if in_frame {
-            let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
-            let still_pixel = read_line(input, global_x, global_y, slot_prev, width, height);
-            let new_luma = new_pixel.extract(0usize);
-            zero_residual = new_luma - still_pixel.extract(0usize);
+    let mut zero_residual = 0.0f32;
+    let mut vector_residual = 0.0f32;
+    if in_frame {
+        let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
+        let still_pixel = read_line(input, global_x, global_y, slot_prev, width, height);
+        let new_luma = new_pixel.extract(0usize);
+        zero_residual = new_luma - still_pixel.extract(0usize);
 
-            if match_in_frame {
-                let match_pixel = read_line(input, match_x as u32, match_y as u32, slot_prev, width, height);
-                vector_residual = new_luma - match_pixel.extract(0usize);
-            }
-        }
-
-        scratch[thread_id as usize] = zero_residual;
-        scratch[(threads + thread_id) as usize] = zero_residual * zero_residual;
-        scratch[(2u32 * threads + thread_id) as usize] = vector_residual;
-        scratch[(3u32 * threads + thread_id) as usize] = vector_residual * vector_residual;
-
-        sync_cube();
-
-        // Eight halving rounds fold the four runs into their first slots.
-        #[unroll]
-        for step in 0..8u32 {
-            let check_stride = comptime!(128u32 >> step);
-            if thread_id < check_stride {
-                #[unroll]
-                for run in 0..4u32 {
-                    let here = (run * threads + thread_id) as usize;
-                    let partner = (run * threads + thread_id + check_stride) as usize;
-                    scratch[here] += scratch[partner];
-                }
-            }
-
-            sync_cube();
-        }
-
-        let zero_sum = scratch[0usize];
-        let zero_sum_sq = scratch[threads as usize];
-        let vector_sum = scratch[(2u32 * threads) as usize];
-        let vector_sum_sq = scratch[(3u32 * threads) as usize];
-
-        // Every thread has read the totals before the runs are overwritten below.
-        sync_cube();
-
-        let left = block_origin_x as i32 + vector_x;
-        let top = block_origin_y as i32 + vector_y;
-        let right = left + block_w as i32;
-        let bottom = top + block_h as i32;
-        let span_w = i32::min(right, width as i32) - i32::max(left, 0i32);
-        let span_h = i32::min(bottom, height as i32) - i32::max(top, 0i32);
-        let overlap_w = i32::max(span_w, 0i32);
-        let overlap_h = i32::max(span_h, 0i32);
-        let matched_pixels = (overlap_w * overlap_h) as f32;
-        let block_pixels = (block_w * block_h) as f32;
-
-        let zero_mean = zero_sum / block_pixels;
-        let zero_variance = zero_sum_sq / block_pixels - zero_mean * zero_mean;
-        let safe_pixels = f32::max(matched_pixels, 1.0f32);
-        let vector_mean = vector_sum / safe_pixels;
-        let vector_variance = vector_sum_sq / safe_pixels - vector_mean * vector_mean;
-
-        // A block with no match inside the frame cannot check its vector, so it follows it and
-        // zeroes below rather than read a zero-vector residual the vector says is moving.
-        let has_vector = vector_x != 0 || vector_y != 0;
-        let unchecked = matched_pixels == 0.0f32;
-        let earns_keep = vector_variance <= COMPENSATION_GAIN_MAX * zero_variance;
-        let follows = has_vector && (unchecked || earns_keep);
-        if follows {
-            shift_x = vector_x;
-            shift_y = vector_y;
-
-            let fits_x = left >= 0 && right <= width as i32;
-            let fits_y = top >= 0 && bottom <= height as i32;
-            matched = fits_x && fits_y;
-        }
-
-        if follows && matched {
-            moved = 1.0f32;
+        if match_in_frame {
+            let match_pixel = read_line(input, match_x as u32, match_y as u32, slot_prev, width, height);
+            vector_residual = new_luma - match_pixel.extract(0usize);
         }
     }
 
+    scratch[thread_id as usize] = zero_residual;
+    scratch[(threads + thread_id) as usize] = zero_residual * zero_residual;
+    scratch[(2u32 * threads + thread_id) as usize] = vector_residual;
+    scratch[(3u32 * threads + thread_id) as usize] = vector_residual * vector_residual;
+
+    sync_cube();
+
+    // Eight halving rounds fold the four runs into their first slots.
+    #[unroll]
+    for step in 0..8u32 {
+        let check_stride = comptime!(128u32 >> step);
+        if thread_id < check_stride {
+            #[unroll]
+            for run in 0..4u32 {
+                let here = (run * threads + thread_id) as usize;
+                let partner = (run * threads + thread_id + check_stride) as usize;
+                scratch[here] += scratch[partner];
+            }
+        }
+
+        sync_cube();
+    }
+
+    let zero_sum = scratch[0usize];
+    let zero_sum_sq = scratch[threads as usize];
+    let vector_sum = scratch[(2u32 * threads) as usize];
+    let vector_sum_sq = scratch[(3u32 * threads) as usize];
+
+    // Every thread has read the totals before the runs are overwritten below.
+    sync_cube();
+
+    let left = block_origin_x as i32 + vector_x;
+    let top = block_origin_y as i32 + vector_y;
+    let right = left + block_w as i32;
+    let bottom = top + block_h as i32;
+    let span_w = i32::min(right, width as i32) - i32::max(left, 0i32);
+    let span_h = i32::min(bottom, height as i32) - i32::max(top, 0i32);
+    let overlap_w = i32::max(span_w, 0i32);
+    let overlap_h = i32::max(span_h, 0i32);
+    let matched_pixels = (overlap_w * overlap_h) as f32;
+    let block_pixels = (block_w * block_h) as f32;
+
+    let zero_mean = zero_sum / block_pixels;
+    let zero_variance = zero_sum_sq / block_pixels - zero_mean * zero_mean;
+    let safe_pixels = f32::max(matched_pixels, 1.0f32);
+    let vector_mean = vector_sum / safe_pixels;
+    let vector_variance = vector_sum_sq / safe_pixels - vector_mean * vector_mean;
+
+    // A block with no match inside the frame cannot check its vector, so it follows it and
+    // zeroes below rather than read a zero-vector residual the vector says is moving.
+    let has_vector = vector_x != 0 || vector_y != 0;
+    let unchecked = matched_pixels == 0.0f32;
+    let earns_keep = vector_variance <= COMPENSATION_GAIN_MAX * zero_variance;
+    let follows = has_vector && (unchecked || earns_keep);
+    if follows {
+        shift_x = vector_x;
+        shift_y = vector_y;
+
+        let fits_x = left >= 0 && right <= width as i32;
+        let fits_y = top >= 0 && bottom <= height as i32;
+        matched = fits_x && fits_y;
+    }
+
+    if follows && matched {
+        moved = 1.0f32;
+    }
+
     let valid = global_x < width && global_y < height && matched;
-
-    // These are never read when `luma_fields` is off. Only the luma tiles below cost enough to sit
-    // behind the flag.
-    let mut new_luma_raw = 0.0f32;
-    let mut mean_luma_raw = 0.0f32;
-
-    // Sentinels outside the 0..=1 luma range, so an invalid pixel never wins the min or max
-    // reduction. cubecl folds a negative literal `let` initialiser into a plain Rust constant that
-    // cannot unify with `f32::min`/`f32::max`, so the negative one is built by a subtraction.
-    let mut min_seed = 1.0e30f32;
-    let mut max_seed = 1.0e30f32;
-    max_seed -= 2.0e30f32;
 
     let mut residual = Vector::<f32, N>::empty();
     let mut new_values = Vector::<f32, N>::empty();
     let mut cell_luma = 0.0f32;
     if valid {
         let new_pixel = read_line(input, global_x, global_y, slot_new, width, height);
-        let mut prev_x = global_x;
-        let mut prev_y = global_y;
-        if comptime!(compensated) {
-            prev_x = (global_x as i32 + shift_x) as u32;
-            prev_y = (global_y as i32 + shift_y) as u32;
-        }
+        let prev_x = (global_x as i32 + shift_x) as u32;
+        let prev_y = (global_y as i32 + shift_y) as u32;
 
         let prev_pixel = read_line(input, prev_x, prev_y, slot_prev, width, height);
         residual = new_pixel - prev_pixel;
         new_values = new_pixel;
 
-        let new_luma = new_pixel.extract(0usize);
-        cell_luma = new_luma;
-
-        if comptime!(luma_fields) {
-            let prev_luma = prev_pixel.extract(0usize);
-            new_luma_raw = new_luma;
-            mean_luma_raw = 0.5f32 * (new_luma + prev_luma);
-            min_seed = new_luma;
-            max_seed = new_luma;
-        }
+        cell_luma = new_pixel.extract(0usize);
     }
 
     let d0 = if valid { residual.extract(0usize) } else { 0.0f32 };
@@ -462,148 +404,6 @@ pub fn nlm_temporal_noise_stats<N: Size>(
             stats[(out_base + lane) as usize] = texture;
         }
     }
-
-    // The quarter lanes are written explicitly so a reader never sees an earlier frame's data.
-    if comptime!(!luma_fields) && thread_id == 0 {
-        let quarters_start = out_base + 2 * channels + TEMPORAL_QUARTER_BASE;
-
-        #[unroll]
-        for lane in 0..quarter_lanes {
-            stats[(quarters_start + lane) as usize] = 0.0f32;
-        }
-    }
-
-    // The branch is comptime, so every thread reaches every barrier inside it.
-    if comptime!(luma_fields) {
-        // Each quarter's 64 pixels sit in one contiguous segment of the reduction tiles, so one tree
-        // reduction folds all four quarters at once.
-        let quarter = (local_y / 8u32) * 2u32 + local_x / 8u32;
-        let quarter_pos = (local_y % 8u32) * 8u32 + local_x % 8u32;
-        let slot = quarter * 64u32 + quarter_pos;
-
-        let mut sum_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut min_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut max_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut residual_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut residual_sq_tile = Shared::<[f32]>::new_slice(threads as usize);
-        let mut cells = Shared::<[f32]>::new_slice(64usize);
-        let mut pair_tile = Shared::<[f32]>::new_slice(64usize);
-
-        sum_tile[slot as usize] = new_luma_raw;
-        min_tile[slot as usize] = min_seed;
-        max_tile[slot as usize] = max_seed;
-        residual_tile[slot as usize] = d0;
-        residual_sq_tile[slot as usize] = d0 * d0;
-
-        scratch[(tile_base + thread_id) as usize] = mean_luma_raw;
-
-        sync_cube();
-
-        // Six halving rounds reduce each 64-slot segment to its first slot. `stride` is a per-round
-        // comptime constant because cubecl panics at JIT time on a `mut` seeded from a comptime
-        // value. Every thread reaches every `sync_cube()`, the halving only guards the updates.
-        #[unroll]
-        for step in 0..6u32 {
-            let stride = comptime!(32u32 >> step);
-            if quarter_pos < stride {
-                let here = slot as usize;
-                let partner = (slot + stride) as usize;
-                sum_tile[here] += sum_tile[partner];
-                residual_tile[here] += residual_tile[partner];
-                residual_sq_tile[here] += residual_sq_tile[partner];
-                min_tile[here] = f32::min(min_tile[here], min_tile[partner]);
-                max_tile[here] = f32::max(max_tile[here], max_tile[partner]);
-            }
-
-            sync_cube();
-        }
-
-        // 64 threads each average a 2x2 group of the tile into one cell of a row-major 8x8 grid.
-        if thread_id < 64u32 {
-            let cell_y = thread_id / 8u32;
-            let cell_x = thread_id % 8u32;
-            let mut cell = 0.0f32;
-
-            #[unroll]
-            for dy in 0..2u32 {
-                #[unroll]
-                for dx in 0..2u32 {
-                    let idx = (2u32 * cell_y + dy) * block + (2u32 * cell_x + dx);
-                    cell += scratch[(tile_base + idx) as usize];
-                }
-            }
-
-            cells[thread_id as usize] = cell / 4.0f32;
-        }
-
-        sync_cube();
-
-        // Each cell scores its right and down neighbour within its quarter, giving 24 pairs per
-        // quarter. The scores are stored quarter-major, 16 cells per quarter.
-        if thread_id < 64u32 {
-            let cell_y = thread_id / 8u32;
-            let cell_x = thread_id % 8u32;
-            let here = cells[thread_id as usize];
-            let mut local_energy = 0.0f32;
-            if cell_x % 4u32 != 3u32 {
-                let right = cells[(thread_id + 1u32) as usize];
-                local_energy += (here - right) * (here - right);
-            }
-
-            if cell_y % 4u32 != 3u32 {
-                let below = cells[(thread_id + 8u32) as usize];
-                local_energy += (here - below) * (here - below);
-            }
-
-            let cell_quarter = (cell_y / 4u32) * 2u32 + cell_x / 4u32;
-            let cell_pos = (cell_y % 4u32) * 4u32 + cell_x % 4u32;
-            pair_tile[(cell_quarter * 16u32 + cell_pos) as usize] = local_energy;
-        }
-
-        sync_cube();
-
-        // Four halving rounds reduce each quarter's 16 scores to its first slot.
-        #[unroll]
-        for step in 0..4u32 {
-            let energy_stride = comptime!(8u32 >> step);
-            if thread_id < 64u32 && thread_id % 16u32 < energy_stride {
-                pair_tile[thread_id as usize] += pair_tile[(thread_id + energy_stride) as usize];
-            }
-
-            sync_cube();
-        }
-
-        if quarter_pos == 0u32 {
-            let quarter_x = quarter % 2u32;
-            let quarter_y = quarter / 2u32;
-            let full_width = block_w >= (quarter_x + 1u32) * 8u32;
-            let full_height = block_h >= (quarter_y + 1u32) * 8u32;
-
-            let mut flatness = UNMEASURED_FLATNESS.runtime();
-            if full_width && full_height {
-                flatness = pair_tile[(quarter * 16u32) as usize] / 24.0f32;
-            }
-
-            let quarter_offset = TEMPORAL_QUARTER_BASE + quarter * TEMPORAL_QUARTER_FIELDS;
-            let quarter_base = out_base + 2 * channels + quarter_offset;
-
-            // An unmatched block reads as no measurable noise, so its seeds and sentinel give way
-            // to zeroes.
-            if matched {
-                stats[(quarter_base + QUARTER_SUM_D) as usize] = residual_tile[slot as usize];
-                stats[(quarter_base + QUARTER_SUM_D2) as usize] = residual_sq_tile[slot as usize];
-                stats[(quarter_base + QUARTER_LUMA_SUM) as usize] = sum_tile[slot as usize];
-                stats[(quarter_base + QUARTER_FLATNESS) as usize] = flatness;
-                stats[(quarter_base + QUARTER_LUMA_MIN) as usize] = min_tile[slot as usize];
-                stats[(quarter_base + QUARTER_LUMA_MAX) as usize] = max_tile[slot as usize];
-            } else {
-                #[unroll]
-                for field in 0..TEMPORAL_QUARTER_FIELDS {
-                    stats[(quarter_base + field) as usize] = 0.0f32;
-                }
-            }
-        }
-    }
 }
 
 /// Writes the means of the block tile's 16 cells of 4x4 pixels into the first 16 scratch slots.
@@ -673,5 +473,28 @@ pub fn nlm_temporal_stats_zero(dst: &mut [f32], #[comptime] length: u32, #[compt
     while idx < length {
         dst[idx as usize] = 0.0f32;
         idx += total_threads;
+    }
+}
+
+/// Fills a slice of the temporal-stats ring with zeroes when the frame pair it measured straddles a
+/// scene cut.
+///
+/// Word `cut_word` of `pair_stats` is non-zero for a pair across a cut. Zeroed stats leave the
+/// frame with no temporal sample, as a frame with no neighbour has.
+#[cube(launch_unchecked)]
+pub fn nlm_temporal_stats_zero_on_cut(
+    dst: &mut [f32],
+    pair_stats: &[u32],
+    #[comptime] cut_word: u32,
+    #[comptime] length: u32,
+    #[comptime] total_threads: u32,
+) {
+    let cut = pair_stats[cut_word as usize];
+    if cut != 0u32 {
+        let mut idx = ABSOLUTE_POS_X;
+        while idx < length {
+            dst[idx as usize] = 0.0f32;
+            idx += total_threads;
+        }
     }
 }

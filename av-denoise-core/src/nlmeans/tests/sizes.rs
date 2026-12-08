@@ -4,8 +4,9 @@ use cubecl::server::Handle;
 use super::helpers::make_client;
 use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
-use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
-use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes};
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
+use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes, lookahead_frames};
 use crate::nlmeans::*;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
@@ -15,6 +16,18 @@ const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_x: 1,
     shift_y: 1,
 };
+/// The motion pass allocates these on its first frame, so they have no allocation to compare.
+const PASS_BUFFERS: [&str; 9] = [
+    "motion pass vectors",
+    "motion pass offsets",
+    "motion pass costs",
+    "motion pass stats",
+    "motion pass plane",
+    "gathered motion field",
+    "gathered confidence",
+    "look-ahead reading field",
+    "look-ahead reading confidence",
+];
 
 fn allocated_elements(handle: Option<&Handle>) -> Option<u64> {
     handle.map(|handle| handle.size_in_used() / 4)
@@ -42,13 +55,8 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
         denoiser.set_shared_motion(motion);
     }
 
-    // The sizes count the curve batch, which only these settings allocate.
-    denoiser.set_luma_noise_fields(true);
-
-    let truemotion = denoiser.truemotion_bufs.as_ref();
-    let truemotion_seeds = truemotion.map(|[seeds, _, _]| seeds);
-    let truemotion_field = truemotion.map(|[_, field, _]| field);
-    let truemotion_changes = truemotion.map(|[_, _, changes]| changes);
+    // The sizes count the spectrum, which only this setting allocates.
+    denoiser.set_frame_spectrum(true);
 
     let noise = denoiser.measured_noise();
     let partials = noise.map(|noise| noise.partials());
@@ -58,19 +66,7 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
     let front_pairs = [
         ("noise partials ring", partials),
         ("temporal stats ring", stats),
-        ("motion field", denoiser.mv_field_buf.as_ref()),
-        ("truemotion seeds", truemotion_seeds),
-        ("truemotion field", truemotion_field),
-        ("truemotion changes", truemotion_changes),
         ("motion pyramid ring", denoiser.pyramid_input.as_ref()),
-        ("motion pair ring", denoiser.pair_ring_buf.as_ref()),
-        ("motion escalation state", denoiser.escalation_buf.as_ref()),
-        ("confidence", denoiser.confidence_buf.as_ref()),
-        ("confidence pyramid ring", denoiser.confidence_pyramid.as_ref()),
-        (
-            "confidence vector scratch",
-            denoiser.confidence_mv_scratch.as_ref(),
-        ),
     ];
     let mut pairs = front_pairs.to_vec();
     pairs.extend(reading_buffers);
@@ -87,32 +83,33 @@ fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<S
         assert_eq!(expected, allocated, "{name}");
     }
 
+    let runs_motion = denoiser.frame_pass.is_some();
+    let has_neighbours = denoiser.params.temporal_radius > 0;
+    for name in PASS_BUFFERS {
+        let counted = sizes.buffers.iter().any(|(buffer, _)| *buffer == name);
+        let gathered = name.starts_with("gathered");
+        let allocated = runs_motion && (has_neighbours || !gathered);
+        let expected = allocated && (!reads_luma_motion || name.contains("field"));
+        assert_eq!(counted, expected, "{name}");
+    }
+
     for (name, _) in &sizes.buffers {
-        let known = pairs.iter().any(|(pair_name, _)| pair_name == name);
+        let known = pairs.iter().any(|(pair_name, _)| pair_name == name) || PASS_BUFFERS.contains(name);
         assert!(known, "{name} has no allocation to compare against");
     }
 }
 
-fn hq_params(temporal_radius: u32, motion_compensation: MotionCompensationMode) -> NlmParams {
+fn hq_params(temporal_radius: u32) -> NlmParams {
     NlmParams {
         temporal_radius,
-        motion_compensation,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     }
 }
 
 #[test]
-fn chained_motion_sizes_match_the_allocations() {
-    let motion = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 8,
-        pyramid_levels: 3,
-        estimation: MotionEstimation::chained_default(),
-    };
-    let params = hq_params(3, motion);
+fn radius_three_motion_sizes_match_the_allocations() {
+    let params = hq_params(3);
 
     assert_sizes_match_allocations(params);
 }
@@ -120,19 +117,18 @@ fn chained_motion_sizes_match_the_allocations() {
 #[test]
 fn luma_motion_reader_sizes_match_the_allocations() {
     let client = make_client();
-    let motion = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 8,
-        pyramid_levels: 3,
-        estimation: MotionEstimation::chained_default(),
-    };
-    let params = hq_params(3, motion);
+    let params = hq_params(3);
     let align = StorageAlign::from_client(&client);
-    let motion_ctx = MotionCtx::new(motion, WIDTH, HEIGHT, align).expect("a searching mode");
-    let ring = LumaMotionRing::new(&client, &motion_ctx, params.temporal_radius, FOUR_TWO_ZERO);
-    let fitter = ModelFitter::new(&client, WIDTH, HEIGHT, motion);
+    let grid = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
+    let reading_slots = lookahead_frames(params.temporal_radius);
+    let ring = LumaMotionRing::new(
+        &client,
+        &grid,
+        params.temporal_radius,
+        FOUR_TWO_ZERO,
+        reading_slots,
+    );
+    let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let shared = SharedMotion {
         luma_motion: Some(RingRole::Reader(ring)),
         ..fitter.motion()
@@ -142,23 +138,25 @@ fn luma_motion_reader_sizes_match_the_allocations() {
 }
 
 #[test]
-fn direct_motion_sizes_match_the_allocations() {
-    let motion = MotionCompensationMode::mvtools_default();
-    let params = hq_params(1, motion);
+fn radius_one_motion_sizes_match_the_allocations() {
+    let params = hq_params(1);
 
     assert_sizes_match_allocations(params);
 }
 
 #[test]
-fn confidence_only_sizes_match_the_allocations() {
-    let params = hq_params(2, MotionCompensationMode::None);
+fn fast_temporal_sizes_match_the_allocations() {
+    let params = NlmParams {
+        temporal_radius: 2,
+        ..NlmParams::default()
+    };
 
     assert_sizes_match_allocations(params);
 }
 
 #[test]
 fn spatial_sizes_match_the_allocations() {
-    let params = hq_params(0, MotionCompensationMode::None);
+    let params = hq_params(0);
 
     assert_sizes_match_allocations(params);
 }

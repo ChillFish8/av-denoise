@@ -56,10 +56,10 @@ cp ./target/release/av-denoise ./av-denoise
 
 ## Binary usage
 
-Two algorithms share one set of global flags. NL4D is the one to reach
-for first, and gives up a spatial-only mode to do it. NLMeans is there
-for when throughput matters more than the result, or when you need
-something NL4D does not carry.
+Three algorithms share one set of global flags. NL4D is the one to reach
+for first, and gives up a spatial-only mode to do it. NLMeans-HQ is there
+for when you need something NL4D does not carry. Plain NLMeans is there
+for when throughput matters more than the result.
 
 The tables below cover the flags worth reaching for. Each subcommand's
 `--help` carries every flag with the full explanation.
@@ -70,13 +70,13 @@ These are global, so they work on either side of the subcommand.
 
 | Flag                               | What it does                                                                                                     | Default       |
 |------------------------------------|------------------------------------------------------------------------------------------------------------------|---------------|
-| `--preset <veryfast..veryslow>`    | Speed vs quality for `nlmeans`, see the ladder below. `nl4d` runs `base` and `slow`.                             | `base`        |
+| `--preset <veryfast..veryslow>`    | Speed vs quality for `nlmeans` and `nlmeans-hq`, see the ladder below. `nl4d` runs only `base`.                  | `base`        |
 | `--channel-mode <luma,chroma>`     | Which planes to clean.                                                                                           | `luma,chroma` |
 | `-A, --accelerators <list>`        | Backends to try, in order. Comma-separated, for example `cuda,vulkan`.                                           | `vulkan`      |
 | `-d, --device <spec>`              | `default`, `discrete[:N]`, `integrated[:N]`, `virtual[:N]`, or `cpu`.                                            | `default`     |
 | `--progress`                       | Draws a progress bar. Off by default, because anything else writing to the terminal scrambles it.                | off           |
 
-Both subcommands also take:
+Every denoising subcommand also takes:
 
 | Flag                    | What it does                                                                                     | Default  |
 |-------------------------|--------------------------------------------------------------------------------------------------|----------|
@@ -123,9 +123,7 @@ Motion tracking is always on, and the temporal window always reaches at
 least one frame, which this algorithm needs. There is no NLMeans weighting pass, so none of
 the NLMeans knobs below exist here.
 
-NL4D runs the `base` and `slow` presets. `slow` widens the search for motion blocks whose match
-fails, up to `--mc-max-search-escalation` (8), and runs slower. Otherwise, trade speed for quality
-with `--temporal-radius` and `--spatial-radius`.
+NL4D runs only the `base` preset. Trade speed for quality with `--temporal-radius` and `--spatial-radius`.
 
 | Flag                    | What it does                                                                                                                                                                                                                                      | Default                  |
 |-------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------|
@@ -133,7 +131,7 @@ with `--temporal-radius` and `--spatial-radius`.
 | `--lambda-ht <f>`       | How aggressively small transform coefficients are zeroed out. Higher removes more noise and more fine detail with it. `--luma-lambda-ht` and `--chroma-lambda-ht` override one plane.                                                             | 4.158 luma, 3.234 chroma |
 | `--lambda-ht-scale <f>` | Multiplies the `--lambda-ht` in effect for each plane. The main quality dial, since luma and chroma start from different defaults and this moves both together. `--luma-lambda-ht-scale` and `--chroma-lambda-ht-scale` replace it for one plane. | `1.0`                    |
 | `--spatial-radius <N>`  | Half-width of the candidate search inside the centre frame, between 1 and 16. Most of the search work goes here, since the window covers `(2N+1)^2` positions.                                                                                    | `9`                      |
-| `--sigma-scale <f>`     | Nudges the measured noise level, the same dial NLMeans spells `--hq-sigma-scale`. `--luma-sigma-scale` and `--chroma-sigma-scale` replace it for one plane.                                                                                       | `1.0`                    |
+| `--sigma-scale <f>`     | Nudges the measured noise level, the same dial as `nlmeans-hq --sigma-scale`. `--luma-sigma-scale` and `--chroma-sigma-scale` replace it for one plane.                                                                                       | `1.0`                    |
 | `--export-avds <PATH>`  | Writes every grain measurement of the run to a grain data file, one row per output frame. See [Grain data and `av-denoise synthesize`](#grain-data-and-av-denoise-synthesize). Needs luma to be denoised.                                         | off                      |
 
 <details>
@@ -141,62 +139,58 @@ with `--temporal-radius` and `--spatial-radius`.
 
 | Flag                                                                 | What it does                                                                                                                                                                      | Default             |
 |----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------|
-| `--refine <N>`                                                       | Half-width of the window searched around each neighbour frame's motion-predicted position, between 1 and 4. Raise it when motion tracking lands close but not exact.              | `2`                 |
 | `--sigma <f>`                                                        | Pins the noise level in 8-bit units, turning the per-scene measurement off entirely.                                                                                              | measured            |
-| `--thsad-scale <f>`                                                  | How badly a neighbour frame may match before its patches stop being trusted.                                                                                                      | `1.0`               |
 | `--c-min <f>`                                                        | Confidence floor below which a whole neighbour block is skipped rather than scored. A volume left short of frames by the skip makes its group filter from the centre frame alone. | `0.05`              |
-| `--no-noise-map`                                                     | Turns off the luma noise map, which scales the luma threshold by how noisy each brightness level and colour is. Also turns off the luma colour gains.                             | map on              |
+| `--no-frame-spectrum`                                                | Turns off the frame spectrum, which raises the luma threshold per frequency band on frames whose grain is stronger than their neighbours'.                                        | spectrum on         |
 | `--no-pooled-threshold`                                              | Turns off the pooled threshold, which judges each frequency together with its neighbours so faint texture survives.                                                               | pooling on          |
-| `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-pyramid-levels` | Motion-search geometry. NL4D always tracks motion, so these are always live.                                                                                                      | `16`, `8`, `4`, `2` |
-| `--mc-max-search-escalation <N>`                                     | Widest radius a motion block that matched badly searches again with, between `--mc-search` and 8. Equal to `--mc-search` turns the wider search off.                              | from `--preset`     |
+
+</details>
+
+### `nlmeans-hq` options
+
+Compares small patches of pixels and averages the ones that look alike,
+either inside a single frame or across a temporal window. It measures the
+noise level per scene and matches its weighting to it.
+
+What `--preset` fills in:
+
+| Preset     | Temporal radius | Search radius |
+|------------|-----------------|---------------|
+| `veryfast` | 0               | 2             |
+| `fast`     | 1               | 2             |
+| `base`     | 2               | 2             |
+| `slow`     | 4               | 4             |
+| `veryslow` | 8               | 4             |
+
+| Flag                    | What it does                                                                                                                                                                                                    | Default         |
+|-------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|
+| `--temporal-radius <N>` | How many neighbouring frames to use on each side. `0` cleans each frame on its own. This is the strongest lever in the tool.                                                                                    | from `--preset` |
+| `--sigma-scale <f>`     | Nudges the measured noise level. Raise it when the result still looks noisy, lower it when texture is going. Move in steps of 0.1. `--luma-sigma-scale` and `--chroma-sigma-scale` replace it for one plane.   | `1.0`           |
+| `--strength <f>`        | How hard to filter. This multiplies the measured noise level, and its default is calibrated per plane and per radius. `--luma-strength` and `--chroma-strength` override one plane.                              | calibrated      |
+| `--prefilter <mode>`    | Compares patches against a cleaned reference instead of the noisy input. `nlm[:<scale>]` or `bilateral:<sigma_s>,<sigma_r>`. Costs one extra GPU pass per frame.                                                | `none`          |
+
+<details>
+<summary><b>Expert flags</b>. For calibration and debugging, not everyday tuning.</summary>
+
+| Flag                          | What it does                                                                                                                                                              | Default         |
+|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|
+| `--search-radius <N>`         | How far to look for matching patches inside a frame. Costs quadratically.                                                                                                 | from `--preset` |
+| `--patch-radius <N>`          | Half-width of a compared patch, which covers `(2N+1)^2` pixels.                                                                                                           | `4`             |
+| `--self-weight <f>`           | How much weight the centre pixel gets in the average. `0` is pure NLMeans.                                                                                                | `1.0`           |
+| `--sigma <f>`                 | Pins the noise level in 8-bit units, turning the per-scene measurement off entirely. `--sigma-scale` keeps the measurement and nudges it, which is almost always what you want. | measured        |
+| `--no-auto-strength`          | Reads `--strength` as an absolute value instead of a multiplier on the measured noise.                                                                                    | off             |
+| `--no-noise-floor`            | Keeps the expected noise floor inside patch distances instead of subtracting it.                                                                                          | off             |
+| `--no-temporal-confidence`    | Weights every neighbour equally, however badly it matches.                                                                                                                | off             |
 
 </details>
 
 ### `nlmeans` options
 
-Compares small patches of pixels and averages the ones that look alike,
-either inside a single frame or across a temporal window.
-
-What `--preset` fills in:
-
-| Preset     | Variant | Temporal radius | Search radius | Motion search ceiling |
-|------------|---------|-----------------|---------------|-----------------------|
-| `veryfast` | `fast`  | 0               | 2             | `--mc-search`         |
-| `fast`     | `hq`    | 1               | 2             | `--mc-search`         |
-| `base`     | `hq`    | 2               | 2             | `--mc-search`         |
-| `slow`     | `hq`    | 4               | 4             | 8                     |
-| `veryslow` | `hq`    | 8               | 4             | 8                     |
-
-The motion search ceiling is `--mc-max-search-escalation`, and it only applies with
-`--motion-compensation`. At 8, motion blocks whose match fails search again with a wider window,
-which runs slower.
-
-| Flag                    | What it does                                                                                                                                                                                                       | Default                                                                                                                          |
-|-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
-| `--variant <fast\       | hq>`                                                                                                                                                                                                               | `fast` uses fixed weighting and is the cheapest option. `hq` measures the noise level per scene and matches its weighting to it. |
-| `--temporal-radius <N>` | How many neighbouring frames to use on each side. `0` cleans each frame on its own. This is the strongest lever in the tool.                                                                                       | from `--preset`                                                                                                                  |
-| `--hq-sigma-scale <f>`  | Nudges the measured noise level. Raise it when the result still looks noisy, lower it when texture is going. Move in steps of 0.1. `--luma-hq-sigma-scale` and `--chroma-hq-sigma-scale` replace it for one plane. | `1.0`                                                                                                                            |
-| `--strength <f>`        | How hard to filter. Under `hq` this multiplies the measured noise level, and its default is calibrated per plane and per radius. `--luma-strength` and `--chroma-strength` override one plane.                     | calibrated                                                                                                                       |
-| `--motion-compensation` | Tracks where blocks moved, so a deep window lines frames up instead of smearing them. Usually worth it on live action, often not on anime.                                                                         | off                                                                                                                              |
-| `--prefilter <mode>`    | Compares patches against a cleaned reference instead of the noisy input. `nlm[:<scale>]` or `bilateral:<sigma_s>,<sigma_r>`. Costs one extra GPU pass per frame.                                                   | `none`                                                                                                                           |
-
-<details>
-<summary><b>Expert flags</b>. For calibration and debugging, not everyday tuning.</summary>
-
-| Flag                                                                 | What it does                                                                                                                                                                       | Default             |
-|----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------|
-| `--search-radius <N>`                                                | How far to look for matching patches inside a frame. Costs quadratically.                                                                                                          | from `--preset`     |
-| `--patch-radius <N>`                                                 | Half-width of a compared patch, which covers `(2N+1)^2` pixels.                                                                                                                    | `4`                 |
-| `--self-weight <f>`                                                  | How much weight the centre pixel gets in the average. `0` is pure NLMeans.                                                                                                         | `1.0`               |
-| `--hq-sigma <f>`                                                     | Pins the noise level in 8-bit units, turning the per-scene measurement off entirely. `--hq-sigma-scale` keeps the measurement and nudges it, which is almost always what you want. | measured            |
-| `--hq-thsad-scale <f>`                                               | How badly a neighbour may match before its contribution starts dropping.                                                                                                           | `1.0`               |
-| `--hq-no-auto-strength`                                              | Reads `--strength` as an absolute value instead of a multiplier on the measured noise.                                                                                             | off                 |
-| `--hq-no-noise-floor`                                                | Keeps the expected noise floor inside patch distances instead of subtracting it.                                                                                                   | off                 |
-| `--hq-no-temporal-confidence`                                        | Weights every neighbour equally, however badly it matches.                                                                                                                         | off                 |
-| `--mc-blksize`, `--mc-overlap`, `--mc-search`, `--mc-pyramid-levels` | Motion-search geometry. Only used with `--motion-compensation`.                                                                                                                    | `16`, `8`, `4`, `2` |
-| `--mc-max-search-escalation <N>`                                     | Widest radius a badly matched motion block searches again with, between `--mc-search` and 8. Equal to `--mc-search` turns it off. Only used with `--motion-compensation`.          | from `--preset`     |
-
-</details>
+The plain version of `nlmeans-hq`. Its weighting is fixed, so it does no noise
+measurement and takes none of the `--sigma` flags. It reads `--preset` the same
+way, and takes `--temporal-radius`, `--search-radius`, `--patch-radius`,
+`--prefilter`, `--self-weight`, `--strength`, `--luma-strength` and `--chroma-strength`.
+Here `--strength` is an absolute value with a default of `1.2`.
 
 ---
 
@@ -207,7 +201,7 @@ an inherited file descriptor:
 
 ```bash
 ffmpeg -i noisy.mkv -pix_fmt yuv420p -f yuv4mpegpipe - \
-  | av-denoise nlmeans --input - \
+  | av-denoise nlmeans-hq --input - \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
@@ -218,7 +212,7 @@ the *producing* side:
 
 ```bash
 ffmpeg -i noisy.mkv -pix_fmt yuv420p10le -strict -1 -f yuv4mpegpipe - \
-  | av-denoise nlmeans --input - \
+  | av-denoise nlmeans-hq --input - \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
@@ -384,34 +378,26 @@ av-denoise nl4d --temporal-radius 4 --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-**Trade quality for throughput.** NLMeans is the faster family. Its `fast` variant does no noise
+**Trade quality for throughput.** Plain NLMeans is the faster algorithm. It does no noise
 measurement at all.
 
 ```bash
-av-denoise nlmeans --variant fast --input noisy.mkv \
+av-denoise nlmeans --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-**Still grainy under NLMeans.** Tell it the noise is a little stronger than it measured. Move in
+**Still grainy under NLMeans-HQ.** Tell it the noise is a little stronger than it measured. Move in
 steps of 0.1 and judge by eye.
 
 ```bash
-av-denoise nlmeans --hq-sigma-scale 1.1 --input noisy.mkv \
+av-denoise nlmeans-hq --sigma-scale 1.1 --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
 **Fine texture getting scrubbed.** The same dial works downward.
 
 ```bash
-av-denoise nlmeans --hq-sigma-scale 0.9 --input noisy.mkv \
-  | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
-```
-
-**Live action with real movement.** Motion compensation keeps the temporal window finding usable
-matches instead of smearing. Anime is often better off without it.
-
-```bash
-av-denoise nlmeans --motion-compensation --input noisy.mkv \
+av-denoise nlmeans-hq --sigma-scale 0.9 --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
@@ -430,14 +416,25 @@ av-denoise --accelerators vulkan --device discrete:1 nl4d --input noisy.mkv \
   | ffmpeg -f yuv4mpegpipe -i - -c:v ffv1 clean.mkv
 ```
 
-<details>
-<summary><b>Advanced examples</b>. Fixed variant, manual per-plane strength and explicit backends.</summary>
+**Y/UV Denoise - Vulkan - On GPU 0 - Temporal (radius=2) - Anime / Heavy Motion**
+```bash
+av-denoise nlmeans-hq \
+  --accelerators vulkan \
+  --device discrete:0 \
+  --channel-mode luma,chroma \
+  --temporal-radius 2 \
+  --input ./anime.mkv \
+    | ffmpeg -hide_banner -loglevel info -y -f yuv4mpegpipe -i - -c:v ffv1 ./output.mkv
+```
 
-These pin `--preset veryfast` to select the `fast` variant, which makes `--strength` an absolute
-value rather than the noise multiplier NLMeans-HQ applies. That trades away the per-scene
-measurement, so treat them as calibration and debugging recipes rather than a starting point. If
-your goal is a better-looking result, the dials above are the ones to reach for first. See
-[What not to touch in NLMeans](TUNING-CLI.md#what-not-to-touch-in-nlmeans).
+<details>
+<summary><b>Advanced examples</b>. Plain NLMeans, manual per-plane strength and explicit backends.</summary>
+
+These run plain `nlmeans`, which makes `--strength` an absolute value rather than the noise
+multiplier NLMeans-HQ applies. That trades away the per-scene measurement, so treat them as
+calibration and debugging recipes rather than a starting point. If your goal is a better-looking
+result, the dials above are the ones to reach for first. See
+[What not to touch in NLMeans-HQ](TUNING-CLI.md#what-not-to-touch-in-nlmeans-hq).
 
 **Y/UV Denoise - ROCm/Vulkan - On GPU 1 - Light Denoise - Spatial - strength=luma:0.3,choma:0.6**
 ```bash
@@ -474,20 +471,6 @@ av-denoise nlmeans \
   --channel-mode luma \
   --strength 3.0 \
   --input ./sample.mkv \
-    | ffmpeg -hide_banner -loglevel info -y -f yuv4mpegpipe -i - -c:v ffv1 ./output.mkv
-```
-
-**Y/UV Denoise - Vulkan - On GPU 0 - Temporal (radius=2) + Motion Compensation - Anime / Heavy Motion**
-```bash
-av-denoise nlmeans \
-  --preset veryfast \
-  --accelerators vulkan \
-  --device discrete:0 \
-  --channel-mode luma,chroma \
-  --temporal-radius 2 \
-  --motion-compensation \
-  --strength 1.5 \
-  --input ./anime.mkv \
     | ffmpeg -hide_banner -loglevel info -y -f yuv4mpegpipe -i - -c:v ffv1 ./output.mkv
 ```
 

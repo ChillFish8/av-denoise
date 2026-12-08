@@ -4,16 +4,13 @@ use cubecl::terminate;
 use super::candidates::{
     BlockVector,
     CandidateList,
-    MODEL_CANDIDATE_BIAS,
     WindowBest,
-    beats_incumbent,
     candidate_count,
     model_centre,
     model_displacement,
     predicts_motion,
 };
 use super::helpers::clamp_i32;
-use crate::noise::DERIVED_SAD_FLOOR;
 
 /// The threads in one block-match workgroup.
 pub const BLOCK_MATCH_THREADS: u32 = 32;
@@ -80,13 +77,13 @@ struct SearchScratch {
 
 /// Where one block sits and which frames it matches.
 #[derive(CubeType, Clone, Copy)]
-pub(super) struct BlockSite {
-    pub(super) centre_base: u32,
-    pub(super) neighbour_base: u32,
-    pub(super) origin_x: i32,
-    pub(super) origin_y: i32,
-    pub(super) thread_id: u32,
-    pub(super) threads: u32,
+struct BlockSite {
+    centre_base: u32,
+    neighbour_base: u32,
+    origin_x: i32,
+    origin_y: i32,
+    thread_id: u32,
+    threads: u32,
 }
 
 /// Finds each block's motion on one pyramid level and seeds the fine grid with it.
@@ -96,11 +93,9 @@ pub(super) struct BlockSite {
 /// row-major order, and the zero offset wins a tie with that pick.
 ///
 /// When `model_candidate` is set, a second window centres on the camera model's prediction in
-/// `predictions`, and its best replaces the zero window's only when it is lower by more than
-/// [MODEL_CANDIDATE_BIAS] times the derived SAD floor of `noise`. `floor_scale` converts that floor
-/// from a full-resolution block to this level's block. An identity prediction, or one within
-/// `search_radius` of zero, adds no window. When `model_candidate` is unset, `noise` and
-/// `predictions` are never read and can be placeholders.
+/// `predictions`, and its best replaces the zero window's only when its SAD is lower. An identity
+/// prediction, or one within `search_radius` of zero, adds no window. When `model_candidate` is
+/// unset, `predictions` is never read and can be a placeholder.
 ///
 /// `blksize` must be at most [MAX_BLKSIZE](crate::motion::MAX_BLKSIZE), so the shared centre tile
 /// stays within 1024 values. The neighbour pixels the search reaches are staged into shared memory
@@ -118,10 +113,8 @@ pub fn mc_block_match_coarse(
     pyramid: &[f32],
     neighbour_slots: &[u32],
     mv_field: &mut [i32],
-    noise: &[f32],
     predictions: &[f32],
     centre_slot: u32,
-    floor_scale: f32,
     #[comptime] model_candidate: bool,
     #[comptime] level_width: u32,
     #[comptime] level_height: u32,
@@ -153,17 +146,11 @@ pub fn mc_block_match_coarse(
         threads,
     };
 
-    let mut bias = 0.0f32;
-    if model_candidate {
-        bias = MODEL_CANDIDATE_BIAS * noise[DERIVED_SAD_FLOOR as usize] * floor_scale;
-    }
-
     let best = coarse_window_best(
         pyramid,
         predictions,
         &site,
         neighbour_index,
-        bias,
         model_candidate,
         level_width,
         level_height,
@@ -213,20 +200,19 @@ pub fn mc_block_match_coarse(
 /// Searches a coarse block around no motion and, with `model_candidate`, the camera model's
 /// prediction in `predictions`.
 ///
-/// The model window replaces the zero window only when [beats_incumbent] prefers it under `bias`.
-/// An identity prediction, or one within `search_radius` of zero, adds no window. Only thread 0's
-/// result is meaningful, and every thread must call it.
+/// The model window replaces the zero window only when its SAD is lower. An identity prediction, or
+/// one within `search_radius` of zero, adds no window. Only thread 0's result is meaningful, and every
+/// thread must call it.
 #[cube]
 #[expect(
     clippy::too_many_arguments,
     reason = "every argument is a buffer, position or comptime shape the search reads"
 )]
-pub(super) fn coarse_window_best(
+fn coarse_window_best(
     pyramid: &[f32],
     predictions: &[f32],
     site: &BlockSite,
     neighbour_index: u32,
-    bias: f32,
     #[comptime] model_candidate: bool,
     #[comptime] level_width: u32,
     #[comptime] level_height: u32,
@@ -259,7 +245,6 @@ pub(super) fn coarse_window_best(
     search_candidates(
         pyramid,
         &centres,
-        bias,
         site,
         level_width,
         level_height,
@@ -267,11 +252,10 @@ pub(super) fn coarse_window_best(
         search_radius,
         count,
         false,
-        false,
     )
 }
 
-/// Refines each block's motion at full resolution and optionally scores its confidence.
+/// Refines each block's motion at full resolution.
 ///
 /// When `use_seed` is 1, the search window centres on the vector already in `mv_field`, and the
 /// refined vector replaces it. A `search_radius` of 0 with no seed scores only the unshifted block.
@@ -281,24 +265,18 @@ pub(super) fn coarse_window_best(
 /// row-major order, and the seed wins a tie with that pick.
 ///
 /// When `model_candidate` is set, a second window centres on the camera model's prediction in
-/// `predictions`, and its best replaces the seed window's only when it is lower by more than
-/// [MODEL_CANDIDATE_BIAS] times the derived SAD floor of `noise`. An identity prediction, or one
-/// within `search_radius` of the seed, adds no window. When `model_candidate` is unset,
-/// `predictions` is never read and can be a placeholder.
+/// `predictions`, and its best replaces the seed window's only when its SAD is lower. An identity
+/// prediction, or one within `search_radius` of the seed, adds no window. When `model_candidate`
+/// is unset, `predictions` is never read and can be a placeholder.
 ///
 /// Every frame is a slot of `pyramid`, `slot_pixels` values apart. The launch runs one cube per
 /// block per neighbour, with the neighbour on z. Neighbour `n` matches slot `neighbour_slots[n]`
-/// against `centre_slot`, and writes its field `n * mv_stride` values in and its confidence and SAD
+/// against `centre_slot`, and writes its field `n * mv_stride` values in and its SAD
 /// `n * conf_stride` values in.
-///
-/// When `write_confidence` is set, each block also writes a confidence between 0 and 1 so a poor
-/// match can suppress its frame. The derived word of `noise` at index `sad_field` is the SAD two
-/// noisy copies of the same content show, and `thsad` is how far past it the confidence reaches
-/// zero. `thsad` must be positive, or a perfect match divides zero by zero.
 ///
 /// When `write_sad` is set, each block also writes its winning SAD to `sad`. After every
 /// neighbour's SADs come the window means in the same layout, each the mean SAD over the window
-/// the winner came from. Each output that is unset is never touched and can be a placeholder.
+/// the winner came from. When it is unset, `sad` is never touched and can be a placeholder.
 ///
 /// The neighbour pixels the search reaches are staged into shared memory once per centre, clamped
 /// to the frame.
@@ -307,16 +285,11 @@ pub fn mc_block_match_fine(
     pyramid: &[f32],
     neighbour_slots: &[u32],
     mv_field: &mut [i32],
-    confidence: &mut [f32],
     sad: &mut [f32],
     predictions: &[f32],
     centre_slot: u32,
-    #[comptime] write_confidence: bool,
     #[comptime] write_sad: bool,
     #[comptime] model_candidate: bool,
-    noise: &[f32],
-    sad_field: u32,
-    thsad: f32,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] slot_pixels: u32,
@@ -328,85 +301,6 @@ pub fn mc_block_match_fine(
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
 ) {
-    let found = fine_match(
-        pyramid,
-        neighbour_slots,
-        mv_field,
-        predictions,
-        noise,
-        centre_slot,
-        model_candidate,
-        write_sad,
-        false,
-        width,
-        height,
-        slot_pixels,
-        blksize,
-        step,
-        search_radius,
-        use_seed,
-        blocks_x,
-        mv_stride,
-        conf_stride,
-    );
-
-    if found.thread_id != 0 {
-        terminate!();
-    }
-
-    write_fine_result(
-        mv_field,
-        confidence,
-        sad,
-        noise,
-        &found,
-        write_confidence,
-        write_sad,
-        sad_field,
-        thsad,
-        conf_stride,
-    );
-}
-
-/// One fine block's winning match and the slots its outputs go to.
-#[derive(CubeType, Clone, Copy)]
-pub(super) struct FineMatch {
-    pub(super) best: WindowBest,
-    pub(super) mv_slot: u32,
-    pub(super) block_slot: u32,
-    pub(super) thread_id: u32,
-}
-
-/// Runs the fine search of [mc_block_match_fine] for this cube's block.
-///
-/// `measure_edge` sets the edge test as [search_candidates] describes. Only thread 0's result is
-/// meaningful, and every thread must call it.
-#[cube]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a buffer, position or comptime shape the search reads"
-)]
-pub(super) fn fine_match(
-    pyramid: &[f32],
-    neighbour_slots: &[u32],
-    mv_field: &mut [i32],
-    predictions: &[f32],
-    noise: &[f32],
-    centre_slot: u32,
-    #[comptime] model_candidate: bool,
-    #[comptime] measure_mean: bool,
-    #[comptime] measure_edge: bool,
-    #[comptime] width: u32,
-    #[comptime] height: u32,
-    #[comptime] slot_pixels: u32,
-    #[comptime] blksize: u32,
-    #[comptime] step: u32,
-    #[comptime] search_radius: u32,
-    use_seed: u32,
-    #[comptime] blocks_x: u32,
-    #[comptime] mv_stride: u32,
-    #[comptime] conf_stride: u32,
-) -> FineMatch {
     let block_col = CUBE_POS_X;
     let block_row = CUBE_POS_Y;
     let neighbour_index = CUBE_POS_Z;
@@ -437,7 +331,6 @@ pub(super) fn fine_match(
     let mut centres = CandidateList::new();
     centres.set(0u32, seed_dx, seed_dy);
 
-    let mut bias = 0.0f32;
     if model_candidate {
         let model = model_displacement(
             predictions,
@@ -453,104 +346,49 @@ pub(super) fn fine_match(
         let seed = centres.get(0u32);
         let centre = model_centre(model, seed, moves, search_radius);
         centres.set(1u32, centre.dx, centre.dy);
-        bias = MODEL_CANDIDATE_BIAS * noise[DERIVED_SAD_FLOOR as usize];
     }
 
     let count = comptime!(candidate_count(model_candidate));
     let best = search_candidates(
         pyramid,
         &centres,
-        bias,
         &site,
         width,
         height,
         blksize,
         search_radius,
         count,
-        measure_mean,
-        measure_edge,
+        write_sad,
     );
 
-    FineMatch {
-        best,
-        mv_slot: mv_slot as u32,
-        block_slot: conf_base + block_row * blocks_x + block_col,
-        thread_id: site.thread_id,
+    if site.thread_id != 0 {
+        terminate!();
     }
-}
 
-/// Writes a fine block's vector, and its SAD and confidence when asked, as
-/// [mc_block_match_fine] lays them out.
-#[cube]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is an output, an input the confidence reads or a comptime switch"
-)]
-pub(super) fn write_fine_result(
-    mv_field: &mut [i32],
-    confidence: &mut [f32],
-    sad: &mut [f32],
-    noise: &[f32],
-    found: &FineMatch,
-    #[comptime] write_confidence: bool,
-    #[comptime] write_sad: bool,
-    sad_field: u32,
-    thsad: f32,
-    #[comptime] conf_stride: u32,
-) {
-    let mv_slot = found.mv_slot as usize;
-    mv_field[mv_slot] = found.best.dx;
-    mv_field[mv_slot + 1] = found.best.dy;
-
-    let block_slot = found.block_slot as usize;
+    mv_field[mv_slot] = best.dx;
+    mv_field[mv_slot + 1] = best.dy;
 
     if write_sad {
+        let block_slot = (conf_base + block_row * blocks_x + block_col) as usize;
         let means_base = (CUBE_COUNT_Z * conf_stride) as usize;
-        sad[block_slot] = found.best.sad;
-        sad[means_base + block_slot] = found.best.mean;
+        sad[block_slot] = best.sad;
+        sad[means_base + block_slot] = best.mean;
     }
-
-    if write_confidence {
-        let sad_noise_floor = noise[sad_field as usize];
-        confidence[block_slot] = match_confidence(found.best.sad, sad_noise_floor, thsad);
-    }
-}
-
-/// A match's confidence between 0 and 1, from how far its SAD sits past the noise floor.
-///
-/// It reaches 0 once the excess passes `thsad`, which must be positive.
-#[cube]
-pub(super) fn match_confidence(best_sad: f32, sad_noise_floor: f32, thsad: f32) -> f32 {
-    let mut excess = best_sad - sad_noise_floor;
-    if excess < 0.0f32 {
-        excess = 0.0f32;
-    }
-
-    let thsad_sq = thsad * thsad;
-    let excess_sq = excess * excess;
-    let mut confidence_val = (thsad_sq - excess_sq) / (thsad_sq + excess_sq);
-    if confidence_val < 0.0f32 {
-        confidence_val = 0.0f32;
-    }
-
-    confidence_val
 }
 
 /// Searches a window around each of a block's `count` centres and keeps the best.
 ///
-/// The first centre is the incumbent. A later one replaces it only when [beats_incumbent] prefers it
-/// under `bias`, and a later centre equal to the first is skipped. With `measure_mean` set, the
-/// result also carries the winning window's mean SAD. With `measure_edge` set, it also carries the
-/// winning window's edge bar, as [search_window] measures it. Only thread 0's result is meaningful.
+/// The first centre is the incumbent. A later one replaces it only when its SAD is lower, so a tie
+/// keeps the incumbent, and a later centre equal to the first is skipped. With `measure_mean` set, the
+/// result also carries the winning window's mean SAD. Only thread 0's result is meaningful.
 #[cube]
 #[expect(
     clippy::too_many_arguments,
     reason = "every argument is a buffer, position or comptime shape the search reads"
 )]
-pub(super) fn search_candidates(
+fn search_candidates(
     pyramid: &[f32],
     centres: &CandidateList,
-    bias: f32,
     site: &BlockSite,
     #[comptime] width: u32,
     #[comptime] height: u32,
@@ -558,7 +396,6 @@ pub(super) fn search_candidates(
     #[comptime] search_radius: u32,
     #[comptime] count: u32,
     #[comptime] measure_mean: bool,
-    #[comptime] measure_edge: bool,
 ) -> WindowBest {
     let window_side = comptime!(2 * search_radius + 1);
     let candidates = comptime!(window_side * window_side);
@@ -588,15 +425,11 @@ pub(super) fn search_candidates(
         blksize,
         search_radius,
         measure_mean,
-        measure_edge,
     );
     let mut best_sad = incumbent.sad;
     let mut best_mean = incumbent.mean;
     let mut best_dx = incumbent.dx;
     let mut best_dy = incumbent.dy;
-    let mut best_edge_bar = incumbent.edge_bar;
-    let mut best_centre_dx = incumbent.centre_dx;
-    let mut best_centre_dy = incumbent.centre_dy;
 
     #[unroll]
     for candidate in 1..count {
@@ -615,16 +448,12 @@ pub(super) fn search_candidates(
                 blksize,
                 search_radius,
                 measure_mean,
-                measure_edge,
             );
-            let takes_challenger = beats_incumbent(challenger.sad, best_sad, bias);
+            let takes_challenger = challenger.sad < best_sad;
             best_sad = select(takes_challenger, challenger.sad, best_sad);
             best_mean = select(takes_challenger, challenger.mean, best_mean);
             best_dx = select(takes_challenger, challenger.dx, best_dx);
             best_dy = select(takes_challenger, challenger.dy, best_dy);
-            best_edge_bar = select(takes_challenger, challenger.edge_bar, best_edge_bar);
-            best_centre_dx = select(takes_challenger, challenger.centre_dx, best_centre_dx);
-            best_centre_dy = select(takes_challenger, challenger.centre_dy, best_centre_dy);
         }
     }
 
@@ -633,9 +462,6 @@ pub(super) fn search_candidates(
         mean: best_mean,
         dx: best_dx,
         dy: best_dy,
-        edge_bar: best_edge_bar,
-        centre_dx: best_centre_dx,
-        centre_dy: best_centre_dy,
     }
 }
 
@@ -670,9 +496,6 @@ fn stage_centre(
 /// A tie picks the first offset in row-major order, and the centre itself wins a tie with that
 /// pick. With `measure_mean` set, thread 0 also sums every offset's SAD in row-major order for the
 /// window's mean. Only thread 0's result is meaningful, and every thread must call it.
-///
-/// With `measure_edge` set and the winner on the window's outer ring, the result's edge bar is the
-/// lowest SAD off that ring.
 #[cube]
 #[expect(
     clippy::too_many_arguments,
@@ -688,7 +511,6 @@ fn search_window(
     #[comptime] blksize: u32,
     #[comptime] search_radius: u32,
     #[comptime] measure_mean: bool,
-    #[comptime] measure_edge: bool,
 ) -> WindowBest {
     let window_side = comptime!(2 * search_radius + 1);
     let candidates = comptime!(window_side * window_side);
@@ -740,7 +562,6 @@ fn search_window(
     let mut mean_sad = 0.0f32;
     let mut best_dx = centre.dx;
     let mut best_dy = centre.dy;
-    let mut edge_bar = 0.0f32;
 
     if site.thread_id == 0 {
         if fills_planes {
@@ -783,17 +604,6 @@ fn search_window(
 
             mean_sad = total * inverse_candidates;
         }
-
-        if measure_edge {
-            let reach = comptime!(search_radius as i32);
-            let gap_x = i32::abs(best_dx - centre.dx);
-            let gap_y = i32::abs(best_dy - centre.dy);
-            let on_ring = gap_x == reach || gap_y == reach;
-
-            if on_ring {
-                edge_bar = inner_minimum(&scratch.sad_scratch, search_radius);
-            }
-        }
     }
 
     WindowBest {
@@ -801,27 +611,7 @@ fn search_window(
         mean: mean_sad,
         dx: best_dx,
         dy: best_dy,
-        edge_bar,
-        centre_dx: centre.dx,
-        centre_dy: centre.dy,
     }
-}
-
-/// The lowest SAD in `sad_scratch` off the window's outer ring, or `1.0e30` for a radius of 0.
-#[cube]
-fn inner_minimum(sad_scratch: &Shared<[f32]>, #[comptime] search_radius: u32) -> f32 {
-    let window_side = comptime!(2 * search_radius + 1);
-    let inner_end = comptime!(window_side - 1);
-    let mut inner_best = 1.0e30f32;
-
-    for dy in 1..inner_end {
-        for dx in 1..inner_end {
-            let candidate_sad = sad_scratch[(dy * window_side + dx) as usize];
-            inner_best = f32::min(inner_best, candidate_sad);
-        }
-    }
-
-    inner_best
 }
 
 /// Stages every neighbour pixel the search reaches into `window`, clamped to the frame.

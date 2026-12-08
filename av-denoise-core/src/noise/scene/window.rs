@@ -1,0 +1,233 @@
+use super::cells::cell_fields;
+use super::fit::CellSample;
+
+/// The most cells one frame gives a scene window.
+pub(crate) const FRAME_SAMPLE_CELLS: usize = 4096;
+
+/// Entries of a frame-indexed store, each tagged with its stream frame.
+///
+/// Frame `frame` lives in slot `frame % capacity`, so the store keeps only the latest frames.
+struct FrameSlots<T> {
+    slots: Vec<Option<(u64, T)>>,
+}
+
+impl<T> FrameSlots<T> {
+    fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "a frame store holds at least one frame");
+
+        let slots = (0..capacity).map(|_| None).collect();
+        Self { slots }
+    }
+
+    fn slot(&self, frame: u64) -> usize {
+        let capacity = self.slots.len() as u64;
+        (frame % capacity) as usize
+    }
+
+    fn insert(&mut self, frame: u64, value: T) {
+        let slot = self.slot(frame);
+        self.slots[slot] = Some((frame, value));
+    }
+
+    fn get(&self, frame: u64) -> Option<&T> {
+        let slot = self.slot(frame);
+        match &self.slots[slot] {
+            Some((stored, value)) if *stored == frame => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// The cell readings of the latest stream frames.
+///
+/// Each frame holds [FIELDS](crate::noise::scene::cells::cell_fields::FIELDS) values per cell, cells
+/// in row order.
+pub(crate) struct CellHistory {
+    columns: u32,
+    rows: u32,
+    /// The cells a window samples from each frame, the same for every frame.
+    sampled: Vec<usize>,
+    frames: FrameSlots<Vec<f32>>,
+}
+
+impl CellHistory {
+    /// An empty history of a `columns` by `rows` cell grid that keeps the latest `capacity` frames.
+    pub(crate) fn new(columns: u32, rows: u32, capacity: usize) -> Self {
+        let sampled = sampled_cells(columns, rows);
+        let frames = FrameSlots::new(capacity);
+
+        Self {
+            columns,
+            rows,
+            sampled,
+            frames,
+        }
+    }
+
+    /// Stores the readings of stream frame `frame`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `readings` does not hold one reading per cell.
+    pub(crate) fn record(&mut self, frame: u64, readings: Vec<f32>) {
+        let cells = (self.columns * self.rows) as usize;
+        let expected = cells * cell_fields::FIELDS as usize;
+        assert_eq!(readings.len(), expected, "the readings hold one reading per cell");
+
+        self.frames.insert(frame, readings);
+    }
+
+    pub(crate) fn readings(&self, frame: u64) -> Option<&[f32]> {
+        let readings = self.frames.get(frame)?;
+        Some(readings.as_slice())
+    }
+}
+
+/// The cut flags of the latest adjacent frame pairs.
+pub(crate) struct CutHistory {
+    /// Each pair's flag, stored at its later frame.
+    pairs: FrameSlots<bool>,
+}
+
+impl CutHistory {
+    /// An empty history that keeps the pairs ending at the latest `capacity` frames.
+    pub(crate) fn new(capacity: usize) -> Self {
+        let pairs = FrameSlots::new(capacity);
+        Self { pairs }
+    }
+
+    /// Stores whether a scene cut sits between frame `later - 1` and frame `later`.
+    pub(crate) fn record(&mut self, later: u64, cut: bool) {
+        self.pairs.insert(later, cut);
+    }
+
+    /// Whether frames `later - 1` and `later` are known to be in the same scene.
+    fn joins(&self, later: u64) -> bool {
+        self.pairs.get(later) == Some(&false)
+    }
+}
+
+/// The cell samples of the frames within `radius` of `centre` that share its scene.
+///
+/// The window stops before a scene cut or a pair with no recorded flag. A frame with no readings
+/// reads as a stream end. Each frame gives the same cells, at most [FRAME_SAMPLE_CELLS], chosen by a
+/// hash of their position.
+pub(crate) fn window_samples(
+    centre: u64,
+    cells: &CellHistory,
+    cuts: &CutHistory,
+    radius: u32,
+) -> Vec<CellSample> {
+    let Some(centre_readings) = cells.readings(centre) else {
+        return Vec::new();
+    };
+
+    let mut frames = vec![centre_readings];
+    let reach = u64::from(radius);
+
+    let earliest = centre.saturating_sub(reach);
+    for frame in (earliest..centre).rev() {
+        if !cuts.joins(frame + 1) {
+            break;
+        }
+
+        let Some(readings) = cells.readings(frame) else {
+            break;
+        };
+
+        frames.push(readings);
+    }
+
+    let latest = centre.saturating_add(reach);
+    for frame in centre + 1..=latest {
+        if !cuts.joins(frame) {
+            break;
+        }
+
+        let Some(readings) = cells.readings(frame) else {
+            break;
+        };
+
+        frames.push(readings);
+    }
+
+    let fields = cell_fields::FIELDS as usize;
+    let mut samples = Vec::with_capacity(frames.len() * cells.sampled.len());
+    for readings in frames {
+        for &cell in &cells.sampled {
+            let start = cell * fields;
+            let reading = &readings[start..start + fields];
+            let sample = cell_sample(reading);
+            samples.push(sample);
+        }
+    }
+
+    samples
+}
+
+/// The sample of one cell reading.
+pub(crate) fn cell_sample(reading: &[f32]) -> CellSample {
+    let field = |index: u32| reading[index as usize];
+
+    let mut sample = CellSample {
+        level: field(cell_fields::LEVEL),
+        gradient: field(cell_fields::GRADIENT),
+        detail: field(cell_fields::DETAIL),
+        motion: field(cell_fields::MOTION),
+        lag1: field(cell_fields::LAG1),
+        lag2: field(cell_fields::LAG2),
+        luma: field(cell_fields::LUMA),
+        luma_min: field(cell_fields::LUMA_MIN),
+        luma_max: field(cell_fields::LUMA_MAX),
+        saturation: 0.0,
+        hue_cos: 0.0,
+        hue_sin: 0.0,
+    };
+
+    let cb = field(cell_fields::CB);
+    let cr = field(cell_fields::CR);
+    sample.set_chroma(cb, cr);
+
+    sample
+}
+
+/// The cells, in row order, whose position hash is a multiple of the grid's stride.
+///
+/// The stride keeps about [FRAME_SAMPLE_CELLS] cells, and the list stops there.
+fn sampled_cells(columns: u32, rows: u32) -> Vec<usize> {
+    let cells = (columns * rows) as usize;
+    let stride = cells.div_ceil(FRAME_SAMPLE_CELLS).max(1) as u32;
+    let mut sampled = Vec::with_capacity(cells.min(FRAME_SAMPLE_CELLS));
+
+    for row in 0..rows {
+        for column in 0..columns {
+            let hash = position_hash(row, column);
+            if !hash.is_multiple_of(stride) {
+                continue;
+            }
+
+            let index = (row * columns + column) as usize;
+            sampled.push(index);
+            if sampled.len() == FRAME_SAMPLE_CELLS {
+                return sampled;
+            }
+        }
+    }
+
+    sampled
+}
+
+/// A well mixed hash of a cell position.
+fn position_hash(row: u32, column: u32) -> u32 {
+    let row_part = row.wrapping_mul(0x8DA6_B343);
+    let column_part = column.wrapping_mul(0xD816_3841);
+    let mut hash = row_part ^ column_part;
+
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7FEB_352D);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x846C_A68B);
+    hash ^= hash >> 16;
+
+    hash
+}

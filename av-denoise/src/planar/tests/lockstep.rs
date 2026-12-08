@@ -49,6 +49,7 @@ fn distinct_u_and_v_planes_come_back_in_order() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let options = luma_chroma_options();
     let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser construction failed");
@@ -82,6 +83,7 @@ fn queue_full_retries_never_desync_luma_and_chroma() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let options = luma_chroma_options();
     let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser construction failed");
@@ -144,6 +146,7 @@ fn a_wrong_length_u_plane_is_rejected_without_advancing_either_half() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let options = luma_chroma_options();
     let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser construction failed");

@@ -9,6 +9,7 @@ fn layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -182,6 +183,21 @@ fn the_spec_carries_the_layouts_chroma_siting() {
     }
 }
 
+#[test]
+fn the_spec_carries_the_layouts_range() {
+    let plane_options = base_options(DenoisingMode::Spacial, Algorithm::default(), None, None);
+
+    for full_range in [false, true] {
+        let frame_layout = FrameLayout {
+            full_range,
+            ..layout()
+        };
+        let spec = plane_spec(&plane_options, frame_layout);
+
+        assert_eq!(spec.geometry().full_range, full_range);
+    }
+}
+
 /// A `PlaneOptions` running `Algorithm::Nl4d` with only the two `lambda_ht` overrides set.
 fn nl4d_options(luma_lambda_ht: Option<f32>, chroma_lambda_ht: Option<f32>) -> PlaneOptions {
     let default_nl4d = Nl4dOptions::default();
@@ -247,7 +263,6 @@ fn both_planes_lambda_ht_set_independently_for_nl4d() {
     assert!((chroma.lambda_ht.unwrap() - 3.5).abs() < f32::EPSILON);
 
     // Every other field stays shared between the two instances even though lambda_ht diverges.
-    assert_eq!(luma.refine, chroma.refine);
     assert_eq!(luma.spatial_radius, chroma.spatial_radius);
     assert!((luma.c_min - chroma.c_min).abs() < f32::EPSILON);
 }

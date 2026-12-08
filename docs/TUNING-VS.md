@@ -22,19 +22,15 @@ you're following the guide for the algorithm you're using specifically.
 
 Two things change what tuning feels like here, both worth knowing before you start.
 
-**`preset` does not pick the algorithm.** On the CLI, `--preset veryfast` selects the plain NLMeans
-variant and everything above it selects NLMeans-HQ. In Python you pick the algorithm by calling
-`Nlm`, `NlmHQ` or `Nl4d`, so `preset` only resolves the numeric dials, mainly the temporal window.
-`NlmHQ(clip, preset="veryfast")` is a spatial-only NLMeans-HQ run, and `Nlm(clip, preset="slow")` is
-the fast variant with a 9-frame window, neither of which the CLI can express through `--preset`.
+**`preset` does not pick the algorithm.** On the CLI, you pick the algorithm with the `nlmeans`,
+`nlmeans-hq` or `nl4d` command. In Python you pick it by calling `Nlm`, `NlmHQ` or `Nl4d`, so `preset`
+only resolves the numeric dials, mainly the temporal window. `NlmHQ(clip, preset="veryfast")` is a
+spatial-only NLMeans-HQ run, and `Nlm(clip, preset="slow")` is plain NLMeans with a 9-frame window.
 
-**There is no scene detection.** Like the CLI, the plugin smooths the noise estimate over the
-stream's history. Unlike the CLI, it does not reset the estimate at a
-scene cut. A render from the start is consistent. Frames after a seek, or after a burst of requests
-wider than twice VapourSynth's thread count, can differ slightly for a while. In tests the drift
-lasted 20 or more frames after a seek. Tuning still works the same way, but if you have wildly
-different-looking scenes in one clip, trimming and denoising them separately gives each one its own
-dials.
+**The noise level comes from the temporal window.** The plugin fits a grain model for each scene
+from the frames inside the window, so a seek gives the same frames as a render from the start. Tuning
+works the same way as on the CLI, but if you have wildly different-looking scenes in one clip,
+trimming and denoising them separately gives each one its own dials.
 
 Every numeric parameter is optional. An unset one falls back to what `preset` resolves for it, and
 anything you set explicitly wins over the preset.
@@ -51,10 +47,9 @@ clean = avd.Nl4d(clip)
 clean.set_output()
 ```
 
-NL4D runs the `base` and `slow` presets. `slow` widens the search for motion blocks whose match
-fails, up to radius 8, and runs slower. `temporal_radius` sets how many neighbouring frames are
-searched on each side, between 1 and 8, and defaults to 2. NL4D always needs at least 1, since it
-has nothing to group without neighbours.
+NL4D runs only the `base` preset. `temporal_radius` sets how many neighbouring frames are searched on each
+side, between 1 and 8, and defaults to 2. NL4D always needs at least 1, since it has nothing to group
+without neighbours.
 
 ### The NL4D dials
 
@@ -89,14 +84,9 @@ clean = avd.Nl4d(clip, lambda_ht_scale=1.1, chroma_lambda_ht_scale=0.95)
 **`spatial_radius` is the speed dial.** The centre-frame search covers `(2 * radius + 1)^2`
 positions, so it dominates the work. Dropping it from 9 to 6 roughly halves the candidates.
 
-**`noise_map=False` turns off the luma noise map.** The noise map is on by default. It scales the
-luma threshold by how noisy each brightness level and colour is, filtering noisy ones harder and
-clean ones more lightly. Turning it off also turns off the luma colour gains. Chroma thresholds
-always follow each plane's colour grain.
-
-```python
-clean = avd.Nl4d(clip, noise_map=False)
-```
+**`frame_spectrum=False` turns off the frame spectrum.** It is on by default. It raises the luma
+threshold per frequency band on frames whose grain is stronger than their neighbours', which evens
+out grain that pulses from frame to frame.
 
 **`pooled_threshold=False` turns off the pooled threshold.** It is on by default. Each frequency
 is judged together with its neighbours rather than alone, so faint lines and fine texture
@@ -114,9 +104,9 @@ survive where each frequency on its own would fall under the threshold.
   are happy with the level and just want to adjust how much noise is removed vs detail, use
   `lambda_ht_scale`.
 
-`strength`, `luma_strength`, `chroma_strength`, `search_radius`, `patch_radius`, `prefilter` and
-`motion_compensation` all belong to the NLMeans weighting pass, which NL4D does not have. Passing
-one raises `vs.Error` rather than being silently ignored, so a misplaced dial fails loudly.
+`strength`, `luma_strength`, `chroma_strength`, `search_radius`, `patch_radius` and `prefilter`
+all belong to the NLMeans weighting pass, which NL4D does not have. Passing one raises `vs.Error`
+rather than being silently ignored, so a misplaced dial fails loudly.
 
 ## NLMeans-HQ (NLMeans High Quality)
 
@@ -131,16 +121,14 @@ clean.set_output()
 ```
 
 `preset` sets the temporal window and the search radius, from no window at all at `veryfast`
-through 3 frames at `fast` to 17 at `veryslow`. The variant is already fixed to HQ by calling
-`NlmHQ`, so unlike the CLI, `preset="veryfast"` here still runs the noise estimator, just with
-nothing but the current frame to work from. With `motion_compensation=True`, `slow` and `veryslow`
-also widen the search for motion blocks whose match fails, up to radius 8, and run slower.
+through 3 frames at `fast` to 17 at `veryslow`. `preset="veryfast"` on `NlmHQ` still runs the noise
+estimator, just with nothing but the current frame to work from.
 
 | Symptom                        | First thing to try                 | Second                     |
 |--------------------------------|------------------------------------|----------------------------|
 | Grain or noise still visible   | `sigma_scale=1.1`                  | one preset higher          |
 | Fine texture getting scrubbed  | `sigma_scale=0.9`                  | lower `strength` slightly  |
-| Smearing or ghosting on motion | `motion_compensation=True`         | one preset lower           |
+| Smearing or ghosting on motion | one preset lower                   | -                          |
 | Colour speckle survives        | `chroma_strength` up               | -                          |
 | Too slow                       | check the GPU is actually selected | one preset lower           |
 
@@ -153,11 +141,7 @@ Work through these in order.
    confidence) adapts together. Increase in steps of 0.1, judging by eye each time. It costs
    nothing in throughput, which is why it comes first. When only one plane looks noisy,
    `luma_sigma_scale` or `chroma_sigma_scale` nudges that plane alone.
-2. **Set `motion_compensation=True`** on footage with fast movement, so the temporal window keeps
-   finding usable matches instead of falling back to the current frame.
-   * For **Anime** sources, you may not want to enable this option. Anime sources typically cope with
-    high motion much more effectively, and introducing motion compensation can work against you.
-3. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
+2. **Go up a preset.** Noise and grain are independent frame to frame, so a deeper temporal
    window removes them more effectively than any strength increase. This is the strongest lever in
    the tool, and the most expensive, so save it for once the scale has stopped helping.
 
@@ -188,15 +172,15 @@ fixes the cause rather than the symptom.
 
 - **Old live action, heavy film grain.** Real grain is spatially correlated and hides from naive
   estimators. The estimator here measures it from frame-to-frame residuals, so if the result reads
-  slightly weak to your eye, `sigma_scale=1.1` is the intended fix. Add
-  `motion_compensation=True` next, and only then go up a preset.
+  slightly weak to your eye, `sigma_scale=1.1` is the intended fix. Only then go up a preset.
 - **Colour speckle.** Chroma already gets its own measured strength, but stubborn colour noise can
   take `chroma_strength` above the default without touching luma.
-- **Fast motion looks smeary.** Set `motion_compensation=True` first. If a scene still trails,
-  drop one preset (a shallower window has less material to mis-blend).
-- **Mixed content in one clip.** With no scene detection the estimate carries across cuts and
-  adapts slowly, so a clip that swings between very clean and very grainy material is better
-  served by trimming it and giving each part its own call.
+- **Fast motion looks smeary.** NLMeans-HQ always lines neighbour frames up along the motion it
+  tracks. If a scene still trails, drop one preset (a shallower window has less material to
+  mis-blend).
+- **Mixed content in one clip.** The noise level is fitted for each scene inside the temporal
+  window, but the dials are shared by the whole clip. A clip that swings between very clean and very
+  grainy material is better served by trimming it and giving each part its own call.
 
 ### What not to touch in NLMeans-HQ
 
@@ -218,7 +202,7 @@ makes things worse.
 - **`device="cpu"`** selects a software device where the platform offers one, such as lavapipe
   under Vulkan. It is for testing the pipeline, not for real encodes.
 
-Setting an NL4D-only parameter such as `lambda_ht_scale`, `spatial_radius` or `refine` raises
+Setting an NL4D-only parameter such as `lambda_ht_scale` or `spatial_radius` raises
 `vs.Error` here rather than being ignored.
 
 ## NLMeans
@@ -235,7 +219,7 @@ clean.set_output()
 
 `Nlm` has no noise estimator, so there is no measured level to correct and nothing for a scale
 parameter to nudge. `sigma` and `sigma_scale` raise `vs.Error` here. That leaves `strength` as the
-dial that carries the noise level *and* the aggression, which is why this variant needs the most
+dial that carries the noise level *and* the aggression, which is why this algorithm needs the most
 hand-tuning of the three and gives the least back.
 
 `strength` matches FFmpeg's nlmeans scaling, so a value you already trust from that filter
@@ -245,7 +229,7 @@ transfers. The default is `1.2` at every preset, since nothing is measured to ad
 |--------------------------------|------------------------------------|--------------------------|
 | Grain or noise still visible   | `strength` up in steps of 0.1      | one preset higher        |
 | Fine texture getting scrubbed  | `strength` down in steps of 0.1    | one preset lower         |
-| Smearing or ghosting on motion | `motion_compensation=True`         | one preset lower         |
+| Smearing or ghosting on motion | one preset lower                   | switch to `NlmHQ`        |
 | Colour speckle survives        | `chroma_strength` up               | -                        |
 | Detail loss whatever you try   | switch to `NlmHQ`                  | switch to `Nl4d`         |
 
@@ -259,7 +243,7 @@ clean = avd.Nlm(clip, luma_strength=1.2, chroma_strength=1.5)
 
 **`preset` still sets the temporal window**, from spatial-only at `veryfast` to a 17-frame window
 at `veryslow`. A deeper window removes noise more effectively than any strength increase, but
-without an estimator behind it the fast variant blurs sooner, so a preset bump on `Nlm` is more
+without an estimator behind it plain NLMeans blurs sooner, so a preset bump on `Nlm` is more
 likely to cost detail than the same bump on `NlmHQ`.
 
 ### What not to touch in NLMeans

@@ -1,76 +1,38 @@
-use std::ops::Range;
-use std::sync::Mutex;
-
 use anyhow::{Error, Result, anyhow, bail};
-use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned, tuning_mode_from_env};
-use av_denoise::{
-    EdgePadding,
-    FrameLayout,
-    MAX_PENDING,
-    PlanarDenoiser,
-    PlaneOptions,
-    Planes,
-    ReseedWindow,
-    WarmUp,
-    push_needs_retry,
-};
+use av_denoise::tune::tuning_mode_from_env;
+use av_denoise::{FrameLayout, Planes, WarmUp};
 use vapoursynth::core::CoreRef;
 use vapoursynth::plugins::{Filter, FrameContext};
 use vapoursynth::prelude::{API, FrameRef, FrameRefMut, Node, Property};
 use vapoursynth::video_info::{Resolution, VideoInfo};
 
-use crate::frames::{pack_plane, shifted_window_range, unpack_plane_into, window_indices};
-use crate::params::{AlgorithmKind, RawFormat, RawParams, layout_from_format, plane_options_from};
-use crate::stream::{OutputBuffer, Outstanding, Plan, Step, StreamGeometry, StreamPlanner, lookback_for};
+use crate::driver::{ClipShape, StreamDriver};
+use crate::frames::{pack_plane, unpack_plane_into};
+use crate::params::{
+    AlgorithmKind,
+    RawFormat,
+    RawParams,
+    full_range_from_props,
+    layout_from_format,
+    plane_options_from,
+};
 use crate::{init_logging, pin_plugin_library};
 
-/// The running pipeline, the planner tracking it, and the outputs no request has taken yet.
-///
-/// VapourSynth may call `get_frame` from several threads, so this sits behind a mutex. One pipeline is
-/// enough because the GPU is the bottleneck.
-struct State {
-    denoiser: PlanarDenoiser,
-    planner: StreamPlanner,
-    buffer: OutputBuffer<Planes>,
-    /// The cold-cache queue place this filter holds until its first frame is rendered.
-    ///
-    /// CubeCL compiles a kernel on its first dispatch rather than when the denoiser is built, so the
-    /// place is held across the first frame. A process that builds the filter and never pulls a frame
-    /// keeps the place until it exits, making other workers wait out the queue's limit before compiling
-    /// for themselves, which is rare enough to accept.
-    warm_up: Option<WarmUp>,
-    /// Set when this configuration has no stored tuning result, so the first request tunes.
-    tuning_pending: bool,
-}
-
-impl State {
-    /// Gives up this filter's place in the cold-cache queue once a frame has compiled and cached every
-    /// kernel it needs.
-    fn finish_warm_up(&mut self) {
-        if let Some(warm_up) = self.warm_up.take() {
-            warm_up.finish();
-        }
-    }
-}
-
-/// A denoising filter backed by one [PlanarDenoiser] stream shared by every request.
+/// A denoising filter backed by one [StreamDriver] shared by every request.
 ///
 /// `avd.NLMeans` and `avd.NL4D` both build one, differing only in the algorithm the denoiser runs.
 pub struct Denoise<'core> {
     source: Node<'core>,
     layout: FrameLayout,
-    geometry: StreamGeometry,
-    /// Requests `get_frame_initial` has registered, kept apart from [State] so registering one never
-    /// waits on GPU work.
-    outstanding: Mutex<Outstanding>,
-    state: Mutex<State>,
+    driver: StreamDriver,
 }
 
 impl<'core> Denoise<'core> {
     /// Builds an `avd.NLMeans` or `avd.NL4D` filter.
     ///
     /// Rejects the source's format and resolution before touching the GPU, including a
-    /// variable-resolution source, which [FrameLayout] has no way to represent.
+    /// variable-resolution source, which [FrameLayout] has no way to represent. The colour range is
+    /// read from the first frame's props.
     pub(crate) fn create(
         _api: API,
         core: CoreRef<'core>,
@@ -107,7 +69,9 @@ impl<'core> Denoise<'core> {
             color_family: format.color_family(),
         };
 
-        let layout = layout_from_format(raw_format, width, height)?;
+        let mut layout = layout_from_format(raw_format, width, height)?;
+        layout.full_range = first_frame_is_full_range(&source)?;
+
         let mut plane_options = plane_options_from(raw, algorithm_kind)?;
         plane_options.tuning = tuning_mode_from_env(plane_options.tuning);
 
@@ -118,217 +82,19 @@ impl<'core> Denoise<'core> {
         let cache_key = av_denoise::kernel_key(&plane_options, layout);
         let warm_up = WarmUp::begin(cache_key);
 
-        let settled_tuning = plane_options.tuning.after_tuning();
-        let settled_options = PlaneOptions {
-            tuning: settled_tuning,
-            ..plane_options.clone()
-        };
-
-        let tuning_pending = !is_tuned(&plane_options, layout);
-        if tuning_pending {
-            tracing::warn!(
-                "no tuning results are stored for this device, so av-denoise tunes once before the first \
-                 frame. Run `av-denoise tune` with the same options beforehand to avoid the wait"
-            );
-        }
-
-        let build_options = if tuning_pending {
-            &plane_options
-        } else {
-            &settled_options
-        };
-        let denoiser = PlanarDenoiser::create(build_options, layout)?;
-        let span = denoiser.window_span();
-
         let core_info = core.info();
-        let lookback = lookback_for(core_info.num_threads);
-        let last_frame = info.num_frames.saturating_sub(1);
-        let geometry = StreamGeometry {
-            span,
-            lookback,
-            lead: MAX_PENDING,
-            last_frame,
+        let shape = ClipShape {
+            layout,
+            frames: info.num_frames,
+            threads: core_info.num_threads,
         };
-
-        let planner = StreamPlanner::new(geometry);
-        let state = State {
-            denoiser,
-            planner,
-            buffer: OutputBuffer::new(),
-            warm_up,
-            tuning_pending,
-        };
+        let driver = StreamDriver::new(&plane_options, shape, warm_up)?;
 
         Ok(Self {
             source,
             layout,
-            geometry,
-            outstanding: Mutex::new(Outstanding::default()),
-            state: Mutex::new(state),
+            driver,
         })
-    }
-
-    /// Renders output frame `n` from the shared stream.
-    ///
-    /// The stream is caught up, rebuilt, or skipped when `n` is already buffered, as the planner decides.
-    /// Any error leaves the stream dead, so the next request rebuilds it.
-    fn render(&self, n: usize, fetch: impl Fn(usize) -> Result<Planes, Error>) -> Result<Planes, Error> {
-        let mut state = self.state.lock().expect("denoiser mutex poisoned");
-
-        let result = self.render_locked(&mut state, n, &fetch);
-        if result.is_err() {
-            state.planner.kill();
-        }
-
-        result
-    }
-
-    fn render_locked(
-        &self,
-        state: &mut State,
-        n: usize,
-        fetch: &impl Fn(usize) -> Result<Planes, Error>,
-    ) -> Result<Planes, Error> {
-        if state.tuning_pending {
-            let tuned = self.tune_on(state, n, fetch);
-            state.planner.kill();
-            tuned?;
-        }
-
-        let buffered = state.buffer.contains(n);
-        let plan = {
-            let outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
-            state.planner.plan(n, buffered, &outstanding)
-        };
-
-        match plan {
-            Plan::Serve => {},
-            Plan::Advance { steps } => {
-                self.run_steps(state, steps, fetch)?;
-            },
-            Plan::Reseed { start, steps } => {
-                self.reseed_at(state, start, fetch)?;
-                self.run_steps(state, steps, fetch)?;
-            },
-        }
-
-        receive_all(state)?;
-
-        let denoised = state
-            .buffer
-            .take(n)
-            .ok_or_else(|| anyhow!("output frame {n} was never produced"))?;
-
-        let capacity = self.geometry.buffer_capacity();
-        state.buffer.evict_to(capacity);
-        state.finish_warm_up();
-
-        Ok(denoised)
-    }
-
-    /// Tunes the denoiser on the frames VapourSynth holds for request `n`, once.
-    ///
-    /// The frames the request already asked for are the tuning frames, looped as needed. A skipped
-    /// pass never fails the request, but a denoiser that cannot be rebuilt after tuning does.
-    fn tune_on(
-        &self,
-        state: &mut State,
-        n: usize,
-        fetch: &impl Fn(usize) -> Result<Planes, Error>,
-    ) -> Result<(), Error> {
-        state.tuning_pending = false;
-
-        let range = self.geometry.request_range(n);
-        let indices: Vec<usize> = range.collect();
-        let fetched = fetch_all(&indices, fetch);
-        let window = match fetched {
-            Ok(window) => window,
-            Err(error) => {
-                tracing::warn!(%error, "cannot fetch frames to tune on, using the untuned kernels");
-                return Ok(());
-            },
-        };
-
-        let request = TuneRequest {
-            force: false,
-            mode: SearchMode::Families,
-        };
-        let report = state.denoiser.tune(&window, BudgetRequest::Full, &request)?;
-
-        match report.outcome {
-            TuneOutcome::Tuned => tracing::warn!(
-                keys = report.tuned_keys,
-                partial_keys = report.partial_keys,
-                "av-denoise finished tuning"
-            ),
-            TuneOutcome::AlreadyTuned => {},
-            TuneOutcome::Skipped(reason) => tracing::info!(%reason, "av-denoise did not tune"),
-        }
-
-        Ok(())
-    }
-
-    /// Rebuilds the stream so it has produced output `start`, buffering it and any clip-end tail.
-    fn reseed_at(
-        &self,
-        state: &mut State,
-        start: usize,
-        fetch: &impl Fn(usize) -> Result<Planes, Error>,
-    ) -> Result<(), Error> {
-        let span = self.geometry.span;
-        let last_frame = self.geometry.last_frame;
-
-        if span.edges == EdgePadding::Repeat {
-            let indices = window_indices(start, span.behind, span.ahead, last_frame);
-            let window = fetch_all(&indices, fetch)?;
-            let denoised = state.denoiser.reseed(&window)?;
-            state.buffer.insert(start, denoised);
-            state.planner.reseeded(start);
-            return Ok(());
-        }
-
-        let range = shifted_window_range(start, span.behind, span.ahead, last_frame);
-        let first_index = *range.start();
-        let last_index = *range.end();
-        let indices: Vec<usize> = range.collect();
-        let window = fetch_all(&indices, fetch)?;
-
-        let request = ReseedWindow {
-            frames: &window,
-            target: start - first_index,
-            at_clip_start: first_index == 0,
-            at_clip_end: last_index == last_frame,
-        };
-
-        let outputs = state.denoiser.reseed_window(request)?;
-        for (offset, denoised) in outputs.into_iter().enumerate() {
-            state.buffer.insert(start + offset, denoised);
-        }
-
-        state.planner.reseeded(start);
-        Ok(())
-    }
-
-    /// Runs each step in order, buffering every output the stream hands back along the way.
-    fn run_steps(
-        &self,
-        state: &mut State,
-        steps: Range<usize>,
-        fetch: &impl Fn(usize) -> Result<Planes, Error>,
-    ) -> Result<(), Error> {
-        for step in steps {
-            match self.geometry.step(step) {
-                Step::Push(source) => {
-                    let planes = fetch(source)?;
-                    push_with_drain(state, &planes)?;
-                },
-                Step::Flush => {
-                    flush_into_buffer(state)?;
-                },
-            }
-        }
-
-        Ok(())
     }
 
     /// Renders output frame `n` and wraps it in a frame carrying the source frame's properties.
@@ -345,7 +111,7 @@ impl<'core> Denoise<'core> {
             Ok(packed)
         };
 
-        let planes = self.render(n, fetch)?;
+        let planes = self.driver.render(n, fetch)?;
 
         let props_source = self
             .source
@@ -368,74 +134,16 @@ impl<'core> Denoise<'core> {
     }
 }
 
-fn fetch_all(
-    indices: &[usize],
-    fetch: &impl Fn(usize) -> Result<Planes, Error>,
-) -> Result<Vec<Planes>, Error> {
-    indices.iter().map(|&index| fetch(index)).collect()
-}
+/// Whether the first frame of `source` is tagged as full range.
+fn first_frame_is_full_range(source: &Node) -> Result<bool, Error> {
+    let frame = source
+        .get_frame(0)
+        .map_err(|error| anyhow!("couldn't read the range of source frame 0: {error}"))?;
+    let props = frame.props();
+    let range = props.get_int("_Range").ok();
+    let color_range = props.get_int("_ColorRange").ok();
 
-/// Pushes one frame, first receiving one output into the buffer when the queue is full.
-fn push_with_drain(state: &mut State, planes: &Planes) -> Result<(), Error> {
-    let first_attempt = state.denoiser.push(planes);
-    if push_needs_retry(first_attempt)? {
-        receive_one(state)?;
-        state.denoiser.push(planes)?;
-    }
-
-    state.planner.pushed();
-    Ok(())
-}
-
-/// Receives the oldest in-flight output into the buffer.
-fn receive_one(state: &mut State) -> Result<(), Error> {
-    let index = state
-        .planner
-        .received()
-        .ok_or_else(|| anyhow!("no output is in flight to receive"))?;
-
-    receive_output(state, index)
-}
-
-/// Receives every in-flight output into the buffer.
-///
-/// A readback left in flight could be collected by a request on another thread, whose GPU stream has no
-/// ordering against the one that started it. Receiving everything keeps each readback inside the call
-/// that began it.
-fn receive_all(state: &mut State) -> Result<(), Error> {
-    while let Some(index) = state.planner.received() {
-        receive_output(state, index)?;
-    }
-
-    Ok(())
-}
-
-fn receive_output(state: &mut State, index: usize) -> Result<(), Error> {
-    let received = state.denoiser.recv()?;
-    let denoised = received.ok_or_else(|| anyhow!("the stream yielded nothing for output {index}"))?;
-    state.buffer.insert(index, denoised);
-    Ok(())
-}
-
-/// Flushes the stream's in-flight and tail outputs into the buffer. The stream ends.
-fn flush_into_buffer(state: &mut State) -> Result<(), Error> {
-    let mut outputs = Vec::new();
-    state.denoiser.flush(|planes| outputs.push(planes))?;
-
-    let indices = state.planner.flushed();
-    if outputs.len() != indices.len() {
-        bail!(
-            "the clip's final flush produced {} frames, expected {}",
-            outputs.len(),
-            indices.len()
-        );
-    }
-
-    for (index, denoised) in indices.zip(outputs) {
-        state.buffer.insert(index, denoised);
-    }
-
-    Ok(())
+    Ok(full_range_from_props(range, color_range))
 }
 
 /// Packs one source frame's three planes into a [Planes], dropping each plane's row padding.
@@ -487,12 +195,10 @@ impl<'core> Filter<'core> for Denoise<'core> {
         context: FrameContext,
         output_index: usize,
     ) -> Result<Option<FrameRef<'core>>, Error> {
-        {
-            let mut outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
-            outstanding.register(output_index);
-        }
+        self.driver.register(output_index);
 
-        let range = self.geometry.request_range(output_index);
+        let geometry = self.driver.geometry();
+        let range = geometry.request_range(output_index);
         for index in range {
             self.source.request_frame_filter(context, index);
         }
@@ -508,11 +214,7 @@ impl<'core> Filter<'core> for Denoise<'core> {
         output_index: usize,
     ) -> Result<FrameRef<'core>, Error> {
         let result = self.serve(core, context, output_index);
-
-        {
-            let mut outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
-            outstanding.finish(output_index);
-        }
+        self.driver.finish(output_index);
 
         result
     }

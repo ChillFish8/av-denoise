@@ -1,15 +1,6 @@
-use super::reseed::{reseed_shifted, shifted_output_count, test_plane_options, window_of_span};
+use super::reseed::{clipped_output_count, reseed_clipped, test_plane_options, window_of_span};
 use super::*;
-use crate::{
-    MotionCompensationMode,
-    MotionSearch,
-    Nl4dOptions,
-    NlmeansHqOptions,
-    NlmeansOptions,
-    Preset,
-    nlmeans_temporal_radius_for,
-    search_escalation_for,
-};
+use crate::{Nl4dOptions, NlmeansHqOptions, Preset, nlmeans_temporal_radius_for};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 192;
@@ -24,6 +15,7 @@ pub(super) fn pan_layout() -> FrameLayout {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 
@@ -178,6 +170,16 @@ fn assert_same_frame(got: &Planes, expected: &Planes, label: &str) {
     assert!(got.v == expected.v, "{label}: v differs from streaming");
 }
 
+/// Three reseed targets 5 frames apart whose windows of `span` lie inside the clip, and the length
+/// of that clip.
+fn mid_clip_targets(span: WindowSpan) -> (usize, [usize; 3]) {
+    let first = span.behind + 1;
+    let targets = [first, first + 5, first + 10];
+    let clip_len = targets[2] + span.ahead + 2;
+
+    (clip_len, targets)
+}
+
 #[test]
 fn nl4d_reseed_window_matches_streaming_on_a_fast_pan() {
     let options = PlaneOptions {
@@ -191,8 +193,8 @@ fn nl4d_reseed_window_matches_streaming_on_a_fast_pan() {
         assert_eq!(streamed.len(), FRAMES, "{name}");
 
         for target in [FRAMES / 2, 0, FRAMES - 1] {
-            let got = reseed_shifted(&mut denoiser, &frames, target);
-            let expected_len = shifted_output_count(&denoiser, FRAMES, target);
+            let got = reseed_clipped(&mut denoiser, &frames, target);
+            let expected_len = clipped_output_count(&denoiser, FRAMES, target);
             assert_eq!(got.len(), expected_len, "{name} k={target}");
 
             for (offset, planes) in got.iter().enumerate() {
@@ -240,26 +242,21 @@ fn nl4d_reseed_matches_streaming_on_a_pan() {
 /// Mid-clip only, since a repeated-edge window at the clip's ends reads the noise of its copies.
 #[test]
 fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
-    let compensated = NlmeansOptions {
-        motion_compensation: MotionCompensationMode::from(MotionSearch::default()),
-        ..NlmeansOptions::default()
-    };
-    let hq = NlmeansHqOptions {
-        nlm: compensated,
-        ..NlmeansHqOptions::default()
-    };
+    let hq = NlmeansHqOptions::default();
     let options = PlaneOptions {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(2)
     };
+    let probe = PlanarDenoiser::create(&options, pan_layout()).unwrap();
+    let span = probe.window_span();
+    let (clip_len, targets) = mid_clip_targets(span);
 
-    for (name, frames) in clips() {
+    for (name, frames) in clips_of(clip_len) {
         let mut denoiser = PlanarDenoiser::create(&options, pan_layout()).unwrap();
         let streamed = stream(&mut denoiser, &frames);
-        assert_eq!(streamed.len(), FRAMES, "{name}");
+        assert_eq!(streamed.len(), clip_len, "{name}");
 
-        for target in [FRAMES / 2, FRAMES / 3, 2 * FRAMES / 3] {
-            let span = denoiser.window_span();
+        for target in targets {
             let window = window_of_span(&frames, target, span);
             let got = denoiser.reseed(&window).unwrap();
 
@@ -269,101 +266,29 @@ fn nlmeans_reseed_matches_streaming_on_a_fast_pan() {
     }
 }
 
-/// A search that starts at radius 2 and escalates failing blocks up to radius 8.
-fn small_first_window() -> MotionSearch {
-    MotionSearch {
-        search_radius: 2,
-        max_search_escalation: 8,
-        ..MotionSearch::default()
-    }
-}
-
+/// nlmeans as the slow preset runs it, at temporal radius 4.
 #[test]
-fn reseed_equals_streaming_with_a_small_first_window() {
-    let nl4d = Nl4dOptions {
-        motion: small_first_window(),
-        ..Nl4dOptions::default()
-    };
-    let nl4d_options = PlaneOptions {
-        algorithm: Algorithm::Nl4d(nl4d),
-        ..test_plane_options(2)
-    };
-    let nlmeans_search = small_first_window();
-    let nlmeans_motion = MotionCompensationMode::from(nlmeans_search);
-    let hq = NlmeansHqOptions {
-        nlm: NlmeansOptions {
-            motion_compensation: nlmeans_motion,
-            ..NlmeansOptions::default()
-        },
-        ..NlmeansHqOptions::default()
-    };
-    let nlmeans_options = PlaneOptions {
-        algorithm: Algorithm::NlmeansHq(hq),
-        ..test_plane_options(2)
-    };
-
-    for (name, frames) in clips() {
-        let mut nl4d_denoiser = PlanarDenoiser::create(&nl4d_options, pan_layout()).unwrap();
-        let nl4d_streamed = stream(&mut nl4d_denoiser, &frames);
-        assert_eq!(nl4d_streamed.len(), FRAMES, "{name}");
-
-        for target in [FRAMES / 2, 0, FRAMES - 1] {
-            let got = reseed_shifted(&mut nl4d_denoiser, &frames, target);
-            for (offset, planes) in got.iter().enumerate() {
-                let index = target + offset;
-                let label = format!("nl4d {name} k={target} frame {index}");
-                assert_same_frame(planes, &nl4d_streamed[index], &label);
-            }
-        }
-
-        let mut nlmeans_denoiser = PlanarDenoiser::create(&nlmeans_options, pan_layout()).unwrap();
-        let nlmeans_streamed = stream(&mut nlmeans_denoiser, &frames);
-        assert_eq!(nlmeans_streamed.len(), FRAMES, "{name}");
-
-        for target in [FRAMES / 3, FRAMES / 2, 2 * FRAMES / 3] {
-            let span = nlmeans_denoiser.window_span();
-            let window = window_of_span(&frames, target, span);
-            let got = nlmeans_denoiser.reseed(&window).unwrap();
-
-            let label = format!("nlmeans {name} k={target}");
-            assert_same_frame(&got, &nlmeans_streamed[target], &label);
-        }
-    }
-}
-
-/// nlmeans as the slow preset runs it, at temporal radius 4 where Auto resolves to Chained.
-#[test]
-fn chained_reseed_equals_streaming_with_escalation() {
-    let ceiling = search_escalation_for(Preset::Slow).expect("slow escalates");
+fn slow_preset_reseed_equals_streaming() {
     let temporal_radius = nlmeans_temporal_radius_for(Preset::Slow);
-    let search = MotionSearch {
-        max_search_escalation: ceiling,
-        ..MotionSearch::default()
-    };
-    let motion = MotionCompensationMode::from(search);
-    let hq = NlmeansHqOptions {
-        nlm: NlmeansOptions {
-            motion_compensation: motion,
-            ..NlmeansOptions::default()
-        },
-        ..NlmeansHqOptions::default()
-    };
+    let hq = NlmeansHqOptions::default();
     let options = PlaneOptions {
         algorithm: Algorithm::NlmeansHq(hq),
         ..test_plane_options(temporal_radius)
     };
+    let probe = PlanarDenoiser::create(&options, pan_layout()).unwrap();
+    let span = probe.window_span();
+    let (clip_len, targets) = mid_clip_targets(span);
 
-    for (name, frames) in clips() {
+    for (name, frames) in clips_of(clip_len) {
         let mut denoiser = PlanarDenoiser::create(&options, pan_layout()).unwrap();
         let streamed = stream(&mut denoiser, &frames);
-        assert_eq!(streamed.len(), FRAMES, "{name}");
+        assert_eq!(streamed.len(), clip_len, "{name}");
 
-        for target in [FRAMES / 3, FRAMES / 2, 2 * FRAMES / 3] {
-            let span = denoiser.window_span();
+        for target in targets {
             let window = window_of_span(&frames, target, span);
             let got = denoiser.reseed(&window).unwrap();
 
-            let label = format!("chained {name} k={target}");
+            let label = format!("slow {name} k={target}");
             assert_same_frame(&got, &streamed[target], &label);
         }
     }
@@ -405,6 +330,7 @@ fn nl4d_mid_clip_reseed_matches_streaming_on_the_parity_clip() {
         subsampling: Subsampling::Yuv420,
         depth: Depth::Eight,
         chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     };
     let options = PlaneOptions {
         algorithm: Algorithm::Nl4d(Nl4dOptions::default()),

@@ -14,8 +14,6 @@ use crate::noise::colour::{
     queue_colour_levels,
 };
 use crate::noise::{
-    DerivedValues,
-    NOISE_CURVE_BINS,
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
     WindowBounds,
@@ -69,10 +67,6 @@ pub struct ColourMeasurement {
     ceilings: Handle,
     levels: Handle,
     fit: ColourFit,
-    /// A brightness curve that rises with luma.
-    curve: Handle,
-    /// Derived values that mark the curve valid.
-    derived: Handle,
 }
 
 impl ColourMeasurement {
@@ -86,6 +80,7 @@ impl ColourMeasurement {
             input: SampleFormat::U8,
             output: SampleFormat::U8,
             chroma_siting: ChromaSiting::Unknown,
+            full_range: false,
         };
         let (chroma_width, chroma_height) = geometry.plane_dims(1);
         let luma_plane = hashed_plane(width, height, 1);
@@ -119,17 +114,6 @@ impl ColourMeasurement {
         let levels = client.empty(levels_bytes);
 
         let fit = ColourFit::new(client, channels, !chroma);
-        let ratios: [f32; NOISE_CURVE_BINS] =
-            std::array::from_fn(|bin| 0.8 + 0.4 * bin as f32 / (NOISE_CURVE_BINS - 1) as f32);
-        let ratio_bytes = f32::as_bytes(&ratios);
-        let curve = client.create_from_slice(ratio_bytes);
-        let derived_values = DerivedValues {
-            curve_valid: true,
-            ..DerivedValues::default()
-        };
-        let derived_words = derived_values.to_words();
-        let derived_bytes = f32::as_bytes(&derived_words);
-        let derived = client.create_from_slice(derived_bytes);
 
         let measurement = Self {
             client: client.clone(),
@@ -144,8 +128,6 @@ impl ColourMeasurement {
             ceilings,
             levels,
             fit,
-            curve,
-            derived,
         };
         measurement.queue_means();
         for frame in 0..NOISE_WINDOW_LEN {
@@ -170,7 +152,7 @@ impl ColourMeasurement {
     fn queue_fit(&self) {
         let window = self.cells.window();
 
-        self.fit.queue(&self.client, window, &self.curve, &self.derived);
+        self.fit.queue(&self.client, window);
     }
 
     fn queue_means(&self) {

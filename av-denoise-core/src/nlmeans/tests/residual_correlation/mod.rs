@@ -155,7 +155,6 @@ fn run_front_end(
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams::with_sigma(sigma)),
     };
     let mut denoiser = NlmDenoiser::new(client, params, width, height);

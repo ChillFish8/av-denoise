@@ -7,12 +7,13 @@ use cubecl::server::Handle;
 use super::denoiser::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use super::nl4d_pool_ratio;
 use super::snapshot::LastFields;
-use crate::collab::geometry::{ref_count, refs_along};
+use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::grid_frames;
 use crate::collab::kernels::aggregate::collab_zero_accum;
 use crate::engine::timing::timed;
 use crate::nlmeans::{MAX_GRID_1D, RingView};
 use crate::noise::colour::ColourGainInputs;
+use crate::noise::{ReadingHistory, launch_grain_autocov};
 use crate::tune::sites::{
     CollabFilterSite,
     CollabInputs,
@@ -29,7 +30,7 @@ struct FusedPass {
     mv_field: Handle,
     confidence: Handle,
     neighbour_slots: Handle,
-    noise_curve: Handle,
+    noise_map: Handle,
     /// The colour gain tables and the centre frame's block means, when the thresholds scale by them.
     colour: Option<ColourGainInputs>,
     channels: u32,
@@ -38,6 +39,15 @@ struct FusedPass {
     accum_ring_len: usize,
     wsum_ring_len: usize,
     neighbours: u32,
+    /// Whether the centre search reads the grain table the pass queued.
+    grain_matching: bool,
+}
+
+/// Whether a pass over `channels` channels corrects its centre distances for the grain.
+///
+/// Only luma does, and only with a reading history to derive the grain from.
+pub(crate) fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
+    channels == 1 && history.is_some()
 }
 
 impl Nl4dDenoiser {
@@ -65,7 +75,6 @@ impl Nl4dDenoiser {
         let neighbours = 2 * self.temporal_radius;
 
         let neighbour_slots_buf = view.neighbour_slots_buf.clone();
-        let noise_curve_buf = self.front.noise_curve_handle();
 
         let centre_frame = self.front.slot_frame(centre_slot);
         let colour = if self.colour_gains {
@@ -73,6 +82,22 @@ impl Nl4dDenoiser {
         } else {
             None
         };
+
+        let history = self.front.reading_history();
+        let grain_on = grain_matching(channels, history);
+        if let Some(history) = history
+            && grain_on
+        {
+            let derived = self.front.derived_handle();
+            launch_grain_autocov(
+                &client,
+                history,
+                &derived,
+                &self.grain_weights_buf,
+                &self.grain_table_buf,
+                centre_frame,
+            );
+        }
 
         let cleared_slots = match clear {
             AccumClear::WholeRing => 0..total_frames,
@@ -100,10 +125,14 @@ impl Nl4dDenoiser {
 
         self.passes_run += 1;
 
+        let noise_map = self.luma_map_handle();
+
         let mv_field = view.mv_field.clone();
         let confidence = view.confidence.clone();
 
         self.last_fields = Some(LastFields {
+            #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+            centre_slot,
             mv_field: mv_field.clone(),
             confidence: confidence.clone(),
             mv_stride: view.mv_stride,
@@ -115,13 +144,14 @@ impl Nl4dDenoiser {
             mv_field,
             confidence,
             neighbour_slots: neighbour_slots_buf,
-            noise_curve: noise_curve_buf,
+            noise_map,
             colour,
             channels,
             ring_len,
             accum_ring_len,
             wsum_ring_len,
             neighbours,
+            grain_matching: grain_on,
         };
 
         timed(&client, self, move |denoiser| {
@@ -208,7 +238,7 @@ impl Nl4dDenoiser {
         let refs_x = refs_along(self.width);
         let refs_y = refs_along(self.height);
         let refs = ref_count(self.width, self.height);
-        let motion_ctx = self.front.motion_ctx();
+        let motion_ctx = self.front.grouping_ctx();
         let frames_per_volume = grid_frames(self.temporal_radius);
         let pool_ratio = nl4d_pool_ratio(self.channels);
 
@@ -230,13 +260,15 @@ impl Nl4dDenoiser {
             neighbour_slots: pass.neighbour_slots,
             neighbour_slots_len: neighbour_slots_len.max(1),
             noise: self.front.derived_handle(),
-            noise_curve: pass.noise_curve,
             colour_gains: colour.gains,
             colour_gains_len: colour.gains_len,
             colour_means: colour.means,
             colour_means_len: colour.means_len,
+            noise_map: pass.noise_map,
+            noise_map_len: cell_map_len(self.width, self.height),
             dct_profile: self.dct_profile_buf.clone(),
             kaiser: self.kaiser_buf.clone(),
+            grain_autocov: self.grain_table_buf.clone(),
         };
 
         // The kernel's centre slot must be the ring view's centre, or a member is grouped against
@@ -254,7 +286,6 @@ impl Nl4dDenoiser {
             f16_search: self.f16_search,
             radius: self.temporal_radius,
             grid_frames: frames_per_volume,
-            refine: self.refine,
             mv_stride: view.mv_stride,
             conf_stride: view.conf_stride,
             blk_step: motion_ctx.step,
@@ -269,6 +300,7 @@ impl Nl4dDenoiser {
             refs_x,
             refs_y,
             pooled: self.pooled_threshold,
+            grain_matching: pass.grain_matching,
             uniform_walk_only: self.uniform_walk_only,
         };
         let outputs = CollabOutputs {

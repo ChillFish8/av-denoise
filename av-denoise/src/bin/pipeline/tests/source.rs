@@ -52,6 +52,16 @@ fn a_pipe_keeps_its_vendor_extensions_and_pixel_aspect() {
 
     assert_eq!(extensions, vec![b"COLORRANGE=LIMITED".as_slice()]);
     assert_eq!((aspect.num, aspect.den), (4, 3));
+    assert!(!opened.info.layout.full_range);
+}
+
+#[test]
+fn a_full_range_pipe_reads_as_full_range() {
+    let bytes = y4m_bytes(y4m::Colorspace::C420, Some("COLORRANGE=FULL"), 1);
+    let source = y4m_reader(bytes);
+    let opened = open_y4m(source).expect("a 4:2:0 pipe opens");
+
+    assert!(opened.info.layout.full_range);
 }
 
 #[test]

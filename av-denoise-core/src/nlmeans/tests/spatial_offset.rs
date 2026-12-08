@@ -14,13 +14,11 @@ fn attenuation_params(sigma: f32) -> NlmParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams {
             auto_strength: false,
             noise_floor: true,
             sigma_override: Some(sigma),
             temporal_confidence: false,
-            thsad_scale: 1.0,
             sigma_scale: 1.0,
         }),
     }

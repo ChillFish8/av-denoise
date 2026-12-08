@@ -2,20 +2,12 @@ use cubecl::prelude::*;
 
 use crate::motion::neighbour_idx_for_k;
 use crate::nl4d::Nl4dParams;
-use crate::nlmeans::denoiser::LOOKAHEAD_FRAMES;
+use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
-use crate::nlmeans::{
-    ChannelMode,
-    HqParams,
-    MotionCompensationMode,
-    MotionEstimation,
-    NlmParams,
-    PrefilterMode,
-};
+use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
 pub(super) const SPATIAL_RADIUS: u32 = 9;
-pub(super) const REFINE: u32 = 2;
 pub(super) const C_MIN: f32 = 0.05;
 pub(super) const LAMBDA_HT: f32 = 2.7;
 
@@ -28,20 +20,12 @@ pub(super) const BLK_STEP: u32 = 8;
 pub(super) const RAMP_WIDTH: u32 = 640;
 pub(super) const RAMP_HEIGHT: u32 = 360;
 /// Twelve frames run as centres while the clip is pushed, after the noise look-ahead fills.
-const RAMP_FRAMES: u32 = 12 + LOOKAHEAD_FRAMES;
+const RAMP_FRAMES: u32 = 12 + lookahead_frames(2);
 const RAMP_TOP: f32 = 0.15;
 const RAMP_BOTTOM: f32 = 0.85;
 
 /// Parameters for a still clip with sigma pinned to [SIGMA].
 pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
-    let motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Auto,
-    };
     let hq = HqParams::with_sigma(SIGMA);
     let nlm = NlmParams {
         temporal_radius,
@@ -51,22 +35,18 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter: PrefilterMode::None,
-        motion_compensation,
         hq: Some(hq),
     };
 
     Nl4dParams {
         nlm,
         temporal_radius,
-        refine: REFINE,
         spatial_radius: SPATIAL_RADIUS,
         lambda_ht: LAMBDA_HT,
         c_min: C_MIN,
         // The shipped default, so these run the aggregation a real caller gets.
         kaiser_beta: 2.0,
-        field_lambda: 0.0,
-        // No effect here, since sigma is pinned.
-        noise_map: true,
+        frame_spectrum: true,
         // Off, so the pipeline tests keep the per-coefficient kernel their expectations were
         // recorded against.
         pooled_threshold: false,
@@ -353,7 +333,7 @@ pub(super) fn ramp_clip(channels: u32) -> Vec<Vec<f32>> {
     frames
 }
 
-pub(super) fn ramp_params(channels: ChannelMode, noise_map: bool, sigma_scale: f32) -> Nl4dParams {
+pub(super) fn ramp_params(channels: ChannelMode, sigma_scale: f32) -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let hq = HqParams {
         sigma_scale,
@@ -366,9 +346,5 @@ pub(super) fn ramp_params(channels: ChannelMode, noise_map: bool, sigma_scale: f
         ..defaults.nlm
     };
 
-    Nl4dParams {
-        nlm,
-        noise_map,
-        ..defaults
-    }
+    Nl4dParams { nlm, ..defaults }
 }

@@ -20,15 +20,7 @@ use av_denoise_core::bench_api::noise_select::{
     state_len,
     tag_table,
 };
-use av_denoise_core::bench_api::{
-    MAX_GRID_1D,
-    NOISE_CHANNELS,
-    SAMPLE_RUN_QUARTERS,
-    SAMPLE_RUN_RHO,
-    TAG_QUARTER,
-    TAG_RHO,
-    TEMPORAL_QUARTERS,
-};
+use av_denoise_core::bench_api::{MAX_GRID_1D, NOISE_CHANNELS, SAMPLE_RUN_RHO, TAG_RHO};
 use cubecl::benchmark::{Benchmark, ProfileDuration};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -37,10 +29,6 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame};
 
 /// The 16x16 noise blocks of a 1080p plane.
 const BLOCKS: u32 = (WIDTH / 16) * (HEIGHT / 16);
-/// Noise blocks across one 1080p row.
-const BLOCKS_X: u32 = WIDTH / 16;
-/// Luma bins of the noise curve.
-const CURVE_BINS: u32 = 16;
 
 const PERCENTILE_RULES: [RankRule; 4] = [
     RankRule::MedianLow,
@@ -70,18 +58,7 @@ pub enum SelectStage {
     Resolve,
 }
 
-/// The batch a row selects over.
-#[derive(Clone, Copy)]
-pub enum SelectShape {
-    /// The luma sample batch, with 8 lanes per block, 5 tags and 16 queries.
-    LumaSample,
-    /// The curve batch, with 4 quarters per block over a luma gradient, 16 tags and 32 queries.
-    ///
-    /// Every minimum count is 0, so every bin walks its rows.
-    Curve,
-}
-
-/// One launch of the radix select on a 1080p batch shape.
+/// One launch of the radix select on the 1080p luma sample batch.
 ///
 /// Values are sigma-like, between 2 and 12 out of 255, with rho between 0 and 0.6, so most keys share
 /// a few pass-0 bins and same-address contention shows. The histogram and state are refilled from
@@ -89,7 +66,6 @@ pub enum SelectShape {
 pub struct SelectBench {
     pub client: Client,
     pub stage: SelectStage,
-    pub shape: SelectShape,
 }
 
 /// The arrays of one batch and the copies its histogram and state are refilled from.
@@ -170,10 +146,9 @@ fn sigma_like(index: u32) -> f32 {
     (2.0 + 10.0 * unit) / 255.0
 }
 
-/// The luma sample batch of each accepted block's sigma, rho and four quarter sigmas.
+/// The luma sample batch of each accepted block's sigma and rho.
 fn luma_sample() -> BatchData {
-    let quarter_base = (SAMPLE_RUN_QUARTERS * BLOCKS) as usize;
-    let lanes = quarter_base + (TEMPORAL_QUARTERS * BLOCKS) as usize;
+    let lanes = ((SAMPLE_RUN_RHO + 1) * BLOCKS) as usize;
     let mut values = vec![0.0f32; lanes];
     let mut tags = vec![UNTAGGED; lanes];
 
@@ -191,66 +166,23 @@ fn luma_sample() -> BatchData {
         let rho_unit = hashed_unit(block + BLOCKS);
         values[rho_lane] = 0.6 * rho_unit;
         tags[rho_lane] = TAG_RHO;
-
-        for quarter in 0..TEMPORAL_QUARTERS {
-            let quarter_index = TEMPORAL_QUARTERS * block + quarter;
-            let quarter_lane = quarter_base + quarter_index as usize;
-            values[quarter_lane] = sigma_like(quarter_index + 2 * BLOCKS);
-            tags[quarter_lane] = TAG_QUARTER;
-        }
     }
 
     let mut queries = queries_for(0..NOISE_CHANNELS, &PERCENTILE_RULES);
-    let median_queries = queries_for(TAG_RHO..TAG_QUARTER + 1, &MEDIAN_RULES);
+    let median_queries = queries_for(TAG_RHO..TAG_RHO + 1, &MEDIAN_RULES);
     queries.extend(median_queries);
 
     BatchData {
         values,
         tags,
-        tag_count: TAG_QUARTER + 1,
-        queries,
-    }
-}
-
-/// The curve batch of every flat quarter's sigma, tagged with its bin on a horizontal luma gradient.
-fn curve() -> BatchData {
-    let lanes = (4 * BLOCKS) as usize;
-    let mut values = vec![0.0f32; lanes];
-    let mut tags = vec![UNTAGGED; lanes];
-    let quarters_x = 2 * BLOCKS_X;
-
-    for block in 0..BLOCKS {
-        for quarter in 0..4 {
-            let lane = 4 * block + quarter;
-            let flat = lane % 7 != 0;
-            if !flat {
-                continue;
-            }
-
-            let quarter_x = 2 * (block % BLOCKS_X) + quarter % 2;
-            let luma = (quarter_x as f32 + 0.5) / quarters_x as f32;
-            let bin = (luma * CURVE_BINS as f32) as u32;
-            values[lane as usize] = sigma_like(lane);
-            tags[lane as usize] = bin.min(CURVE_BINS - 1);
-        }
-    }
-
-    let queries = queries_for(0..CURVE_BINS, &MEDIAN_RULES);
-
-    BatchData {
-        values,
-        tags,
-        tag_count: CURVE_BINS,
+        tag_count: TAG_RHO + 1,
         queries,
     }
 }
 
 impl SelectBench {
     fn data(&self) -> BatchData {
-        match self.shape {
-            SelectShape::LumaSample => luma_sample(),
-            SelectShape::Curve => curve(),
-        }
+        luma_sample()
     }
 
     fn upload_words(&self, words: &[u32]) -> Handle {
@@ -411,12 +343,7 @@ impl Benchmark for SelectBench {
             SelectStage::Pass(pass) => format!("histogram_pass{pass}"),
             SelectStage::Resolve => "resolve".to_string(),
         };
-        let shape = match self.shape {
-            SelectShape::LumaSample => "luma",
-            SelectShape::Curve => "curve",
-        };
-
-        format!("noise_select/{stage}/1080p_{shape}")
+        format!("noise_select/{stage}/1080p_luma")
     }
 
     fn sync(&self) {
@@ -436,25 +363,11 @@ impl Benchmark for SelectBench {
 /// One launch of a slot's noise reading on a 1080p luma or chroma plane.
 ///
 /// The stats come from the real stats kernels over a frame and a copy with hashed noise added, so
-/// most blocks are static noise. The launches before the timed one run in `prepare`. The luma rows
-/// measure the quarter fields, as nl4d does, except the plain finish row, which leaves the curve
-/// out. The curve batch's passes add to its histogram, so it is refilled from a copy outside the
-/// timed span.
+/// most blocks are static noise. The launches before the timed one run in `prepare`.
 pub struct ReadingBench {
     pub client: Client,
     pub stage: ReadingStage,
     pub chroma: bool,
-    /// Whether a luma row reads a smooth luma gradient, whose quarters fill every curve bin, and
-    /// builds the curve.
-    pub curve: bool,
-}
-
-/// A prepared reading and the copies of its batch buffers.
-#[derive(Clone)]
-pub struct ReadingInput {
-    pub reading: Arc<NoiseReading>,
-    /// Each batch buffer, its copy and its length in words.
-    pub buffers: Vec<(Handle, Handle, u32)>,
 }
 
 impl ReadingBench {
@@ -467,40 +380,10 @@ impl ReadingBench {
         }
     }
 
-    /// Whether the stats carry the luma quarter fields.
-    fn luma_fields(&self) -> bool {
-        let finish = self.stage == ReadingStage::SampleFinish;
-        let plain_finish = finish && !self.curve;
-
-        !self.chroma && !plain_finish
-    }
-
-    /// A horizontal luma gradient between 0.05 and 0.95, gently bent along each column.
-    fn gradient_frame(&self) -> Vec<f32> {
-        let mut frame = Vec::with_capacity((WIDTH * HEIGHT) as usize);
-        let span = (WIDTH - 1) as f32;
-
-        for y in 0..HEIGHT {
-            let bend = 0.02 * (y as f32 * 0.01).sin();
-
-            for x in 0..WIDTH {
-                let ramp = 0.05 + 0.9 * x as f32 / span;
-                let sample = (ramp + bend).clamp(0.05, 0.95);
-                frame.push(sample);
-            }
-        }
-
-        frame
-    }
-
     /// Two frames, the second with up to 0.02 of hashed noise added to every sample.
     fn ring(&self) -> Handle {
         let (width, height, channels) = self.plane();
-        let frame = if self.curve {
-            self.gradient_frame()
-        } else {
-            make_synthetic_frame(width, height, channels)
-        };
+        let frame = make_synthetic_frame(width, height, channels);
         let mut ring = frame.clone();
 
         for (index, &sample) in frame.iter().enumerate() {
@@ -512,98 +395,48 @@ impl ReadingBench {
         let bytes = f32::as_bytes(&ring);
         self.client.create_from_slice(bytes)
     }
-
-    fn refill_buffers(&self, buffers: &[(Handle, Handle, u32)], restore: bool) {
-        for (buffer, copy, length) in buffers {
-            if restore {
-                self.refill(copy, buffer, *length);
-            } else {
-                self.refill(buffer, copy, *length);
-            }
-        }
-    }
-
-    fn refill(&self, source: &Handle, target: &Handle, length: u32) {
-        let dim = 256u32;
-        let grid = length.div_ceil(dim).min(MAX_GRID_1D);
-        let source_arg = unsafe { BufferArg::from_raw_parts(source.clone(), length as usize) };
-        let target_arg = unsafe { BufferArg::from_raw_parts(target.clone(), length as usize) };
-
-        unsafe {
-            refill_words::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(dim),
-                source_arg,
-                target_arg,
-                length,
-                grid * dim,
-            );
-        }
-    }
 }
 
 impl Benchmark for ReadingBench {
-    type Input = ReadingInput;
+    type Input = Arc<NoiseReading>;
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
         let (width, height, channels) = self.plane();
         let ring = self.ring();
         let options = ReadingOptions {
-            luma_fields: self.luma_fields(),
             offset_tables: None,
+            frame_spectrum: false,
         };
         let reading = NoiseReading::new(&self.client, width, height, channels, &ring, options)
             .expect("the stats queue");
         reading.queue_before(self.stage);
 
-        let mut buffers = Vec::new();
-        if self.stage == ReadingStage::CurveBatch {
-            for (buffer, length) in reading.curve_batch_buffers() {
-                let bytes = length as usize * size_of::<u32>();
-                let copy = self.client.empty(bytes);
-                buffers.push((buffer, copy, length));
-            }
-        }
-
-        self.refill_buffers(&buffers, false);
         self.sync();
 
-        ReadingInput {
-            reading: Arc::new(reading),
-            buffers,
-        }
+        Arc::new(reading)
     }
 
-    /// Refills the curve batch's buffers, then times the stage on the device with the refill
-    /// outside the span.
     fn profile_full(&self, args: Self::Input) -> Result<ProfileDuration, String> {
-        self.refill_buffers(&args.buffers, true);
-        self.sync();
-
         let profiled = self
             .client
-            .profile(|| args.reading.queue_stage(self.stage), "noise_reading");
+            .profile(|| args.queue_stage(self.stage), "noise_reading");
         let (_, duration) = profiled.map_err(|error| format!("profile failed: {error:?}"))?;
 
         Ok(duration)
     }
 
     fn execute(&self, args: Self::Input) -> Result<(), String> {
-        args.reading.queue_stage(self.stage);
+        args.queue_stage(self.stage);
 
         Ok(())
     }
 
     fn name(&self) -> String {
-        let stage = match (self.stage, self.curve) {
-            (ReadingStage::BlockDerive, _) => "block_derive",
-            (ReadingStage::BlockAccept, _) => "block_accept",
-            (ReadingStage::CurveBins, _) => "curve_bins",
-            (ReadingStage::CurveBatch, _) => "curve_batch",
-            (ReadingStage::SampleFinish, false) => "sample_finish",
-            (ReadingStage::SampleFinish, true) => "sample_finish_curve",
+        let stage = match self.stage {
+            ReadingStage::BlockDerive => "block_derive",
+            ReadingStage::BlockAccept => "block_accept",
+            ReadingStage::SampleFinish => "sample_finish",
         };
         let plane = if self.chroma { "chroma" } else { "luma" };
 
@@ -624,7 +457,7 @@ impl Benchmark for ReadingBench {
 /// Which launch of the stream state a fold row times.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FoldStage {
-    /// A window fold over a full window of one reading with a sample and a curve.
+    /// A window fold over a full window of one reading with a sample.
     Window,
     /// A window fold that also writes the offset tables of a radius 2 search window.
     WindowWithTables,
@@ -637,8 +470,8 @@ const FOLD_TABLE_RADIUS: u32 = 2;
 
 /// Times one launch of the stream state on a 1080p luma plane.
 ///
-/// `prepare` measures a reading of the smooth gradient into slot 1, which has a sample and a
-/// curve, records it as every frame of a full window and folds that window once.
+/// `prepare` measures a reading into slot 1, which has a sample, records it as every frame of a full
+/// window and folds that window once.
 pub struct FoldBench {
     pub client: Client,
     pub stage: FoldStage,
@@ -660,17 +493,16 @@ impl Benchmark for FoldBench {
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
-        let gradient = ReadingBench {
+        let source = ReadingBench {
             client: self.client.clone(),
             stage: ReadingStage::SampleFinish,
             chroma: false,
-            curve: true,
         };
-        let ring = gradient.ring();
+        let ring = source.ring();
         let offset_tables = (self.stage == FoldStage::WindowWithTables).then_some(FOLD_TABLE_RADIUS);
         let options = ReadingOptions {
-            luma_fields: true,
             offset_tables,
+            frame_spectrum: false,
         };
         let reading =
             NoiseReading::new(&self.client, WIDTH, HEIGHT, 1, &ring, options).expect("the stats queue");

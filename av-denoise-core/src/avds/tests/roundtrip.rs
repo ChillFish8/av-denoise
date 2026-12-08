@@ -311,7 +311,7 @@ fn out_of_order_frames_are_refused() {
 }
 
 #[test]
-#[should_panic(expected = "frame_noise holds 29 values")]
+#[should_panic(expected = "frame_noise holds 10 values")]
 fn a_wrong_length_field_panics_with_its_name() {
     let mut scenes = scenes_of(&[1], Measured::ALL);
     scenes[0].chunks[0].frame_noise.pop();

@@ -27,6 +27,15 @@ def _nlmeans_filter() -> "vs.Function":
     return core.avd.NLMeans
 
 
+def _nlmeans_hq_filter() -> "vs.Function":
+    """Returns the bound `avd.NLMeansHQ` plugin function, loading the plugin first."""
+    import vapoursynth as vs
+
+    core = vs.core
+    _plugin.ensure_loaded(core)
+    return core.avd.NLMeansHQ
+
+
 def _nl4d_filter() -> "vs.Function":
     """Returns the bound `avd.NL4D` plugin function, loading the plugin first."""
     import vapoursynth as vs
@@ -50,7 +59,6 @@ def Nlm(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
-    motion_compensation: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -72,7 +80,6 @@ def Nlm(
         strength: Overall filter strength. Mirrors FFmpeg's scaling.
         luma_strength: Strength override for the luma plane. Mirrors FFmpeg's scaling.
         chroma_strength: Strength override for the chroma planes. Mirrors FFmpeg's scaling.
-        motion_compensation: Whether to motion-compensate neighbour frames before matching.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -84,8 +91,8 @@ def Nlm(
         A new `vs.VideoNode` holding the denoised clip.
 
     Raises:
-        vs.Error: If a parameter that does not apply to the fast variant is passed, or if the clip's format
-            is not supported.
+        vs.Error: If a parameter that `Nlm` does not take is passed, or if the clip's format is not
+            supported.
     """
 
     accelerators_string: str | None = None
@@ -95,14 +102,12 @@ def Nlm(
     return _forward(
         _nlmeans_filter(),
         clip,
-        variant="fast",
         preset=preset,
         channel_mode=channel_mode,
         device=device,
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
-        motion_compensation=motion_compensation,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
@@ -122,7 +127,6 @@ def NlmHQ(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
-    motion_compensation: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -151,7 +155,6 @@ def NlmHQ(
             move instead.
         luma_strength: Strength override for the luma plane.
         chroma_strength: Strength override for the chroma planes.
-        motion_compensation: Whether to motion-compensate neighbour frames before matching.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -164,8 +167,8 @@ def NlmHQ(
         A new `vs.VideoNode` holding the denoised clip.
 
     Raises:
-        vs.Error: If a parameter that does not apply to the hq variant is
-            passed, or if the clip's format is not supported.
+        vs.Error: If a parameter that `NlmHQ` does not take is passed, or if the clip's format is
+            not supported.
     """
 
     accelerators_string: str | None = None
@@ -173,9 +176,8 @@ def NlmHQ(
         accelerators_string = ",".join(accelerators)
 
     return _forward(
-        _nlmeans_filter(),
+        _nlmeans_hq_filter(),
         clip,
-        variant="hq",
         preset=preset,
         channel_mode=channel_mode,
         device=device,
@@ -185,7 +187,6 @@ def NlmHQ(
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
-        motion_compensation=motion_compensation,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
@@ -207,8 +208,7 @@ def Nl4d(
     luma_sigma_scale: float | None = None,
     chroma_sigma_scale: float | None = None,
     spatial_radius: int | None = None,
-    refine: int | None = None,
-    noise_map: bool | None = None,
+    frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
@@ -223,8 +223,7 @@ def Nl4d(
 
     Args:
         clip: The input video node to denoise.
-        preset: Preset name. NL4D runs `"base"` and `"slow"`, which searches badly matched motion blocks
-            again with a wider window.
+        preset: Preset name. NL4D runs only `"base"`.
         channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
         device: Compute device to run on. `"cpu"` selects a software device where the platform offers one,
             useful for testing, not for real encodes. Example: `"discrete:0"` for discrete GPU 0.
@@ -241,11 +240,9 @@ def Nl4d(
         chroma_sigma_scale: Replaces `sigma_scale` for the chroma planes only.
         spatial_radius: The speed dial, 9 by default. The centre-frame search covers `(2 * radius + 1)^2`
             positions, so it dominates the work, lowering it is the fastest way to speed a run-up.
-        refine: Half-width of the window searched around each neighbour frame's motion-predicted position.
-            Raise it when motion tracking lands close but not exact.
-        noise_map: Whether to scale the luma threshold by how noisy each brightness level and
-            colour is. On by default, `False` turns it off along with the luma colour gains.
-            Chroma thresholds always follow each plane's colour grain.
+        frame_spectrum: Whether to raise the luma threshold per frequency band on frames whose
+            grain is stronger than their neighbours', which evens out grain that pulses from frame
+            to frame. On by default, `False` turns it off.
         pooled_threshold: Whether to judge each frequency together with its neighbours, which
             keeps faint texture. On by default, `False` turns it off.
         accelerators: The accelerators to try and use in the order to attempt.
@@ -282,8 +279,7 @@ def Nl4d(
         luma_sigma_scale=luma_sigma_scale,
         chroma_sigma_scale=chroma_sigma_scale,
         spatial_radius=spatial_radius,
-        refine=refine,
-        noise_map=noise_map,
+        frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
         accelerators=accelerators_string,
         tune=tune,

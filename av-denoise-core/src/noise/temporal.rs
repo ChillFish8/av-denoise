@@ -4,9 +4,7 @@ use cubecl::server::Handle;
 use super::NOISE_BLOCK_1D;
 #[cfg(test)]
 use super::NOISE_CHANNELS;
-#[cfg(test)]
-use super::curve::{NoiseCurve, build_noise_curve};
-use super::kernels::{nlm_temporal_noise_stats, nlm_temporal_stats_zero};
+use super::kernels::{nlm_temporal_noise_stats, nlm_temporal_stats_zero, nlm_temporal_stats_zero_on_cut};
 #[cfg(test)]
 use super::select::RankRule;
 #[cfg(test)]
@@ -16,9 +14,6 @@ use crate::engine::align::StorageAlign;
 
 /// The side of one temporal-stats block in pixels, with one GPU block per square.
 pub(crate) const TEMPORAL_NOISE_BLOCK: u32 = 16;
-/// How many 8x8 quarters one block record holds.
-pub(crate) const TEMPORAL_QUARTERS: u32 = 4;
-pub(crate) const TEMPORAL_QUARTER_SIZE: u32 = TEMPORAL_NOISE_BLOCK / 2;
 /// The offset of the block's channel-0 texture past `2 * channels`.
 ///
 /// It is the mean squared difference between adjacent 4x4-cell means of the new frame, over the
@@ -29,38 +24,12 @@ pub(crate) const BLOCK_TEXTURE_LANE: u32 = 1;
 ///
 /// It reads 1.0 when the block was differenced along a non-zero motion vector, else 0.0.
 pub(crate) const BLOCK_MOVED_LANE: u32 = 2;
-/// The offset of the first quarter record past `2 * channels`.
-///
-/// Quarter `q` starts at `2 * channels + 3 + 6 * q`, in top-left, top-right, bottom-left,
-/// bottom-right order.
-pub(crate) const TEMPORAL_QUARTER_BASE: u32 = 3;
-/// How many `f32`s one quarter record holds.
-pub(crate) const TEMPORAL_QUARTER_FIELDS: u32 = 6;
 /// The largest share of the zero-vector residual variance a block's compensated residual may keep
 /// for the block to follow its motion vector.
 ///
 /// The search picks the best of many candidates, so a vector fitted to the noise on still content
 /// routinely reaches a gain near 0.8. Real motion falls far below this.
 pub(crate) const COMPENSATION_GAIN_MAX: f32 = 0.5;
-/// The quarter-record offset of channel 0's summed residual.
-pub(crate) const QUARTER_SUM_D: u32 = 0;
-/// The quarter-record offset of channel 0's summed squared residual.
-pub(crate) const QUARTER_SUM_D2: u32 = 1;
-/// The quarter-record offset of the new frame's summed luma.
-pub(crate) const QUARTER_LUMA_SUM: u32 = 2;
-/// The quarter-record offset of the smoothed temporal mean's gradient energy.
-///
-/// A quarter smaller than 8x8 reads [UNMEASURED_FLATNESS](crate::noise::UNMEASURED_FLATNESS).
-pub(crate) const QUARTER_FLATNESS: u32 = 3;
-/// The quarter-record offset of the new frame's minimum luma.
-pub(crate) const QUARTER_LUMA_MIN: u32 = 4;
-/// The quarter-record offset of the new frame's maximum luma.
-pub(crate) const QUARTER_LUMA_MAX: u32 = 5;
-/// The flatness a quarter smaller than 8x8 holds.
-///
-/// It sits far above any measured flatness, so a flat gate always rejects the quarter.
-pub(crate) const UNMEASURED_FLATNESS: f32 = 3.0e38;
-
 /// The largest mean block residual, in normalised units, that still counts as static.
 ///
 /// A block above this is moving content rather than noise.
@@ -110,24 +79,27 @@ pub(crate) fn min_static_blocks(total_blocks: u32) -> u32 {
 /// block with real noise.
 pub(crate) const SIGMA_OUTLIER_FACTOR: f32 = 5.0;
 
+/// The offset past `2 * channels` where every other channel's texture starts.
+const BLOCK_LANES: u32 = BLOCK_MOVED_LANE + 1;
+
 /// How many `f32`s one block's stats record holds.
 ///
 /// That is a sum and a sum of squares per channel, one lag-1 total, channel 0's texture and the
-/// moved lane, the four quarter records, then the texture of every other channel.
+/// moved lane, then the texture of every other channel.
 pub(crate) const fn temporal_stats_record_len(channels: u32) -> u32 {
-    2 * channels + TEMPORAL_QUARTER_BASE + TEMPORAL_QUARTERS * TEMPORAL_QUARTER_FIELDS + channels - 1
+    2 * channels + BLOCK_LANES + channels - 1
 }
 
 /// The record lane of channel `channel`'s texture.
 ///
 /// Channel 0's sits at [BLOCK_TEXTURE_LANE] past `2 * channels`. Every other channel's follows the
-/// quarter records, so a single-channel record keeps the same layout.
+/// moved lane, so a single-channel record keeps the same layout.
 pub(crate) const fn texture_lane(channels: u32, channel: u32) -> u32 {
     if channel == 0 {
         return 2 * channels + BLOCK_TEXTURE_LANE;
     }
 
-    2 * channels + TEMPORAL_QUARTER_BASE + TEMPORAL_QUARTERS * TEMPORAL_QUARTER_FIELDS + channel - 1
+    2 * channels + BLOCK_LANES + channel - 1
 }
 
 /// The row-major block grid covering a frame, with ragged edges truncated rather than padded.
@@ -177,11 +149,38 @@ pub(crate) struct StatsMotion<'a> {
     pub blocks_y: u32,
 }
 
+/// A motion field of one zero vector, which reads a pair of frames as held still.
+pub(crate) struct StillField {
+    field: Handle,
+}
+
+impl StillField {
+    const VECTOR: [i32; 2] = [0, 0];
+
+    pub(crate) fn new(client: &Client) -> Self {
+        let vector_bytes = i32::as_bytes(&Self::VECTOR);
+        let field = client.create_from_slice(vector_bytes);
+
+        Self { field }
+    }
+
+    pub(crate) fn motion(&self) -> StatsMotion<'_> {
+        StatsMotion {
+            mv_field: &self.field,
+            mv_len: Self::VECTOR.len(),
+            mv_offset: 0,
+            step: 1,
+            blocks_x: 1,
+            blocks_y: 1,
+        }
+    }
+}
+
 /// The inputs one temporal residual statistics dispatch needs, measuring `slot_new` against
 /// `slot_prev`.
 ///
-/// With `motion` set, each block of `slot_new` is differenced against `slot_prev` shifted by the
-/// block's motion vector.
+/// Each block of `slot_new` is differenced against `slot_prev` shifted by the block's motion
+/// vector.
 pub(crate) struct TemporalStatsCtx<'a> {
     pub width: u32,
     pub height: u32,
@@ -192,7 +191,7 @@ pub(crate) struct TemporalStatsCtx<'a> {
     pub input_buf: &'a Handle,
     pub stats_buf: &'a Handle,
     pub align: StorageAlign,
-    pub motion: Option<StatsMotion<'a>>,
+    pub motion: StatsMotion<'a>,
 }
 
 /// Runs the temporal residual statistics kernel, writing one record per block into the new slot.
@@ -201,12 +200,10 @@ pub(crate) struct TemporalStatsCtx<'a> {
 /// scene changes make the reading unreliable. Following `ctx.motion` cancels whole-pixel motion,
 /// and a block whose shifted match leaves the frame writes an all-zero record. The kernel
 /// addresses only its own slot's slice, so it needs nothing about the ring's other slots or the
-/// padding between them. With `luma_fields` off, the kernel's quarter lanes read 0 at no extra
-/// cost.
+/// padding between them.
 pub(crate) fn run_temporal_noise_stats(
     client: &Client,
     ctx: &TemporalStatsCtx<'_>,
-    luma_fields: bool,
 ) -> Result<(), anyhow::Error> {
     let total_input = (ctx.frame_count * ctx.height * ctx.width * ctx.channels) as usize;
     let (blocks_x, blocks_y) = temporal_stats_blocks(ctx.width, ctx.height);
@@ -214,17 +211,7 @@ pub(crate) fn run_temporal_noise_stats(
     let stride = temporal_stats_slot_stride_bytes(ctx.width, ctx.height, ctx.channels, ctx.align);
     let stats_slot = ctx.stats_buf.clone().offset_start((ctx.slot_new as u64) * stride);
 
-    // Without motion the kernel never reads the field, so one element of the input ring stands in.
-    let placeholder = StatsMotion {
-        mv_field: ctx.input_buf,
-        mv_len: 1,
-        mv_offset: 0,
-        step: 1,
-        blocks_x: 1,
-        blocks_y: 1,
-    };
-    let motion = ctx.motion.as_ref().unwrap_or(&placeholder);
-    let compensated = ctx.motion.is_some();
+    let motion = &ctx.motion;
 
     unsafe {
         nlm_temporal_noise_stats::launch_unchecked(
@@ -242,8 +229,6 @@ pub(crate) fn run_temporal_noise_stats(
             ctx.height,
             ctx.channels,
             TEMPORAL_NOISE_BLOCK,
-            luma_fields,
-            compensated,
             motion.step,
             motion.blocks_x,
             motion.blocks_y,
@@ -280,6 +265,33 @@ pub(crate) fn zero_temporal_stats_slot(
             CubeDim::new_1d(NOISE_BLOCK_1D),
             BufferArg::from_raw_parts(slot_region, slot_len as usize),
             slot_len,
+            total_threads,
+        );
+    }
+}
+
+/// Zeroes the `records_len` words of one slot's `records` when word `cut_word` of `pair_stats`
+/// flags the frame pair they measured as straddling a scene cut.
+pub(crate) fn zero_temporal_stats_on_cut(
+    client: &Client,
+    records: Handle,
+    records_len: u32,
+    pair_stats: &Handle,
+    cut_word: u32,
+) {
+    let flag_len = cut_word as usize + 1;
+    let grid = records_len.div_ceil(NOISE_BLOCK_1D).min(MAX_GRID_1D);
+    let total_threads = grid * NOISE_BLOCK_1D;
+
+    unsafe {
+        nlm_temporal_stats_zero_on_cut::launch_unchecked(
+            client,
+            CubeCount::new_1d(grid),
+            CubeDim::new_1d(NOISE_BLOCK_1D),
+            BufferArg::from_raw_parts(records, records_len as usize),
+            BufferArg::from_raw_parts(pair_stats.clone(), flag_len),
+            cut_word,
+            records_len,
             total_threads,
         );
     }
@@ -333,8 +345,6 @@ pub(crate) struct TemporalNoiseSample {
 #[cfg(test)]
 struct BlockStats {
     index: usize,
-    width: u32,
-    height: u32,
     means: [f32; NOISE_CHANNELS as usize],
     sigmas: [f32; NOISE_CHANNELS as usize],
     var_ch0: f32,
@@ -358,40 +368,6 @@ impl BlockStats {
 
         !(self.moved && textured)
     }
-
-    fn to_accepted(&self) -> AcceptedBlock {
-        AcceptedBlock {
-            index: self.index,
-            width: self.width,
-            height: self.height,
-        }
-    }
-}
-
-/// One block [accepted_static_blocks] counted as static noise.
-#[cfg(test)]
-pub(crate) struct AcceptedBlock {
-    /// The block's position in `records`, in units of one record.
-    pub(crate) index: usize,
-    /// The in-frame width, which a ragged edge truncates.
-    pub(crate) width: u32,
-    /// The in-frame height, which a ragged edge truncates.
-    pub(crate) height: u32,
-}
-
-/// Picks out the blocks in one slot's records that channel 0 counts as static noise.
-#[cfg(test)]
-pub(crate) fn accepted_static_blocks(
-    records: &[f32],
-    channels: u32,
-    width: u32,
-    height: u32,
-) -> Option<Vec<AcceptedBlock>> {
-    let blocks = block_stats(records, channels, width, height);
-    let accepted = channel_accepted_blocks(&blocks, 0)?;
-    let accepted_blocks = accepted.into_iter().map(BlockStats::to_accepted).collect();
-
-    Some(accepted_blocks)
 }
 
 /// The indices of the blocks channel `channel` counts as static noise.
@@ -546,8 +522,6 @@ fn block_stats(records: &[f32], channels: u32, width: u32, height: u32) -> Vec<B
 
             blocks.push(BlockStats {
                 index: block_index,
-                width: block_width,
-                height: block_height,
                 means,
                 sigmas,
                 var_ch0,
@@ -596,38 +570,7 @@ fn channel_sigma(
     Some((sigma, sigma_low))
 }
 
-/// The scalar sample [temporal_noise_reading] builds, without a curve.
-#[cfg(test)]
-pub(crate) fn aggregate_temporal_noise_stats(
-    records: &[f32],
-    channels: u32,
-    width: u32,
-    height: u32,
-) -> Option<TemporalNoiseSample> {
-    temporal_noise_reading(records, channels, width, height, false).sample
-}
-
-/// One centre slot's temporal-noise reading.
-#[cfg(test)]
-#[derive(Debug, Clone)]
-pub(crate) struct TemporalNoiseReading {
-    pub(crate) sample: Option<TemporalNoiseSample>,
-    /// The per-frame luma noise curve, present only when requested and a sample exists.
-    pub(crate) curve: Option<NoiseCurve>,
-}
-
-#[cfg(test)]
-impl TemporalNoiseReading {
-    /// A reading with no sample or curve.
-    pub(crate) fn empty() -> Self {
-        Self {
-            sample: None,
-            curve: None,
-        }
-    }
-}
-
-/// Builds one centre slot's [TemporalNoiseReading].
+/// Builds one centre slot's temporal-noise sample.
 ///
 /// Each channel's `sigma` and `sigma_low` come from the blocks that channel accepts on its own
 /// numbers. A moved block whose texture in that channel is above that channel's
@@ -637,20 +580,15 @@ impl TemporalNoiseReading {
 /// without a sample reads 0. The sample is `None` when no channel has one, as in a zero-filled
 /// duplicate slot.
 ///
-/// Channel 0's [channel_accepted_blocks] selection sets the correlation, the static fraction and the
-/// curve, which keeps the scalar sample and the curve agreeing on which blocks are static noise.
-/// They read 0 without a sample of channel 0.
-///
-/// The curve needs `with_curve` and a sample of channel 0, since a frame too unreliable for a scalar
-/// sample is too unreliable for a curve.
+/// Channel 0's [channel_accepted_blocks] selection sets the correlation and the static fraction,
+/// which read 0 without a sample of channel 0.
 #[cfg(test)]
-pub(crate) fn temporal_noise_reading(
+pub(crate) fn aggregate_temporal_noise_stats(
     records: &[f32],
     channels: u32,
     width: u32,
     height: u32,
-    with_curve: bool,
-) -> TemporalNoiseReading {
+) -> Option<TemporalNoiseSample> {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     let total_blocks = (blocks_x * blocks_y) as usize;
 
@@ -685,7 +623,7 @@ pub(crate) fn temporal_noise_reading(
 
     let valid = sigmas.map(|channel_sigmas| channel_sigmas.is_some());
     if !valid.contains(&true) {
-        return TemporalNoiseReading::empty();
+        return None;
     }
 
     let sigma = sigmas.map(|channel_sigmas| channel_sigmas.map_or(0.0, |pair| pair.0));
@@ -707,15 +645,5 @@ pub(crate) fn temporal_noise_reading(
         static_fraction,
     };
 
-    let curve = if with_curve && valid[0] {
-        let accepted_blocks: Vec<AcceptedBlock> = accepted.into_iter().map(BlockStats::to_accepted).collect();
-        build_noise_curve(records, channels, &accepted_blocks, sample.sigma[0])
-    } else {
-        None
-    };
-
-    TemporalNoiseReading {
-        sample: Some(sample),
-        curve,
-    }
+    Some(sample)
 }

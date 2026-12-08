@@ -1,15 +1,18 @@
 mod colour;
 mod colour_fit;
 mod correlation;
-mod curve;
+mod cut_gate;
 mod fold;
 mod fold_frames;
 pub(crate) mod fold_reference;
 pub(crate) mod frames;
+mod grain_autocov;
 mod records;
 mod sample;
 mod select;
 mod spatial;
+mod spectrum;
+mod spectrum_fold;
 mod state;
 mod stats;
 mod tables;
@@ -22,24 +25,22 @@ use cubecl::server::Handle;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::temporal::temporal_stats_slot_view;
-use super::{DERIVED_CURVE_VALID, DERIVED_NOISE_OFFSET, DERIVED_SIGMA, DERIVED_WEIGHT_SCALE, DERIVED_WORDS};
+use super::{
+    DERIVED_FLAT_CUT,
+    DERIVED_NOISE_OFFSET,
+    DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
+    DERIVED_SPECTRUM,
+    DERIVED_WEIGHT_SCALE,
+    DERIVED_WORDS,
+    DerivedValues,
+    SPECTRUM_FACTORS,
+};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::engine::align::StorageAlign;
 
 /// The step between the values a test derived buffer holds in the words its kernel must not read.
 const UNREAD_WORD_STEP: f32 = -1.0e4;
-
-/// A derived buffer whose word `field` holds `sad_floor`.
-///
-/// Every other word holds its own large negative value, so a kernel that reads the wrong word
-/// scores every block with zero confidence.
-pub(crate) fn sad_floor_buffer(client: &Client, field: u32, sad_floor: f32) -> Handle {
-    let mut words = unread_words();
-    words[field as usize] = sad_floor;
-    let bytes = f32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
 
 /// A derived buffer whose word `h2_field` holds `h2_inv_norm` and whose noise offset word holds
 /// `noise_offset`.
@@ -66,26 +67,62 @@ pub(crate) struct CollabNoise<'a> {
     /// One sigma per live channel.
     pub(crate) sigma: &'a [f32],
     pub(crate) weight_scale: f32,
-    pub(crate) curve_valid: bool,
 }
 
-/// A derived buffer holding `noise` in the words the collab filter reads.
+/// A derived buffer holding `noise` in the words the collab filter reads, with every band factor
+/// at 1 and a flat cut of 0.
 ///
 /// Every other word, the sigma of each channel past the live ones included, holds its own large
 /// negative value. A kernel that reads the wrong word then thresholds with a nonsense sigma or
 /// scatters a negative weight.
 pub(crate) fn collab_noise_buffer(client: &Client, noise: CollabNoise) -> Handle {
+    let unit_spectrum = DerivedValues::default().spectrum;
+    collab_spectrum_buffer(client, noise, &unit_spectrum, 0.0)
+}
+
+/// [collab_noise_buffer] with `spectrum` as the band factors and `flat_cut` as the flat cut.
+pub(crate) fn collab_spectrum_buffer(
+    client: &Client,
+    noise: CollabNoise,
+    spectrum: &[f32; SPECTRUM_FACTORS as usize],
+    flat_cut: f32,
+) -> Handle {
+    let words = collab_words(noise, spectrum, flat_cut);
+    let bytes = f32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+/// [collab_spectrum_buffer] with the sigma scale word set to `sigma_scale`.
+pub(crate) fn collab_scaled_buffer(
+    client: &Client,
+    noise: CollabNoise,
+    spectrum: &[f32; SPECTRUM_FACTORS as usize],
+    flat_cut: f32,
+    sigma_scale: f32,
+) -> Handle {
+    let mut words = collab_words(noise, spectrum, flat_cut);
+    words[DERIVED_SIGMA_SCALE as usize] = sigma_scale;
+    let bytes = f32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize], flat_cut: f32) -> Vec<f32> {
     let mut words = unread_words();
+
+    let spectrum_start = DERIVED_SPECTRUM as usize;
+    let spectrum_end = spectrum_start + spectrum.len();
+    words[spectrum_start..spectrum_end].copy_from_slice(spectrum);
+    words[DERIVED_FLAT_CUT as usize] = flat_cut;
 
     let sigma_start = DERIVED_SIGMA as usize;
     let sigma_end = sigma_start + noise.sigma.len();
     words[sigma_start..sigma_end].copy_from_slice(noise.sigma);
 
     words[DERIVED_WEIGHT_SCALE as usize] = noise.weight_scale;
-    words[DERIVED_CURVE_VALID as usize] = if noise.curve_valid { 1.0 } else { 0.0 };
-    let bytes = f32::as_bytes(&words);
 
-    client.create_from_slice(bytes)
+    words
 }
 
 /// Every word of a derived buffer at its own large negative value.

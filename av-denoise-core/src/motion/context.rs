@@ -1,32 +1,6 @@
-use super::search::{DEFAULT_BLKSIZE, DEFAULT_OVERLAP, MotionCompensationMode, MotionEstimation};
-use super::truemotion::TruemotionParams;
 use crate::engine::align::StorageAlign;
 
-/// How a block search widens for blocks that fail a small first window.
-///
-/// The first pass searches `first_radius`. Blocks that fail search again once at `ceiling`.
-/// A `first_radius` equal to `ceiling` searches once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SearchSchedule {
-    pub first_radius: u32,
-    pub ceiling: u32,
-}
-
-impl SearchSchedule {
-    /// A schedule that searches `radius` once.
-    pub fn fixed(radius: u32) -> Self {
-        Self {
-            first_radius: radius,
-            ceiling: radius,
-        }
-    }
-
-    pub fn escalates(&self) -> bool {
-        self.first_radius < self.ceiling
-    }
-}
-
-/// The block geometry a [MotionCompensationMode] resolves to for one frame size.
+/// The block geometry of one block search over a frame.
 #[derive(Debug, Clone)]
 pub(crate) struct MotionCtx {
     pub blksize: u32,
@@ -37,62 +11,36 @@ pub(crate) struct MotionCtx {
     /// How many times wider a coarse block is than the content one fine block covers.
     pub coarse_block_factor: u32,
     pub pyramid_levels: u32,
-    /// How the search widens, from `search_radius` up to the mode's `max_search_escalation`.
-    pub schedule: SearchSchedule,
-    /// How the truemotion stage that ends a search picks its vectors.
-    pub truemotion: TruemotionParams,
     pub blocks_x: u32,
     pub blocks_y: u32,
-    /// The alignment each per-slot slice of the motion field, confidence, pair ring and pyramid
-    /// must respect.
+    /// The alignment each per-slot slice of the motion field, confidence and pyramid must respect.
     pub align: StorageAlign,
 }
 
 impl MotionCtx {
-    pub fn new(mode: MotionCompensationMode, width: u32, height: u32, align: StorageAlign) -> Option<Self> {
-        let MotionCompensationMode::Mvtools {
-            blksize,
-            overlap,
-            search_radius,
-            max_search_escalation,
-            pyramid_levels,
-            estimation: _,
-        } = mode
-        else {
-            return None;
-        };
-
-        let step = blksize - overlap;
-        let blocks_x = width.div_ceil(step).max(1);
-        let blocks_y = height.div_ceil(step).max(1);
-        let schedule = SearchSchedule {
-            first_radius: search_radius,
-            ceiling: max_search_escalation.max(search_radius),
-        };
-
-        Some(Self {
+    /// A search of `blksize` blocks every `step` pixels over a `width` by `height` frame.
+    ///
+    /// It searches `search_radius` either side on every level of a `pyramid_levels` level pyramid.
+    pub(crate) fn new(
+        blksize: u32,
+        step: u32,
+        search_radius: u32,
+        pyramid_levels: u32,
+        width: u32,
+        height: u32,
+        align: StorageAlign,
+    ) -> Self {
+        Self {
             blksize,
             step,
             search_radius,
             coarse_search_radius: search_radius,
             coarse_block_factor: 1,
             pyramid_levels,
-            schedule,
-            truemotion: TruemotionParams::for_schedule(schedule),
-            blocks_x,
-            blocks_y,
+            blocks_x: width.div_ceil(step).max(1),
+            blocks_y: height.div_ceil(step).max(1),
             align,
-        })
-    }
-
-    /// This geometry with the truemotion stage's penalty at `field_lambda`, which 0 turns off.
-    pub fn with_field_lambda(self, field_lambda: f32) -> Self {
-        let truemotion = TruemotionParams {
-            field_lambda,
-            ..self.truemotion
-        };
-
-        Self { truemotion, ..self }
+        }
     }
 
     /// This geometry with the coarse pass searching `radius` with blocks `block_factor` times wider.
@@ -104,20 +52,14 @@ impl MotionCtx {
         }
     }
 
-    /// This block grid with a single pyramid level and one fixed search of `radius`.
+    /// This block grid with a single pyramid level searching `radius`.
     pub fn single_level(&self, radius: u32) -> Self {
         Self {
             search_radius: radius,
             coarse_search_radius: radius,
             pyramid_levels: 1,
-            schedule: SearchSchedule::fixed(radius),
             ..self.clone()
         }
-    }
-
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub fn mv_slots_per_neighbour(&self) -> usize {
-        (self.blocks_x * self.blocks_y) as usize
     }
 
     /// The per-neighbour motion-field stride in bytes, two `i32` per block padded to the alignment.
@@ -150,136 +92,142 @@ impl MotionCtx {
         values as u32
     }
 
-    /// The unpadded `i32` count of one pair-ring direction, two per block.
+    /// The unpadded `i32` count of one pair-field direction, two per block.
     pub(crate) fn pair_direction_len(&self) -> u32 {
         self.blocks_x * self.blocks_y * 2
     }
 
-    /// The per-direction pair-ring stride in bytes, padded to the alignment.
-    ///
-    /// The host offsets and the chain-compose kernel's read stride both use it, so every reader and
-    /// writer finds a direction's data in the same place.
+    /// The per-direction pair-field stride in bytes, padded to the alignment.
     pub(crate) fn pair_direction_bytes(&self) -> u64 {
         let unpadded = self.pair_direction_len() as u64 * size_of::<i32>() as u64;
         self.align.pad_bytes(unpadded)
     }
 
-    /// The per-slot pair-ring stride in bytes, with both directions back to back.
-    pub(crate) fn pair_slot_bytes(&self) -> u64 {
-        2 * self.pair_direction_bytes()
-    }
-
-    /// [Self::pair_direction_bytes] in `i32` elements, which the chain-compose kernel steps by.
+    /// [Self::pair_direction_bytes] in `i32` elements.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn pair_direction_stride(&self) -> u32 {
         (self.pair_direction_bytes() / size_of::<i32>() as u64) as u32
     }
-
-    /// [Self::pair_slot_bytes] in `i32` elements.
-    pub(crate) fn pair_slot_stride(&self) -> u32 {
-        2 * self.pair_direction_stride()
-    }
-
-    /// The block geometry for a confidence pass without motion compensation.
-    ///
-    /// It uses the default block size and overlap with one pyramid level and a search radius of 0,
-    /// so each block is scored where it stands.
-    pub(crate) fn confidence_only(width: u32, height: u32, align: StorageAlign) -> Self {
-        Self::new(
-            MotionCompensationMode::Mvtools {
-                blksize: DEFAULT_BLKSIZE,
-                overlap: DEFAULT_OVERLAP,
-                search_radius: 0,
-                max_search_escalation: 0,
-                pyramid_levels: 1,
-                estimation: MotionEstimation::Direct,
-            },
-            width,
-            height,
-            align,
-        )
-        .expect("Mvtools variant always yields Some")
-    }
 }
 
-/// How many slots the pair ring needs for a temporal radius.
+/// Where a neighbour's motion-field slice starts.
 ///
-/// A window of `2 * radius + 1` frames has `2 * radius` gaps, each holding one adjacent-frame field.
-/// A gap's field is read only while both its frames sit in some window, which lasts exactly
-/// `2 * radius` pushes, so a slot is reused exactly when its old field stops being needed.
-pub(crate) fn pair_ring_slot_count(temporal_radius: u32) -> u32 {
-    2 * temporal_radius
+/// The field is indexed by neighbour, block and then component, with two `i32` per block. Each
+/// slice is padded as [MotionCtx::mv_field_bytes_per_neighbour] describes.
+pub(crate) fn mv_field_byte_offset(motion_ctx: &MotionCtx, neighbour_idx: u32) -> u64 {
+    (neighbour_idx as u64) * motion_ctx.mv_field_bytes_per_neighbour()
+}
+
+/// Where a neighbour's confidence slice starts.
+///
+/// It mirrors the motion field's layout with one `f32` per block, padded as
+/// [MotionCtx::confidence_bytes_per_neighbour] describes.
+pub(crate) fn confidence_byte_offset(motion_ctx: &MotionCtx, neighbour_idx: u32) -> u64 {
+    (neighbour_idx as u64) * motion_ctx.confidence_bytes_per_neighbour()
+}
+
+/// The motion-field index of the neighbour at temporal offset `k` in a window `temporal_radius`
+/// either side.
+///
+/// Neighbours run oldest first and skip the centre, so `-radius..0` maps to `0..radius` and
+/// `1..=radius` to `radius..2 * radius`.
+pub(crate) fn neighbour_idx_for_k(temporal_radius: u32, k: i32) -> u32 {
+    debug_assert!(k != 0, "the centre frame has no motion field");
+
+    let radius = temporal_radius as i32;
+    let index = if k < 0 { k + radius } else { k + radius - 1 };
+    index as u32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn pair_ring_slot_count_is_double_radius() {
-        let radius_three = pair_ring_slot_count(3);
-        let radius_one = pair_ring_slot_count(1);
-
-        assert_eq!(radius_three, 6);
-        assert_eq!(radius_one, 2);
+    /// The alignment the Vulkan adapters these tests run on report.
+    fn align() -> StorageAlign {
+        StorageAlign::new(32)
     }
 
-    #[test]
-    fn fixed_schedule_does_not_escalate() {
-        let schedule = SearchSchedule::fixed(4);
+    fn motion_ctx(blksize: u32, overlap: u32) -> MotionCtx {
+        let step = blksize - overlap;
+        let align = align();
 
-        assert!(!schedule.escalates());
+        MotionCtx::new(blksize, step, 4, 2, 64, 64, align)
     }
 
-    #[test]
-    fn a_ceiling_equal_to_the_radius_searches_once() {
-        let mode = MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 6,
-            max_search_escalation: 6,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        };
-        let align = StorageAlign::new(32);
-        let ctx = MotionCtx::new(mode, 64, 64, align).unwrap();
+    /// A 4x4 frame at a geometry that leaves exactly one block.
+    fn single_block_ctx() -> MotionCtx {
+        let align = align();
 
-        assert_eq!(ctx.schedule, SearchSchedule::fixed(6));
-    }
-
-    #[test]
-    fn new_contexts_widen_to_their_escalation_ceiling() {
-        let mode = MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 8,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        };
-        let align = StorageAlign::new(32);
-        let ctx = MotionCtx::new(mode, 64, 64, align).unwrap();
-        let expected = SearchSchedule {
-            first_radius: 4,
-            ceiling: 8,
-        };
-
-        assert_eq!(ctx.schedule, expected);
+        MotionCtx::new(4, 4, 1, 1, 4, 4, align)
     }
 
     #[test]
     fn motion_ctx_blocks_match_step() {
-        let mode = MotionCompensationMode::Mvtools {
-            blksize: 16,
-            overlap: 8,
-            search_radius: 4,
-            max_search_escalation: 4,
-            pyramid_levels: 2,
-            estimation: MotionEstimation::Direct,
-        };
-        let align = StorageAlign::new(32);
-        let ctx = MotionCtx::new(mode, 1920, 1080, align).unwrap();
+        let align = align();
+        let ctx = MotionCtx::new(16, 8, 4, 2, 1920, 1080, align);
+
         assert_eq!(ctx.step, 8);
         assert_eq!(ctx.blocks_x, 1920u32.div_ceil(8));
         assert_eq!(ctx.blocks_y, 1080u32.div_ceil(8));
+    }
+
+    #[test]
+    fn neighbours_run_oldest_first_and_skip_the_centre() {
+        let indices: Vec<u32> = [-2, -1, 1, 2]
+            .into_iter()
+            .map(|k| neighbour_idx_for_k(2, k))
+            .collect();
+
+        assert_eq!(indices, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn mv_field_offset_advances_by_blocks() {
+        let ctx = motion_ctx(16, 8);
+        let stride = (ctx.blocks_x as u64) * (ctx.blocks_y as u64) * 2 * 4;
+        let first = mv_field_byte_offset(&ctx, 0);
+        let fourth = mv_field_byte_offset(&ctx, 3);
+
+        assert_eq!(first, 0);
+        assert_eq!(fourth, 3 * stride);
+    }
+
+    #[test]
+    fn confidence_offset_advances_by_blocks() {
+        let ctx = motion_ctx(16, 8);
+        let stride = (ctx.blocks_x as u64) * (ctx.blocks_y as u64) * 4;
+        let first = confidence_byte_offset(&ctx, 0);
+        let fourth = confidence_byte_offset(&ctx, 3);
+
+        assert_eq!(first, 0);
+        assert_eq!(fourth, 3 * stride);
+    }
+
+    #[test]
+    fn offsets_pad_small_block_counts_to_the_alignment() {
+        let ctx = single_block_ctx();
+        let mv_second = mv_field_byte_offset(&ctx, 1);
+        let confidence_second = confidence_byte_offset(&ctx, 1);
+
+        assert_eq!(ctx.blocks_x * ctx.blocks_y, 1, "test premise: one block");
+        assert_eq!(mv_second, 32);
+        assert_eq!(confidence_second, 32);
+    }
+
+    #[test]
+    fn mv_field_offset_pads_an_odd_block_count() {
+        // 1080x1080 at 16 px blocks every 8 gives 135x135 blocks. The unpadded stride of 145,800
+        // bytes sits 8 past a 32-byte boundary, so it must round up to 145,824.
+        let align = align();
+        let ctx = MotionCtx::new(16, 8, 4, 2, 1080, 1080, align);
+        let second = mv_field_byte_offset(&ctx, 1);
+
+        assert_eq!(
+            ctx.blocks_x * ctx.blocks_y,
+            18225,
+            "test premise: an odd block count"
+        );
+        assert_eq!(second, 145_824);
     }
 }

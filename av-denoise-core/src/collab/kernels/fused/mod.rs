@@ -1,31 +1,35 @@
 pub(crate) mod batched;
+mod cell_map;
 pub(crate) mod centre;
 mod colour;
 pub(crate) mod distance;
+pub(crate) mod grain_distance;
 pub(crate) mod grid;
+pub(crate) mod motion_members;
 pub(crate) mod pooled;
 pub(crate) mod shape;
 pub(crate) mod sliding;
 mod split;
 pub(crate) mod tile;
-pub(crate) mod trajectory;
 pub(crate) mod variant;
 
 use cubecl::prelude::*;
 
+pub(crate) use self::cell_map::cell_map_value;
+use self::cell_map::mapped_luma_scale;
 use self::centre::centre_search;
 use self::colour::{PatchColour, patch_colour, threshold_gains};
+use self::grain_distance::{grain_share_unit, lag_zero_share};
 use self::grid::{grid_fwd, grid_inv};
+use self::motion_members::place_motion_members;
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};
 pub use self::split::{MEMBER_WORDS, collab_filter, collab_search};
 use self::tile::load_centre_tile;
-use self::trajectory::trajectory_search;
 pub use self::variant::{
     Centre,
     CollabVariant,
     GROUP_LANES,
-    NeighbourWalk,
     TRANSPOSE_REGION_FLOATS,
     Walk,
     tile_height,
@@ -45,22 +49,25 @@ use super::transforms::{
 use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, STEP};
 use crate::engine::kernels::read_line;
 use crate::nlmeans::kernels::helpers::channel_scale;
-use crate::noise::{DERIVED_CURVE_VALID, DERIVED_SIGMA, DERIVED_WEIGHT_SCALE, NOISE_CURVE_BINS};
-
-/// The smallest factor the noise curve may scale the luma threshold by.
-const NOISE_CURVE_SCALE_MIN: f32 = 0.33;
-
-/// The largest factor the noise curve may scale the luma threshold by.
-const NOISE_CURVE_SCALE_MAX: f32 = 3.0;
-
-/// The largest factor the noise curve and the colour gain together may scale the luma threshold by.
-const COLOUR_CURVE_SCALE_MAX: f32 = 6.0;
+use crate::noise::{
+    DERIVED_FLAT_CUT,
+    DERIVED_SIGMA,
+    DERIVED_SIGMA_SCALE,
+    DERIVED_SPECTRUM,
+    DERIVED_WEIGHT_SCALE,
+};
 
 /// The bits of a group word that hold the member count.
 pub const GROUP_SIZE_MASK: u32 = 0xFF;
 
 /// The group word bit set when the group is a volume grid.
 pub const GROUP_USES_GRID: u32 = 0x100;
+
+/// The patch-to-flat-cut AC ratio at and below which a luma band takes its full factor.
+pub(crate) const LOCAL_RAISE_LO: f32 = 1.0;
+
+/// The patch-to-flat-cut AC ratio at and above which a luma band keeps a factor of 1.
+pub(crate) const LOCAL_RAISE_HI: f32 = 3.0;
 
 // The widest neighbour index packed is `2 * radius`, and `pack_pos_t`'s 6-bit `t` field silently
 // corrupts the word at 64 or more.
@@ -96,10 +103,9 @@ const _: () = assert!(
 /// the frame, and the best eight positions are kept.
 /// [pin_self_match](crate::collab::kernels::fused::centre::pin_self_match) holds the self-match in
 /// slot 0. The first `MAX_K / grid_frames` positions become volume anchors. In each neighbour
-/// frame an anchor searches one `refine` rectangle per covering motion block, around where that
-/// block's vector moves it, and keeps its best match. Each rectangle is clipped once so every
-/// candidate is a distinct position, and a position reached twice or already in the group is
-/// scored once. A block whose confidence is below `c_min` is skipped, uniformly across the group.
+/// frame an anchor's member is the anchor moved by the whole-pixel vector of its nearest motion
+/// block, with no search. A block whose confidence is below `c_min` gives no member, and neither
+/// does a position already in the group.
 ///
 /// A member is a `pack_pos_t` word, and member `s * grid_frames + t` is frame `t` of volume `s`.
 /// The grid is used when the spatial search held at least `MAX_K` positions, `k_max` is `MAX_K`
@@ -115,16 +121,17 @@ const _: () = assert!(
 /// propagated noise, with every member carrying `sigma[c]^2`. The group DC of the spatial DC
 /// always survives, because a group's mean brightness is signal. Both transforms then invert.
 ///
-/// Channel 0's threshold is scaled by the noise curve at the reference's mean luma, interpolated
-/// between bin centres and clamped to 0.33..=3, while the group weight keeps the plain sigma. With
-/// `pooled` set, `pooled_threshold` keeps a coefficient on the mean energy of itself and its four
-/// frequency neighbours, against `channel_lambda * pool_ratio`.
+/// With `pooled` set, `pooled_threshold` keeps a coefficient on the mean energy of itself and its
+/// four frequency neighbours, against `channel_lambda * pool_ratio`.
 ///
-/// With `colour_on` set, each threshold also scales by the colour gain at the reference's mean
-/// colour. `colour_gains` holds one log gain table per channel and `colour_means` the block means
-/// of the centre frame, on the 8-bit scale `colour_scale` maps a sample onto. A luma gain multiplies
-/// the curve's ratio, or the flat sigma without a valid curve, and the product clamps to 0.33..=6.
-/// A chroma gain multiplies its own channel's threshold.
+/// With `colour_on` set, each chroma threshold scales by its channel's colour gain at the
+/// reference's mean colour. `colour_gains` holds one log gain table per channel and `colour_means`
+/// the block means of the centre frame, on the 8-bit scale `colour_scale` maps a sample onto.
+///
+/// `noise_map` holds one luma noise level per 8x8 cell, in 8-bit codes, row-major. Luma reads it
+/// bilinearly between cell centres at the reference's centre. Where it has a value, the luma
+/// threshold scales by that level over the frame's raw sigma, while the group weight keeps the
+/// plain sigma. A NaN or non-positive value has no value.
 ///
 /// `group_weight` gets `1 / sum(v_j)` over the kept coefficients, the inverse-variance weight, so
 /// a group that keeps more coefficients is trusted more. It comes from channel 0 only, because
@@ -135,9 +142,8 @@ const _: () = assert!(
 /// `centre_slot` is the slot the pass is centred on. `neighbour_slots` maps a packed neighbour
 /// index to its slot. `accum` and `wsum` hold one region per slot, so a neighbour-frame member
 /// scatters into its own frame's region. `accum_scale` is the fixed-point scale of that scatter.
-/// `noise` is the derived noise buffer, which gives the sigma of each channel, the weight scale
-/// and the curve flag. `noise_curve` holds `NOISE_CURVE_BINS` ratios and is read only when the
-/// curve flag is set. `kaiser` holds
+/// `noise` is the derived noise buffer, which gives the sigma of each channel and the weight scale.
+/// `kaiser` holds
 /// [kaiser_window](crate::collab::kernels::aggregate::kaiser_window)'s taps. `dct_profile` holds
 /// [dct_noise_profile](crate::collab::kernels::transforms::dct_noise_profile)'s values, and
 /// coefficient `(u, v)`'s variance scales by `dct_profile[u] * dct_profile[v]`.
@@ -155,6 +161,11 @@ const _: () = assert!(
 /// centre search windows into shared memory once and reads every centre candidate from it, in the
 /// same order as the ring.
 /// `batched` scores 8 centre candidates per round of shuffles and inserts them in walk order.
+///
+/// With `grain_matching` set, every centre-frame candidate distance drops the grain's expected
+/// share under the autocovariance in `grain_autocov`, as
+/// [grain_corrected_distance](crate::collab::kernels::fused::grain_distance::grain_corrected_distance)
+/// computes it. Without it `grain_autocov` is never read.
 ///
 /// `search_ring` is an f16 copy of `ring`, with `S` as `half::f16`, that the candidate distances
 /// read when `f16_search` is set. The reference columns always come from `ring`, and the member
@@ -174,11 +185,12 @@ pub fn collab_fused<S: Float, N: Size>(
     confidence: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
+    noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
+    grain_autocov: &[f32],
     accum: &mut [Atomic<i32>],
     wsum: &mut [Atomic<i32>],
     group_weight: &mut [f32],
@@ -191,7 +203,6 @@ pub fn collab_fused<S: Float, N: Size>(
     #[comptime] f16_search: bool,
     #[comptime] radius: u32,
     #[comptime] grid_frames: u32,
-    #[comptime] refine: u32,
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
     #[comptime] blk_step: u32,
@@ -206,6 +217,7 @@ pub fn collab_fused<S: Float, N: Size>(
     #[comptime] refs_x: u32,
     pool_ratio: f32,
     #[comptime] pooled: bool,
+    #[comptime] grain_matching: bool,
     #[comptime] variant: CollabVariant,
 ) {
     let thread_id = UNIT_POS_X;
@@ -222,6 +234,7 @@ pub fn collab_fused<S: Float, N: Size>(
         width,
         height,
         channels,
+        grain_matching,
     });
 
     let transpose_floats = comptime!(groups * TRANSPOSE_REGION_FLOATS);
@@ -269,6 +282,8 @@ pub fn collab_fused<S: Float, N: Size>(
 
     // The channel scale multiplies the completed 64-pixel distance, not each squared difference.
     let scale = channel_scale(channels);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, shape);
 
     let cursor = SearchCursor {
         rx: ref_x,
@@ -279,6 +294,8 @@ pub fn collab_fused<S: Float, N: Size>(
         sub,
         base,
         scale,
+        grain_unit,
+        grain_zero,
     };
     let mut member_pos = Array::<u32>::new(MAX_K as usize);
     let group_word = search_group(
@@ -289,13 +306,13 @@ pub fn collab_fused<S: Float, N: Size>(
         confidence,
         neighbour_slots,
         current.as_slice(),
+        grain_autocov,
         &cursor,
         c_min,
         member_pos.as_mut_slice(),
         variant,
         radius,
         grid_frames,
-        refine,
         mv_stride,
         conf_stride,
         blk_step,
@@ -317,9 +334,9 @@ pub fn collab_fused<S: Float, N: Size>(
         ring_scalar,
         neighbour_slots,
         noise,
-        noise_curve,
         colour_gains,
         colour_means,
+        noise_map,
         dct_profile,
         kaiser,
         accum,
@@ -332,6 +349,8 @@ pub fn collab_fused<S: Float, N: Size>(
         column_first,
         column_second,
         &colour,
+        ref_x,
+        ref_y,
         ref_idx,
         live,
         centre_slot,
@@ -411,13 +430,13 @@ pub(crate) fn search_group<S: Float, N: Size>(
     confidence: &[f32],
     neighbour_slots: &[u32],
     current: &[f32],
+    grain_autocov: &[f32],
     cursor: &SearchCursor,
     c_min: f32,
     member_pos: &mut [u32],
     #[comptime] variant: CollabVariant,
     #[comptime] radius: u32,
     #[comptime] grid_frames: u32,
-    #[comptime] refine: u32,
     #[comptime] mv_stride: u32,
     #[comptime] conf_stride: u32,
     #[comptime] blk_step: u32,
@@ -427,8 +446,6 @@ pub(crate) fn search_group<S: Float, N: Size>(
     #[comptime] k_max: u32,
     #[comptime] shape: SearchShape,
 ) -> u32 {
-    let walk = comptime!(variant.walk);
-    let neighbour_walk = comptime!(variant.neighbour);
     let width = comptime!(shape.width);
     let height = comptime!(shape.height);
     let channels = comptime!(shape.channels);
@@ -444,6 +461,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
         search_ring,
         tile,
         current,
+        grain_autocov,
         cursor,
         &mut best_d,
         &mut best_pos,
@@ -502,7 +520,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
                 }
             }
 
-            trajectory_search(
+            place_motion_members(
                 ring,
                 search_ring,
                 mv_field,
@@ -518,10 +536,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
                 grid_pos.as_mut_slice(),
                 comptime!(first + 1),
                 tail,
-                walk,
-                neighbour_walk,
                 radius,
-                refine,
                 mv_stride,
                 conf_stride,
                 blk_step,
@@ -554,7 +569,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
 /// Filters the group in `member_pos` and scatters every member back into its own frame.
 ///
 /// `column_first` and `column_second` are lane `sub`'s sums of channels 0 and 1 down the reference
-/// column. The group sums them into the patch means the noise curve and the colour gains read.
+/// column. The group sums them into the patch means the colour gains read.
 /// `live` gates every write.
 #[cube]
 #[expect(
@@ -565,9 +580,9 @@ pub(crate) fn filter_group(
     ring_scalar: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    noise_curve: &[f32],
     colour_gains: &[f32],
     colour_means: &[f32],
+    noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
     accum: &mut [Atomic<i32>],
@@ -580,6 +595,8 @@ pub(crate) fn filter_group(
     column_first: f32,
     column_second: f32,
     colour: &PatchColour,
+    ref_x: u32,
+    ref_y: u32,
     ref_idx: u32,
     live: bool,
     centre_slot: u32,
@@ -598,52 +615,35 @@ pub(crate) fn filter_group(
     // read once.
     let prof_sub = dct_profile[sub as usize];
 
-    // Every lane reaches the reductions, so the group stays converged.
-    let patch_luma = plane_ssd_reduce8(column_first) / comptime!(PATCH_AREA as f32);
-    let mut patch_second = 0.0f32;
-    if comptime!(channels > 1) {
-        patch_second = plane_ssd_reduce8(column_second) / comptime!(PATCH_AREA as f32);
-    }
-
-    let bins = comptime!(NOISE_CURVE_BINS as f32);
-    let unclamped_pos = patch_luma * bins - 0.5f32;
-    let curve_pos = f32::clamp(unclamped_pos, 0.0f32, bins - 1.0f32);
-    let lower_bin = u32::min(curve_pos as u32, comptime!(NOISE_CURVE_BINS as u32 - 2));
-    let fraction = curve_pos - lower_bin as f32;
-    let lower_ratio = noise_curve[lower_bin as usize];
-    let upper_ratio = noise_curve[(lower_bin + 1u32) as usize];
-    let ratio = lower_ratio + (upper_ratio - lower_ratio) * fraction;
-
-    let curve_valid = noise[DERIVED_CURVE_VALID as usize] != 0.0f32;
     let weight_scale = noise[DERIVED_WEIGHT_SCALE as usize];
 
-    let (first_gain, second_gain) = threshold_gains(
-        colour_gains,
-        colour_means,
-        colour,
-        patch_luma,
-        patch_second,
-        channels,
-    );
-
-    // A luma gain joins the curve's scale, and a chroma gain scales its channel's threshold. Every
-    // gain is exactly 1 with the colour gains off, which leaves each threshold as it was.
-    let mut curve_gain = 1.0f32;
-    let mut first_channel_gain = first_gain;
-    let mut scale_max = NOISE_CURVE_SCALE_MAX.runtime();
+    // Each chroma gain scales its own channel's threshold, and luma scales by the noise map. Every
+    // scale is exactly 1 with its input off, which leaves each threshold as it was.
+    let mut first_lambda = lambda_ht;
+    let mut second_lambda = lambda_ht;
+    let mut raise_weight = 0.0f32;
     if comptime!(channels == 1) {
-        curve_gain = first_gain;
-        first_channel_gain = 1.0f32;
-        scale_max = select(colour.on != 0u32, COLOUR_CURVE_SCALE_MAX, NOISE_CURVE_SCALE_MAX);
+        let map_value = cell_map_value(noise_map, ref_x, ref_y, width, height);
+        let derived_sigma = noise[DERIVED_SIGMA as usize];
+        let sigma_scale = noise[DERIVED_SIGMA_SCALE as usize];
+        let luma_scale = mapped_luma_scale(map_value, derived_sigma, sigma_scale);
+        first_lambda = lambda_ht * luma_scale;
+
+        // Every lane reaches the reductions, so the group stays converged.
+        let patch_ac = reference_patch_ac(ring_scalar, ref_x, ref_y, centre_slot, sub, width, height);
+        let flat_cut = noise[DERIVED_FLAT_CUT as usize];
+        raise_weight = local_raise_weight(patch_ac, flat_cut);
     }
 
-    let curve_ratio = ratio * curve_gain;
-    let curve_scale = f32::clamp(curve_ratio, NOISE_CURVE_SCALE_MIN, scale_max);
-    let flat_scale = f32::clamp(curve_gain, NOISE_CURVE_SCALE_MIN, scale_max);
-    let luma_scale = select(curve_valid, curve_scale, flat_scale);
-    let luma_lambda = lambda_ht * luma_scale;
-    let first_lambda = luma_lambda * first_channel_gain;
-    let second_lambda = lambda_ht * second_gain;
+    if comptime!(channels > 1) {
+        // Every lane reaches the reductions, so the group stays converged.
+        let patch_first = plane_ssd_reduce8(column_first) / comptime!(PATCH_AREA as f32);
+        let patch_second = plane_ssd_reduce8(column_second) / comptime!(PATCH_AREA as f32);
+        let (first_gain, second_gain) =
+            threshold_gains(colour_gains, colour_means, colour, patch_first, patch_second);
+        first_lambda = lambda_ht * first_gain;
+        second_lambda = lambda_ht * second_gain;
+    }
 
     // Computed from channel 0 and reused by every later channel's scatter.
     let mut scaled_weight = 0.0f32;
@@ -708,29 +708,67 @@ pub(crate) fn filter_group(
         }
 
         let channel_lambda = select(c == 0u32, first_lambda, second_lambda);
+        // Lane `sub` holds band `i + sub` at slot `i`, so its factors are the 8 words from band
+        // `sub`, each raised to the patch's raise weight. Word 0 is always 1, which keeps the
+        // spatial DC at its plain threshold. Chroma reads no factors.
         let mut retained_v = 0.0f32;
         if comptime!(pooled) {
             let threshold = channel_lambda * pool_ratio;
-            retained_v = pooled_threshold(
-                stack.as_mut_slice(),
-                member_variance.as_slice(),
-                dct_profile,
-                prof_sub,
-                sub,
-                k_use,
-                threshold,
-                channel_lambda,
-            );
+            if comptime!(channels == 1) {
+                let mut band = Array::<f32>::new(PATCH_SIZE as usize);
+                #[unroll]
+                for i in 0..PATCH_SIZE {
+                    let band_index = DERIVED_SPECTRUM + i + sub;
+                    let factor = noise[band_index as usize];
+                    band[i as usize] = f32::powf(factor, raise_weight);
+                }
+
+                retained_v = pooled_threshold(
+                    stack.as_mut_slice(),
+                    member_variance.as_slice(),
+                    dct_profile,
+                    band.as_slice(),
+                    prof_sub,
+                    sub,
+                    k_use,
+                    threshold,
+                    channel_lambda,
+                    true,
+                );
+            } else {
+                // The unbanded threshold never reads its band slice, so the profile stands in.
+                retained_v = pooled_threshold(
+                    stack.as_mut_slice(),
+                    member_variance.as_slice(),
+                    dct_profile,
+                    dct_profile,
+                    prof_sub,
+                    sub,
+                    k_use,
+                    threshold,
+                    channel_lambda,
+                    false,
+                );
+            }
         } else {
             #[unroll]
             for i in 0..PATCH_SIZE {
                 let factor = dct_profile[i as usize] * prof_sub;
+                let band_index = comptime!(DERIVED_SPECTRUM + i);
+                let slot_lambda = if comptime!(channels == 1) {
+                    let band_factor = noise[(band_index + sub) as usize];
+                    let local_factor = f32::powf(band_factor, raise_weight);
+                    channel_lambda * local_factor
+                } else {
+                    channel_lambda
+                };
+
                 #[unroll]
                 for j in 0..MAX_K {
                     if j < k_use {
                         let coeff_variance = member_variance[j as usize] * factor;
                         let slot = (j * PATCH_SIZE + i) as usize;
-                        let mut keep = f32::abs(stack[slot]) >= channel_lambda * f32::sqrt(coeff_variance);
+                        let mut keep = f32::abs(stack[slot]) >= slot_lambda * f32::sqrt(coeff_variance);
                         #[expect(
                             clippy::collapsible_if,
                             reason = "the outer condition of the group-DC exception is comptime, so \
@@ -824,6 +862,58 @@ pub(crate) fn filter_group(
             }
         }
     }
+}
+
+/// The AC energy of the reference patch at `ref_x, ref_y` on the centre frame.
+///
+/// It is the sum of squared deviations from the patch mean. Lane `sub` reads column `sub` and
+/// every lane gets the group's total.
+#[cube]
+fn reference_patch_ac(
+    ring_scalar: &[f32],
+    ref_x: u32,
+    ref_y: u32,
+    centre_slot: u32,
+    sub: u32,
+    #[comptime] width: u32,
+    #[comptime] height: u32,
+) -> f32 {
+    let mut column = Array::<f32>::new(PATCH_SIZE as usize);
+    let mut column_sum = 0.0f32;
+    #[unroll]
+    for r in 0..PATCH_SIZE {
+        let line_index = (centre_slot * height + ref_y + r) * width + ref_x + sub;
+        let value = ring_scalar[line_index as usize];
+        column[r as usize] = value;
+        column_sum += value;
+    }
+
+    let patch_sum = plane_ssd_reduce8(column_sum);
+    let patch_mean = patch_sum / comptime!(PATCH_AREA as f32);
+
+    let mut column_energy = 0.0f32;
+    #[unroll]
+    for r in 0..PATCH_SIZE {
+        let centred = column[r as usize] - patch_mean;
+        column_energy += centred * centred;
+    }
+
+    plane_ssd_reduce8(column_energy)
+}
+
+/// The power a patch raises each luma band factor to.
+///
+/// It is 1 for a patch at or below [LOCAL_RAISE_LO] times the frame's flat cut, and falls linearly
+/// to 0 at [LOCAL_RAISE_HI] times it. A frame with no flat cut gives 0.
+#[cube]
+fn local_raise_weight(patch_ac: f32, flat_cut: f32) -> f32 {
+    let safe_cut = f32::max(flat_cut, 1.0e-20f32);
+    let ratio = patch_ac / safe_cut;
+    let span = comptime!(LOCAL_RAISE_HI - LOCAL_RAISE_LO);
+    let blend = (LOCAL_RAISE_HI - ratio) / span;
+    let weight = f32::clamp(blend, 0.0f32, 1.0f32);
+
+    select(flat_cut > 0.0f32, weight, 0.0f32)
 }
 
 /// The ring slot of the frame a packed member position lies in.

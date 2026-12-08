@@ -1,6 +1,5 @@
 pub(crate) mod helpers;
 
-mod adaptive_search;
 mod buffers;
 mod clear;
 mod edges;
@@ -11,6 +10,7 @@ mod luma_motion;
 mod noise_map;
 mod noise_reading;
 mod options;
+mod pass_grouping;
 mod pipeline;
 mod pooled;
 mod search_ring;

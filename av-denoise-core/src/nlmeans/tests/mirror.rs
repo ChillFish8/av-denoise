@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::helpers::{correlated_noisy_frame, make_client, make_noisy_gaussian_frame};
+use super::helpers::{correlated_noisy_frame, interleave_planes, make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
 use crate::nlmeans::mirror::MirroredBuffer;
 use crate::nlmeans::*;
@@ -73,7 +73,6 @@ fn hq_denoiser(prefilter: PrefilterMode, sigma_override: Option<f32>) -> NlmDeno
         self_weight: 1.0,
         channels: ChannelMode::Luma,
         prefilter,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(hq),
     };
     let client = make_client();
@@ -207,6 +206,7 @@ fn an_estimated_sigma_keeps_the_spatial_offset_table_current() {
     assert_table_close(&actual, &expected, "spatial table");
 }
 
+/// Runs on chroma, since a luma front takes a rho of 0 with its scene sigma.
 #[test]
 fn a_measured_separable_front_binds_a_spatial_table_that_follows_rho() {
     let params = NlmParams {
@@ -215,9 +215,8 @@ fn a_measured_separable_front_binds_a_spatial_table_that_follows_rho() {
         patch_radius: 9,
         strength: 1.2,
         self_weight: 1.0,
-        channels: ChannelMode::Luma,
+        channels: ChannelMode::Chroma,
         prefilter: PrefilterMode::None,
-        motion_compensation: MotionCompensationMode::None,
         hq: Some(HqParams::default()),
     };
     let client = make_client();
@@ -228,7 +227,9 @@ fn a_measured_separable_front_binds_a_spatial_table_that_follows_rho() {
     let sigma_pre = (8.0 / 255.0) / 0.375f32.sqrt();
     for index in 0..6 {
         let seed = 300 + index;
-        let frame = correlated_noisy_frame(SIZE, SIZE, 0.4, sigma_pre, seed);
+        let cb_plane = correlated_noisy_frame(SIZE, SIZE, 0.4, sigma_pre, seed);
+        let cr_plane = correlated_noisy_frame(SIZE, SIZE, 0.6, sigma_pre, seed + 50);
+        let frame = interleave_planes(&[&cb_plane, &cr_plane]);
         denoiser.push_frame(&frame);
 
         denoiser.denoise().expect("denoise");
@@ -278,7 +279,6 @@ fn fast_temporal_nlm_never_reuploads_the_neighbour_table() {
         search_radius: 2,
         patch_radius: 2,
         channels: ChannelMode::Luma,
-        motion_compensation: MotionCompensationMode::None,
         hq: None,
         ..NlmParams::default()
     };
@@ -293,8 +293,18 @@ fn fast_temporal_nlm_never_reuploads_the_neighbour_table() {
 }
 
 #[test]
-fn the_confidence_pass_keeps_the_neighbour_table_on_the_window() {
-    let mut denoiser = hq_denoiser(PrefilterMode::None, Some(0.02));
+fn the_motion_pass_keeps_the_neighbour_table_on_the_window() {
+    let hq = HqParams::with_sigma(0.02);
+    let params = NlmParams {
+        temporal_radius: 1,
+        search_radius: 2,
+        patch_radius: 2,
+        channels: ChannelMode::Luma,
+        hq: Some(hq),
+        ..NlmParams::default()
+    };
+    let client = make_client();
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
     run_frames(&mut denoiser, 6);
 
     let center_t = denoiser.params.temporal_radius;

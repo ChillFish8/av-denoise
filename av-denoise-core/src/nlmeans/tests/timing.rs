@@ -61,15 +61,7 @@ fn assert_sampling_leaves_output_unchanged(params: NlmParams) {
 
 #[test]
 fn sampling_leaves_chunked_motion_compensation_unchanged() {
-    let mut params = hq_params(MAX_TEMPORAL_RADIUS);
-    params.motion_compensation = MotionCompensationMode::Mvtools {
-        blksize: 16,
-        overlap: 8,
-        search_radius: 4,
-        max_search_escalation: 4,
-        pyramid_levels: 2,
-        estimation: MotionEstimation::Direct,
-    };
+    let params = hq_params(MAX_TEMPORAL_RADIUS);
 
     assert_sampling_leaves_output_unchanged(params);
 }
@@ -78,7 +70,6 @@ fn sampling_leaves_chunked_motion_compensation_unchanged() {
 fn sampling_leaves_the_chunked_separable_path_unchanged() {
     let mut params = hq_params(2);
     params.patch_radius = 9;
-    params.motion_compensation = MotionCompensationMode::None;
 
     assert_sampling_leaves_output_unchanged(params);
 }
