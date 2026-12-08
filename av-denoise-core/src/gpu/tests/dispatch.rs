@@ -1,9 +1,7 @@
+use super::kernels::{BLOCK_1D, dispatch_copy_words};
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
 use crate::gpu::{GpuClient, GpuError, Launch};
 use crate::testing::test_gpu_client;
-
-/// Threads in one workgroup of every 1D kernel.
-const BLOCK_1D: u32 = 256;
 
 const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 
@@ -19,15 +17,7 @@ fn run_copy_words(client: &GpuClient, words: u32, groups: u32) -> Vec<u32> {
     let source = client.upload(&source_words).unwrap();
     let target = client.alloc(source.bytes()).unwrap();
 
-    let push = [words, groups * BLOCK_1D];
-    let launch = Launch {
-        kernel: &COPY_WORDS,
-        spec: &[],
-        push: bytemuck::cast_slice(&push),
-        bindings: &[&source, &target],
-        groups: [groups, 1, 1],
-    };
-    client.dispatch(&launch).unwrap();
+    dispatch_copy_words(client, &source, &target, groups).unwrap();
 
     client.read::<u32>(&target).unwrap()
 }
@@ -239,17 +229,9 @@ fn dispatch_output_feeds_a_later_dispatch() {
     let source = client.upload(&source_words).unwrap();
     let middle = client.alloc(source.bytes()).unwrap();
     let target = client.alloc(source.bytes()).unwrap();
-    let push = [words, BLOCK_1D];
 
     for (from, to) in [(&source, &middle), (&middle, &target)] {
-        let launch = Launch {
-            kernel: &COPY_WORDS,
-            spec: &[],
-            push: bytemuck::cast_slice(&push),
-            bindings: &[from, to],
-            groups: [1, 1, 1],
-        };
-        client.dispatch(&launch).unwrap();
+        dispatch_copy_words(&client, from, to, 1).unwrap();
     }
 
     let copied = client.read::<u32>(&target).unwrap();

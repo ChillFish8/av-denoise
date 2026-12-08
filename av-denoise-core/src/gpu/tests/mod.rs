@@ -7,6 +7,8 @@ mod dispatch;
 #[cfg(feature = "vulkan")]
 mod helpers;
 #[cfg(feature = "vulkan")]
+mod kernels;
+#[cfg(feature = "vulkan")]
 mod memory;
 #[cfg(feature = "vulkan")]
 mod pipeline_cache;

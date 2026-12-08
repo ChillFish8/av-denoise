@@ -1,11 +1,9 @@
 use half::f16;
 
+use super::kernels::BLOCK_1D;
 use crate::gpu::shader_index::HELPER_PROBE;
 use crate::gpu::{GpuClient, Launch};
 use crate::testing::test_gpu_client;
-
-/// Threads in one workgroup of the probe.
-const BLOCK_1D: u32 = 256;
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.
 const MODE_CLAMP_FAST: u32 = 0;
