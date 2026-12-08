@@ -1,9 +1,12 @@
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use half::f16;
 
+use crate::gpu::vulkan::RING_SLOTS;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::testing::test_gpu_client;
 
 const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
@@ -89,37 +92,64 @@ fn copy_rejects_the_same_buffer_on_both_sides() {
     assert!(copied.is_err());
 }
 
+/// Reads held open on other threads until released.
+struct HeldReaders {
+    releases: Vec<mpsc::Sender<()>>,
+    handles: Vec<thread::JoinHandle<Result<usize, mpsc::RecvTimeoutError>>>,
+}
+
+impl HeldReaders {
+    /// Opens `holders` reads of `buffer` and waits until every one is inside its reader.
+    fn open(client: &GpuClient, buffer: &Arc<GpuBuffer>, holders: usize) -> HeldReaders {
+        let (entered_sender, entered) = mpsc::channel();
+
+        let mut releases = Vec::new();
+        let mut handles = Vec::new();
+        for _ in 0..holders {
+            let (release, released) = mpsc::channel::<()>();
+            releases.push(release);
+
+            let entered_sender = entered_sender.clone();
+            let client = client.clone();
+            let buffer = Arc::clone(buffer);
+            let handle = thread::spawn(move || {
+                let read = client.read_with(&buffer, |bytes| {
+                    entered_sender.send(()).unwrap();
+                    let waited = released.recv_timeout(STUCK_AFTER);
+                    waited.map(|_| bytes.len())
+                });
+                read.unwrap()
+            });
+            handles.push(handle);
+        }
+
+        for _ in 0..holders {
+            entered.recv_timeout(STUCK_AFTER).unwrap();
+        }
+
+        HeldReaders { releases, handles }
+    }
+
+    /// Lets every read return, and returns the byte count each one saw.
+    fn release(self) -> Vec<Result<usize, mpsc::RecvTimeoutError>> {
+        for release in self.releases {
+            release.send(()).unwrap();
+        }
+
+        self.handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    }
+}
+
 /// Holds `holders` readers open at once, then checks a plain read still finishes.
 fn read_finishes_while_readers_are_held(holders: usize) {
     let client = test_gpu_client();
     let words = hashed_words(4096);
     let uploaded = client.upload(&words).unwrap();
     let buffer = Arc::new(uploaded);
-    let (entered_sender, entered) = mpsc::channel();
-
-    let mut releases = Vec::new();
-    let mut handles = Vec::new();
-    for _ in 0..holders {
-        let (release, released) = mpsc::channel::<()>();
-        releases.push(release);
-
-        let entered_sender = entered_sender.clone();
-        let client = client.clone();
-        let buffer = Arc::clone(&buffer);
-        let handle = thread::spawn(move || {
-            let read = client.read_with(&buffer, |bytes| {
-                entered_sender.send(()).unwrap();
-                let waited = released.recv_timeout(STUCK_AFTER);
-                waited.map(|_| bytes.len())
-            });
-            read.unwrap()
-        });
-        handles.push(handle);
-    }
-
-    for _ in 0..holders {
-        entered.recv_timeout(STUCK_AFTER).unwrap();
-    }
+    let held = HeldReaders::open(&client, &buffer, holders);
 
     let (done_sender, done) = mpsc::channel();
     let reader_client = client.clone();
@@ -129,16 +159,11 @@ fn read_finishes_while_readers_are_held(holders: usize) {
         done_sender.send(read).unwrap();
     });
     let read = done.recv_timeout(STUCK_AFTER);
-
-    for release in releases {
-        release.send(()).unwrap();
-    }
+    let held_bytes = held.release();
 
     assert_eq!(read.unwrap(), words);
-    for handle in handles {
-        let held_bytes = handle.join().unwrap();
-
-        assert_eq!(held_bytes, Ok(words.len() * 4));
+    for bytes in held_bytes {
+        assert_eq!(bytes, Ok(words.len() * 4));
     }
 }
 
@@ -149,7 +174,27 @@ fn read_finishes_while_two_readers_are_held() {
 
 #[test]
 fn read_finishes_while_every_ring_slot_is_held() {
-    read_finishes_while_readers_are_held(4);
+    read_finishes_while_readers_are_held(RING_SLOTS);
+}
+
+#[test]
+fn panicking_reader_frees_its_one_off_slot() {
+    let client = test_gpu_client();
+    let words = hashed_words(4096);
+    let uploaded = client.upload(&words).unwrap();
+    let buffer = Arc::new(uploaded);
+    let held = HeldReaders::open(&client, &buffer, RING_SLOTS);
+
+    let before = client.transfer_bytes();
+    let reading = AssertUnwindSafe(|| client.read_with(&buffer, |_| panic!("the reader failed")));
+    let panicked = panic::catch_unwind(reading);
+    let after = client.transfer_bytes();
+    held.release();
+    let read = client.read::<u32>(&buffer).unwrap();
+
+    assert!(panicked.is_err());
+    assert_eq!(after, before);
+    assert_eq!(read, words);
 }
 
 #[test]

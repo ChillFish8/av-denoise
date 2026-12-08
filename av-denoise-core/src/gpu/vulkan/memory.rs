@@ -109,6 +109,12 @@ impl FitCheck {
         }
     }
 
+    /// Bytes this client holds in `heap`.
+    #[cfg(test)]
+    pub(super) fn tracked_in(&self, heap: Option<usize>) -> u64 {
+        heap.map_or(0, |heap| self.tracked[heap])
+    }
+
     /// The heap the transfer rings' memory comes from.
     pub(super) fn transfer_heap(&self) -> Option<usize> {
         self.transfer_heap

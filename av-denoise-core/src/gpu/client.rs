@@ -229,6 +229,15 @@ impl GpuClient {
         }
     }
 
+    /// Bytes the client holds for moving data to and from the host.
+    #[cfg(test)]
+    pub(crate) fn transfer_bytes(&self) -> u64 {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.transfer_bytes(),
+        }
+    }
+
     /// Submits everything queued and waits for the GPU to finish it.
     pub fn sync(&self) -> Result<(), GpuError> {
         match &*self.backend {

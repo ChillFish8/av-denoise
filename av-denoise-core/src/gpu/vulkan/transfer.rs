@@ -8,7 +8,7 @@ use super::memory::BufferMemory;
 use crate::gpu::GpuError;
 
 /// Slots in each transfer ring.
-const RING_SLOTS: usize = 4;
+pub(crate) const RING_SLOTS: usize = 4;
 
 /// One mapped buffer in a [Ring].
 #[derive(Default)]

@@ -30,6 +30,8 @@ pub(crate) use self::pipeline_cache::{
     unseal,
 };
 use self::queue::{QueueRole, QueueSet, Recorder};
+#[cfg(test)]
+pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{Ring, Slot, record_copy, record_host_read_barrier};
 use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
@@ -64,6 +66,19 @@ impl Drop for VulkanBuffer {
         if let Some(memory) = self.memory.take() {
             self.core.release(memory, self.placement);
         }
+    }
+}
+
+/// A slot made for one read. It is freed once the GPU is done with it, even when the reader panics.
+struct OneOffSlot<'a> {
+    core: &'a Core,
+    slot: Slot,
+}
+
+impl Drop for OneOffSlot<'_> {
+    fn drop(&mut self) {
+        let slot = std::mem::take(&mut self.slot);
+        self.core.retire_slot(slot);
     }
 }
 
@@ -285,11 +300,11 @@ impl VulkanBackend {
             return self.read_through(&mut slot, grown, buffer, reader);
         }
 
-        let mut temporary = Slot::default();
-        let read = self.read_through(&mut temporary, buffer.bytes, buffer, reader);
-        self.core.retire_slot(temporary);
-
-        read
+        let mut one_off = OneOffSlot {
+            core: &self.core,
+            slot: Slot::default(),
+        };
+        self.read_through(&mut one_off.slot, buffer.bytes, buffer, reader)
     }
 
     /// Copies `buffer` into `slot`, waits for the copy, then runs `reader` over the slot.
@@ -325,6 +340,14 @@ impl VulkanBackend {
 
         let mapped = slot.mapped(buffer.bytes as usize)?;
         Ok(reader(mapped))
+    }
+
+    /// Bytes the transfer rings and one-off read slots hold.
+    #[cfg(test)]
+    pub(crate) fn transfer_bytes(&self) -> u64 {
+        let state = lock(&self.core.state);
+        let heap = state.fit.transfer_heap();
+        state.fit.tracked_in(heap)
     }
 
     /// Submits everything queued and waits for the GPU to finish it.
