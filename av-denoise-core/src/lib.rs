@@ -9,6 +9,9 @@ pub mod bench_api;
 mod collab;
 mod engine;
 mod error;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[expect(dead_code, reason = "no engine dispatches these kernels yet")]
+mod gpu;
 mod kernel_cache;
 #[cfg(test)]
 mod kernel_hash;

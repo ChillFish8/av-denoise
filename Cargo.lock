@@ -410,6 +410,7 @@ dependencies = [
  "anyhow",
  "arrow-array",
  "arrow-schema",
+ "bytemuck",
  "clap",
  "cubecl",
  "cubecl-environment",
@@ -427,6 +428,7 @@ dependencies = [
  "tracing",
  "wgpu",
  "y4m",
+ "zstd",
 ]
 
 [[package]]
