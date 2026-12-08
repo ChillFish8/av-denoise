@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["av-denoise-core", "av-denoise", "av-denoise-vs"]
+exclude = ["shaders"]
 
 [workspace.package]
 version = "0.7.0-alpha1"

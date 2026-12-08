@@ -1,0 +1,8 @@
+[package]
+name = "av-denoise-shader-builder"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+spirv-builder.workspace = true
