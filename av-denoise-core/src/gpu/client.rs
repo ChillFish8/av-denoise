@@ -67,10 +67,13 @@ enum Backend {
     Vulkan(VulkanBackend),
 }
 
-/// A buffer of device memory, freed once dropped and the GPU is done with it.
+/// A buffer of device memory, shared by cloning.
+///
+/// The memory is freed once every clone is dropped and the GPU is done with it.
+#[derive(Clone)]
 pub struct GpuBuffer {
     id: u64,
-    memory: BufferMemory,
+    memory: Arc<BufferMemory>,
 }
 
 enum BufferMemory {
@@ -149,7 +152,7 @@ impl GpuClient {
     /// The bytes are read in place from mapped memory. The reader must not wait on other work on
     /// this client, such as a read on another thread.
     pub fn read_with<R>(&self, buffer: &GpuBuffer, reader: impl FnOnce(&[u8]) -> R) -> Result<R, GpuError> {
-        match (&*self.backend, &buffer.memory) {
+        match (&*self.backend, &*buffer.memory) {
             #[cfg(feature = "vulkan")]
             (Backend::Vulkan(vulkan), BufferMemory::Vulkan(memory)) => vulkan.read_with(memory, reader),
         }
@@ -157,7 +160,7 @@ impl GpuClient {
 
     /// Queues a copy of `source` into `target`. Both must be the same size.
     pub fn copy(&self, source: &GpuBuffer, target: &GpuBuffer) -> Result<(), GpuError> {
-        match (&*self.backend, &source.memory, &target.memory) {
+        match (&*self.backend, &*source.memory, &*target.memory) {
             #[cfg(feature = "vulkan")]
             (Backend::Vulkan(vulkan), BufferMemory::Vulkan(source), BufferMemory::Vulkan(target)) => {
                 vulkan.copy(source, target)
@@ -212,7 +215,7 @@ impl GpuClient {
             Backend::Vulkan(vulkan) => {
                 let mut buffers = Vec::with_capacity(launch.bindings.len());
                 for binding in launch.bindings {
-                    let BufferMemory::Vulkan(memory) = &binding.memory;
+                    let BufferMemory::Vulkan(memory) = &*binding.memory;
                     buffers.push(memory);
                 }
 
@@ -250,23 +253,31 @@ impl GpuClient {
 impl GpuBuffer {
     fn new(memory: BufferMemory) -> GpuBuffer {
         let id = NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed);
-        GpuBuffer { id, memory }
+        GpuBuffer {
+            id,
+            memory: Arc::new(memory),
+        }
     }
 
     pub fn bytes(&self) -> u64 {
-        match &self.memory {
+        match &*self.memory {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.bytes(),
         }
     }
 
-    /// A number unique to this allocation.
+    /// Whether another clone of this buffer is alive.
+    pub(crate) fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.memory) > 1
+    }
+
+    /// A number unique to this allocation, the same for every clone.
     pub fn id(&self) -> u64 {
         self.id
     }
 
     pub fn placement(&self) -> Placement {
-        match &self.memory {
+        match &*self.memory {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.placement(),
         }

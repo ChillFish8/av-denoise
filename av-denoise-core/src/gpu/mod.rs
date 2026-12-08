@@ -1,4 +1,6 @@
 #[cfg(feature = "vulkan")]
+mod arena;
+#[cfg(feature = "vulkan")]
 mod client;
 mod error;
 #[cfg(feature = "vulkan")]

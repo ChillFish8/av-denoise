@@ -1,4 +1,6 @@
 #[cfg(feature = "vulkan")]
+mod arena;
+#[cfg(feature = "vulkan")]
 mod device;
 #[cfg(feature = "vulkan")]
 mod dispatch;
