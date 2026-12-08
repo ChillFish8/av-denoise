@@ -40,6 +40,7 @@ cudarc = { version = "0.19", optional = true, default-features = false, features
 cubecl-hip-sys = { version = "7.1.5280200", optional = true }
 ash = { version = "0.38", optional = true }
 gpu-allocator = { version = "0.28", optional = true, default-features = false, features = ["std", "vulkan"] }
+etcetera = { version = "0.11", optional = true }
 
 # The `.avds` grain data file
 arrow-array = { workspace = true, optional = true }
@@ -54,7 +55,7 @@ tempfile = "3"
 half = { version = "2.7.1", features = ["bytemuck"] }
 
 [features]
-vulkan = ["cubecl/vulkan", "dep:wgpu", "dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator"]
+vulkan = ["cubecl/vulkan", "dep:wgpu", "dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator", "dep:etcetera"]
 metal = ["cubecl/metal", "dep:zstd"]
 cuda = ["cubecl/cuda", "dep:cudarc"]
 rocm = ["cubecl/hip", "dep:cubecl-hip-sys"]

@@ -417,6 +417,7 @@ dependencies = [
  "cubecl-environment",
  "cubecl-hip-sys",
  "cudarc",
+ "etcetera",
  "futures",
  "gpu-allocator",
  "half",

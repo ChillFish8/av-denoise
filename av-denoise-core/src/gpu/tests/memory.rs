@@ -31,6 +31,7 @@ fn unified_memory(heap_bytes: u64) -> vk::PhysicalDeviceMemoryProperties {
 fn upload_larger_than_budget_falls_back_to_staging() {
     let options = OpenOptions {
         heap_budget_override: Some(MIB),
+        ..OpenOptions::default()
     };
     let client = test_gpu_client_with(options);
     let words: Vec<u32> = (0..(4 * MIB / 4) as u32).collect();
@@ -46,6 +47,7 @@ fn upload_larger_than_budget_falls_back_to_staging() {
 fn staged_uploads_past_the_ring_stay_correct() {
     let options = OpenOptions {
         heap_budget_override: Some(0),
+        ..OpenOptions::default()
     };
     let client = test_gpu_client_with(options);
     let uploads: Vec<Vec<u32>> = (1..=9u32)

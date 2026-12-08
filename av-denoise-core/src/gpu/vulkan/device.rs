@@ -30,6 +30,11 @@ pub(super) struct VulkanDevice {
     pub memory_budget: bool,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub properties: DeviceProperties,
+    /// The UUID a pipeline cache made on this device carries in its header.
+    pub pipeline_cache_uuid: [u8; vk::UUID_SIZE],
+    /// The device's `maxPushConstantsSize`.
+    pub max_push_bytes: u32,
+    pub push_descriptor: ash::khr::push_descriptor::Device,
     /// Keeps the Vulkan loader loaded while the instance lives.
     _entry: ash::Entry,
 }
@@ -53,6 +58,9 @@ impl VulkanDevice {
                 memory_budget: parts.memory_budget,
                 memory: parts.memory,
                 properties: parts.properties,
+                pipeline_cache_uuid: parts.pipeline_cache_uuid,
+                max_push_bytes: parts.max_push_bytes,
+                push_descriptor: parts.push_descriptor,
                 _entry: entry,
             }),
             Err(error) => {
@@ -83,6 +91,9 @@ struct DeviceParts {
     memory_budget: bool,
     memory: vk::PhysicalDeviceMemoryProperties,
     properties: DeviceProperties,
+    pipeline_cache_uuid: [u8; vk::UUID_SIZE],
+    max_push_bytes: u32,
+    push_descriptor: ash::khr::push_descriptor::Device,
 }
 
 fn create_instance(entry: &ash::Entry) -> Result<ash::Instance, GpuError> {
@@ -108,6 +119,7 @@ fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, Gp
     // SAFETY: `physical` came from this instance.
     let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
     let properties = support.device_properties(&memory);
+    let push_descriptor = ash::khr::push_descriptor::Device::new(instance, &device);
 
     Ok(DeviceParts {
         physical,
@@ -116,6 +128,9 @@ fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, Gp
         memory_budget: support.memory_budget,
         memory,
         properties,
+        pipeline_cache_uuid: support.properties.pipeline_cache_uuid,
+        max_push_bytes: support.properties.limits.max_push_constants_size,
+        push_descriptor,
     })
 }
 
@@ -187,6 +202,7 @@ struct Support {
     memory_model_device_scope: bool,
     timeline_semaphore: bool,
     memory_budget: bool,
+    push_descriptor: bool,
 }
 
 impl Support {
@@ -208,10 +224,14 @@ impl Support {
         // SAFETY: `physical` came from this instance.
         let listed = unsafe { instance.enumerate_device_extension_properties(physical) };
         let extensions = listed.map_err(|error| device_error("list extensions", error))?;
-        let memory_budget = extensions.iter().any(|extension| {
-            let name = extension.extension_name_as_c_str();
-            name == Ok(ash::ext::memory_budget::NAME)
-        });
+        let has_extension = |wanted: &CStr| {
+            extensions.iter().any(|extension| {
+                let name = extension.extension_name_as_c_str();
+                name == Ok(wanted)
+            })
+        };
+        let memory_budget = has_extension(ash::ext::memory_budget::NAME);
+        let push_descriptor = has_extension(ash::khr::push_descriptor::NAME);
 
         let raw_name = properties.device_name_as_c_str();
         let name = raw_name.map(CStr::to_string_lossy).unwrap_or_default();
@@ -228,6 +248,7 @@ impl Support {
             memory_model_device_scope: vulkan12_features.vulkan_memory_model_device_scope == vk::TRUE,
             timeline_semaphore: vulkan12_features.timeline_semaphore == vk::TRUE,
             memory_budget,
+            push_descriptor,
         })
     }
 
@@ -243,14 +264,15 @@ impl Support {
             missing.push(requirement);
         }
 
-        let features = [
+        let requirements = [
             (self.shader_float16, "shaderFloat16"),
             (self.storage_buffer_16bit, "storageBuffer16BitAccess"),
             (self.memory_model, "vulkanMemoryModel"),
             (self.memory_model_device_scope, "vulkanMemoryModelDeviceScope"),
             (self.timeline_semaphore, "timelineSemaphore"),
+            (self.push_descriptor, "VK_KHR_push_descriptor"),
         ];
-        for (supported, name) in features {
+        for (supported, name) in requirements {
             if !supported {
                 let requirement = name.to_string();
                 missing.push(requirement);
@@ -328,7 +350,8 @@ fn create_device(
         .queue_priorities(&priorities);
     let queue_infos = [queue_info];
 
-    let mut extensions: Vec<*const c_char> = Vec::new();
+    let push_descriptor_name = ash::khr::push_descriptor::NAME.as_ptr();
+    let mut extensions: Vec<*const c_char> = vec![push_descriptor_name];
     if memory_budget {
         let memory_budget_name = ash::ext::memory_budget::NAME.as_ptr();
         extensions.push(memory_budget_name);

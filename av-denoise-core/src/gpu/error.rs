@@ -13,6 +13,20 @@ pub enum GpuError {
         expected: usize,
         got: usize,
     },
+    #[error("shader `{name}` takes {expected} {what}, got {got}")]
+    LaunchMismatch {
+        name: &'static str,
+        /// What was counted, such as `bindings` or `push constant bytes`.
+        what: &'static str,
+        expected: usize,
+        got: usize,
+    },
+    #[error("shader `{name}` takes {bytes} push constant bytes, the device allows {limit}")]
+    PushTooLarge {
+        name: &'static str,
+        bytes: u32,
+        limit: u32,
+    },
     #[error("backend error, {0}")]
     Backend(String),
 }

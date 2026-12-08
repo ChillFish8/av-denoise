@@ -1,11 +1,12 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::Pod;
 
 use crate::bench_api::Device;
-use crate::gpu::GpuError;
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
+use crate::gpu::{GpuError, Launch};
 
 /// The next [GpuBuffer::id] to hand out, across every client.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -34,6 +35,10 @@ pub struct OpenOptions {
     ///
     /// Tests use it to force uploads off host-mapped device memory.
     pub heap_budget_override: Option<u64>,
+    /// The directory the pipeline cache file is kept in.
+    ///
+    /// Defaults to `av-denoise/pipelines` in the user's cache directory.
+    pub pipeline_cache_dir: Option<PathBuf>,
 }
 
 /// Where a buffer's memory lives and how the host fills it.
@@ -157,6 +162,70 @@ impl GpuClient {
             (Backend::Vulkan(vulkan), BufferMemory::Vulkan(source), BufferMemory::Vulkan(target)) => {
                 vulkan.copy(source, target)
             },
+        }
+    }
+
+    /// Queues one dispatch of `launch.kernel`.
+    ///
+    /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
+    /// the kernel takes, or when a group count passes the device limit.
+    pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
+        let kernel = launch.kernel;
+        if launch.spec.len() != kernel.spec_ids.len() {
+            return Err(GpuError::SpecMismatch {
+                name: kernel.name,
+                expected: kernel.spec_ids.len(),
+                got: launch.spec.len(),
+            });
+        }
+
+        let counts = [
+            ("bindings", kernel.bindings, launch.bindings.len()),
+            ("push constant bytes", kernel.push_bytes, launch.push.len()),
+        ];
+        for (what, expected, got) in counts {
+            let expected = expected as usize;
+            if expected != got {
+                return Err(GpuError::LaunchMismatch {
+                    name: kernel.name,
+                    what,
+                    expected,
+                    got,
+                });
+            }
+        }
+
+        let max_groups = self.properties().max_workgroups;
+        let over_limit = launch
+            .groups
+            .iter()
+            .zip(max_groups)
+            .any(|(groups, max)| *groups > max);
+        if over_limit {
+            let groups = launch.groups;
+            let message = format!("{groups:?} workgroups pass the device limit of {max_groups:?}");
+            return Err(GpuError::Backend(message));
+        }
+
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => {
+                let mut buffers = Vec::with_capacity(launch.bindings.len());
+                for binding in launch.bindings {
+                    let BufferMemory::Vulkan(memory) = &binding.memory;
+                    buffers.push(memory);
+                }
+
+                vulkan.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
+            },
+        }
+    }
+
+    /// Pipelines this client has built, one per kernel and set of spec values.
+    pub(crate) fn pipeline_builds(&self) -> u64 {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.pipeline_builds(),
         }
     }
 

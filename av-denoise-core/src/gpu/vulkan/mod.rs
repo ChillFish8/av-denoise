@@ -1,5 +1,7 @@
 mod device;
 mod memory;
+mod pipeline;
+mod pipeline_cache;
 mod queue;
 mod transfer;
 
@@ -15,9 +17,22 @@ use self::device::VulkanDevice;
 pub(crate) use self::memory::HeapBudget;
 use self::memory::{BufferMemory, query_budgets};
 pub(crate) use self::memory::{FitCheck, Intent};
+#[cfg(test)]
+pub(crate) use self::pipeline::check_push_size;
+use self::pipeline::{Pipelines, record_dispatch};
+#[cfg(test)]
+pub(crate) use self::pipeline_cache::{
+    CacheIdentity,
+    ENVELOPE_BYTES,
+    cache_file,
+    is_stale_sibling,
+    seal,
+    unseal,
+};
 use self::queue::{QueueRole, QueueSet, Recorder};
 use self::transfer::{Ring, Slot, record_copy, record_host_read_barrier};
 use crate::bench_api::Device;
+use crate::gpu::shaders::KernelEntry;
 use crate::gpu::{DeviceProperties, GpuError, OpenOptions, Placement};
 
 /// The Vulkan side of a [GpuClient](crate::gpu::GpuClient).
@@ -58,6 +73,7 @@ struct Core {
     queues: QueueSet,
     staging: Ring,
     readback: Ring,
+    pipelines: Pipelines,
     state: Mutex<State>,
 }
 
@@ -98,6 +114,16 @@ impl VulkanBackend {
         let device = VulkanDevice::open(selector)?;
         let queues = QueueSet::new(&device.device, device.family)?;
 
+        let cache_dir = options.pipeline_cache_dir.as_deref();
+        let created = Pipelines::new(&device, cache_dir);
+        let mut pipelines = match created {
+            Ok(pipelines) => pipelines,
+            Err(error) => {
+                queues.destroy(&device.device);
+                return Err(error);
+            },
+        };
+
         let allocator_info = AllocatorCreateDesc {
             instance: device.instance.clone(),
             device: device.device.clone(),
@@ -110,6 +136,7 @@ impl VulkanBackend {
         let allocator = match created {
             Ok(allocator) => allocator,
             Err(error) => {
+                pipelines.destroy(&device.device);
                 queues.destroy(&device.device);
                 let message = format!("cannot create the allocator, {error}");
                 return Err(GpuError::Device(message));
@@ -129,6 +156,7 @@ impl VulkanBackend {
             queues,
             staging: Ring::new(),
             readback: Ring::new(),
+            pipelines,
             state: Mutex::new(state),
         };
 
@@ -200,6 +228,40 @@ impl VulkanBackend {
             })?;
 
         Ok(())
+    }
+
+    /// Queues one dispatch of `kernel` with `buffers` bound in binding order.
+    ///
+    /// The caller has checked the spec, push and binding counts against the kernel.
+    pub(crate) fn dispatch(
+        &self,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+        push: &[u8],
+        buffers: &[&VulkanBuffer],
+        groups: [u32; 3],
+    ) -> Result<(), GpuError> {
+        let mut handles = Vec::with_capacity(buffers.len());
+        for buffer in buffers {
+            self.check_owned(buffer)?;
+            handles.push(buffer.buffer);
+        }
+
+        let device = &self.core.device;
+        let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
+
+        let mut state = lock(&self.core.state);
+        self.core
+            .record(&mut state, QueueRole::Compute, |command_buffer| {
+                record_dispatch(device, command_buffer, pipeline, &handles, push, groups);
+            })?;
+
+        Ok(())
+    }
+
+    /// Pipelines built since the client opened.
+    pub(crate) fn pipeline_builds(&self) -> u64 {
+        self.core.pipelines.builds()
     }
 
     /// Runs `reader` over the buffer's bytes once every queued write to it has finished.
@@ -559,6 +621,9 @@ impl Drop for Core {
         if let Err(error) = idle {
             tracing::warn!("cannot wait for the GPU to finish, {error}");
         }
+
+        self.pipelines.save_if_changed(device);
+        self.pipelines.destroy(device);
 
         let state = self.state.get_mut();
         let state = state.unwrap_or_else(PoisonError::into_inner);

@@ -51,8 +51,16 @@ pub fn test_gpu_client() -> GpuClient {
 }
 
 /// Opens a GPU client with `options` on the device `AVD_TEST_DEVICE` names.
+///
+/// The pipeline cache goes in a shared directory under the system temp directory unless `options`
+/// names one.
 #[cfg(feature = "vulkan")]
-pub fn test_gpu_client_with(options: OpenOptions) -> GpuClient {
+pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
+    if options.pipeline_cache_dir.is_none() {
+        let test_cache_dir = std::env::temp_dir().join("av-denoise-test-pipelines");
+        options.pipeline_cache_dir = Some(test_cache_dir);
+    }
+
     let selector = test_selector();
     let opened = GpuClient::open_with(selector, options);
     opened.unwrap_or_else(|error| panic!("{DEVICE_ENV}={selector:?}: {error}"))
