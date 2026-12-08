@@ -1,0 +1,124 @@
+use std::fmt::Display;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLDevice;
+use wgpu_hal::metal::Api;
+use wgpu_hal::{Adapter as _, ExposedAdapter, Instance as _, InstanceDescriptor};
+use wgpu_types::{DeviceType, Features, InstanceFlags, MemoryHints};
+
+use crate::bench_api::Device;
+use crate::gpu::{DeviceProperties, GpuError};
+
+/// The optional features the backend turns on when the device has them.
+const WANTED_FEATURES: [Features; 2] = [Features::SHADER_F16, Features::TIMESTAMP_QUERY];
+
+/// A Metal device opened through wgpu-hal, with its one queue.
+pub(super) struct MetalDevice {
+    pub device: wgpu_hal::metal::Device,
+    pub queue: wgpu_hal::metal::Queue,
+    /// The `MTLDevice` under `device`, which buffers are made on.
+    pub raw: Retained<ProtocolObject<dyn MTLDevice>>,
+    pub properties: DeviceProperties,
+    /// Whether the device writes GPU timestamps at encoder boundaries.
+    pub timestamps: bool,
+    /// The device's `recommendedMaxWorkingSetSize`, in bytes.
+    pub working_set: u64,
+}
+
+impl MetalDevice {
+    /// Opens the device `selector` names.
+    pub fn open(selector: Device) -> Result<MetalDevice, GpuError> {
+        let instance_info = InstanceDescriptor {
+            name: "av-denoise",
+            flags: InstanceFlags::empty(),
+            memory_budget_thresholds: Default::default(),
+            backend_options: Default::default(),
+            telemetry: None,
+            display: None,
+        };
+        // SAFETY: the descriptor names no display, so the instance holds no borrowed handles.
+        let created = unsafe { wgpu_hal::metal::Instance::init(&instance_info) };
+        let instance = created.map_err(|error| device_error("create the instance", error))?;
+
+        // SAFETY: the instance is live and no surface is passed.
+        let adapters = unsafe { instance.enumerate_adapters(None) };
+        let exposed = select_adapter(adapters, selector)?;
+
+        let mut features = Features::empty();
+        for feature in WANTED_FEATURES {
+            if exposed.features.contains(feature) {
+                features |= feature;
+            }
+        }
+
+        let limits = &exposed.capabilities.limits;
+        let hints = MemoryHints::Performance;
+        // SAFETY: the features and limits are ones the adapter reports.
+        let opened = unsafe { exposed.adapter.open(features, limits, &hints) };
+        let open = opened.map_err(|error| device_error("open the device", error))?;
+
+        let raw = open.device.raw_device().clone();
+        let working_set = raw.recommendedMaxWorkingSetSize();
+        let max_groups = limits.max_compute_workgroups_per_dimension;
+        let properties = DeviceProperties {
+            name: exposed.info.name.clone(),
+            vendor_id: exposed.info.vendor,
+            device_id: exposed.info.device,
+            driver_version: 0,
+            subgroup_size: exposed.info.subgroup_max_size,
+            supports_f16: features.contains(Features::SHADER_F16),
+            max_workgroups: [max_groups; 3],
+            host_mapped_device_memory: true,
+        };
+
+        Ok(MetalDevice {
+            device: open.device,
+            queue: open.queue,
+            raw,
+            properties,
+            timestamps: features.contains(Features::TIMESTAMP_QUERY),
+            working_set,
+        })
+    }
+}
+
+/// Picks the adapter `selector` names.
+///
+/// Discrete GPUs come first and integrated ones after, so `discrete:0` and `default` are the first
+/// GPU on every Mac. An integrated index counts only integrated GPUs.
+fn select_adapter(
+    adapters: Vec<ExposedAdapter<Api>>,
+    selector: Device,
+) -> Result<ExposedAdapter<Api>, GpuError> {
+    let count = adapters.len();
+    let (mut ordered, integrated): (Vec<_>, Vec<_>) = adapters
+        .into_iter()
+        .partition(|adapter| adapter.info.device_type == DeviceType::DiscreteGpu);
+    let integrated_start = ordered.len();
+    ordered.extend(integrated);
+
+    let index = match selector {
+        Device::Default => 0,
+        Device::Discrete(index) => index,
+        Device::Integrated(index) => integrated_start + index,
+        Device::Virtual(_) | Device::Cpu => {
+            let message =
+                format!("{selector:?} is not supported, expected default, discrete[:N] or integrated[:N]");
+            return Err(GpuError::Device(message));
+        },
+    };
+
+    let found = ordered.into_iter().nth(index);
+    let Some(adapter) = found else {
+        let message = format!("no Metal device matches {selector:?}, {count} listed");
+        return Err(GpuError::Device(message));
+    };
+
+    Ok(adapter)
+}
+
+pub(super) fn device_error(action: &str, error: impl Display) -> GpuError {
+    let message = format!("cannot {action}, {error}");
+    GpuError::Device(message)
+}

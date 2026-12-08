@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::Pod;
 
 use crate::bench_api::Device;
+#[cfg(feature = "metal")]
+use crate::gpu::metal::{MetalBackend, MetalBuffer};
+#[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
 use crate::gpu::{GpuError, Launch};
 
@@ -28,10 +31,40 @@ pub struct DeviceProperties {
     pub host_mapped_device_memory: bool,
 }
 
+/// The GPU APIs this build can drive, most preferred first.
+const COMPILED_APIS: &[GpuApi] = &[
+    #[cfg(feature = "metal")]
+    GpuApi::Metal,
+    #[cfg(feature = "vulkan")]
+    GpuApi::Vulkan,
+];
+
+/// A GPU API a [GpuClient] can drive.
+///
+/// The default is Metal when it is compiled in, which only happens on Apple targets, and Vulkan
+/// otherwise.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum GpuApi {
+    #[cfg(feature = "vulkan")]
+    Vulkan,
+    #[cfg(feature = "metal")]
+    Metal,
+}
+
+impl Default for GpuApi {
+    fn default() -> GpuApi {
+        COMPILED_APIS[0]
+    }
+}
+
 /// Options for [GpuClient::open_with].
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
+    /// The API to open the device with, or the default [GpuApi] when `None`.
+    pub api: Option<GpuApi>,
     /// Caps the reported budget of every host-visible device-local heap, in bytes.
+    ///
+    /// On Metal it caps the bytes the device holds across all its allocations.
     ///
     /// Tests use it to force uploads off host-mapped device memory.
     pub heap_budget_override: Option<u64>,
@@ -65,6 +98,8 @@ pub struct GpuClient {
 pub(super) enum Backend {
     #[cfg(feature = "vulkan")]
     Vulkan(VulkanBackend),
+    #[cfg(feature = "metal")]
+    Metal(MetalBackend),
 }
 
 /// A buffer of device memory, shared by cloning.
@@ -79,6 +114,35 @@ pub struct GpuBuffer {
 enum BufferMemory {
     #[cfg(feature = "vulkan")]
     Vulkan(VulkanBuffer),
+    #[cfg(feature = "metal")]
+    Metal(MetalBuffer),
+}
+
+impl BufferMemory {
+    #[cfg(feature = "vulkan")]
+    fn vulkan(&self) -> Result<&VulkanBuffer, GpuError> {
+        match self {
+            BufferMemory::Vulkan(memory) => Ok(memory),
+            #[cfg(feature = "metal")]
+            BufferMemory::Metal(_) => Err(foreign_buffer()),
+        }
+    }
+
+    #[cfg(feature = "metal")]
+    fn metal(&self) -> Result<&MetalBuffer, GpuError> {
+        match self {
+            BufferMemory::Metal(memory) => Ok(memory),
+            #[cfg(feature = "vulkan")]
+            BufferMemory::Vulkan(_) => Err(foreign_buffer()),
+        }
+    }
+}
+
+/// The error for a buffer made on a client of another API.
+#[cfg(all(feature = "vulkan", feature = "metal"))]
+fn foreign_buffer() -> GpuError {
+    let message = "the buffer belongs to another client".to_string();
+    GpuError::Backend(message)
 }
 
 impl GpuClient {
@@ -90,8 +154,19 @@ impl GpuClient {
 
     /// Opens the device `device` names with `options`.
     pub fn open_with(device: Device, options: OpenOptions) -> Result<GpuClient, GpuError> {
-        let vulkan = VulkanBackend::open(device, &options)?;
-        let backend = Backend::Vulkan(vulkan);
+        let api = options.api.unwrap_or_default();
+        let backend = match api {
+            #[cfg(feature = "vulkan")]
+            GpuApi::Vulkan => {
+                let vulkan = VulkanBackend::open(device, &options)?;
+                Backend::Vulkan(vulkan)
+            },
+            #[cfg(feature = "metal")]
+            GpuApi::Metal => {
+                let metal = MetalBackend::open(device, &options)?;
+                Backend::Metal(metal)
+            },
+        };
 
         Ok(GpuClient {
             backend: Arc::new(backend),
@@ -102,6 +177,8 @@ impl GpuClient {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.properties(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.properties(),
         }
     }
 
@@ -115,6 +192,11 @@ impl GpuClient {
                 let buffer = vulkan.upload(bytes)?;
                 BufferMemory::Vulkan(buffer)
             },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let buffer = metal.upload(bytes)?;
+                BufferMemory::Metal(buffer)
+            },
         };
 
         Ok(GpuBuffer::new(memory))
@@ -127,6 +209,11 @@ impl GpuClient {
             Backend::Vulkan(vulkan) => {
                 let buffer = vulkan.alloc(bytes)?;
                 BufferMemory::Vulkan(buffer)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let buffer = metal.alloc(bytes)?;
+                BufferMemory::Metal(buffer)
             },
         };
 
@@ -152,18 +239,34 @@ impl GpuClient {
     /// The bytes are read in place from mapped memory. The reader must not wait on other work on
     /// this client, such as a read on another thread.
     pub fn read_with<R>(&self, buffer: &GpuBuffer, reader: impl FnOnce(&[u8]) -> R) -> Result<R, GpuError> {
-        match (&*self.backend, &*buffer.memory) {
+        match &*self.backend {
             #[cfg(feature = "vulkan")]
-            (Backend::Vulkan(vulkan), BufferMemory::Vulkan(memory)) => vulkan.read_with(memory, reader),
+            Backend::Vulkan(vulkan) => {
+                let memory = buffer.memory.vulkan()?;
+                vulkan.read_with(memory, reader)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let memory = buffer.memory.metal()?;
+                metal.read_with(memory, reader)
+            },
         }
     }
 
     /// Queues a copy of `source` into `target`. Both must be the same size.
     pub fn copy(&self, source: &GpuBuffer, target: &GpuBuffer) -> Result<(), GpuError> {
-        match (&*self.backend, &*source.memory, &*target.memory) {
+        match &*self.backend {
             #[cfg(feature = "vulkan")]
-            (Backend::Vulkan(vulkan), BufferMemory::Vulkan(source), BufferMemory::Vulkan(target)) => {
+            Backend::Vulkan(vulkan) => {
+                let source = source.memory.vulkan()?;
+                let target = target.memory.vulkan()?;
                 vulkan.copy(source, target)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let source = source.memory.metal()?;
+                let target = target.memory.metal()?;
+                metal.copy(source, target)
             },
         }
     }
@@ -215,11 +318,21 @@ impl GpuClient {
             Backend::Vulkan(vulkan) => {
                 let mut buffers = Vec::with_capacity(launch.bindings.len());
                 for binding in launch.bindings {
-                    let BufferMemory::Vulkan(memory) = &*binding.memory;
+                    let memory = binding.memory.vulkan()?;
                     buffers.push(memory);
                 }
 
                 vulkan.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let mut buffers = Vec::with_capacity(launch.bindings.len());
+                for binding in launch.bindings {
+                    let memory = binding.memory.metal()?;
+                    buffers.push(memory);
+                }
+
+                metal.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
             },
         }
     }
@@ -229,6 +342,8 @@ impl GpuClient {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.pipeline_builds(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.pipeline_builds(),
         }
     }
 
@@ -238,6 +353,18 @@ impl GpuClient {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.transfer_bytes(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.transfer_bytes(),
+        }
+    }
+
+    /// The Metal backend under the client, if it runs on Metal.
+    #[cfg(all(test, feature = "metal"))]
+    pub(crate) fn metal_backend(&self) -> Option<&MetalBackend> {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(_) => None,
+            Backend::Metal(metal) => Some(metal),
         }
     }
 
@@ -246,6 +373,8 @@ impl GpuClient {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.sync(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.sync(),
         }
     }
 }
@@ -263,6 +392,8 @@ impl GpuBuffer {
         match &*self.memory {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.bytes(),
+            #[cfg(feature = "metal")]
+            BufferMemory::Metal(memory) => memory.bytes(),
         }
     }
 
@@ -280,6 +411,8 @@ impl GpuBuffer {
         match &*self.memory {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.placement(),
+            #[cfg(feature = "metal")]
+            BufferMemory::Metal(memory) => memory.placement(),
         }
     }
 }

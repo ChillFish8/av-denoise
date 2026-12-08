@@ -1,4 +1,4 @@
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod arena;
 #[cfg(feature = "vulkan")]
 mod device;
@@ -6,13 +6,17 @@ mod device;
 mod dispatch;
 #[cfg(feature = "vulkan")]
 mod helpers;
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod kernels;
 #[cfg(feature = "vulkan")]
 mod memory;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod metal;
 #[cfg(feature = "vulkan")]
 mod pipeline_cache;
 mod shaders;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod stamps;
 #[cfg(feature = "vulkan")]
 mod timing;
 #[cfg(feature = "vulkan")]

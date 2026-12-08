@@ -4,8 +4,8 @@ use std::sync::OnceLock;
 use cubecl::prelude::Client;
 
 use crate::bench_api::Device;
-#[cfg(feature = "vulkan")]
-use crate::gpu::{GpuClient, OpenOptions};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuApi, GpuClient, OpenOptions};
 
 const ACCELERATOR_ENV: &str = "AVD_TEST_ACCELERATOR";
 const DEVICE_ENV: &str = "AVD_TEST_DEVICE";
@@ -44,7 +44,7 @@ pub fn test_device() -> cubecl::Device {
 }
 
 /// Opens a GPU client on the device `AVD_TEST_DEVICE` names.
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn test_gpu_client() -> GpuClient {
     let options = OpenOptions::default();
     test_gpu_client_with(options)
@@ -52,10 +52,16 @@ pub fn test_gpu_client() -> GpuClient {
 
 /// Opens a GPU client with `options` on the device `AVD_TEST_DEVICE` names.
 ///
-/// The pipeline cache goes in a shared directory under the system temp directory unless `options`
-/// names one.
-#[cfg(feature = "vulkan")]
+/// Unless `options` names an API, it is the one `AVD_TEST_ACCELERATOR` names, or the default when
+/// that is not a GPU API. The pipeline cache goes in a shared directory under the system temp
+/// directory unless `options` names one.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
+    if options.api.is_none() {
+        let api = test_gpu_api();
+        options.api = Some(api);
+    }
+
     if options.pipeline_cache_dir.is_none() {
         let test_cache_dir = std::env::temp_dir().join("av-denoise-test-pipelines");
         options.pipeline_cache_dir = Some(test_cache_dir);
@@ -64,6 +70,18 @@ pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
     let selector = test_selector();
     let opened = GpuClient::open_with(selector, options);
     opened.unwrap_or_else(|error| panic!("{DEVICE_ENV}={selector:?}: {error}"))
+}
+
+/// The GPU API `AVD_TEST_ACCELERATOR` names, or the default one.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn test_gpu_api() -> GpuApi {
+    match test_accelerator() {
+        #[cfg(feature = "vulkan")]
+        "vulkan" => GpuApi::Vulkan,
+        #[cfg(feature = "metal")]
+        "metal" => GpuApi::Metal,
+        _ => GpuApi::default(),
+    }
 }
 
 /// The device selector `AVD_TEST_DEVICE` names, parsed.

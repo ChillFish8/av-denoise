@@ -41,6 +41,10 @@ cubecl-hip-sys = { version = "7.1.5280200", optional = true }
 ash = { version = "0.38", optional = true }
 gpu-allocator = { version = "0.28", optional = true, default-features = false, features = ["std", "vulkan"] }
 etcetera = { version = "0.11", optional = true }
+wgpu-hal = { version = "31", optional = true, features = ["metal"] }
+wgpu-types = { version = "31", optional = true, default-features = false, features = ["std"] }
+objc2 = { version = "0.6", optional = true }
+objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLBuffer", "MTLCommandBuffer", "MTLDevice", "MTLEvent", "MTLResource"] }
 
 # The `.avds` grain data file
 arrow-array = { workspace = true, optional = true }
@@ -56,7 +60,15 @@ half = { version = "2.7.1", features = ["bytemuck"] }
 
 [features]
 vulkan = ["cubecl/vulkan", "dep:wgpu", "dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator", "dep:etcetera"]
-metal = ["cubecl/metal", "dep:zstd"]
+metal = [
+    "cubecl/metal",
+    "dep:zstd",
+    "dep:bytemuck",
+    "dep:wgpu-hal",
+    "dep:wgpu-types",
+    "dep:objc2",
+    "dep:objc2-metal",
+]
 cuda = ["cubecl/cuda", "dep:cudarc"]
 rocm = ["cubecl/hip", "dep:cubecl-hip-sys"]
 # Reading and writing `.avds` grain data files.

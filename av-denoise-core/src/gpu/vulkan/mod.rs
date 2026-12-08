@@ -18,8 +18,6 @@ use self::device::VulkanDevice;
 pub(crate) use self::memory::HeapBudget;
 use self::memory::{BufferMemory, query_budgets};
 pub(crate) use self::memory::{FitCheck, Intent};
-#[cfg(test)]
-pub(crate) use self::pipeline::check_push_size;
 use self::pipeline::{Pipelines, record_dispatch};
 #[cfg(test)]
 pub(crate) use self::pipeline_cache::{

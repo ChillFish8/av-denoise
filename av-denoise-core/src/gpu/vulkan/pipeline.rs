@@ -12,6 +12,7 @@ use super::lock;
 use super::pipeline_cache::DiskCache;
 use super::queue::backend_error;
 use crate::gpu::GpuError;
+use crate::gpu::launch::check_push_size;
 use crate::gpu::shaders::{KernelEntry, spirv_words};
 
 /// New pipelines built between saves of the disk cache.
@@ -221,23 +222,6 @@ impl Kernel {
             device.destroy_shader_module(self.module, None);
         }
     }
-}
-
-/// Fails when a kernel's push constants do not fit the device's push constant space.
-pub(crate) fn check_push_size(
-    name: &'static str,
-    push_bytes: u32,
-    max_push_bytes: u32,
-) -> Result<(), GpuError> {
-    if push_bytes <= max_push_bytes {
-        return Ok(());
-    }
-
-    Err(GpuError::PushTooLarge {
-        name,
-        bytes: push_bytes,
-        limit: max_push_bytes,
-    })
 }
 
 fn shader_error(kernel: &KernelEntry, error: impl std::fmt::Display) -> GpuError {

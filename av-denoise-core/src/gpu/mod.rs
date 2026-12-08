@@ -1,13 +1,15 @@
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod arena;
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod client;
 mod error;
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod launch;
+#[cfg(feature = "metal")]
+mod metal;
 mod shader_index;
 mod shaders;
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod timing;
 #[cfg(feature = "vulkan")]
 mod vulkan;
@@ -15,8 +17,8 @@ mod vulkan;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "vulkan")]
-pub use self::client::{DeviceProperties, GpuBuffer, GpuClient, OpenOptions, Placement};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
 pub use self::error::GpuError;
-#[cfg(feature = "vulkan")]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::launch::Launch;
