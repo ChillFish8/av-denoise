@@ -34,6 +34,34 @@ clippy backend="vulkan" *ARGS:
     cargo clippy -p av-denoise "${host_features[@]}" --all-targets "${args[@]}"
     cargo clippy -p av-denoise-vs "${features[@]}" --all-targets "${args[@]}"
 
+# Compiles the rust-gpu shaders and rewrites the packed blobs and the index in av-denoise-core.
+# The index is formatted with the shader workspace's pinned nightly, so the output never depends on
+# whichever nightly is installed.
+shaders:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' shaders/rust-toolchain.toml)"
+    (cd shaders && cargo run --release -p av-denoise-shader-builder)
+    rustfmt "+${toolchain}" --edition 2024 av-denoise-core/src/gpu/shader_index.rs
+
+# Fails when the committed shader blobs or index differ from a fresh build, or when a fresh build
+# writes a file git does not track.
+shaders-check: shaders
+    #!/usr/bin/env bash
+    set -euo pipefail
+    paths=(av-denoise-core/shaders av-denoise-core/src/gpu/shader_index.rs)
+    git diff --exit-code -- "${paths[@]}"
+    uncommitted="$(git status --porcelain -- "${paths[@]}")"
+    if [ -n "$uncommitted" ]; then
+        echo "shader outputs differ from the committed files:"
+        echo "$uncommitted"
+        exit 1
+    fi
+
+# Lints the shader workspace on its pinned nightly.
+shaders-clippy:
+    cd shaders && cargo clippy --workspace --all-targets -- -D warnings
+
 # Formats the shipped Python, matching the `python` job in the PR checks workflow. scripts/ is excluded.
 format-py *ARGS:
     uvx ruff format . {{ARGS}}

@@ -1,0 +1,52 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _9
+{
+    uint _m0;
+    uint _m1;
+};
+
+struct _10
+{
+    _9 _m0;
+};
+
+struct _12
+{
+    uint _m0[1];
+};
+
+constant uint _27 = {};
+
+kernel void engine_io_copy_words(device _12& _4 [[buffer(0)]], device _12& _5 [[buffer(1)]], constant _10& _3 [[buffer(2)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    bool _42;
+    uint _36;
+    uint _35 = gl_GlobalInvocationID.x;
+    for (;;)
+    {
+        _42 = _35 < _3._m0._m0;
+        if (_42)
+        {
+            _5._m0[_35] = _4._m0[_35];
+            _36 = _35 + _3._m0._m1;
+        }
+        else
+        {
+            _36 = _27;
+        }
+        if (_42)
+        {
+            _35 = _36;
+            continue;
+        }
+        else
+        {
+            break;
+        }
+    }
+}
+

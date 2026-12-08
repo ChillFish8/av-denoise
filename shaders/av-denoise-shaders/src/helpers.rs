@@ -2,10 +2,11 @@
     dead_code,
     unused_macros,
     unused_imports,
-    reason = "kernels using the helpers are added incrementally"
+    reason = "no kernel uses every helper"
 )]
 
 use spirv_std::arch::{
+    IndexUnchecked,
     atomic_i_add,
     subgroup_broadcast,
     subgroup_f_add,
@@ -31,7 +32,7 @@ pub(crate) use unroll;
 /// A NaN input gives an undefined result.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
-pub fn clamp_fast(value: f32, low: f32, high: f32) -> f32 {
+pub(crate) fn clamp_fast(value: f32, low: f32, high: f32) -> f32 {
     let raised = glsl_binary::<GLSL_FMAX>(value, low);
     glsl_binary::<GLSL_FMIN>(raised, high)
 }
@@ -67,20 +68,20 @@ fn glsl_binary<const INSTRUCTION: u32>(a: f32, b: f32) -> f32 {
 
 /// Converts to `i32` by truncation. The caller guarantees the value is in range.
 #[inline(always)]
-pub fn to_i32_fast(value: f32) -> i32 {
+pub(crate) fn to_i32_fast(value: f32) -> i32 {
     unsafe { value.to_int_unchecked() }
 }
 
 /// Converts to `u32` by truncation. The caller guarantees the value is in range.
 #[inline(always)]
-pub fn to_u32_fast(value: f32) -> u32 {
+pub(crate) fn to_u32_fast(value: f32) -> u32 {
     unsafe { value.to_int_unchecked() }
 }
 
 /// Fused multiply add on `f16`, rounded once.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
-pub fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
+pub(crate) fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
     let mut result = f16::default();
     unsafe {
         core::arch::asm!(
@@ -101,13 +102,13 @@ pub fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
 
 /// Adds to `target` at device scope with relaxed ordering and returns the old value.
 #[inline(always)]
-pub fn atomic_add_relaxed_i32(target: &mut i32, value: i32) -> i32 {
+pub(crate) fn atomic_add_relaxed_i32(target: &mut i32, value: i32) -> i32 {
     unsafe { atomic_i_add::<i32, { Scope::Device as u32 }, 0>(target, value) }
 }
 
 /// Adds to `target` at device scope with relaxed ordering and returns the old value.
 #[inline(always)]
-pub fn atomic_add_relaxed_u32(target: &mut u32, value: u32) -> u32 {
+pub(crate) fn atomic_add_relaxed_u32(target: &mut u32, value: u32) -> u32 {
     unsafe { atomic_i_add::<u32, { Scope::Device as u32 }, 0>(target, value) }
 }
 
@@ -116,25 +117,25 @@ macro_rules! plane_ops {
     ($ty:ty, $shuffle:ident, $shuffle_xor:ident, $shuffle_up:ident, $broadcast:ident) => {
         /// Reads `value` from the given lane of the subgroup.
         #[inline(always)]
-        pub fn $shuffle(value: $ty, lane: u32) -> $ty {
+        pub(crate) fn $shuffle(value: $ty, lane: u32) -> $ty {
             subgroup_shuffle(value, lane)
         }
 
         /// Reads `value` from the lane found by xor-ing the own lane with `mask`.
         #[inline(always)]
-        pub fn $shuffle_xor(value: $ty, mask: u32) -> $ty {
+        pub(crate) fn $shuffle_xor(value: $ty, mask: u32) -> $ty {
             subgroup_shuffle_xor(value, mask)
         }
 
         /// Reads `value` from the lane `delta` below the own lane.
         #[inline(always)]
-        pub fn $shuffle_up(value: $ty, delta: u32) -> $ty {
+        pub(crate) fn $shuffle_up(value: $ty, delta: u32) -> $ty {
             subgroup_shuffle_up(value, delta)
         }
 
         /// Reads `value` from the given lane, which must be a constant across the subgroup.
         #[inline(always)]
-        pub fn $broadcast(value: $ty, lane: u32) -> $ty {
+        pub(crate) fn $broadcast(value: $ty, lane: u32) -> $ty {
             unsafe { subgroup_broadcast(value, lane) }
         }
     };
@@ -157,6 +158,20 @@ plane_ops!(
 
 /// Sums `value` across the subgroup.
 #[inline(always)]
-pub fn plane_sum(value: f32) -> f32 {
+pub(crate) fn plane_sum(value: f32) -> f32 {
     subgroup_f_add(value)
+}
+
+/// Reads `slice[index]` without a bounds check. The caller guarantees `index` is in range.
+#[inline(always)]
+pub(crate) fn read_unchecked<T: Copy>(slice: &[T], index: u32) -> T {
+    unsafe { *slice.index_unchecked(index as usize) }
+}
+
+/// Writes `slice[index]` without a bounds check. The caller guarantees `index` is in range.
+#[inline(always)]
+pub(crate) fn write_unchecked<T>(slice: &mut [T], index: u32, value: T) {
+    unsafe {
+        *slice.index_unchecked_mut(index as usize) = value;
+    }
 }

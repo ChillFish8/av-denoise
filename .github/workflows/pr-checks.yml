@@ -185,6 +185,58 @@ jobs:
           cargo clippy -p av-denoise --no-default-features --features metal,static-bestsource --all-targets -- -D warnings
           cargo clippy -p av-denoise-vs --no-default-features --features metal --all-targets -- -D warnings
 
+      # Recent Xcode releases ship the Metal compiler as a separate component. A failed
+      # download is only fine when the compiler is already installed.
+      - name: Install the Metal toolchain
+        run: |
+          set -euo pipefail
+          if ! xcodebuild -downloadComponent MetalToolchain; then
+            xcrun -sdk macosx metal --version
+          fi
+
+      # The builder unpacks each committed MSL blob and defines every spec constant as 1, so
+      # the Metal compiler checks the exact source the Metal backend loads.
+      - name: Compile the packed MSL
+        run: |
+          set -euo pipefail
+          dump="${RUNNER_TEMP}/msl"
+          (cd shaders && rustup toolchain install && cargo run -p av-denoise-shader-builder -- --dump-msl "${dump}")
+          for source in "${dump}"/*.metal; do
+            xcrun -sdk macosx metal -std=metal3.0 -c "${source}" -o "${source%.metal}.air"
+          done
+
+  shaders:
+    name: shaders
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The shader workspace pins its own nightly in shaders/rust-toolchain.toml, and
+      # `rustup toolchain install` reads it from there. Its rustfmt also formats the index.
+      - name: Install the pinned shader toolchain
+        run: |
+          set -euo pipefail
+          cd shaders
+          rustup toolchain install
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: shaders -> target
+
+      - name: Clippy
+        run: just shaders-clippy
+
+      # Rebuilds every shader and fails when the committed blobs or index are stale.
+      - name: Check the committed shaders
+        run: just shaders-check
+
   rust-check-windows:
     name: check (windows target)
     runs-on: ubuntu-latest
