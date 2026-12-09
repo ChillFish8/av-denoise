@@ -39,7 +39,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     bindings: 1,
     push_bytes: 0,
     workgroup: [1, 1, 1],
-    source_hash: 0x7540b5cfdf8c8b34,
+    source_hash: 0x969e7f384edf7594,
 };
 
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
@@ -56,7 +56,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x91994e05031e60c0,
+    source_hash: 0x470d2beb90e785f0,
 };
 
 pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
@@ -73,7 +73,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xd412a24978e6bf0d,
+    source_hash: 0xa7c50f05944324fe,
 };
 
 pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
@@ -107,7 +107,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x21bfe7ff346e93da,
+    source_hash: 0x33edbc545288393a,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -124,7 +124,7 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xf7880c3a20cb47ad,
+    source_hash: 0xa9a6ef2015f3db9d,
 };
 
 pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
@@ -141,7 +141,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xee00031feacb0845,
+    source_hash: 0x01171827552a697a,
 };
 
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
@@ -246,6 +246,57 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     source_hash: 0xb3e02d7e667fd554,
 };
 
+pub(crate) const NOISE_BLOCK_ACCEPT_C1: KernelEntry = KernelEntry {
+    name: "noise_block_accept_c1",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_block_accept_c1",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_block_accept_c1.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_block_accept_c1",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_block_accept_c1.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: 7,
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0x57778d505d038c66,
+};
+
+pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
+    name: "noise_block_accept_c2",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_block_accept_c2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_block_accept_c2.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_block_accept_c2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_block_accept_c2.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: 7,
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0x4e49751250030ba9,
+};
+
+pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
+    name: "noise_block_derive",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_block_derive",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_block_derive.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_block_derive",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_block_derive.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: 10,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xb6173ebcf6ab7991,
+};
+
 pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     name: "noise_record",
     #[cfg(feature = "vulkan")]
@@ -263,6 +314,142 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     source_hash: 0x545f35a60f1cb47e,
 };
 
+pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c1_t0_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c1_t0_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c1_t0_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x7dfbf4b238eadff2,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c1_t0_256",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c1_t0_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c1_t0_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.msl.zst"),
+    spec_ids: &[],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0xc8b72ff5496a938f,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c1_t1_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c1_t1_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c1_t1_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: 5,
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x9e5ac67f15ac4af6,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c1_t1_256",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c1_t1_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c1_t1_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.msl.zst"),
+    spec_ids: &[],
+    bindings: 5,
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0xea317bd22b9dd951,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c2_t0_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c2_t0_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c2_t0_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x25dfc54273d486b2,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c2_t0_256",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c2_t0_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c2_t0_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.msl.zst"),
+    spec_ids: &[],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0xc47d147a6b3ab355,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c2_t1_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c2_t1_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c2_t1_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: 5,
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x4781e85e3097b3e8,
+};
+
+pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
+    name: "noise_sample_finish_c2_t1_256",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::sample::noise_sample_finish_c2_t1_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_sample_noise_sample_finish_c2_t1_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.msl.zst"),
+    spec_ids: &[],
+    bindings: 5,
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0x2732d309b6555b1b,
+};
+
 pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     name: "noise_select_histogram_t1_q1",
     #[cfg(feature = "vulkan")]
@@ -277,7 +464,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xbdf4f07caa6c2974,
+    source_hash: 0xef1e75ced857d552,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
@@ -294,7 +481,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x06ad95727ae55992,
+    source_hash: 0xe8a58ef58dc78da2,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
@@ -311,7 +498,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x04ea41e9ea35321d,
+    source_hash: 0x267fcf90752a5788,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
@@ -328,7 +515,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xd50002f1e3918cab,
+    source_hash: 0xd39f4630755bd04d,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
@@ -345,7 +532,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x4a031d1a6918c655,
+    source_hash: 0x09a89677cf9cecdd,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
@@ -362,7 +549,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x57667472baea06e9,
+    source_hash: 0x9788427e45f084c9,
 };
 
 pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
@@ -379,7 +566,7 @@ pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
     bindings: 6,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xc24ffb00394348ce,
+    source_hash: 0xfd1eb8c5fb58fa16,
 };
 
 pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
@@ -396,7 +583,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
     bindings: 4,
     push_bytes: 4,
     workgroup: [1024, 1, 1],
-    source_hash: 0x7e65d3cb21f40782,
+    source_hash: 0x71a292c5aeb289bf,
 };
 
 pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
@@ -413,7 +600,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     bindings: 4,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xbf8c57da9f38641d,
+    source_hash: 0x4c92167f7dd76c72,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -499,7 +686,18 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NLM_TEMPORAL_NOISE_STATS_C2,
     &NLM_TEMPORAL_STATS_ZERO,
     &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
+    &NOISE_BLOCK_ACCEPT_C1,
+    &NOISE_BLOCK_ACCEPT_C2,
+    &NOISE_BLOCK_DERIVE,
     &NOISE_RECORD,
+    &NOISE_SAMPLE_FINISH_C1_T0_1024,
+    &NOISE_SAMPLE_FINISH_C1_T0_256,
+    &NOISE_SAMPLE_FINISH_C1_T1_1024,
+    &NOISE_SAMPLE_FINISH_C1_T1_256,
+    &NOISE_SAMPLE_FINISH_C2_T0_1024,
+    &NOISE_SAMPLE_FINISH_C2_T0_256,
+    &NOISE_SAMPLE_FINISH_C2_T1_1024,
+    &NOISE_SAMPLE_FINISH_C2_T1_256,
     &NOISE_SELECT_HISTOGRAM_T1_Q1,
     &NOISE_SELECT_HISTOGRAM_T2_Q4,
     &NOISE_SELECT_HISTOGRAM_T4_Q11,

@@ -89,7 +89,7 @@ fn run_spectrum(plane: Plane, frame: &[f32]) -> SpectrumReading {
     SpectrumReading { bands, flat_cut }
 }
 
-pub(crate) fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
+fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
     let samples = plane.width * plane.height;
     let mut frame = Vec::with_capacity(samples as usize);
 

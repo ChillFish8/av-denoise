@@ -29,6 +29,17 @@ pub mod noise_gpu {
     pub use crate::noise::gpu::FrameGeometry;
     pub use crate::noise::gpu::history::GpuReadingHistory;
     pub use crate::noise::gpu::select::GpuSelectBatch;
+    pub use crate::noise::gpu::slot::{
+        GpuReadingScratch,
+        GpuSampleScratch,
+        ReadingViews,
+        partials_words,
+        queue_block_accept,
+        queue_block_derive,
+        queue_reading,
+        queue_sample_finish,
+        records_words,
+    };
     pub use crate::noise::gpu::spatial::run_noise_estimate;
     pub use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
     pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};

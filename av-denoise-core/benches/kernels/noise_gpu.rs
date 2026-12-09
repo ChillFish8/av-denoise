@@ -368,7 +368,7 @@ pub struct ReadingBench {
 
 impl ReadingBench {
     /// The width, height and channels of the plane.
-    fn plane(&self) -> (u32, u32, u32) {
+    pub fn plane(&self) -> (u32, u32, u32) {
         if self.chroma {
             (WIDTH / 2, HEIGHT / 2, 2)
         } else {
@@ -377,7 +377,7 @@ impl ReadingBench {
     }
 
     /// Two frames, the second with up to 0.02 of hashed noise added to every sample.
-    fn ring(&self) -> Handle {
+    pub fn ring_samples(&self) -> Vec<f32> {
         let (width, height, channels) = self.plane();
         let frame = make_synthetic_frame(width, height, channels);
         let mut ring = frame.clone();
@@ -388,6 +388,11 @@ impl ReadingBench {
             ring.push(noisy);
         }
 
+        ring
+    }
+
+    fn ring(&self) -> Handle {
+        let ring = self.ring_samples();
         let bytes = f32::as_bytes(&ring);
         self.client.create_from_slice(bytes)
     }

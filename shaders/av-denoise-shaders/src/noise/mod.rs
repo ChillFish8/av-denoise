@@ -1,6 +1,7 @@
 pub mod grain_autocov;
 pub mod history;
 pub mod ring;
+pub mod sample;
 pub mod scene;
 pub mod select;
 pub mod spectrum;

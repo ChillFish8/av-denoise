@@ -24,7 +24,7 @@ const MASK_2: u32 = (1 << 10) - 1;
 const SELECT_BINS: u32 = 1 << 11;
 
 /// Threads in one histogram workgroup, one element each.
-const SELECT_CUBE_THREADS: u32 = 256;
+pub(crate) const SELECT_CUBE_THREADS: u32 = 256;
 
 /// Threads that walk one query's row together.
 const SELECT_GROUP_THREADS: u32 = 32;
@@ -55,7 +55,7 @@ const SLOT_WRITTEN: u32 = 1;
 const SLOT_STOPPED: u32 = 2;
 
 /// The tag that keeps an element out of every query.
-const UNTAGGED: u32 = u32::MAX;
+pub(crate) const UNTAGGED: u32 = u32::MAX;
 
 /// Most queries one batch answers.
 const MAX_QUERIES: u32 = 32;
@@ -349,8 +349,24 @@ pub fn clear_batch<const TAGS: u32, const QUERIES: u32>(
     first: u32,
     stride: u32,
 ) {
-    let histogram_words = (TAGS + 2 * QUERIES) * SELECT_BINS;
-    let state_words = QUERIES * SELECT_SLOTS * SELECT_SLOT_WORDS;
+    clear_batch_of(histogram, state, first, stride, TAGS, QUERIES);
+}
+
+/// Zeroes the histogram and empties the state of a batch of `tags` tags and `queries` queries.
+///
+/// Each calling thread clears every `stride`-th word from `first` on, so the callers' `first`
+/// values must cover `0..stride` once each.
+#[inline(always)]
+pub fn clear_batch_of(
+    histogram: &mut [i32],
+    state: &mut [u32],
+    first: u32,
+    stride: u32,
+    tags: u32,
+    queries: u32,
+) {
+    let histogram_words = (tags + 2 * queries) * SELECT_BINS;
+    let state_words = queries * SELECT_SLOTS * SELECT_SLOT_WORDS;
 
     let mut word = first;
     if word < histogram_words {

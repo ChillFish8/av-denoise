@@ -1,10 +1,8 @@
-use super::{Plane, moved_blocks, moving_block, read_back, state_for};
+use super::{Plane, ReadingRunner, moved_blocks, moving_block, run_reading};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::READING_WORDS;
-use crate::noise::state::ReadingSettings;
 use crate::noise::temporal::RHO_SIGMA_GATE;
 use crate::noise::tests::records::{BlockSpec, hashed_partials};
-use crate::tune::tests::runtime::test_client;
 
 /// A luma frame with moved texture, outliers, quiet blocks and moving blocks.
 fn recorded_luma_blocks() -> Vec<BlockSpec> {
@@ -37,20 +35,20 @@ const RECORDED_LUMA_WORDS: [u32; READING_WORDS as usize] = [
     0x00000000, 0x00000000,
 ];
 
-#[test]
-fn a_single_channel_reading_matches_the_channel_0_rules_word_for_word() {
-    let client = test_client();
+pub(crate) fn check_a_single_channel_reading_matches_the_channel_0_rules_word_for_word(run: ReadingRunner) {
     let plane = Plane::luma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 101);
     let blocks = recorded_luma_blocks();
     let records = plane.records(&blocks);
-    let settings = ReadingSettings::default();
-    let state = state_for(&client, plane, true, settings, &partials, &records);
-    state.queue_reading(0).expect("the reading queues");
 
-    let (gpu, _) = read_back(&state, 0);
-    let words = gpu.to_words();
+    let output = run(plane, true, &partials, &records);
+    let words = output.reading.to_words();
     let bits: Vec<u32> = words.iter().map(|word| word.to_bits()).collect();
 
     assert_eq!(bits, RECORDED_LUMA_WORDS);
+}
+
+#[test]
+fn a_single_channel_reading_matches_the_channel_0_rules_word_for_word() {
+    check_a_single_channel_reading_matches_the_channel_0_rules_word_for_word(run_reading);
 }

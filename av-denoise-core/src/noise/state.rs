@@ -387,22 +387,34 @@ fn fold_settings_buffer(client: &Client, shape: NoiseShape, settings: NoiseSetti
 
 /// Immerkær cubes in one frame of `shape`.
 pub(super) fn cube_count(shape: NoiseShape) -> u32 {
-    let lanes = partials_len(shape.width, shape.height) as u32;
+    frame_cube_count(shape.width, shape.height)
+}
+
+/// Immerkær cubes in a `width` by `height` frame.
+pub(super) fn frame_cube_count(width: u32, height: u32) -> u32 {
+    let lanes = partials_len(width, height) as u32;
     lanes / IMMERKAER_LANES
 }
 
 /// Temporal-stats blocks in one frame of `shape`.
 pub(super) fn block_count(shape: NoiseShape) -> u32 {
-    let (blocks_x, blocks_y) = temporal_stats_blocks(shape.width, shape.height);
+    frame_block_count(shape.width, shape.height)
+}
+
+/// Temporal-stats blocks in a `width` by `height` frame.
+pub(super) fn frame_block_count(width: u32, height: u32) -> u32 {
+    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     blocks_x * blocks_y
 }
 
-/// The immerkaer batch's lanes, one per cube for each channel plus, with temporal stats, two per
-/// block for each active channel, its sigma and its texture.
-fn immerkaer_lanes(shape: NoiseShape) -> u32 {
-    let cubes = cube_count(shape);
-    let block_lanes = if shape.temporal {
-        2 * shape.channels * block_count(shape)
+/// The immerkaer batch's lanes for a `width` by `height` frame of `channels` channels.
+///
+/// There is one lane per cube for each channel plus, with `temporal` stats, two per block for each
+/// active channel, its sigma and its texture.
+pub(super) fn frame_immerkaer_lanes(width: u32, height: u32, channels: u32, temporal: bool) -> u32 {
+    let cubes = frame_cube_count(width, height);
+    let block_lanes = if temporal {
+        2 * channels * frame_block_count(width, height)
     } else {
         0
     };
@@ -410,17 +422,18 @@ fn immerkaer_lanes(shape: NoiseShape) -> u32 {
     NOISE_CHANNELS * cubes + block_lanes
 }
 
-fn immerkaer_tag_count(shape: NoiseShape) -> u32 {
-    if shape.temporal {
-        immerkaer_tags(shape.channels)
+/// The immerkaer batch's tags for `channels` channels, with or without `temporal` stats.
+pub(super) fn frame_immerkaer_tags(channels: u32, temporal: bool) -> u32 {
+    if temporal {
+        immerkaer_tags(channels)
     } else {
         IMMERKAER_SPATIAL_TAGS
     }
 }
 
 fn immerkaer_batch(client: &Client, shape: NoiseShape) -> SelectBatch {
-    let len = immerkaer_lanes(shape);
-    let tag_count = immerkaer_tag_count(shape);
+    let len = frame_immerkaer_lanes(shape.width, shape.height, shape.channels, shape.temporal);
+    let tag_count = frame_immerkaer_tags(shape.channels, shape.temporal);
     let min_counts = vec![0u32; tag_count as usize];
     let queries = immerkaer_queries(shape.temporal, shape.channels);
 
@@ -472,9 +485,10 @@ pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
     let readings = frames.checked_mul(u64::from(READING_WORDS));
     buffers.push((READINGS, readings));
 
-    let immerkaer_lane_count = immerkaer_lanes(shape);
+    let immerkaer_lane_count =
+        frame_immerkaer_lanes(shape.width, shape.height, shape.channels, shape.temporal);
     let immerkaer_len = u64::from(immerkaer_lane_count);
-    let immerkaer_tags = immerkaer_tag_count(shape);
+    let immerkaer_tags = frame_immerkaer_tags(shape.channels, shape.temporal);
     let immerkaer_queries = immerkaer_queries(shape.temporal, shape.channels).len() as u32;
     push_batch_sizes(
         &mut buffers,

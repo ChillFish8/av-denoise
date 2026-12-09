@@ -94,7 +94,12 @@ pub enum Placement {
 #[derive(Clone)]
 pub struct GpuClient {
     pub(super) backend: Arc<Backend>,
+    /// A 4-byte buffer bound to kernel slots a launch never touches.
+    dummy: GpuBuffer,
 }
+
+/// The bytes of the client's dummy buffer, one word.
+const DUMMY_BYTES: u64 = 4;
 
 /// The GPU API a client drives.
 pub(super) enum Backend {
@@ -147,6 +152,24 @@ fn foreign_buffer() -> GpuError {
     GpuError::Backend(message)
 }
 
+/// Allocates `bytes` of undefined contents on `backend`.
+fn alloc_memory(backend: &Backend, bytes: u64) -> Result<BufferMemory, GpuError> {
+    let memory = match backend {
+        #[cfg(feature = "vulkan")]
+        Backend::Vulkan(vulkan) => {
+            let buffer = vulkan.alloc(bytes)?;
+            BufferMemory::Vulkan(buffer)
+        },
+        #[cfg(feature = "metal")]
+        Backend::Metal(metal) => {
+            let buffer = metal.alloc(bytes)?;
+            BufferMemory::Metal(buffer)
+        },
+    };
+
+    Ok(memory)
+}
+
 impl GpuClient {
     /// Opens the device `device` names.
     pub fn open(device: Device) -> Result<GpuClient, GpuError> {
@@ -170,9 +193,18 @@ impl GpuClient {
             },
         };
 
+        let dummy_memory = alloc_memory(&backend, DUMMY_BYTES)?;
+        let dummy = GpuBuffer::new(dummy_memory);
+
         Ok(GpuClient {
             backend: Arc::new(backend),
+            dummy,
         })
+    }
+
+    /// The client's shared 4-byte buffer, bound in place of a buffer a launch never touches.
+    pub fn dummy_buffer(&self) -> &GpuBuffer {
+        &self.dummy
     }
 
     pub fn properties(&self) -> &DeviceProperties {
@@ -216,18 +248,7 @@ impl GpuClient {
 
     /// Allocates a buffer of `bytes`. Its contents are undefined.
     pub fn alloc(&self, bytes: u64) -> Result<GpuBuffer, GpuError> {
-        let memory = match &*self.backend {
-            #[cfg(feature = "vulkan")]
-            Backend::Vulkan(vulkan) => {
-                let buffer = vulkan.alloc(bytes)?;
-                BufferMemory::Vulkan(buffer)
-            },
-            #[cfg(feature = "metal")]
-            Backend::Metal(metal) => {
-                let buffer = metal.alloc(bytes)?;
-                BufferMemory::Metal(buffer)
-            },
-        };
+        let memory = alloc_memory(&self.backend, bytes)?;
 
         Ok(GpuBuffer::new(memory))
     }

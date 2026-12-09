@@ -1,6 +1,7 @@
 mod grain_autocov;
 mod history;
 mod ring;
+mod sample;
 mod select;
 mod spatial;
 mod spectrum;
@@ -87,6 +88,12 @@ pub(crate) fn cubecl_client() -> Client {
 pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
     let bytes = client.read_one(handle).expect("read the cubecl buffer");
     f32::from_bytes(&bytes).to_vec()
+}
+
+pub(crate) fn read_cubecl_u32(client: &Client, handle: &Handle) -> Vec<u32> {
+    let handle = handle.clone();
+    let bytes = client.read_one(handle).expect("read the cubecl buffer");
+    u32::from_bytes(&bytes).to_vec()
 }
 
 /// Panics unless `expected` and `got` hold the same bits, on every API.

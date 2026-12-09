@@ -1,14 +1,26 @@
 use cubecl::prelude::*;
-use cubecl::server::Handle;
 
-use super::{NOISE_PARITY_SIZES, NoiseParityCase, assert_sum_parity, cubecl_client, read_cubecl};
+use super::{
+    NOISE_PARITY_SIZES,
+    NoiseParityCase,
+    assert_sum_parity,
+    cubecl_client,
+    read_cubecl,
+    read_cubecl_u32,
+};
 use crate::collab::kernels::transforms::dct8_basis;
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
 use crate::gpu::shader_index::DCT8_BASIS_PROBE;
 use crate::gpu::{GpuClient, GpuError, Launch};
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::select::GpuSelectBatch;
-use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
+use crate::noise::gpu::spectrum::{
+    BatchShape,
+    check_batch_shape,
+    queue_spectrum,
+    spectrum_batch,
+    spectrum_cells_bytes,
+};
 use crate::noise::kernels::{
     SPECTRUM_CELL_WORDS,
     SPECTRUM_CUBE_CELLS,
@@ -55,6 +67,12 @@ const EMPTY_SIZE: (u32, u32) = (6, 5);
 /// A frame of two whole cells.
 const SMALL_PLANE: Plane = Plane { width: 16, height: 8 };
 
+/// The frame of [SMALL_PLANE].
+const SMALL_FRAME: FrameGeometry = FrameGeometry {
+    width: SMALL_PLANE.width,
+    height: SMALL_PLANE.height,
+};
+
 /// The launches one spectrum queue takes.
 const SPECTRUM_LAUNCHES: u32 = 5;
 
@@ -66,12 +84,17 @@ const READING_FILL: f32 = -3.0;
 
 /// Every buffer one spectrum chain writes.
 struct ChainOutput {
+    /// Each cell's AC energy and band energies.
     cells: Vec<f32>,
+    /// The batch's order keys.
     keys: Vec<u32>,
+    /// The batch's tags.
     tags: Vec<u32>,
     /// The histogram counts as raw words.
     histogram: Vec<u32>,
+    /// The slots the passes published.
     state: Vec<u32>,
+    /// Every slot's reading.
     readings: Vec<f32>,
 }
 
@@ -200,18 +223,12 @@ fn cubecl_chain(client: &Client, plane: Plane, ring: &[f32], slot: u32, threads:
 
     ChainOutput {
         cells: read_cubecl(client, cells),
-        keys: read_u32(client, batch.keys()),
-        tags: read_u32(client, batch.tags()),
-        histogram: read_u32(client, batch.histogram()),
-        state: read_u32(client, batch.state()),
+        keys: read_cubecl_u32(client, batch.keys()),
+        tags: read_cubecl_u32(client, batch.tags()),
+        histogram: read_cubecl_u32(client, batch.histogram()),
+        state: read_cubecl_u32(client, batch.state()),
         readings: read_cubecl(client, readings),
     }
-}
-
-fn read_u32(client: &Client, handle: &Handle) -> Vec<u32> {
-    let handle = handle.clone();
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    u32::from_bytes(&bytes).to_vec()
 }
 
 /// Compares the float buffers with [assert_sum_parity], and the integer buffers bit for bit on a
@@ -331,7 +348,7 @@ fn the_reading_of_another_slot_stays_untouched() {
 /// Queues the spectrum of a two-cell frame through `batch` on `threads` threads.
 fn queue_small_frame(client: &GpuClient, batch: &GpuSelectBatch, threads: u32) -> Result<u32, GpuError> {
     let ring = vec![0.5_f32; (SMALL_PLANE.width * SMALL_PLANE.height) as usize];
-    let cells_words = spectrum_cells_bytes(geometry(SMALL_PLANE)) as usize / size_of::<f32>();
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
     let cells_fill = vec![CELLS_FILL; cells_words];
     let readings_fill = vec![READING_FILL; READING_WORDS as usize];
 
@@ -345,7 +362,7 @@ fn queue_small_frame(client: &GpuClient, batch: &GpuSelectBatch, threads: u32) -
         cells.whole(),
         readings.whole(),
         batch,
-        geometry(SMALL_PLANE),
+        SMALL_FRAME,
         0,
         threads,
     )
@@ -354,7 +371,7 @@ fn queue_small_frame(client: &GpuClient, batch: &GpuSelectBatch, threads: u32) -
 #[test]
 fn a_finish_size_without_an_entry_is_refused() {
     let client = test_gpu_client();
-    let batch = spectrum_batch(&client, geometry(SMALL_PLANE)).unwrap();
+    let batch = spectrum_batch(&client, SMALL_FRAME).unwrap();
 
     let queued = queue_small_frame(&client, &batch, 512);
 
@@ -409,6 +426,76 @@ fn a_batch_of_another_shape_is_refused() {
         panic!("expected a shape mismatch, got {queued:?}");
     };
     assert_eq!(what, "spectrum batch tags");
+}
+
+/// No histogram entry takes one tag with two queries, so the shape is checked without a batch.
+#[test]
+fn a_batch_with_more_queries_is_refused() {
+    let lanes = spectrum_lanes(SMALL_PLANE);
+    let shape = BatchShape {
+        len: lanes,
+        tag_count: SPECTRUM_TAGS,
+        query_count: 2,
+    };
+
+    let checked = check_batch_shape(shape, lanes);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = checked else {
+        panic!("expected a queries mismatch, got {checked:?}");
+    };
+    assert_eq!(what, "spectrum batch queries");
+}
+
+/// Queues the spectrum of a two-cell frame into `cells_words` cell words and `readings_words`
+/// reading words.
+fn queue_into(client: &GpuClient, cells_words: usize, readings_words: usize) -> Result<u32, GpuError> {
+    let ring = vec![0.5_f32; (SMALL_PLANE.width * SMALL_PLANE.height) as usize];
+    let cells_fill = vec![CELLS_FILL; cells_words];
+    let readings_fill = vec![READING_FILL; readings_words];
+
+    let input = client.upload(&ring).unwrap();
+    let cells = client.upload(&cells_fill).unwrap();
+    let readings = client.upload(&readings_fill).unwrap();
+    let batch = spectrum_batch(client, SMALL_FRAME).unwrap();
+
+    queue_spectrum(
+        client,
+        &input,
+        cells.whole(),
+        readings.whole(),
+        &batch,
+        SMALL_FRAME,
+        PARITY_SLOT,
+        TWIN_THREADS,
+    )
+}
+
+#[test]
+fn short_cells_are_refused() {
+    let client = test_gpu_client();
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
+    let readings_words = (RING_FRAMES * READING_WORDS) as usize;
+
+    let queued = queue_into(&client, cells_words - 1, readings_words);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a cells mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "cells bytes");
+}
+
+#[test]
+fn readings_without_the_slot_are_refused() {
+    let client = test_gpu_client();
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
+    let readings_words = (PARITY_SLOT * READING_WORDS) as usize;
+
+    let queued = queue_into(&client, cells_words, readings_words);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a readings mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "readings bytes");
 }
 
 #[test]

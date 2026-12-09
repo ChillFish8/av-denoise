@@ -1,12 +1,19 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
+    GpuReadingScratch,
     GpuSelectBatch,
     MotionFieldShape,
     READING_WORDS,
+    ReadingViews,
     StatsSlots,
+    partials_words,
+    queue_block_accept,
+    queue_block_derive,
+    queue_sample_finish,
     queue_spectrum,
+    records_words,
     run_cell_colour,
     run_map_predict,
     run_noise_estimate,
@@ -16,6 +23,7 @@ use av_denoise_core::bench_api::noise_gpu::{
     zero_temporal_stats_on_cut,
 };
 use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
+use av_denoise_core::bench_api::noise_reading::ReadingStage;
 use av_denoise_core::bench_api::noise_select::resolve_cube_threads;
 use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
 use cubecl::benchmark::Benchmark;
@@ -23,7 +31,7 @@ use cubecl::prelude::*;
 
 use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
-use crate::kernels::noise_gpu::{SelectBench, SelectStage, luma_sample};
+use crate::kernels::noise_gpu::{ReadingBench, SelectBench, SelectStage, luma_sample};
 use crate::kernels::noise_partial::NoisePartialBench;
 use crate::kernels::noise_spectrum::NoiseSpectrumBench;
 use crate::kernels::scene_map::{
@@ -62,6 +70,22 @@ const SPECTRUM_RING_FRAMES: u32 = 2;
 
 /// The ring slot `NoiseSpectrumBench` transforms.
 const SPECTRUM_SLOT: u32 = 1;
+
+/// The bytes of one `f32` or `u32` word.
+const WORD_BYTES: u64 = size_of::<f32>() as u64;
+
+/// The frames of the ring `ReadingBench` reads.
+const READING_RING_FRAMES: u32 = 2;
+
+/// The ring slot `ReadingBench` reads, against slot 0.
+const READING_SLOT: u32 = 1;
+
+/// The reading launches with a row each.
+const BENCHED_READING_STAGES: [ReadingStage; 3] = [
+    ReadingStage::BlockDerive,
+    ReadingStage::BlockAccept,
+    ReadingStage::SampleFinish,
+];
 
 /// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
@@ -125,6 +149,18 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     let threads = resolve_cube_threads(cubecl);
     let launch = spectrum_launch(gpu, threads);
     compare_or_report(cubecl, &spectrum_bench, gpu, launch);
+
+    for stage in BENCHED_READING_STAGES {
+        for chroma in [false, true] {
+            let reading_bench = ReadingBench {
+                client: cubecl.clone(),
+                stage,
+                chroma,
+            };
+            let launch = reading_launch(gpu, &reading_bench, threads);
+            compare_or_report(cubecl, &reading_bench, gpu, launch);
+        }
+    }
 }
 
 /// Compares `bench` with `launch`, or prints why `launch` could not be set up.
@@ -311,7 +347,7 @@ fn spectrum_launch(
     let input = gpu.upload(&ring_frames)?;
     let cells_bytes = spectrum_cells_bytes(FRAME);
     let cells = gpu.alloc(cells_bytes)?;
-    let readings_bytes = u64::from(SPECTRUM_RING_FRAMES * READING_WORDS) * 4;
+    let readings_bytes = u64::from(SPECTRUM_RING_FRAMES * READING_WORDS) * WORD_BYTES;
     let readings = gpu.alloc(readings_bytes)?;
     let batch = spectrum_batch(gpu, FRAME)?;
 
@@ -326,6 +362,135 @@ fn spectrum_launch(
             SPECTRUM_SLOT,
             threads,
         );
+        queued.map(|_launches| ())
+    };
+
+    Ok(launch)
+}
+
+/// The stats ring and reading scratch of one `ReadingBench` plane.
+struct ReadingRig {
+    /// The batches and block scratch the reading is built in.
+    scratch: GpuReadingScratch,
+    /// Slot 1's Immerkær partials.
+    partials: GpuBuffer,
+    /// Slot 1's temporal stats records.
+    records: GpuBuffer,
+    /// One reading per ring slot.
+    readings: GpuBuffer,
+}
+
+impl ReadingRig {
+    /// Measures slot 1 of `bench`'s ring against slot 0, as `NoiseReading` does.
+    fn new(gpu: &GpuClient, bench: &ReadingBench) -> Result<Self, GpuError> {
+        let (width, height, channels) = bench.plane();
+        let geometry = FrameGeometry { width, height };
+        let ring_samples = bench.ring_samples();
+        let input = gpu.upload(&ring_samples)?;
+
+        let partials_bytes = partials_words(geometry) as u64 * WORD_BYTES;
+        let partials = gpu.alloc(partials_bytes)?;
+        let results_bytes = u64::from(READING_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES;
+        let results = gpu.alloc(results_bytes)?;
+        let records_bytes = records_words(geometry, channels) as u64 * WORD_BYTES;
+        let records = gpu.alloc(records_bytes)?;
+        let readings_bytes = u64::from(READING_RING_FRAMES * READING_WORDS) * WORD_BYTES;
+        let readings = gpu.alloc(readings_bytes)?;
+        let still_vector = [0_i32; 2];
+        let still_field = gpu.upload(&still_vector)?;
+
+        run_noise_estimate(
+            gpu,
+            &input,
+            partials.whole(),
+            results.whole(),
+            geometry,
+            channels,
+            READING_SLOT,
+        )?;
+
+        let slots = StatsSlots {
+            new: READING_SLOT,
+            prev: 0,
+        };
+        run_temporal_noise_stats(
+            gpu,
+            &input,
+            &still_field,
+            records.whole(),
+            geometry,
+            channels,
+            MotionFieldShape::STILL,
+            slots,
+        )?;
+
+        let scratch = GpuReadingScratch::new(gpu, geometry, channels, true)?;
+
+        Ok(Self {
+            scratch,
+            partials,
+            records,
+            readings,
+        })
+    }
+
+    fn views(&self) -> ReadingViews<'_> {
+        ReadingViews {
+            partials: self.partials.whole(),
+            records: Some(self.records.whole()),
+            readings: self.readings.whole(),
+        }
+    }
+
+    /// Queues the launches of the reading that run before `stage`.
+    fn queue_before(&self, gpu: &GpuClient, stage: ReadingStage) -> Result<(), GpuError> {
+        if stage == ReadingStage::BlockDerive {
+            return Ok(());
+        }
+
+        queue_block_derive(gpu, &self.scratch, self.views())?;
+        self.scratch.immerkaer().queue(gpu)?;
+
+        if stage == ReadingStage::BlockAccept {
+            return Ok(());
+        }
+
+        queue_block_accept(gpu, &self.scratch, self.views())?;
+        if let Some(sample) = self.scratch.sample() {
+            sample.batch().queue(gpu)?;
+        }
+
+        Ok(())
+    }
+
+    /// Queues the launch of `stage`, with the finish on `threads` threads.
+    fn queue_stage(&self, gpu: &GpuClient, stage: ReadingStage, threads: u32) -> Result<u32, GpuError> {
+        match stage {
+            ReadingStage::BlockDerive => queue_block_derive(gpu, &self.scratch, self.views()),
+            ReadingStage::BlockAccept => queue_block_accept(gpu, &self.scratch, self.views()),
+            ReadingStage::SampleFinish => {
+                let readings = self.readings.whole();
+                queue_sample_finish(gpu, &self.scratch, readings, READING_SLOT, threads)
+            },
+        }
+    }
+}
+
+/// The launch of `bench.stage` on the stats `bench` reads, with the finish on `threads` threads
+/// as CubeCL resolves it.
+///
+/// The stats and the launches before the timed one run once first.
+fn reading_launch(
+    gpu: &GpuClient,
+    bench: &ReadingBench,
+    threads: u32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let stage = bench.stage;
+    let rig = ReadingRig::new(gpu, bench)?;
+    rig.queue_before(gpu, stage)?;
+
+    let launch = move |gpu: &GpuClient| {
+        let queued = rig.queue_stage(gpu, stage, threads);
         queued.map(|_launches| ())
     };
 

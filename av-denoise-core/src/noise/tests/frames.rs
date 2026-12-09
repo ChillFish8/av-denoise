@@ -74,7 +74,7 @@ impl Plane {
 /// What the GPU wrote for one slot.
 pub(super) struct GpuSlot {
     pub(super) reading: ReadingRecord,
-    block_flags: Vec<u32>,
+    pub(super) block_flags: Vec<u32>,
 }
 
 /// What the host reference reads from the same slot's stats.
