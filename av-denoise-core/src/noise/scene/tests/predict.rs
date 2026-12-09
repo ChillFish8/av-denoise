@@ -26,7 +26,7 @@ const SEEK_FIRST: u64 = 11;
 const DELAY: u32 = 12;
 
 /// Every set of colour groups, so each column walk of the kernel is read.
-const GROUP_SETS: [(bool, bool, bool); 8] = [
+pub(super) const GROUP_SETS: [(bool, bool, bool); 8] = [
     (false, false, false),
     (true, false, false),
     (false, true, false),
@@ -47,7 +47,12 @@ fn true_level(luma: f32, cb: f32, cr: f32) -> f32 {
 
 /// Hashed cell readings of stream frame `frame`, with some clipped cells and some without a level.
 fn frame_readings(frame: u64) -> Vec<f32> {
-    let cells = cell_map_len(WIDTH, HEIGHT);
+    sized_frame_readings(WIDTH, HEIGHT, frame)
+}
+
+/// [frame_readings] of a `width` by `height` frame.
+pub(super) fn sized_frame_readings(width: u32, height: u32, frame: u64) -> Vec<f32> {
+    let cells = cell_map_len(width, height);
     let mut readings = vec![0.0f32; cells * FIELDS as usize];
     let mut noise = Noise::new(0x5EED_0000 + frame);
 
@@ -75,7 +80,7 @@ fn frame_readings(frame: u64) -> Vec<f32> {
 }
 
 /// A design column weight for every column, small enough that `exp` stays in range.
-fn hashed_beta(columns: usize, seed: u64) -> Vec<f32> {
+pub(super) fn hashed_beta(columns: usize, seed: u64) -> Vec<f32> {
     let mut noise = Noise::new(seed);
 
     (0..columns).map(|_| noise.uniform(-0.8, 1.6) as f32).collect()
@@ -95,7 +100,7 @@ fn read_map(client: &Client, readings: &[f32], fit: &SceneFit) -> Vec<f32> {
     f32::from_bytes(&bytes).to_vec()
 }
 
-fn assert_map_matches(map: &[f32], readings: &[f32], fit: &SceneFit, case: &str) {
+pub(super) fn assert_map_matches(map: &[f32], readings: &[f32], fit: &SceneFit, case: &str) {
     let (cell_readings, _) = readings.as_chunks::<{ FIELDS as usize }>();
     for (cell, (value, reading)) in map.iter().zip(cell_readings).enumerate() {
         let want = predicted_deviation(fit, reading);

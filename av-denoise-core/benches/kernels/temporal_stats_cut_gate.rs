@@ -1,4 +1,4 @@
-use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
+use av_denoise_core::bench_api::noise_kernels::{nlm_temporal_stats_zero_on_cut, temporal_stats_record_len};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -8,9 +8,9 @@ use super::{BLOCK_1D, COPY_GRID_1D, HEIGHT, WIDTH, block_sync, shapes_with_chann
 /// Matches `noise::TEMPORAL_NOISE_BLOCK`.
 const TEMPORAL_BLOCK: u32 = 16;
 /// The motion pass stats words of one frame pair.
-const PAIR_STATS_WORDS: u32 = 5;
+pub const PAIR_STATS_WORDS: u32 = 5;
 /// The pair stats word holding the cut flag.
-const CUT_WORD: u32 = 4;
+pub const CUT_WORD: u32 = 4;
 
 /// The temporal-stats cut gate over one 1080p luma slot.
 ///
@@ -25,12 +25,13 @@ pub struct TemporalStatsCutGateInput {
     pub pair_stats: Handle,
 }
 
-/// The slot length, one `noise::temporal_stats_record_len` record per block of a luma frame.
-fn records_len() -> u32 {
+/// The slot length, one temporal-stats record per block of a luma frame.
+pub fn records_len() -> u32 {
     let blocks_x = WIDTH.div_ceil(TEMPORAL_BLOCK);
     let blocks_y = HEIGHT.div_ceil(TEMPORAL_BLOCK);
+    let record_len = temporal_stats_record_len(1);
 
-    blocks_x * blocks_y * (2 + 39)
+    blocks_x * blocks_y * record_len
 }
 
 impl Benchmark for TemporalStatsCutGateBench {

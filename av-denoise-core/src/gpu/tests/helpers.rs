@@ -4,8 +4,8 @@ use half::f16;
 
 use super::kernels::BLOCK_1D;
 use crate::gpu::shader_index::{HELPER_PROBE, SIZED_PROBE_NARROW, SIZED_PROBE_TILE};
-use crate::gpu::shaders::spirv_words;
-use crate::gpu::{GpuClient, KernelEntry, Launch};
+use crate::gpu::shaders::{KernelEntry, spirv_words};
+use crate::gpu::{GpuClient, Launch};
 use crate::testing::test_gpu_client;
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.

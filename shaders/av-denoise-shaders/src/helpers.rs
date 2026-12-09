@@ -69,11 +69,50 @@ pub(crate) fn fmin(a: f32, b: f32) -> f32 {
     glsl_binary::<GLSL_FMIN>(a, b)
 }
 
+/// `e` raised to `value`, as `GLSL.std.450` `Exp`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fexp(value: f32) -> f32 {
+    glsl_unary::<GLSL_EXP>(value)
+}
+
+/// The square root of `value`, as `GLSL.std.450` `Sqrt`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fsqrt(value: f32) -> f32 {
+    glsl_unary::<GLSL_SQRT>(value)
+}
+
+/// `GLSL.std.450` instruction number for `Exp`.
+const GLSL_EXP: u32 = 27;
+
+/// `GLSL.std.450` instruction number for `Sqrt`.
+const GLSL_SQRT: u32 = 31;
+
 /// `GLSL.std.450` instruction number for `FMin`.
 const GLSL_FMIN: u32 = 37;
 
 /// `GLSL.std.450` instruction number for `FMax`.
 const GLSL_FMAX: u32 = 40;
+
+/// Runs a one operand `GLSL.std.450` instruction on `f32`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn glsl_unary<const INSTRUCTION: u32>(value: f32) -> f32 {
+    let mut result = 0.0_f32;
+    unsafe {
+        core::arch::asm!(
+            "%glsl = OpExtInstImport \"GLSL.std.450\"",
+            "%value = OpLoad _ {value}",
+            "%result = OpExtInst typeof*{result} %glsl {instruction} %value",
+            "OpStore {result} %result",
+            value = in(reg) &value,
+            result = in(reg) &mut result,
+            instruction = const INSTRUCTION,
+        );
+    }
+    result
+}
 
 /// Runs a two operand `GLSL.std.450` instruction on `f32`.
 ///

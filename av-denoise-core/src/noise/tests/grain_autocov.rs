@@ -17,27 +17,33 @@ use crate::noise::{
 use crate::tune::tests::fixtures::upload;
 use crate::tune::tests::runtime::test_client;
 
-const TEMPORAL_RADIUS: u32 = 2;
+pub(super) const TEMPORAL_RADIUS: u32 = 2;
 const SIGMA_SCALE: f32 = 2.0;
-const BANDS: usize = SPECTRUM_BANDS as usize;
+pub(super) const BANDS: usize = SPECTRUM_BANDS as usize;
 
-type Bands = [f32; BANDS];
+pub(super) type Bands = [f32; BANDS];
 
-fn word(dx: u32, dy: u32) -> usize {
+pub(super) fn word(dx: u32, dy: u32) -> usize {
     (dy * GRAIN_LAGS + dx) as usize
 }
 
-/// A derived buffer whose luma sigma over its sigma scale is `level`.
-fn derived_buffer(client: &Client, level: f32) -> Handle {
+/// The words of a derived buffer whose luma sigma over its sigma scale is `level`.
+pub(super) fn derived_words(level: f32) -> Vec<f32> {
     let mut words = vec![0.0f32; DERIVED_WORDS as usize];
     words[DERIVED_SIGMA as usize] = level * SIGMA_SCALE;
     words[DERIVED_SIGMA_SCALE as usize] = SIGMA_SCALE;
 
+    words
+}
+
+fn derived_buffer(client: &Client, level: f32) -> Handle {
+    let words = derived_words(level);
     upload(client, &words)
 }
 
-/// A history where each `(slot, bands)` entry fills that slot's band words, every other word at 0.
-fn history_with(client: &Client, slots: &[(u32, Bands)]) -> ReadingHistory {
+/// The history records and results where each `(slot, bands)` entry fills that slot's band words,
+/// every other word at 0.
+pub(super) fn history_words(slots: &[(u32, Bands)]) -> (Vec<f32>, Vec<f32>) {
     let capacity = history_capacity(TEMPORAL_RADIUS) as usize;
     let mut records = vec![0.0f32; capacity * READING_WORDS as usize];
     let results = vec![0.0f32; capacity * RESULTS_PER_SLOT];
@@ -48,6 +54,11 @@ fn history_with(client: &Client, slots: &[(u32, Bands)]) -> ReadingHistory {
         records[start..end].copy_from_slice(bands);
     }
 
+    (records, results)
+}
+
+fn history_with(client: &Client, slots: &[(u32, Bands)]) -> ReadingHistory {
+    let (records, results) = history_words(slots);
     ReadingHistory::from_words(client, TEMPORAL_RADIUS, &records, &results)
 }
 
@@ -71,7 +82,7 @@ fn table_for(bands: Bands, level: f32) -> Vec<f32> {
     run_table(&client, &history, level, 0)
 }
 
-fn assert_relative(actual: f32, expected: f64, tolerance: f64, label: &str) {
+pub(super) fn assert_relative(actual: f32, expected: f64, tolerance: f64, label: &str) {
     let actual = f64::from(actual);
     let error = (actual - expected).abs();
     let limit = tolerance * expected.abs();
@@ -116,26 +127,44 @@ fn white_bands_give_level_squared_at_lag_zero_only() {
     }
 }
 
-#[test]
-fn decaying_bands_match_reference() {
+/// Band rms that fall by a factor of `exp(0.15)` per band.
+pub(super) fn decaying_bands() -> Bands {
     let mut bands = [0.0f32; BANDS];
     for (index, band) in bands.iter_mut().enumerate() {
         let k = (index + 1) as f32;
         *band = (-0.15 * k).exp();
     }
 
+    bands
+}
+
+/// Band rms of `1 / k` for band `k`.
+pub(super) fn falling_bands() -> Bands {
+    let mut bands = [0.0f32; BANDS];
+    for (index, band) in bands.iter_mut().enumerate() {
+        *band = 1.0 / (index + 1) as f32;
+    }
+
+    bands
+}
+
+/// Reference table words of [decaying_bands] at level 0.01, keyed by `(dx, dy)`.
+pub(super) const DECAYING_PINS: [((u32, u32), f64); 7] = [
+    ((0, 0), 1.0e-4),
+    ((1, 0), 4.310714742794654e-05),
+    ((0, 1), 4.310714742794654e-05),
+    ((1, 1), 1.7900658445519616e-05),
+    ((2, 0), 1.4147026865442937e-05),
+    ((3, 2), -5.310120240836412e-07),
+    ((7, 7), -1.9592803890054608e-06),
+];
+
+#[test]
+fn decaying_bands_match_reference() {
+    let bands = decaying_bands();
     let table = table_for(bands, 0.01);
 
-    let pinned = [
-        ((0, 0), 1.0e-4),
-        ((1, 0), 4.310714742794654e-05),
-        ((0, 1), 4.310714742794654e-05),
-        ((1, 1), 1.7900658445519616e-05),
-        ((2, 0), 1.4147026865442937e-05),
-        ((3, 2), -5.310120240836412e-07),
-        ((7, 7), -1.9592803890054608e-06),
-    ];
-    for ((dx, dy), expected) in pinned {
+    for ((dx, dy), expected) in DECAYING_PINS {
         let label = format!("R({dx}, {dy})");
         let value = table[word(dx, dy)];
         assert_relative(value, expected, 1.0e-4, &label);
@@ -158,12 +187,9 @@ fn table_reads_the_frame_slot() {
     let frame = 3;
     let other_frame = 5;
     let flat_bands = [1.0f32; BANDS];
-    let mut falling_bands = [0.0f32; BANDS];
-    for (index, band) in falling_bands.iter_mut().enumerate() {
-        *band = 1.0 / (index + 1) as f32;
-    }
+    let falling = falling_bands();
 
-    let slots = [(frame, falling_bands), (other_frame, flat_bands)];
+    let slots = [(frame, falling), (other_frame, flat_bands)];
     let history = history_with(&client, &slots);
 
     let table = run_table(&client, &history, 0.01, frame);

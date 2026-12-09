@@ -22,7 +22,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xdbe2a54201aafd2c,
+    source_hash: 0xbee54ccd9f989130,
 };
 
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
@@ -39,7 +39,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x3d0747ceed8f9457,
+    source_hash: 0x91994e05031e60c0,
 };
 
 pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
@@ -56,7 +56,24 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xf4c46a8919a06548,
+    source_hash: 0xb07d21235c118f98,
+};
+
+pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
+    name: "grain_autocov",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::grain_autocov::grain_autocov",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/grain_autocov.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_grain_autocov_grain_autocov",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/grain_autocov.msl.zst"),
+    spec_ids: &[],
+    bindings: 4,
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    source_hash: 0x148fb31b2ad043f1,
 };
 
 pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
@@ -73,7 +90,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x837ad0e69aacdd12,
+    source_hash: 0x7acb38fda6b9185c,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -90,7 +107,7 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x78c7669d48015609,
+    source_hash: 0xf7880c3a20cb47ad,
 };
 
 pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
@@ -107,7 +124,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x370808ef0e2a3176,
+    source_hash: 0x2cef16a8343fb5b5,
 };
 
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
@@ -124,7 +141,7 @@ pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 4,
     workgroup: [32, 8, 1],
-    source_hash: 0x07ee71a676c3f85f,
+    source_hash: 0x42cf54050f921a03,
 };
 
 pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
@@ -141,7 +158,92 @@ pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x799b9806bbc3a863,
+    source_hash: 0xa3be4945df1595d3,
+};
+
+pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {
+    name: "nlm_temporal_stats_zero",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::ring::nlm_temporal_stats_zero",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_temporal_stats_zero.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_ring_nlm_temporal_stats_zero",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_temporal_stats_zero.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: 1,
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0x1144d45411a3691d,
+};
+
+pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
+    name: "nlm_temporal_stats_zero_on_cut",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::ring::nlm_temporal_stats_zero_on_cut",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_ring_nlm_temporal_stats_zero_on_cut",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: 2,
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0xb3e02d7e667fd554,
+};
+
+pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
+    name: "noise_record",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::history::noise_record",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_record.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_history_noise_record",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_record.msl.zst"),
+    spec_ids: &[],
+    bindings: 4,
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0x545f35a60f1cb47e,
+};
+
+pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
+    name: "scene_cell_colour",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::colour::scene_cell_colour",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/scene_cell_colour.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_colour_scene_cell_colour",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/scene_cell_colour.msl.zst"),
+    spec_ids: &[],
+    bindings: 2,
+    push_bytes: 12,
+    workgroup: [64, 1, 1],
+    source_hash: 0x2c37ee372dffb738,
+};
+
+pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
+    name: "scene_map_predict",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::predict::scene_map_predict",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/scene_map_predict.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_predict_scene_map_predict",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/scene_map_predict.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: 3,
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    source_hash: 0x585924b98a879da4,
 };
 
 pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
@@ -158,7 +260,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     bindings: 1,
     push_bytes: 0,
     workgroup: [64, 1, 1],
-    source_hash: 0x1bdc041a36c5f7c5,
+    source_hash: 0x59468b1825a8a965,
 };
 
 pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
@@ -175,18 +277,24 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     bindings: 1,
     push_bytes: 0,
     workgroup: [8, 4, 1],
-    source_hash: 0xbf3214627f1ba024,
+    source_hash: 0xefb5d61c6bde2f84,
 };
 
 pub(crate) const ALL: &[&KernelEntry] = &[
     &COPY_WORDS,
     &EGRESS_F32,
     &EGRESS_WORDS,
+    &GRAIN_AUTOCOV,
     &HELPER_PROBE,
     &INGEST_F32,
     &INGEST_WORDS,
     &NLM_NOISE_PARTIAL,
     &NLM_NOISE_REDUCE,
+    &NLM_TEMPORAL_STATS_ZERO,
+    &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
+    &NOISE_RECORD,
+    &SCENE_CELL_COLOUR,
+    &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,
     &SIZED_PROBE_TILE,
 ];

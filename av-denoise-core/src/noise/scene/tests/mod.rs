@@ -3,6 +3,8 @@ mod cells;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour;
 mod fit;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu;
 mod limits;
 mod nnls;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

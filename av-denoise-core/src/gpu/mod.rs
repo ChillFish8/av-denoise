@@ -25,5 +25,4 @@ pub use self::error::GpuError;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::launch::BufferRange;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::launch::{BoundRange, Launch};
-pub(crate) use self::shaders::KernelEntry;
+pub(crate) use self::launch::{BoundRange, Launch, check_channels};

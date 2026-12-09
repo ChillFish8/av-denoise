@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::{NoiseParityCase, assert_sum_parity, cubecl_client};
+use super::{NoiseParityCase, assert_sum_parity, cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nlmeans::tests::noise_reference::{reference_noise_partial, reference_noise_reduce};
@@ -203,11 +203,6 @@ fn reference_estimate(client: &Client, case: NoiseParityCase, ring: &[f32]) -> E
     let partials = read_cubecl(client, partials);
     let results = read_cubecl(client, results);
     Estimate { partials, results }
-}
-
-fn read_cubecl(client: &Client, handle: cubecl::server::Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    f32::from_bytes(&bytes).to_vec()
 }
 
 /// A `width` by `height` luma frame of mid-grey with `amplitude` added on even pixels and taken

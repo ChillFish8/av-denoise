@@ -27,7 +27,10 @@ pub mod gpu_io {
 pub mod noise_gpu {
     pub use crate::gpu::BufferRange;
     pub use crate::noise::gpu::FrameGeometry;
+    pub use crate::noise::gpu::history::GpuReadingHistory;
     pub use crate::noise::gpu::spatial::run_noise_estimate;
+    pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
+    pub use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
 }
 
 pub mod harness {
@@ -89,6 +92,11 @@ pub mod scene_fit {
 
 pub mod noise_kernels {
     pub use crate::noise::kernels::*;
+
+    /// How many words one block's temporal-stats record holds.
+    pub const fn temporal_stats_record_len(channels: u32) -> u32 {
+        crate::noise::temporal_stats_record_len(channels)
+    }
 }
 
 pub mod noise_select {

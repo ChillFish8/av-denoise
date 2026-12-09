@@ -5,12 +5,12 @@ use crate::tune::gpu::{read_f32, sync};
 use crate::tune::tests::runtime::test_client;
 
 /// The word of the pair stats that holds the cut flag.
-const CUT_WORD: u32 = 4;
+pub(super) const CUT_WORD: u32 = 4;
 /// More records than one cube covers, so the kernel's stride loop runs.
 const RECORDS: usize = 70_001;
 
 /// The records the cut gate leaves, zero when word `cut_word` of `pair_stats` is set.
-fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f32> {
+pub(super) fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f32> {
     let cut = pair_stats[cut_word as usize];
     if cut != 0 {
         return vec![0.0; records.len()];
@@ -19,7 +19,7 @@ fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f
     records.to_vec()
 }
 
-fn sample_records() -> Vec<f32> {
+pub(super) fn sample_records() -> Vec<f32> {
     (0..RECORDS).map(|index| 1.0 + index as f32 * 0.5).collect()
 }
 

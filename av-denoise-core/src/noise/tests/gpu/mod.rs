@@ -1,9 +1,14 @@
+mod grain_autocov;
+mod history;
+mod ring;
 mod spatial;
 
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 
 use crate::gpu::GpuApi;
 use crate::gpu::parity::{assert_bits_eq, assert_within, is_bit_exact};
+use crate::noise::gpu::FrameGeometry;
 
 /// Width and height of each noise parity case.
 pub(crate) const NOISE_PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (8, 8)];
@@ -43,6 +48,13 @@ impl NoiseParityCase {
         self.width as usize * self.height as usize
     }
 
+    pub(crate) fn geometry(&self) -> FrameGeometry {
+        FrameGeometry {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     /// `frames` interleaved frames of hashed samples between 0 and 1.
     pub(crate) fn noisy_ring(&self, frames: u32, seed: u32) -> Vec<f32> {
         let samples = self.pixels() * frames as usize * self.channels as usize;
@@ -62,12 +74,22 @@ pub(crate) fn cubecl_client() -> Client {
     crate::testing::test_client()
 }
 
+pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
+    let bytes = client.read_one(handle).expect("read the cubecl buffer");
+    f32::from_bytes(&bytes).to_vec()
+}
+
+/// Panics unless `expected` and `got` hold the same bits, on every API.
+pub(crate) fn assert_same_bits(label: &str, expected: &[f32], got: &[f32]) {
+    let expected_bits: Vec<u32> = expected.iter().map(|value| value.to_bits()).collect();
+    let got_bits: Vec<u32> = got.iter().map(|value| value.to_bits()).collect();
+    assert_bits_eq(label, &expected_bits, &got_bits);
+}
+
 /// Compares sums bit for bit on Vulkan and within [METAL_SUM_TOLERANCE] of the largest on Metal.
 pub(crate) fn assert_sum_parity(api: GpuApi, label: &str, expected: &[f32], got: &[f32]) {
     if is_bit_exact(api) {
-        let expected_bits: Vec<u32> = expected.iter().map(|value| value.to_bits()).collect();
-        let got_bits: Vec<u32> = got.iter().map(|value| value.to_bits()).collect();
-        assert_bits_eq(label, &expected_bits, &got_bits);
+        assert_same_bits(label, expected, got);
         return;
     }
 

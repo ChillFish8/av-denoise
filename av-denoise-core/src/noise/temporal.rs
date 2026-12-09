@@ -120,7 +120,12 @@ pub(crate) fn temporal_stats_slot_len(width: u32, height: u32, channels: u32) ->
 /// wgpu rejects a bind-group offset that is not a multiple of its
 /// `min_storage_buffer_offset_alignment`, and a small frame or a single-channel mode can leave
 /// [temporal_stats_slot_len] short of one.
-fn temporal_stats_slot_stride_bytes(width: u32, height: u32, channels: u32, align: StorageAlign) -> u64 {
+pub(super) fn temporal_stats_slot_stride_bytes(
+    width: u32,
+    height: u32,
+    channels: u32,
+    align: StorageAlign,
+) -> u64 {
     let slot_bytes = temporal_stats_slot_len(width, height, channels) as u64 * size_of::<f32>() as u64;
     align.pad_bytes(slot_bytes)
 }

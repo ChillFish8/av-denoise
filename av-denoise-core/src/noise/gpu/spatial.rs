@@ -1,6 +1,6 @@
-use super::{FrameGeometry, check_channels};
+use super::FrameGeometry;
 use crate::gpu::shader_index::{NLM_NOISE_PARTIAL, NLM_NOISE_REDUCE};
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 use crate::noise::{IMMERKAER_BLOCK_X, IMMERKAER_BLOCK_Y, IMMERKAER_LANES, NOISE_BLOCK_1D};
 
 const _: () = assert!(

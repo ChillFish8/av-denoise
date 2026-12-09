@@ -1,6 +1,6 @@
 use super::{BLOCK_1D, MAX_GRID_1D, SampleFormat};
 use crate::gpu::shader_index::{COPY_WORDS, EGRESS_F32, EGRESS_WORDS, INGEST_F32, INGEST_WORDS};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// Where an ingest writes, as a slot of an interleaved ring.
 pub struct GpuIngestTarget<'a> {
@@ -34,18 +34,6 @@ fn grid(threads: u32) -> (u32, u32) {
     let groups = threads.div_ceil(BLOCK_1D).clamp(1, MAX_GRID_1D);
     let total_threads = groups * BLOCK_1D;
     (groups, total_threads)
-}
-
-/// Fails unless `channels` is one or two, the only counts the I/O kernels handle.
-fn check_channels(kernel: &KernelEntry, channels: u32) -> Result<(), GpuError> {
-    if (1..=2).contains(&channels) {
-        return Ok(());
-    }
-
-    Err(GpuError::ChannelCount {
-        name: kernel.name,
-        channels,
-    })
 }
 
 /// Queues the ingest of `planes` into one ring slot.

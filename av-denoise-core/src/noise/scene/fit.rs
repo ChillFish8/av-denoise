@@ -4,7 +4,7 @@ use super::nnls::NormalEquations;
 pub(crate) const SCENE_MIN_CELLS: usize = 2048;
 
 /// The luma knots of the hat functions, in 8-bit codes.
-const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
+pub(super) const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
 
 /// The design columns of the largest colour group set, 5 luma hats, 2 saturation and 2 hue terms.
 const MAX_COLUMNS: usize = 9;
@@ -79,7 +79,7 @@ const RSS_FLOOR: f64 = 1.0e-9;
 const CHROMA_CENTRE: f32 = 128.0;
 
 /// The Cb and Cr distance from grey that reads as full saturation.
-const CHROMA_RANGE: f32 = 112.0;
+pub(super) const CHROMA_RANGE: f32 = 112.0;
 
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]

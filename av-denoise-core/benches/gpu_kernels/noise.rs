@@ -1,25 +1,92 @@
-use av_denoise_core::bench_api::IMMERKAER_LANES;
 use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
-use av_denoise_core::bench_api::noise_gpu::{FrameGeometry, run_noise_estimate};
+use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
+use av_denoise_core::bench_api::noise_gpu::{
+    FrameGeometry,
+    run_cell_colour,
+    run_map_predict,
+    run_noise_estimate,
+    zero_temporal_stats_on_cut,
+};
+use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
+use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 
 use super::{compare, print_setup_error};
+use crate::kernels::grain_autocov::GrainAutocovBench;
 use crate::kernels::noise_partial::NoisePartialBench;
-use crate::kernels::{BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, make_synthetic_frame};
+use crate::kernels::scene_map::{
+    SceneColourBench,
+    ScenePredictBench,
+    cell_count,
+    full_coefficients,
+    synthetic_means,
+    synthetic_reading_codes,
+};
+use crate::kernels::temporal_stats_cut_gate::{
+    CUT_WORD,
+    PAIR_STATS_WORDS,
+    TemporalStatsCutGateBench,
+    TemporalStatsCutGateInput,
+    records_len,
+};
+use crate::kernels::{BLOCK_1D, BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
 
 /// The channel count of the chroma frame `NoisePartialBench` measures.
 const CHROMA_CHANNELS: u32 = 2;
 
+/// The 1080p frame every scene row reads.
+const FRAME: FrameGeometry = FrameGeometry {
+    width: WIDTH,
+    height: HEIGHT,
+};
+
 pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
-    let bench = NoisePartialBench {
+    let partial_bench = NoisePartialBench {
         client: cubecl.clone(),
     };
+    let launch = noise_estimate_launch(gpu);
+    compare_or_report(cubecl, &partial_bench, gpu, launch);
+
+    let cut_gate_bench = CutGateBench {
+        client: cubecl.clone(),
+    };
+    let launch = cut_gate_launch(gpu);
+    compare_or_report(cubecl, &cut_gate_bench, gpu, launch);
+
+    let grain_bench = GrainAutocovBench {
+        client: cubecl.clone(),
+    };
+    let launch = grain_autocov_launch(gpu);
+    compare_or_report(cubecl, &grain_bench, gpu, launch);
+
+    let colour_bench = SceneColourBench {
+        client: cubecl.clone(),
+    };
+    let launch = cell_colour_launch(gpu);
+    compare_or_report(cubecl, &colour_bench, gpu, launch);
+
+    let predict_bench = ScenePredictBench {
+        client: cubecl.clone(),
+    };
+    let launch = map_predict_launch(gpu);
+    compare_or_report(cubecl, &predict_bench, gpu, launch);
+}
+
+/// Compares `bench` with `launch`, or prints why `launch` could not be set up.
+fn compare_or_report<B>(
+    cubecl: &Client,
+    bench: &B,
+    gpu: &GpuClient,
+    launch: Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError>,
+) where
+    B: Benchmark + Sync,
+    B::Input: Send,
+{
     let name = bench.name();
 
-    let launch = noise_estimate_launch(gpu);
     match launch {
-        Ok(launch) => compare(&name, cubecl, &bench, gpu, launch),
+        Ok(launch) => compare(&name, cubecl, bench, gpu, launch),
         Err(error) => print_setup_error(&name, error),
     }
 }
@@ -33,10 +100,6 @@ fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Resul
     let partials = gpu.alloc(partials_bytes)?;
     let results_bytes = u64::from(IMMERKAER_LANES) * 4;
     let results = gpu.alloc(results_bytes)?;
-    let geometry = FrameGeometry {
-        width: WIDTH,
-        height: HEIGHT,
-    };
 
     let launch = move |gpu: &GpuClient| {
         run_noise_estimate(
@@ -44,11 +107,117 @@ fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Resul
             &input,
             partials.whole(),
             results.whole(),
-            geometry,
+            FRAME,
             CHROMA_CHANNELS,
             0,
         )
     };
+
+    Ok(launch)
+}
+
+/// The cut gate over the records `TemporalStatsCutGateBench` zeroes, with the production grid.
+///
+/// Production caps the grid at [MAX_GRID_1D], so the slot takes a single pass as it does on
+/// rust-gpu.
+struct CutGateBench {
+    client: Client,
+}
+
+impl CutGateBench {
+    fn inner(&self) -> TemporalStatsCutGateBench {
+        TemporalStatsCutGateBench {
+            client: self.client.clone(),
+        }
+    }
+}
+
+impl Benchmark for CutGateBench {
+    type Input = TemporalStatsCutGateInput;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let inner = self.inner();
+        inner.prepare()
+    }
+
+    fn execute(&self, args: Self::Input) -> Result<(), String> {
+        let records_len = records_len();
+        let grid = records_len.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
+        let total_threads = grid * BLOCK_1D;
+
+        unsafe {
+            let records = BufferArg::from_raw_parts(args.records.clone(), records_len as usize);
+            let pair_stats = BufferArg::from_raw_parts(args.pair_stats.clone(), PAIR_STATS_WORDS as usize);
+
+            nlm_temporal_stats_zero_on_cut::launch_unchecked(
+                &self.client,
+                CubeCount::new_1d(grid),
+                CubeDim::new_1d(BLOCK_1D),
+                records,
+                pair_stats,
+                CUT_WORD,
+                records_len,
+                total_threads,
+            );
+        }
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        "temporal_stats_zero_on_cut_1080p_luma".to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// A `zero_temporal_stats_on_cut` launch over the records `CutGateBench` zeroes, with a cut.
+fn cut_gate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let records_bytes = u64::from(records_len()) * 4;
+    let records = gpu.alloc(records_bytes)?;
+    let mut pair_stats = [0_u32; PAIR_STATS_WORDS as usize];
+    pair_stats[CUT_WORD as usize] = 1;
+    let flags = gpu.upload(&pair_stats)?;
+
+    let launch = move |gpu: &GpuClient| zero_temporal_stats_on_cut(gpu, records.whole(), &flags, CUT_WORD);
+
+    Ok(launch)
+}
+
+/// A grain autocovariance launch on the buffers `GrainAutocovBench` reads.
+fn grain_autocov_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let autocov = GpuGrainAutocov::new(gpu)?;
+
+    let launch = move |gpu: &GpuClient| autocov.queue(gpu, 0);
+
+    Ok(launch)
+}
+
+/// A `run_cell_colour` launch on the 1080p means and readings `SceneColourBench` reads.
+fn cell_colour_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let means_values = synthetic_means();
+    let means = gpu.upload(&means_values)?;
+    let reading_codes = synthetic_reading_codes();
+    let readings = gpu.upload(&reading_codes)?;
+
+    let launch = move |gpu: &GpuClient| run_cell_colour(gpu, &means, &readings, FRAME);
+
+    Ok(launch)
+}
+
+/// A `run_map_predict` launch on the 1080p readings and fit `ScenePredictBench` reads.
+fn map_predict_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let reading_codes = synthetic_reading_codes();
+    let readings = gpu.upload(&reading_codes)?;
+    let coefficient_values = full_coefficients();
+    let coefficients = gpu.upload(&coefficient_values)?;
+    let map_bytes = u64::from(cell_count()) * 4;
+    let map = gpu.alloc(map_bytes)?;
+
+    let launch = move |gpu: &GpuClient| run_map_predict(gpu, &readings, &coefficients, &map, FRAME);
 
     Ok(launch)
 }

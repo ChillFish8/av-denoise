@@ -1,5 +1,7 @@
 pub(crate) mod cells;
 pub(crate) mod fit;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 pub(crate) mod kernels;
 mod map;
 mod nnls;

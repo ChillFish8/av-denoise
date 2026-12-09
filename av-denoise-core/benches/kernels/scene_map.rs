@@ -33,7 +33,7 @@ fn cells() -> (u32, u32) {
     (cells_x, cells_y)
 }
 
-fn cell_count() -> u32 {
+pub fn cell_count() -> u32 {
     let (cells_x, cells_y) = cells();
 
     cells_x * cells_y
@@ -57,17 +57,28 @@ fn means_len() -> usize {
 }
 
 /// Cell readings of a 1080p frame, every field a code between 0 and 255.
-fn synthetic_readings(client: &Client) -> Handle {
+pub fn synthetic_reading_codes() -> Vec<f32> {
     let cell_columns = cell_count() * CELL_FIELDS;
     let values = make_synthetic_frame(cell_columns, 1, 1);
-    let codes: Vec<f32> = values.iter().map(|value| value * 255.0).collect();
+
+    values.iter().map(|value| value * 255.0).collect()
+}
+
+fn synthetic_readings(client: &Client) -> Handle {
+    let codes = synthetic_reading_codes();
     let bytes = f32::as_bytes(&codes);
 
     client.create_from_slice(bytes)
 }
 
+/// Block means of a 1080p frame.
+pub fn synthetic_means() -> Vec<f32> {
+    let (blocks_x, blocks_y) = blocks();
+    make_synthetic_frame(blocks_x * COLOUR_MEAN_FIELDS, blocks_y, 1)
+}
+
 /// The coefficients of a fit that keeps every colour group.
-fn full_coefficients() -> Vec<f32> {
+pub fn full_coefficients() -> Vec<f32> {
     let mut words = vec![0.0f32; COEFF_WORDS as usize];
     words[COEFF_LUMA as usize] = 1.0;
     words[COEFF_SATURATION as usize] = 1.0;
@@ -162,8 +173,7 @@ impl Benchmark for SceneColourBench {
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
-        let (blocks_x, blocks_y) = blocks();
-        let means = make_synthetic_frame(blocks_x * COLOUR_MEAN_FIELDS, blocks_y, 1);
+        let means = synthetic_means();
         let means_bytes = f32::as_bytes(&means);
 
         SceneColourInput {

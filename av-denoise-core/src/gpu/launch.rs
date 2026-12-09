@@ -72,6 +72,18 @@ pub(crate) struct BoundRange<'a, B> {
     pub whole: bool,
 }
 
+/// Fails unless `channels` is one or two, the only counts the interleaved kernels handle.
+pub(crate) fn check_channels(kernel: &KernelEntry, channels: u32) -> Result<(), GpuError> {
+    if (1..=2).contains(&channels) {
+        return Ok(());
+    }
+
+    Err(GpuError::ChannelCount {
+        name: kernel.name,
+        channels,
+    })
+}
+
 /// Fails when a kernel's push constants do not fit the device's push constant space.
 pub(crate) fn check_push_size(
     name: &'static str,

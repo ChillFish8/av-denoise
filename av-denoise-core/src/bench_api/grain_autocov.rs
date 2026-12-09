@@ -1,6 +1,12 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::gpu::grain_autocov::launch_grain_autocov as launch_gpu_grain_autocov;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::gpu::history::GpuReadingHistory;
 use crate::noise::{
     DerivedValues,
     GRAIN_AUTOCOV_WORDS,
@@ -69,5 +75,47 @@ impl GrainAutocov {
             &self.table,
             frame,
         );
+    }
+}
+
+/// The rust-gpu buffers one grain autocovariance launch reads and writes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct GpuGrainAutocov {
+    history: GpuReadingHistory,
+    derived: GpuBuffer,
+    weights: GpuBuffer,
+    table: GpuBuffer,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl GpuGrainAutocov {
+    /// A zeroed reading history and the default derived values, as [GrainAutocov::new] holds.
+    pub fn new(client: &GpuClient) -> Result<Self, GpuError> {
+        let history = GpuReadingHistory::new(client, BENCH_RING_RADIUS)?;
+        let derived_words = DerivedValues::default().to_words();
+        let derived = client.upload(&derived_words)?;
+        let lag_weights = grain_lag_weights();
+        let weights = client.upload(&lag_weights)?;
+        let table_words = [0.0_f32; GRAIN_AUTOCOV_WORDS as usize];
+        let table = client.upload(&table_words)?;
+
+        Ok(Self {
+            history,
+            derived,
+            weights,
+            table,
+        })
+    }
+
+    /// Queues the table of stream frame `frame`.
+    pub fn queue(&self, client: &GpuClient, frame: u32) -> Result<(), GpuError> {
+        launch_gpu_grain_autocov(
+            client,
+            &self.history,
+            &self.derived,
+            &self.weights,
+            &self.table,
+            frame,
+        )
     }
 }
