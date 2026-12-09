@@ -23,6 +23,13 @@ pub mod gpu_io {
     pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions};
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod noise_gpu {
+    pub use crate::gpu::BufferRange;
+    pub use crate::noise::gpu::FrameGeometry;
+    pub use crate::noise::gpu::spatial::run_noise_estimate;
+}
+
 pub mod harness {
     pub use crate::nl4d::harness::*;
 }

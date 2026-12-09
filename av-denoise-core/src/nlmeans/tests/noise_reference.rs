@@ -11,7 +11,7 @@ use crate::noise::{
 
 /// The single-thread reduction the production kernel must reproduce.
 #[cube(launch_unchecked)]
-pub(super) fn reference_noise_partial<N: Size>(
+pub(crate) fn reference_noise_partial<N: Size>(
     input: &[Vector<f32, N>],
     partials: &mut [f32],
     frame: u32,
@@ -77,7 +77,7 @@ pub(super) fn reference_noise_partial<N: Size>(
 
 /// The single-thread reduction the production kernel must reproduce.
 #[cube(launch_unchecked)]
-pub(super) fn reference_noise_reduce(
+pub(crate) fn reference_noise_reduce(
     partials: &[f32],
     results: &mut [f32],
     slot: u32,

@@ -17,7 +17,7 @@ pub(crate) mod models;
 mod motion_compensation;
 mod noise;
 mod noise_equivalence;
-mod noise_reference;
+pub(crate) mod noise_reference;
 mod options;
 mod params;
 mod pass_window;

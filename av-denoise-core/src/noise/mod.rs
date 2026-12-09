@@ -3,6 +3,8 @@ mod correlation;
 mod derived;
 mod estimator;
 mod fold;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 mod grain_autocov;
 mod history;
 pub(crate) mod kernels;

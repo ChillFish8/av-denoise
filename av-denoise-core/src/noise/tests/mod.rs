@@ -6,6 +6,8 @@ mod fold;
 mod fold_frames;
 pub(crate) mod fold_reference;
 pub(crate) mod frames;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 mod grain_autocov;
 mod records;
 mod sample;

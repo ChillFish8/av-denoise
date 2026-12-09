@@ -1,4 +1,5 @@
 mod io;
+mod noise;
 
 use std::time::Duration;
 
@@ -276,4 +277,5 @@ pub fn run() {
     print_header();
 
     io::run_all(&cubecl, &gpu);
+    noise::run_all(&cubecl, &gpu);
 }

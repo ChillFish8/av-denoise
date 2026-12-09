@@ -194,15 +194,19 @@ pub(crate) fn plane_sum(value: f32) -> f32 {
     subgroup_f_add(value)
 }
 
-/// Reads `slice[index]` without a bounds check. The caller guarantees `index` is in range.
+/// Reads `slice[index]` from a slice or an array without a bounds check.
+///
+/// The caller guarantees `index` is in range.
 #[inline(always)]
-pub(crate) fn read_unchecked<T: Copy>(slice: &[T], index: u32) -> T {
+pub(crate) fn read_unchecked<T: Copy, S: IndexUnchecked<T> + ?Sized>(slice: &S, index: u32) -> T {
     unsafe { *slice.index_unchecked(index as usize) }
 }
 
-/// Writes `slice[index]` without a bounds check. The caller guarantees `index` is in range.
+/// Writes `slice[index]` in a slice or an array without a bounds check.
+///
+/// The caller guarantees `index` is in range.
 #[inline(always)]
-pub(crate) fn write_unchecked<T>(slice: &mut [T], index: u32, value: T) {
+pub(crate) fn write_unchecked<T, S: IndexUnchecked<T> + ?Sized>(slice: &mut S, index: u32, value: T) {
     unsafe {
         *slice.index_unchecked_mut(index as usize) = value;
     }

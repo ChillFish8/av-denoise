@@ -7,4 +7,5 @@ mod helpers;
 mod sized;
 
 pub mod engine;
+pub mod noise;
 pub mod tests;
