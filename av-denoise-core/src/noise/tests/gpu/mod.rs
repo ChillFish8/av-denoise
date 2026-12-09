@@ -2,12 +2,14 @@ mod grain_autocov;
 mod history;
 mod ring;
 mod spatial;
+mod temporal;
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use crate::gpu::GpuApi;
+use crate::engine::align::StorageAlign;
 use crate::gpu::parity::{assert_bits_eq, assert_within, is_bit_exact};
+use crate::gpu::{GpuApi, GpuClient};
 use crate::noise::gpu::FrameGeometry;
 
 /// Width and height of each noise parity case.
@@ -67,6 +69,12 @@ impl NoiseParityCase {
             })
             .collect()
     }
+}
+
+/// The device's own storage alignment, which pads ring slots as little as possible.
+pub(crate) fn device_align(client: &GpuClient) -> StorageAlign {
+    let alignment = client.properties().storage_offset_alignment;
+    StorageAlign::new(alignment)
 }
 
 pub(crate) fn cubecl_client() -> Client {

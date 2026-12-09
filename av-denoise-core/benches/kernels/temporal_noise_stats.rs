@@ -1,4 +1,4 @@
-use av_denoise_core::bench_api::noise_kernels::nlm_temporal_noise_stats;
+use av_denoise_core::bench_api::noise_kernels::{nlm_temporal_noise_stats, temporal_stats_record_len};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -8,7 +8,7 @@ use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channel
 /// Matches `noise::TEMPORAL_NOISE_BLOCK`.
 const TEMPORAL_BLOCK: u32 = 16;
 /// The motion grid step of every row.
-const MOTION_STEP: u32 = 8;
+pub const MOTION_STEP: u32 = 8;
 /// The whole-pixel vector every motion block holds.
 const MOTION_VECTOR: [i32; 2] = [3, -2];
 
@@ -33,7 +33,7 @@ fn blocks() -> (u32, u32) {
     (WIDTH.div_ceil(TEMPORAL_BLOCK), HEIGHT.div_ceil(TEMPORAL_BLOCK))
 }
 
-fn motion_blocks() -> (u32, u32) {
+pub fn motion_blocks() -> (u32, u32) {
     (WIDTH.div_ceil(MOTION_STEP), HEIGHT.div_ceil(MOTION_STEP))
 }
 
@@ -43,9 +43,27 @@ fn mv_len() -> usize {
 }
 
 /// The stats buffer length, one `noise::temporal_stats_record_len` record per block.
-fn stats_len(channels: u32) -> usize {
+pub fn stats_len(channels: u32) -> usize {
     let (blocks_x, blocks_y) = blocks();
-    (blocks_x * blocks_y * (3 * channels + 2)) as usize
+    let record_len = temporal_stats_record_len(channels);
+    (blocks_x * blocks_y * record_len) as usize
+}
+
+/// Every motion block's vector, [MOTION_VECTOR] repeated.
+pub fn motion_vectors() -> Vec<i32> {
+    let block_count = mv_len() / 2;
+    MOTION_VECTOR.repeat(block_count)
+}
+
+/// Two ring slots. The second is the first read along the motion vector plus a small offset, so
+/// a block following its vector sees a near-constant residual and the zero vector does not.
+pub fn stats_ring(channels: u32) -> Vec<f32> {
+    let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
+    let shifted = shifted_slot(&frame, channels);
+    let mut ring = frame;
+    ring.extend(shifted);
+
+    ring
 }
 
 /// The slot whose pixel `(x, y)` is the frame's pixel `(x, y) + MOTION_VECTOR` plus 0.01.
@@ -71,7 +89,7 @@ fn shifted_slot(frame: &[f32], channels: u32) -> Vec<f32> {
 }
 
 impl TemporalNoiseStatsBench {
-    fn channels(&self) -> u32 {
+    pub fn channels(&self) -> u32 {
         if self.chroma { 2 } else { 1 }
     }
 }
@@ -81,22 +99,15 @@ impl Benchmark for TemporalNoiseStatsBench {
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
-        // Two ring slots. The second is the first read along the motion vector plus a small offset,
-        // so a block following its vector sees a near-constant residual and the zero vector does not.
         let channels = self.channels();
-        let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
-        let shifted = shifted_slot(&frame, channels);
-        let mut ring = frame;
-        ring.extend(shifted);
+        let ring = stats_ring(channels);
 
         let ring_bytes = f32::as_bytes(&ring);
         let input = self.client.create_from_slice(ring_bytes);
         let total_stats = stats_len(channels);
         let stats = self.client.empty(total_stats * size_of::<f32>());
 
-        let total_mv = mv_len();
-        let block_count = total_mv / 2;
-        let vectors = MOTION_VECTOR.repeat(block_count);
+        let vectors = motion_vectors();
         let vector_bytes = i32::as_bytes(&vectors);
         let mv_field = self.client.create_from_slice(vector_bytes);
 

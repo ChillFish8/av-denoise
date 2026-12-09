@@ -1,5 +1,4 @@
 use cubecl::prelude::*;
-use cubecl::server::Handle;
 
 use crate::engine::align::StorageAlign;
 use crate::noise::stats::lower_quartile;
@@ -48,11 +47,11 @@ fn lower_quartile_single_element_returns_it() {
 }
 
 /// A whole-pixel motion grid in the per-neighbour layout a pass's `mv_field` holds.
-struct MotionGrid {
-    vectors: Vec<i32>,
-    step: u32,
-    blocks_x: u32,
-    blocks_y: u32,
+pub(crate) struct MotionGrid {
+    pub(crate) vectors: Vec<i32>,
+    pub(crate) step: u32,
+    pub(crate) blocks_x: u32,
+    pub(crate) blocks_y: u32,
 }
 
 impl MotionGrid {
@@ -82,15 +81,15 @@ impl MotionGrid {
 }
 
 /// A vector far outside any test frame, which zeroes every block that reads it.
-const DECOY_VECTOR: [i32; 2] = [1000, 1000];
+pub(crate) const DECOY_VECTOR: [i32; 2] = [1000, 1000];
 
 /// Two frames packed as `pixels * channels`, `previous` in ring slot 0 and `new` in slot 1.
-struct StatsFrames {
-    width: u32,
-    height: u32,
-    channels: u32,
-    previous: Vec<f32>,
-    new: Vec<f32>,
+pub(crate) struct StatsFrames {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) channels: u32,
+    pub(crate) previous: Vec<f32>,
+    pub(crate) new: Vec<f32>,
 }
 
 impl StatsFrames {
@@ -113,33 +112,43 @@ impl StatsFrames {
     }
 }
 
-/// A motion grid uploaded behind a slice of [DECOY_VECTOR]s, so a launch that ignores `mv_offset`
+/// A motion grid laid out behind a slice of [DECOY_VECTOR]s, so a launch that ignores `mv_offset`
 /// zeroes every record.
-struct UploadedField {
-    handle: Handle,
-    len: usize,
-    offset: u32,
+pub(crate) struct DecoyField {
+    pub(crate) vectors: Vec<i32>,
+    pub(crate) offset: u32,
+    pub(crate) step: u32,
+    pub(crate) blocks_x: u32,
+    pub(crate) blocks_y: u32,
 }
 
-fn upload_behind_decoys(client: &Client, grid: &MotionGrid) -> UploadedField {
-    let block_count = grid.vectors.len() / 2;
-    let mut field = DECOY_VECTOR.repeat(block_count);
-    let offset = field.len() as u32;
-    field.extend_from_slice(&grid.vectors);
+impl DecoyField {
+    /// Lays out `motion`, or a grid of zero vectors over the noise blocks of `frames` without one.
+    pub(crate) fn new(frames: &StatsFrames, motion: Option<&MotionGrid>) -> DecoyField {
+        let still = MotionGrid::uniform(frames.width, frames.height, TEMPORAL_NOISE_BLOCK, [0, 0]);
+        let grid = motion.unwrap_or(&still);
 
-    let field_bytes = i32::as_bytes(&field);
-    let handle = client.create_from_slice(field_bytes);
+        let block_count = grid.vectors.len() / 2;
+        let mut vectors = DECOY_VECTOR.repeat(block_count);
+        let offset = vectors.len() as u32;
+        vectors.extend_from_slice(&grid.vectors);
 
-    UploadedField {
-        handle,
-        len: field.len(),
-        offset,
+        DecoyField {
+            vectors,
+            offset,
+            step: grid.step,
+            blocks_x: grid.blocks_x,
+            blocks_y: grid.blocks_y,
+        }
     }
 }
 
-/// Runs the stats kernel on `frames` and reads slot 1's records back.
+/// Runs the stats kernel on two frames and returns slot 1's records.
 ///
-/// Without a `motion` grid the kernel follows a field of zero vectors, which holds the frames still.
+/// Without a motion grid the kernel follows a field of zero vectors, which holds the frames still.
+pub(crate) type StatsRunner = fn(&StatsFrames, Option<&MotionGrid>) -> Vec<f32>;
+
+/// Runs the CubeCL stats kernel on `frames` and reads slot 1's records back.
 fn run_stats(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
     let client = test_client();
     let frame_count = 2u32;
@@ -154,16 +163,16 @@ fn run_stats(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
     let stats_fill = vec![-7.0f32; stats_bytes / size_of::<f32>()];
     let stats_buf = upload(&client, &stats_fill);
 
-    let still = MotionGrid::uniform(frames.width, frames.height, TEMPORAL_NOISE_BLOCK, [0, 0]);
-    let grid = motion.unwrap_or(&still);
-    let field = upload_behind_decoys(&client, grid);
+    let field = DecoyField::new(frames, motion);
+    let field_bytes = i32::as_bytes(&field.vectors);
+    let field_handle = client.create_from_slice(field_bytes);
     let stats_motion = StatsMotion {
-        mv_field: &field.handle,
-        mv_len: field.len,
+        mv_field: &field_handle,
+        mv_len: field.vectors.len(),
         mv_offset: field.offset,
-        step: grid.step,
-        blocks_x: grid.blocks_x,
-        blocks_y: grid.blocks_y,
+        step: field.step,
+        blocks_x: field.blocks_x,
+        blocks_y: field.blocks_y,
     };
 
     let ctx = TemporalStatsCtx {
@@ -312,6 +321,50 @@ fn host_gain(frames: &StatsFrames, block_x: u32, block_y: u32, vector: [i32; 2])
 
 #[test]
 fn compensated_stats_cancel_a_known_pan() {
+    check_compensated_stats_cancel_a_known_pan(run_stats);
+}
+
+#[test]
+fn a_zero_field_reads_the_plain_frame_difference() {
+    check_a_zero_field_reads_the_plain_frame_difference(run_stats);
+}
+
+#[test]
+fn off_frame_displacement_zeroes_the_record() {
+    check_off_frame_displacement_zeroes_the_record(run_stats);
+}
+
+#[test]
+fn texture_lane_reads_mean_cell_energy() {
+    check_texture_lane_reads_mean_cell_energy(run_stats);
+}
+
+#[test]
+fn each_channel_texture_lane_reads_its_own_cell_energy() {
+    check_each_channel_texture_lane_reads_its_own_cell_energy(run_stats);
+}
+
+#[test]
+fn moved_lane_flags_non_zero_vectors() {
+    check_moved_lane_flags_non_zero_vectors(run_stats);
+}
+
+#[test]
+fn covering_block_rule_picks_the_origin_block() {
+    check_covering_block_rule_picks_the_origin_block(run_stats);
+}
+
+#[test]
+fn noise_fitted_vector_keeps_the_zero_vector_residual() {
+    check_noise_fitted_vector_keeps_the_zero_vector_residual(run_stats);
+}
+
+#[test]
+fn gain_limit_splits_blocks_either_side_of_it() {
+    check_gain_limit_splits_blocks_either_side_of_it(run_stats);
+}
+
+pub(crate) fn check_compensated_stats_cancel_a_known_pan(run: StatsRunner) {
     let (width, height) = (128u32, 96u32);
     let sigma = 2.0 / 255.0;
 
@@ -327,8 +380,8 @@ fn compensated_stats_cancel_a_known_pan() {
     };
 
     let grid = MotionGrid::uniform(width, height, 8, [3, -2]);
-    let compensated = run_stats(&frames, Some(&grid));
-    let raw = run_stats(&frames, None);
+    let compensated = run(&frames, Some(&grid));
+    let raw = run(&frames, None);
 
     let compensated_sigma = median_of(block_sigmas(&frames, &compensated));
     let raw_sigma = median_of(block_sigmas(&frames, &raw));
@@ -344,8 +397,7 @@ fn compensated_stats_cancel_a_known_pan() {
     );
 }
 
-#[test]
-fn a_zero_field_reads_the_plain_frame_difference() {
+pub(crate) fn check_a_zero_field_reads_the_plain_frame_difference(run: StatsRunner) {
     let (width, height) = (45u32, 29u32);
 
     for channels in [1u32, 2] {
@@ -362,7 +414,7 @@ fn a_zero_field_reads_the_plain_frame_difference() {
         let sum_d2_lane = channels as usize;
         let moved_lane = 2 * channels as usize + BLOCK_MOVED_LANE as usize;
 
-        let records = run_stats(&frames, None);
+        let records = run(&frames, None);
 
         for block_y in 0..blocks_y {
             for block_x in 0..blocks_x {
@@ -382,8 +434,7 @@ fn a_zero_field_reads_the_plain_frame_difference() {
     }
 }
 
-#[test]
-fn off_frame_displacement_zeroes_the_record() {
+pub(crate) fn check_off_frame_displacement_zeroes_the_record(run: StatsRunner) {
     let (width, height) = (96u32, 48u32);
 
     // `new(x, y)` matches `previous(x + 20, y)`, so every block follows the vector.
@@ -397,7 +448,7 @@ fn off_frame_displacement_zeroes_the_record() {
     let grid = MotionGrid::uniform(width, height, 8, [20, 0]);
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
 
-    let records = run_stats(&frames, Some(&grid));
+    let records = run(&frames, Some(&grid));
 
     for block_y in 0..blocks_y {
         for block_x in 0..blocks_x {
@@ -409,8 +460,7 @@ fn off_frame_displacement_zeroes_the_record() {
     }
 }
 
-#[test]
-fn texture_lane_reads_mean_cell_energy() {
+pub(crate) fn check_texture_lane_reads_mean_cell_energy(run: StatsRunner) {
     // The last block column is 8 pixels wide, so it holds 2 by 4 full cells and 10 pairs.
     let (width, height) = (56u32, 32u32);
     let slope = 3.0f32 / 1024.0;
@@ -432,7 +482,7 @@ fn texture_lane_reads_mean_cell_energy() {
     let ragged_expected = 4.0 * cell_step * cell_step / 10.0;
     let texture_lane = 2 + BLOCK_TEXTURE_LANE as usize;
 
-    let records = run_stats(&frames, None);
+    let records = run(&frames, None);
 
     for block_y in 0..blocks_y {
         for block_x in 0..blocks_x {
@@ -449,8 +499,7 @@ fn texture_lane_reads_mean_cell_energy() {
     }
 }
 
-#[test]
-fn each_channel_texture_lane_reads_its_own_cell_energy() {
+pub(crate) fn check_each_channel_texture_lane_reads_its_own_cell_energy(run: StatsRunner) {
     // Channel 0 ramps across and channel 1 ramps down, so each channel's texture has its own value.
     let (width, height) = (56u32, 32u32);
     let across_slope = 3.0f32 / 1024.0;
@@ -486,7 +535,7 @@ fn each_channel_texture_lane_reads_its_own_cell_energy() {
     let still = MotionGrid::from_fn(width, height, TEMPORAL_NOISE_BLOCK, |_, _| [0, 0]);
 
     for motion in [None, Some(&still)] {
-        let records = run_stats(&frames, motion);
+        let records = run(&frames, motion);
 
         for block_y in 0..blocks_y {
             for block_x in 0..blocks_x {
@@ -510,8 +559,7 @@ fn each_channel_texture_lane_reads_its_own_cell_energy() {
     }
 }
 
-#[test]
-fn moved_lane_flags_non_zero_vectors() {
+pub(crate) fn check_moved_lane_flags_non_zero_vectors(run: StatsRunner) {
     // Five block columns leave the rightmost one even, so no shifted block leaves the frame.
     // `new(x, y)` matches `previous(x + 1, y)`, so every odd column follows its vector.
     let (width, height) = (80u32, 32u32);
@@ -527,7 +575,7 @@ fn moved_lane_flags_non_zero_vectors() {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     let moved_lane = 2 + BLOCK_MOVED_LANE as usize;
 
-    let records = run_stats(&frames, Some(&grid));
+    let records = run(&frames, Some(&grid));
 
     for block_y in 0..blocks_y {
         for block_x in 0..blocks_x {
@@ -538,10 +586,9 @@ fn moved_lane_flags_non_zero_vectors() {
     }
 }
 
-#[test]
-fn covering_block_rule_picks_the_origin_block() {
+pub(crate) fn check_covering_block_rule_picks_the_origin_block(run: StatsRunner) {
     for step in [4u32, 8, 32] {
-        assert_covering_block_rule(step);
+        assert_covering_block_rule(step, run);
     }
 }
 
@@ -549,7 +596,7 @@ fn covering_block_rule_picks_the_origin_block() {
 /// motion block holds the decoy.
 ///
 /// At step 32 each motion block covers some noise block's origin, so no decoy fits.
-fn assert_covering_block_rule(step: u32) {
+fn assert_covering_block_rule(step: u32, run: StatsRunner) {
     let (width, height) = (64u32, 64u32);
     let motion_blocks_x = width.div_ceil(step);
     let motion_blocks_y = height.div_ceil(step);
@@ -598,7 +645,7 @@ fn assert_covering_block_rule(step: u32) {
     };
     let grid = MotionGrid::from_fn(width, height, step, vector_at);
 
-    let records = run_stats(&frames, Some(&grid));
+    let records = run(&frames, Some(&grid));
 
     for block_y in 0..blocks_y {
         for block_x in 0..blocks_x {
@@ -647,8 +694,7 @@ fn plant_block_matches(frames: &mut StatsFrames, vector_at: impl Fn(u32, u32) ->
 /// On independent noise a forced vector explains nothing, so most blocks keep the zero-vector
 /// residual. A block whose gain still falls to the limit by chance follows the vector, as the host
 /// rule says.
-#[test]
-fn noise_fitted_vector_keeps_the_zero_vector_residual() {
+pub(crate) fn check_noise_fitted_vector_keeps_the_zero_vector_residual(run: StatsRunner) {
     let (width, height) = (64u32, 48u32);
     let sigma = 2.0 / 255.0;
     let clean = vec![0.5f32; (width * height) as usize];
@@ -664,8 +710,8 @@ fn noise_fitted_vector_keeps_the_zero_vector_residual() {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     let moved_lane = 2 + BLOCK_MOVED_LANE as usize;
 
-    let compensated = run_stats(&frames, Some(&grid));
-    let raw = run_stats(&frames, None);
+    let compensated = run(&frames, Some(&grid));
+    let raw = run(&frames, None);
 
     let mut kept = 0;
     for block_y in 0..blocks_y {
@@ -693,5 +739,66 @@ fn noise_fitted_vector_keeps_the_zero_vector_residual() {
     assert!(
         kept * 4 >= blocks * 3,
         "only {kept} of {blocks} blocks kept the zero vector"
+    );
+}
+
+/// `new` is `previous` panned by one pixel plus fresh noise of twice its variance, so the pan's
+/// gain sits near [COMPENSATION_GAIN_MAX] and blocks land on both sides of the limit.
+pub(crate) fn check_gain_limit_splits_blocks_either_side_of_it(run: StatsRunner) {
+    let (width, height) = (128u32, 128u32);
+    let sigma = 0.02;
+    let clean = vec![0.5f32; (width * height) as usize];
+    let previous = noisy_field_over(&clean, width, height, sigma, 41);
+    let panned: Vec<f32> = (0..width * height)
+        .map(|index| {
+            let x = (index % width + 1).min(width - 1);
+            let y = index / width;
+            previous[(y * width + x) as usize]
+        })
+        .collect();
+    let fresh_sigma = sigma * std::f32::consts::SQRT_2;
+    let new = noisy_field_over(&panned, width, height, fresh_sigma, 42);
+    let frames = StatsFrames {
+        width,
+        height,
+        channels: 1,
+        previous,
+        new,
+    };
+    let vector = [1, 0];
+    let grid = MotionGrid::uniform(width, height, TEMPORAL_NOISE_BLOCK, vector);
+    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+    let moved_lane = 2 + BLOCK_MOVED_LANE as usize;
+
+    let records = run(&frames, Some(&grid));
+
+    let mut followed_near = 0;
+    let mut kept_near = 0;
+    for block_y in 0..blocks_y {
+        // The last column's shifted block leaves the frame, which zeroes it whatever its gain.
+        for block_x in 0..blocks_x - 1 {
+            let gain = host_gain(&frames, block_x, block_y, vector).expect("the match stays in the frame");
+            if (gain - COMPENSATION_GAIN_MAX).abs() < 1e-3 {
+                continue;
+            }
+
+            let follows = gain <= COMPENSATION_GAIN_MAX;
+            let record = frames.record(&records, block_x, block_y);
+            let expected_moved = if follows { 1.0 } else { 0.0 };
+            let label = format!("block ({block_x}, {block_y}) gain {gain}");
+            assert_eq!(record[moved_lane], expected_moved, "{label}");
+
+            let near = (gain - COMPENSATION_GAIN_MAX).abs() <= 0.1;
+            if near && follows {
+                followed_near += 1;
+            } else if near {
+                kept_near += 1;
+            }
+        }
+    }
+
+    assert!(
+        followed_near > 0 && kept_near > 0,
+        "{followed_near} followed and {kept_near} kept blocks sit within 0.1 of the limit"
     );
 }

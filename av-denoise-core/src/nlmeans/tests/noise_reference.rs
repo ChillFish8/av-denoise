@@ -116,7 +116,7 @@ pub(crate) fn reference_noise_reduce(
 
 /// The single-thread reduction the production kernel must reproduce.
 #[cube(launch_unchecked)]
-pub(super) fn reference_temporal_noise_stats<N: Size>(
+pub(crate) fn reference_temporal_noise_stats<N: Size>(
     input: &[Vector<f32, N>],
     stats: &mut [f32],
     slot_new: u32,

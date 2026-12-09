@@ -56,7 +56,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xb07d21235c118f98,
+    source_hash: 0xd412a24978e6bf0d,
 };
 
 pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
@@ -90,7 +90,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x7acb38fda6b9185c,
+    source_hash: 0x512042a993b11a63,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -124,7 +124,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x2cef16a8343fb5b5,
+    source_hash: 0xee00031feacb0845,
 };
 
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
@@ -159,6 +159,40 @@ pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0xa3be4945df1595d3,
+};
+
+pub(crate) const NLM_TEMPORAL_NOISE_STATS_C1: KernelEntry = KernelEntry {
+    name: "nlm_temporal_noise_stats_c1",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::stats::nlm_temporal_noise_stats_c1",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_stats_nlm_temporal_noise_stats_c1",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [16, 16, 1],
+    source_hash: 0x59748cc99b30907b,
+};
+
+pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
+    name: "nlm_temporal_noise_stats_c2",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::stats::nlm_temporal_noise_stats_c2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_stats_nlm_temporal_noise_stats_c2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: 3,
+    push_bytes: 12,
+    workgroup: [16, 16, 1],
+    source_hash: 0x08787a1f5efbe63b,
 };
 
 pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {
@@ -260,7 +294,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     bindings: 1,
     push_bytes: 0,
     workgroup: [64, 1, 1],
-    source_hash: 0x59468b1825a8a965,
+    source_hash: 0xfc180d57cc832e25,
 };
 
 pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
@@ -290,6 +324,8 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &INGEST_WORDS,
     &NLM_NOISE_PARTIAL,
     &NLM_NOISE_REDUCE,
+    &NLM_TEMPORAL_NOISE_STATS_C1,
+    &NLM_TEMPORAL_NOISE_STATS_C2,
     &NLM_TEMPORAL_STATS_ZERO,
     &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
     &NOISE_RECORD,

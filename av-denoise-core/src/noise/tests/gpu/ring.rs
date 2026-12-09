@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::{NoiseParityCase, assert_same_bits, cubecl_client, read_cubecl};
+use super::{NoiseParityCase, assert_same_bits, cubecl_client, device_align, read_cubecl};
 use crate::engine::MAX_GRID_1D;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
@@ -60,12 +60,6 @@ fn slot_range<'a>(
     let slot_offset = u64::from(slot) * stride;
 
     stats.range(slot_offset, slot_bytes)
-}
-
-/// The device's own storage alignment, which pads ring slots as little as possible.
-fn device_align(client: &GpuClient) -> StorageAlign {
-    let alignment = client.properties().storage_offset_alignment;
-    StorageAlign::new(alignment)
 }
 
 fn cubecl_zero_slot(

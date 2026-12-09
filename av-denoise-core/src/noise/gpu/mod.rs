@@ -1,6 +1,7 @@
 pub(crate) mod grain_autocov;
 pub(crate) mod history;
 pub(crate) mod spatial;
+pub(crate) mod temporal;
 pub(crate) mod temporal_ring;
 
 /// The size of one frame of an interleaved ring.

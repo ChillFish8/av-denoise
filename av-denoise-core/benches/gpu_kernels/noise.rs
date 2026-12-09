@@ -2,9 +2,12 @@ use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
+    MotionFieldShape,
+    StatsSlots,
     run_cell_colour,
     run_map_predict,
     run_noise_estimate,
+    run_temporal_noise_stats,
     zero_temporal_stats_on_cut,
 };
 use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
@@ -22,6 +25,14 @@ use crate::kernels::scene_map::{
     full_coefficients,
     synthetic_means,
     synthetic_reading_codes,
+};
+use crate::kernels::temporal_noise_stats::{
+    MOTION_STEP,
+    TemporalNoiseStatsBench,
+    motion_blocks,
+    motion_vectors,
+    stats_len,
+    stats_ring,
 };
 use crate::kernels::temporal_stats_cut_gate::{
     CUT_WORD,
@@ -47,6 +58,16 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     };
     let launch = noise_estimate_launch(gpu);
     compare_or_report(cubecl, &partial_bench, gpu, launch);
+
+    for chroma in [false, true] {
+        let stats_bench = TemporalNoiseStatsBench {
+            client: cubecl.clone(),
+            chroma,
+        };
+        let channels = stats_bench.channels();
+        let launch = temporal_stats_launch(gpu, channels);
+        compare_or_report(cubecl, &stats_bench, gpu, launch);
+    }
 
     let cut_gate_bench = CutGateBench {
         client: cubecl.clone(),
@@ -111,6 +132,36 @@ fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Resul
             CHROMA_CHANNELS,
             0,
         )
+    };
+
+    Ok(launch)
+}
+
+/// A compensated `run_temporal_noise_stats` launch on the ring and field `TemporalNoiseStatsBench`
+/// reads.
+fn temporal_stats_launch(
+    gpu: &GpuClient,
+    channels: u32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let ring = stats_ring(channels);
+    let input = gpu.upload(&ring)?;
+    let vectors = motion_vectors();
+    let mv_field = gpu.upload(&vectors)?;
+    let stats_bytes = stats_len(channels) as u64 * 4;
+    let stats = gpu.alloc(stats_bytes)?;
+
+    let (blocks_x, blocks_y) = motion_blocks();
+    let field = MotionFieldShape {
+        offset: 0,
+        step: MOTION_STEP,
+        blocks_x,
+        blocks_y,
+    };
+    let slots = StatsSlots { new: 1, prev: 0 };
+
+    let launch = move |gpu: &GpuClient| {
+        let stats_range = stats.whole();
+        run_temporal_noise_stats(gpu, &input, &mv_field, stats_range, FRAME, channels, field, slots)
     };
 
     Ok(launch)
