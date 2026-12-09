@@ -192,39 +192,6 @@ impl NoiseState {
         state
     }
 
-    /// A state whose slots hold `readings` and the Immerkær abs sums `immerkaer_sums`, one entry per
-    /// slot.
-    pub(crate) fn with_readings_for_test(
-        client: &Client,
-        shape: NoiseShape,
-        settings: NoiseSettings,
-        readings: &[ReadingRecord],
-        immerkaer_sums: &[[f32; RESULTS_PER_SLOT]],
-    ) -> Self {
-        let mut state = Self::new(client, shape, settings, DerivedValues::default());
-        state.set_readings_for_test(readings, immerkaer_sums);
-
-        state
-    }
-
-    /// Replaces every slot's reading and Immerkær abs sums.
-    ///
-    /// The stream state and the derived values are kept.
-    pub(crate) fn set_readings_for_test(
-        &mut self,
-        readings: &[ReadingRecord],
-        immerkaer_sums: &[[f32; RESULTS_PER_SLOT]],
-    ) {
-        let frames = self.shape.frames as usize;
-        let reading_count = readings.len();
-        let sums_count = immerkaer_sums.len();
-        assert_eq!(reading_count, frames, "one reading per slot");
-        assert_eq!(sums_count, frames, "one row of sums per slot");
-
-        let words: Vec<f32> = readings.iter().flat_map(ReadingRecord::to_words).collect();
-        self.set_reading_words_for_test(&words, immerkaer_sums);
-    }
-
     /// Replaces every slot's reading with `words`, slot after slot, and its Immerkær abs sums.
     pub(crate) fn set_reading_words_for_test(
         &mut self,

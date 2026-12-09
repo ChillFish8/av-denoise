@@ -55,20 +55,26 @@ impl NoiseState {
             .read_one(state_handle)
             .map_err(|error| anyhow!("the noise state read back failed: {error:?}"))?;
         let state = f32::from_bytes(&state_bytes);
+        let snapshot = NoiseSnapshot::from_state(state, derived);
 
+        Ok(snapshot)
+    }
+}
+
+impl NoiseSnapshot {
+    /// The snapshot of the stream state words `state` and the derived values `derived`.
+    pub(crate) fn from_state(state: &[f32], derived: DerivedValues) -> Self {
         let rho_valid = state[STATE_RHO_VALID as usize] != 0.0;
         let rho = rho_valid.then_some(state[STATE_RHO as usize]);
 
-        let snapshot = NoiseSnapshot {
+        NoiseSnapshot {
             median: chain(state, STATE_MEDIAN),
             low: chain(state, STATE_LOW),
             low_unboosted: chain(state, STATE_LOW_UNBOOSTED),
             temporal_only: chain(state, STATE_TEMPORAL_ONLY),
             rho,
             derived,
-        };
-
-        Ok(snapshot)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
 use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement};
+use av_denoise_core::bench_api::noise_fold::{GpuWindowFold, HistoryWords};
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
     GpuReadingScratch,
@@ -32,7 +33,16 @@ use cubecl::prelude::*;
 
 use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
-use crate::kernels::noise_gpu::{ColourBench, ReadingBench, SelectBench, SelectStage, luma_sample};
+use crate::kernels::noise_gpu::{
+    ColourBench,
+    FOLD_CHANNELS,
+    FoldBench,
+    FoldStage,
+    ReadingBench,
+    SelectBench,
+    SelectStage,
+    luma_sample,
+};
 use crate::kernels::noise_partial::NoisePartialBench;
 use crate::kernels::noise_spectrum::NoiseSpectrumBench;
 use crate::kernels::scene_map::{
@@ -102,6 +112,9 @@ const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 9] = [
     (ColourStage::Fit, false),
     (ColourStage::Fit, true),
 ];
+
+/// The window fold launches with a row each.
+const BENCHED_FOLD_STAGES: [FoldStage; 2] = [FoldStage::Window, FoldStage::WindowWithTables];
 
 /// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
@@ -186,6 +199,15 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
         };
         let launch = colour_launch(gpu, stage, chroma);
         compare_or_report(cubecl, &colour_bench, gpu, launch);
+    }
+
+    for stage in BENCHED_FOLD_STAGES {
+        let fold_bench = FoldBench {
+            client: cubecl.clone(),
+            stage,
+        };
+        let launch = window_fold_launch(gpu, &fold_bench);
+        compare_or_report(cubecl, &fold_bench, gpu, launch);
     }
 }
 
@@ -536,6 +558,23 @@ fn colour_launch(
     let measurement = GpuColourMeasurement::new(gpu, WIDTH, HEIGHT, chroma)?;
 
     let launch = move |gpu: &GpuClient| measurement.queue_stage(gpu, stage);
+
+    Ok(launch)
+}
+
+/// A window fold over the full window of recorded readings `bench` folds.
+///
+/// The CubeCL reading, its recorded window and one fold run once first, and the rust-gpu history
+/// holds the words that left in the CubeCL history.
+fn window_fold_launch(
+    gpu: &GpuClient,
+    bench: &FoldBench,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let reading = bench.prepare();
+    let history = HistoryWords::read(&bench.client, &reading).expect("the history reads back");
+    let fold = GpuWindowFold::new(gpu, &reading, &history, WIDTH, HEIGHT, FOLD_CHANNELS)?;
+
+    let launch = move |gpu: &GpuClient| fold.queue(gpu);
 
     Ok(launch)
 }

@@ -469,6 +469,9 @@ pub enum FoldStage {
 /// The search radius the offset table fold row writes tables for.
 const FOLD_TABLE_RADIUS: u32 = 2;
 
+/// The channel count of the luma plane every fold row folds.
+pub const FOLD_CHANNELS: u32 = 1;
+
 /// Times one launch of the stream state on a 1080p luma plane.
 ///
 /// `prepare` measures a reading into slot 1, which has a sample, records it as every frame of a full
@@ -505,8 +508,8 @@ impl Benchmark for FoldBench {
             offset_tables,
             frame_spectrum: false,
         };
-        let reading =
-            NoiseReading::new(&self.client, WIDTH, HEIGHT, 1, &ring, options).expect("the stats queue");
+        let reading = NoiseReading::new(&self.client, WIDTH, HEIGHT, FOLD_CHANNELS, &ring, options)
+            .expect("the stats queue");
 
         reading.queue_reading();
         reading.record_window();

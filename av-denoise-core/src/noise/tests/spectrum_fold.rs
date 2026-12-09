@@ -1,6 +1,4 @@
-use cubecl::prelude::*;
-
-use crate::engine::align::StorageAlign;
+use super::fold_backend::{FoldBackend, FoldMaker, FoldSetup, cubecl_fold};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
@@ -12,9 +10,7 @@ use crate::noise::reading::{
     SPECTRUM_BANDS,
 };
 use crate::noise::spatial::RESULTS_PER_SLOT;
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
-use crate::tune::gpu::sync;
-use crate::tune::tests::runtime::test_client;
+use crate::noise::state::ReadingSettings;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -25,41 +21,33 @@ const SPIKE: f32 = 1.5;
 const SPIKE_FACTOR: f32 = 1.764;
 const FACTOR_TOLERANCE: f32 = 1.0e-3;
 
-/// A GPU noise state fed readings with a sample and one band word.
+/// A noise stream fed readings with a sample and one band word.
 struct BandStream {
-    client: Client,
-    state: NoiseState,
-    ring: Vec<f32>,
+    /// The backend the stream records and folds on.
+    backend: Box<dyn FoldBackend>,
+    /// The frames recorded since the last reset.
     pushed: u32,
 }
 
 impl BandStream {
-    fn new(spectrum: bool) -> Self {
-        let client = test_client();
-        let shape = NoiseShape {
-            width: WIDTH,
-            height: HEIGHT,
-            channels: 1,
-            frames: RING_FRAMES,
-            ring_radius: RING_FRAMES / 2,
-            temporal: true,
-            align: StorageAlign::from_client(&client),
-        };
+    fn new(make: FoldMaker, spectrum: bool) -> Self {
         let reading = ReadingSettings::default();
         let fold = FoldSettings {
             spectrum,
             ..FoldSettings::default()
         };
         let settings = NoiseSettings { reading, fold };
-        let words = vec![0.0f32; (RING_FRAMES * READING_WORDS) as usize];
-        let sums = vec![[0.0f32; RESULTS_PER_SLOT]; RING_FRAMES as usize];
-        let mut state = NoiseState::new(&client, shape, settings, DerivedValues::default());
-        state.set_reading_words_for_test(&words, &sums);
+        let setup = FoldSetup {
+            width: WIDTH,
+            height: HEIGHT,
+            channels: 1,
+            ring_frames: RING_FRAMES,
+            settings,
+            initial: DerivedValues::default(),
+        };
 
         Self {
-            client,
-            state,
-            ring: words,
+            backend: make(setup),
             pushed: 0,
         }
     }
@@ -71,18 +59,13 @@ impl BandStream {
 
     /// Records the next stream frame as [Self::push] does, with `cut` as its flat cut.
     fn push_with_cut(&mut self, rms: f32, cut: f32) {
-        let frame = self.pushed;
-        let slot = frame % RING_FRAMES;
-        let start = (slot * READING_WORDS) as usize;
-        let record = &mut self.ring[start..start + READING_WORDS as usize];
-        record.fill(0.0);
+        let mut record = [0.0f32; READING_WORDS as usize];
         record[READING_SAMPLE_VALID_BASE as usize] = 1.0;
         record[(READING_BANDS + BAND - 1) as usize] = rms;
         record[READING_FLAT_CUT as usize] = cut;
 
-        let sums = vec![[0.0f32; RESULTS_PER_SLOT]; RING_FRAMES as usize];
-        self.state.set_reading_words_for_test(&self.ring, &sums);
-        self.state.record_reading(slot, frame);
+        let sums = [0.0f32; RESULTS_PER_SLOT];
+        self.backend.record(self.pushed, &record, sums);
         self.pushed += 1;
     }
 
@@ -93,26 +76,24 @@ impl BandStream {
     }
 
     fn reset(&mut self) {
-        self.state.reset_stream();
+        self.backend.reset();
         self.pushed = 0;
     }
 
     /// The band factors of the window centred on `centre`.
-    fn factors(&self, centre: u32) -> Vec<f32> {
+    fn factors(&mut self, centre: u32) -> Vec<f32> {
         let derived = self.derived(centre);
 
         derived.spectrum.to_vec()
     }
 
-    fn derived(&self, centre: u32) -> DerivedValues {
+    fn derived(&mut self, centre: u32) -> DerivedValues {
         let newest = self.pushed - 1;
         let bounds = WindowBounds::around(centre, newest);
-        self.state.queue_window_fold(bounds).expect("the window folds");
-        sync(&self.client).expect("the device syncs");
+        self.backend.fold(bounds);
 
-        let snapshot = self.state.snapshot().expect("the snapshot reads back");
-
-        snapshot.derived
+        let output = self.backend.read();
+        output.snapshot.derived
     }
 }
 
@@ -134,9 +115,8 @@ fn spike_at(spiked: u32) -> impl Fn(u32) -> f32 {
     move |frame| if frame == spiked { SPIKE } else { 1.0 }
 }
 
-#[test]
-fn a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power() {
-    let mut stream = BandStream::new(true);
+pub(crate) fn check_a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, spike_at(8));
 
     let factors = stream.factors(8);
@@ -149,8 +129,12 @@ fn a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power() {
 }
 
 #[test]
-fn a_quiet_frame_never_lowers_a_band() {
-    let mut stream = BandStream::new(true);
+fn a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power() {
+    check_a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power(cubecl_fold);
+}
+
+pub(crate) fn check_a_quiet_frame_never_lowers_a_band(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |frame| if frame == 8 { 0.7 } else { 1.0 });
 
     let factors = stream.factors(8);
@@ -159,8 +143,12 @@ fn a_quiet_frame_never_lowers_a_band() {
 }
 
 #[test]
-fn spectrum_off_writes_unit_factors() {
-    let mut stream = BandStream::new(false);
+fn a_quiet_frame_never_lowers_a_band() {
+    check_a_quiet_frame_never_lowers_a_band(cubecl_fold);
+}
+
+pub(crate) fn check_spectrum_off_writes_unit_factors(make: FoldMaker) {
+    let mut stream = BandStream::new(make, false);
     stream.push_all(WINDOW_FRAMES, spike_at(8));
 
     let factors = stream.factors(8);
@@ -169,8 +157,12 @@ fn spectrum_off_writes_unit_factors() {
 }
 
 #[test]
-fn a_stream_reset_drops_earlier_band_readings_from_the_median() {
-    let mut stream = BandStream::new(true);
+fn spectrum_off_writes_unit_factors() {
+    check_spectrum_off_writes_unit_factors(cubecl_fold);
+}
+
+pub(crate) fn check_a_stream_reset_drops_earlier_band_readings_from_the_median(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |_| 4.0);
     stream.reset();
     stream.push_all(9, spike_at(4));
@@ -185,8 +177,12 @@ fn a_stream_reset_drops_earlier_band_readings_from_the_median() {
 }
 
 #[test]
-fn a_centre_at_the_stream_start_reads_its_own_frame() {
-    let mut stream = BandStream::new(true);
+fn a_stream_reset_drops_earlier_band_readings_from_the_median() {
+    check_a_stream_reset_drops_earlier_band_readings_from_the_median(cubecl_fold);
+}
+
+pub(crate) fn check_a_centre_at_the_stream_start_reads_its_own_frame(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(9, spike_at(0));
 
     let factors = stream.factors(0);
@@ -198,8 +194,12 @@ fn a_centre_at_the_stream_start_reads_its_own_frame() {
 }
 
 #[test]
-fn frames_without_a_band_reading_stay_out_of_the_median() {
-    let mut stream = BandStream::new(true);
+fn a_centre_at_the_stream_start_reads_its_own_frame() {
+    check_a_centre_at_the_stream_start_reads_its_own_frame(cubecl_fold);
+}
+
+pub(crate) fn check_frames_without_a_band_reading_stay_out_of_the_median(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |frame| match frame {
         8 => SPIKE,
         1 | 3 | 5 | 11 | 13 | 15 => 1.0,
@@ -215,8 +215,12 @@ fn frames_without_a_band_reading_stay_out_of_the_median() {
 }
 
 #[test]
-fn a_centre_without_a_band_reading_gives_a_unit_factor() {
-    let mut stream = BandStream::new(true);
+fn frames_without_a_band_reading_stay_out_of_the_median() {
+    check_frames_without_a_band_reading_stay_out_of_the_median(cubecl_fold);
+}
+
+pub(crate) fn check_a_centre_without_a_band_reading_gives_a_unit_factor(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |frame| if frame == 8 { 0.0 } else { 1.0 });
 
     let factors = stream.factors(8);
@@ -225,8 +229,12 @@ fn a_centre_without_a_band_reading_gives_a_unit_factor() {
 }
 
 #[test]
-fn the_fold_carries_the_centre_frames_flat_cut() {
-    let mut stream = BandStream::new(true);
+fn a_centre_without_a_band_reading_gives_a_unit_factor() {
+    check_a_centre_without_a_band_reading_gives_a_unit_factor(cubecl_fold);
+}
+
+pub(crate) fn check_the_fold_carries_the_centre_frames_flat_cut(make: FoldMaker) {
+    let mut stream = BandStream::new(make, true);
 
     for frame in 0..WINDOW_FRAMES {
         let cut = 10.0 + frame as f32;
@@ -238,6 +246,11 @@ fn the_fold_carries_the_centre_frames_flat_cut() {
 
         assert_eq!(derived.flat_cut, 10.0 + centre as f32, "centre {centre}");
     }
+}
+
+#[test]
+fn the_fold_carries_the_centre_frames_flat_cut() {
+    check_the_fold_carries_the_centre_frames_flat_cut(cubecl_fold);
 }
 
 #[test]

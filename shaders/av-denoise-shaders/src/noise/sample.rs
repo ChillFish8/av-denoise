@@ -10,12 +10,21 @@ use super::select::{
     resolve_queries,
     select_result,
 };
-use super::{NOISE_BLOCK, READING_BANDS, READING_WORDS};
+use super::{
+    NOISE_BLOCK,
+    NOISE_CHANNELS,
+    READING_ACCEPTED,
+    READING_BANDS,
+    READING_IMMERKAER_LOW,
+    READING_RHO,
+    READING_SAMPLE_VALID_BASE,
+    READING_SIGMA,
+    READING_SIGMA_LOW,
+    READING_STATIC_FRACTION,
+    READING_WORDS,
+};
 use crate::helpers::{clamp_fast, fmax, fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
 use crate::sized::sized_entries;
-
-/// The channels every reading keeps a slot for.
-const NOISE_CHANNELS: u32 = 2;
 
 /// Width of one Immerkær cube in pixels.
 const IMMERKAER_BLOCK_X: u32 = 32;
@@ -70,27 +79,6 @@ const RHO_SIGMA_GATE: f32 = 0.3 / 255.0;
 
 /// How far past the reference set's lower quartile a block sigma may sit.
 const SIGMA_OUTLIER_FACTOR: f32 = 5.0;
-
-/// The reading word of channel 0's Immerkær lower quartile.
-const READING_IMMERKAER_LOW: u32 = 0;
-
-/// The reading word of channel 0's sample flag.
-const READING_SAMPLE_VALID_BASE: u32 = READING_IMMERKAER_LOW + NOISE_CHANNELS;
-
-/// The reading word of channel 0's median sigma.
-const READING_SIGMA: u32 = READING_SAMPLE_VALID_BASE + NOISE_CHANNELS;
-
-/// The reading word of channel 0's lower quartile sigma.
-const READING_SIGMA_LOW: u32 = READING_SIGMA + NOISE_CHANNELS;
-
-/// The reading word of the median correlation.
-const READING_RHO: u32 = READING_SIGMA_LOW + NOISE_CHANNELS;
-
-/// The reading word of the static fraction.
-const READING_STATIC_FRACTION: u32 = READING_RHO + 1;
-
-/// The reading word of the accepted block count.
-const READING_ACCEPTED: u32 = READING_STATIC_FRACTION + 1;
 
 /// The immerkaer batch's queries per channel, its quartile pair.
 const IMMERKAER_CHANNEL_QUERIES: u32 = 2;

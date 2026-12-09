@@ -498,7 +498,7 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     bindings: 4,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xc6fc5616643dc753,
+    source_hash: 0xf6f95c4cb49feab3,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
@@ -790,6 +790,23 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     source_hash: 0x27e0904e2aecfce1,
 };
 
+pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
+    name: "noise_window_fold",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::window::noise_window_fold",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_window_fold.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_window_noise_window_fold",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_window_fold.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: 7,
+    push_bytes: 16,
+    workgroup: [256, 1, 1],
+    source_hash: 0xe66d993f1d7e9b80,
+};
+
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     name: "scene_cell_colour",
     #[cfg(feature = "vulkan")]
@@ -821,7 +838,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [64, 1, 1],
-    source_hash: 0x19d45a7ba7979e1e,
+    source_hash: 0x09bdbac3d37c78cc,
 };
 
 pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
@@ -905,6 +922,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_SPECTRUM_CELLS,
     &NOISE_SPECTRUM_FINISH_1024,
     &NOISE_SPECTRUM_FINISH_256,
+    &NOISE_WINDOW_FOLD,
     &SCENE_CELL_COLOUR,
     &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,

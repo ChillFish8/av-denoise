@@ -3,6 +3,8 @@
 pub mod grain_autocov;
 pub mod motion_pass;
 pub mod noise_colour;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod noise_fold;
 pub mod noise_reading;
 pub mod scene;
 

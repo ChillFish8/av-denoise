@@ -10,7 +10,7 @@ use super::history::{NOISE_WINDOW_LEN, ReadingHistory, WindowBounds};
 use super::kernels::noise_window_fold;
 use super::reading::READING_WORDS;
 use super::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale};
-use super::state::{NoiseShape, NoiseState, ReadingSettings};
+use super::state::{NoiseState, ReadingSettings};
 use super::{NOISE_BLOCK_1D, NOISE_CHANNELS};
 use crate::tune::gpu::bind;
 
@@ -36,7 +36,7 @@ pub(crate) const FOLD_SPECTRUM: u32 = 13;
 pub(crate) const FOLD_WORDS: u32 = 14;
 
 /// The scene sigma a fold takes when no scene reading replaces the luma chains.
-const NO_SCENE_SIGMA: f32 = -1.0;
+pub(super) const NO_SCENE_SIGMA: f32 = -1.0;
 
 /// The words of one chain, its valid flag then one sigma per channel.
 pub(crate) const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
@@ -115,13 +115,12 @@ pub(crate) struct NoiseSettings {
     pub fold: FoldSettings,
 }
 
-/// The fold settings buffer's words for `settings` on a plane of `shape`.
-pub(super) fn fold_words(shape: NoiseShape, settings: NoiseSettings) -> [f32; FOLD_WORDS as usize] {
-    let fold = settings.fold;
+/// The fold settings buffer's words for `fold` on a `width` by `height` plane.
+pub(super) fn fold_words(width: u32, height: u32, fold: FoldSettings) -> [f32; FOLD_WORDS as usize] {
     let coefficients = fold.coefficients;
     let mut words = [0.0f32; FOLD_WORDS as usize];
 
-    let interior = ((shape.width - 2) as f32) * ((shape.height - 2) as f32);
+    let interior = ((width - 2) as f32) * ((height - 2) as f32);
     let immerkaer_divisor = 6.0 * interior;
 
     words[FOLD_SIGMA_SCALE as usize] = fold.sigma_scale;

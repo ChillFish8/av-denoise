@@ -1,5 +1,6 @@
 mod colour;
 mod colour_fit;
+mod fold;
 mod grain_autocov;
 mod history;
 mod ring;

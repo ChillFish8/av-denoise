@@ -1,5 +1,4 @@
-use cubecl::prelude::*;
-
+use super::fold_backend::{CubeclFold, FoldBackend, FoldMaker, FoldSetup, cubecl_fold};
 use super::fold_reference::{
     COEFFICIENTS,
     CONSUMER,
@@ -11,20 +10,17 @@ use super::fold_reference::{
     state_pairs,
 };
 use super::records::{hashed_unit, ulp_gap, valid_channels};
-use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::{CORRELATION_FACTOR_TABLE, correlation_factor};
-use crate::noise::derived::{DerivedCoefficients, NoiseConsumer};
+use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale, sigma_from_abs_sum};
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::state::ReadingSettings;
 use crate::noise::temporal::TemporalNoiseSample;
-use crate::tune::gpu::sync;
-use crate::tune::tests::runtime::test_client;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -33,15 +29,14 @@ const RADIUS: u32 = 2;
 const MAX_RELATIVE: f32 = 1.0e-5;
 const STREAM_FRAMES: u32 = 30;
 
-fn shape(client: &Client, channels: u32) -> NoiseShape {
-    NoiseShape {
+fn setup(channels: u32, settings: NoiseSettings) -> FoldSetup {
+    FoldSetup {
         width: WIDTH,
         height: HEIGHT,
         channels,
-        frames: FRAMES,
-        ring_radius: FRAMES / 2,
-        temporal: true,
-        align: StorageAlign::from_client(client),
+        ring_frames: FRAMES,
+        settings,
+        initial: DerivedValues::default(),
     }
 }
 
@@ -154,63 +149,63 @@ impl FoldRun {
     }
 }
 
-/// A GPU noise state fed one frame per push through a ring of `FRAMES` slots, with the host
-/// records of every frame since the last reset beside it.
-struct Stream {
-    client: Client,
+/// A noise stream fed one frame per push through a ring of `FRAMES` slots, with the host records
+/// of every frame since the last reset beside it.
+struct Stream<B: FoldBackend> {
+    /// The backend the stream records and folds on.
+    backend: B,
+    /// The channels of the plane.
     channels: u32,
+    /// The settings the backend folds with.
     settings: NoiseSettings,
-    state: NoiseState,
-    readings: Vec<ReadingRecord>,
-    sums: Vec<[f32; RESULTS_PER_SLOT]>,
+    /// The host records of every frame since the last reset.
     records: Vec<HostRecord>,
 }
 
-impl Stream {
-    fn new(channels: u32, settings: NoiseSettings) -> Self {
-        let client = test_client();
-        let shape = shape(&client, channels);
-        let frames = FRAMES as usize;
-        let empty = empty_record();
-        let readings = vec![empty.reading.clone(); frames];
-        let sums = vec![[0.0f32; RESULTS_PER_SLOT]; frames];
-        let state = NoiseState::with_readings_for_test(&client, shape, settings, &readings, &sums);
+impl Stream<Box<dyn FoldBackend>> {
+    fn new(make: FoldMaker, channels: u32, settings: NoiseSettings) -> Self {
+        let backend = make(setup(channels, settings));
+        Self::with_backend(backend, channels, settings)
+    }
+}
 
+impl Stream<CubeclFold> {
+    fn on_cubecl(channels: u32, settings: NoiseSettings) -> Self {
+        let backend = CubeclFold::new(setup(channels, settings));
+        Self::with_backend(backend, channels, settings)
+    }
+}
+
+impl<B: FoldBackend> Stream<B> {
+    fn with_backend(backend: B, channels: u32, settings: NoiseSettings) -> Self {
         Self {
-            client,
+            backend,
             channels,
             settings,
-            state,
-            readings,
-            sums,
             records: Vec::new(),
         }
     }
 
-    /// Writes `record` into the next stream frame's ring slot and records it.
+    /// Records `record` as the next stream frame.
     fn push(&mut self, record: HostRecord) {
         let frame = self.records.len() as u32;
-        let slot = frame % FRAMES;
-        let index = slot as usize;
-        self.readings[index] = record.reading.clone();
-        self.sums[index] = record_sums(&record);
+        let reading = record.reading.to_words();
+        let sums = record_sums(&record);
 
-        self.state.set_readings_for_test(&self.readings, &self.sums);
-        self.state.record_reading(slot, frame);
+        self.backend.record(frame, &reading, sums);
         self.records.push(record);
     }
 
     /// Folds the window centred on `centre` over every recorded frame and checks it against the
     /// host model.
     fn fold(&mut self, centre: u32) -> FoldRun {
-        let newest = self.state.stream_frame_count() - 1;
+        let newest = self.records.len() as u32 - 1;
         let bounds = WindowBounds::around(centre, newest);
-        self.state
-            .queue_window_fold(bounds)
-            .expect("the window fold queues");
+        self.backend.fold(bounds);
 
+        let output = self.backend.read();
         let run = FoldRun {
-            snapshot: self.state.snapshot().expect("the snapshot reads back"),
+            snapshot: output.snapshot,
         };
         self.check(&run, bounds);
 
@@ -231,27 +226,20 @@ impl Stream {
     }
 
     fn reset(&mut self) {
-        self.state.reset_stream();
+        self.backend.reset();
         self.records.clear();
-    }
-
-    fn finish(&self) {
-        sync(&self.client).expect("the device syncs");
     }
 }
 
 /// Streams `STREAM_FRAMES` frames, folding the first frame alone and then the ring centre after
 /// every push from a full ring.
-fn run_stream(channels: u32, settings: NoiseSettings, seed: u32) -> Vec<FoldRun> {
-    let mut stream = Stream::new(channels, settings);
+fn run_stream(make: FoldMaker, channels: u32, settings: NoiseSettings, seed: u32) -> Vec<FoldRun> {
+    let mut stream = Stream::new(make, channels, settings);
     let mut runs = Vec::new();
 
     for frame in 0..STREAM_FRAMES {
         let record = stream_record(frame, channels, seed);
         stream.push(record);
-
-        let recorded = stream.state.stream_frame_count();
-        assert_eq!(recorded, frame + 1, "one recorded frame per push");
 
         if frame == 0 {
             let seeded = stream.fold(0);
@@ -264,16 +252,14 @@ fn run_stream(channels: u32, settings: NoiseSettings, seed: u32) -> Vec<FoldRun>
         }
     }
 
-    stream.finish();
     runs
 }
 
-#[test]
-fn the_fold_matches_the_host_window_over_a_stream() {
+pub(crate) fn check_the_fold_matches_the_host_window_over_a_stream(make: FoldMaker) {
     let cases = [(1, "luma"), (2, "chroma")];
 
     for (channels, what) in cases {
-        let runs = run_stream(channels, settings(), 17);
+        let runs = run_stream(make, channels, settings(), 17);
         let sampled = runs
             .iter()
             .filter(|run| run.snapshot.temporal_only.is_some())
@@ -284,11 +270,15 @@ fn the_fold_matches_the_host_window_over_a_stream() {
 }
 
 #[test]
-fn a_reset_clears_the_history() {
+fn the_fold_matches_the_host_window_over_a_stream() {
+    check_the_fold_matches_the_host_window_over_a_stream(cubecl_fold);
+}
+
+pub(crate) fn check_a_reset_clears_the_history(make: FoldMaker) {
     const CHANNELS: u32 = 2;
     let stream_settings = settings();
-    let mut used = Stream::new(CHANNELS, stream_settings);
-    let mut fresh = Stream::new(CHANNELS, stream_settings);
+    let mut used = Stream::new(make, CHANNELS, stream_settings);
+    let mut fresh = Stream::new(make, CHANNELS, stream_settings);
 
     for frame in 0..12 {
         let record = hashed_record(300 + frame, CHANNELS, true);
@@ -298,12 +288,6 @@ fn a_reset_clears_the_history() {
     used.fold(8);
     used.reset();
 
-    let recorded = used.state.stream_frame_count();
-    let early = WindowBounds::around(0, 0);
-    let refused = used.state.queue_window_fold(early);
-    assert_eq!(recorded, 0);
-    assert!(refused.is_err(), "a fold before any frame is recorded");
-
     for frame in 0..3 {
         let record = hashed_record(400 + frame, CHANNELS, frame != 1);
         used.push(record.clone());
@@ -312,32 +296,54 @@ fn a_reset_clears_the_history() {
 
     let after_reset = used.fold(0);
     let from_fresh = fresh.fold(0);
-    used.finish();
 
     assert_eq!(after_reset.bits(), from_fresh.bits());
     assert_eq!(after_reset.snapshot, from_fresh.snapshot);
 }
 
 #[test]
+fn a_reset_clears_the_history() {
+    check_a_reset_clears_the_history(cubecl_fold);
+}
+
+#[test]
+fn a_fold_right_after_a_reset_is_refused() {
+    let mut stream = Stream::on_cubecl(2, settings());
+
+    for frame in 0..12 {
+        let record = hashed_record(300 + frame, 2, true);
+        stream.push(record);
+    }
+
+    stream.fold(8);
+    stream.reset();
+
+    let state = &stream.backend.state;
+    let recorded = state.stream_frame_count();
+    let early = WindowBounds::around(0, 0);
+    let refused = state.queue_window_fold(early);
+    assert_eq!(recorded, 0);
+    assert!(refused.is_err(), "a fold before any frame is recorded");
+}
+
+#[test]
 fn a_window_never_reaches_past_the_newest_recorded_frame() {
-    let mut stream = Stream::new(1, settings());
+    let mut stream = Stream::on_cubecl(1, settings());
     let record = hashed_record(5, 1, true);
     stream.push(record);
 
     let bounds = WindowBounds::around(1, 1);
-    let refused = stream.state.queue_window_fold(bounds);
-    stream.finish();
+    let refused = stream.backend.state.queue_window_fold(bounds);
 
     assert!(refused.is_err(), "frame 1 is not recorded yet");
 }
 
-#[test]
-fn a_perturbed_frame_leaves_the_derived_values_unmoved() {
+pub(crate) fn check_a_perturbed_frame_leaves_the_derived_values_unmoved(make: FoldMaker) {
     const PERTURBED_FRAME: u32 = 10;
     let channels = 1;
     let stream_settings = settings();
-    let mut clean = Stream::new(channels, stream_settings);
-    let mut perturbed = Stream::new(channels, stream_settings);
+    let mut clean = Stream::new(make, channels, stream_settings);
+    let mut perturbed = Stream::new(make, channels, stream_settings);
     let mut compared = 0;
 
     for frame in 0..STREAM_FRAMES {
@@ -366,12 +372,15 @@ fn a_perturbed_frame_leaves_the_derived_values_unmoved() {
         compared += 1;
     }
 
-    clean.finish();
     assert!(compared > 0);
 }
 
 #[test]
-fn the_correlation_factor_matches_the_host_table() {
+fn a_perturbed_frame_leaves_the_derived_values_unmoved() {
+    check_a_perturbed_frame_leaves_the_derived_values_unmoved(cubecl_fold);
+}
+
+pub(crate) fn check_the_correlation_factor_matches_the_host_table(make: FoldMaker) {
     let (first_rho, _) = CORRELATION_FACTOR_TABLE[0];
     let (last_rho, _) = CORRELATION_FACTOR_TABLE[CORRELATION_FACTOR_TABLE.len() - 1];
     let mut rhos = vec![first_rho - 0.2, last_rho + 0.2, 1.0];
@@ -387,7 +396,7 @@ fn the_correlation_factor_matches_the_host_table() {
     // A unit sigma over no Immerkær response makes the median the factor itself.
     let mut stream_settings = settings();
     stream_settings.fold.coefficients = DerivedCoefficients::default();
-    let mut stream = Stream::new(1, stream_settings);
+    let mut stream = Stream::new(make, 1, stream_settings);
     let mut gaps = Vec::new();
 
     for rho in rhos {
@@ -416,21 +425,22 @@ fn the_correlation_factor_matches_the_host_table() {
             median[0]
         );
     }
-
-    stream.finish();
 }
 
 #[test]
-fn sigma_scale_scales_each_reading() {
+fn the_correlation_factor_matches_the_host_table() {
+    check_the_correlation_factor_matches_the_host_table(cubecl_fold);
+}
+
+pub(crate) fn check_sigma_scale_scales_each_reading(make: FoldMaker) {
     let mut scaled = settings();
     scaled.fold.sigma_scale = 1.5;
-    let mut stream = Stream::new(1, scaled);
+    let mut stream = Stream::new(make, 1, scaled);
     let record = hashed_record(31, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record);
 
     let run = stream.fold(0);
-    stream.finish();
 
     let temporal = run
         .snapshot
@@ -440,21 +450,24 @@ fn sigma_scale_scales_each_reading() {
     assert_eq!(temporal[0], expected);
 }
 
-/// The GPU's snapshot of a one-frame window of a sampled record under `settings`.
-fn derived_for(settings: NoiseSettings) -> NoiseSnapshot {
+#[test]
+fn sigma_scale_scales_each_reading() {
+    check_sigma_scale_scales_each_reading(cubecl_fold);
+}
+
+/// The snapshot of a one-frame window of a sampled record under `settings`.
+fn derived_for(make: FoldMaker, settings: NoiseSettings) -> NoiseSnapshot {
     let channels = 2;
-    let mut stream = Stream::new(channels, settings);
+    let mut stream = Stream::new(make, channels, settings);
     let record = hashed_record(61, channels, true);
     stream.push(record);
 
     let run = stream.fold(0);
-    stream.finish();
 
     run.snapshot
 }
 
-#[test]
-fn the_derived_values_follow_the_coefficients() {
+pub(crate) fn check_the_derived_values_follow_the_coefficients(make: FoldMaker) {
     let fixed = DerivedCoefficients {
         h2_per_inverse_variance: None,
         h2_fixed: 0.375,
@@ -471,7 +484,7 @@ fn the_derived_values_follow_the_coefficients() {
     for coefficients in [COEFFICIENTS, fixed, floor_off, pilot] {
         let mut case = settings();
         case.fold.coefficients = coefficients;
-        let snapshot = derived_for(case);
+        let snapshot = derived_for(make, case);
         let derived = snapshot.derived;
 
         let pilot_h2 = derived.h2_inv_norm * coefficients.pilot_h2_factor;
@@ -504,15 +517,19 @@ fn the_derived_values_follow_the_coefficients() {
     for consumer in [unread, tiny_gain, default_consumer] {
         let mut case = settings();
         case.fold.consumer = consumer;
-        let snapshot = derived_for(case);
+        let snapshot = derived_for(make, case);
 
         assert_eq!(snapshot.derived.weight_scale, consumer.weight_floor);
     }
 }
 
 #[test]
-fn a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite() {
-    let mut stream = Stream::new(2, settings());
+fn the_derived_values_follow_the_coefficients() {
+    check_the_derived_values_follow_the_coefficients(cubecl_fold);
+}
+
+pub(crate) fn check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite(make: FoldMaker) {
+    let mut stream = Stream::new(make, 2, settings());
     let mut runs = Vec::new();
 
     for frame in 0..FRAMES {
@@ -522,8 +539,6 @@ fn a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite() {
         let run = stream.fold(centre);
         runs.push(run);
     }
-
-    stream.finish();
 
     for run in runs {
         let words = run.snapshot.derived.to_words();
@@ -537,10 +552,14 @@ fn a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite() {
 }
 
 #[test]
-fn the_fold_is_byte_identical_across_runs() {
+fn a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite() {
+    check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite(cubecl_fold);
+}
+
+pub(crate) fn check_the_fold_is_byte_identical_across_runs(make: FoldMaker) {
     let stream_settings = settings();
-    let first = run_stream(1, stream_settings, 5);
-    let second = run_stream(1, stream_settings, 5);
+    let first = run_stream(make, 1, stream_settings, 5);
+    let second = run_stream(make, 1, stream_settings, 5);
 
     for (index, (first_run, second_run)) in first.iter().zip(&second).enumerate() {
         assert_eq!(first_run.bits(), second_run.bits(), "fold {index}");
@@ -548,8 +567,13 @@ fn the_fold_is_byte_identical_across_runs() {
 }
 
 #[test]
+fn the_fold_is_byte_identical_across_runs() {
+    check_the_fold_is_byte_identical_across_runs(cubecl_fold);
+}
+
+#[test]
 fn set_settings_rebuilds_the_fold_settings() {
-    let mut stream = Stream::new(1, settings());
+    let mut stream = Stream::on_cubecl(1, settings());
     let record = hashed_record(81, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record.clone());
@@ -557,12 +581,11 @@ fn set_settings_rebuilds_the_fold_settings() {
 
     let mut after = settings();
     after.fold.sigma_scale = 2.0;
-    stream.state.set_settings(after);
+    stream.backend.state.set_settings(after);
     stream.settings = after;
     stream.reset();
     stream.push(record);
     let scaled = stream.fold(0);
-    stream.finish();
 
     let unscaled_chain = before
         .snapshot
@@ -579,14 +602,15 @@ fn set_settings_rebuilds_the_fold_settings() {
 
 #[test]
 fn recording_copies_a_slot_into_its_frame_slot() {
-    let mut stream = Stream::new(2, settings());
+    let mut stream = Stream::on_cubecl(2, settings());
     let record = hashed_record(77, 2, true);
     stream.push(record.clone());
-    stream.state.record_reading(0, 21);
 
-    let (reading, results) = stream.state.read_history_frame(21);
-    let recorded = stream.state.stream_frame_count();
-    stream.finish();
+    let state = &stream.backend.state;
+    state.record_reading(0, 21);
+
+    let (reading, results) = state.read_history_frame(21);
+    let recorded = state.stream_frame_count();
 
     let expected_sums = record_sums(&record);
     assert_eq!(reading, record.reading);

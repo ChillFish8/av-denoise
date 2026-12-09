@@ -1,6 +1,4 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
+use super::fold_backend::{FoldMaker, FoldSetup, cubecl_fold};
 use super::fold_reference::{
     COEFFICIENTS,
     CONSUMER,
@@ -12,19 +10,17 @@ use super::fold_reference::{
     state_pairs,
 };
 use super::records::{hashed_unit, valid_channels};
-use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::build_spatial_offset_lut;
 use crate::noise::derived::DerivedValues;
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
-use crate::noise::history::{NOISE_WINDOW_RADIUS, ReadingHistory, WindowBounds, history_capacity};
-use crate::noise::reading::{READING_WORDS, ReadingRecord};
+use crate::noise::history::{NOISE_WINDOW_RADIUS, WindowBounds, history_capacity};
+use crate::noise::reading::ReadingRecord;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale};
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::state::ReadingSettings;
 use crate::noise::temporal::TemporalNoiseSample;
-use crate::tune::tests::runtime::test_client;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -33,18 +29,6 @@ const TEMPORAL_RADIUS: u32 = 1;
 const TABLE_RADIUS: u32 = 2;
 const MAX_RELATIVE: f32 = 1.0e-5;
 const RECORD_COUNT: u32 = 40;
-
-fn shape(client: &Client, channels: u32) -> NoiseShape {
-    NoiseShape {
-        width: WIDTH,
-        height: HEIGHT,
-        channels,
-        frames: RING_FRAMES,
-        ring_radius: RING_FRAMES / 2,
-        temporal: true,
-        align: StorageAlign::from_client(client),
-    }
-}
 
 fn settings(sigma_scale: f32) -> NoiseSettings {
     let reading = ReadingSettings::default();
@@ -124,27 +108,9 @@ fn level_record(level: f32) -> HostRecord {
     }
 }
 
-/// A history holding frames `0..=newest` of `records`, each in the slot its frame number names.
-fn upload_history(client: &Client, records: &[HostRecord], newest: u32) -> ReadingHistory {
-    let capacity = history_capacity(TEMPORAL_RADIUS) as usize;
-    let reading_words = READING_WORDS as usize;
-    let mut words = vec![0.0f32; capacity * reading_words];
-    let mut results = vec![0.0f32; capacity * RESULTS_PER_SLOT];
-
-    let recorded = &records[..=newest as usize];
-    for (frame, record) in recorded.iter().enumerate() {
-        let slot = frame % capacity;
-        let reading = record.reading.to_words();
-        let words_start = slot * reading_words;
-        words[words_start..words_start + reading_words].copy_from_slice(&reading);
-
-        let results_start = slot * RESULTS_PER_SLOT;
-        for channel in 0..RESULTS_PER_SLOT {
-            results[results_start + channel] = abs_sum_for(record.immerkaer[channel]);
-        }
-    }
-
-    ReadingHistory::from_words(client, TEMPORAL_RADIUS, &words, &results)
+/// The Immerkær abs sums of `record`.
+fn record_sums(record: &HostRecord) -> [f32; RESULTS_PER_SLOT] {
+    record.immerkaer.map(abs_sum_for)
 }
 
 /// Everything one window fold writes.
@@ -164,36 +130,40 @@ impl WindowRun {
     }
 }
 
-fn read_words(client: &Client, handle: &Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle.clone()).expect("the buffer reads back");
-    f32::from_bytes(&bytes).to_vec()
-}
-
-/// Folds the window `bounds` of a history holding frames `0..=newest` of `records`.
+/// Records frames `0..=newest` of `records` on the backend `make` builds, then folds the window
+/// `bounds`.
 fn run_window(
+    make: FoldMaker,
     channels: u32,
     settings: NoiseSettings,
     records: &[HostRecord],
     bounds: WindowBounds,
     newest: u32,
 ) -> WindowRun {
-    let client = test_client();
-    let shape = shape(&client, channels);
-    let state = NoiseState::new(&client, shape, settings, DerivedValues::default());
-    let history = upload_history(&client, records, newest);
+    let setup = FoldSetup {
+        width: WIDTH,
+        height: HEIGHT,
+        channels,
+        ring_frames: RING_FRAMES,
+        settings,
+        initial: DerivedValues::default(),
+    };
+    let mut backend = make(setup);
 
-    state
-        .fold_history(&history, bounds, None)
-        .expect("the window fold queues");
+    let recorded = &records[..=newest as usize];
+    for (frame, record) in recorded.iter().enumerate() {
+        let reading = record.reading.to_words();
+        let sums = record_sums(record);
+        backend.record(frame as u32, &reading, sums);
+    }
 
-    let snapshot = state.snapshot().expect("the snapshot reads back");
-    let spatial_handle = state.spatial_offsets().expect("the state keeps tables");
-    let pilot_handle = state.pilot_offsets().expect("the state keeps tables");
+    backend.fold(bounds);
+    let output = backend.read();
 
     WindowRun {
-        snapshot,
-        spatial: read_words(&client, spatial_handle),
-        pilot: read_words(&client, pilot_handle),
+        snapshot: output.snapshot,
+        spatial: output.spatial.expect("the stream keeps tables"),
+        pilot: output.pilot.expect("the stream keeps tables"),
     }
 }
 
@@ -228,8 +198,7 @@ fn assert_matches_host(
     }
 }
 
-#[test]
-fn window_fold_matches_the_host_model() {
+pub(crate) fn check_window_fold_matches_the_host_model(make: FoldMaker) {
     let cases = [(1, settings(1.1)), (2, settings(1.0)), (1, settings(0.9))];
     let newest = RECORD_COUNT - 1;
     let centres = [0, RECORD_COUNT / 2, newest];
@@ -239,7 +208,7 @@ fn window_fold_matches_the_host_model() {
 
         for centre in centres {
             let bounds = WindowBounds::around(centre, newest);
-            let run = run_window(channels, case_settings, &records, bounds, bounds.last());
+            let run = run_window(make, channels, case_settings, &records, bounds, bounds.last());
 
             assert_matches_host(&run, &records, bounds, case_settings, channels);
         }
@@ -247,7 +216,11 @@ fn window_fold_matches_the_host_model() {
 }
 
 #[test]
-fn one_spiked_record_does_not_move_the_window() {
+fn window_fold_matches_the_host_model() {
+    check_window_fold_matches_the_host_model(cubecl_fold);
+}
+
+pub(crate) fn check_one_spiked_record_does_not_move_the_window(make: FoldMaker) {
     let window = 2 * NOISE_WINDOW_RADIUS + 1;
     let newest = window - 1;
     let calm: Vec<HostRecord> = (0..window).map(|_| level_record(2.0 / 255.0)).collect();
@@ -256,19 +229,23 @@ fn one_spiked_record_does_not_move_the_window() {
 
     let bounds = WindowBounds::around(NOISE_WINDOW_RADIUS, newest);
     let case_settings = settings(1.0);
-    let calm_run = run_window(1, case_settings, &calm, bounds, newest);
-    let spiked_run = run_window(1, case_settings, &spiked, bounds, newest);
+    let calm_run = run_window(make, 1, case_settings, &calm, bounds, newest);
+    let spiked_run = run_window(make, 1, case_settings, &spiked, bounds, newest);
 
     assert_eq!(bounds.len(), window);
     assert_eq!(spiked_run.bits(), calm_run.bits());
 }
 
 #[test]
-fn a_window_without_samples_falls_back_to_immerkaer() {
+fn one_spiked_record_does_not_move_the_window() {
+    check_one_spiked_record_does_not_move_the_window(cubecl_fold);
+}
+
+pub(crate) fn check_a_window_without_samples_falls_back_to_immerkaer(make: FoldMaker) {
     let records: Vec<HostRecord> = (0..9).map(|frame| hashed_record(frame + 3, 1, false)).collect();
     let bounds = WindowBounds::around(4, 8);
     let case_settings = settings(1.0);
-    let run = run_window(1, case_settings, &records, bounds, 8);
+    let run = run_window(make, 1, case_settings, &records, bounds, 8);
 
     let mut unboosted: Vec<f32> = records
         .iter()
@@ -287,7 +264,11 @@ fn a_window_without_samples_falls_back_to_immerkaer() {
 }
 
 #[test]
-fn a_clipped_window_uses_only_frames_inside_the_stream() {
+fn a_window_without_samples_falls_back_to_immerkaer() {
+    check_a_window_without_samples_falls_back_to_immerkaer(cubecl_fold);
+}
+
+pub(crate) fn check_a_clipped_window_uses_only_frames_inside_the_stream(make: FoldMaker) {
     let newest = history_capacity(TEMPORAL_RADIUS) - 1;
     let inside = hashed_records(newest + 1, 1, 5);
     let mut outside = inside.clone();
@@ -297,8 +278,8 @@ fn a_clipped_window_uses_only_frames_inside_the_stream() {
 
     let bounds = WindowBounds::around(4, 8);
     let case_settings = settings(1.0);
-    let inside_run = run_window(1, case_settings, &inside, bounds, newest);
-    let outside_run = run_window(1, case_settings, &outside, bounds, newest);
+    let inside_run = run_window(make, 1, case_settings, &inside, bounds, newest);
+    let outside_run = run_window(make, 1, case_settings, &outside, bounds, newest);
 
     assert_eq!((bounds.first(), bounds.last()), (0, 8));
     assert_eq!(bounds.len(), 9);
@@ -307,16 +288,25 @@ fn a_clipped_window_uses_only_frames_inside_the_stream() {
 }
 
 #[test]
-fn the_window_fold_is_byte_identical_across_runs() {
+fn a_clipped_window_uses_only_frames_inside_the_stream() {
+    check_a_clipped_window_uses_only_frames_inside_the_stream(cubecl_fold);
+}
+
+pub(crate) fn check_the_window_fold_is_byte_identical_across_runs(make: FoldMaker) {
     let records = hashed_records(RECORD_COUNT, 1, 23);
     let newest = RECORD_COUNT - 1;
     let bounds = WindowBounds::around(RECORD_COUNT / 2, newest);
     let case_settings = settings(1.0);
 
-    let first = run_window(1, case_settings, &records, bounds, bounds.last());
-    let second = run_window(1, case_settings, &records, bounds, bounds.last());
+    let first = run_window(make, 1, case_settings, &records, bounds, bounds.last());
+    let second = run_window(make, 1, case_settings, &records, bounds, bounds.last());
 
     assert_eq!(first.bits(), second.bits());
+}
+
+#[test]
+fn the_window_fold_is_byte_identical_across_runs() {
+    check_the_window_fold_is_byte_identical_across_runs(cubecl_fold);
 }
 
 /// Clears channel `channel`'s sample from `record`, as a reading writes a starved channel.
@@ -381,28 +371,31 @@ fn starved_records(count: u32, seed: u32) -> Vec<HostRecord> {
     records
 }
 
-#[test]
-fn per_channel_samples_match_the_host_model() {
+pub(crate) fn check_per_channel_samples_match_the_host_model(make: FoldMaker) {
     let newest = RECORD_COUNT - 1;
     let records = starved_records(RECORD_COUNT, 37);
     let case_settings = settings(1.05);
 
     for centre in [0, 7, RECORD_COUNT / 2, newest] {
         let bounds = WindowBounds::around(centre, newest);
-        let run = run_window(2, case_settings, &records, bounds, bounds.last());
+        let run = run_window(make, 2, case_settings, &records, bounds, bounds.last());
 
         assert_matches_host(&run, &records, bounds, case_settings, 2);
     }
 }
 
 #[test]
-fn a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames() {
+fn per_channel_samples_match_the_host_model() {
+    check_per_channel_samples_match_the_host_model(cubecl_fold);
+}
+
+pub(crate) fn check_a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames(make: FoldMaker) {
     let mut records: Vec<HostRecord> = (0..5).map(|frame| hashed_record(frame + 80, 2, true)).collect();
     starve_channel(&mut records[2], 1);
 
     let bounds = WindowBounds::around(2, 4);
     let case_settings = settings(1.0);
-    let run = run_window(2, case_settings, &records, bounds, 4);
+    let run = run_window(make, 2, case_settings, &records, bounds, 4);
 
     let channel_0 = floored_median(sampled_sigmas(&records, 0));
     let channel_1 = floored_median(sampled_sigmas(&records, 1));
@@ -417,7 +410,11 @@ fn a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames() {
 }
 
 #[test]
-fn a_channel_starved_for_the_whole_window_falls_back_alone() {
+fn a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames() {
+    check_a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames(cubecl_fold);
+}
+
+pub(crate) fn check_a_channel_starved_for_the_whole_window_falls_back_alone(make: FoldMaker) {
     let fed: Vec<HostRecord> = (0..9).map(|frame| hashed_record(frame + 90, 2, true)).collect();
     let mut starved = fed.clone();
     for record in &mut starved {
@@ -426,8 +423,8 @@ fn a_channel_starved_for_the_whole_window_falls_back_alone() {
 
     let bounds = WindowBounds::around(4, 8);
     let case_settings = settings(1.0);
-    let fed_run = run_window(2, case_settings, &fed, bounds, 8);
-    let starved_run = run_window(2, case_settings, &starved, bounds, 8);
+    let fed_run = run_window(make, 2, case_settings, &fed, bounds, 8);
+    let starved_run = run_window(make, 2, case_settings, &starved, bounds, 8);
 
     let immerkaer_low: Vec<f32> = starved
         .iter()
@@ -449,6 +446,11 @@ fn a_channel_starved_for_the_whole_window_falls_back_alone() {
     assert_eq!(derived.sigma[0], fed_snapshot.derived.sigma[0]);
     assert_eq!(snapshot.rho, fed_snapshot.rho);
     assert_matches_host(&starved_run, &starved, bounds, case_settings, 2);
+}
+
+#[test]
+fn a_channel_starved_for_the_whole_window_falls_back_alone() {
+    check_a_channel_starved_for_the_whole_window_falls_back_alone(cubecl_fold);
 }
 
 /// The windowed chains and rho of `snapshot`, in the order the stream state holds them.
@@ -503,8 +505,7 @@ const RECORDED_WINDOW_BITS: [u32; 178] = [
     0x3b41ee2d, 0x3b41ee2d,
 ];
 
-#[test]
-fn a_single_channel_window_fold_matches_today() {
+pub(crate) fn check_a_single_channel_window_fold_matches_today(make: FoldMaker) {
     let newest = RECORD_COUNT - 1;
     let mixed = hashed_records(RECORD_COUNT, 1, 31);
     let unsampled: Vec<HostRecord> = (0..RECORD_COUNT)
@@ -515,7 +516,7 @@ fn a_single_channel_window_fold_matches_today() {
     let mut bits = Vec::new();
 
     for records in [&mixed, &unsampled] {
-        let run = run_window(1, case_settings, records, bounds, bounds.last());
+        let run = run_window(make, 1, case_settings, records, bounds, bounds.last());
         let state = snapshot_words(&run.snapshot);
         let state_bits = state.iter().map(|word| word.to_bits());
 
@@ -524,4 +525,9 @@ fn a_single_channel_window_fold_matches_today() {
     }
 
     assert_eq!(bits, RECORDED_WINDOW_BITS);
+}
+
+#[test]
+fn a_single_channel_window_fold_matches_today() {
+    check_a_single_channel_window_fold_matches_today(cubecl_fold);
 }

@@ -104,6 +104,15 @@ pub(crate) fn flog(value: f32) -> f32 {
     glsl_unary::<GLSL_LOG>(value)
 }
 
+/// `base` raised to `exponent`, as `GLSL.std.450` `Pow`.
+///
+/// A negative `base` gives an undefined result.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fpow(base: f32, exponent: f32) -> f32 {
+    glsl_binary::<GLSL_POW>(base, exponent)
+}
+
 /// The sine of `angle` in radians, as `GLSL.std.450` `Sin`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
@@ -139,6 +148,9 @@ const GLSL_COS: u32 = 14;
 
 /// `GLSL.std.450` instruction number for `Atan2`.
 const GLSL_ATAN2: u32 = 25;
+
+/// `GLSL.std.450` instruction number for `Pow`.
+const GLSL_POW: u32 = 26;
 
 /// `GLSL.std.450` instruction number for `Exp`.
 const GLSL_EXP: u32 = 27;

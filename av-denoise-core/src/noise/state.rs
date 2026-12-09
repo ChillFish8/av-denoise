@@ -380,7 +380,7 @@ fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettin
 }
 
 fn fold_settings_buffer(client: &Client, shape: NoiseShape, settings: NoiseSettings) -> Handle {
-    let words = fold_words(shape, settings);
+    let words = fold_words(shape.width, shape.height, settings.fold);
     let bytes = f32::as_bytes(&words);
     client.create_from_slice(bytes)
 }

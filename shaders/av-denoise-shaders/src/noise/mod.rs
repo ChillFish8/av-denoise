@@ -8,6 +8,7 @@ pub mod scene;
 pub mod select;
 pub mod spectrum;
 pub mod stats;
+pub mod window;
 
 /// The pair stats word that is non-zero for a frame pair across a scene cut.
 pub const STATS_CUT: u32 = 4;
@@ -21,11 +22,35 @@ const NOISE_BLOCK: u32 = 16;
 /// The values of one Immerkær results row, one per channel.
 const RESULTS_PER_SLOT: u32 = 2;
 
+/// The channels every reading keeps a slot for.
+const NOISE_CHANNELS: u32 = 2;
+
+/// The reading word of channel 0's Immerkær lower quartile.
+const READING_IMMERKAER_LOW: u32 = 0;
+
+/// The reading word of channel 0's sample flag.
+const READING_SAMPLE_VALID_BASE: u32 = READING_IMMERKAER_LOW + NOISE_CHANNELS;
+
+/// The reading word of channel 0's median sigma.
+const READING_SIGMA: u32 = READING_SAMPLE_VALID_BASE + NOISE_CHANNELS;
+
+/// The reading word of channel 0's lower quartile sigma.
+const READING_SIGMA_LOW: u32 = READING_SIGMA + NOISE_CHANNELS;
+
+/// The reading word of the median correlation.
+const READING_RHO: u32 = READING_SIGMA_LOW + NOISE_CHANNELS;
+
+/// The reading word of the static fraction.
+const READING_STATIC_FRACTION: u32 = READING_RHO + 1;
+
+/// The reading word of the accepted block count.
+const READING_ACCEPTED: u32 = READING_STATIC_FRACTION + 1;
+
 /// The diagonal DCT bands of an 8x8 cell a reading holds, `u + v` from 1 to 14.
 const SPECTRUM_BANDS: u32 = 14;
 
 /// The first band rms word of a reading.
-const READING_BANDS: u32 = 11;
+const READING_BANDS: u32 = READING_ACCEPTED + 1;
 
 /// The reading word holding the AC energy cut of the flattest quarter of the luma cells.
 const READING_FLAT_CUT: u32 = READING_BANDS + SPECTRUM_BANDS;

@@ -14,6 +14,9 @@ use crate::noise::{
     WindowBounds,
 };
 
+/// The temporal radius a reading's history is sized for.
+pub(super) const READING_RING_RADIUS: u32 = 1;
+
 /// One launch of a slot's reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingStage {
@@ -33,7 +36,8 @@ pub struct ReadingOptions {
 
 /// A two-slot noise state whose slot 1 holds the stats of `ring`'s second frame against its first.
 pub struct NoiseReading {
-    state: NoiseState,
+    /// The state that measures, records and folds.
+    pub(super) state: NoiseState,
 }
 
 impl NoiseReading {
@@ -52,7 +56,7 @@ impl NoiseReading {
             height,
             channels,
             frames: 2,
-            ring_radius: 1,
+            ring_radius: READING_RING_RADIUS,
             temporal: true,
             align: StorageAlign::from_client(client),
         };
@@ -129,9 +133,13 @@ impl NoiseReading {
     ///
     /// Returns an error before [Self::record_window] has run.
     pub fn queue_window_fold(&self) -> Result<(), anyhow::Error> {
-        let newest = NOISE_WINDOW_LEN - 1;
-        let bounds = WindowBounds::around(NOISE_WINDOW_RADIUS, newest);
-
+        let bounds = full_window();
         self.state.queue_window_fold(bounds)
     }
+}
+
+/// A full window around the middle of the first [NOISE_WINDOW_LEN] stream frames.
+pub(super) fn full_window() -> WindowBounds {
+    let newest = NOISE_WINDOW_LEN - 1;
+    WindowBounds::around(NOISE_WINDOW_RADIUS, newest)
 }
