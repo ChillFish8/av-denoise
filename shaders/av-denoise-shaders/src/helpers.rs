@@ -27,7 +27,7 @@ macro_rules! unroll {
 
 pub(crate) use unroll;
 
-/// The semantics of every barrier helper, acquire-release on workgroup memory.
+/// The semantics of the subgroup barrier, acquire-release on workgroup memory.
 const BARRIER_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semantics::ACQUIRE_RELEASE.bits();
 
 /// Waits for every thread of the workgroup and makes their shared memory writes visible.
@@ -167,6 +167,9 @@ const GLSL_FMIN: u32 = 37;
 /// `GLSL.std.450` instruction number for `FMax`.
 const GLSL_FMAX: u32 = 40;
 
+/// `GLSL.std.450` instruction number for `Fma`.
+const GLSL_FMA: u32 = 50;
+
 /// Runs a one operand `GLSL.std.450` instruction on `f32`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
@@ -228,41 +231,34 @@ pub(crate) fn to_u32_fast(value: f32) -> u32 {
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 pub(crate) fn ffma(a: f32, b: f32, c: f32) -> f32 {
-    let mut result = 0.0_f32;
-    unsafe {
-        core::arch::asm!(
-            "%glsl = OpExtInstImport \"GLSL.std.450\"",
-            "%a = OpLoad _ {a}",
-            "%b = OpLoad _ {b}",
-            "%c = OpLoad _ {c}",
-            "%result = OpExtInst typeof*{result} %glsl 50 %a %b %c",
-            "OpStore {result} %result",
-            a = in(reg) &a,
-            b = in(reg) &b,
-            c = in(reg) &c,
-            result = in(reg) &mut result,
-        );
-    }
-    result
+    glsl_ternary::<f32, GLSL_FMA>(a, b, c)
 }
 
 /// Fused multiply add on `f16`, rounded once.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 pub(crate) fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
-    let mut result = f16::default();
+    glsl_ternary::<f16, GLSL_FMA>(a, b, c)
+}
+
+/// Runs a three operand `GLSL.std.450` instruction on a float type.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> T {
+    let mut result = T::default();
     unsafe {
         core::arch::asm!(
             "%glsl = OpExtInstImport \"GLSL.std.450\"",
             "%a = OpLoad _ {a}",
             "%b = OpLoad _ {b}",
             "%c = OpLoad _ {c}",
-            "%result = OpExtInst typeof*{result} %glsl 50 %a %b %c",
+            "%result = OpExtInst typeof*{result} %glsl {instruction} %a %b %c",
             "OpStore {result} %result",
             a = in(reg) &a,
             b = in(reg) &b,
             c = in(reg) &c,
             result = in(reg) &mut result,
+            instruction = const INSTRUCTION,
         );
     }
     result

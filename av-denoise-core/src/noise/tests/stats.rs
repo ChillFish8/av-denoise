@@ -48,9 +48,13 @@ fn lower_quartile_single_element_returns_it() {
 
 /// A whole-pixel motion grid in the per-neighbour layout a pass's `mv_field` holds.
 pub(crate) struct MotionGrid {
+    /// The x and y of each block's vector, block after block.
     pub(crate) vectors: Vec<i32>,
+    /// The pixel side of one grid block.
     pub(crate) step: u32,
+    /// The grid's block columns.
     pub(crate) blocks_x: u32,
+    /// The grid's block rows.
     pub(crate) blocks_y: u32,
 }
 
@@ -85,10 +89,15 @@ pub(crate) const DECOY_VECTOR: [i32; 2] = [1000, 1000];
 
 /// Two frames packed as `pixels * channels`, `previous` in ring slot 0 and `new` in slot 1.
 pub(crate) struct StatsFrames {
+    /// The frame width in pixels.
     pub(crate) width: u32,
+    /// The frame height in pixels.
     pub(crate) height: u32,
+    /// The interleaved channels per pixel.
     pub(crate) channels: u32,
+    /// The earlier frame, in ring slot 0.
     pub(crate) previous: Vec<f32>,
+    /// The later frame, in ring slot 1.
     pub(crate) new: Vec<f32>,
 }
 
@@ -115,10 +124,15 @@ impl StatsFrames {
 /// A motion grid laid out behind a slice of [DECOY_VECTOR]s, so a launch that ignores `mv_offset`
 /// zeroes every record.
 pub(crate) struct DecoyField {
+    /// The decoys, then the grid's vectors.
     pub(crate) vectors: Vec<i32>,
+    /// The word of `vectors` the grid starts at.
     pub(crate) offset: u32,
+    /// The pixel side of one grid block.
     pub(crate) step: u32,
+    /// The grid's block columns.
     pub(crate) blocks_x: u32,
+    /// The grid's block rows.
     pub(crate) blocks_y: u32,
 }
 

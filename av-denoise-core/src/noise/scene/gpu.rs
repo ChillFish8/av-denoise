@@ -9,11 +9,8 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
-use crate::noise::gpu::FrameGeometry;
+use crate::noise::gpu::{FrameGeometry, WORD_BYTES};
 use crate::noise::temporal_stats_blocks;
-
-/// The bytes of one `f32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The distance between the last two luma knots.
 const TOP_SPAN: f32 = (LUMA_KNOTS[4] - LUMA_KNOTS[3]) as f32;
@@ -206,7 +203,7 @@ fn cell_push(
     push[4] = chroma.width;
     push[5] = chroma.height;
 
-    let word = size_of::<u32>();
+    let word = WORD_BYTES as usize;
     for (index, member) in members.iter().enumerate() {
         let entry = CELL_SHAPE_WORDS + index * MEMBER_WORDS as usize;
         let vector_base = layout.vector_offset(centre_slot, member.lag) / word;

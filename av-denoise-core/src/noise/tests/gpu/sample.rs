@@ -4,7 +4,7 @@ use cubecl::prelude::*;
 
 use super::{
     NOISE_PARITY_SIZES,
-    assert_sum_parity,
+    assert_field_parity,
     cubecl_client,
     device_align,
     read_cubecl,
@@ -397,14 +397,26 @@ fn assert_batches_match(label: &str, expected: &BatchOutput, got: &BatchOutput) 
     assert_bits_eq(&state_label, &expected.state, &got.state);
 }
 
-/// Compares the readings and block values with [assert_sum_parity], and every integer buffer bit
+/// Compares the readings and block values with [assert_field_parity], and every integer buffer bit
 /// for bit on a bit-exact API.
 fn assert_chains_match(client: &GpuClient, label: &str, expected: &ChainOutput, got: &ChainOutput) {
     let api = client.api();
     let readings_label = format!("{label} readings");
     let values_label = format!("{label} block values");
-    assert_sum_parity(api, &values_label, &expected.block_values, &got.block_values);
-    assert_sum_parity(api, &readings_label, &expected.readings, &got.readings);
+    assert_field_parity(
+        api,
+        &values_label,
+        &expected.block_values,
+        &got.block_values,
+        BLOCK_FIELDS,
+    );
+    assert_field_parity(
+        api,
+        &readings_label,
+        &expected.readings,
+        &got.readings,
+        READING_WORDS,
+    );
 
     if !is_bit_exact(api) {
         return;
@@ -534,7 +546,8 @@ fn synthetic_stream_readings_match_cubecl() {
             channels: frame_plane.channels,
         };
         let stream = frames::synthetic_stream(frame_plane, seed);
-        let mut harness = ReadingHarness::with_settings(frame_plane, NoiseSettings::default());
+        let settings = NoiseSettings::default();
+        let mut harness = ReadingHarness::with_settings(frame_plane, settings);
         let ring_frames = harness.state.shape().frames;
 
         for (index, frame) in stream.iter().enumerate() {
@@ -553,7 +566,7 @@ fn synthetic_stream_readings_match_cubecl() {
             let label = format!("{}x{} frame {index}", plane.width, plane.height);
             let expected_words = expected.reading.to_words();
             let got_words = reading.to_words();
-            assert_sum_parity(client.api(), &label, &expected_words, &got_words);
+            assert_field_parity(client.api(), &label, &expected_words, &got_words, READING_WORDS);
             assert_eq!(expected.block_flags, got.block_flags, "{label} block flags");
         }
     }

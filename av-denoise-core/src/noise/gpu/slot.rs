@@ -1,7 +1,7 @@
 use std::f32::consts::SQRT_2;
 
 use super::select::GpuSelectBatch;
-use super::{FrameGeometry, check_bytes};
+use super::{FrameGeometry, WORD_BYTES, check_bytes};
 use crate::gpu::shader_index::{
     NOISE_BLOCK_ACCEPT_C1,
     NOISE_BLOCK_ACCEPT_C2,
@@ -29,9 +29,6 @@ use crate::noise::state::{
     sample_lanes_per_block,
 };
 use crate::noise::temporal::{min_static_blocks, temporal_stats_slot_len};
-
-/// The bytes of one `f32`, `u32` or `i32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The bindings of [NOISE_BLOCK_DERIVE].
 const DERIVE_BINDINGS: u32 = 10;

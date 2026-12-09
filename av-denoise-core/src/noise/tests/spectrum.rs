@@ -26,7 +26,9 @@ type CellEnergy = [f64; BANDS + 1];
 /// The size of one luma frame a test reads.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Plane {
+    /// The frame width in pixels.
     pub(crate) width: u32,
+    /// The frame height in pixels.
     pub(crate) height: u32,
 }
 
@@ -47,7 +49,9 @@ impl Plane {
 
 /// The band rms and the flat cut one spectrum run writes into its reading.
 pub(crate) struct SpectrumReading {
+    /// The rms of each spectrum band.
     pub(crate) bands: Vec<f32>,
+    /// The flat cut the bands set.
     pub(crate) flat_cut: f32,
 }
 

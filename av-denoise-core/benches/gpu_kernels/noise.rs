@@ -4,17 +4,21 @@ use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement
 use av_denoise_core::bench_api::noise_fold::{GpuWindowFold, HistoryWords};
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
+    GpuReadingHistory,
     GpuReadingScratch,
     GpuSelectBatch,
     MotionFieldShape,
     READING_WORDS,
     ReadingViews,
     StatsSlots,
+    WORD_BYTES,
+    history_capacity,
     partials_words,
     queue_block_accept,
     queue_block_derive,
     queue_sample_finish,
     queue_spectrum,
+    record_reading,
     records_words,
     run_cell_colour,
     run_map_predict,
@@ -22,15 +26,21 @@ use av_denoise_core::bench_api::noise_gpu::{
     run_temporal_noise_stats,
     spectrum_batch,
     spectrum_cells_bytes,
+    zero_stats_slot,
     zero_temporal_stats_on_cut,
 };
-use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
+use av_denoise_core::bench_api::noise_kernels::{
+    nlm_temporal_stats_zero,
+    nlm_temporal_stats_zero_on_cut,
+    noise_record,
+};
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
 use av_denoise_core::bench_api::noise_select::resolve_cube_threads;
 use av_denoise_core::bench_api::scene_cells::{CellStackData, GpuSceneCells};
 use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 
 use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
@@ -91,9 +101,6 @@ const SPECTRUM_RING_FRAMES: u32 = 2;
 /// The ring slot `NoiseSpectrumBench` transforms.
 const SPECTRUM_SLOT: u32 = 1;
 
-/// The bytes of one `f32` or `u32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
-
 /// The frames of the ring `ReadingBench` reads.
 const READING_RING_FRAMES: u32 = 2;
 
@@ -125,6 +132,18 @@ const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 9] = [
 /// The window fold launches with a row each.
 const BENCHED_FOLD_STAGES: [FoldStage; 2] = [FoldStage::Window, FoldStage::WindowWithTables];
 
+/// The temporal radius of the history `RecordBench` records into.
+const RECORD_RADIUS: u32 = 2;
+
+/// The frames of the ring `RecordBench` copies from.
+const RECORD_RING_FRAMES: u32 = 2;
+
+/// The ring slot `RecordBench` copies.
+const RECORD_SLOT: u32 = 1;
+
+/// The stream frame whose history slot `RecordBench` fills.
+const RECORD_FRAME: u32 = 3;
+
 /// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
     width: WIDTH,
@@ -153,6 +172,18 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     };
     let launch = cut_gate_launch(gpu);
     compare_or_report(cubecl, &cut_gate_bench, gpu, launch);
+
+    let stats_zero_bench = StatsZeroBench {
+        client: cubecl.clone(),
+    };
+    let launch = stats_zero_launch(gpu);
+    compare_or_report(cubecl, &stats_zero_bench, gpu, launch);
+
+    let record_bench = RecordBench {
+        client: cubecl.clone(),
+    };
+    let launch = record_launch(gpu);
+    compare_or_report(cubecl, &record_bench, gpu, launch);
 
     let grain_bench = GrainAutocovBench {
         client: cubecl.clone(),
@@ -252,9 +283,9 @@ fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Resul
     let frame_data = make_synthetic_frame(WIDTH, HEIGHT, CHROMA_CHANNELS);
     let input = gpu.upload(&frame_data)?;
     let cubes = WIDTH.div_ceil(BLOCK_X) * HEIGHT.div_ceil(BLOCK_Y);
-    let partials_bytes = u64::from(cubes * IMMERKAER_LANES) * 4;
+    let partials_bytes = u64::from(cubes * IMMERKAER_LANES) * WORD_BYTES;
     let partials = gpu.alloc(partials_bytes)?;
-    let results_bytes = u64::from(IMMERKAER_LANES) * 4;
+    let results_bytes = u64::from(IMMERKAER_LANES) * WORD_BYTES;
     let results = gpu.alloc(results_bytes)?;
 
     let launch = move |gpu: &GpuClient| {
@@ -282,7 +313,7 @@ fn temporal_stats_launch(
     let input = gpu.upload(&ring)?;
     let vectors = motion_vectors();
     let mv_field = gpu.upload(&vectors)?;
-    let stats_bytes = stats_len(channels) as u64 * 4;
+    let stats_bytes = stats_len(channels) as u64 * WORD_BYTES;
     let stats = gpu.alloc(stats_bytes)?;
 
     let (blocks_x, blocks_y) = motion_blocks();
@@ -307,6 +338,7 @@ fn temporal_stats_launch(
 /// Production caps the grid at [MAX_GRID_1D], so the slot takes a single pass as it does on
 /// rust-gpu.
 struct CutGateBench {
+    /// The CubeCL client the cut gate runs on.
     client: Client,
 }
 
@@ -362,13 +394,168 @@ impl Benchmark for CutGateBench {
 
 /// A `zero_temporal_stats_on_cut` launch over the records `CutGateBench` zeroes, with a cut.
 fn cut_gate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let records_bytes = u64::from(records_len()) * 4;
+    let records_words = records_len();
+    let records_bytes = u64::from(records_words) * WORD_BYTES;
     let records = gpu.alloc(records_bytes)?;
     let mut pair_stats = [0_u32; PAIR_STATS_WORDS as usize];
     pair_stats[CUT_WORD as usize] = 1;
     let flags = gpu.upload(&pair_stats)?;
 
     let launch = move |gpu: &GpuClient| zero_temporal_stats_on_cut(gpu, records.whole(), &flags, CUT_WORD);
+
+    Ok(launch)
+}
+
+/// The zeroing of one 1080p luma stats slot, with the production grid.
+struct StatsZeroBench {
+    /// The CubeCL client the zeroing runs on.
+    client: Client,
+}
+
+impl Benchmark for StatsZeroBench {
+    type Input = Handle;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let records_words = records_len() as usize;
+        self.client.empty(records_words * size_of::<f32>())
+    }
+
+    fn execute(&self, records: Self::Input) -> Result<(), String> {
+        let records_len = records_len();
+        let grid = records_len.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
+        let total_threads = grid * BLOCK_1D;
+
+        unsafe {
+            let records = BufferArg::from_raw_parts(records, records_len as usize);
+
+            nlm_temporal_stats_zero::launch_unchecked(
+                &self.client,
+                CubeCount::new_1d(grid),
+                CubeDim::new_1d(BLOCK_1D),
+                records,
+                records_len,
+                total_threads,
+            );
+        }
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        "temporal_stats_zero_1080p_luma".to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// A `zero_temporal_stats_slot` launch over the slot `StatsZeroBench` zeroes.
+fn stats_zero_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let records_words = records_len();
+    let records_bytes = u64::from(records_words) * WORD_BYTES;
+    let records = gpu.alloc(records_bytes)?;
+
+    let launch = move |gpu: &GpuClient| zero_stats_slot(gpu, &records, FRAME, 1, 0);
+
+    Ok(launch)
+}
+
+/// The buffers one reading record reads and writes.
+#[derive(Clone)]
+struct RecordInput {
+    /// The ring's reading records.
+    readings: Handle,
+    /// The ring's Immerkær results rows.
+    results: Handle,
+    /// The history's reading records.
+    records: Handle,
+    /// The history's Immerkær results rows.
+    history_results: Handle,
+}
+
+/// The copy of one ring slot's reading into the reading history.
+struct RecordBench {
+    /// The CubeCL client the copy runs on.
+    client: Client,
+}
+
+impl Benchmark for RecordBench {
+    type Input = RecordInput;
+    type Output = ();
+
+    fn prepare(&self) -> Self::Input {
+        let capacity = history_capacity(RECORD_RADIUS);
+        let readings_words = (RECORD_RING_FRAMES * READING_WORDS) as usize;
+        let results_words = (RECORD_RING_FRAMES * IMMERKAER_LANES) as usize;
+        let records_words = (capacity * READING_WORDS) as usize;
+        let history_results_words = (capacity * IMMERKAER_LANES) as usize;
+        let word = size_of::<f32>();
+
+        let readings = self.client.empty(readings_words * word);
+        let results = self.client.empty(results_words * word);
+        let records = self.client.empty(records_words * word);
+        let history_results = self.client.empty(history_results_words * word);
+
+        RecordInput {
+            readings,
+            results,
+            records,
+            history_results,
+        }
+    }
+
+    fn execute(&self, args: Self::Input) -> Result<(), String> {
+        let capacity = history_capacity(RECORD_RADIUS);
+        let history_slot = RECORD_FRAME % capacity;
+        let grid = READING_WORDS.div_ceil(BLOCK_1D).clamp(1, MAX_GRID_1D);
+        let readings_len = (RECORD_RING_FRAMES * READING_WORDS) as usize;
+        let results_len = (RECORD_RING_FRAMES * IMMERKAER_LANES) as usize;
+        let records_len = (capacity * READING_WORDS) as usize;
+        let history_results_len = (capacity * IMMERKAER_LANES) as usize;
+
+        unsafe {
+            let readings = BufferArg::from_raw_parts(args.readings, readings_len);
+            let results = BufferArg::from_raw_parts(args.results, results_len);
+            let records = BufferArg::from_raw_parts(args.records, records_len);
+            let history_results = BufferArg::from_raw_parts(args.history_results, history_results_len);
+
+            noise_record::launch_unchecked(
+                &self.client,
+                CubeCount::new_1d(grid),
+                CubeDim::new_1d(BLOCK_1D),
+                readings,
+                results,
+                records,
+                history_results,
+                RECORD_SLOT,
+                history_slot,
+            );
+        }
+
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        "noise_record".to_string()
+    }
+
+    fn sync(&self) {
+        block_sync(&self.client);
+    }
+}
+
+/// A `record_reading` launch over the ring and history `RecordBench` copies between.
+fn record_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let readings_bytes = u64::from(RECORD_RING_FRAMES * READING_WORDS) * WORD_BYTES;
+    let readings = gpu.alloc(readings_bytes)?;
+    let results_bytes = u64::from(RECORD_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES;
+    let results = gpu.alloc(results_bytes)?;
+    let history = GpuReadingHistory::new(gpu, RECORD_RADIUS)?;
+
+    let launch =
+        move |gpu: &GpuClient| record_reading(gpu, &readings, &results, &history, RECORD_SLOT, RECORD_FRAME);
 
     Ok(launch)
 }
@@ -514,14 +701,15 @@ impl ReadingRig {
             return Ok(());
         }
 
-        queue_block_derive(gpu, &self.scratch, self.views())?;
+        let views = self.views();
+        queue_block_derive(gpu, &self.scratch, views)?;
         self.scratch.immerkaer().queue(gpu)?;
 
         if stage == ReadingStage::BlockAccept {
             return Ok(());
         }
 
-        queue_block_accept(gpu, &self.scratch, self.views())?;
+        queue_block_accept(gpu, &self.scratch, views)?;
         if let Some(sample) = self.scratch.sample() {
             sample.batch().queue(gpu)?;
         }
@@ -531,9 +719,11 @@ impl ReadingRig {
 
     /// Queues the launch of `stage`, with the finish on `threads` threads.
     fn queue_stage(&self, gpu: &GpuClient, stage: ReadingStage, threads: u32) -> Result<u32, GpuError> {
+        let views = self.views();
+
         match stage {
-            ReadingStage::BlockDerive => queue_block_derive(gpu, &self.scratch, self.views()),
-            ReadingStage::BlockAccept => queue_block_accept(gpu, &self.scratch, self.views()),
+            ReadingStage::BlockDerive => queue_block_derive(gpu, &self.scratch, views),
+            ReadingStage::BlockAccept => queue_block_accept(gpu, &self.scratch, views),
             ReadingStage::SampleFinish => {
                 let readings = self.readings.whole();
                 queue_sample_finish(gpu, &self.scratch, readings, READING_SLOT, threads)
@@ -615,7 +805,8 @@ fn map_predict_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(
     let readings = gpu.upload(&reading_codes)?;
     let coefficient_values = full_coefficients();
     let coefficients = gpu.upload(&coefficient_values)?;
-    let map_bytes = u64::from(cell_count()) * 4;
+    let cells = cell_count();
+    let map_bytes = u64::from(cells) * WORD_BYTES;
     let map = gpu.alloc(map_bytes)?;
 
     let launch = move |gpu: &GpuClient| run_map_predict(gpu, &readings, &coefficients, &map, FRAME);

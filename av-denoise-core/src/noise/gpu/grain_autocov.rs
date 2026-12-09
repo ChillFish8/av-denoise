@@ -1,10 +1,8 @@
+use super::WORD_BYTES;
 use super::history::GpuReadingHistory;
 use crate::gpu::shader_index::GRAIN_AUTOCOV;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
-
-/// The bytes of one `f32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 const _: () = assert!(
     GRAIN_AUTOCOV.workgroup[0] == GRAIN_AUTOCOV_WORDS,

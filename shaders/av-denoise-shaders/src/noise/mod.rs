@@ -16,6 +16,18 @@ pub const STATS_CUT: u32 = 4;
 /// The side of one grain cell, in pixels.
 pub const CELL_SIZE: u32 = 8;
 
+/// The offset of a temporal stats record's moved flag past `2 * channels`.
+const MOVED_LANE: u32 = 2;
+
+/// The radix pass whose digit the reading resolves read, the last.
+const LAST_ROW_PASS: u32 = 2;
+
+/// The means each block of a colour grid holds, luma then Cb then Cr.
+const COLOUR_MEAN_FIELDS: u32 = 3;
+
+/// The Cb and Cr code of a neutral grey.
+const CHROMA_CENTRE: f32 = 128.0;
+
 /// The side of one temporal noise block, in pixels.
 const NOISE_BLOCK: u32 = 16;
 

@@ -1,7 +1,7 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::NOISE_BLOCK;
+use super::{MOVED_LANE, NOISE_BLOCK};
 use crate::helpers::{fmax, read_unchecked, sync_cube, unroll, write_unchecked};
 use crate::sized::sized_entries;
 
@@ -100,7 +100,9 @@ pub fn nlm_noise_partial(
 struct Mask {
     /// The pixel index of the centre.
     centre: u32,
+    /// The frame width in pixels, which is the step between rows.
     width: u32,
+    /// The interleaved channels per pixel.
     channels: u32,
 }
 
@@ -214,9 +216,6 @@ const STATS_THREADS: u32 = NOISE_BLOCK * NOISE_BLOCK;
 
 /// The offset of a record's channel-0 texture past `2 * channels`.
 const TEXTURE_LANE: u32 = 1;
-
-/// The offset of a record's moved flag past `2 * channels`.
-const MOVED_LANE: u32 = 2;
 
 /// The offset past `2 * channels` where every other channel's texture starts.
 const BLOCK_LANES: u32 = MOVED_LANE + 1;

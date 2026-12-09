@@ -22,9 +22,13 @@ const UNWRITTEN: f32 = -1.0;
 
 /// The words of a ring and of its history, laid out slot after slot.
 struct RecordWords {
+    /// The ring's reading records.
     readings: Vec<f32>,
+    /// The ring's Immerkær results rows.
     results: Vec<f32>,
+    /// The history's reading records.
     records: Vec<f32>,
+    /// The history's Immerkær results rows.
     history_results: Vec<f32>,
 }
 
@@ -46,7 +50,9 @@ impl RecordWords {
 
 /// The history records and results after one record.
 struct Recorded {
+    /// The history's reading records.
     records: Vec<f32>,
+    /// The history's Immerkær results rows.
     results: Vec<f32>,
 }
 

@@ -1,7 +1,7 @@
 use std::f32::consts::{SQRT_2, TAU};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::check_bytes;
+use super::{WORD_BYTES, check_bytes};
 use crate::engine::{ChromaLayout, Geometry, SampleFormat};
 use crate::gpu::shader_index::{
     NOISE_COLOUR_ACCUMULATE,
@@ -28,9 +28,6 @@ use crate::noise::colour::{
 };
 use crate::noise::history::WindowBounds;
 use crate::noise::temporal::{temporal_stats_blocks, temporal_stats_record_len};
-
-/// The bytes of one `f32`, `u32` or `i32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 const _: () = assert!(
     NOISE_COLOUR_MEANS.workgroup[0] == COLOUR_MEAN_THREADS,
@@ -262,7 +259,10 @@ impl GpuColourCells {
     }
 
     /// The fixed-point sums of every ring slot, slot after slot.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the ring back")
+    )]
     pub fn frames(&self) -> &GpuBuffer {
         &self.frames
     }

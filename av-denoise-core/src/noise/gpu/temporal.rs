@@ -1,4 +1,4 @@
-use super::FrameGeometry;
+use super::{FrameGeometry, WORD_BYTES};
 use crate::gpu::shader_index::{NLM_TEMPORAL_NOISE_STATS_C1, NLM_TEMPORAL_NOISE_STATS_C2};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 use crate::noise::temporal::{
@@ -7,9 +7,6 @@ use crate::noise::temporal::{
     temporal_stats_record_len,
     temporal_stats_slot_len,
 };
-
-/// The bytes of one `f32` or `i32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The threads of one stats workgroup, one per pixel of a block.
 const STATS_THREADS: u32 = TEMPORAL_NOISE_BLOCK * TEMPORAL_NOISE_BLOCK;

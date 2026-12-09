@@ -1,3 +1,4 @@
+use super::WORD_BYTES;
 use crate::gpu::shader_index::NOISE_RECORD;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 use crate::noise::history::history_capacity;
@@ -9,14 +10,12 @@ const _: () = assert!(
     "noise_record needs a thread per reading word"
 );
 
-/// The bytes of one `f32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
-
 /// The readings of the latest stream frames, one slot per frame.
 ///
 /// Stream frame `frame` lives in slot `frame % capacity`. Each slot holds the frame's reading
 /// record and its Immerkær abs sums.
 pub struct GpuReadingHistory {
+    /// The slots in each buffer.
     capacity: u32,
     /// [READING_WORDS](crate::noise::reading::READING_WORDS) values per slot.
     records: GpuBuffer,
@@ -102,13 +101,6 @@ impl GpuReadingHistory {
 /// `readings` holds [READING_WORDS](crate::noise::reading::READING_WORDS) values per ring slot and
 /// `results` holds [RESULTS_PER_SLOT](crate::noise::spatial::RESULTS_PER_SLOT) per ring slot. Both
 /// must reach slot `slot`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the CubeCL noise path records the readings, so only the tests run it"
-    )
-)]
 pub fn record_reading(
     client: &GpuClient,
     readings: &GpuBuffer,

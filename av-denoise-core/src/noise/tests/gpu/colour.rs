@@ -3,7 +3,7 @@ use std::cell::Cell;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{assert_sum_parity, cubecl_client, read_cubecl, read_cubecl_u32};
+use super::{assert_field_parity, cubecl_client, read_cubecl, read_cubecl_u32};
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
@@ -14,6 +14,7 @@ use crate::noise::colour::{
     COLOUR_HISTOGRAM_LOG_MAX,
     COLOUR_HISTOGRAM_LOG_MIN,
     COLOUR_LEVEL_FIELDS,
+    COLOUR_MEAN_FIELDS,
     CellFrame,
     ColourCells,
     ColourGrid,
@@ -254,7 +255,7 @@ fn block_means_match_cubecl() {
 
                 for (grid, (expected, got)) in expected.iter().zip(&got).enumerate() {
                     let label = format!("{width}x{height} {chroma:?} {format:?} grid {grid}");
-                    assert_sum_parity(api, &label, expected, got);
+                    assert_field_parity(api, &label, expected, got, COLOUR_MEAN_FIELDS);
                 }
             }
         }
@@ -465,11 +466,17 @@ fn check_pool_parity(
     }
 
     let window_label = format!("{label} window");
-    assert_sum_parity(api, &window_label, &expected.window, &got.window);
+    assert_field_parity(
+        api,
+        &window_label,
+        &expected.window,
+        &got.window,
+        COLOUR_CELL_WORDS,
+    );
 
     for (index, (expected, got)) in expected.levels.iter().zip(&got.levels).enumerate() {
         let levels_label = format!("{label} levels {index}");
-        assert_sum_parity(api, &levels_label, expected, got);
+        assert_field_parity(api, &levels_label, expected, got, COLOUR_LEVEL_FIELDS);
     }
 
     got

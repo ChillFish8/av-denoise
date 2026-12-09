@@ -52,8 +52,11 @@ pub fn nlm_temporal_stats_zero_on_cut(
 /// How the threads of a dispatch share the words of a slice.
 #[derive(Copy, Clone)]
 struct Stride {
+    /// The words in the slice.
     length: u32,
+    /// The threads across the dispatch, which is also each thread's step between words.
     total_threads: u32,
+    /// Non-zero when every word has its own thread, so no thread loops.
     single_pass: u32,
 }
 

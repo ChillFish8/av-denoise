@@ -262,11 +262,13 @@ impl GpuColourMeasurement {
                 variant,
             });
         };
+
         let (grid, channels, plane_width, plane_height) = if chroma {
             (ColourGrid::Chroma, 2, chroma_width, chroma_height)
         } else {
             (ColourGrid::Luma, 1, width, height)
         };
+
         let capacity = history_capacity(BENCH_RING_RADIUS);
         let cells = GpuColourCells::new(gpu, channels, !chroma, capacity)?;
 
@@ -295,9 +297,11 @@ impl GpuColourMeasurement {
             fit,
         };
         measurement.queue_means(gpu)?;
+
         for frame in 0..NOISE_WINDOW_LEN {
             measurement.queue_pool_frame(gpu, frame)?;
         }
+
         measurement.queue_window(gpu)?;
 
         Ok(measurement)

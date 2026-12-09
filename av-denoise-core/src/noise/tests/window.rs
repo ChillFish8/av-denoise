@@ -208,7 +208,8 @@ pub(crate) fn check_window_fold_matches_the_host_model(make: FoldMaker) {
 
         for centre in centres {
             let bounds = WindowBounds::around(centre, newest);
-            let run = run_window(make, channels, case_settings, &records, bounds, bounds.last());
+            let last = bounds.last();
+            let run = run_window(make, channels, case_settings, &records, bounds, last);
 
             assert_matches_host(&run, &records, bounds, case_settings, channels);
         }
@@ -297,9 +298,10 @@ pub(crate) fn check_the_window_fold_is_byte_identical_across_runs(make: FoldMake
     let newest = RECORD_COUNT - 1;
     let bounds = WindowBounds::around(RECORD_COUNT / 2, newest);
     let case_settings = settings(1.0);
+    let last = bounds.last();
 
-    let first = run_window(make, 1, case_settings, &records, bounds, bounds.last());
-    let second = run_window(make, 1, case_settings, &records, bounds, bounds.last());
+    let first = run_window(make, 1, case_settings, &records, bounds, last);
+    let second = run_window(make, 1, case_settings, &records, bounds, last);
 
     assert_eq!(first.bits(), second.bits());
 }
@@ -378,7 +380,8 @@ pub(crate) fn check_per_channel_samples_match_the_host_model(make: FoldMaker) {
 
     for centre in [0, 7, RECORD_COUNT / 2, newest] {
         let bounds = WindowBounds::around(centre, newest);
-        let run = run_window(make, 2, case_settings, &records, bounds, bounds.last());
+        let last = bounds.last();
+        let run = run_window(make, 2, case_settings, &records, bounds, last);
 
         assert_matches_host(&run, &records, bounds, case_settings, 2);
     }
@@ -513,10 +516,11 @@ pub(crate) fn check_a_single_channel_window_fold_matches_today(make: FoldMaker) 
         .collect();
     let case_settings = settings(1.1);
     let bounds = WindowBounds::around(RECORD_COUNT / 2, newest);
+    let last = bounds.last();
     let mut bits = Vec::new();
 
     for records in [&mixed, &unsampled] {
-        let run = run_window(make, 1, case_settings, records, bounds, bounds.last());
+        let run = run_window(make, 1, case_settings, records, bounds, last);
         let state = snapshot_words(&run.snapshot);
         let state_bits = state.iter().map(|word| word.to_bits());
 

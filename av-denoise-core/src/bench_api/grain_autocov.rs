@@ -81,9 +81,13 @@ impl GrainAutocov {
 /// The rust-gpu buffers one grain autocovariance launch reads and writes.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub struct GpuGrainAutocov {
+    /// The reading history the launch reads its residual from.
     history: GpuReadingHistory,
+    /// The derived noise values.
     derived: GpuBuffer,
+    /// The weight of each autocovariance lag.
     weights: GpuBuffer,
+    /// The autocovariance table the launch writes.
     table: GpuBuffer,
 }
 

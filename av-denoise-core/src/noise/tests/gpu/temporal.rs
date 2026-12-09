@@ -1,8 +1,15 @@
 use cubecl::prelude::*;
 
-use super::{NoiseParityCase, assert_sum_parity, cubecl_client, device_align, read_cubecl};
+use super::{
+    NoiseParityCase,
+    assert_field_parity,
+    assert_same_bits,
+    cubecl_client,
+    device_align,
+    read_cubecl,
+};
 use crate::engine::align::StorageAlign;
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{BufferRange, GpuApi, GpuBuffer, GpuClient, GpuError};
 use crate::nlmeans::tests::noise_reference::reference_temporal_noise_stats;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
@@ -73,8 +80,11 @@ const STATS_FILL: f32 = -7.0;
 
 /// A motion field and the shape the stats kernel reads it with.
 struct TestField {
+    /// The vector pairs, behind any decoys.
     vectors: Vec<i32>,
+    /// Where the grid starts in `vectors` and how its blocks span the frame.
     shape: MotionFieldShape,
+    /// Whether the field is a grid of vectors rather than the still field.
     compensated: bool,
 }
 
@@ -245,6 +255,30 @@ fn rust_gpu_stats(
     client.read(&stats).expect("read the stats")
 }
 
+/// Compares slot `slot` of two stats rings record by record, and every word around it exactly.
+fn assert_ring_parity(
+    api: GpuApi,
+    label: &str,
+    case: NoiseParityCase,
+    rings: (&[f32], &[f32]),
+    slot: u32,
+    align: StorageAlign,
+) {
+    let (expected, got) = rings;
+    assert_eq!(expected.len(), got.len(), "{label}: the ring lengths differ");
+
+    let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
+    let start = slot as usize * stride as usize / size_of::<f32>();
+    let end = start + temporal_stats_slot_len(case.width, case.height, case.channels);
+    let record_len = temporal_stats_record_len(case.channels);
+
+    let before_label = format!("{label} before the slot");
+    let after_label = format!("{label} after the slot");
+    assert_same_bits(&before_label, &expected[..start], &got[..start]);
+    assert_same_bits(&after_label, &expected[end..], &got[end..]);
+    assert_field_parity(api, label, &expected[start..end], &got[start..end], record_len);
+}
+
 /// Panics unless slot `slot` of a stats ring holds a followed, a kept and a zeroed record.
 fn assert_every_path(label: &str, case: NoiseParityCase, stats: &[f32], slot: u32, align: StorageAlign) {
     let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
@@ -399,7 +433,8 @@ fn temporal_noise_stats_matches_cubecl() {
                 let got = rust_gpu_stats(&gpu, case, &ring, &field, slots, align);
 
                 let label = format!("{case:?} {field_name} field, {slots:?}");
-                assert_sum_parity(api, &label, &expected, &got);
+                let rings = (expected.as_slice(), got.as_slice());
+                assert_ring_parity(api, &label, case, rings, slots.new, align);
 
                 let many_blocks = case.width > TEMPORAL_NOISE_BLOCK;
                 if many_blocks & field.compensated {
@@ -442,7 +477,8 @@ fn temporal_noise_stats_matches_the_reference_kernel() {
 
         let got: Vec<f32> = gpu.read(&stats).expect("read the stats");
         let label = format!("{case:?}");
-        assert_sum_parity(api, &label, &expected, &got);
+        let record_len = temporal_stats_record_len(case.channels);
+        assert_field_parity(api, &label, &expected, &got, record_len);
     }
 }
 

@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::select::{clear_batch, order_key, out_words, resolve_queries, select_result};
-use super::{READING_BANDS, READING_FLAT_CUT, READING_WORDS, SPECTRUM_BANDS};
+use super::{LAST_ROW_PASS, READING_BANDS, READING_FLAT_CUT, READING_WORDS, SPECTRUM_BANDS};
 use crate::helpers::{fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
 use crate::shared::dct8::dct8_reg_fwd;
 use crate::shared::transpose::{TRANSPOSE_REGION, transpose8};
@@ -34,9 +34,6 @@ const SPECTRUM_TAGS: u32 = 1;
 
 /// The queries of the spectrum batch, the lower quartile of the AC energy.
 const SPECTRUM_QUERIES: u32 = 1;
-
-/// The radix pass whose digit the finish resolves, the last.
-const LAST_ROW_PASS: u32 = 2;
 
 /// Shared words of the finish's published slot.
 const SPECTRUM_OUT: usize = out_words(SPECTRUM_QUERIES);

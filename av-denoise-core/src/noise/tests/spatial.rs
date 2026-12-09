@@ -3,9 +3,11 @@ use cubecl::prelude::*;
 use crate::engine::align::StorageAlign;
 use crate::noise::spatial::{
     IMMERKAER_LANES,
+    NoiseCtx,
     noise_partials_slot_stride_bytes,
     noise_partials_slot_view,
     partials_len,
+    run_noise_estimate,
     sigma_block_p25_from_partials,
     sigma_from_abs_sum,
 };
@@ -126,4 +128,68 @@ fn a_partials_slot_view_reads_only_its_slot() {
     let start = slot as usize * stride_floats;
     let end = start + partials_len(width, height);
     assert_eq!(values, &partials[start..end]);
+}
+
+/// The width, height and channels of a frame with no pixels, so it has no blocks.
+pub(crate) const EMPTY_FRAME: (u32, u32, u32) = (0, 8, 1);
+
+/// The results rows of each empty-frame ring.
+pub(crate) const EMPTY_RING_FRAMES: u32 = 4;
+
+/// The results row an empty-frame estimate writes.
+pub(crate) const EMPTY_SLOT: u32 = 2;
+
+/// Every results row after a CubeCL estimate of [EMPTY_FRAME] into [EMPTY_SLOT], with every other
+/// row left NaN.
+pub(crate) fn empty_frame_results(client: &Client) -> Vec<f32> {
+    let (width, height, channels) = EMPTY_FRAME;
+    let input_words = [0.0_f32];
+    let partials_words = [f32::NAN; IMMERKAER_LANES as usize];
+    let results_fill = vec![f32::NAN; (EMPTY_RING_FRAMES * IMMERKAER_LANES) as usize];
+
+    let input_bytes = f32::as_bytes(&input_words);
+    let input = client.create_from_slice(input_bytes);
+    let partials_bytes = f32::as_bytes(&partials_words);
+    let partials = client.create_from_slice(partials_bytes);
+    let results_bytes = f32::as_bytes(&results_fill);
+    let results = client.create_from_slice(results_bytes);
+
+    let ctx = NoiseCtx {
+        width,
+        height,
+        channels,
+        frame_count: EMPTY_RING_FRAMES,
+        frame: EMPTY_SLOT,
+        slot: EMPTY_SLOT,
+        input_buf: &input,
+        partials_buf: &partials,
+        results_buf: &results,
+    };
+    run_noise_estimate(client, &ctx).expect("the estimate queues");
+
+    let bytes = client.read_one(results).expect("the results read back");
+    f32::from_bytes(&bytes).to_vec()
+}
+
+/// Panics unless `run` leaves zeros in row [EMPTY_SLOT] and NaN in every other row.
+pub(crate) fn check_an_empty_frame_zeroes_only_its_results_row(run: impl FnOnce() -> Vec<f32>) {
+    let results = run();
+    let rows = results.chunks(IMMERKAER_LANES as usize);
+
+    for (row, values) in rows.enumerate() {
+        if row == EMPTY_SLOT as usize {
+            let zeros = values.iter().all(|value| value.to_bits() == 0);
+            assert!(zeros, "row {row} holds {values:?}, not zeros");
+            continue;
+        }
+
+        let untouched = values.iter().all(|value| value.is_nan());
+        assert!(untouched, "row {row} holds {values:?}, not the NaN fill");
+    }
+}
+
+#[test]
+fn an_empty_frame_zeroes_only_its_results_row() {
+    let client = test_client();
+    check_an_empty_frame_zeroes_only_its_results_row(|| empty_frame_results(&client));
 }

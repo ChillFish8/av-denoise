@@ -269,6 +269,8 @@ fn sized_entries_emit_one_workgroup_size_per_row() {
     for (outputs, size) in [(narrow, 64), (tile, 32)] {
         let written = outputs.iter().filter(|value| **value == size).count();
         assert_eq!(written, size as usize);
-        assert!(outputs[size as usize..].iter().all(|value| *value == 0));
+
+        let untouched = outputs[size as usize..].iter().all(|value| *value == 0);
+        assert!(untouched, "a {size} thread probe wrote past its threads");
     }
 }

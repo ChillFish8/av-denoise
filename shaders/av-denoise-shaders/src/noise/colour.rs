@@ -4,8 +4,8 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::NOISE_BLOCK;
 use super::sample::{STATIC_GATE, record_len, residual_sigma};
+use super::{COLOUR_MEAN_FIELDS, NOISE_BLOCK};
 use crate::helpers::{
     atomic_add_relaxed_i32,
     clamp_fast,
@@ -93,9 +93,6 @@ const LAST_HISTOGRAM_BIN: f32 = (COLOUR_HISTOGRAM_BINS - 1) as f32;
 
 /// The words of one cell record.
 pub(crate) const COLOUR_CELL_WORDS: u32 = COLOUR_CELL_HISTOGRAM + COLOUR_HISTOGRAM_BINS;
-
-/// The means each block of a grid holds, luma then Cb then Cr.
-const COLOUR_MEAN_FIELDS: u32 = 3;
 
 /// The values each cell's level holds, its kept block count then its level.
 pub(crate) const COLOUR_LEVEL_FIELDS: u32 = 2;

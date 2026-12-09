@@ -29,9 +29,11 @@ pub mod gpu_io {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod noise_gpu {
+    use crate::engine::align::StorageAlign;
     pub use crate::gpu::BufferRange;
+    use crate::gpu::{GpuBuffer, GpuClient, GpuError};
     pub use crate::noise::gpu::FrameGeometry;
-    pub use crate::noise::gpu::history::GpuReadingHistory;
+    pub use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
     pub use crate::noise::gpu::select::GpuSelectBatch;
     pub use crate::noise::gpu::slot::{
         GpuReadingScratch,
@@ -48,10 +50,32 @@ pub mod noise_gpu {
     pub use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
     pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
     pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
+    use crate::noise::gpu::temporal_ring::zero_temporal_stats_slot;
     pub use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
 
     /// The `f32` words of one ring slot's reading.
     pub const READING_WORDS: u32 = crate::noise::READING_WORDS;
+
+    /// The bytes of one `f32`, `u32` or `i32` word.
+    pub const WORD_BYTES: u64 = crate::noise::gpu::WORD_BYTES;
+
+    /// The history slots a stream with `temporal_radius` keeps.
+    pub fn history_capacity(temporal_radius: u32) -> u32 {
+        crate::noise::history_capacity(temporal_radius)
+    }
+
+    /// Queues zeros over ring slot `slot` of `stats`, with slots padded to the device's alignment.
+    pub fn zero_stats_slot(
+        client: &GpuClient,
+        stats: &GpuBuffer,
+        frame: FrameGeometry,
+        channels: u32,
+        slot: u32,
+    ) -> Result<(), GpuError> {
+        let alignment = client.properties().storage_offset_alignment;
+        let align = StorageAlign::new(alignment);
+        zero_temporal_stats_slot(client, stats, frame, channels, slot, align)
+    }
 }
 
 pub mod harness {

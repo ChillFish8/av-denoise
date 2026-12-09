@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{assert_sum_parity, cubecl_client, read_cubecl};
+use super::{assert_field_parity, assert_sum_parity, cubecl_client, read_cubecl};
 use crate::bench_api::noise_fold::HistoryWords;
 use crate::gpu::parity::is_bit_exact;
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
@@ -606,16 +606,6 @@ fn rust_gpu_fold_words(
     }
 }
 
-/// Compares every word on its own, so each takes a Metal tolerance from its own scale.
-fn assert_words_parity(api: GpuApi, label: &str, expected: &[f32], got: &[f32]) {
-    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
-
-    for (index, (expected_word, got_word)) in expected.iter().zip(got).enumerate() {
-        let word_label = format!("{label} word {index}");
-        assert_sum_parity(api, &word_label, &[*expected_word], &[*got_word]);
-    }
-}
-
 /// Compares a table whose entries share one scale.
 fn assert_table_parity(api: GpuApi, label: &str, expected: &Option<Vec<f32>>, got: &Option<Vec<f32>>) {
     let presence = (expected.is_some(), got.is_some());
@@ -642,7 +632,8 @@ fn window_fold_matches_cubecl() {
                     fold: parity_settings(table_radius, measured),
                 };
                 let seed = 1000 * temporal_radius + 100 * channels + index as u32;
-                let history = parity_history(case.capacity(), channels, seed);
+                let capacity = case.capacity();
+                let history = parity_history(capacity, channels, seed);
 
                 for bounds in parity_bounds() {
                     for luma_sigma in PARITY_LUMA_SIGMAS {
@@ -657,8 +648,14 @@ fn window_fold_matches_cubecl() {
                         let derived_label = format!("{label} derived");
                         let spatial_label = format!("{label} spatial table");
                         let pilot_label = format!("{label} pilot table");
-                        assert_words_parity(api, &state_label, &expected.state, &got.state);
-                        assert_words_parity(api, &derived_label, &expected.derived, &got.derived);
+                        assert_field_parity(api, &state_label, &expected.state, &got.state, STATE_WORDS);
+                        assert_field_parity(
+                            api,
+                            &derived_label,
+                            &expected.derived,
+                            &got.derived,
+                            DERIVED_WORDS,
+                        );
                         assert_table_parity(api, &spatial_label, &expected.spatial, &got.spatial);
                         assert_table_parity(api, &pilot_label, &expected.pilot, &got.pilot);
                     }
@@ -692,7 +689,8 @@ fn a_fold_without_tables_leaves_the_dummy_buffer_alone() {
         temporal_radius: 1,
         fold: parity_settings(None, true),
     };
-    let history = parity_history(case.capacity(), case.channels, 7);
+    let capacity = case.capacity();
+    let history = parity_history(capacity, case.channels, 7);
     let bounds = WindowBounds::around(8, 30);
 
     let got = rust_gpu_fold_words(&gpu, &case, &history, bounds, None);

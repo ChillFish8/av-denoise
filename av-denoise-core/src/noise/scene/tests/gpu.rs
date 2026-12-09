@@ -13,17 +13,10 @@ use super::cells::{
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
 use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_readings};
 use super::reference::HostStack;
-use super::runner::{
-    Readings,
-    RingPlacement,
-    gpu_cell_readings_at,
-    rust_gpu_cell_readings,
-    rust_gpu_cell_readings_at,
-};
+use super::runner::{RingPlacement, gpu_cell_readings_at, rust_gpu_cell_readings, rust_gpu_cell_readings_at};
 use crate::collab::geometry::cell_map_len;
 use crate::engine::ChromaLayout;
-use crate::gpu::parity::is_bit_exact;
-use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
@@ -42,6 +35,7 @@ use crate::noise::scene::gpu::{
 use crate::noise::scene::map::{coefficient_words, run_map_predict as cubecl_run_map_predict};
 use crate::noise::tests::gpu::{
     NOISE_PARITY_SIZES,
+    assert_field_parity,
     assert_same_bits,
     assert_sum_parity,
     cubecl_client,
@@ -113,9 +107,10 @@ fn parity_fits() -> Vec<SceneFit> {
         fits.push(fit);
     }
 
-    fits.push(SceneFit::flat(9.0));
-    fits.push(SceneFit::flat(0.0));
-    fits.push(SceneFit::flat(f32::INFINITY));
+    for level in [9.0, 0.0, f32::INFINITY] {
+        let flat = SceneFit::flat(level);
+        fits.push(flat);
+    }
 
     let luma_only = ColourGroups {
         luma: true,
@@ -386,40 +381,6 @@ fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
     ]
 }
 
-/// One field of every reading.
-fn field_values(readings: &Readings, field: usize) -> Vec<f32> {
-    readings.iter().map(|reading| reading[field]).collect()
-}
-
-/// Compares readings field by field, bit for bit on Vulkan.
-///
-/// On Metal a field keeps its NaN marks exactly, and its other values stay within the sum tolerance
-/// of the field's own largest value.
-fn assert_readings_parity(api: GpuApi, label: &str, expected: &Readings, got: &Readings) {
-    assert_eq!(expected.len(), got.len(), "{label}: the cell counts differ");
-
-    for field in 0..FIELDS as usize {
-        let expected_field = field_values(expected, field);
-        let got_field = field_values(got, field);
-        let field_label = format!("{label} field {field}");
-        if is_bit_exact(api) {
-            assert_same_bits(&field_label, &expected_field, &got_field);
-            continue;
-        }
-
-        let expected_marks: Vec<bool> = expected_field.iter().map(|value| value.is_nan()).collect();
-        let got_marks: Vec<bool> = got_field.iter().map(|value| value.is_nan()).collect();
-        assert_eq!(expected_marks, got_marks, "{field_label}: the NaN marks differ");
-
-        let expected_values: Vec<f32> = expected_field
-            .into_iter()
-            .filter(|value| !value.is_nan())
-            .collect();
-        let got_values: Vec<f32> = got_field.into_iter().filter(|value| !value.is_nan()).collect();
-        assert_sum_parity(api, &field_label, &expected_values, &got_values);
-    }
-}
-
 #[test]
 fn cell_readings_match_cubecl() {
     let cubecl = cubecl_client();
@@ -433,7 +394,9 @@ fn cell_readings_match_cubecl() {
             let got = rust_gpu_cell_readings_at(&gpu, &case.stack, PARITY_PLACEMENT);
 
             let label = format!("{width}x{height} {}", case.label);
-            assert_readings_parity(api, &label, &expected, &got);
+            let expected_words = expected.as_flattened();
+            let got_words = got.as_flattened();
+            assert_field_parity(api, &label, expected_words, got_words, FIELDS);
         }
     }
 }

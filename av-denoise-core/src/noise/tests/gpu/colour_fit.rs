@@ -3,10 +3,10 @@ use std::f32::consts::PI;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{assert_same_bits, assert_sum_parity, cubecl_client, read_cubecl};
+use super::{assert_field_parity, assert_sum_parity, cubecl_client, read_cubecl};
 use crate::gpu::parity::is_bit_exact;
 use crate::gpu::shader_index::COLOUR_GAIN_PROBE;
-use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, Launch};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 use crate::noise::colour::{
     COLOUR_CELL_WORDS,
     COLOUR_CELLS,
@@ -223,29 +223,6 @@ impl FitBuffers {
     }
 }
 
-/// Compares the records of `expected` and `got`, each `fields` words long, one field at a time.
-///
-/// Each field takes a Metal tolerance from its own scale. `f32::MAX` marks a cell with no blocks,
-/// so those entries must match exactly and stay out of the tolerance.
-fn assert_fit_parity(api: GpuApi, label: &str, expected: &[f32], got: &[f32], fields: u32) {
-    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
-
-    for field in 0..fields as usize {
-        let pairs = expected.iter().zip(got).skip(field).step_by(fields as usize);
-        let (held, measured): (Vec<_>, Vec<_>) = pairs.partition(|(expected, _)| **expected == f32::MAX);
-
-        let held_expected: Vec<f32> = held.iter().map(|(expected, _)| **expected).collect();
-        let held_got: Vec<f32> = held.iter().map(|(_, got)| **got).collect();
-        let held_label = format!("{label} field {field} at f32::MAX");
-        assert_same_bits(&held_label, &held_expected, &held_got);
-
-        let measured_expected: Vec<f32> = measured.iter().map(|(expected, _)| **expected).collect();
-        let measured_got: Vec<f32> = measured.iter().map(|(_, got)| **got).collect();
-        let measured_label = format!("{label} field {field}");
-        assert_sum_parity(api, &measured_label, &measured_expected, &measured_got);
-    }
-}
-
 fn cubecl_fit(client: &Client, window: &[f32], planes: u32, luma: bool) -> FitBuffers {
     let window_bytes = f32::as_bytes(window);
     let window_handle = client.create_from_slice(window_bytes);
@@ -372,7 +349,7 @@ fn fit_chain_matches_cubecl() {
         let pairs = expected.named().into_iter().zip(got.named());
         for ((name, expected, fields), (_, got, _)) in pairs {
             let label = format!("{} {name}", case.label);
-            assert_fit_parity(api, &label, expected, got, fields);
+            assert_field_parity(api, &label, expected, got, fields);
         }
     }
 }

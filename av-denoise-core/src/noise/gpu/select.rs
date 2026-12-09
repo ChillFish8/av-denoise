@@ -1,3 +1,4 @@
+use super::WORD_BYTES;
 use crate::gpu::shader_index::{
     NOISE_SELECT_HISTOGRAM_T1_Q1,
     NOISE_SELECT_HISTOGRAM_T2_Q4,
@@ -21,9 +22,6 @@ use crate::noise::select::{
     state_len,
     tag_table,
 };
-
-/// The bytes of one `u32` or `i32` word.
-const WORD_BYTES: u64 = size_of::<u32>() as u64;
 
 /// The radix passes of one select batch.
 const SELECT_PASSES: u32 = SELECT_DIGIT_BITS.len() as u32;
@@ -150,7 +148,8 @@ impl GpuSelectBatch {
     ///
     /// # Panics
     ///
-    /// Panics on the same shapes the CubeCL batch rejects, such as an empty batch.
+    /// Panics on an empty batch, a batch past the 1D grid limit, or a tag or query count that is
+    /// zero or past its limit.
     pub fn from_elements(
         client: &GpuClient,
         keys: &[u32],

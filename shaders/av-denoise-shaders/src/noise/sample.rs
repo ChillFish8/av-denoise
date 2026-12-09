@@ -11,6 +11,8 @@ use super::select::{
     select_result,
 };
 use super::{
+    LAST_ROW_PASS,
+    MOVED_LANE,
     NOISE_BLOCK,
     NOISE_CHANNELS,
     READING_ACCEPTED,
@@ -68,9 +70,6 @@ const BLOCK_ACCEPTED: u32 = 2;
 /// The bits each channel's block flags take.
 const BLOCK_CHANNEL_FLAG_BITS: u32 = 2;
 
-/// The record lane of a block's moved flag past `2 * channels`.
-const MOVED_LANE: u32 = 2;
-
 /// The largest mean residual of a static block.
 pub(crate) const STATIC_GATE: f32 = 1.5 / 255.0;
 
@@ -118,9 +117,6 @@ const SAMPLE_QUERY_RHO: u32 = NOISE_CHANNELS * SAMPLE_CHANNEL_QUERIES;
 
 /// The query whose count is channel 0's accepted blocks.
 const SAMPLE_QUERY_ACCEPTED: u32 = SAMPLE_QUERY_RHO + 2;
-
-/// The radix pass whose digit every resolve here reads, the last.
-const LAST_ROW_PASS: u32 = 2;
 
 const _: () = assert!(
     READING_ACCEPTED + 1 == READING_BANDS,

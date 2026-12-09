@@ -1,8 +1,8 @@
 use cubecl::prelude::*;
 
-use super::{NoiseParityCase, assert_sum_parity, cubecl_client, read_cubecl};
+use super::{NoiseParityCase, assert_field_parity, assert_same_bits, cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
-use crate::gpu::{GpuBuffer, GpuClient};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
 use crate::nlmeans::tests::noise_reference::{reference_noise_partial, reference_noise_reduce};
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::spatial::run_noise_estimate;
@@ -15,6 +15,13 @@ use crate::noise::spatial::{
     run_noise_estimate as run_cubecl_noise_estimate,
     sigma_block_p25_from_partials,
     sigma_from_abs_sum,
+};
+use crate::noise::tests::spatial::{
+    EMPTY_FRAME,
+    EMPTY_RING_FRAMES,
+    EMPTY_SLOT,
+    check_an_empty_frame_zeroes_only_its_results_row,
+    empty_frame_results,
 };
 use crate::noise::{IMMERKAER_BLOCK_X, IMMERKAER_BLOCK_Y, IMMERKAER_LANES, NOISE_BLOCK_1D};
 use crate::testing::test_gpu_client;
@@ -30,15 +37,21 @@ const PADDED_ALIGN: u64 = 256;
 
 /// The partials of one slot and every results row after an estimate.
 struct Estimate {
+    /// The per-block partial sums of the estimated slot.
     partials: Vec<f32>,
+    /// Every slot's results row.
     results: Vec<f32>,
 }
 
 /// A ring of `case` on the rust-gpu client, with its partials ring and results rows.
 struct GpuRing {
+    /// The interleaved frames, one per slot.
     input: GpuBuffer,
+    /// The partial sums, one padded slot per frame.
     partials: GpuBuffer,
+    /// One results row per slot.
     results: GpuBuffer,
+    /// The padded byte stride between partials slots.
     stride_bytes: u64,
 }
 
@@ -68,24 +81,33 @@ impl GpuRing {
     }
 
     fn estimate(&self, client: &GpuClient, case: NoiseParityCase, slot: u32) {
+        let results = self.results.whole();
+        let queued = self.queue(client, case, slot, results);
+        queued.expect("the estimate queues");
+    }
+
+    /// Queues the estimate of `slot` into `results`, with the partials of `slot`.
+    fn queue(
+        &self,
+        client: &GpuClient,
+        case: NoiseParityCase,
+        slot: u32,
+        results: BufferRange<'_>,
+    ) -> Result<(), GpuError> {
         let partials_bytes = (partials_len(case.width, case.height) * size_of::<f32>()) as u64;
         let partials_offset = u64::from(slot) * self.stride_bytes;
         let partials = self.partials.range(partials_offset, partials_bytes);
-        let geometry = FrameGeometry {
-            width: case.width,
-            height: case.height,
-        };
+        let geometry = case.geometry();
 
-        let queued = run_noise_estimate(
+        run_noise_estimate(
             client,
             &self.input,
             partials,
-            self.results.whole(),
+            results,
             geometry,
             case.channels,
             slot,
-        );
-        queued.expect("the estimate queues");
+        )
     }
 
     fn read_partials(&self, client: &GpuClient) -> Vec<f32> {
@@ -238,8 +260,20 @@ fn noise_estimate_matches_cubecl() {
             let label = format!("{case:?} slot {slot}");
             let partials_label = format!("{label} partials");
             let results_label = format!("{label} results");
-            assert_sum_parity(api, &partials_label, &expected.partials, &got.partials);
-            assert_sum_parity(api, &results_label, &expected.results, &got.results);
+            assert_field_parity(
+                api,
+                &partials_label,
+                &expected.partials,
+                &got.partials,
+                IMMERKAER_LANES,
+            );
+            assert_field_parity(
+                api,
+                &results_label,
+                &expected.results,
+                &got.results,
+                IMMERKAER_LANES,
+            );
         }
     }
 }
@@ -258,8 +292,20 @@ fn noise_estimate_matches_the_reference_kernels() {
         let partials_label = format!("{case:?} partials");
         let results_label = format!("{case:?} results");
         let got_results = &got.results[..RESULTS_PER_SLOT];
-        assert_sum_parity(api, &partials_label, &expected.partials, &got.partials);
-        assert_sum_parity(api, &results_label, &expected.results, got_results);
+        assert_field_parity(
+            api,
+            &partials_label,
+            &expected.partials,
+            &got.partials,
+            IMMERKAER_LANES,
+        );
+        assert_field_parity(
+            api,
+            &results_label,
+            &expected.results,
+            got_results,
+            IMMERKAER_LANES,
+        );
     }
 }
 
@@ -343,4 +389,122 @@ fn a_partials_slot_view_reads_only_its_slot_on_rust_gpu() {
         (got - expected).abs() < expected * 1e-4,
         "the reduce should read only slot {slot}, expected sigma {expected}, got {got}"
     );
+}
+
+/// Every results row after a rust-gpu estimate of [EMPTY_FRAME] into [EMPTY_SLOT], with every
+/// other row left NaN.
+fn empty_frame_results_on_rust_gpu(client: &GpuClient) -> Vec<f32> {
+    let (width, height, channels) = EMPTY_FRAME;
+    let input_words = [0.0_f32];
+    let partials_words = [f32::NAN; IMMERKAER_LANES as usize];
+    let results_fill = vec![f32::NAN; (EMPTY_RING_FRAMES * IMMERKAER_LANES) as usize];
+
+    let input = client.upload(&input_words).expect("upload the input");
+    let partials = client.upload(&partials_words).expect("upload the partials");
+    let results = client.upload(&results_fill).expect("upload the results");
+    let geometry = FrameGeometry { width, height };
+
+    let queued = run_noise_estimate(
+        client,
+        &input,
+        partials.whole(),
+        results.whole(),
+        geometry,
+        channels,
+        EMPTY_SLOT,
+    );
+    queued.expect("the estimate queues");
+
+    client.read(&results).expect("read the results")
+}
+
+#[test]
+fn an_empty_frame_zeroes_only_its_results_row_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_an_empty_frame_zeroes_only_its_results_row(|| empty_frame_results_on_rust_gpu(&gpu));
+}
+
+#[test]
+fn an_empty_frame_matches_cubecl() {
+    let cubecl = cubecl_client();
+    let gpu = test_gpu_client();
+
+    let expected = empty_frame_results(&cubecl);
+    let got = empty_frame_results_on_rust_gpu(&gpu);
+    assert_same_bits("empty frame results", &expected, &got);
+}
+
+/// A 64x16 luma ring of [RING_FRAMES] frames, with its partials and results set to 1.0.
+fn small_ring(client: &GpuClient) -> (NoiseParityCase, GpuRing) {
+    let case = NoiseParityCase {
+        width: 64,
+        height: 16,
+        channels: 1,
+    };
+    let ring = case.noisy_ring(RING_FRAMES, 3);
+    let align = StorageAlign::new(PADDED_ALIGN);
+    let gpu_ring = GpuRing::new(client, case, &ring, align, 1.0);
+
+    (case, gpu_ring)
+}
+
+/// Panics unless `gpu_ring`'s partials and results still hold the 1.0 of [small_ring].
+fn assert_nothing_written(client: &GpuClient, gpu_ring: &GpuRing) {
+    let partials = gpu_ring.read_partials(client);
+    let results = gpu_ring.read_results(client);
+    let untouched = partials.iter().chain(&results).all(|&value| value == 1.0);
+    assert!(untouched, "a refused estimate wrote to the ring");
+}
+
+#[test]
+fn results_short_of_the_slot_row_are_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let (case, gpu_ring) = small_ring(&gpu);
+    let slot = RING_FRAMES - 1;
+    let short_bytes = u64::from(slot) * (RESULTS_PER_SLOT * size_of::<f32>()) as u64;
+    let short = gpu_ring.results.range(0, short_bytes);
+
+    let refused = gpu_ring.queue(&gpu, case, slot, short);
+    let mismatch = matches!(
+        &refused,
+        Err(GpuError::LaunchMismatch {
+            what: "results bytes",
+            ..
+        })
+    );
+    assert!(mismatch, "short results gave {refused:?}");
+    assert_nothing_written(&gpu, &gpu_ring);
+}
+
+#[test]
+fn a_slot_past_the_ring_is_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let (case, gpu_ring) = small_ring(&gpu);
+    let rows = (RING_FRAMES + 1) as usize * RESULTS_PER_SLOT;
+    let results_fill = vec![1.0_f32; rows];
+    let results = gpu.upload(&results_fill).expect("upload the results");
+    let results_range = results.whole();
+
+    let refused = gpu_ring.queue(&gpu, case, RING_FRAMES, results_range);
+    let mismatch = matches!(
+        &refused,
+        Err(GpuError::LaunchMismatch {
+            what: "input bytes",
+            ..
+        })
+    );
+    assert!(mismatch, "a slot past the ring gave {refused:?}");
+    assert_nothing_written(&gpu, &gpu_ring);
+}
+
+#[test]
+fn three_channels_are_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let (case, gpu_ring) = small_ring(&gpu);
+    let three_channels = NoiseParityCase { channels: 3, ..case };
+    let results = gpu_ring.results.whole();
+
+    let refused = gpu_ring.queue(&gpu, three_channels, 0, results);
+    let mismatch = matches!(refused, Err(GpuError::ChannelCount { channels: 3, .. }));
+    assert!(mismatch, "three channels gave {refused:?}");
 }

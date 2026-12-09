@@ -3,13 +3,7 @@ use spirv_std::spirv;
 
 use super::{CB, CR, FIELDS};
 use crate::helpers::{read_unchecked, write_unchecked};
-use crate::noise::{CELL_SIZE, NOISE_BLOCK};
-
-/// The values each block of colour means holds, luma then Cb then Cr.
-const COLOUR_MEAN_FIELDS: u32 = 3;
-
-/// The Cb and Cr code of a neutral grey.
-const CHROMA_CENTRE: f32 = 128.0;
+use crate::noise::{CELL_SIZE, CHROMA_CENTRE, COLOUR_MEAN_FIELDS, NOISE_BLOCK};
 
 /// The cells along one side of a noise block.
 const CELLS_PER_BLOCK: u32 = NOISE_BLOCK / CELL_SIZE;
@@ -18,8 +12,11 @@ const CELLS_PER_BLOCK: u32 = NOISE_BLOCK / CELL_SIZE;
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct CellColourParams {
+    /// The cell columns of the frame.
     pub cells_x: u32,
+    /// The cell rows of the frame.
     pub cells_y: u32,
+    /// The block columns of the means grid.
     pub blocks_x: u32,
 }
 

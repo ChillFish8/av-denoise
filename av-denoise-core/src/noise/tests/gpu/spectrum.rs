@@ -3,7 +3,7 @@ use cubecl::prelude::*;
 use super::{
     NOISE_PARITY_SIZES,
     NoiseParityCase,
-    assert_sum_parity,
+    assert_field_parity,
     cubecl_client,
     read_cubecl,
     read_cubecl_u32,
@@ -122,7 +122,9 @@ fn reading_slot(readings: &[f32], slot: u32) -> SpectrumReading {
 
 fn rust_gpu_chain(client: &GpuClient, plane: Plane, ring: &[f32], slot: u32, threads: u32) -> ChainOutput {
     let frames = ring.len() as u32 / (plane.width * plane.height);
-    let cells_words = spectrum_cells_bytes(geometry(plane)) as usize / size_of::<f32>();
+    let frame = geometry(plane);
+    let cells_bytes = spectrum_cells_bytes(frame);
+    let cells_words = cells_bytes as usize / size_of::<f32>();
     let cells_fill = vec![CELLS_FILL; cells_words];
     let readings_fill = vec![READING_FILL; (frames * READING_WORDS) as usize];
 
@@ -231,14 +233,26 @@ fn cubecl_chain(client: &Client, plane: Plane, ring: &[f32], slot: u32, threads:
     }
 }
 
-/// Compares the float buffers with [assert_sum_parity], and the integer buffers bit for bit on a
+/// Compares the float buffers with [assert_field_parity], and the integer buffers bit for bit on a
 /// bit-exact API.
 fn assert_chains_match(client: &GpuClient, label: &str, expected: &ChainOutput, got: &ChainOutput) {
     let api = client.api();
     let cells_label = format!("{label} cells");
     let readings_label = format!("{label} readings");
-    assert_sum_parity(api, &cells_label, &expected.cells, &got.cells);
-    assert_sum_parity(api, &readings_label, &expected.readings, &got.readings);
+    assert_field_parity(
+        api,
+        &cells_label,
+        &expected.cells,
+        &got.cells,
+        SPECTRUM_CELL_WORDS,
+    );
+    assert_field_parity(
+        api,
+        &readings_label,
+        &expected.readings,
+        &got.readings,
+        READING_WORDS,
+    );
 
     if !is_bit_exact(api) {
         return;

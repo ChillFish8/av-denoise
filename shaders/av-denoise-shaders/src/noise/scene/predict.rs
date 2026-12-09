@@ -3,6 +3,7 @@ use spirv_std::spirv;
 
 use super::{CB, CR, FIELDS, LUMA};
 use crate::helpers::{clamp_fast, fexp, fmin, fsqrt, read_unchecked, write_unchecked};
+use crate::noise::CHROMA_CENTRE;
 
 /// The coefficient word that is 1 for a flat fit.
 const COEFF_FLAT: u32 = 0;
@@ -38,13 +39,11 @@ const KNOT_SPAN: f32 = KNOT_1 - KNOT_0;
 /// The span of the outer edge of the first and last hats.
 const EDGE_SPAN: f32 = 1.0;
 
-/// The Cb and Cr code of a neutral grey.
-const CHROMA_CENTRE: f32 = 128.0;
-
 /// Push constants for [scene_map_predict].
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct MapPredictParams {
+    /// The cells of the frame, each with one reading and one map value.
     pub cells: u32,
 }
 
@@ -82,7 +81,7 @@ pub fn scene_map_predict(
 
     let blue = blue_code - CHROMA_CENTRE;
     let red = red_code - CHROMA_CENTRE;
-    // The red square comes first so RADV fuses it into an FMA, as it does for CubeCL.
+    // The red square comes first so RADV fuses it into an FMA.
     let red_square = red * red;
     let blue_square = blue * blue;
     let distance = fsqrt(blue_square + red_square);
@@ -160,7 +159,7 @@ fn luma_eta(coefficients: &[f32], luma: f32, top_span: f32) -> f32 {
     let fourth_weight = read_unchecked(coefficients, COEFF_BETA + 3);
     let fifth_weight = read_unchecked(coefficients, COEFF_BETA + 4);
 
-    // The second term comes first so RADV fuses the first one into an FMA, as it does for CubeCL.
+    // The second term comes first so RADV fuses the first one into an FMA.
     let second_term = second * second_weight;
     let first_term = first * first_weight;
 

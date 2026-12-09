@@ -1,5 +1,5 @@
 use super::select::GpuSelectBatch;
-use super::{FrameGeometry, check_bytes};
+use super::{FrameGeometry, WORD_BYTES, check_bytes};
 use crate::gpu::shader_index::{NOISE_SPECTRUM_CELLS, NOISE_SPECTRUM_FINISH_256, NOISE_SPECTRUM_FINISH_1024};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch};
 use crate::noise::kernels::{
@@ -10,9 +10,6 @@ use crate::noise::kernels::{
 };
 use crate::noise::reading::{READING_WORDS, SPECTRUM_QUERIES, SPECTRUM_QUERY, SPECTRUM_TAGS};
 use crate::noise::state::frame_spectrum_lanes;
-
-/// The bytes of one `f32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The family name of the finish entries, used when no entry fits a workgroup size.
 const FINISH_NAME: &str = "noise_spectrum_finish";

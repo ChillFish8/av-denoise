@@ -235,11 +235,12 @@ pub(crate) fn cubecl_lookup(
     let query_handle = client.create_from_slice(query_bytes);
     let count = queries.len() as u32;
     let output = client.empty(queries.len() * size_of::<f32>());
+    let groups = count.div_ceil(64);
 
     unsafe {
         colour_gain_probe::launch_unchecked(
             client,
-            CubeCount::new_1d(count.div_ceil(64)),
+            CubeCount::new_1d(groups),
             CubeDim::new_1d(64),
             bind(table, table_len),
             bind(&query_handle, flat.len()),

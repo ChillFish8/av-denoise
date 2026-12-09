@@ -164,14 +164,16 @@ struct Stream<B: FoldBackend> {
 
 impl Stream<Box<dyn FoldBackend>> {
     fn new(make: FoldMaker, channels: u32, settings: NoiseSettings) -> Self {
-        let backend = make(setup(channels, settings));
+        let backend_setup = setup(channels, settings);
+        let backend = make(backend_setup);
         Self::with_backend(backend, channels, settings)
     }
 }
 
 impl Stream<CubeclFold> {
     fn on_cubecl(channels: u32, settings: NoiseSettings) -> Self {
-        let backend = CubeclFold::new(setup(channels, settings));
+        let backend_setup = setup(channels, settings);
+        let backend = CubeclFold::new(backend_setup);
         Self::with_backend(backend, channels, settings)
     }
 }
@@ -257,9 +259,10 @@ fn run_stream(make: FoldMaker, channels: u32, settings: NoiseSettings, seed: u32
 
 pub(crate) fn check_the_fold_matches_the_host_window_over_a_stream(make: FoldMaker) {
     let cases = [(1, "luma"), (2, "chroma")];
+    let stream_settings = settings();
 
     for (channels, what) in cases {
-        let runs = run_stream(make, channels, settings(), 17);
+        let runs = run_stream(make, channels, stream_settings, 17);
         let sampled = runs
             .iter()
             .filter(|run| run.snapshot.temporal_only.is_some())
@@ -308,7 +311,8 @@ fn a_reset_clears_the_history() {
 
 #[test]
 fn a_fold_right_after_a_reset_is_refused() {
-    let mut stream = Stream::on_cubecl(2, settings());
+    let stream_settings = settings();
+    let mut stream = Stream::on_cubecl(2, stream_settings);
 
     for frame in 0..12 {
         let record = hashed_record(300 + frame, 2, true);
@@ -328,7 +332,8 @@ fn a_fold_right_after_a_reset_is_refused() {
 
 #[test]
 fn a_window_never_reaches_past_the_newest_recorded_frame() {
-    let mut stream = Stream::on_cubecl(1, settings());
+    let stream_settings = settings();
+    let mut stream = Stream::on_cubecl(1, stream_settings);
     let record = hashed_record(5, 1, true);
     stream.push(record);
 
@@ -529,7 +534,8 @@ fn the_derived_values_follow_the_coefficients() {
 }
 
 pub(crate) fn check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite(make: FoldMaker) {
-    let mut stream = Stream::new(make, 2, settings());
+    let stream_settings = settings();
+    let mut stream = Stream::new(make, 2, stream_settings);
     let mut runs = Vec::new();
 
     for frame in 0..FRAMES {
@@ -573,7 +579,8 @@ fn the_fold_is_byte_identical_across_runs() {
 
 #[test]
 fn set_settings_rebuilds_the_fold_settings() {
-    let mut stream = Stream::on_cubecl(1, settings());
+    let stream_settings = settings();
+    let mut stream = Stream::on_cubecl(1, stream_settings);
     let record = hashed_record(81, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record.clone());
@@ -602,7 +609,8 @@ fn set_settings_rebuilds_the_fold_settings() {
 
 #[test]
 fn recording_copies_a_slot_into_its_frame_slot() {
-    let mut stream = Stream::on_cubecl(2, settings());
+    let stream_settings = settings();
+    let mut stream = Stream::on_cubecl(2, stream_settings);
     let record = hashed_record(77, 2, true);
     stream.push(record.clone());
 

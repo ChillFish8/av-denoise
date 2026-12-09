@@ -1,7 +1,7 @@
 use std::f32::consts::TAU;
 
-use super::check_bytes;
 use super::colour::queue_colour_levels;
+use super::{WORD_BYTES, check_bytes};
 use crate::gpu::shader_index::{
     NOISE_COLOUR_FIT_BASE,
     NOISE_COLOUR_FIT_CEILINGS,
@@ -29,9 +29,6 @@ use crate::noise::colour::{
     COLOUR_SATURATION_CENTRES,
     record_count,
 };
-
-/// The bytes of one `f32` word.
-const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The codes between two knots of the brightness base, which spans 0 to 255.
 const KNOT_STEP: f32 = 255.0 / (COLOUR_FIT_KNOTS - 1) as f32;
@@ -166,25 +163,37 @@ impl GpuColourFit {
     }
 
     /// The ceilings the first fit sets, one per cell, plane after plane.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the ceilings back")
+    )]
     pub fn ceilings(&self) -> &GpuBuffer {
         &self.ceilings
     }
 
     /// The last fit's kept count and level of every cell, plane after plane.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the levels back")
+    )]
     pub fn levels(&self) -> &GpuBuffer {
         &self.levels
     }
 
     /// The last fit's record of every cell, plane after plane.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the cells back")
+    )]
     pub fn fit_cells(&self) -> &GpuBuffer {
         &self.fit_cells
     }
 
     /// The last fit's base at every query, plane after plane.
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the bases back")
+    )]
     pub fn bases(&self) -> &GpuBuffer {
         &self.bases
     }

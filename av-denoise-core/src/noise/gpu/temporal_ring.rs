@@ -1,4 +1,4 @@
-use super::FrameGeometry;
+use super::{FrameGeometry, WORD_BYTES};
 use crate::engine::MAX_GRID_1D;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::{NLM_TEMPORAL_STATS_ZERO, NLM_TEMPORAL_STATS_ZERO_ON_CUT};
@@ -18,9 +18,13 @@ const _: () = assert!(
 /// The spec values that spread `length` words over a dispatch capped at
 /// [MAX_GRID_1D](crate::engine::MAX_GRID_1D) workgroups.
 struct ZeroGrid {
+    /// The workgroups the dispatch launches.
     groups: u32,
+    /// The words to zero.
     length: u32,
+    /// The threads across every workgroup, which is also each thread's step between words.
     total_threads: u32,
+    /// 1 when every word has its own thread, so no thread loops, otherwise 0.
     single_pass: u32,
 }
 
@@ -44,13 +48,6 @@ impl ZeroGrid {
 /// Slot `slot` of `stats_buf` starts at `slot` times the slot stride `align` pads to. The zeroes
 /// read as no static blocks with measurable noise rather than as a reading of zero noise. An empty
 /// frame queues nothing.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the CubeCL noise path zeroes the ring slots, so only the tests run it"
-    )
-)]
 pub fn zero_temporal_stats_slot(
     client: &GpuClient,
     stats_buf: &GpuBuffer,
@@ -66,7 +63,7 @@ pub fn zero_temporal_stats_slot(
 
     let stride = temporal_stats_slot_stride_bytes(frame.width, frame.height, channels, align);
     let slot_offset = u64::from(slot) * stride;
-    let slot_bytes = u64::from(slot_len) * size_of::<f32>() as u64;
+    let slot_bytes = u64::from(slot_len) * WORD_BYTES;
     let slot_region = stats_buf.range(slot_offset, slot_bytes);
 
     let grid = ZeroGrid::new(slot_len);
@@ -91,12 +88,12 @@ pub fn zero_temporal_stats_on_cut(
     pair_stats: &GpuBuffer,
     cut_word: u32,
 ) -> Result<(), GpuError> {
-    let records_len = (records.bytes / size_of::<f32>() as u64) as u32;
+    let records_len = (records.bytes / WORD_BYTES) as u32;
     if records_len == 0 {
         return Ok(());
     }
 
-    let flag_bytes = u64::from(cut_word + 1) * size_of::<u32>() as u64;
+    let flag_bytes = u64::from(cut_word + 1) * WORD_BYTES;
     let flags = pair_stats.range(0, flag_bytes);
 
     let grid = ZeroGrid::new(records_len);
