@@ -484,11 +484,37 @@ impl Core {
         role: QueueRole,
         command: impl FnOnce(vk::CommandBuffer),
     ) -> Result<u64, GpuError> {
+        self.record_command(state, role, true, command)
+    }
+
+    /// [Core::record] without the barrier before the command.
+    ///
+    /// Only for a command that needs no ordering against earlier writes.
+    fn record_unbarriered(
+        &self,
+        state: &mut State,
+        role: QueueRole,
+        command: impl FnOnce(vk::CommandBuffer),
+    ) -> Result<u64, GpuError> {
+        self.record_command(state, role, false, command)
+    }
+
+    fn record_command(
+        &self,
+        state: &mut State,
+        role: QueueRole,
+        barrier: bool,
+        command: impl FnOnce(vk::CommandBuffer),
+    ) -> Result<u64, GpuError> {
         let device = &self.device.device;
         let lane = self.queues.lane(role);
 
         let recorder = &mut state.recorders[lane];
-        let command_buffer = recorder.begin_command(device, &self.queues)?;
+        let command_buffer = if barrier {
+            recorder.begin_command(device, &self.queues)?
+        } else {
+            recorder.begin_unbarriered_command(device, &self.queues)?
+        };
         command(command_buffer);
         recorder.finish_command();
         let full = recorder.is_full();

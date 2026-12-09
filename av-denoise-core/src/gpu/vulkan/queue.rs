@@ -116,8 +116,8 @@ impl QueueSet {
 
 /// Records commands for one queue into an open command buffer.
 ///
-/// A memory barrier comes before every command, so each command sees the writes of every command
-/// submitted before it.
+/// A memory barrier comes before every command but a profile's end timestamp, so each command sees
+/// the writes of every command submitted before it.
 pub(super) struct Recorder {
     queue: vk::Queue,
     pool: vk::CommandPool,
@@ -125,6 +125,8 @@ pub(super) struct Recorder {
     commands: u32,
     /// Submitted command buffers and the timeline value each signals, oldest first.
     in_flight: VecDeque<(vk::CommandBuffer, u64)>,
+    /// The timestamp query the next command writes after its barrier, with its pool.
+    start_stamp: Option<(vk::QueryPool, u32)>,
 }
 
 impl Recorder {
@@ -142,6 +144,7 @@ impl Recorder {
             open: None,
             commands: 0,
             in_flight: VecDeque::new(),
+            start_stamp: None,
         })
     }
 
@@ -189,11 +192,64 @@ impl Recorder {
             );
         }
 
+        self.write_start_stamp(device, command_buffer);
+        Ok(command_buffer)
+    }
+
+    /// Opens a command buffer if none is, without the barrier [Recorder::begin_command] records.
+    ///
+    /// Only for a command that needs no ordering against earlier writes, such as a bottom-of-pipe
+    /// timestamp. The returned command buffer takes exactly one command, then
+    /// [Recorder::finish_command].
+    pub fn begin_unbarriered_command(
+        &mut self,
+        device: &ash::Device,
+        queues: &QueueSet,
+    ) -> Result<vk::CommandBuffer, GpuError> {
+        let command_buffer = match self.open {
+            Some(open) => open,
+            None => self.open_command_buffer(device, queues)?,
+        };
+
+        self.write_start_stamp(device, command_buffer);
         Ok(command_buffer)
     }
 
     pub fn finish_command(&mut self) {
         self.commands += 1;
+    }
+
+    /// Has the next command write timestamp `query` of `pool` right after its barrier.
+    pub fn stamp_next_command(&mut self, pool: vk::QueryPool, query: u32) {
+        self.start_stamp = Some((pool, query));
+    }
+
+    /// Drops a timestamp [Recorder::stamp_next_command] asked for that no command has written yet.
+    pub fn cancel_start_stamp(&mut self) {
+        self.start_stamp = None;
+    }
+
+    /// Whether a timestamp [Recorder::stamp_next_command] asked for is still waiting for a command.
+    #[cfg(test)]
+    pub fn has_start_stamp(&self) -> bool {
+        self.start_stamp.is_some()
+    }
+
+    fn write_start_stamp(&mut self, device: &ash::Device, command_buffer: vk::CommandBuffer) {
+        let Some((pool, query)) = self.start_stamp.take() else {
+            return;
+        };
+
+        // SAFETY: the command buffer is recording under the lock, and the query was reset before
+        // the stamp was asked for.
+        unsafe {
+            device.cmd_write_timestamp(
+                command_buffer,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                pool,
+                query,
+            );
+        }
     }
 
     /// Submits the open command buffer, signalling `value`.

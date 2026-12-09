@@ -37,6 +37,7 @@ fn profile_measures_more_for_more_work() {
         eprintln!("skipped, the device has no timestamps");
         return;
     };
+
     let large = profile_copy(&client, 1 << 24).unwrap();
 
     assert!(small > Duration::ZERO, "{small:?}");
@@ -79,6 +80,39 @@ fn profile_passes_on_the_work_error() {
 }
 
 #[test]
+fn profile_of_no_work_writes_both_stamps() {
+    let client = test_gpu_client();
+
+    let profiled = client.profile(|_| Ok(()));
+    let elapsed = match profiled {
+        Ok(((), elapsed)) => elapsed,
+        Err(GpuError::TimestampsUnsupported) => {
+            eprintln!("skipped, the device has no timestamps");
+            return;
+        },
+        Err(other) => panic!("{other}"),
+    };
+
+    assert!(elapsed < Duration::from_millis(1), "{elapsed:?}");
+}
+
+#[test]
+fn failed_profile_drops_its_start_stamp() {
+    let client = test_gpu_client();
+
+    let failed = client.profile(|_| -> Result<(), GpuError> { Err(GpuError::OutOfMemory { bytes: 7 }) });
+    if matches!(failed, Err(GpuError::TimestampsUnsupported)) {
+        eprintln!("skipped, the device has no timestamps");
+        return;
+    }
+
+    assert!(!client.has_pending_start_stamp());
+
+    let elapsed = profile_copy(&client, 1 << 20).unwrap();
+    assert!(elapsed > Duration::ZERO, "{elapsed:?}");
+}
+
+#[test]
 fn profile_inside_a_profile_fails() {
     let client = test_gpu_client();
 
@@ -107,6 +141,7 @@ fn profile_works_again_after_a_nested_failure() {
         eprintln!("skipped, the device has no timestamps");
         return;
     }
+
     let again = client.profile(|_| Ok(5));
 
     assert!(matches!(again, Ok((5, _))));

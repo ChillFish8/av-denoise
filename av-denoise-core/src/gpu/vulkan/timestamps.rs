@@ -49,7 +49,7 @@ pub(crate) struct VulkanTimer<'a> {
 }
 
 impl VulkanBackend {
-    /// Waits for every queued command, then records the timestamp that starts a profile.
+    /// Waits for every queued command, then has the next command start the profile's timestamps.
     pub(crate) fn start_timer(&self) -> Result<VulkanTimer<'_>, GpuError> {
         let core = &*self.core;
         if core.device.timestamp_valid_bits == 0 {
@@ -91,14 +91,24 @@ impl VulkanBackend {
         let mut state = lock(&core.state);
         core.record(&mut state, QueueRole::Compute, |command_buffer| {
             // SAFETY: the command buffer is recording under the lock, and the pool holds both
-            // queries. The reset is ordered before the write as both are query commands.
-            unsafe {
-                device.cmd_reset_query_pool(command_buffer, pool, 0, QUERIES);
-                device.cmd_write_timestamp(command_buffer, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 0);
-            }
+            // queries.
+            unsafe { device.cmd_reset_query_pool(command_buffer, pool, 0, QUERIES) };
         })?;
 
+        // The start stamp follows the next command's barrier, so that barrier is not timed. The
+        // reset is ordered before it as both are query commands.
+        let lane = core.queues.lane(QueueRole::Compute);
+        state.recorders[lane].stamp_next_command(pool, 0);
+
         Ok(timer)
+    }
+
+    /// Whether a profile's start timestamp is still waiting for a command to write it.
+    #[cfg(test)]
+    pub(crate) fn has_pending_start_stamp(&self) -> bool {
+        let state = lock(&self.core.state);
+        let lane = self.core.queues.lane(QueueRole::Compute);
+        state.recorders[lane].has_start_stamp()
     }
 }
 
@@ -111,7 +121,9 @@ impl VulkanTimer<'_> {
 
         let value = {
             let mut state = lock(&core.state);
-            core.record(&mut state, QueueRole::Compute, |command_buffer| {
+            // A bottom-of-pipe stamp waits for every earlier command on the queue to finish, so it
+            // needs no barrier. With no command in the window, the start stamp is written first.
+            core.record_unbarriered(&mut state, QueueRole::Compute, |command_buffer| {
                 // SAFETY: the command buffer is recording under the lock, and the query was reset
                 // when the profile started.
                 unsafe {
@@ -143,6 +155,12 @@ impl VulkanTimer<'_> {
 
 impl Drop for VulkanTimer<'_> {
     fn drop(&mut self) {
+        {
+            let mut state = lock(&self.core.state);
+            let lane = self.core.queues.lane(QueueRole::Compute);
+            state.recorders[lane].cancel_start_stamp();
+        }
+
         let mut owner = lock(&self.core.timestamps.owner);
         *owner = None;
     }
