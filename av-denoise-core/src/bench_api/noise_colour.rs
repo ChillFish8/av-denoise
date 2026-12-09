@@ -2,6 +2,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::noise::colour::{
     COLOUR_CELLS,
     COLOUR_LEVEL_FIELDS,
@@ -12,6 +14,13 @@ use crate::noise::colour::{
     ColourFit,
     ColourGrid,
     queue_colour_levels,
+};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::gpu::colour::{
+    GpuCellFrame,
+    GpuColourBlocks,
+    GpuColourCells,
+    queue_colour_levels as gpu_queue_colour_levels,
 };
 use crate::noise::{
     NOISE_WINDOW_LEN,
@@ -73,15 +82,7 @@ impl ColourMeasurement {
     /// The measurement of the luma pass, or with `chroma` the chroma pass, of a `width` by `height`
     /// frame, with frame 0's block means already queued.
     pub fn new(client: &Client, width: u32, height: u32, chroma: bool) -> Self {
-        let geometry = Geometry {
-            width,
-            height,
-            chroma: ChromaLayout::Yuv420,
-            input: SampleFormat::U8,
-            output: SampleFormat::U8,
-            chroma_siting: ChromaSiting::Unknown,
-            full_range: false,
-        };
+        let geometry = bench_geometry(width, height);
         let (chroma_width, chroma_height) = geometry.plane_dims(1);
         let luma_plane = hashed_plane(width, height, 1);
         let cb_plane = hashed_plane(chroma_width, chroma_height, 2);
@@ -206,6 +207,167 @@ impl ColourMeasurement {
             cells,
             mean_level,
         );
+    }
+}
+
+/// The rust-gpu twin of [ColourMeasurement], over the same frame and stats.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct GpuColourMeasurement {
+    /// The luma, Cb and Cr planes, 8-bit codes packed four to a word.
+    planes: [GpuBuffer; 3],
+    /// The block means of the frame's planes.
+    blocks: GpuColourBlocks,
+    /// The cells the pass pools into.
+    cells: GpuColourCells,
+    /// The grid the pass reads its block means on.
+    grid: ColourGrid,
+    /// The width of the pass's plane.
+    width: u32,
+    /// The height of the pass's plane.
+    height: u32,
+    /// The colour cells of every channel.
+    cell_count: u32,
+    /// One slot's records of the pass's plane.
+    records: GpuBuffer,
+    /// The ceiling every cell's level is judged against.
+    ceilings: GpuBuffer,
+    /// Every cell's kept count and level.
+    levels: GpuBuffer,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl GpuColourMeasurement {
+    /// The measurement [ColourMeasurement::new] builds, with frame 0's block means already queued.
+    pub fn new(gpu: &GpuClient, width: u32, height: u32, chroma: bool) -> Result<Self, GpuError> {
+        let geometry = bench_geometry(width, height);
+        let (chroma_width, chroma_height) = geometry.plane_dims(1);
+        let luma_plane = hashed_plane(width, height, 1);
+        let cb_plane = hashed_plane(chroma_width, chroma_height, 2);
+        let cr_plane = hashed_plane(chroma_width, chroma_height, 3);
+        let planes = [
+            gpu.upload(&luma_plane)?,
+            gpu.upload(&cb_plane)?,
+            gpu.upload(&cr_plane)?,
+        ];
+
+        let blocks = GpuColourBlocks::new(gpu, geometry, 0)?;
+        let Some(blocks) = blocks else {
+            let variant = String::from("a frame without chroma");
+            return Err(GpuError::MissingVariant {
+                name: "noise_colour_means",
+                variant,
+            });
+        };
+        let (grid, channels, plane_width, plane_height) = if chroma {
+            (ColourGrid::Chroma, 2, chroma_width, chroma_height)
+        } else {
+            (ColourGrid::Luma, 1, width, height)
+        };
+        let capacity = history_capacity(BENCH_RING_RADIUS);
+        let cells = GpuColourCells::new(gpu, channels, !chroma, capacity)?;
+
+        let record_values = hashed_records(plane_width, plane_height, channels);
+        let records = gpu.upload(&record_values)?;
+
+        let cell_count = channels * COLOUR_CELLS;
+        let ceiling_values = vec![1.0f32; cell_count as usize];
+        let ceilings = gpu.upload(&ceiling_values)?;
+        let levels_bytes = u64::from(cell_count * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
+        let levels = gpu.alloc(levels_bytes)?;
+
+        let measurement = Self {
+            planes,
+            blocks,
+            cells,
+            grid,
+            width: plane_width,
+            height: plane_height,
+            cell_count,
+            records,
+            ceilings,
+            levels,
+        };
+        measurement.queue_means(gpu)?;
+        for frame in 0..NOISE_WINDOW_LEN {
+            measurement.queue_pool_frame(gpu, frame)?;
+        }
+        measurement.queue_window(gpu)?;
+
+        Ok(measurement)
+    }
+
+    /// Queues the launches of `stage`.
+    ///
+    /// # Errors
+    ///
+    /// The fit has no rust-gpu launches, so [ColourStage::Fit] fails with a missing variant.
+    pub fn queue_stage(&self, gpu: &GpuClient, stage: ColourStage) -> Result<(), GpuError> {
+        match stage {
+            ColourStage::Means => self.queue_means(gpu),
+            ColourStage::Pool => self.queue_pool_frame(gpu, 0),
+            ColourStage::Window => self.queue_window(gpu),
+            ColourStage::Levels => self.queue_levels(gpu),
+            ColourStage::Fit => Err(GpuError::MissingVariant {
+                name: "noise_colour_fit",
+                variant: "rust-gpu".to_string(),
+            }),
+        }
+    }
+
+    fn queue_means(&self, gpu: &GpuClient) -> Result<(), GpuError> {
+        let [luma, cb, cr] = &self.planes;
+
+        self.blocks.queue(gpu, [luma, cb, cr], 0)
+    }
+
+    /// Queues the pooling of the held frame 0's means and the stats as stream frame `frame`.
+    fn queue_pool_frame(&self, gpu: &GpuClient, frame: u32) -> Result<(), GpuError> {
+        let means = self.blocks.read(self.grid, 0);
+        let means = means.expect("frame 0's means are held");
+        let input = GpuCellFrame {
+            records: self.records.whole(),
+            means,
+            width: self.width,
+            height: self.height,
+            grain_scale: 255.0,
+        };
+
+        self.cells.queue_frame(gpu, &input, frame)
+    }
+
+    /// Queues the sum of a full window centred on stream frame `NOISE_WINDOW_RADIUS`.
+    fn queue_window(&self, gpu: &GpuClient) -> Result<(), GpuError> {
+        let newest = NOISE_WINDOW_LEN - 1;
+        let bounds = WindowBounds::around(NOISE_WINDOW_RADIUS, newest);
+
+        self.cells.queue_window(gpu, bounds)
+    }
+
+    fn queue_levels(&self, gpu: &GpuClient) -> Result<(), GpuError> {
+        let mean_level = self.grid == ColourGrid::Luma;
+        let window = self.cells.window();
+
+        gpu_queue_colour_levels(
+            gpu,
+            window,
+            &self.ceilings,
+            &self.levels,
+            self.cell_count,
+            mean_level,
+        )
+    }
+}
+
+/// The 4:2:0 geometry of the bench's `width` by `height` frame of 8-bit planes.
+fn bench_geometry(width: u32, height: u32) -> Geometry {
+    Geometry {
+        width,
+        height,
+        chroma: ChromaLayout::Yuv420,
+        input: SampleFormat::U8,
+        output: SampleFormat::U8,
+        chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
     }
 }
 

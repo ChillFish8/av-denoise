@@ -1,3 +1,4 @@
+mod colour;
 mod grain_autocov;
 mod history;
 mod ring;

@@ -83,8 +83,48 @@ pub(crate) fn fsqrt(value: f32) -> f32 {
     glsl_unary::<GLSL_SQRT>(value)
 }
 
+/// The largest whole number at or below `value`, as `GLSL.std.450` `Floor`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn ffloor(value: f32) -> f32 {
+    glsl_unary::<GLSL_FLOOR>(value)
+}
+
+/// `value` rounded to the nearest whole number, as `GLSL.std.450` `Round`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fround(value: f32) -> f32 {
+    glsl_unary::<GLSL_ROUND>(value)
+}
+
+/// The natural logarithm of `value`, as `GLSL.std.450` `Log`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn flog(value: f32) -> f32 {
+    glsl_unary::<GLSL_LOG>(value)
+}
+
+/// The angle of the point `x`, `y` from the positive x axis, as `GLSL.std.450` `Atan2`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fatan2(y: f32, x: f32) -> f32 {
+    glsl_binary::<GLSL_ATAN2>(y, x)
+}
+
+/// `GLSL.std.450` instruction number for `Round`.
+const GLSL_ROUND: u32 = 1;
+
+/// `GLSL.std.450` instruction number for `Floor`.
+const GLSL_FLOOR: u32 = 8;
+
+/// `GLSL.std.450` instruction number for `Atan2`.
+const GLSL_ATAN2: u32 = 25;
+
 /// `GLSL.std.450` instruction number for `Exp`.
 const GLSL_EXP: u32 = 27;
+
+/// `GLSL.std.450` instruction number for `Log`.
+const GLSL_LOG: u32 = 28;
 
 /// `GLSL.std.450` instruction number for `Sqrt`.
 const GLSL_SQRT: u32 = 31;

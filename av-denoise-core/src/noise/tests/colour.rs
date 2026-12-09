@@ -46,19 +46,23 @@ const NO_CEILING: f32 = f32::MAX;
 
 /// One block's mean colour on the 8-bit scale, chroma centred on 0, and its grain in codes.
 #[derive(Debug, Clone, Copy)]
-struct ColourBlock {
-    luma: f32,
-    cb: f32,
-    cr: f32,
-    grain: f32,
+pub(crate) struct ColourBlock {
+    /// The block's mean luma.
+    pub(crate) luma: f32,
+    /// The block's mean Cb.
+    pub(crate) cb: f32,
+    /// The block's mean Cr.
+    pub(crate) cr: f32,
+    /// The block's grain in codes.
+    pub(crate) grain: f32,
     /// The block's mean residual in codes.
-    mean: f32,
+    pub(crate) mean: f32,
     /// Channel 1's mean residual in codes, when it differs from channel 0's.
-    second_mean: Option<f32>,
+    pub(crate) second_mean: Option<f32>,
 }
 
 impl ColourBlock {
-    fn new(luma: f32, cb: f32, cr: f32, grain: f32) -> Self {
+    pub(crate) fn new(luma: f32, cb: f32, cr: f32, grain: f32) -> Self {
         Self {
             luma,
             cb,
@@ -70,7 +74,7 @@ impl ColourBlock {
     }
 
     /// A block at the centre of hue sector `sector`, `saturation` codes from neutral.
-    fn coloured(luma: f32, saturation: f32, sector: u32, grain: f32) -> Self {
+    pub(crate) fn coloured(luma: f32, saturation: f32, sector: u32, grain: f32) -> Self {
         let sector_width = TAU / COLOUR_HUE_BINS as f32;
         let angle = -PI + (sector as f32 + 0.5) * sector_width;
         let cb = saturation * angle.cos();
@@ -81,7 +85,7 @@ impl ColourBlock {
 }
 
 /// The colour cell a block of mean `luma`, `cb` and `cr` belongs to.
-fn reference_cell(luma: f32, cb: f32, cr: f32) -> usize {
+pub(crate) fn reference_cell(luma: f32, cb: f32, cr: f32) -> usize {
     let per_brightness = COLOUR_CELLS_PER_BRIGHTNESS as usize;
     let last_brightness = (COLOUR_BRIGHTNESS_BINS - 1) as f32;
     let brightness = (luma / 16.0).floor().clamp(0.0, last_brightness) as usize;
@@ -107,7 +111,12 @@ fn histogram_bin(log_grain: f32) -> usize {
 }
 
 /// One slot's records and block means for `blocks` of a `width` by `height` plane.
-fn frame_inputs(width: u32, height: u32, channels: u32, blocks: &[ColourBlock]) -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn frame_inputs(
+    width: u32,
+    height: u32,
+    channels: u32,
+    blocks: &[ColourBlock],
+) -> (Vec<f32>, Vec<f32>) {
     let specs: Vec<BlockSpec> = blocks
         .iter()
         .map(|block| {
@@ -130,8 +139,58 @@ fn frame_inputs(width: u32, height: u32, channels: u32, blocks: &[ColourBlock]) 
     (records, means)
 }
 
-/// Pools frames of blocks into fresh cells as stream frames 0 onwards and reads their window's
-/// sums back.
+/// The plane and pass a [CellPool] pools.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CellShape {
+    /// The width of the plane.
+    pub(crate) width: u32,
+    /// The height of the plane.
+    pub(crate) height: u32,
+    /// The channels of the pass.
+    pub(crate) channels: u32,
+    /// Whether the pass is the luma pass.
+    pub(crate) luma: bool,
+}
+
+impl CellShape {
+    pub(crate) fn new(width: u32, height: u32, channels: u32, luma: bool) -> Self {
+        Self {
+            width,
+            height,
+            channels,
+            luma,
+        }
+    }
+}
+
+/// Fresh colour cells on one backend, which pool frames as stream frames 0 onwards.
+pub(crate) trait CellPool {
+    /// Pools `blocks` as the next stream frame.
+    fn pool(&self, blocks: &[ColourBlock]);
+
+    /// Sums the window around stream frame 0, which holds every pooled frame, and reads it back.
+    fn scene(&self) -> Vec<f32>;
+
+    /// Every colour cell's kept count and level in the last summed window, judged against
+    /// `ceilings`.
+    fn levels(&self, ceilings: &[f32], mean_level: bool) -> Vec<f32>;
+}
+
+/// Builds fresh cells of a shape on one backend.
+pub(crate) type CellRunner = fn(CellShape) -> Box<dyn CellPool>;
+
+/// Reads both grids' block means of a frame of 8-bit `codes` uploaded in the geometry's format,
+/// on one backend.
+pub(crate) type MeansRunner = fn(Geometry, &[Vec<u32>; 3]) -> [Vec<f32>; 2];
+
+/// The CubeCL [CellRunner].
+fn run_cells(shape: CellShape) -> Box<dyn CellPool> {
+    let run = CellRun::new(shape);
+    Box::new(run)
+}
+
+/// Pools frames of blocks into fresh CubeCL cells as stream frames 0 onwards and reads their
+/// window's sums back.
 struct CellRun {
     client: Client,
     width: u32,
@@ -142,21 +201,23 @@ struct CellRun {
 }
 
 impl CellRun {
-    fn new(width: u32, height: u32, channels: u32, luma: bool) -> Self {
+    fn new(shape: CellShape) -> Self {
         let client = test_client();
         let capacity = history_capacity(1);
-        let cells = ColourCells::new(&client, channels, luma, capacity);
+        let cells = ColourCells::new(&client, shape.channels, shape.luma, capacity);
 
         Self {
             client,
-            width,
-            height,
-            channels,
+            width: shape.width,
+            height: shape.height,
+            channels: shape.channels,
             cells,
             pooled: std::cell::Cell::new(0),
         }
     }
+}
 
+impl CellPool for CellRun {
     fn pool(&self, blocks: &[ColourBlock]) {
         let frame = self.pooled.get();
         self.pooled.set(frame + 1);
@@ -178,7 +239,6 @@ impl CellRun {
         self.cells.queue_frame(&self.client, &input, frame);
     }
 
-    /// Sums the window around stream frame 0, which holds every pooled frame, and reads it back.
     fn scene(&self) -> Vec<f32> {
         let newest = self.pooled.get() - 1;
         let bounds = WindowBounds::around(0, newest);
@@ -189,8 +249,6 @@ impl CellRun {
         read_f32(&self.client, window, words).expect("the window's sums read back")
     }
 
-    /// Every colour cell's kept count and level in the last summed window, judged against
-    /// `ceilings`.
     fn levels(&self, ceilings: &[f32], mean_level: bool) -> Vec<f32> {
         let cells = self.channels * COLOUR_CELLS;
         let ceilings_bytes = f32::as_bytes(ceilings);
@@ -211,12 +269,12 @@ impl CellRun {
     }
 }
 
-fn record(scene: &[f32], record: usize) -> &[f32] {
+pub(crate) fn record(scene: &[f32], record: usize) -> &[f32] {
     let words = COLOUR_CELL_WORDS as usize;
     &scene[record * words..(record + 1) * words]
 }
 
-fn total_count(scene: &[f32], records: std::ops::Range<usize>) -> f32 {
+pub(crate) fn total_count(scene: &[f32], records: std::ops::Range<usize>) -> f32 {
     records
         .map(|index| record(scene, index)[COLOUR_CELL_COUNT as usize])
         .sum()
@@ -227,8 +285,7 @@ fn assert_close(actual: f32, expected: f32, tolerance: f32, what: &str) {
     assert!(gap <= tolerance, "{what}: {actual} against {expected}");
 }
 
-#[test]
-fn blocks_bin_into_the_expected_cells() {
+pub(crate) fn check_blocks_bin_into_the_expected_cells(run: CellRunner) {
     let width = 64;
     let height = 48;
     let blocks = [
@@ -245,9 +302,10 @@ fn blocks_bin_into_the_expected_cells() {
         ColourBlock::coloured(235.0, 7.0, 7, 2.2),
         ColourBlock::coloured(150.0, 44.5, 10, 0.6),
     ];
-    let run = CellRun::new(width, height, 2, false);
-    run.pool(&blocks);
-    let scene = run.scene();
+    let shape = CellShape::new(width, height, 2, false);
+    let cells = run(shape);
+    cells.pool(&blocks);
+    let scene = cells.scene();
 
     // Hand-worked cells: brightness 6 is cell 366 onwards. Sector 0 at level 1 is the next cell
     // and sector 11 the last of level 1.
@@ -287,6 +345,11 @@ fn blocks_bin_into_the_expected_cells() {
     }
 }
 
+#[test]
+fn blocks_bin_into_the_expected_cells() {
+    check_blocks_bin_into_the_expected_cells(run_cells);
+}
+
 /// The blocks in brightness bin `brightness` at saturation level `level` of channel `channel`,
 /// summed over every hue.
 fn level_count(scene: &[f32], channel: usize, brightness: usize, level: usize) -> f32 {
@@ -303,8 +366,7 @@ fn level_count(scene: &[f32], channel: usize, brightness: usize, level: usize) -
     total_count(scene, cells)
 }
 
-#[test]
-fn blocks_at_the_gate_and_level_edges() {
+pub(crate) fn check_blocks_at_the_gate_and_level_edges(run: CellRunner) {
     let width = 64;
     let height = 64;
     let moving = ColourBlock {
@@ -330,7 +392,8 @@ fn blocks_at_the_gate_and_level_edges() {
         moving,
     ];
 
-    let luma_run = CellRun::new(width, height, 1, true);
+    let luma_shape = CellShape::new(width, height, 1, true);
+    let luma_run = run(luma_shape);
     luma_run.pool(&blocks);
     let luma = luma_run.scene();
 
@@ -354,7 +417,8 @@ fn blocks_at_the_gate_and_level_edges() {
     assert_eq!(level_count(&luma, 0, 6, 4), 1.0, "just below 44 is level 4");
     assert_eq!(level_count(&luma, 0, 6, 5), 1.0, "44 opens level 5");
 
-    let chroma_run = CellRun::new(width, height, 2, false);
+    let chroma_shape = CellShape::new(width, height, 2, false);
+    let chroma_run = run(chroma_shape);
     chroma_run.pool(&blocks);
     let chroma = chroma_run.scene();
 
@@ -365,7 +429,11 @@ fn blocks_at_the_gate_and_level_edges() {
 }
 
 #[test]
-fn each_chroma_channel_gates_on_its_own_residual() {
+fn blocks_at_the_gate_and_level_edges() {
+    check_blocks_at_the_gate_and_level_edges(run_cells);
+}
+
+pub(crate) fn check_each_chroma_channel_gates_on_its_own_residual(run: CellRunner) {
     let width = 64;
     let height = 48;
     let moving = ColourBlock {
@@ -384,9 +452,10 @@ fn each_chroma_channel_gates_on_its_own_residual() {
     let mut blocks = vec![cb_static, cr_static];
     blocks.extend([moving; 10]);
 
-    let run = CellRun::new(width, height, 2, false);
-    run.pool(&blocks);
-    let scene = run.scene();
+    let shape = CellShape::new(width, height, 2, false);
+    let pool = run(shape);
+    pool.pool(&blocks);
+    let scene = pool.scene();
 
     let cells = COLOUR_CELLS as usize;
     let cb_cell = reference_cell(cb_static.luma, cb_static.cb, cb_static.cr);
@@ -398,7 +467,11 @@ fn each_chroma_channel_gates_on_its_own_residual() {
 }
 
 #[test]
-fn heavy_colour_grain_is_kept_and_motion_residual_dropped() {
+fn each_chroma_channel_gates_on_its_own_residual() {
+    check_each_chroma_channel_gates_on_its_own_residual(run_cells);
+}
+
+pub(crate) fn check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run: CellRunner) {
     let width = 128;
     let height = 64;
     let neutral = ColourBlock::new(120.0, 0.0, 0.0, 1.0);
@@ -417,17 +490,18 @@ fn heavy_colour_grain_is_kept_and_motion_residual_dropped() {
     let red_cell = reference_cell(red.luma, red.cb, red.cr);
 
     for mean_level in [true, false] {
-        let run = CellRun::new(width, height, 1, mean_level);
-        run.pool(&blocks);
-        run.scene();
+        let shape = CellShape::new(width, height, 1, mean_level);
+        let pool = run(shape);
+        pool.pool(&blocks);
+        pool.scene();
 
         let unbounded = vec![NO_CEILING; COLOUR_CELLS as usize];
-        let first = run.levels(&unbounded, mean_level);
+        let first = pool.levels(&unbounded, mean_level);
         let ceilings: Vec<f32> = first
             .chunks(COLOUR_LEVEL_FIELDS as usize)
             .map(|level| level[1] + LN_2)
             .collect();
-        let second = run.levels(&ceilings, mean_level);
+        let second = pool.levels(&ceilings, mean_level);
 
         let fields = COLOUR_LEVEL_FIELDS as usize;
         let first_neutral = &first[neutral_cell * fields..(neutral_cell + 1) * fields];
@@ -443,7 +517,11 @@ fn heavy_colour_grain_is_kept_and_motion_residual_dropped() {
 }
 
 #[test]
-fn extreme_chroma_values_index_inside_the_table() {
+fn heavy_colour_grain_is_kept_and_motion_residual_dropped() {
+    check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run_cells);
+}
+
+pub(crate) fn check_extreme_chroma_values_index_inside_the_table(run: CellRunner) {
     let width = 64;
     let height = 64;
     let extremes = [-128.0, 127.0, -300.0, 300.0];
@@ -456,9 +534,10 @@ fn extreme_chroma_values_index_inside_the_table() {
         }
     }
 
-    let run = CellRun::new(width, height, 1, true);
-    run.pool(&blocks);
-    let scene = run.scene();
+    let shape = CellShape::new(width, height, 1, true);
+    let pool = run(shape);
+    pool.pool(&blocks);
+    let scene = pool.scene();
 
     let pooled = total_count(&scene, 0..COLOUR_CELLS as usize);
     assert_eq!(pooled, blocks.len() as f32, "every block lands in a cell");
@@ -473,13 +552,19 @@ fn extreme_chroma_values_index_inside_the_table() {
     }
 }
 
+#[test]
+fn extreme_chroma_values_index_inside_the_table() {
+    check_extreme_chroma_values_index_inside_the_table(run_cells);
+}
+
 /// Packs `codes` into the word layout of `format`.
 ///
-/// A `centred` float plane holds chroma, which sits between -0.5 and 0.5.
-fn pack(codes: &[u32], format: SampleFormat, centred: bool) -> Vec<u8> {
+/// A `centred` float plane holds chroma, which sits between -0.5 and 0.5. The bytes pad with zeroes
+/// to whole words.
+pub(crate) fn pack(codes: &[u32], format: SampleFormat, centred: bool) -> Vec<u8> {
     let float_bias = if centred { 0.5 } else { 0.0 };
 
-    match format {
+    let mut bytes: Vec<u8> = match format {
         SampleFormat::U8 => codes.iter().map(|&code| code as u8).collect(),
         SampleFormat::U16 { .. } => codes
             .iter()
@@ -489,11 +574,16 @@ fn pack(codes: &[u32], format: SampleFormat, centred: bool) -> Vec<u8> {
             .iter()
             .flat_map(|&code| (code as f32 / 255.0 - float_bias).to_le_bytes())
             .collect(),
-    }
+    };
+
+    let words = bytes.len().div_ceil(size_of::<u32>());
+    bytes.resize(words * size_of::<u32>(), 0);
+
+    bytes
 }
 
 /// The 8-bit codes of a test frame's planes, luma then Cb then Cr.
-fn colour_planes(width: u32, height: u32, chroma_width: u32, chroma_height: u32) -> [Vec<u32>; 3] {
+pub(crate) fn colour_planes(width: u32, height: u32, chroma_width: u32, chroma_height: u32) -> [Vec<u32>; 3] {
     let luma = (0..width * height)
         .map(|index| 30 + (hashed_unit(1, index) * 170.0) as u32)
         .collect();
@@ -520,9 +610,10 @@ fn rectangle_mean(plane: &[u32], stride: u32, left: u32, top: u32, right: u32, b
     sum as f32 / pixels as f32
 }
 
-/// Reads both grids' block means of a frame of `codes` uploaded in `format`.
-fn measured_means(client: &Client, geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<f32>; 2] {
-    let blocks = ColourBlocks::new(client, geometry, 0).expect("a colour frame has block means");
+/// The CubeCL [MeansRunner].
+pub(crate) fn measured_means(geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<f32>; 2] {
+    let client = test_client();
+    let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
     let (chroma_width, chroma_height) = geometry.plane_dims(1);
     let handles: Vec<Handle> = codes
         .iter()
@@ -548,27 +639,30 @@ fn measured_means(client: &Client, geometry: Geometry, codes: &[Vec<u32>; 3]) ->
         let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
         let len = (blocks_x * blocks_y * COLOUR_MEAN_FIELDS) as usize;
         let means = blocks.read(grid, 0).expect("frame 0's means are held");
-        read_f32(client, &means, len).expect("the means read back")
+        read_f32(&client, &means, len).expect("the means read back")
     })
 }
 
-#[test]
-fn high_bit_depth_maps_to_the_same_cells() {
-    let client = test_client();
-    let width = 72;
-    let height = 40;
-    let base = Geometry {
-        width,
-        height,
+/// The 4:2:0 8-bit geometry of the high bit depth test's frame.
+fn deep_test_geometry() -> Geometry {
+    Geometry {
+        width: 72,
+        height: 40,
         chroma: ChromaLayout::Yuv420,
         input: SampleFormat::U8,
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
         full_range: false,
-    };
+    }
+}
+
+pub(crate) fn check_high_bit_depth_maps_to_the_same_cells(measure: MeansRunner) {
+    let base = deep_test_geometry();
+    let width = base.width;
+    let height = base.height;
     let (chroma_width, chroma_height) = base.plane_dims(1);
     let codes = colour_planes(width, height, chroma_width, chroma_height);
-    let eight_bit = measured_means(&client, base, &codes);
+    let eight_bit = measure(base, &codes);
 
     // The luma grid's first block covers chroma pixels 0..8, and the chroma grid's last column
     // covers luma pixels 64..72.
@@ -604,22 +698,16 @@ fn high_bit_depth_maps_to_the_same_cells() {
             input: format,
             ..base
         };
-        let deep = measured_means(&client, geometry, &deep_codes);
+        let deep = measure(geometry, &deep_codes);
 
         assert_eq!(deep, eight_bit, "{depth}-bit means");
-
-        let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-        let source = blocks.source(ColourGrid::Luma);
-        let max = ((1u32 << depth) - 1) as f32;
-        let grain = 2.5 * (1u32 << shift) as f32 / max * source.grain_scale();
-        assert_close(grain, 2.5, 1.0e-4, "the grain scale");
     }
 
     let float = Geometry {
         input: SampleFormat::F32,
         ..base
     };
-    let float_means = measured_means(&client, float, &codes);
+    let float_means = measure(float, &codes);
     for (grid, (measured, expected)) in float_means.iter().zip(&eight_bit).enumerate() {
         for (index, (value, reference)) in measured.iter().zip(expected).enumerate() {
             assert_close(
@@ -643,7 +731,28 @@ fn high_bit_depth_maps_to_the_same_cells() {
 }
 
 #[test]
-fn letterbox_bars_join_no_cell() {
+fn high_bit_depth_maps_to_the_same_cells() {
+    check_high_bit_depth_maps_to_the_same_cells(measured_means);
+
+    let client = test_client();
+    let base = deep_test_geometry();
+    for depth in [10u8, 12] {
+        let shift = u32::from(depth) - 8;
+        let format = SampleFormat::U16 { depth };
+        let geometry = Geometry {
+            input: format,
+            ..base
+        };
+
+        let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
+        let source = blocks.source(ColourGrid::Luma);
+        let max = ((1u32 << depth) - 1) as f32;
+        let grain = 2.5 * (1u32 << shift) as f32 / max * source.grain_scale();
+        assert_close(grain, 2.5, 1.0e-4, "the grain scale");
+    }
+}
+
+pub(crate) fn check_letterbox_bars_join_no_cell(run: CellRunner) {
     let width = 64;
     let height = 64;
     let picture = ColourBlock::new(120.0, 2.0, -3.0, 1.5);
@@ -659,9 +768,10 @@ fn letterbox_bars_join_no_cell() {
     excluded.extend([picture; 8]);
     excluded.extend([ColourBlock { mean: 3.0, ..picture }; 4]);
 
-    let boxed_run = CellRun::new(width, height, 1, true);
+    let shape = CellShape::new(width, height, 1, true);
+    let boxed_run = run(shape);
     boxed_run.pool(&boxed);
-    let picture_run = CellRun::new(width, height, 1, true);
+    let picture_run = run(shape);
     picture_run.pool(&excluded);
 
     let boxed_scene = boxed_run.scene();
@@ -670,6 +780,11 @@ fn letterbox_bars_join_no_cell() {
 
     let pooled = total_count(&boxed_scene, 0..COLOUR_CELLS as usize);
     assert_eq!(pooled, 8.0);
+}
+
+#[test]
+fn letterbox_bars_join_no_cell() {
+    check_letterbox_bars_join_no_cell(run_cells);
 }
 
 /// The shape of a two-frame luma noise state over a `width` by `height` plane.

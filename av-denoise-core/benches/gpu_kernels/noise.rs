@@ -1,5 +1,6 @@
 use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
+use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement};
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
     GpuReadingScratch,
@@ -31,7 +32,7 @@ use cubecl::prelude::*;
 
 use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
-use crate::kernels::noise_gpu::{ReadingBench, SelectBench, SelectStage, luma_sample};
+use crate::kernels::noise_gpu::{ColourBench, ReadingBench, SelectBench, SelectStage, luma_sample};
 use crate::kernels::noise_partial::NoisePartialBench;
 use crate::kernels::noise_spectrum::NoiseSpectrumBench;
 use crate::kernels::scene_map::{
@@ -85,6 +86,19 @@ const BENCHED_READING_STAGES: [ReadingStage; 3] = [
     ReadingStage::BlockDerive,
     ReadingStage::BlockAccept,
     ReadingStage::SampleFinish,
+];
+
+/// The colour cell launches with a row each, and whether each row is the chroma pass.
+///
+/// The block means read all three planes, so they have one row.
+const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 7] = [
+    (ColourStage::Means, false),
+    (ColourStage::Pool, false),
+    (ColourStage::Pool, true),
+    (ColourStage::Window, false),
+    (ColourStage::Window, true),
+    (ColourStage::Levels, false),
+    (ColourStage::Levels, true),
 ];
 
 /// The 1080p frame every scene row reads.
@@ -160,6 +174,16 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
             let launch = reading_launch(gpu, &reading_bench, threads);
             compare_or_report(cubecl, &reading_bench, gpu, launch);
         }
+    }
+
+    for (stage, chroma) in BENCHED_COLOUR_ROWS {
+        let colour_bench = ColourBench {
+            client: cubecl.clone(),
+            stage,
+            chroma,
+        };
+        let launch = colour_launch(gpu, stage, chroma);
+        compare_or_report(cubecl, &colour_bench, gpu, launch);
     }
 }
 
@@ -493,6 +517,23 @@ fn reading_launch(
         let queued = rig.queue_stage(gpu, stage, threads);
         queued.map(|_launches| ())
     };
+
+    Ok(launch)
+}
+
+/// The launches of `stage` on the frame and stats `ColourBench` measures, for the chroma pass with
+/// `chroma`.
+///
+/// The block means, a full window of pooled frames and its sums run once first, as they do for
+/// `ColourBench`.
+fn colour_launch(
+    gpu: &GpuClient,
+    stage: ColourStage,
+    chroma: bool,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let measurement = GpuColourMeasurement::new(gpu, WIDTH, HEIGHT, chroma)?;
+
+    let launch = move |gpu: &GpuClient| measurement.queue_stage(gpu, stage);
 
     Ok(launch)
 }

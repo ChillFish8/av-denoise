@@ -63,7 +63,7 @@ const BLOCK_CHANNEL_FLAG_BITS: u32 = 2;
 const MOVED_LANE: u32 = 2;
 
 /// The largest mean residual of a static block.
-const STATIC_GATE: f32 = 1.5 / 255.0;
+pub(crate) const STATIC_GATE: f32 = 1.5 / 255.0;
 
 /// The smallest block sigma that counts as measurable noise.
 const RHO_SIGMA_GATE: f32 = 0.3 / 255.0;
@@ -145,7 +145,7 @@ const fn channel_flag(flag: u32, channel: u32) -> u32 {
 }
 
 /// The words of one block's stats record.
-const fn record_len(channels: u32) -> u32 {
+pub(crate) const fn record_len(channels: u32) -> u32 {
     3 * channels + MOVED_LANE
 }
 
@@ -193,7 +193,7 @@ const fn sample_query_count(channels: u32) -> u32 {
 /// The sigma halves the variance, since a residual of two frames carries the noise of both.
 /// `sqrt_2` is the square root of two from the host, so the divide stays a divide.
 #[inline(always)]
-fn residual_sigma(sum_d: f32, sum_d2: f32, pixels: f32, sqrt_2: f32) -> (f32, f32, f32) {
+pub(crate) fn residual_sigma(sum_d: f32, sum_d2: f32, pixels: f32, sqrt_2: f32) -> (f32, f32, f32) {
     let mean = sum_d / pixels;
     let mean_square = sum_d2 / pixels;
     let variance = fmax(mean_square - mean * mean, 0.0);

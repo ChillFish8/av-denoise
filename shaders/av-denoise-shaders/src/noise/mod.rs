@@ -1,3 +1,4 @@
+pub mod colour;
 pub mod grain_autocov;
 pub mod history;
 pub mod ring;

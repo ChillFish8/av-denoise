@@ -39,7 +39,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     bindings: 1,
     push_bytes: 0,
     workgroup: [1, 1, 1],
-    source_hash: 0x969e7f384edf7594,
+    source_hash: 0x938efc6cc61be644,
 };
 
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
@@ -56,7 +56,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x470d2beb90e785f0,
+    source_hash: 0x119dc997d3950d90,
 };
 
 pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
@@ -73,7 +73,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xa7c50f05944324fe,
+    source_hash: 0x5e2ed6d6df42f8c2,
 };
 
 pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
@@ -141,7 +141,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x01171827552a697a,
+    source_hash: 0xa23e3203af3c0f1a,
 };
 
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
@@ -260,7 +260,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C1: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 0,
     workgroup: [256, 1, 1],
-    source_hash: 0x57778d505d038c66,
+    source_hash: 0x06411b8eb7224017,
 };
 
 pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
@@ -277,7 +277,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 0,
     workgroup: [256, 1, 1],
-    source_hash: 0x4e49751250030ba9,
+    source_hash: 0xdbbd0d5db992d4a1,
 };
 
 pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
@@ -294,7 +294,92 @@ pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
     bindings: 10,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xb6173ebcf6ab7991,
+    source_hash: 0x563964a5b038a7e3,
+};
+
+pub(crate) const NOISE_COLOUR_ACCUMULATE: KernelEntry = KernelEntry {
+    name: "noise_colour_accumulate",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::colour::noise_colour_accumulate",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_colour_accumulate.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_colour_noise_colour_accumulate",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_colour_accumulate.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: 3,
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0x5fd44c87897d98d4,
+};
+
+pub(crate) const NOISE_COLOUR_CLEAR: KernelEntry = KernelEntry {
+    name: "noise_colour_clear",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::colour::noise_colour_clear",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_colour_clear.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_colour_noise_colour_clear",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_colour_clear.msl.zst"),
+    spec_ids: &[0],
+    bindings: 1,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x5f519f9637ad613c,
+};
+
+pub(crate) const NOISE_COLOUR_LEVELS: KernelEntry = KernelEntry {
+    name: "noise_colour_levels",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::colour::noise_colour_levels",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_colour_levels.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_colour_noise_colour_levels",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_colour_levels.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: 3,
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0x0c616a5062fd0a60,
+};
+
+pub(crate) const NOISE_COLOUR_MEANS: KernelEntry = KernelEntry {
+    name: "noise_colour_means",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::colour::noise_colour_means",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_colour_means.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_colour_noise_colour_means",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_colour_means.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: 5,
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    source_hash: 0xbdb4eeaa21d22464,
+};
+
+pub(crate) const NOISE_COLOUR_WINDOW: KernelEntry = KernelEntry {
+    name: "noise_colour_window",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::colour::noise_colour_window",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_colour_window.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_colour_noise_colour_window",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_colour_window.msl.zst"),
+    spec_ids: &[0],
+    bindings: 2,
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0x24605ddd3ecae521,
 };
 
 pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
@@ -328,7 +413,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
-    source_hash: 0x7dfbf4b238eadff2,
+    source_hash: 0xad36be4a82109005,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
@@ -345,7 +430,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 12,
     workgroup: [256, 1, 1],
-    source_hash: 0xc8b72ff5496a938f,
+    source_hash: 0xe66372c694283ab0,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
@@ -362,7 +447,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
     bindings: 5,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
-    source_hash: 0x9e5ac67f15ac4af6,
+    source_hash: 0xfde8810a8cd915bd,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
@@ -379,7 +464,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
     bindings: 5,
     push_bytes: 12,
     workgroup: [256, 1, 1],
-    source_hash: 0xea317bd22b9dd951,
+    source_hash: 0x3aec1791fbd8bd5a,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
@@ -396,7 +481,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
-    source_hash: 0x25dfc54273d486b2,
+    source_hash: 0xe60c5850f8ccd563,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
@@ -413,7 +498,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 12,
     workgroup: [256, 1, 1],
-    source_hash: 0xc47d147a6b3ab355,
+    source_hash: 0xc8422920fceedb0c,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
@@ -430,7 +515,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
     bindings: 5,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
-    source_hash: 0x4781e85e3097b3e8,
+    source_hash: 0x9e6a38a57d198a7f,
 };
 
 pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
@@ -447,7 +532,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
     bindings: 5,
     push_bytes: 12,
     workgroup: [256, 1, 1],
-    source_hash: 0x2732d309b6555b1b,
+    source_hash: 0x399e48037fbb40b4,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
@@ -464,7 +549,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xef1e75ced857d552,
+    source_hash: 0xd09865584cac600d,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
@@ -481,7 +566,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xe8a58ef58dc78da2,
+    source_hash: 0xf6e31a721bc3660d,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
@@ -498,7 +583,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x267fcf90752a5788,
+    source_hash: 0x135250e086cbbac8,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
@@ -515,7 +600,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0xd39f4630755bd04d,
+    source_hash: 0x9ec17e28b7f29e08,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
@@ -532,7 +617,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x09a89677cf9cecdd,
+    source_hash: 0x5a34c2061b90bbe8,
 };
 
 pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
@@ -549,7 +634,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     bindings: 7,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x9788427e45f084c9,
+    source_hash: 0x5148113f098c91e6,
 };
 
 pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
@@ -583,7 +668,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
     bindings: 4,
     push_bytes: 4,
     workgroup: [1024, 1, 1],
-    source_hash: 0x71a292c5aeb289bf,
+    source_hash: 0xb6b842deb66f5180,
 };
 
 pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
@@ -600,7 +685,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     bindings: 4,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x4c92167f7dd76c72,
+    source_hash: 0xa762a5da384ca55f,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -617,7 +702,7 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 12,
     workgroup: [64, 1, 1],
-    source_hash: 0x2c37ee372dffb738,
+    source_hash: 0xe7458d09a2c97908,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
@@ -634,7 +719,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [64, 1, 1],
-    source_hash: 0x585924b98a879da4,
+    source_hash: 0x873c48b1765b6264,
 };
 
 pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
@@ -689,6 +774,11 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_BLOCK_ACCEPT_C1,
     &NOISE_BLOCK_ACCEPT_C2,
     &NOISE_BLOCK_DERIVE,
+    &NOISE_COLOUR_ACCUMULATE,
+    &NOISE_COLOUR_CLEAR,
+    &NOISE_COLOUR_LEVELS,
+    &NOISE_COLOUR_MEANS,
+    &NOISE_COLOUR_WINDOW,
     &NOISE_RECORD,
     &NOISE_SAMPLE_FINISH_C1_T0_1024,
     &NOISE_SAMPLE_FINISH_C1_T0_256,
