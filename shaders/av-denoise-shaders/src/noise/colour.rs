@@ -33,55 +33,56 @@ const MEAN_COLUMNS: u32 = NOISE_BLOCK;
 const MEAN_ROWS: u32 = COLOUR_MEAN_THREADS / MEAN_COLUMNS;
 
 /// The brightness bins of the cell table.
-const COLOUR_BRIGHTNESS_BINS: u32 = 16;
+pub(crate) const COLOUR_BRIGHTNESS_BINS: u32 = 16;
 
 /// The codes one brightness bin spans, on the 8-bit scale.
-const COLOUR_BRIGHTNESS_STEP: f32 = 16.0;
+pub(crate) const COLOUR_BRIGHTNESS_STEP: f32 = 16.0;
 
 /// The highest brightness bin.
-const LAST_BRIGHTNESS: f32 = (COLOUR_BRIGHTNESS_BINS - 1) as f32;
+pub(crate) const LAST_BRIGHTNESS: f32 = (COLOUR_BRIGHTNESS_BINS - 1) as f32;
 
 /// The chroma magnitudes that open each saturation level past neutral, on the 8-bit scale.
 const COLOUR_SATURATION_EDGES: [f32; 5] = [6.0, 12.0, 20.0, 30.0, 44.0];
 
 /// The equal hue sectors of every saturation level past neutral.
-const COLOUR_HUE_BINS: u32 = 12;
+pub(crate) const COLOUR_HUE_BINS: u32 = 12;
 
 /// The hue sectors as a float.
-const HUE_SECTORS: f32 = COLOUR_HUE_BINS as f32;
+pub(crate) const HUE_SECTORS: f32 = COLOUR_HUE_BINS as f32;
 
 /// The cells of one brightness bin, one neutral cell then a hue sector at each saturation level.
-const COLOUR_CELLS_PER_BRIGHTNESS: u32 = 1 + COLOUR_SATURATION_EDGES.len() as u32 * COLOUR_HUE_BINS;
+pub(crate) const COLOUR_CELLS_PER_BRIGHTNESS: u32 =
+    1 + COLOUR_SATURATION_EDGES.len() as u32 * COLOUR_HUE_BINS;
 
 /// The colour cells of one plane.
-const COLOUR_CELLS: u32 = COLOUR_BRIGHTNESS_BINS * COLOUR_CELLS_PER_BRIGHTNESS;
+pub(crate) const COLOUR_CELLS: u32 = COLOUR_BRIGHTNESS_BINS * COLOUR_CELLS_PER_BRIGHTNESS;
 
 /// The cell record word of the block count.
-const COLOUR_CELL_COUNT: u32 = 0;
+pub(crate) const COLOUR_CELL_COUNT: u32 = 0;
 
 /// The cell record word of the summed log grain.
 const COLOUR_CELL_LOG_SUM: u32 = 1;
 
 /// The cell record word of the summed block luma.
-const COLOUR_CELL_LUMA_SUM: u32 = 2;
+pub(crate) const COLOUR_CELL_LUMA_SUM: u32 = 2;
 
 /// The cell record word of the summed block Cb.
-const COLOUR_CELL_CB_SUM: u32 = 3;
+pub(crate) const COLOUR_CELL_CB_SUM: u32 = 3;
 
 /// The cell record word of the summed block Cr.
-const COLOUR_CELL_CR_SUM: u32 = 4;
+pub(crate) const COLOUR_CELL_CR_SUM: u32 = 4;
 
 /// The cell record word of the first histogram bin.
-const COLOUR_CELL_HISTOGRAM: u32 = 5;
+pub(crate) const COLOUR_CELL_HISTOGRAM: u32 = 5;
 
 /// The bins of each cell's histogram of log grain.
-const COLOUR_HISTOGRAM_BINS: u32 = 64;
+pub(crate) const COLOUR_HISTOGRAM_BINS: u32 = 64;
 
 /// The log grain at the low edge of the first histogram bin.
-const COLOUR_HISTOGRAM_LOG_MIN: f32 = -3.5;
+pub(crate) const COLOUR_HISTOGRAM_LOG_MIN: f32 = -3.5;
 
 /// The log grain one histogram bin spans.
-const COLOUR_HISTOGRAM_LOG_STEP: f32 = 0.125;
+pub(crate) const COLOUR_HISTOGRAM_LOG_STEP: f32 = 0.125;
 
 /// The log grain at the high edge of the last histogram bin.
 const COLOUR_HISTOGRAM_LOG_MAX: f32 =
@@ -91,13 +92,13 @@ const COLOUR_HISTOGRAM_LOG_MAX: f32 =
 const LAST_HISTOGRAM_BIN: f32 = (COLOUR_HISTOGRAM_BINS - 1) as f32;
 
 /// The words of one cell record.
-const COLOUR_CELL_WORDS: u32 = COLOUR_CELL_HISTOGRAM + COLOUR_HISTOGRAM_BINS;
+pub(crate) const COLOUR_CELL_WORDS: u32 = COLOUR_CELL_HISTOGRAM + COLOUR_HISTOGRAM_BINS;
 
 /// The means each block of a grid holds, luma then Cb then Cr.
 const COLOUR_MEAN_FIELDS: u32 = 3;
 
 /// The values each cell's level holds, its kept block count then its level.
-const COLOUR_LEVEL_FIELDS: u32 = 2;
+pub(crate) const COLOUR_LEVEL_FIELDS: u32 = 2;
 
 /// The chroma code of no colour, on the 8-bit scale.
 const COLOUR_CHROMA_CENTRE: f32 = 128.0;
@@ -126,6 +127,18 @@ const LOG_DECODE: f32 = 1.0 / COLOUR_LOG_FIXED;
 /// The factor that decodes a frame's fixed-point colour sums.
 const MEAN_DECODE: f32 = 1.0 / COLOUR_MEAN_FIXED;
 
+/// The table index of brightness centre `brightness`, saturation centre `level` and hue sector
+/// `sector`.
+///
+/// The neutral level holds one value for every hue.
+#[inline(always)]
+pub(crate) fn table_index(brightness: u32, level: u32, sector: u32) -> u32 {
+    let coloured = 1 + (level.max(1) - 1) * COLOUR_HUE_BINS + sector;
+    let ring = if level == 0 { 0 } else { coloured };
+
+    brightness * COLOUR_CELLS_PER_BRIGHTNESS + ring
+}
+
 /// The colour cell of a block with mean luma `luma` and chroma `cb` and `cr`, centred on 0.
 ///
 /// Every value is on the 8-bit scale. Brightness takes one of 16 bins of 16 codes. A block whose
@@ -150,10 +163,8 @@ fn colour_cell(luma: f32, cb: f32, cr: f32, tau: f32) -> u32 {
     let sector_position = fmax(raw_sector, 0.0);
     let sector_index = to_u32_fast(sector_position);
     let sector = sector_index % COLOUR_HUE_BINS;
-    let coloured = 1 + (level.max(1) - 1) * COLOUR_HUE_BINS + sector;
-    let ring = if level == 0 { 0 } else { coloured };
 
-    brightness * COLOUR_CELLS_PER_BRIGHTNESS + ring
+    table_index(brightness, level, sector)
 }
 
 /// The brightness bin of a block with mean luma `luma` on the 8-bit scale, clamped into the table.

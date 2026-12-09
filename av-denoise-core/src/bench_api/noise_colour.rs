@@ -22,6 +22,8 @@ use crate::noise::gpu::colour::{
     GpuColourCells,
     queue_colour_levels as gpu_queue_colour_levels,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::gpu::colour_fit::GpuColourFit;
 use crate::noise::{
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
@@ -233,6 +235,8 @@ pub struct GpuColourMeasurement {
     ceilings: GpuBuffer,
     /// Every cell's kept count and level.
     levels: GpuBuffer,
+    /// The grain model fitted from the window.
+    fit: GpuColourFit,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -275,6 +279,8 @@ impl GpuColourMeasurement {
         let levels_bytes = u64::from(cell_count * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
         let levels = gpu.alloc(levels_bytes)?;
 
+        let fit = GpuColourFit::new(gpu, channels, !chroma)?;
+
         let measurement = Self {
             planes,
             blocks,
@@ -286,6 +292,7 @@ impl GpuColourMeasurement {
             records,
             ceilings,
             levels,
+            fit,
         };
         measurement.queue_means(gpu)?;
         for frame in 0..NOISE_WINDOW_LEN {
@@ -297,21 +304,20 @@ impl GpuColourMeasurement {
     }
 
     /// Queues the launches of `stage`.
-    ///
-    /// # Errors
-    ///
-    /// The fit has no rust-gpu launches, so [ColourStage::Fit] fails with a missing variant.
     pub fn queue_stage(&self, gpu: &GpuClient, stage: ColourStage) -> Result<(), GpuError> {
         match stage {
             ColourStage::Means => self.queue_means(gpu),
             ColourStage::Pool => self.queue_pool_frame(gpu, 0),
             ColourStage::Window => self.queue_window(gpu),
             ColourStage::Levels => self.queue_levels(gpu),
-            ColourStage::Fit => Err(GpuError::MissingVariant {
-                name: "noise_colour_fit",
-                variant: "rust-gpu".to_string(),
-            }),
+            ColourStage::Fit => self.queue_fit(gpu),
         }
+    }
+
+    fn queue_fit(&self, gpu: &GpuClient) -> Result<(), GpuError> {
+        let window = self.cells.window();
+
+        self.fit.queue(gpu, window)
     }
 
     fn queue_means(&self, gpu: &GpuClient) -> Result<(), GpuError> {

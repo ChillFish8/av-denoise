@@ -1,4 +1,5 @@
 pub(crate) mod colour;
+pub(crate) mod colour_fit;
 pub(crate) mod grain_autocov;
 pub(crate) mod history;
 pub(crate) mod select;

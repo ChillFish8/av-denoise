@@ -5,6 +5,7 @@ use spirv_std::spirv;
 use crate::helpers::{
     atomic_add_relaxed_u32,
     clamp_fast,
+    fexp,
     fma_f16,
     fmax,
     fmin,
@@ -18,6 +19,7 @@ use crate::helpers::{
     unroll,
     write_unchecked,
 };
+use crate::noise::colour_fit::{ColourTableDivisors, colour_gain_pair, colour_table_value};
 use crate::shared::dct8::DCT8_BASIS;
 use crate::sized::sized_entries;
 
@@ -183,6 +185,65 @@ sized_entries!(
     ),
     [(narrow, 64, 64), (tile, (8, 4), 32)],
 );
+
+/// Push constants for [colour_gain_probe].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GainProbeParams {
+    /// The first word of the table the single lookup and the first of the pair read.
+    pub first_base: u32,
+    /// The first word of the table the second of the pair reads.
+    pub second_base: u32,
+    /// Threads at or past this index do nothing.
+    pub count: u32,
+}
+
+/// Looks up the gains of every query colour in the log gain tables of `table`, for tests on the GPU.
+///
+/// Query `i` is a mean luma, Cb and Cr from word `3 * i` of `queries`. Its three outputs are the
+/// exponent of [colour_table_value] at `first_base`, then the pair [colour_gain_pair] gives at
+/// `first_base` and `second_base`. `tau_bits` and `span_bits_*` hold the lookup's divisors as
+/// `f32` bits.
+#[spirv(compute(threads(64)))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, a builtin or a spec constant"
+)]
+pub fn colour_gain_probe(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &GainProbeParams,
+    #[spirv(spec_constant(id = 0))] tau_bits: u32,
+    #[spirv(spec_constant(id = 1))] span_bits_1: u32,
+    #[spirv(spec_constant(id = 2))] span_bits_2: u32,
+    #[spirv(spec_constant(id = 3))] span_bits_3: u32,
+    #[spirv(spec_constant(id = 4))] span_bits_4: u32,
+    #[spirv(spec_constant(id = 5))] span_bits_5: u32,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] table: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] queries: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] gains: &mut [f32],
+) {
+    let index = global_id.x;
+    if index >= params.count {
+        return;
+    }
+
+    let span_bits = [span_bits_1, span_bits_2, span_bits_3, span_bits_4, span_bits_5];
+    let divisors = ColourTableDivisors::from_bits(tau_bits, span_bits);
+    let query = index * 3;
+    let luma = read_unchecked(queries, query);
+    let cb = read_unchecked(queries, query + 1);
+    let cr = read_unchecked(queries, query + 2);
+
+    let log_gain = colour_table_value(table, params.first_base, luma, cb, cr, divisors);
+    let gain = fexp(log_gain);
+    let bases = (params.first_base, params.second_base);
+    let (first_gain, second_gain) = colour_gain_pair(table, bases, luma, cb, cr, divisors);
+
+    let output = index * 3;
+    write_unchecked(gains, output, gain);
+    write_unchecked(gains, output + 1, first_gain);
+    write_unchecked(gains, output + 2, second_gain);
+}
 
 /// Writes every [DCT8_BASIS] entry as f32 bits, in order.
 #[spirv(compute(threads(1)))]

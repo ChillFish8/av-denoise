@@ -91,7 +91,7 @@ const BENCHED_READING_STAGES: [ReadingStage; 3] = [
 /// The colour cell launches with a row each, and whether each row is the chroma pass.
 ///
 /// The block means read all three planes, so they have one row.
-const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 7] = [
+const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 9] = [
     (ColourStage::Means, false),
     (ColourStage::Pool, false),
     (ColourStage::Pool, true),
@@ -99,6 +99,8 @@ const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 7] = [
     (ColourStage::Window, true),
     (ColourStage::Levels, false),
     (ColourStage::Levels, true),
+    (ColourStage::Fit, false),
+    (ColourStage::Fit, true),
 ];
 
 /// The 1080p frame every scene row reads.

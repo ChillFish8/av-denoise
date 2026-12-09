@@ -104,6 +104,20 @@ pub(crate) fn flog(value: f32) -> f32 {
     glsl_unary::<GLSL_LOG>(value)
 }
 
+/// The sine of `angle` in radians, as `GLSL.std.450` `Sin`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fsin(angle: f32) -> f32 {
+    glsl_unary::<GLSL_SIN>(angle)
+}
+
+/// The cosine of `angle` in radians, as `GLSL.std.450` `Cos`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fcos(angle: f32) -> f32 {
+    glsl_unary::<GLSL_COS>(angle)
+}
+
 /// The angle of the point `x`, `y` from the positive x axis, as `GLSL.std.450` `Atan2`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
@@ -116,6 +130,12 @@ const GLSL_ROUND: u32 = 1;
 
 /// `GLSL.std.450` instruction number for `Floor`.
 const GLSL_FLOOR: u32 = 8;
+
+/// `GLSL.std.450` instruction number for `Sin`.
+const GLSL_SIN: u32 = 13;
+
+/// `GLSL.std.450` instruction number for `Cos`.
+const GLSL_COS: u32 = 14;
 
 /// `GLSL.std.450` instruction number for `Atan2`.
 const GLSL_ATAN2: u32 = 25;
@@ -187,6 +207,31 @@ pub(crate) fn to_i32_fast(value: f32) -> i32 {
 #[inline(always)]
 pub(crate) fn to_u32_fast(value: f32) -> u32 {
     unsafe { value.to_int_unchecked() }
+}
+
+/// `a * b + c` as `GLSL.std.450` `Fma`.
+///
+/// The driver may still split it into a multiply and an add, so it pins the shape of the sum rather
+/// than its rounding.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn ffma(a: f32, b: f32, c: f32) -> f32 {
+    let mut result = 0.0_f32;
+    unsafe {
+        core::arch::asm!(
+            "%glsl = OpExtInstImport \"GLSL.std.450\"",
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%c = OpLoad _ {c}",
+            "%result = OpExtInst typeof*{result} %glsl 50 %a %b %c",
+            "OpStore {result} %result",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            c = in(reg) &c,
+            result = in(reg) &mut result,
+        );
+    }
+    result
 }
 
 /// Fused multiply add on `f16`, rounded once.

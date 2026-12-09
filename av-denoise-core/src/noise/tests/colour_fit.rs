@@ -1,6 +1,7 @@
 use std::f64::consts::{LN_2, PI, TAU};
 
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 
 use super::records::{BlockSpec, frame_records, hashed_unit};
 use crate::noise::colour::{
@@ -60,10 +61,14 @@ const LEVELS: usize = COLOUR_SATURATION_CENTRES.as_slice().len();
 /// One block's mean colour on the 8-bit scale, chroma centred on 0, and each channel's grain in
 /// codes.
 #[derive(Debug, Clone, Copy)]
-struct FitBlock {
+pub(crate) struct FitBlock {
+    /// The block's mean luma.
     luma: f32,
+    /// The block's mean Cb.
     cb: f32,
+    /// The block's mean Cr.
     cr: f32,
+    /// Each channel's grain.
     grain: [f32; 2],
 }
 
@@ -127,6 +132,36 @@ impl SceneRng {
     }
 }
 
+/// One pass's pooled window and fitted model on one backend.
+pub(crate) trait FitOutputs {
+    /// The window's decoded sums.
+    fn window(&self) -> Vec<f32>;
+
+    /// Every plane's log grain table, plane after plane.
+    fn table(&self) -> Vec<f32>;
+
+    /// Every plane's log gain table, plane after plane.
+    fn gains(&self) -> Vec<f32>;
+
+    /// The GPU lookup of plane `plane`'s gains at every query colour.
+    fn looked_up(&self, plane: u32, queries: &[[f32; 3]]) -> Vec<f32>;
+}
+
+/// Pools a scene into one window of `planes` planes, luma with `luma`, and fits it on one backend.
+pub(crate) type FitRunner = fn(u32, bool, &[FitBlock]) -> Box<dyn FitOutputs>;
+
+/// The CubeCL [FitRunner].
+fn run_fit(planes: u32, luma: bool, blocks: &[FitBlock]) -> Box<dyn FitOutputs> {
+    let run = FitRun::new(planes, luma, blocks);
+    Box::new(run)
+}
+
+/// The window `blocks` pool into on CubeCL, which every backend's fit can share.
+pub(crate) fn pooled_window(planes: u32, luma: bool, blocks: &[FitBlock]) -> Vec<f32> {
+    let run = FitRun::new(planes, luma, blocks);
+    run.window()
+}
+
 /// The fit's inputs and outputs for one pass, with the window it pooled.
 struct FitRun {
     client: Client,
@@ -142,16 +177,12 @@ impl FitRun {
         let cells = ColourCells::new(&client, planes, luma, history_capacity(1));
         let fit = ColourFit::new(&client, planes, luma);
 
-        let frames: Vec<&[FitBlock]> = blocks.chunks(FRAME_BLOCKS).collect();
-        assert!(frames.len() <= WINDOW_FRAMES, "the blocks fit one window");
-
+        let frames = scene_frames(blocks);
         for (frame, frame_blocks) in frames.iter().enumerate() {
-            pool_frame(&client, &cells, planes, frame_blocks, frame as u32, EIGHT_BIT);
+            pool_frame(&client, &cells, planes, frame_blocks, frame as u32);
         }
 
-        let newest = frames.len() as u32 - 1;
-        let centre = newest.min(8);
-        let bounds = WindowBounds::around(centre, newest);
+        let bounds = scene_bounds(&frames);
         cells.queue_window(&client, bounds);
 
         let window = cells.window();
@@ -164,15 +195,12 @@ impl FitRun {
             fit,
         }
     }
+}
 
+impl FitOutputs for FitRun {
     fn window(&self) -> Vec<f32> {
         let words = self.cells.words();
         read_f32(&self.client, self.cells.window(), words).expect("the window reads back")
-    }
-
-    fn gains(&self) -> Vec<f32> {
-        let len = (self.planes * COLOUR_CELLS) as usize;
-        read_f32(&self.client, self.fit.gains(), len).expect("the gains read back")
     }
 
     fn table(&self) -> Vec<f32> {
@@ -180,30 +208,64 @@ impl FitRun {
         read_f32(&self.client, self.fit.table(), len).expect("the table reads back")
     }
 
-    /// The GPU lookup of plane `plane`'s gains at every query colour.
-    fn looked_up(&self, plane: u32, queries: &[[f32; 3]]) -> Vec<f32> {
-        let flat: Vec<f32> = queries.iter().flatten().copied().collect();
-        let query_bytes = f32::as_bytes(&flat);
-        let query_handle = self.client.create_from_slice(query_bytes);
-        let count = queries.len() as u32;
-        let output = self.client.empty(queries.len() * size_of::<f32>());
-        let table_len = (self.planes * COLOUR_CELLS) as usize;
-
-        unsafe {
-            colour_gain_probe::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(count.div_ceil(64)),
-                CubeDim::new_1d(64),
-                bind(self.fit.gains(), table_len),
-                bind(&query_handle, flat.len()),
-                bind(&output, queries.len()),
-                plane * COLOUR_CELLS,
-                count,
-            );
-        }
-
-        read_f32(&self.client, &output, queries.len()).expect("the looked up gains read back")
+    fn gains(&self) -> Vec<f32> {
+        let len = (self.planes * COLOUR_CELLS) as usize;
+        read_f32(&self.client, self.fit.gains(), len).expect("the gains read back")
     }
+
+    fn looked_up(&self, plane: u32, queries: &[[f32; 3]]) -> Vec<f32> {
+        let table_len = (self.planes * COLOUR_CELLS) as usize;
+        let base = plane * COLOUR_CELLS;
+
+        cubecl_lookup(&self.client, self.fit.gains(), table_len, base, queries)
+    }
+}
+
+/// The CubeCL lookup of the log gain table that starts at word `base` of `table`, at every query
+/// colour, through [colour_gain_probe].
+pub(crate) fn cubecl_lookup(
+    client: &Client,
+    table: &Handle,
+    table_len: usize,
+    base: u32,
+    queries: &[[f32; 3]],
+) -> Vec<f32> {
+    let flat: Vec<f32> = queries.iter().flatten().copied().collect();
+    let query_bytes = f32::as_bytes(&flat);
+    let query_handle = client.create_from_slice(query_bytes);
+    let count = queries.len() as u32;
+    let output = client.empty(queries.len() * size_of::<f32>());
+
+    unsafe {
+        colour_gain_probe::launch_unchecked(
+            client,
+            CubeCount::new_1d(count.div_ceil(64)),
+            CubeDim::new_1d(64),
+            bind(table, table_len),
+            bind(&query_handle, flat.len()),
+            bind(&output, queries.len()),
+            base,
+            count,
+        );
+    }
+
+    read_f32(client, &output, queries.len()).expect("the looked up gains read back")
+}
+
+/// The frames a scene of `blocks` pools as, one full frame of blocks each.
+pub(crate) fn scene_frames(blocks: &[FitBlock]) -> Vec<&[FitBlock]> {
+    let frames: Vec<&[FitBlock]> = blocks.chunks(FRAME_BLOCKS).collect();
+    assert!(frames.len() <= WINDOW_FRAMES, "the blocks fit one window");
+
+    frames
+}
+
+/// The window that holds every frame of a scene, centred as close to its middle as a window goes.
+pub(crate) fn scene_bounds(frames: &[&[FitBlock]]) -> WindowBounds {
+    let newest = frames.len() as u32 - 1;
+    let centre = newest.min(8);
+
+    WindowBounds::around(centre, newest)
 }
 
 /// The gain the log-gain table that starts at word `base` of `table` gives a patch of mean luma
@@ -230,15 +292,22 @@ fn colour_gain_probe(table: &[f32], queries: &[f32], gains: &mut [f32], base: u3
     }
 }
 
-/// Pools one frame of `blocks` as stream frame `frame`, padded to a full frame.
-fn pool_frame(
-    client: &Client,
-    cells: &ColourCells,
-    planes: u32,
-    blocks: &[FitBlock],
-    frame: u32,
-    grain_scale: f32,
-) {
+/// One pooled test frame's stats and block means.
+pub(crate) struct FitFrame {
+    /// The stats records of every block.
+    pub(crate) records: Vec<f32>,
+    /// The mean luma, Cb and Cr of every block.
+    pub(crate) means: Vec<f32>,
+    /// The width of the frame.
+    pub(crate) width: u32,
+    /// The height of the frame.
+    pub(crate) height: u32,
+    /// The factor from a normalised residual to the 8-bit scale.
+    pub(crate) grain_scale: f32,
+}
+
+/// The inputs of one frame of `blocks` on `planes` planes, padded to a full frame.
+pub(crate) fn fit_frame(planes: u32, blocks: &[FitBlock]) -> FitFrame {
     let height = (FRAME_BLOCKS as u32 / 64) * 16;
     let (blocks_x, blocks_y) = temporal_stats_blocks(FRAME_WIDTH, height);
     let frame_len = (blocks_x * blocks_y) as usize;
@@ -249,8 +318,8 @@ fn pool_frame(
     let specs: Vec<BlockSpec> = padded
         .iter()
         .map(|block| {
-            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / grain_scale, 0.0);
-            spec.sigma[1] = block.grain[1] / grain_scale;
+            let mut spec = BlockSpec::uniform(0.0, block.grain[0] / EIGHT_BIT, 0.0);
+            spec.sigma[1] = block.grain[1] / EIGHT_BIT;
             spec
         })
         .collect();
@@ -260,17 +329,29 @@ fn pool_frame(
         .flat_map(|block| [block.luma, block.cb, block.cr])
         .collect();
 
-    let records_bytes = f32::as_bytes(&records);
-    let means_bytes = f32::as_bytes(&means);
+    FitFrame {
+        records,
+        means,
+        width: FRAME_WIDTH,
+        height,
+        grain_scale: EIGHT_BIT,
+    }
+}
+
+/// Pools one frame of `blocks` as stream frame `frame`, padded to a full frame.
+fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBlock], frame: u32) {
+    let inputs = fit_frame(planes, blocks);
+    let records_bytes = f32::as_bytes(&inputs.records);
+    let means_bytes = f32::as_bytes(&inputs.means);
     let records_handle = client.create_from_slice(records_bytes);
     let means_handle = client.create_from_slice(means_bytes);
     let input = CellFrame {
         records: &records_handle,
-        records_len: records.len(),
+        records_len: inputs.records.len(),
         means: &means_handle,
-        width: FRAME_WIDTH,
-        height,
-        grain_scale,
+        width: inputs.width,
+        height: inputs.height,
+        grain_scale: inputs.grain_scale,
     };
 
     cells.queue_frame(client, &input, frame);
@@ -768,7 +849,11 @@ fn host_reference(window: &[f32], planes: usize, luma: bool) -> (Vec<f64>, Vec<f
 /// Blocks at random colours across the whole table, with grain from `grain_of` and a seeded spread.
 ///
 /// A share of the blocks carries 6 times the grain, like motion residual.
-fn random_scene(count: usize, seed: u64, grain_of: impl Fn(f32, f32, f32) -> [f32; 2]) -> Vec<FitBlock> {
+pub(crate) fn random_scene(
+    count: usize,
+    seed: u64,
+    grain_of: impl Fn(f32, f32, f32) -> [f32; 2],
+) -> Vec<FitBlock> {
     let mut rng = SceneRng(seed);
 
     (0..count)
@@ -808,7 +893,7 @@ fn planted(cb: f32, cr: f32) -> bool {
 ///
 /// Each channel's grain is 2 and 1.2 codes times `factor_of` at the block's brightness bin and
 /// chroma, with a spread. The neutral cells also hold motion residual at 8 times the grain.
-fn cell_scene(
+pub(crate) fn cell_scene(
     per_cell: usize,
     seed: u64,
     bins: std::ops::Range<usize>,
@@ -844,7 +929,7 @@ fn cell_scene(
 }
 
 /// Luma grain 3 times stronger in the planted cells.
-fn planted_factor(_brightness: usize, cb: f32, cr: f32) -> f32 {
+pub(crate) fn planted_factor(_brightness: usize, cb: f32, cr: f32) -> f32 {
     if planted(cb, cr) { 3.0 } else { 1.0 }
 }
 
@@ -855,24 +940,33 @@ fn populated_cells(window: &[f32], plane: usize) -> Vec<usize> {
         .collect()
 }
 
-// ---------------------------------------------------------------- tests
-
-#[test]
-fn gpu_fit_matches_the_host_reference() {
-    let luma_scene = random_scene(60_000, 11, |luma, cb, cr| {
+/// A luma scene across the whole table whose grain rises with brightness and on warm colours.
+pub(crate) fn luma_reference_scene() -> Vec<FitBlock> {
+    random_scene(60_000, 11, |luma, cb, cr| {
         let warm = (cr - cb).max(0.0) / 40.0;
         let grain = (1.2 + luma / 200.0) * (1.0 + warm);
         [grain, grain]
-    });
-    let chroma_scene = random_scene(60_000, 23, |luma, cb, cr| {
+    })
+}
+
+/// A chroma scene across the whole table whose Cb grain rises on blue and Cr grain on red or green.
+pub(crate) fn chroma_reference_scene() -> Vec<FitBlock> {
+    random_scene(60_000, 23, |luma, cb, cr| {
         let cb_grain = 0.8 + 0.6 * (cb.max(0.0) / 30.0) + luma / 400.0;
         let cr_grain = 0.6 + 0.9 * (cr.abs() / 40.0);
         [cb_grain, cr_grain]
-    });
+    })
+}
+
+// ---------------------------------------------------------------- tests
+
+pub(crate) fn check_gpu_fit_matches_the_host_reference(run: FitRunner) {
+    let luma_scene = luma_reference_scene();
+    let chroma_scene = chroma_reference_scene();
 
     let cases = [(1u32, true, &luma_scene), (2u32, false, &chroma_scene)];
     for (planes, luma, scene) in cases {
-        let run = FitRun::new(planes, luma, scene);
+        let run = run(planes, luma, scene);
         let window = run.window();
         let (tables, gains) = host_reference(&window, planes as usize, luma);
         let gpu_tables = run.table();
@@ -918,9 +1012,13 @@ fn gpu_fit_matches_the_host_reference() {
 }
 
 #[test]
-fn a_luma_fit_writes_no_gains() {
+fn gpu_fit_matches_the_host_reference() {
+    check_gpu_fit_matches_the_host_reference(run_fit);
+}
+
+pub(crate) fn check_a_luma_fit_writes_no_gains(run: FitRunner) {
     let scene = cell_scene(220, 5, 2..14, planted_factor);
-    let run = FitRun::new(1, true, &scene);
+    let run = run(1, true, &scene);
     let window = run.window();
     let table = run.table();
     let gains = run.gains();
@@ -937,10 +1035,14 @@ fn a_luma_fit_writes_no_gains() {
 }
 
 #[test]
-fn a_field_without_colour_effect_gives_gains_near_one() {
+fn a_luma_fit_writes_no_gains() {
+    check_a_luma_fit_writes_no_gains(run_fit);
+}
+
+pub(crate) fn check_a_field_without_colour_effect_gives_gains_near_one(run: FitRunner) {
     let scene = cell_scene(300, 37, 2..14, |_, _, _| 1.0);
-    let luma_run = FitRun::new(1, true, &scene);
-    let chroma_run = FitRun::new(2, false, &scene);
+    let luma_run = run(1, true, &scene);
+    let chroma_run = run(2, false, &scene);
 
     for (run, planes) in [(&luma_run, 1usize), (&chroma_run, 2)] {
         let window = run.window();
@@ -968,10 +1070,14 @@ fn a_field_without_colour_effect_gives_gains_near_one() {
 }
 
 #[test]
-fn a_thin_scene_gives_gains_near_one() {
+fn a_field_without_colour_effect_gives_gains_near_one() {
+    check_a_field_without_colour_effect_gives_gains_near_one(run_fit);
+}
+
+pub(crate) fn check_a_thin_scene_gives_gains_near_one(run: FitRunner) {
     let scene = cell_scene(5, 9, 2..14, planted_factor);
-    let luma_run = FitRun::new(1, true, &scene);
-    let chroma_run = FitRun::new(2, false, &scene);
+    let luma_run = run(1, true, &scene);
+    let chroma_run = run(2, false, &scene);
 
     for run in [&luma_run, &chroma_run] {
         let gains = run.gains();
@@ -985,13 +1091,17 @@ fn a_thin_scene_gives_gains_near_one() {
 }
 
 #[test]
-fn chroma_gains_preserve_the_plane_average() {
+fn a_thin_scene_gives_gains_near_one() {
+    check_a_thin_scene_gives_gains_near_one(run_fit);
+}
+
+pub(crate) fn check_chroma_gains_preserve_the_plane_average(run: FitRunner) {
     let scene = random_scene(60_000, 53, |luma, cb, cr| {
         let cb_grain = 1.0 + 1.5 * (cb.max(0.0) / 40.0) + luma / 300.0;
         let cr_grain = 0.7 + 1.2 * ((-cr).max(0.0) / 40.0);
         [cb_grain, cr_grain]
     });
-    let run = FitRun::new(2, false, &scene);
+    let run = run(2, false, &scene);
     let gains = run.gains();
 
     // Dividing every block's grain by its gain keeps the plane's median grain.
@@ -1036,4 +1146,9 @@ fn chroma_gains_preserve_the_plane_average() {
         cb_on_blue - cr_on_blue >= 0.3,
         "blue reads Cb {cb_on_blue} against Cr {cr_on_blue}"
     );
+}
+
+#[test]
+fn chroma_gains_preserve_the_plane_average() {
+    check_chroma_gains_preserve_the_plane_average(run_fit);
 }

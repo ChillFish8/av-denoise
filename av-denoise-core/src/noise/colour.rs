@@ -614,6 +614,30 @@ impl ColourFit {
         &self.fit_planes
     }
 
+    /// The ceilings the first fit sets, one per cell, plane after plane.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn ceilings(&self) -> &Handle {
+        &self.ceilings
+    }
+
+    /// The last fit's kept count and level of every cell, plane after plane.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn levels(&self) -> &Handle {
+        &self.levels
+    }
+
+    /// The last fit's record of every cell, plane after plane.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn fit_cells(&self) -> &Handle {
+        &self.fit_cells
+    }
+
+    /// The last fit's base at every query, plane after plane.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn bases(&self) -> &Handle {
+        &self.bases
+    }
+
     /// Queues both fits of the window's sums `window` and the gain tables, in ten launches.
     ///
     /// The first fit keeps every block. The second leaves out each cell's blocks above the first
