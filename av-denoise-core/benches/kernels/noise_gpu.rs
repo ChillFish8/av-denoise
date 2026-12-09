@@ -1,15 +1,15 @@
-use std::ops::Range;
 use std::sync::Arc;
 
 use av_denoise_core::bench_api::noise_colour::{ColourMeasurement, ColourStage};
 use av_denoise_core::bench_api::noise_kernels::{noise_select_histogram, noise_select_resolve};
 use av_denoise_core::bench_api::noise_reading::{NoiseReading, ReadingOptions, ReadingStage};
 use av_denoise_core::bench_api::noise_select::{
-    RankRule,
+    SAMPLE_RUN_ACCEPTED,
     SELECT_CUBE_THREADS,
     SELECT_QUERY_WORDS,
     SELECT_TAG_WORDS,
     SelectQuery,
+    TAG_ACCEPTED,
     UNTAGGED,
     histogram_len,
     order_key_host,
@@ -17,27 +17,24 @@ use av_denoise_core::bench_api::noise_select::{
     query_table,
     read_pass,
     resolve_cube_threads,
+    sample_lanes_per_block,
+    sample_queries,
+    sample_tags,
     state_len,
     tag_table,
 };
-use av_denoise_core::bench_api::{MAX_GRID_1D, NOISE_CHANNELS, SAMPLE_RUN_RHO, TAG_RHO};
+use av_denoise_core::bench_api::{MAX_GRID_1D, SAMPLE_RUN_RHO, TAG_RHO};
 use cubecl::benchmark::{Benchmark, ProfileDuration};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame};
 
-/// The 16x16 noise blocks of a 1080p plane.
-const BLOCKS: u32 = (WIDTH / 16) * (HEIGHT / 16);
+/// The 16x16 noise blocks of a 1080p plane, counting the partial blocks at the edges.
+const BLOCKS: u32 = WIDTH.div_ceil(16) * HEIGHT.div_ceil(16);
 
-const PERCENTILE_RULES: [RankRule; 4] = [
-    RankRule::MedianLow,
-    RankRule::MedianHigh,
-    RankRule::QuartileLow,
-    RankRule::QuartileHigh,
-];
-
-const MEDIAN_RULES: [RankRule; 2] = [RankRule::MedianLow, RankRule::MedianHigh];
+/// The channels of a luma plane.
+const LUMA_CHANNELS: u32 = 1;
 
 /// Copies `length` words of `source` over `target`.
 #[cube(launch_unchecked)]
@@ -84,16 +81,25 @@ pub struct SelectInput {
 }
 
 /// The elements and queries of one batch shape.
-struct BatchData {
-    values: Vec<f32>,
-    tags: Vec<u32>,
-    tag_count: u32,
-    queries: Vec<SelectQuery>,
+pub struct BatchData {
+    /// The order key of each element.
+    pub keys: Vec<u32>,
+    /// The tag of each element, or `UNTAGGED`.
+    pub tags: Vec<u32>,
+    /// The tags elements may carry.
+    pub tag_count: u32,
+    /// The queries the batch answers, grouped by tag.
+    pub queries: Vec<SelectQuery>,
 }
 
 impl BatchData {
     fn len(&self) -> u32 {
-        self.values.len() as u32
+        self.keys.len() as u32
+    }
+
+    /// A minimum count of 0 for every tag.
+    pub fn min_counts(&self) -> Vec<u32> {
+        vec![0; self.tag_count as usize]
     }
 
     fn query_count(&self) -> u32 {
@@ -110,25 +116,12 @@ impl BatchData {
 
     /// The query table and the tag table, with every minimum count at 0.
     fn tables(&self) -> (Vec<u32>, Vec<u32>) {
-        let min_counts = vec![0u32; self.tag_count as usize];
+        let min_counts = self.min_counts();
         let query_words = query_table(&self.queries, self.tag_count);
         let tag_words = tag_table(&self.queries, &min_counts);
 
         (query_words, tag_words)
     }
-}
-
-/// Every rule in `rules` for every tag in `tags`, grouped by tag.
-fn queries_for(tags: Range<u32>, rules: &[RankRule]) -> Vec<SelectQuery> {
-    let mut queries = Vec::new();
-
-    for tag in tags {
-        for &rule in rules {
-            queries.push(SelectQuery { tag, rule });
-        }
-    }
-
-    queries
 }
 
 /// A value between 0 and 1 from a hash of `index`.
@@ -146,11 +139,14 @@ fn sigma_like(index: u32) -> f32 {
     (2.0 + 10.0 * unit) / 255.0
 }
 
-/// The luma sample batch of each accepted block's sigma and rho.
-fn luma_sample() -> BatchData {
-    let lanes = ((SAMPLE_RUN_RHO + 1) * BLOCKS) as usize;
-    let mut values = vec![0.0f32; lanes];
-    let mut tags = vec![UNTAGGED; lanes];
+/// The 1080p luma sample batch in the production layout, with every tenth block rejected.
+///
+/// Each accepted block tags its sigma, its rho and its accepted flag lane. The second channel's
+/// sigma lanes stay untagged, as they do on a luma plane.
+pub fn luma_sample() -> BatchData {
+    let lanes = sample_lanes_per_block(LUMA_CHANNELS) * BLOCKS;
+    let mut keys = vec![0_u32; lanes as usize];
+    let mut tags = vec![UNTAGGED; lanes as usize];
 
     for block in 0..BLOCKS {
         let accepted = block % 10 != 0;
@@ -159,24 +155,25 @@ fn luma_sample() -> BatchData {
         }
 
         let sigma_lane = block as usize;
-        values[sigma_lane] = sigma_like(block);
+        let sigma = sigma_like(block);
+        keys[sigma_lane] = order_key_host(sigma);
         tags[sigma_lane] = 0;
 
         let rho_lane = (SAMPLE_RUN_RHO * BLOCKS + block) as usize;
         let rho_unit = hashed_unit(block + BLOCKS);
-        values[rho_lane] = 0.6 * rho_unit;
+        let rho = 0.6 * rho_unit;
+        keys[rho_lane] = order_key_host(rho);
         tags[rho_lane] = TAG_RHO;
+
+        let accepted_lane = (SAMPLE_RUN_ACCEPTED * BLOCKS + block) as usize;
+        tags[accepted_lane] = TAG_ACCEPTED;
     }
 
-    let mut queries = queries_for(0..NOISE_CHANNELS, &PERCENTILE_RULES);
-    let median_queries = queries_for(TAG_RHO..TAG_RHO + 1, &MEDIAN_RULES);
-    queries.extend(median_queries);
-
     BatchData {
-        values,
+        keys,
         tags,
-        tag_count: TAG_RHO + 1,
-        queries,
+        tag_count: sample_tags(LUMA_CHANNELS),
+        queries: sample_queries(LUMA_CHANNELS),
     }
 }
 
@@ -285,14 +282,13 @@ impl Benchmark for SelectBench {
 
     fn prepare(&self) -> Self::Input {
         let data = self.data();
-        let keys: Vec<u32> = data.values.iter().copied().map(order_key_host).collect();
         let (query_words, tag_words) = data.tables();
         let histogram_zeros = vec![0u32; data.histogram_len() as usize];
         let state_zeros = vec![0u32; data.state_len() as usize];
         let result_zeros = vec![0u32; data.query_count() as usize];
 
         let input = SelectInput {
-            keys: self.upload_words(&keys),
+            keys: self.upload_words(&data.keys),
             tags: self.upload_words(&data.tags),
             queries: self.upload_words(&query_words),
             tag_ranges: self.upload_words(&tag_words),

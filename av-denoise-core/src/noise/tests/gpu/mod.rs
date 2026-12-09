@@ -1,6 +1,7 @@
 mod grain_autocov;
 mod history;
 mod ring;
+mod select;
 mod spatial;
 mod temporal;
 

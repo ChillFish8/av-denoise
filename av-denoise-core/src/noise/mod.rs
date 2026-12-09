@@ -70,7 +70,10 @@ pub(crate) use self::reading::{
     READING_SIGMA,
     READING_SIGMA_LOW,
     READING_WORDS,
+    TAG_ACCEPTED,
     TAG_RHO,
+    sample_queries,
+    sample_tags,
 };
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::snapshot::NoiseSnapshot;
@@ -79,7 +82,15 @@ pub(crate) use self::spatial::IMMERKAER_LANES;
 pub(crate) use self::spatial::{NoiseCtx, run_noise_estimate};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::spatial::{partials_len, sigma_from_abs_sum};
-pub(crate) use self::state::{NoiseShape, NoiseState, ReadingSettings, SAMPLE_RUN_RHO, reading_buffer_sizes};
+pub(crate) use self::state::{
+    NoiseShape,
+    NoiseState,
+    ReadingSettings,
+    SAMPLE_RUN_ACCEPTED,
+    SAMPLE_RUN_RHO,
+    reading_buffer_sizes,
+    sample_lanes_per_block,
+};
 pub(crate) use self::temporal::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,

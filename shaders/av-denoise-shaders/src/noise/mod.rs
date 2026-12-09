@@ -2,6 +2,7 @@ pub mod grain_autocov;
 pub mod history;
 pub mod ring;
 pub mod scene;
+pub mod select;
 pub mod stats;
 
 /// The pair stats word that is non-zero for a frame pair across a scene cut.

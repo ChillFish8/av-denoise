@@ -134,21 +134,9 @@ impl SelectBatch {
         let len = keys.len() as u32;
         let tag_count = min_counts.len() as u32;
         let query_count = queries.len() as u32;
-        let cubes = len.div_ceil(SELECT_CUBE_THREADS);
 
         assert_eq!(tags.len(), keys.len(), "every key needs a tag");
-        assert!(len > 0, "a select batch needs at least one element");
-        assert!(cubes <= MAX_GRID_1D, "{cubes} cubes exceed the 1D grid limit");
-        assert!(tag_count > 0, "a select batch needs at least one tag");
-        assert!(
-            tag_count <= SELECT_CUBE_THREADS,
-            "{tag_count} tags exceed one flag per histogram thread"
-        );
-        assert!(query_count > 0, "a select batch needs at least one query");
-        assert!(
-            query_count <= MAX_QUERIES,
-            "{query_count} queries exceed the batch limit of {MAX_QUERIES}"
-        );
+        assert_batch_shape(len, tag_count, query_count);
 
         let query_words = query_table(queries, tag_count);
         let tag_words = tag_table(queries, min_counts);
@@ -261,6 +249,25 @@ impl SelectBatch {
     }
 }
 
+/// Panics unless a batch of `len` elements, `tag_count` tags and `query_count` queries fits the
+/// histogram kernel.
+pub(crate) fn assert_batch_shape(len: u32, tag_count: u32, query_count: u32) {
+    let cubes = len.div_ceil(SELECT_CUBE_THREADS);
+
+    assert!(len > 0, "a select batch needs at least one element");
+    assert!(cubes <= MAX_GRID_1D, "{cubes} cubes exceed the 1D grid limit");
+    assert!(tag_count > 0, "a select batch needs at least one tag");
+    assert!(
+        tag_count <= SELECT_CUBE_THREADS,
+        "{tag_count} tags exceed one flag per histogram thread"
+    );
+    assert!(query_count > 0, "a select batch needs at least one query");
+    assert!(
+        query_count <= MAX_QUERIES,
+        "{query_count} queries exceed the batch limit of {MAX_QUERIES}"
+    );
+}
+
 /// The pass whose rows pass `pass` reads, which is pass 2 for pass 0, since it reads none.
 pub fn read_pass(pass: u32) -> u32 {
     if pass == 0 { 2 } else { pass - 1 }
@@ -270,11 +277,7 @@ pub fn read_pass(pass: u32) -> u32 {
 ///
 /// Pass 0 adds to the tag rows, and passes 1 and 2 add to one row per query.
 pub fn pass_rows(histogram: &Handle, tag_count: u32, query_count: u32, pass: u32) -> (Handle, usize) {
-    let (first_row, rows) = match pass {
-        0 => (0, tag_count),
-        1 => (tag_count, query_count),
-        _ => (tag_count + query_count, query_count),
-    };
+    let (first_row, rows) = pass_row_span(tag_count, query_count, pass);
     let total_rows = tag_count + 2 * query_count;
     let row_bytes = u64::from(SELECT_BINS) * size_of::<i32>() as u64;
     let start = u64::from(first_row) * row_bytes;
@@ -283,6 +286,17 @@ pub fn pass_rows(histogram: &Handle, tag_count: u32, query_count: u32, pass: u32
     let words = (rows * SELECT_BINS) as usize;
 
     (view, words)
+}
+
+/// The first histogram row pass `pass` adds to, and how many rows it adds to.
+///
+/// Pass 0 adds to the tag rows, and passes 1 and 2 add to one row per query.
+pub(crate) fn pass_row_span(tag_count: u32, query_count: u32, pass: u32) -> (u32, u32) {
+    match pass {
+        0 => (0, tag_count),
+        1 => (tag_count, query_count),
+        _ => (tag_count + query_count, query_count),
+    }
 }
 
 /// Threads in a cube that resolves a whole batch, capped at 1024.

@@ -90,7 +90,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x512042a993b11a63,
+    source_hash: 0x21bfe7ff346e93da,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -246,6 +246,108 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     source_hash: 0x545f35a60f1cb47e,
 };
 
+pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t1_q1",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t1_q1",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t1_q1.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t1_q1",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t1_q1.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xbdf4f07caa6c2974,
+};
+
+pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t2_q4",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t2_q4",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t2_q4.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t2_q4",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t2_q4.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x06ad95727ae55992,
+};
+
+pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t4_q11",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t4_q11",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t4_q11.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t4_q11",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t4_q11.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x04ea41e9ea35321d,
+};
+
+pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t5_q10",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t5_q10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t5_q10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t5_q10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t5_q10.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xd50002f1e3918cab,
+};
+
+pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t5_q12",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t5_q12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t5_q12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t5_q12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t5_q12.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x4a031d1a6918c655,
+};
+
+pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
+    name: "noise_select_histogram_t8_q16",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::select::noise_select_histogram_t8_q16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_select_histogram_t8_q16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_select_noise_select_histogram_t8_q16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_select_histogram_t8_q16.msl.zst"),
+    spec_ids: &[0],
+    bindings: 7,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x57667472baea06e9,
+};
+
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     name: "scene_cell_colour",
     #[cfg(feature = "vulkan")]
@@ -329,6 +431,12 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NLM_TEMPORAL_STATS_ZERO,
     &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
     &NOISE_RECORD,
+    &NOISE_SELECT_HISTOGRAM_T1_Q1,
+    &NOISE_SELECT_HISTOGRAM_T2_Q4,
+    &NOISE_SELECT_HISTOGRAM_T4_Q11,
+    &NOISE_SELECT_HISTOGRAM_T5_Q10,
+    &NOISE_SELECT_HISTOGRAM_T5_Q12,
+    &NOISE_SELECT_HISTOGRAM_T8_Q16,
     &SCENE_CELL_COLOUR,
     &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,

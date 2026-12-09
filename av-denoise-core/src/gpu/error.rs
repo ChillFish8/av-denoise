@@ -27,6 +27,12 @@ pub enum GpuError {
         bytes: u32,
         limit: u32,
     },
+    #[error("shader `{name}` has no entry sized for {variant}")]
+    MissingVariant {
+        name: &'static str,
+        /// The sizes no entry matches, such as `3 tags and 3 queries`.
+        variant: String,
+    },
     #[error("shader `{name}` takes one or two channels, got {channels}")]
     ChannelCount { name: &'static str, channels: u32 },
     #[error("binding offset {offset} is not a multiple of the device alignment {alignment}")]

@@ -28,6 +28,7 @@ pub mod noise_gpu {
     pub use crate::gpu::BufferRange;
     pub use crate::noise::gpu::FrameGeometry;
     pub use crate::noise::gpu::history::GpuReadingHistory;
+    pub use crate::noise::gpu::select::GpuSelectBatch;
     pub use crate::noise::gpu::spatial::run_noise_estimate;
     pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
     pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
@@ -117,6 +118,27 @@ pub mod noise_select {
         state_len,
         tag_table,
     };
+
+    /// The sample batch's run of channel 0's accepted flag lanes.
+    pub const SAMPLE_RUN_ACCEPTED: u32 = crate::noise::SAMPLE_RUN_ACCEPTED;
+
+    /// The sample batch tag of the blocks channel 0 accepts.
+    pub const TAG_ACCEPTED: u32 = crate::noise::TAG_ACCEPTED;
+
+    /// The sample batch's lanes for each block.
+    pub const fn sample_lanes_per_block(channels: u32) -> u32 {
+        crate::noise::sample_lanes_per_block(channels)
+    }
+
+    /// The sample batch's tags.
+    pub const fn sample_tags(channels: u32) -> u32 {
+        crate::noise::sample_tags(channels)
+    }
+
+    /// The sample batch's queries.
+    pub fn sample_queries(channels: u32) -> Vec<SelectQuery> {
+        crate::noise::sample_queries(channels)
+    }
 }
 
 pub mod prefilter {

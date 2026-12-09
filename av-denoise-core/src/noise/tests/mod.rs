@@ -11,7 +11,7 @@ pub(crate) mod gpu;
 mod grain_autocov;
 mod records;
 mod sample;
-mod select;
+pub(crate) mod select;
 mod spatial;
 mod spectrum;
 mod spectrum_fold;

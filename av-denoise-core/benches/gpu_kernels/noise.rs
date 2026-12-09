@@ -2,6 +2,7 @@ use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
 use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
+    GpuSelectBatch,
     MotionFieldShape,
     StatsSlots,
     run_cell_colour,
@@ -17,6 +18,7 @@ use cubecl::prelude::*;
 
 use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
+use crate::kernels::noise_gpu::{SelectBench, SelectStage, luma_sample};
 use crate::kernels::noise_partial::NoisePartialBench;
 use crate::kernels::scene_map::{
     SceneColourBench,
@@ -45,6 +47,9 @@ use crate::kernels::{BLOCK_1D, BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, block_sync, make
 
 /// The channel count of the chroma frame `NoisePartialBench` measures.
 const CHROMA_CHANNELS: u32 = 2;
+
+/// The select histogram passes with a row each.
+const SELECT_PASSES: [u32; 2] = [0, 1];
 
 /// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
@@ -92,6 +97,15 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     };
     let launch = map_predict_launch(gpu);
     compare_or_report(cubecl, &predict_bench, gpu, launch);
+
+    for pass in SELECT_PASSES {
+        let select_bench = SelectBench {
+            client: cubecl.clone(),
+            stage: SelectStage::Pass(pass),
+        };
+        let launch = select_pass_launch(gpu, pass);
+        compare_or_report(cubecl, &select_bench, gpu, launch);
+    }
 }
 
 /// Compares `bench` with `launch`, or prints why `launch` could not be set up.
@@ -243,6 +257,26 @@ fn grain_autocov_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result
     let autocov = GpuGrainAutocov::new(gpu)?;
 
     let launch = move |gpu: &GpuClient| autocov.queue(gpu, 0);
+
+    Ok(launch)
+}
+
+/// One pass of the select histogram on the luma sample batch `SelectBench` reads.
+///
+/// The passes before `pass` run once first, so the timed pass reads the rows it reads in production.
+fn select_pass_launch(
+    gpu: &GpuClient,
+    pass: u32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let data = luma_sample();
+    let min_counts = data.min_counts();
+    let batch = GpuSelectBatch::from_elements(gpu, &data.keys, &data.tags, &min_counts, &data.queries)?;
+
+    for earlier in 0..pass {
+        batch.queue_pass(gpu, earlier)?;
+    }
+
+    let launch = move |gpu: &GpuClient| batch.queue_pass(gpu, pass);
 
     Ok(launch)
 }

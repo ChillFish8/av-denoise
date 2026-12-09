@@ -69,7 +69,7 @@ fn queries_for(tag_count: u32, rules: &[RankRule]) -> Vec<SelectQuery> {
 }
 
 /// A value between 0 and 1 from a hash of `seed` and `index`.
-fn hashed_unit(seed: u32, index: u32) -> f32 {
+pub(crate) fn hashed_unit(seed: u32, index: u32) -> f32 {
     let mut hash = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
     hash ^= hash >> 15;
     hash = hash.wrapping_mul(0x2C1B_3C6D);
@@ -622,7 +622,7 @@ fn a_tag_below_its_min_count_is_never_resolved() {
 }
 
 /// The `[prefix, remaining rank, count, written]` words a full walk gives after digit `digit`.
-fn host_slot(keys: &[u32], rank: u32, digit: usize) -> [u32; 4] {
+pub(crate) fn host_slot(keys: &[u32], rank: u32, digit: usize) -> [u32; 4] {
     let mut sorted = keys.to_vec();
     sorted.sort_unstable();
 
