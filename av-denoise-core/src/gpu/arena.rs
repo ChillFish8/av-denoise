@@ -48,7 +48,8 @@ impl FrameArena {
         let leftovers = std::mem::take(&mut self.free);
 
         for buffer in self.taken.drain(..) {
-            let sized = self.free.entry(buffer.bytes()).or_default();
+            let bytes = buffer.bytes();
+            let sized = self.free.entry(bytes).or_default();
             sized.push_back(buffer);
         }
 

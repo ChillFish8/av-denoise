@@ -137,6 +137,7 @@ impl VulkanTimer<'_> {
             })?;
             core.flush(&mut state)?
         };
+
         core.queues.wait(device, value)?;
 
         let mut stamps = [0_u64; QUERIES as usize];
@@ -179,7 +180,8 @@ pub(crate) fn elapsed_between(start: u64, end: u64, valid_bits: u32, period: f32
 
     let ticks = end.wrapping_sub(start) & mask;
     let nanos = ticks as f64 * f64::from(period);
-    Duration::from_nanos(nanos.round() as u64)
+    let rounded = nanos.round() as u64;
+    Duration::from_nanos(rounded)
 }
 
 fn create_pool(device: &ash::Device) -> Result<vk::QueryPool, GpuError> {

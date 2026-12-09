@@ -500,6 +500,7 @@ fn buffers_dropped_in_flight_wait_for_their_batch() {
         dispatch_copy_words(&client, &source, &middle, 4).unwrap();
         client.copy(&middle, &target).unwrap();
     }
+
     let pending = backend.pending_frees();
     let read = client.read::<u32>(&target).unwrap();
 
@@ -536,7 +537,8 @@ fn recording_does_not_wait_on_another_threads_read() {
         });
 
         started.recv_timeout(STUCK_AFTER).unwrap();
-        thread::sleep(Duration::from_millis(5));
+        let settle = Duration::from_millis(5);
+        thread::sleep(settle);
         client.copy(&small, &small_copy).unwrap();
         let recorded_during_read = !read_done.load(Ordering::SeqCst);
 
@@ -551,7 +553,8 @@ fn recording_does_not_wait_on_another_threads_read() {
 #[test]
 fn large_reads_do_not_stay_in_the_readback_ring() {
     let client = metal_client();
-    let small = client.upload(&hashed_words(1024)).unwrap();
+    let small_words = hashed_words(1024);
+    let small = client.upload(&small_words).unwrap();
     let large = client.alloc(80 << 20).unwrap();
 
     client.read::<u32>(&small).unwrap();

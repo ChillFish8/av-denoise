@@ -294,10 +294,11 @@ pub(super) fn record_dispatch(
         .iter()
         .enumerate()
         .map(|(binding, info)| {
+            let infos = std::slice::from_ref(info);
             vk::WriteDescriptorSet::default()
                 .dst_binding(binding as u32)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(std::slice::from_ref(info))
+                .buffer_info(infos)
         })
         .collect();
 

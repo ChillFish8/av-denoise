@@ -49,6 +49,7 @@ pub(crate) fn checked_elapsed(start: u64, end: u64, period: f32) -> Option<Durat
     }
 
     let nanos = (end - start) as f64 * f64::from(period);
-    let elapsed = Duration::from_nanos(nanos.round() as u64);
+    let rounded = nanos.round() as u64;
+    let elapsed = Duration::from_nanos(rounded);
     Some(elapsed)
 }

@@ -31,13 +31,25 @@ fn decompress(
 ) -> Result<Vec<u8>, GpuError> {
     let shader_error = |reason: String| GpuError::Shader { name, reason };
 
-    let content_size = zstd::zstd_safe::get_frame_content_size(packed)
-        .map_err(|error| shader_error(error.to_string()))?
-        .ok_or_else(|| shader_error("the frame has no content size".to_string()))?;
-    let capacity = usize::try_from(content_size).map_err(|error| shader_error(error.to_string()))?;
+    let content_size = zstd::zstd_safe::get_frame_content_size(packed);
+    let content_size = content_size.map_err(|error| {
+        let reason = error.to_string();
+        shader_error(reason)
+    })?;
+    let no_size = shader_error("the frame has no content size".to_string());
+    let content_size = content_size.ok_or(no_size)?;
 
-    let mut decompressor = Decompressor::with_prepared_dictionary(dictionary)
-        .map_err(|error| shader_error(error.to_string()))?;
+    let capacity = usize::try_from(content_size);
+    let capacity = capacity.map_err(|error| {
+        let reason = error.to_string();
+        shader_error(reason)
+    })?;
+
+    let decompressor = Decompressor::with_prepared_dictionary(dictionary);
+    let mut decompressor = decompressor.map_err(|error| {
+        let reason = error.to_string();
+        shader_error(reason)
+    })?;
     decompressor
         .decompress(packed, capacity)
         .map_err(|error| shader_error(error.to_string()))

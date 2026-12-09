@@ -13,10 +13,10 @@ use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::{compare, print_setup_error};
 use crate::kernels::egress::{EGRESS_CASES, EgressBench, EgressFormat};
 use crate::kernels::ingest::{INGEST_CASES, IngestBench, IngestFormat};
 use crate::kernels::{BLOCK_1D, CHANNELS, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
-use crate::{compare, print_setup_error};
 
 /// The bias the f32 benches add or subtract, as `bench_kernels` uses.
 const BIAS: f32 = 0.5;

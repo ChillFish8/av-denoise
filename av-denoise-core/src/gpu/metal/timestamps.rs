@@ -163,6 +163,7 @@ impl MetalTimer<'_> {
             })?;
             core.flush(&mut state)?
         };
+
         core.wait(value)?;
         let host_elapsed = self.host_start.elapsed();
         core.reclaim()?;

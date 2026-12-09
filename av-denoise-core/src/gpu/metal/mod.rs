@@ -679,6 +679,7 @@ impl Drop for Core {
 
             state.submitted
         };
+
         let waited = self.wait(submitted);
         if let Err(error) = waited {
             tracing::warn!("cannot wait for the GPU to finish, {error}");

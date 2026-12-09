@@ -31,7 +31,8 @@ const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 /// Fills every word a kernel must leave alone, so a stray write shows up as a mismatch.
 const SENTINEL: u32 = 0xDEAD_BEEF;
 
-/// Width and height of each parity case, the last one past the grid cap so the stride loop runs.
+/// Width and height of each parity case. The last one is past the grid cap, so ingest and copy run
+/// the stride loop while egress stays single-pass.
 const PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (4100, 4100)];
 
 /// Samples every egress sees, including values below 0, above 1 and NaN.
