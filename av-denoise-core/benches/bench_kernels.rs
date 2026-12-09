@@ -517,6 +517,7 @@ fn run_all(backend: &str, client: Client) {
 
     run(SceneCellsBench {
         client: client.clone(),
+        chroma: true,
     });
     run(SceneColourBench {
         client: client.clone(),

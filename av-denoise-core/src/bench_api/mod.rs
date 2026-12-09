@@ -7,6 +7,8 @@ pub mod noise_colour;
 pub mod noise_fold;
 pub mod noise_reading;
 pub mod scene;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod scene_cells;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;

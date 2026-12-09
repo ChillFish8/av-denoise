@@ -35,6 +35,13 @@ pub enum GpuError {
     },
     #[error("shader `{name}` takes one or two channels, got {channels}")]
     ChannelCount { name: &'static str, channels: u32 },
+    #[error("shader `{name}` cannot read a stack member at lag {lag}, {reason}")]
+    StackLag {
+        name: &'static str,
+        lag: i32,
+        /// Why the lag is refused, such as `it is past the ring's span`.
+        reason: &'static str,
+    },
     #[error("binding offset {offset} is not a multiple of the device alignment {alignment}")]
     BindingAlignment { offset: u64, alignment: u64 },
     #[error("binding of {bytes} bytes at offset {offset} does not fit a {size} byte buffer in whole words")]

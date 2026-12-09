@@ -27,6 +27,7 @@ use av_denoise_core::bench_api::noise_gpu::{
 use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
 use av_denoise_core::bench_api::noise_select::resolve_cube_threads;
+use av_denoise_core::bench_api::scene_cells::{CellStackData, GpuSceneCells};
 use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -45,6 +46,14 @@ use crate::kernels::noise_gpu::{
 };
 use crate::kernels::noise_partial::NoisePartialBench;
 use crate::kernels::noise_spectrum::NoiseSpectrumBench;
+use crate::kernels::scene_cells::{
+    LAGS,
+    SceneCellsBench,
+    stack_chroma,
+    stack_offsets,
+    stack_plane,
+    stack_vectors,
+};
 use crate::kernels::scene_map::{
     SceneColourBench,
     ScenePredictBench,
@@ -162,6 +171,15 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     };
     let launch = map_predict_launch(gpu);
     compare_or_report(cubecl, &predict_bench, gpu, launch);
+
+    for chroma in [false, true] {
+        let cells_bench = SceneCellsBench {
+            client: cubecl.clone(),
+            chroma,
+        };
+        let launch = scene_cells_launch(gpu, chroma);
+        compare_or_report(cubecl, &cells_bench, gpu, launch);
+    }
 
     for pass in BENCHED_SELECT_PASSES {
         let select_bench = SelectBench {
@@ -601,6 +619,29 @@ fn map_predict_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(
     let map = gpu.alloc(map_bytes)?;
 
     let launch = move |gpu: &GpuClient| run_map_predict(gpu, &readings, &coefficients, &map, FRAME);
+
+    Ok(launch)
+}
+
+/// A cell reading launch on the 1080p stack `SceneCellsBench` reads, with its 4:2:0 chroma when
+/// `chroma` is set.
+fn scene_cells_launch(
+    gpu: &GpuClient,
+    chroma: bool,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let chroma_samples = chroma.then(stack_chroma);
+    let data = CellStackData {
+        width: WIDTH,
+        height: HEIGHT,
+        plane: stack_plane(),
+        chroma: chroma_samples,
+        lags: LAGS.to_vec(),
+        vectors: stack_vectors(),
+        offsets: stack_offsets(),
+    };
+    let cells = GpuSceneCells::new(gpu, &data)?;
+
+    let launch = move |gpu: &GpuClient| cells.queue(gpu);
 
     Ok(launch)
 }

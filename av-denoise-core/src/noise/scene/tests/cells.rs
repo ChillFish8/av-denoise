@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::reference::{HostMember, HostStack, host_cell_readings};
-use super::runner::{CENTRE_SLOT, gpu_cell_readings};
+use super::runner::{CENTRE_SLOT, Readings, gpu_cell_readings};
 use crate::engine::ChromaLayout;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
@@ -121,11 +121,9 @@ fn still_stack(seed: u32) -> HostStack {
     }
 }
 
-#[test]
-fn level_reads_injected_white_grain() {
-    let client = test_client();
+pub(super) fn check_level_reads_injected_white_grain(run: impl Fn(&HostStack) -> Readings) {
     let stack = still_stack(11);
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     let level = field_median(&readings, LEVEL, |_| true);
     let looks = field_median(&readings, LOOKS, |_| true);
@@ -137,8 +135,12 @@ fn level_reads_injected_white_grain() {
 }
 
 #[test]
-fn fractional_pan_keeps_the_level() {
+fn level_reads_injected_white_grain() {
     let client = test_client();
+    check_level_reads_injected_white_grain(|stack| gpu_cell_readings(&client, stack));
+}
+
+pub(super) fn check_fractional_pan_keeps_the_level(run: impl Fn(&HostStack) -> Readings) {
     let shifts: Vec<(f64, f64)> = (-2..=2)
         .map(|lag| (f64::from(lag) * PAN.0, f64::from(lag) * PAN.1))
         .collect();
@@ -158,7 +160,7 @@ fn fractional_pan_keeps_the_level() {
         members,
         chroma: None,
     };
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     let cells = SIDE / 8;
     let interior = |index: usize| {
@@ -173,6 +175,12 @@ fn fractional_pan_keeps_the_level() {
         relative_error(level, GRAIN_LEVEL) < 0.05,
         "median level {level} under the pan is not within 5% of {GRAIN_LEVEL}"
     );
+}
+
+#[test]
+fn fractional_pan_keeps_the_level() {
+    let client = test_client();
+    check_fractional_pan_keeps_the_level(|stack| gpu_cell_readings(&client, stack));
 }
 
 /// A still plate shown on twos, each drawing held for two frames with its own grain.
@@ -200,13 +208,10 @@ fn twos_stack(centre: usize) -> HostStack {
     }
 }
 
-#[test]
-fn held_frames_on_twos_read_the_true_level() {
-    let client = test_client();
-
+pub(super) fn check_held_frames_on_twos_read_the_true_level(run: impl Fn(&HostStack) -> Readings) {
     for centre in [2, 3] {
         let stack = twos_stack(centre);
-        let readings = gpu_cell_readings(&client, &stack);
+        let readings = run(&stack);
 
         let level = field_median(&readings, LEVEL, |_| true);
         let looks = field_median(&readings, LOOKS, |_| true);
@@ -219,19 +224,29 @@ fn held_frames_on_twos_read_the_true_level() {
 }
 
 #[test]
-fn a_fully_held_stack_reads_nan() {
+fn held_frames_on_twos_read_the_true_level() {
     let client = test_client();
+    check_held_frames_on_twos_read_the_true_level(|stack| gpu_cell_readings(&client, stack));
+}
+
+pub(super) fn check_a_fully_held_stack_reads_nan(run: impl Fn(&HostStack) -> Readings) {
     let mut stack = still_stack(90);
     for member in &mut stack.members {
         member.plane = stack.centre.clone();
     }
 
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     for reading in &readings {
         assert!(reading[LEVEL as usize].is_nan());
         assert_eq!(reading[LOOKS as usize], 1.0);
     }
+}
+
+#[test]
+fn a_fully_held_stack_reads_nan() {
+    let client = test_client();
+    check_a_fully_held_stack_reads_nan(|stack| gpu_cell_readings(&client, stack));
 }
 
 /// A hashed whole-pixel vector and offset per fine block.
@@ -261,8 +276,11 @@ fn hashed_field(blocks: usize, seed: u32) -> (Vec<[i32; 2]>, Vec<[f32; 2]>) {
 
 /// A textured plate under fresh grain, with hashed fields per member.
 fn hashed_stack(lags: &[i32], seed: u32) -> HostStack {
-    let width = REFERENCE_WIDTH;
-    let height = REFERENCE_HEIGHT;
+    hashed_stack_sized(REFERENCE_WIDTH, REFERENCE_HEIGHT, lags, seed)
+}
+
+/// A `width` by `height` textured plate under fresh grain, with hashed fields per member.
+pub(super) fn hashed_stack_sized(width: u32, height: u32, lags: &[i32], seed: u32) -> HostStack {
     let plates = fbm_frames(width, height, &[(0, 0), (3, -2)]);
     let grid = PassGrid::for_level(width, height, &FINE);
     let blocks = grid.blocks() as usize;
@@ -296,7 +314,7 @@ fn hashed_stack(lags: &[i32], seed: u32) -> HostStack {
 }
 
 /// Interleaved Cb and Cr of hashed values for a `layout` frame.
-fn hashed_chroma(width: u32, height: u32, layout: ChromaLayout, seed: u32) -> Vec<f32> {
+pub(super) fn hashed_chroma(width: u32, height: u32, layout: ChromaLayout, seed: u32) -> Vec<f32> {
     let (chroma_width, chroma_height) = layout.chroma_dims(width, height).expect("a chroma layout");
     let len = chroma_width * chroma_height * 2;
 
@@ -328,10 +346,7 @@ fn assert_readings_match(gpu: &[[f32; FIELDS as usize]], host: &[[f32; FIELDS as
     }
 }
 
-#[test]
-fn cells_match_host_reference() {
-    let client = test_client();
-
+pub(super) fn check_cells_match_host_reference(run: impl Fn(&HostStack) -> Readings) {
     let mut centred = hashed_stack(&CENTRED_LAGS, 120);
     centred.members[1].plane = centred.centre.clone();
     centred.members[1].vectors.fill([0, 0]);
@@ -352,15 +367,21 @@ fn cells_match_host_reference() {
         ("lone member", lone),
     ];
     for (case, stack) in cases {
-        let gpu = gpu_cell_readings(&client, &stack);
+        let gpu = run(&stack);
         let host = host_cell_readings(&stack);
         assert_readings_match(&gpu, &host, case);
     }
 }
 
 #[test]
-fn faint_grain_on_a_bright_plate_matches_host_reference() {
+fn cells_match_host_reference() {
     let client = test_client();
+    check_cells_match_host_reference(|stack| gpu_cell_readings(&client, stack));
+}
+
+pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
+    run: impl Fn(&HostStack) -> Readings,
+) {
     let samples = vec![BRIGHT_LEVEL; (BRIGHT_SIDE * BRIGHT_SIDE) as usize];
     let plate = Plane::new(BRIGHT_SIDE, BRIGHT_SIDE, samples);
     let faint = |seed: u32| {
@@ -383,9 +404,15 @@ fn faint_grain_on_a_bright_plate_matches_host_reference() {
         chroma: None,
     };
 
-    let gpu = gpu_cell_readings(&client, &stack);
+    let gpu = run(&stack);
     let host = host_cell_readings(&stack);
     assert_readings_match(&gpu, &host, "bright plate");
+}
+
+#[test]
+fn faint_grain_on_a_bright_plate_matches_host_reference() {
+    let client = test_client();
+    check_faint_grain_on_a_bright_plate_matches_host_reference(|stack| gpu_cell_readings(&client, stack));
 }
 
 #[test]

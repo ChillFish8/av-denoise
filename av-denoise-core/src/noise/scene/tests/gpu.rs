@@ -1,26 +1,75 @@
 use cubecl::prelude::*;
 
+use super::cells::{
+    check_a_fully_held_stack_reads_nan,
+    check_cells_match_host_reference,
+    check_faint_grain_on_a_bright_plate_matches_host_reference,
+    check_fractional_pan_keeps_the_level,
+    check_held_frames_on_twos_read_the_true_level,
+    check_level_reads_injected_white_grain,
+    hashed_chroma,
+    hashed_stack_sized,
+};
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
 use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_readings};
+use super::reference::HostStack;
+use super::runner::{
+    Readings,
+    RingPlacement,
+    gpu_cell_readings_at,
+    rust_gpu_cell_readings,
+    rust_gpu_cell_readings_at,
+};
 use crate::collab::geometry::cell_map_len;
-use crate::gpu::{GpuClient, GpuError};
+use crate::engine::ChromaLayout;
+use crate::gpu::parity::is_bit_exact;
+use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
+use crate::motion::pass::grid::PassGrid;
+use crate::motion::pass::params::FINE;
+use crate::motion::pass::ring::RingLayout;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LUMA};
 use crate::noise::scene::cells::{cell_readings_len, run_cell_colour as cubecl_run_cell_colour};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
-use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
+use crate::noise::scene::gpu::{
+    GpuCellStack,
+    GpuPassRing,
+    GpuStackMember,
+    run_cell_colour,
+    run_map_predict,
+    run_scene_cells,
+};
 use crate::noise::scene::map::{coefficient_words, run_map_predict as cubecl_run_map_predict};
 use crate::noise::tests::gpu::{
     NOISE_PARITY_SIZES,
     assert_same_bits,
     assert_sum_parity,
     cubecl_client,
+    device_align,
     read_cubecl,
 };
 use crate::testing::test_gpu_client;
 
 /// The value every reading field holds before the colour is written.
 const READING_FILL: f32 = 7.0;
+
+/// A frame smaller than one cell on both axes, with no power-of-two side.
+const PART_CELL_SIZE: (u32, u32) = (7, 6);
+
+/// The ring the cell parity reads, two centre slots with the stack's centre in the last.
+///
+/// Every parity stack reaches at most 4 frames, so the ring holds 4 slices per slot. Lag -1 lands in
+/// slice 3 of slot 1, the ring's last, so its field and stats end where the buffers end.
+const PARITY_PLACEMENT: RingPlacement = RingPlacement {
+    depth: 2,
+    centre_slot: 1,
+};
+
+/// The side of the frames the refusal test binds.
+const REFUSAL_SIDE: u32 = 64;
+
+/// The ring reach the refusal test binds, 4 slices of a 5 slice period.
+const REFUSAL_REACH: u32 = 2;
 
 /// The size of the frame the predict twin reads.
 const PREDICT_WIDTH: u32 = 512;
@@ -278,5 +327,269 @@ fn short_readings_are_refused() {
     assert!(
         matches!(predict, Err(GpuError::BindingRange { .. })),
         "short readings gave {predict:?} for the map"
+    );
+}
+
+/// One stack the cell parity reads.
+struct ParityCase {
+    /// What the stack covers, for failure messages.
+    label: &'static str,
+    /// The frames and fields read.
+    stack: HostStack,
+}
+
+impl ParityCase {
+    fn new(label: &'static str, stack: HostStack) -> Self {
+        Self { label, stack }
+    }
+}
+
+/// The stacks the cell parity reads on a `width` by `height` frame, labelled.
+///
+/// They run from 0 to 4 live members. They cover a lone cut member, a cut member beside live ones,
+/// a held member that repeats the centre, members that all sit after the centre, and 4:2:2 and
+/// 4:2:0 chroma.
+fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
+    let sized = |lags: &[i32], seed: u32| hashed_stack_sized(width, height, lags, seed);
+
+    let empty = sized(&[], 10);
+
+    let mut lone_cut = sized(&[-1], 20);
+    lone_cut.members[0].cut = true;
+
+    let lone = sized(&[-1], 30);
+
+    let mut two_live = sized(&[-2, -1, 1], 40);
+    two_live.members[0].cut = true;
+    let chroma_422 = hashed_chroma(width, height, ChromaLayout::Yuv422, 41);
+    two_live.chroma = Some((chroma_422, ChromaLayout::Yuv422));
+
+    let three_live = sized(&[1, 2, 3], 50);
+
+    let mut held = sized(&[-2, -1, 1, 2], 60);
+    held.members[1].plane = held.centre.clone();
+    held.members[1].vectors.fill([0, 0]);
+    held.members[1].offsets.fill([0.0, 0.0]);
+    let chroma_420 = hashed_chroma(width, height, ChromaLayout::Yuv420, 61);
+    held.chroma = Some((chroma_420, ChromaLayout::Yuv420));
+
+    let stream_start = sized(&[1, 2, 3, 4], 70);
+
+    vec![
+        ParityCase::new("no members", empty),
+        ParityCase::new("lone cut member", lone_cut),
+        ParityCase::new("lone member", lone),
+        ParityCase::new("two live of three", two_live),
+        ParityCase::new("three after the centre", three_live),
+        ParityCase::new("held member", held),
+        ParityCase::new("stream start", stream_start),
+    ]
+}
+
+/// One field of every reading.
+fn field_values(readings: &Readings, field: usize) -> Vec<f32> {
+    readings.iter().map(|reading| reading[field]).collect()
+}
+
+/// Compares readings field by field, bit for bit on Vulkan.
+///
+/// On Metal a field keeps its NaN marks exactly, and its other values stay within the sum tolerance
+/// of the field's own largest value.
+fn assert_readings_parity(api: GpuApi, label: &str, expected: &Readings, got: &Readings) {
+    assert_eq!(expected.len(), got.len(), "{label}: the cell counts differ");
+
+    for field in 0..FIELDS as usize {
+        let expected_field = field_values(expected, field);
+        let got_field = field_values(got, field);
+        let field_label = format!("{label} field {field}");
+        if is_bit_exact(api) {
+            assert_same_bits(&field_label, &expected_field, &got_field);
+            continue;
+        }
+
+        let expected_marks: Vec<bool> = expected_field.iter().map(|value| value.is_nan()).collect();
+        let got_marks: Vec<bool> = got_field.iter().map(|value| value.is_nan()).collect();
+        assert_eq!(expected_marks, got_marks, "{field_label}: the NaN marks differ");
+
+        let expected_values: Vec<f32> = expected_field
+            .into_iter()
+            .filter(|value| !value.is_nan())
+            .collect();
+        let got_values: Vec<f32> = got_field.into_iter().filter(|value| !value.is_nan()).collect();
+        assert_sum_parity(api, &field_label, &expected_values, &got_values);
+    }
+}
+
+#[test]
+fn cell_readings_match_cubecl() {
+    let cubecl = cubecl_client();
+    let gpu = test_gpu_client();
+    let api = gpu.api();
+    let sizes = NOISE_PARITY_SIZES.into_iter().chain([PART_CELL_SIZE]);
+
+    for (width, height) in sizes {
+        for case in parity_stacks(width, height) {
+            let expected = gpu_cell_readings_at(&cubecl, &case.stack, PARITY_PLACEMENT);
+            let got = rust_gpu_cell_readings_at(&gpu, &case.stack, PARITY_PLACEMENT);
+
+            let label = format!("{width}x{height} {}", case.label);
+            assert_readings_parity(api, &label, &expected, &got);
+        }
+    }
+}
+
+#[test]
+fn level_reads_injected_white_grain_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_level_reads_injected_white_grain(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn fractional_pan_keeps_the_level_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_fractional_pan_keeps_the_level(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn held_frames_on_twos_read_the_true_level_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_held_frames_on_twos_read_the_true_level(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn a_fully_held_stack_reads_nan_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_a_fully_held_stack_reads_nan(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn cells_match_host_reference_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_cells_match_host_reference(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn faint_grain_on_a_bright_plate_matches_host_reference_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_faint_grain_on_a_bright_plate_matches_host_reference(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+/// A zeroed pass ring, a flat plane and a readings buffer for the launch checks.
+struct LaunchRig {
+    /// Where each lag sits in the ring.
+    layout: RingLayout,
+    /// The ring's whole-pixel vectors.
+    vectors: GpuBuffer,
+    /// The ring's sub-pixel offsets.
+    offsets: GpuBuffer,
+    /// The ring's pair stats.
+    stats: GpuBuffer,
+    /// A [REFUSAL_SIDE] square plane of mid grey.
+    plane: GpuBuffer,
+    /// Readings of the [REFUSAL_SIDE] square frame, every value [READING_FILL].
+    out: GpuBuffer,
+}
+
+impl LaunchRig {
+    fn new(gpu: &GpuClient) -> Self {
+        let grid = PassGrid::for_level(REFUSAL_SIDE, REFUSAL_SIDE, &FINE);
+        let align = device_align(gpu);
+        let layout = RingLayout::new(&grid, REFUSAL_REACH, 1, align);
+        let vector_bytes = layout.vector_bytes();
+        let stats_bytes = layout.stats_bytes();
+        let vectors = gpu.alloc(vector_bytes).expect("allocate the vectors");
+        let offsets = gpu.alloc(vector_bytes).expect("allocate the offsets");
+        let stats = gpu.alloc(stats_bytes).expect("allocate the stats");
+
+        let pixels = (REFUSAL_SIDE * REFUSAL_SIDE) as usize;
+        let samples = vec![0.5_f32; pixels];
+        let plane = gpu.upload(&samples).expect("upload the plane");
+        let out_len = cell_readings_len(REFUSAL_SIDE, REFUSAL_SIDE);
+        let out_fill = vec![READING_FILL; out_len];
+        let out = gpu.upload(&out_fill).expect("upload the readings");
+
+        Self {
+            layout,
+            vectors,
+            offsets,
+            stats,
+            plane,
+            out,
+        }
+    }
+
+    fn ring(&self) -> GpuPassRing<'_> {
+        GpuPassRing {
+            vectors: &self.vectors,
+            offsets: &self.offsets,
+            stats: &self.stats,
+            layout: &self.layout,
+        }
+    }
+
+    /// Reads a stack of `lags` around the rig's plane on a `frame` sized frame.
+    fn run(&self, gpu: &GpuClient, lags: &[i32], frame: FrameGeometry) -> Result<(), GpuError> {
+        let members: Vec<GpuStackMember> = lags
+            .iter()
+            .map(|lag| GpuStackMember {
+                lag: *lag,
+                plane: &self.plane,
+            })
+            .collect();
+        let stack = GpuCellStack {
+            frame,
+            centre: &self.plane,
+            members: &members,
+            chroma: None,
+        };
+        let ring = self.ring();
+
+        run_scene_cells(gpu, &ring, 0, &stack, &self.out)
+    }
+}
+
+#[test]
+fn lags_the_ring_cannot_hold_are_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let rig = LaunchRig::new(&gpu);
+    let frame = FrameGeometry {
+        width: REFUSAL_SIDE,
+        height: REFUSAL_SIDE,
+    };
+
+    // Lag 5 is past the span of 4, lags -2 and 3 share a slice of the 5 slice period, and lag 0 is
+    // the centre.
+    let cases: [&[i32]; 3] = [&[5], &[-2, 3], &[0]];
+    for lags in cases {
+        let result = rig.run(&gpu, lags, frame);
+        assert!(
+            matches!(result, Err(GpuError::StackLag { .. })),
+            "lags {lags:?} gave {result:?}"
+        );
+    }
+
+    let crowded = rig.run(&gpu, &[-2, -1, 1, 2, 3], frame);
+    assert!(
+        matches!(crowded, Err(GpuError::LaunchMismatch { .. })),
+        "five members gave {crowded:?}"
+    );
+}
+
+#[test]
+fn an_empty_frame_reads_no_cell_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let rig = LaunchRig::new(&gpu);
+    let frame = FrameGeometry {
+        width: 0,
+        height: REFUSAL_SIDE,
+    };
+
+    let queued = rig.run(&gpu, &[-1, 1], frame);
+    queued.expect("an empty frame queues");
+
+    let kept: Vec<f32> = gpu.read(&rig.out).expect("read the readings");
+    assert!(
+        kept.iter().all(|&value| value == READING_FILL),
+        "an empty frame wrote a cell"
     );
 }

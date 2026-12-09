@@ -824,6 +824,23 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     source_hash: 0x026ba00d7d76be61,
 };
 
+pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
+    name: "scene_cell_readings",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::cells::scene_cell_readings",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/scene_cell_readings.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_cells_scene_cell_readings",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/scene_cell_readings.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: 10,
+    push_bytes: 88,
+    workgroup: [64, 1, 1],
+    source_hash: 0x86d727b472b63de9,
+};
+
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     name: "scene_map_predict",
     #[cfg(feature = "vulkan")]
@@ -924,6 +941,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_SPECTRUM_FINISH_256,
     &NOISE_WINDOW_FOLD,
     &SCENE_CELL_COLOUR,
+    &SCENE_CELL_READINGS,
     &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,
     &SIZED_PROBE_TILE,
