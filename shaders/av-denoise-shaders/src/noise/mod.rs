@@ -3,6 +3,7 @@ pub mod history;
 pub mod ring;
 pub mod scene;
 pub mod select;
+pub mod spectrum;
 pub mod stats;
 
 /// The pair stats word that is non-zero for a frame pair across a scene cut.
@@ -23,8 +24,11 @@ const SPECTRUM_BANDS: u32 = 14;
 /// The first band rms word of a reading.
 const READING_BANDS: u32 = 11;
 
+/// The reading word holding the AC energy cut of the flattest quarter of the luma cells.
+const READING_FLAT_CUT: u32 = READING_BANDS + SPECTRUM_BANDS;
+
 /// The `f32` words of one reading.
-const READING_WORDS: u32 = READING_BANDS + SPECTRUM_BANDS + 1;
+const READING_WORDS: u32 = READING_FLAT_CUT + 1;
 
 /// The derived word holding the luma sigma.
 const DERIVED_SIGMA: u32 = 0;

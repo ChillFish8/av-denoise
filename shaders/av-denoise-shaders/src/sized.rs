@@ -1,10 +1,10 @@
 /// Emits one compute entry point per row, each calling a kernel body with that row's const generics.
 ///
 /// The first argument is the body function and the parameter list every entry takes, `#[spirv]`
-/// attributes included. Each row is `(suffix, threads, consts...)`. `threads` is either one size
-/// or a parenthesised list of up to three sizes. The entry for a row is named
-/// `<kernel>_<suffix>`, and it passes its parameters through to the body in order. Attributes
-/// written before the body function go on every entry.
+/// attributes included. Each row is `(suffix, threads, consts...)`, where `suffix` is an
+/// identifier or an integer. `threads` is either one size or a parenthesised list of up to three
+/// sizes. The entry for a row is named `<kernel>_<suffix>`, and it passes its parameters through to
+/// the body in order. Attributes written before the body function go on every entry.
 ///
 /// ```ignore
 /// fn scale_body<const FACTOR: u32>(global_id: UVec3, values: &mut [u32]) {
@@ -25,7 +25,7 @@
 macro_rules! sized_entries {
     (
         @rows $attrs:tt $kernel:ident $params:tt
-        [$(($suffix:ident, $threads:tt $(, $value:tt)* $(,)?)),* $(,)?]
+        [$(($suffix:tt, $threads:tt $(, $value:tt)* $(,)?)),* $(,)?]
     ) => {
         $(
             sized_entries!(@entry $attrs $kernel $params $suffix $threads [$($value)*]);
@@ -38,7 +38,14 @@ macro_rules! sized_entries {
             sized_entries!(@call $kernel [$($value)*] $params);
         }
     };
-    (@entry $attrs:tt $kernel:ident $params:tt $suffix:ident $size:tt [$($value:tt)*]) => {
+    (@entry [$($attr:tt)*] $kernel:ident $params:tt $suffix:literal ($($size:tt),+) [$($value:tt)*]) => {
+        $($attr)*
+        #[spirv(compute(threads($($size),+)))]
+        pub fn ${concat($kernel, _, $suffix)} $params {
+            sized_entries!(@call $kernel [$($value)*] $params);
+        }
+    };
+    (@entry $attrs:tt $kernel:ident $params:tt $suffix:tt $size:tt [$($value:tt)*]) => {
         sized_entries!(@entry $attrs $kernel $params $suffix ($size) [$($value)*]);
     };
     (@call $kernel:ident [$($value:tt)*] ($($(#[$($attr:tt)*])* $arg:ident: $ty:ty),* $(,)?)) => {

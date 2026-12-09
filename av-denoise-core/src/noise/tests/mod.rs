@@ -13,7 +13,7 @@ mod records;
 mod sample;
 pub(crate) mod select;
 mod spatial;
-mod spectrum;
+pub(crate) mod spectrum;
 mod spectrum_fold;
 mod state;
 mod stats;

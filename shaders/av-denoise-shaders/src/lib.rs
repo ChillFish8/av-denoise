@@ -4,6 +4,7 @@
 #![feature(macro_metavar_expr_concat)]
 
 mod helpers;
+mod shared;
 mod sized;
 
 pub mod engine;

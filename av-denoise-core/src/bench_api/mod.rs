@@ -30,9 +30,13 @@ pub mod noise_gpu {
     pub use crate::noise::gpu::history::GpuReadingHistory;
     pub use crate::noise::gpu::select::GpuSelectBatch;
     pub use crate::noise::gpu::spatial::run_noise_estimate;
+    pub use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
     pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
     pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
     pub use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
+
+    /// The `f32` words of one ring slot's reading.
+    pub const READING_WORDS: u32 = crate::noise::READING_WORDS;
 }
 
 pub mod harness {

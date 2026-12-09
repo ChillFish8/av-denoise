@@ -25,9 +25,9 @@ type CellEnergy = [f64; BANDS + 1];
 
 /// The size of one luma frame a test reads.
 #[derive(Debug, Clone, Copy)]
-struct Plane {
-    width: u32,
-    height: u32,
+pub(crate) struct Plane {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 const FULL_HD: Plane = Plane {
@@ -44,6 +44,15 @@ impl Plane {
         self.height as usize / CELL
     }
 }
+
+/// The band rms and the flat cut one spectrum run writes into its reading.
+pub(crate) struct SpectrumReading {
+    pub(crate) bands: Vec<f32>,
+    pub(crate) flat_cut: f32,
+}
+
+/// Runs the spectrum chain over one single-frame luma ring and reads back its reading.
+pub(crate) type SpectrumRunner = fn(Plane, &[f32]) -> SpectrumReading;
 
 fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
     NoiseShape {
@@ -68,17 +77,19 @@ fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState
     NoiseState::new(client, shape, settings, DerivedValues::default())
 }
 
-fn gpu_bands(plane: Plane, frame: &[f32]) -> Vec<f32> {
+fn run_spectrum(plane: Plane, frame: &[f32]) -> SpectrumReading {
     let client = test_client();
     let state = luma_state(&client, plane, true);
     let ring = upload(&client, frame);
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
 
-    state.read_bands(0)
+    let bands = state.read_bands(0);
+    let flat_cut = state.read_flat_cut(0);
+    SpectrumReading { bands, flat_cut }
 }
 
-fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
+pub(crate) fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
     let samples = plane.width * plane.height;
     let mut frame = Vec::with_capacity(samples as usize);
 
@@ -161,16 +172,6 @@ fn host_flat_cut(cells: &[CellEnergy], rank: usize) -> f32 {
     ac[rank] as f32
 }
 
-fn gpu_flat_cut(plane: Plane, frame: &[f32]) -> f32 {
-    let client = test_client();
-    let state = luma_state(&client, plane, true);
-    let ring = upload(&client, frame);
-
-    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
-
-    state.read_flat_cut(0)
-}
-
 fn quartile_rank(cells: usize) -> usize {
     (cells - 1) / 4
 }
@@ -188,8 +189,42 @@ fn assert_within(got: &[f32], expected: &[f32], tolerance: f32, what: &str) {
 
 #[test]
 fn white_noise_reads_the_same_rms_in_every_band() {
+    check_white_noise_reads_the_same_rms_in_every_band(run_spectrum);
+}
+
+#[test]
+fn texture_outside_the_flattest_quarter_is_ignored() {
+    check_texture_outside_the_flattest_quarter_is_ignored(run_spectrum);
+}
+
+#[test]
+fn fine_grain_reads_higher_in_the_high_bands() {
+    check_fine_grain_reads_higher_in_the_high_bands(run_spectrum);
+}
+
+#[test]
+fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+    check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run_spectrum);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+    check_a_frame_smaller_than_one_cell_writes_a_zero_flat_cut(run_spectrum);
+}
+
+#[test]
+fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
+    check_a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells(run_spectrum);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_zero_bands() {
+    check_a_frame_smaller_than_one_cell_writes_zero_bands(run_spectrum);
+}
+
+pub(crate) fn check_white_noise_reads_the_same_rms_in_every_band(run: SpectrumRunner) {
     let frame = noise_frame(FULL_HD, 7);
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let cells = cell_energies(FULL_HD, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -202,8 +237,7 @@ fn white_noise_reads_the_same_rms_in_every_band() {
     assert_within(&bands, &flat, 0.05, "the band mean");
 }
 
-#[test]
-fn texture_outside_the_flattest_quarter_is_ignored() {
+pub(crate) fn check_texture_outside_the_flattest_quarter_is_ignored(run: SpectrumRunner) {
     let mut frame = noise_frame(FULL_HD, 11);
     let half = (WIDTH / 2) as usize;
 
@@ -215,7 +249,7 @@ fn texture_outside_the_flattest_quarter_is_ignored() {
         }
     }
 
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let all_cells = FULL_HD.cells_x() * FULL_HD.cells_y();
     let flat_cells = cell_energies(FULL_HD, &frame, half / CELL);
     let rank = quartile_rank(all_cells);
@@ -224,8 +258,7 @@ fn texture_outside_the_flattest_quarter_is_ignored() {
     assert_within(&bands, &expected, 0.01, "the flat half alone");
 }
 
-#[test]
-fn fine_grain_reads_higher_in_the_high_bands() {
+pub(crate) fn check_fine_grain_reads_higher_in_the_high_bands(run: SpectrumRunner) {
     let width = WIDTH as usize;
     let mut frame = vec![0.0f32; width * HEIGHT as usize];
     let cells_x = FULL_HD.cells_x();
@@ -238,7 +271,7 @@ fn fine_grain_reads_higher_in_the_high_bands() {
         }
     }
 
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let cells = cell_energies(FULL_HD, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -308,8 +341,7 @@ fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
     assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
 }
 
-#[test]
-fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+pub(crate) fn check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run: SpectrumRunner) {
     let white = noise_frame(FULL_HD, 7);
     let mut fine = vec![0.0f32; white.len()];
     let width = WIDTH as usize;
@@ -327,7 +359,7 @@ fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
         let cells = cell_energies(FULL_HD, &frame, 0);
         let rank = quartile_rank(cells.len());
         let expected = host_flat_cut(&cells, rank);
-        let cut = gpu_flat_cut(FULL_HD, &frame);
+        let cut = run(FULL_HD, &frame).flat_cut;
 
         assert!(expected > 0.0, "{name} has a host cut");
         assert!(
@@ -349,22 +381,21 @@ fn the_flat_cut_stays_zero_with_the_frame_spectrum_off() {
     assert_eq!(state.read_flat_cut(0), 0.0);
 }
 
-#[test]
-fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+pub(crate) fn check_a_frame_smaller_than_one_cell_writes_a_zero_flat_cut(run: SpectrumRunner) {
     let plane = Plane { width: 6, height: 5 };
     let frame = noise_frame(plane, 17);
+    let cut = run(plane, &frame).flat_cut;
 
-    assert_eq!(gpu_flat_cut(plane, &frame), 0.0);
+    assert_eq!(cut, 0.0);
 }
 
-#[test]
-fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
+pub(crate) fn check_a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells(run: SpectrumRunner) {
     let plane = Plane {
         width: 61,
         height: 45,
     };
     let frame = noise_frame(plane, 13);
-    let bands = gpu_bands(plane, &frame);
+    let bands = run(plane, &frame).bands;
     let cells = cell_energies(plane, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -373,11 +404,10 @@ fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
     assert_within(&bands, &expected, 0.001, "the whole cells alone");
 }
 
-#[test]
-fn a_frame_smaller_than_one_cell_writes_zero_bands() {
+pub(crate) fn check_a_frame_smaller_than_one_cell_writes_zero_bands(run: SpectrumRunner) {
     let plane = Plane { width: 6, height: 5 };
     let frame = noise_frame(plane, 17);
-    let bands = gpu_bands(plane, &frame);
+    let bands = run(plane, &frame).bands;
 
     assert_eq!(bands.len(), BANDS);
     assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");

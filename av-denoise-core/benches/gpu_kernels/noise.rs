@@ -4,14 +4,19 @@ use av_denoise_core::bench_api::noise_gpu::{
     FrameGeometry,
     GpuSelectBatch,
     MotionFieldShape,
+    READING_WORDS,
     StatsSlots,
+    queue_spectrum,
     run_cell_colour,
     run_map_predict,
     run_noise_estimate,
     run_temporal_noise_stats,
+    spectrum_batch,
+    spectrum_cells_bytes,
     zero_temporal_stats_on_cut,
 };
 use av_denoise_core::bench_api::noise_kernels::nlm_temporal_stats_zero_on_cut;
+use av_denoise_core::bench_api::noise_select::resolve_cube_threads;
 use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
@@ -20,6 +25,7 @@ use super::{compare, print_setup_error};
 use crate::kernels::grain_autocov::GrainAutocovBench;
 use crate::kernels::noise_gpu::{SelectBench, SelectStage, luma_sample};
 use crate::kernels::noise_partial::NoisePartialBench;
+use crate::kernels::noise_spectrum::NoiseSpectrumBench;
 use crate::kernels::scene_map::{
     SceneColourBench,
     ScenePredictBench,
@@ -49,7 +55,13 @@ use crate::kernels::{BLOCK_1D, BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, block_sync, make
 const CHROMA_CHANNELS: u32 = 2;
 
 /// The select histogram passes with a row each.
-const SELECT_PASSES: [u32; 2] = [0, 1];
+const BENCHED_SELECT_PASSES: [u32; 2] = [0, 1];
+
+/// The frames of the ring `NoiseSpectrumBench` reads.
+const SPECTRUM_RING_FRAMES: u32 = 2;
+
+/// The ring slot `NoiseSpectrumBench` transforms.
+const SPECTRUM_SLOT: u32 = 1;
 
 /// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
@@ -98,7 +110,7 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     let launch = map_predict_launch(gpu);
     compare_or_report(cubecl, &predict_bench, gpu, launch);
 
-    for pass in SELECT_PASSES {
+    for pass in BENCHED_SELECT_PASSES {
         let select_bench = SelectBench {
             client: cubecl.clone(),
             stage: SelectStage::Pass(pass),
@@ -106,6 +118,13 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
         let launch = select_pass_launch(gpu, pass);
         compare_or_report(cubecl, &select_bench, gpu, launch);
     }
+
+    let spectrum_bench = NoiseSpectrumBench {
+        client: cubecl.clone(),
+    };
+    let threads = resolve_cube_threads(cubecl);
+    let launch = spectrum_launch(gpu, threads);
+    compare_or_report(cubecl, &spectrum_bench, gpu, launch);
 }
 
 /// Compares `bench` with `launch`, or prints why `launch` could not be set up.
@@ -277,6 +296,38 @@ fn select_pass_launch(
     }
 
     let launch = move |gpu: &GpuClient| batch.queue_pass(gpu, pass);
+
+    Ok(launch)
+}
+
+/// A `queue_spectrum` launch on the ring slot `NoiseSpectrumBench` transforms, with the finish on
+/// `threads` threads as CubeCL resolves it.
+fn spectrum_launch(
+    gpu: &GpuClient,
+    threads: u32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let frame = make_synthetic_frame(WIDTH, HEIGHT, 1);
+    let ring_frames = frame.repeat(SPECTRUM_RING_FRAMES as usize);
+    let input = gpu.upload(&ring_frames)?;
+    let cells_bytes = spectrum_cells_bytes(FRAME);
+    let cells = gpu.alloc(cells_bytes)?;
+    let readings_bytes = u64::from(SPECTRUM_RING_FRAMES * READING_WORDS) * 4;
+    let readings = gpu.alloc(readings_bytes)?;
+    let batch = spectrum_batch(gpu, FRAME)?;
+
+    let launch = move |gpu: &GpuClient| {
+        let queued = queue_spectrum(
+            gpu,
+            &input,
+            cells.whole(),
+            readings.whole(),
+            &batch,
+            FRAME,
+            SPECTRUM_SLOT,
+            threads,
+        );
+        queued.map(|_launches| ())
+    };
 
     Ok(launch)
 }

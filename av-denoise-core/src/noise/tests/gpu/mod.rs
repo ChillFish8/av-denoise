@@ -3,6 +3,7 @@ mod history;
 mod ring;
 mod select;
 mod spatial;
+mod spectrum;
 mod temporal;
 
 use cubecl::prelude::*;

@@ -25,6 +25,23 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     source_hash: 0xbee54ccd9f989130,
 };
 
+pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
+    name: "dct8_basis_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::dct8_basis_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/dct8_basis_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_dct8_basis_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/dct8_basis_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: 1,
+    push_bytes: 0,
+    workgroup: [1, 1, 1],
+    source_hash: 0x7540b5cfdf8c8b34,
+};
+
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     name: "egress_f32",
     #[cfg(feature = "vulkan")]
@@ -348,6 +365,57 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     source_hash: 0x57667472baea06e9,
 };
 
+pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
+    name: "noise_spectrum_cells",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::spectrum::noise_spectrum_cells",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_spectrum_cells.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_spectrum_noise_spectrum_cells",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_spectrum_cells.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: 6,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xc24ffb00394348ce,
+};
+
+pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
+    name: "noise_spectrum_finish_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::spectrum::noise_spectrum_finish_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_spectrum_finish_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_spectrum_noise_spectrum_finish_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_spectrum_finish_1024.msl.zst"),
+    spec_ids: &[0],
+    bindings: 4,
+    push_bytes: 4,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x7e65d3cb21f40782,
+};
+
+pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
+    name: "noise_spectrum_finish_256",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::spectrum::noise_spectrum_finish_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise_spectrum_finish_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_spectrum_noise_spectrum_finish_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise_spectrum_finish_256.msl.zst"),
+    spec_ids: &[0],
+    bindings: 4,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xbf8c57da9f38641d,
+};
+
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     name: "scene_cell_colour",
     #[cfg(feature = "vulkan")]
@@ -418,6 +486,7 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
 
 pub(crate) const ALL: &[&KernelEntry] = &[
     &COPY_WORDS,
+    &DCT8_BASIS_PROBE,
     &EGRESS_F32,
     &EGRESS_WORDS,
     &GRAIN_AUTOCOV,
@@ -437,6 +506,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_SELECT_HISTOGRAM_T5_Q10,
     &NOISE_SELECT_HISTOGRAM_T5_Q12,
     &NOISE_SELECT_HISTOGRAM_T8_Q16,
+    &NOISE_SPECTRUM_CELLS,
+    &NOISE_SPECTRUM_FINISH_1024,
+    &NOISE_SPECTRUM_FINISH_256,
     &SCENE_CELL_COLOUR,
     &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,

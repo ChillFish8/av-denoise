@@ -572,7 +572,12 @@ fn measures_spectrum(shape: NoiseShape, settings: ReadingSettings) -> bool {
 
 /// The spectrum batch's lanes, one per whole cell and at least one.
 pub(super) fn spectrum_lanes(shape: NoiseShape) -> u32 {
-    let cells = spectrum_cells(shape.width, shape.height);
+    frame_spectrum_lanes(shape.width, shape.height)
+}
+
+/// The spectrum batch's lanes for a `width` by `height` frame, one per whole cell and at least one.
+pub(super) fn frame_spectrum_lanes(width: u32, height: u32) -> u32 {
+    let cells = spectrum_cells(width, height);
     u32::max(cells, 1)
 }
 

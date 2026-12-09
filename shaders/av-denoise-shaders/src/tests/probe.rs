@@ -18,6 +18,7 @@ use crate::helpers::{
     unroll,
     write_unchecked,
 };
+use crate::shared::dct8::DCT8_BASIS;
 use crate::sized::sized_entries;
 
 /// Writes `clamp_fast(input, 0.0, 1.0)` as f32 bits.
@@ -182,3 +183,12 @@ sized_entries!(
     ),
     [(narrow, 64, 64), (tile, (8, 4), 32)],
 );
+
+/// Writes every [DCT8_BASIS] entry as f32 bits, in order.
+#[spirv(compute(threads(1)))]
+pub fn dct8_basis_probe(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outputs: &mut [u32]) {
+    unroll!(I in 0..64 => {
+        const ENTRY: f32 = DCT8_BASIS[I as usize];
+        write_unchecked(outputs, I, ENTRY.to_bits());
+    });
+}

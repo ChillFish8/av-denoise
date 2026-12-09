@@ -61,7 +61,7 @@ const UNTAGGED: u32 = u32::MAX;
 const MAX_QUERIES: u32 = 32;
 
 /// Shared words of the published slot of every query.
-const fn out_words(queries: u32) -> usize {
+pub(crate) const fn out_words(queries: u32) -> usize {
     (queries * SELECT_SLOT_WORDS) as usize
 }
 
