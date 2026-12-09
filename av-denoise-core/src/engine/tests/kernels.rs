@@ -8,7 +8,7 @@ fn client() -> Client {
 }
 
 /// Sample codes where the first three pixels are always 0, `max` and `max - 1`.
-fn codes(pixels: usize, channel: u16, max: u16) -> Vec<u16> {
+pub(super) fn codes(pixels: usize, channel: u16, max: u16) -> Vec<u16> {
     let modulus = max as u32 + 1;
     let mut codes: Vec<u16> = (0..pixels)
         .map(|pixel| ((pixel as u32 * 37 + channel as u32 * 11) % modulus) as u16)
@@ -22,7 +22,7 @@ fn codes(pixels: usize, channel: u16, max: u16) -> Vec<u16> {
     codes
 }
 
-fn encode(codes: &[u16], format: SampleFormat) -> Vec<u8> {
+pub(super) fn encode(codes: &[u16], format: SampleFormat) -> Vec<u8> {
     let mut bytes: Vec<u8> = match format {
         SampleFormat::U8 => codes.iter().map(|&code| code as u8).collect(),
         SampleFormat::U16 { .. } => codes.iter().flat_map(|code| code.to_le_bytes()).collect(),
@@ -36,7 +36,7 @@ fn encode(codes: &[u16], format: SampleFormat) -> Vec<u8> {
 
 /// The GPU divide is not correctly rounded, so a sample can differ from the host by a few units in
 /// the last place.
-fn assert_close(actual: &[f32], expected: &[f32]) {
+pub(super) fn assert_close(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
 
     for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
@@ -229,7 +229,7 @@ fn run_f32_ingest(channel_values: &[Vec<f32>], width: u32, height: u32, bias: f3
 }
 
 /// An interleaved frame whose first pixels hit below zero, zero, one, above one and the top two codes.
-fn egress_frame(pixels: usize, channels: u32, format: SampleFormat) -> Vec<f32> {
+pub(super) fn egress_frame(pixels: usize, channels: u32, format: SampleFormat) -> Vec<f32> {
     let max = format.max_value();
     let extremes = [
         -0.5,
@@ -257,7 +257,7 @@ fn egress_frame(pixels: usize, channels: u32, format: SampleFormat) -> Vec<f32> 
     frame
 }
 
-fn bytes_per_sample(format: SampleFormat) -> usize {
+pub(super) fn bytes_per_sample(format: SampleFormat) -> usize {
     match format {
         SampleFormat::U8 => 1,
         _ => 2,
@@ -265,7 +265,7 @@ fn bytes_per_sample(format: SampleFormat) -> usize {
 }
 
 /// The host quantisation, a clamp then a round half up.
-fn quantise_planes(frame: &[f32], channels: u32, format: SampleFormat) -> Vec<Vec<u8>> {
+pub(super) fn quantise_planes(frame: &[f32], channels: u32, format: SampleFormat) -> Vec<Vec<u8>> {
     let pixels = frame.len() / channels as usize;
     let max = format.max_value();
 

@@ -60,12 +60,11 @@ struct _15
     float _m0[1];
 };
 
-constant uint _30 = {};
+constant uint _29 = {};
 
 struct _10
 {
-    uint _m0;
-    float _m1;
+    float _m0;
 };
 
 struct _16
@@ -77,6 +76,438 @@ constant uint _11 = AVD_SPEC_0;
 constant uint _12 = AVD_SPEC_1;
 constant uint _13 = AVD_SPEC_2;
 
+kernel void engine_io_egress_f32(device _15& _4 [[buffer(0)]], device _15& _5 [[buffer(1)]], device _15& _6 [[buffer(2)]], constant _16& _3 [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    bool _46;
+    uint _42;
+    uint _41 = gl_GlobalInvocationID.x;
+    for (;;)
+    {
+        _46 = _41 < _11;
+        if (_46)
+        {
+            uint _50 = _41 * _12;
+            _5._m0[_41] = _4._m0[_50] - _3._m0._m0;
+            if (_12 > 1u)
+            {
+                _6._m0[_41] = _4._m0[_50 + 1u] - _3._m0._m0;
+            }
+            else
+            {
+            }
+            _42 = _41 + _13;
+        }
+        else
+        {
+            _42 = _29;
+        }
+        if (_46)
+        {
+            _41 = _42;
+            continue;
+        }
+        else
+        {
+            break;
+        }
+    }
+}
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _20
+{
+    float _m0[1];
+};
+
+struct _22
+{
+    uint _m0[1];
+};
+
+constant uint _43 = {};
+
+struct _12
+{
+    float _m0;
+};
+
+struct _23
+{
+    _12 _m0;
+};
+
+constant uint _13 = AVD_SPEC_0;
+constant uint _14 = AVD_SPEC_1;
+constant uint _15 = AVD_SPEC_2;
+constant uint _16 = AVD_SPEC_5;
+constant uint _17 = AVD_SPEC_3;
+constant uint _18 = AVD_SPEC_4;
+
+kernel void engine_io_egress_words(device _20& _5 [[buffer(0)]], device _22& _6 [[buffer(1)]], device _22& _7 [[buffer(2)]], constant _23& _4 [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    do
+    {
+        if (_15 == 0u)
+        {
+            break;
+        }
+        uint _60 = 32u / _15;
+        if (_16 == 0u)
+        {
+            bool _72;
+            uint _68;
+            uint _67 = gl_GlobalInvocationID.x;
+            for (;;)
+            {
+                _72 = _67 < _17;
+                if (_72)
+                {
+                    uint _126;
+                    uint _127;
+                    if (0u < _15)
+                    {
+                        uint _82 = _67 * _15;
+                        bool _84 = _82 < _13;
+                        uint _89;
+                        if (_84)
+                        {
+                            _89 = _82;
+                        }
+                        else
+                        {
+                            _89 = _13 - 1u;
+                        }
+                        uint _90 = _89 * _14;
+                        uint _125;
+                        if (_14 > 1u)
+                        {
+                            _125 = _84 ? uint((fast::min(fast::max(_5._m0[_90 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u;
+                        }
+                        else
+                        {
+                            _125 = 0u;
+                        }
+                        _126 = _125;
+                        _127 = _84 ? uint((fast::min(fast::max(_5._m0[_90], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u;
+                    }
+                    else
+                    {
+                        _126 = 0u;
+                        _127 = 0u;
+                    }
+                    uint _176;
+                    uint _177;
+                    if (1u < _15)
+                    {
+                        uint _133 = (_67 * _15) + 1u;
+                        bool _134 = _133 < _13;
+                        uint _139;
+                        if (_134)
+                        {
+                            _139 = _133;
+                        }
+                        else
+                        {
+                            _139 = _13 - 1u;
+                        }
+                        uint _140 = _139 * _14;
+                        uint _153 = _60 & 31u;
+                        uint _175;
+                        if (_14 > 1u)
+                        {
+                            _175 = _126 | ((_134 ? uint((fast::min(fast::max(_5._m0[_140 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _153);
+                        }
+                        else
+                        {
+                            _175 = _126;
+                        }
+                        _176 = _175;
+                        _177 = _127 | ((_134 ? uint((fast::min(fast::max(_5._m0[_140], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _153);
+                    }
+                    else
+                    {
+                        _176 = _126;
+                        _177 = _127;
+                    }
+                    uint _226;
+                    uint _227;
+                    if (2u < _15)
+                    {
+                        uint _183 = (_67 * _15) + 2u;
+                        bool _184 = _183 < _13;
+                        uint _189;
+                        if (_184)
+                        {
+                            _189 = _183;
+                        }
+                        else
+                        {
+                            _189 = _13 - 1u;
+                        }
+                        uint _190 = _189 * _14;
+                        uint _203 = (2u * _60) & 31u;
+                        uint _225;
+                        if (_14 > 1u)
+                        {
+                            _225 = _176 | ((_184 ? uint((fast::min(fast::max(_5._m0[_190 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _203);
+                        }
+                        else
+                        {
+                            _225 = _176;
+                        }
+                        _226 = _225;
+                        _227 = _177 | ((_184 ? uint((fast::min(fast::max(_5._m0[_190], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _203);
+                    }
+                    else
+                    {
+                        _226 = _176;
+                        _227 = _177;
+                    }
+                    uint _276;
+                    uint _277;
+                    if (3u < _15)
+                    {
+                        uint _233 = (_67 * _15) + 3u;
+                        bool _234 = _233 < _13;
+                        uint _239;
+                        if (_234)
+                        {
+                            _239 = _233;
+                        }
+                        else
+                        {
+                            _239 = _13 - 1u;
+                        }
+                        uint _240 = _239 * _14;
+                        uint _253 = (3u * _60) & 31u;
+                        uint _275;
+                        if (_14 > 1u)
+                        {
+                            _275 = _226 | ((_234 ? uint((fast::min(fast::max(_5._m0[_240 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _253);
+                        }
+                        else
+                        {
+                            _275 = _226;
+                        }
+                        _276 = _275;
+                        _277 = _227 | ((_234 ? uint((fast::min(fast::max(_5._m0[_240], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _253);
+                    }
+                    else
+                    {
+                        _276 = _226;
+                        _277 = _227;
+                    }
+                    _6._m0[_67] = _277;
+                    if (_14 > 1u)
+                    {
+                        _7._m0[_67] = _276;
+                    }
+                    else
+                    {
+                    }
+                    _68 = _67 + _18;
+                }
+                else
+                {
+                    _68 = _43;
+                }
+                if (_72)
+                {
+                    _67 = _68;
+                    continue;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+        else
+        {
+            uint _336;
+            uint _337;
+            if (0u < _15)
+            {
+                uint _292 = gl_GlobalInvocationID.x * _15;
+                bool _294 = _292 < _13;
+                uint _299;
+                if (_294)
+                {
+                    _299 = _292;
+                }
+                else
+                {
+                    _299 = _13 - 1u;
+                }
+                uint _300 = _299 * _14;
+                uint _335;
+                if (_14 > 1u)
+                {
+                    _335 = _294 ? uint((fast::min(fast::max(_5._m0[_300 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u;
+                }
+                else
+                {
+                    _335 = 0u;
+                }
+                _336 = _335;
+                _337 = _294 ? uint((fast::min(fast::max(_5._m0[_300], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u;
+            }
+            else
+            {
+                _336 = 0u;
+                _337 = 0u;
+            }
+            uint _386;
+            uint _387;
+            if (1u < _15)
+            {
+                uint _343 = (gl_GlobalInvocationID.x * _15) + 1u;
+                bool _344 = _343 < _13;
+                uint _349;
+                if (_344)
+                {
+                    _349 = _343;
+                }
+                else
+                {
+                    _349 = _13 - 1u;
+                }
+                uint _350 = _349 * _14;
+                uint _363 = _60 & 31u;
+                uint _385;
+                if (_14 > 1u)
+                {
+                    _385 = _336 | ((_344 ? uint((fast::min(fast::max(_5._m0[_350 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _363);
+                }
+                else
+                {
+                    _385 = _336;
+                }
+                _386 = _385;
+                _387 = _337 | ((_344 ? uint((fast::min(fast::max(_5._m0[_350], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _363);
+            }
+            else
+            {
+                _386 = _336;
+                _387 = _337;
+            }
+            uint _436;
+            uint _437;
+            if (2u < _15)
+            {
+                uint _393 = (gl_GlobalInvocationID.x * _15) + 2u;
+                bool _394 = _393 < _13;
+                uint _399;
+                if (_394)
+                {
+                    _399 = _393;
+                }
+                else
+                {
+                    _399 = _13 - 1u;
+                }
+                uint _400 = _399 * _14;
+                uint _413 = (2u * _60) & 31u;
+                uint _435;
+                if (_14 > 1u)
+                {
+                    _435 = _386 | ((_394 ? uint((fast::min(fast::max(_5._m0[_400 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _413);
+                }
+                else
+                {
+                    _435 = _386;
+                }
+                _436 = _435;
+                _437 = _387 | ((_394 ? uint((fast::min(fast::max(_5._m0[_400], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _413);
+            }
+            else
+            {
+                _436 = _386;
+                _437 = _387;
+            }
+            uint _486;
+            uint _487;
+            if (3u < _15)
+            {
+                uint _443 = (gl_GlobalInvocationID.x * _15) + 3u;
+                bool _444 = _443 < _13;
+                uint _449;
+                if (_444)
+                {
+                    _449 = _443;
+                }
+                else
+                {
+                    _449 = _13 - 1u;
+                }
+                uint _450 = _449 * _14;
+                uint _463 = (3u * _60) & 31u;
+                uint _485;
+                if (_14 > 1u)
+                {
+                    _485 = _436 | ((_444 ? uint((fast::min(fast::max(_5._m0[_450 + 1u], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _463);
+                }
+                else
+                {
+                    _485 = _436;
+                }
+                _486 = _485;
+                _487 = _437 | ((_444 ? uint((fast::min(fast::max(_5._m0[_450], 0.0), 1.0) * _4._m0._m0) + 0.5) : 0u) << _463);
+            }
+            else
+            {
+                _486 = _436;
+                _487 = _437;
+            }
+            if (gl_GlobalInvocationID.x < _17)
+            {
+                _6._m0[gl_GlobalInvocationID.x] = _487;
+                if (_14 > 1u)
+                {
+                    _7._m0[gl_GlobalInvocationID.x] = _486;
+                }
+                else
+                {
+                }
+            }
+            else
+            {
+            }
+        }
+        break;
+    } while(false);
+}
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _15
+{
+    float _m0[1];
+};
+
+constant uint _30 = {};
+constant uint _10 = AVD_SPEC_0;
+constant uint _11 = AVD_SPEC_1;
+constant uint _12 = AVD_SPEC_2;
+
+struct _13
+{
+    uint _m0;
+    float _m1;
+};
+
+struct _16
+{
+    _13 _m0;
+};
+
 kernel void engine_io_ingest_f32(device _15& _4 [[buffer(0)]], device _15& _5 [[buffer(1)]], device _15& _6 [[buffer(2)]], constant _16& _3 [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
 {
     bool _47;
@@ -84,19 +515,19 @@ kernel void engine_io_ingest_f32(device _15& _4 [[buffer(0)]], device _15& _5 [[
     uint _42 = gl_GlobalInvocationID.x;
     for (;;)
     {
-        _47 = _42 < _11;
+        _47 = _42 < _10;
         if (_47)
         {
-            uint _54 = _3._m0._m0 + (_42 * _12);
+            uint _54 = _3._m0._m0 + (_42 * _11);
             _6._m0[_54] = _4._m0[_42] + _3._m0._m1;
-            if (_12 > 1u)
+            if (_11 > 1u)
             {
                 _6._m0[_54 + 1u] = _5._m0[_42] + _3._m0._m1;
             }
             else
             {
             }
-            _43 = _42 + _13;
+            _43 = _42 + _12;
         }
         else
         {
@@ -112,6 +543,167 @@ kernel void engine_io_ingest_f32(device _15& _4 [[buffer(0)]], device _15& _5 [[
             break;
         }
     }
+}
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct _17
+{
+    float _m0[1];
+};
+
+struct _19
+{
+    uint _m0[1];
+};
+
+constant uint _37 = {};
+constant uint _10 = AVD_SPEC_0;
+constant uint _11 = AVD_SPEC_1;
+constant uint _12 = AVD_SPEC_2;
+constant uint _13 = AVD_SPEC_3;
+constant uint _14 = AVD_SPEC_4;
+
+struct _15
+{
+    float _m0;
+    uint _m1;
+};
+
+struct _20
+{
+    _15 _m0;
+};
+
+kernel void engine_io_ingest_words(device _19& _4 [[buffer(0)]], device _19& _5 [[buffer(1)]], device _17& _6 [[buffer(2)]], constant _20& _3 [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    do
+    {
+        bool _49 = _12 == 0u;
+        if (_49)
+        {
+            break;
+        }
+        uint _53 = 32u / _12;
+        if (_14 == 0u)
+        {
+            bool _65;
+            uint _61;
+            bool _180;
+            uint _60 = gl_GlobalInvocationID.x;
+            for (;;)
+            {
+                _65 = _60 < _10;
+                if (_65)
+                {
+                    if (_49)
+                    {
+                        _180 = true;
+                        break;
+                    }
+                    uint _73 = _60 / _12;
+                    if (_49)
+                    {
+                        _180 = true;
+                        break;
+                    }
+                    uint _82 = (1u << (_53 & 31u)) - 1u;
+                    uint _85 = ((_60 % _12) * _53) & 31u;
+                    bool _88 = _11 > 1u;
+                    uint _97;
+                    if (_88)
+                    {
+                        _97 = (_5._m0[_73] >> _85) & _82;
+                    }
+                    else
+                    {
+                        _97 = 0u;
+                    }
+                    uint _101 = _3._m0._m1 + (_60 * _11);
+                    _6._m0[_101] = float((_4._m0[_73] >> _85) & _82) / _3._m0._m0;
+                    if (_88)
+                    {
+                        _6._m0[_101 + 1u] = float(_97) / _3._m0._m0;
+                    }
+                    else
+                    {
+                    }
+                    _61 = _60 + _13;
+                }
+                else
+                {
+                    _61 = _37;
+                }
+                if (_65)
+                {
+                    _60 = _61;
+                    continue;
+                }
+                else
+                {
+                    _180 = false;
+                    break;
+                }
+            }
+            if (_180)
+            {
+                break;
+            }
+        }
+        else
+        {
+            bool _117 = gl_GlobalInvocationID.x < _10;
+            uint _122;
+            if (_117)
+            {
+                _122 = gl_GlobalInvocationID.x;
+            }
+            else
+            {
+                _122 = _10 - 1u;
+            }
+            if (_49)
+            {
+                break;
+            }
+            uint _127 = _122 / _12;
+            if (_49)
+            {
+                break;
+            }
+            uint _136 = (1u << (_53 & 31u)) - 1u;
+            uint _139 = ((_122 % _12) * _53) & 31u;
+            bool _142 = _11 > 1u;
+            uint _151;
+            if (_142)
+            {
+                _151 = (_5._m0[_127] >> _139) & _136;
+            }
+            else
+            {
+                _151 = 0u;
+            }
+            if (_117)
+            {
+                uint _158 = _3._m0._m1 + (gl_GlobalInvocationID.x * _11);
+                _6._m0[_158] = float((_4._m0[_127] >> _139) & _136) / _3._m0._m0;
+                if (_142)
+                {
+                    _6._m0[_158 + 1u] = float(_151) / _3._m0._m0;
+                }
+                else
+                {
+                }
+            }
+            else
+            {
+            }
+        }
+        break;
+    } while(false);
 }
 
 #pragma clang diagnostic ignored "-Wunused-variable"

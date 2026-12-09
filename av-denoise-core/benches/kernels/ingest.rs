@@ -31,6 +31,13 @@ impl IngestFormat {
     }
 }
 
+/// The ingest cases every kernel bench times, as width, height, channels, row label and format.
+pub const INGEST_CASES: [(u32, u32, u32, &str, IngestFormat); 3] = [
+    (1920, 1080, 1, "luma", IngestFormat::U8),
+    (960, 540, 2, "chroma", IngestFormat::U16Ten),
+    (1920, 1080, 1, "luma", IngestFormat::F32),
+];
+
 #[derive(Clone)]
 pub struct IngestInput {
     planes: Vec<Handle>,

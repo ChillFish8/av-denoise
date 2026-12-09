@@ -17,6 +17,12 @@ pub mod engine_kernels {
     pub use crate::engine::kernels::*;
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod gpu_io {
+    pub use crate::engine::gpu_io::*;
+    pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions};
+}
+
 pub mod harness {
     pub use crate::nl4d::harness::*;
 }

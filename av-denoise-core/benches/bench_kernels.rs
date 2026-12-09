@@ -27,7 +27,7 @@ use kernels::distance::DistanceBench;
 use kernels::distance_pair::DistancePairBench;
 use kernels::distance_pair_ref::DistancePairRefBench;
 use kernels::distance_ref::DistanceRefBench;
-use kernels::egress::{EgressBench, EgressFormat};
+use kernels::egress::{EGRESS_CASES, EgressBench};
 use kernels::finish::FinishBench;
 use kernels::fused_window::{WindowBench, WindowKernel};
 use kernels::grain::{
@@ -41,7 +41,7 @@ use kernels::grain::{
 use kernels::grain_autocov::GrainAutocovBench;
 use kernels::horizontal_sum::HSumBench;
 use kernels::horizontal_sum_pair::HSumPairBench;
-use kernels::ingest::{IngestBench, IngestFormat};
+use kernels::ingest::{INGEST_CASES, IngestBench};
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
 use kernels::mc_block_match_fine::BlockMatchFineBench;
 use kernels::mc_chroma_map::{ChromaMapBench, ConfidenceMapBench};
@@ -94,12 +94,7 @@ fn run_all(backend: &str, client: Client) {
         });
     }
 
-    let ingest_cases = [
-        (1920, 1080, 1, "luma", IngestFormat::U8),
-        (960, 540, 2, "chroma", IngestFormat::U16Ten),
-        (1920, 1080, 1, "luma", IngestFormat::F32),
-    ];
-    for (width, height, channels, channel_name, format) in ingest_cases {
+    for (width, height, channels, channel_name, format) in INGEST_CASES {
         run(IngestBench {
             client: client.clone(),
             width,
@@ -110,12 +105,7 @@ fn run_all(backend: &str, client: Client) {
         });
     }
 
-    let egress_cases = [
-        (1920, 1080, 1, "luma", EgressFormat::U8),
-        (960, 540, 2, "chroma", EgressFormat::U16Ten),
-        (1920, 1080, 1, "luma", EgressFormat::F32),
-    ];
-    for (width, height, channels, channel_name, format) in egress_cases {
+    for (width, height, channels, channel_name, format) in EGRESS_CASES {
         run(EgressBench {
             client: client.clone(),
             width,

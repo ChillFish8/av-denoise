@@ -31,6 +31,13 @@ impl EgressFormat {
     }
 }
 
+/// The egress cases every kernel bench times, as width, height, channels, row label and format.
+pub const EGRESS_CASES: [(u32, u32, u32, &str, EgressFormat); 3] = [
+    (1920, 1080, 1, "luma", EgressFormat::U8),
+    (960, 540, 2, "chroma", EgressFormat::U16Ten),
+    (1920, 1080, 1, "luma", EgressFormat::F32),
+];
+
 #[derive(Clone)]
 pub struct EgressInput {
     frame: Handle,

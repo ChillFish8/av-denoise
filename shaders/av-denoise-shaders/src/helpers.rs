@@ -1,9 +1,4 @@
-#![expect(
-    dead_code,
-    unused_macros,
-    unused_imports,
-    reason = "no kernel uses every helper"
-)]
+#![expect(dead_code, reason = "no kernel uses every helper")]
 
 use spirv_std::arch::{
     IndexUnchecked,

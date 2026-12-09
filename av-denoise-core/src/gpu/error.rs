@@ -27,6 +27,8 @@ pub enum GpuError {
         bytes: u32,
         limit: u32,
     },
+    #[error("shader `{name}` takes one or two channels, got {channels}")]
+    ChannelCount { name: &'static str, channels: u32 },
     #[error("the device cannot time GPU work")]
     TimestampsUnsupported,
     #[error("cannot profile inside another profile on the same thread")]

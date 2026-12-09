@@ -7,7 +7,9 @@ mod error;
 mod launch;
 #[cfg(feature = "metal")]
 mod metal;
-mod shader_index;
+#[cfg(test)]
+pub(crate) mod parity;
+pub(crate) mod shader_index;
 mod shaders;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod timing;
@@ -22,3 +24,4 @@ pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptio
 pub use self::error::GpuError;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::launch::Launch;
+pub(crate) use self::shaders::KernelEntry;

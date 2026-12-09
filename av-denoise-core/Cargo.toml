@@ -84,6 +84,10 @@ name = "bench_kernels"
 harness = false
 
 [[bench]]
+name = "gpu_kernels"
+harness = false
+
+[[bench]]
 name = "motion"
 harness = false
 

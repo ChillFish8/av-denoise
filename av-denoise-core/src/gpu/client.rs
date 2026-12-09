@@ -182,6 +182,16 @@ impl GpuClient {
         }
     }
 
+    /// The GPU API the client drives.
+    pub fn api(&self) -> GpuApi {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(_) => GpuApi::Vulkan,
+            #[cfg(feature = "metal")]
+            Backend::Metal(_) => GpuApi::Metal,
+        }
+    }
+
     /// Copies `data` into a new buffer.
     pub fn upload<T: Pod>(&self, data: &[T]) -> Result<GpuBuffer, GpuError> {
         let bytes: &[u8] = bytemuck::cast_slice(data);

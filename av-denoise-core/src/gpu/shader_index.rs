@@ -25,6 +25,40 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     source_hash: 0xcd70685055ff5804,
 };
 
+pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
+    name: "egress_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "engine::io::egress_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/egress_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "engine_io_egress_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/egress_f32.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: 3,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xbbcfd00f8d6c1943,
+};
+
+pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
+    name: "egress_words",
+    #[cfg(feature = "vulkan")]
+    entry: "engine::io::egress_words",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/egress_words.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "engine_io_egress_words",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/egress_words.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: 3,
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0x31c07f74d3e8eddc,
+};
+
 pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     name: "helper_probe",
     #[cfg(feature = "vulkan")]
@@ -56,7 +90,31 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x885fc86078da1d25,
+    source_hash: 0xcbbf843f18d9fec5,
 };
 
-pub(crate) const ALL: &[&KernelEntry] = &[&COPY_WORDS, &HELPER_PROBE, &INGEST_F32];
+pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
+    name: "ingest_words",
+    #[cfg(feature = "vulkan")]
+    entry: "engine::io::ingest_words",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/ingest_words.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "engine_io_ingest_words",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/ingest_words.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: 3,
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0x78d3a9ef3ba43405,
+};
+
+pub(crate) const ALL: &[&KernelEntry] = &[
+    &COPY_WORDS,
+    &EGRESS_F32,
+    &EGRESS_WORDS,
+    &HELPER_PROBE,
+    &INGEST_F32,
+    &INGEST_WORDS,
+];
