@@ -32,7 +32,7 @@ fn assert_copy_words_runs(client: &GpuClient) {
         kernel: &COPY_WORDS,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[&source, &target],
+        bindings: &[source.whole(), target.whole()],
         groups: [1, 1, 1],
     };
     client.dispatch(&launch).unwrap();

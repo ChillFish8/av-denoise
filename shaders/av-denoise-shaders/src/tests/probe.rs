@@ -6,13 +6,19 @@ use crate::helpers::{
     atomic_add_relaxed_u32,
     clamp_fast,
     fma_f16,
+    fmax,
+    fmin,
     plane_shuffle_xor,
     plane_sum,
     read_unchecked,
+    sync_cube,
+    sync_plane,
     to_i32_fast,
     to_u32_fast,
+    unroll,
     write_unchecked,
 };
+use crate::sized::sized_entries;
 
 /// Writes `clamp_fast(input, 0.0, 1.0)` as f32 bits.
 pub const MODE_CLAMP_FAST: u32 = 0;
@@ -38,6 +44,22 @@ pub const MODE_ATOMIC_ADD: u32 = 6;
 /// Writes the lane index within the subgroup.
 pub const MODE_LANE: u32 = 7;
 
+/// Reads the input pair a thread falls in and writes its `fmax` on even threads and its `fmin` on
+/// odd ones, as f32 bits.
+pub const MODE_FMAX_FMIN: u32 = 8;
+
+/// Thread 0 writes the indices of a 25 step `unroll!`, then `I * 10 + J` for a nested 3 by 5 one.
+pub const MODE_UNROLL: u32 = 9;
+
+/// Writes shared memory, runs `sync_cube`, then writes the next thread's slot.
+pub const MODE_SYNC_CUBE: u32 = 10;
+
+/// Writes shared memory, runs `sync_plane`, then writes the slot of the lane found by xor-ing with 1.
+pub const MODE_SYNC_PLANE: u32 = 11;
+
+/// Threads in one workgroup of [helper_probe].
+const PROBE_THREADS: u32 = 256;
+
 /// Push constants for [helper_probe].
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -52,10 +74,12 @@ pub struct HelperProbeParams {
 #[spirv(compute(threads(256)))]
 pub fn helper_probe(
     #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(local_invocation_index)] local_index: u32,
     #[spirv(subgroup_local_invocation_id)] lane: u32,
     #[spirv(push_constant)] params: &HelperProbeParams,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] inputs: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] outputs: &mut [u32],
+    #[spirv(workgroup)] shared: &mut [u32; 256],
 ) {
     let index = global_id.x;
     if index >= params.count {
@@ -93,5 +117,68 @@ pub fn helper_probe(
         atomic_add_relaxed_u32(counter, 1);
     } else if mode == MODE_LANE {
         write_unchecked(outputs, index, lane);
+    } else if mode == MODE_FMAX_FMIN {
+        let pair_start = index & !1;
+        let left = read_unchecked(inputs, pair_start);
+        let right = read_unchecked(inputs, pair_start + 1);
+        let larger = fmax(left, right);
+        let smaller = fmin(left, right);
+
+        let result = if index == pair_start { larger } else { smaller };
+        write_unchecked(outputs, index, result.to_bits());
+    } else if mode == MODE_UNROLL {
+        if index == 0 {
+            probe_unroll(outputs);
+        }
+    } else if mode == MODE_SYNC_CUBE {
+        // SAFETY: `local_index` is below the workgroup size, which is the shared length.
+        unsafe { *shared.index_unchecked_mut(local_index as usize) = local_index };
+        sync_cube();
+
+        let neighbour = (local_index + 1) % PROBE_THREADS;
+        // SAFETY: `neighbour` wraps below the workgroup size.
+        let value = unsafe { *shared.index_unchecked(neighbour as usize) };
+        write_unchecked(outputs, index, value);
+    } else if mode == MODE_SYNC_PLANE {
+        // SAFETY: `local_index` is below the workgroup size, which is the shared length.
+        unsafe { *shared.index_unchecked_mut(local_index as usize) = lane };
+        sync_plane();
+
+        let neighbour = local_index ^ 1;
+        // SAFETY: flipping the low bit keeps an index below the even workgroup size.
+        let value = unsafe { *shared.index_unchecked(neighbour as usize) };
+        write_unchecked(outputs, index, value);
     }
 }
+
+/// Writes the outputs of [MODE_UNROLL] from constant indices only.
+#[inline(always)]
+fn probe_unroll(outputs: &mut [u32]) {
+    let mut steps = [0_u32; 25];
+    unroll!(I in 0..25 => {
+        steps[I as usize] = I;
+    });
+    unroll!(I in 0..25 => {
+        write_unchecked(outputs, I, steps[I as usize]);
+    });
+
+    unroll!(I in 0..3 => {
+        unroll!(J in 0..5 => {
+            write_unchecked(outputs, 25 + I * 5 + J, I * 10 + J);
+        });
+    });
+}
+
+/// Writes `SIZE` into the output slot of every thread in the workgroup.
+#[inline(always)]
+fn sized_probe<const SIZE: u32>(local_index: u32, outputs: &mut [u32]) {
+    write_unchecked(outputs, local_index, SIZE);
+}
+
+sized_entries!(
+    sized_probe(
+        #[spirv(local_invocation_index)] local_index: u32,
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outputs: &mut [u32],
+    ),
+    [(narrow, 64, 64), (tile, (8, 4), 32)],
+);

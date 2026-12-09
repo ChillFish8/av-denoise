@@ -1,6 +1,8 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod arena;
 #[cfg(feature = "vulkan")]
+mod bindings;
+#[cfg(feature = "vulkan")]
 mod device;
 #[cfg(feature = "vulkan")]
 mod dispatch;

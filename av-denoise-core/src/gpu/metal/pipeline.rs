@@ -49,6 +49,7 @@ pub(super) struct BoundPipeline<'a> {
 }
 
 /// A range of a buffer bound to one slot.
+#[derive(Clone, Copy)]
 pub(super) struct Binding<'a> {
     pub buffer: &'a Buffer,
     pub offset: u64,

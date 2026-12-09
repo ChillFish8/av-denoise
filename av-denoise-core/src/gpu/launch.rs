@@ -8,10 +8,68 @@ pub(crate) struct Launch<'a> {
     pub spec: &'a [u32],
     /// The push constant bytes.
     pub push: &'a [u8],
-    /// One buffer per binding, in binding order.
-    pub bindings: &'a [&'a GpuBuffer],
+    /// One buffer window per binding, in binding order.
+    pub bindings: &'a [BufferRange<'a>],
     /// Workgroups on each axis.
     pub groups: [u32; 3],
+}
+
+/// A window of a [GpuBuffer] bound to one kernel slot.
+///
+/// A window covering the whole buffer is always valid. Any other window needs an offset on the
+/// device's [storage offset alignment](crate::gpu::DeviceProperties::storage_offset_alignment), a
+/// non-zero size in whole 4-byte words, and an end inside the buffer.
+#[derive(Clone, Copy)]
+pub struct BufferRange<'a> {
+    pub buffer: &'a GpuBuffer,
+    /// The first byte of the window.
+    pub offset: u64,
+    /// The length of the window in bytes.
+    pub bytes: u64,
+}
+
+impl BufferRange<'_> {
+    /// Whether the window covers every byte of its buffer.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.offset == 0 && self.bytes == self.buffer.bytes()
+    }
+
+    /// Fails when the window is misaligned or does not fit inside its buffer.
+    pub(crate) fn check(&self, alignment: u64) -> Result<(), GpuError> {
+        if self.is_whole() {
+            return Ok(());
+        }
+
+        if !self.offset.is_multiple_of(alignment) {
+            return Err(GpuError::BindingAlignment {
+                offset: self.offset,
+                alignment,
+            });
+        }
+
+        let size = self.buffer.bytes();
+        let end = self.offset.checked_add(self.bytes);
+        let inside = end.is_some_and(|end| end <= size);
+        let whole_words = self.bytes > 0 && self.bytes.is_multiple_of(4);
+        if inside && whole_words {
+            return Ok(());
+        }
+
+        Err(GpuError::BindingRange {
+            offset: self.offset,
+            bytes: self.bytes,
+            size,
+        })
+    }
+}
+
+/// A window of one backend buffer, bound to one kernel slot.
+pub(crate) struct BoundRange<'a, B> {
+    pub buffer: &'a B,
+    pub offset: u64,
+    pub bytes: u64,
+    /// Whether the window covers the whole buffer, which binds it as one.
+    pub whole: bool,
 }
 
 /// Fails when a kernel's push constants do not fit the device's push constant space.

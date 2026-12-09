@@ -9,6 +9,7 @@ use wgpu_hal::{CommandEncoder as _, Device as _, PassTimestampWrites, Queue as _
 use wgpu_types::{QuerySetDescriptor, QueryType};
 
 use super::memory::MetalMemory;
+use super::pipeline::Binding;
 use super::{Core, MetalBackend, backend_error, lock};
 use crate::gpu::GpuError;
 use crate::gpu::shader_index::COPY_WORDS;
@@ -237,8 +238,13 @@ impl Core {
         };
         let push = [0_u32, COPY_WORDS.workgroup[0]];
         let push_bytes = bytemuck::cast_slice(&push);
-        let buffers = [&set.resolved, &set.resolved];
+        let resolved = Binding {
+            buffer: &set.resolved.hal,
+            offset: 0,
+            bytes: set.resolved.length,
+        };
+        let bindings = [resolved, resolved];
 
-        self.dispatch(&COPY_WORDS, &[], push_bytes, &buffers, [1, 1, 1], Some(stamp))
+        self.dispatch(&COPY_WORDS, &[], push_bytes, &bindings, [1, 1, 1], Some(stamp))
     }
 }

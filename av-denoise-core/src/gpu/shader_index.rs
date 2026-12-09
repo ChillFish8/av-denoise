@@ -56,7 +56,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 4,
     workgroup: [256, 1, 1],
-    source_hash: 0x31c07f74d3e8eddc,
+    source_hash: 0x0e38f92e98b62a45,
 };
 
 pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
@@ -73,7 +73,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: 2,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0xf60e689a632d9295,
+    source_hash: 0x78a648d064019555,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -107,7 +107,41 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     bindings: 3,
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x78d3a9ef3ba43405,
+    source_hash: 0x502804de3d98b066,
+};
+
+pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
+    name: "sized_probe_narrow",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::sized_probe_narrow",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/sized_probe_narrow.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_sized_probe_narrow",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/sized_probe_narrow.msl.zst"),
+    spec_ids: &[],
+    bindings: 1,
+    push_bytes: 0,
+    workgroup: [64, 1, 1],
+    source_hash: 0x1d3d78ebef8c10c2,
+};
+
+pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
+    name: "sized_probe_tile",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::sized_probe_tile",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/sized_probe_tile.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_sized_probe_tile",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/sized_probe_tile.msl.zst"),
+    spec_ids: &[],
+    bindings: 1,
+    push_bytes: 0,
+    workgroup: [8, 4, 1],
+    source_hash: 0x0bca5ffae8653bb3,
 };
 
 pub(crate) const ALL: &[&KernelEntry] = &[
@@ -117,4 +151,6 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &HELPER_PROBE,
     &INGEST_F32,
     &INGEST_WORDS,
+    &SIZED_PROBE_NARROW,
+    &SIZED_PROBE_TILE,
 ];

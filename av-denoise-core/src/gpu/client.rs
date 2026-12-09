@@ -9,7 +9,7 @@ use crate::bench_api::Device;
 use crate::gpu::metal::{MetalBackend, MetalBuffer};
 #[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
-use crate::gpu::{GpuError, Launch};
+use crate::gpu::{BoundRange, BufferRange, GpuError, Launch};
 
 /// The next [GpuBuffer::id] to hand out, across every client.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -29,6 +29,8 @@ pub struct DeviceProperties {
     pub max_workgroups: [u32; 3],
     /// Whether the device has memory that is both device-local and host-visible.
     pub host_mapped_device_memory: bool,
+    /// The byte multiple every ranged binding's offset must be, never below 4.
+    pub storage_offset_alignment: u64,
 }
 
 /// The GPU APIs this build can drive, most preferred first.
@@ -284,7 +286,8 @@ impl GpuClient {
     /// Queues one dispatch of `launch.kernel`.
     ///
     /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
-    /// the kernel takes, or when a group count passes the device limit.
+    /// the kernel takes, when a binding window is misaligned or out of bounds, or when a group
+    /// count passes the device limit.
     pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
         if launch.spec.len() != kernel.spec_ids.len() {
@@ -311,6 +314,11 @@ impl GpuClient {
             }
         }
 
+        let alignment = self.properties().storage_offset_alignment;
+        for binding in launch.bindings {
+            binding.check(alignment)?;
+        }
+
         let max_groups = self.properties().max_workgroups;
         let over_limit = launch
             .groups
@@ -328,8 +336,13 @@ impl GpuClient {
             Backend::Vulkan(vulkan) => {
                 let mut buffers = Vec::with_capacity(launch.bindings.len());
                 for binding in launch.bindings {
-                    let memory = binding.memory.vulkan()?;
-                    buffers.push(memory);
+                    let memory = binding.buffer.memory.vulkan()?;
+                    buffers.push(BoundRange {
+                        buffer: memory,
+                        offset: binding.offset,
+                        bytes: binding.bytes,
+                        whole: binding.is_whole(),
+                    });
                 }
 
                 vulkan.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
@@ -338,8 +351,13 @@ impl GpuClient {
             Backend::Metal(metal) => {
                 let mut buffers = Vec::with_capacity(launch.bindings.len());
                 for binding in launch.bindings {
-                    let memory = binding.memory.metal()?;
-                    buffers.push(memory);
+                    let memory = binding.buffer.memory.metal()?;
+                    buffers.push(BoundRange {
+                        buffer: memory,
+                        offset: binding.offset,
+                        bytes: binding.bytes,
+                        whole: binding.is_whole(),
+                    });
                 }
 
                 metal.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
@@ -416,6 +434,21 @@ impl GpuBuffer {
             #[cfg(feature = "metal")]
             BufferMemory::Metal(memory) => memory.bytes(),
         }
+    }
+
+    /// The window of `bytes` starting `offset` bytes in, for binding to one kernel slot.
+    pub fn range(&self, offset: u64, bytes: u64) -> BufferRange<'_> {
+        BufferRange {
+            buffer: self,
+            offset,
+            bytes,
+        }
+    }
+
+    /// The window covering every byte of the buffer.
+    pub fn whole(&self) -> BufferRange<'_> {
+        let bytes = self.bytes();
+        self.range(0, bytes)
     }
 
     /// Whether another clone of this buffer is alive.

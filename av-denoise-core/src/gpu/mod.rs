@@ -23,5 +23,7 @@ mod tests;
 pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
 pub use self::error::GpuError;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::launch::Launch;
+pub use self::launch::BufferRange;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::launch::{BoundRange, Launch};
 pub(crate) use self::shaders::KernelEntry;

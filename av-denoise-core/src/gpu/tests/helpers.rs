@@ -1,8 +1,11 @@
+use std::collections::{BTreeSet, HashMap};
+
 use half::f16;
 
 use super::kernels::BLOCK_1D;
-use crate::gpu::shader_index::HELPER_PROBE;
-use crate::gpu::{GpuClient, Launch};
+use crate::gpu::shader_index::{HELPER_PROBE, SIZED_PROBE_NARROW, SIZED_PROBE_TILE};
+use crate::gpu::shaders::spirv_words;
+use crate::gpu::{GpuClient, KernelEntry, Launch};
 use crate::testing::test_gpu_client;
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.
@@ -14,6 +17,22 @@ const MODE_PLANE_SUM: u32 = 4;
 const MODE_PLANE_SHUFFLE_XOR: u32 = 5;
 const MODE_ATOMIC_ADD: u32 = 6;
 const MODE_LANE: u32 = 7;
+const MODE_FMAX_FMIN: u32 = 8;
+const MODE_UNROLL: u32 = 9;
+const MODE_SYNC_CUBE: u32 = 10;
+const MODE_SYNC_PLANE: u32 = 11;
+
+/// Outputs of [MODE_UNROLL], 25 flat steps then a nested 3 by 5 grid.
+const UNROLL_OUTPUTS: u32 = 25 + 3 * 5;
+
+const OP_CONSTANT: u32 = 43;
+const OP_CONTROL_BARRIER: u32 = 224;
+
+/// `OpControlBarrier` operands for a workgroup barrier on workgroup memory with acquire-release.
+const WORKGROUP_BARRIER: [u32; 3] = [2, 2, 0x108];
+
+/// `OpControlBarrier` operands for a subgroup barrier on workgroup memory with acquire-release.
+const SUBGROUP_BARRIER: [u32; 3] = [3, 3, 0x108];
 
 /// Runs the probe in `mode` on `count` threads and returns its zero-initialised outputs.
 fn run_probe(client: &GpuClient, mode: u32, inputs: &[f32], count: u32) -> Vec<u32> {
@@ -27,7 +46,7 @@ fn run_probe(client: &GpuClient, mode: u32, inputs: &[f32], count: u32) -> Vec<u
         kernel: &HELPER_PROBE,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[&input_buffer, &output_buffer],
+        bindings: &[input_buffer.whole(), output_buffer.whole()],
         groups: [count.div_ceil(BLOCK_1D), 1, 1],
     };
     client.dispatch(&launch).unwrap();
@@ -42,6 +61,48 @@ fn probe_lanes(client: &GpuClient) -> Vec<u32> {
 
 fn as_f32(bits: &[u32]) -> Vec<f32> {
     bits.iter().map(|bits| f32::from_bits(*bits)).collect()
+}
+
+/// Runs one workgroup of a `sized_probe` entry over 128 zeroed outputs.
+fn run_sized_probe(client: &GpuClient, kernel: &'static KernelEntry) -> Vec<u32> {
+    let zeros = vec![0_u32; 128];
+    let output_buffer = client.upload(&zeros).unwrap();
+
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: &[],
+        bindings: &[output_buffer.whole()],
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch).unwrap();
+
+    client.read::<u32>(&output_buffer).unwrap()
+}
+
+/// The resolved operands of every `OpControlBarrier` in a SPIR-V module.
+fn control_barriers(words: &[u32]) -> BTreeSet<[u32; 3]> {
+    let mut constants = HashMap::new();
+    let mut barrier_ids = Vec::new();
+
+    let mut position = 5;
+    while position < words.len() {
+        let word_count = (words[position] >> 16) as usize;
+        let opcode = words[position] & 0xffff;
+        let operands = &words[position + 1..position + word_count];
+        if opcode == OP_CONSTANT {
+            constants.insert(operands[1], operands[2]);
+        } else if opcode == OP_CONTROL_BARRIER {
+            barrier_ids.push([operands[0], operands[1], operands[2]]);
+        }
+
+        position += word_count;
+    }
+
+    barrier_ids
+        .iter()
+        .map(|ids| ids.map(|id| constants[&id]))
+        .collect()
 }
 
 #[test]
@@ -119,10 +180,95 @@ fn plane_shuffle_xor_swaps_neighbours() {
 }
 
 #[test]
-fn atomic_add_relaxed_counts_every_thread() {
+fn atomic_add_relaxed_counts_every_lane() {
     let client = test_gpu_client();
 
     let outputs = run_probe(&client, MODE_ATOMIC_ADD, &[], BLOCK_1D);
 
     assert_eq!(outputs[0], BLOCK_1D);
+}
+
+#[test]
+fn fmax_and_fmin_match_glsl_on_finite_inputs() {
+    let client = test_gpu_client();
+    let pairs = [
+        (1.0, 2.0),
+        (-3.0, -1.0),
+        (5.0, 5.0),
+        (-0.5, 0.25),
+        (1.0e30, -1.0e30),
+        (f32::MIN_POSITIVE, 0.0),
+    ];
+    let inputs: Vec<f32> = pairs.iter().flat_map(|(left, right)| [*left, *right]).collect();
+
+    let outputs = run_probe(&client, MODE_FMAX_FMIN, &inputs, inputs.len() as u32);
+    let results = as_f32(&outputs);
+
+    let expected: Vec<f32> = pairs
+        .iter()
+        .flat_map(|(left, right)| [left.max(*right), left.min(*right)])
+        .collect();
+    assert_eq!(results, expected);
+}
+
+#[test]
+fn unroll_covers_ranges_up_to_25() {
+    let client = test_gpu_client();
+
+    let outputs = run_probe(&client, MODE_UNROLL, &[], UNROLL_OUTPUTS);
+
+    let mut expected: Vec<u32> = (0..25).collect();
+    for outer in 0..3 {
+        for inner in 0..5 {
+            expected.push(outer * 10 + inner);
+        }
+    }
+    assert_eq!(outputs, expected);
+}
+
+#[test]
+fn sync_cube_orders_shared_writes() {
+    let client = test_gpu_client();
+
+    let outputs = run_probe(&client, MODE_SYNC_CUBE, &[], BLOCK_1D);
+
+    let expected: Vec<u32> = (0..BLOCK_1D).map(|index| (index + 1) % BLOCK_1D).collect();
+    assert_eq!(outputs, expected);
+}
+
+#[test]
+fn sync_plane_orders_shared_writes_within_a_subgroup() {
+    let client = test_gpu_client();
+    let lanes = probe_lanes(&client);
+
+    let outputs = run_probe(&client, MODE_SYNC_PLANE, &[], BLOCK_1D);
+
+    let expected: Vec<u32> = lanes.iter().map(|lane| lane ^ 1).collect();
+    assert_eq!(outputs, expected);
+}
+
+#[test]
+fn barriers_encode_cubecl_scopes_and_semantics() {
+    let words = spirv_words(&HELPER_PROBE).unwrap();
+
+    let barriers = control_barriers(&words);
+
+    let expected = BTreeSet::from([WORKGROUP_BARRIER, SUBGROUP_BARRIER]);
+    assert_eq!(barriers, expected);
+}
+
+#[test]
+fn sized_entries_emit_one_workgroup_size_per_row() {
+    let client = test_gpu_client();
+
+    let narrow = run_sized_probe(&client, &SIZED_PROBE_NARROW);
+    let tile = run_sized_probe(&client, &SIZED_PROBE_TILE);
+
+    assert_eq!(SIZED_PROBE_NARROW.workgroup, [64, 1, 1]);
+    assert_eq!(SIZED_PROBE_TILE.workgroup, [8, 4, 1]);
+    for (outputs, size) in [(narrow, 64), (tile, 32)] {
+        let written = outputs.iter().filter(|value| **value == size).count();
+        assert_eq!(written, size as usize);
+        assert!(outputs[size as usize..].iter().all(|value| *value == 0));
+    }
 }

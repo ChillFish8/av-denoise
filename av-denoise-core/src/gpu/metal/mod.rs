@@ -31,7 +31,7 @@ use self::readback::Readback;
 use self::timestamps::{StampWrite, Timestamps};
 use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{BoundRange, DeviceProperties, GpuError, OpenOptions, Placement};
 
 /// Commands recorded before the open command buffer is submitted.
 const COMMANDS_PER_BATCH: u32 = 256;
@@ -331,16 +331,23 @@ impl MetalBackend {
         kernel: &'static KernelEntry,
         spec: &[u32],
         push: &[u8],
-        buffers: &[&MetalBuffer],
+        buffers: &[BoundRange<'_, MetalBuffer>],
         groups: [u32; 3],
     ) -> Result<(), GpuError> {
-        let mut memories = Vec::with_capacity(buffers.len());
-        for buffer in buffers {
-            self.check_owned(buffer)?;
-            memories.push(&*buffer.memory);
+        let mut bindings = Vec::with_capacity(buffers.len());
+        for bound in buffers {
+            self.check_owned(bound.buffer)?;
+
+            let memory = &*bound.buffer.memory;
+            let bytes = if bound.whole { memory.length } else { bound.bytes };
+            bindings.push(Binding {
+                buffer: &memory.hal,
+                offset: bound.offset,
+                bytes,
+            });
         }
 
-        self.core.dispatch(kernel, spec, push, &memories, groups, None)
+        self.core.dispatch(kernel, spec, push, &bindings, groups, None)
     }
 
     /// Pipelines built since the client opened.
@@ -371,16 +378,17 @@ impl MetalBackend {
 }
 
 impl Core {
-    /// Records one dispatch of `kernel` with `buffers` bound in binding order.
+    /// Records one dispatch of `kernel` with `bindings` bound in binding order.
     ///
-    /// `stamp` names the timestamps the dispatch's pass writes, and whether the pass waits on the
-    /// GPU for everything recorded before it.
+    /// The push constants bind after the last of `bindings`. `stamp` names the timestamps the
+    /// dispatch's pass writes, and whether the pass waits on the GPU for everything recorded before
+    /// it.
     fn dispatch(
         &self,
         kernel: &'static KernelEntry,
         spec: &[u32],
         push: &[u8],
-        buffers: &[&MetalMemory],
+        bindings: &[Binding<'_>],
         groups: [u32; 3],
         stamp: Option<StampWrite<'_>>,
     ) -> Result<(), GpuError> {
@@ -394,15 +402,7 @@ impl Core {
 
             let page = self.push_page(&mut state, push)?;
 
-            let mut bindings = Vec::with_capacity(buffers.len() + 1);
-            for memory in buffers {
-                bindings.push(Binding {
-                    buffer: &memory.hal,
-                    offset: 0,
-                    bytes: memory.length,
-                });
-            }
-
+            let mut bindings = bindings.to_vec();
             if let Some((page, offset)) = &page {
                 bindings.push(Binding {
                     buffer: &page.memory.hal,

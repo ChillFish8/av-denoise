@@ -13,6 +13,9 @@ use crate::gpu::{DeviceProperties, GpuError};
 /// The optional features the backend turns on when the device has them.
 const WANTED_FEATURES: [Features; 2] = [Features::SHADER_F16, Features::TIMESTAMP_QUERY];
 
+/// The byte multiple Metal needs for a compute buffer's binding offset.
+const COMPUTE_BUFFER_OFFSET_ALIGNMENT: u64 = 4;
+
 /// A Metal device opened through wgpu-hal, with its one queue.
 pub(super) struct MetalDevice {
     pub device: wgpu_hal::metal::Device,
@@ -70,6 +73,7 @@ impl MetalDevice {
             supports_f16: features.contains(Features::SHADER_F16),
             max_workgroups: [max_groups; 3],
             host_mapped_device_memory: true,
+            storage_offset_alignment: COMPUTE_BUFFER_OFFSET_ALIGNMENT,
         };
 
         Ok(MetalDevice {

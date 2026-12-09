@@ -57,7 +57,7 @@ fn run_ingest_f32(client: &GpuClient, pixels: u32, channels: u32) -> (Vec<f32>, 
         kernel: &INGEST_F32,
         spec: &spec,
         push: &push,
-        bindings: &[&plane_0_buffer, &plane_1_buffer, &ring],
+        bindings: &[plane_0_buffer.whole(), plane_1_buffer.whole(), ring.whole()],
         groups: [groups, 1, 1],
     };
     client.dispatch(&launch).unwrap();
@@ -126,7 +126,7 @@ fn dispatch_rejects_wrong_binding_count() {
         kernel: &COPY_WORDS,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[&source],
+        bindings: &[source.whole()],
         groups: [1, 1, 1],
     };
     let error = client.dispatch(&launch).unwrap_err();
@@ -153,7 +153,7 @@ fn dispatch_rejects_wrong_push_size() {
         kernel: &COPY_WORDS,
         spec: &[],
         push: &[0; 4],
-        bindings: &[&source, &target],
+        bindings: &[source.whole(), target.whole()],
         groups: [1, 1, 1],
     };
     let error = client.dispatch(&launch).unwrap_err();
@@ -179,7 +179,7 @@ fn dispatch_rejects_wrong_spec_count() {
         kernel: &INGEST_F32,
         spec: &[16, 1],
         push: &[0; 8],
-        bindings: &[&plane, &plane, &ring],
+        bindings: &[plane.whole(), plane.whole(), ring.whole()],
         groups: [1, 1, 1],
     };
     let error = client.dispatch(&launch).unwrap_err();
@@ -213,7 +213,7 @@ fn dispatch_rejects_groups_past_the_device_limit() {
         kernel: &COPY_WORDS,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[&source, &target],
+        bindings: &[source.whole(), target.whole()],
         groups,
     };
     let dispatched = client.dispatch(&launch);

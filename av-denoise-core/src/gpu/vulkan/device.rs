@@ -319,6 +319,7 @@ impl Support {
             .memory_types_as_slice()
             .iter()
             .any(|memory_type| memory_type.property_flags.contains(host_mapped));
+        let storage_offset_alignment = self.properties.limits.min_storage_buffer_offset_alignment;
 
         DeviceProperties {
             name: self.name.clone(),
@@ -329,6 +330,7 @@ impl Support {
             supports_f16: self.shader_float16,
             max_workgroups: self.properties.limits.max_compute_work_group_count,
             host_mapped_device_memory,
+            storage_offset_alignment: storage_offset_alignment.max(4),
         }
     }
 }

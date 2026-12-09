@@ -9,18 +9,41 @@ use spirv_std::arch::{
     subgroup_shuffle_up,
     subgroup_shuffle_xor,
 };
-use spirv_std::memory::Scope;
+use spirv_std::memory::{Scope, Semantics};
 
-/// Repeats `$body` once per index with `$i` bound as a `const`, so every array index is constant.
+/// Repeats `$body` once per index of a literal range, with `$i` bound as a `u32` `const`.
+///
+/// Every index is a constant, so arrays indexed by `$i` never need a dynamic index. Calls nest.
 macro_rules! unroll {
-    ($i:ident in 0..2 => $body:block) => { unroll!(@ $i [0 1] $body) };
-    ($i:ident in 0..3 => $body:block) => { unroll!(@ $i [0 1 2] $body) };
-    ($i:ident in 0..4 => $body:block) => { unroll!(@ $i [0 1 2 3] $body) };
-    ($i:ident in 0..8 => $body:block) => { unroll!(@ $i [0 1 2 3 4 5 6 7] $body) };
-    (@ $i:ident [$($n:literal)*] $body:block) => { $( { const $i: u32 = $n; $body } )* };
+    ($i:ident in $start:literal..$end:literal => $body:block) => {
+        ::seq_macro::seq!(UNROLL_INDEX in $start..$end {
+            {
+                const $i: u32 = UNROLL_INDEX;
+                $body
+            }
+        });
+    };
 }
 
 pub(crate) use unroll;
+
+/// The semantics of every barrier helper, acquire-release on workgroup memory.
+const BARRIER_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semantics::ACQUIRE_RELEASE.bits();
+
+/// Waits for every thread of the workgroup and makes their shared memory writes visible.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn sync_cube() {
+    spirv_std::arch::workgroup_memory_barrier_with_group_sync();
+}
+
+/// Waits for every thread of the subgroup and makes their shared memory writes visible.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn sync_plane() {
+    const SUBGROUP: u32 = Scope::Subgroup as u32;
+    spirv_std::arch::control_barrier::<SUBGROUP, SUBGROUP, BARRIER_SEMANTICS>();
+}
 
 /// Clamps `value` between `low` and `high` with a max then a min.
 ///
@@ -28,8 +51,22 @@ pub(crate) use unroll;
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 pub(crate) fn clamp_fast(value: f32, low: f32, high: f32) -> f32 {
-    let raised = glsl_binary::<GLSL_FMAX>(value, low);
-    glsl_binary::<GLSL_FMIN>(raised, high)
+    let raised = fmax(value, low);
+    fmin(raised, high)
+}
+
+/// The larger of `a` and `b`, as `GLSL.std.450` `FMax`. A NaN input gives an undefined result.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fmax(a: f32, b: f32) -> f32 {
+    glsl_binary::<GLSL_FMAX>(a, b)
+}
+
+/// The smaller of `a` and `b`, as `GLSL.std.450` `FMin`. A NaN input gives an undefined result.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fmin(a: f32, b: f32) -> f32 {
+    glsl_binary::<GLSL_FMIN>(a, b)
 }
 
 /// `GLSL.std.450` instruction number for `FMin`.

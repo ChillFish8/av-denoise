@@ -71,7 +71,7 @@ pub fn ingest(
     let (groups, total_threads) = grid(target.pixels);
     let plane_0 = plane_or(planes, 0, placeholder);
     let plane_1 = plane_or(planes, 1, placeholder);
-    let bindings = [plane_0, plane_1, target.ring];
+    let bindings = [plane_0.whole(), plane_1.whole(), target.ring.whole()];
 
     match format {
         SampleFormat::F32 => {
@@ -132,7 +132,7 @@ pub fn egress(
 
     let plane_0 = plane_or(planes, 0, placeholder);
     let plane_1 = plane_or(planes, 1, placeholder);
-    let bindings = [source.frame, plane_0, plane_1];
+    let bindings = [source.frame.whole(), plane_0.whole(), plane_1.whole()];
 
     match format {
         SampleFormat::F32 => {
@@ -189,7 +189,7 @@ pub fn copy(
         kernel: &COPY_WORDS,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[source, destination],
+        bindings: &[source.whole(), destination.whole()],
         groups: [groups, 1, 1],
     };
     client.dispatch(&launch)

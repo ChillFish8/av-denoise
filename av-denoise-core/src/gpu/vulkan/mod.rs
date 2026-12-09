@@ -37,7 +37,7 @@ pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{Ring, Slot, record_copy, record_host_read_barrier};
 use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{BoundRange, DeviceProperties, GpuError, OpenOptions, Placement};
 
 /// The Vulkan side of a [GpuClient](crate::gpu::GpuClient).
 pub(crate) struct VulkanBackend {
@@ -251,19 +251,26 @@ impl VulkanBackend {
 
     /// Queues one dispatch of `kernel` with `buffers` bound in binding order.
     ///
-    /// The caller has checked the spec, push and binding counts against the kernel.
+    /// The caller has checked the spec, push and binding counts against the kernel, and every
+    /// binding window against its buffer.
     pub(crate) fn dispatch(
         &self,
         kernel: &'static KernelEntry,
         spec: &[u32],
         push: &[u8],
-        buffers: &[&VulkanBuffer],
+        buffers: &[BoundRange<'_, VulkanBuffer>],
         groups: [u32; 3],
     ) -> Result<(), GpuError> {
-        let mut handles = Vec::with_capacity(buffers.len());
-        for buffer in buffers {
-            self.check_owned(buffer)?;
-            handles.push(buffer.buffer);
+        let mut infos = Vec::with_capacity(buffers.len());
+        for bound in buffers {
+            self.check_owned(bound.buffer)?;
+
+            let range = if bound.whole { vk::WHOLE_SIZE } else { bound.bytes };
+            infos.push(vk::DescriptorBufferInfo {
+                buffer: bound.buffer.buffer,
+                offset: bound.offset,
+                range,
+            });
         }
 
         let device = &self.core.device;
@@ -272,7 +279,7 @@ impl VulkanBackend {
         let mut state = lock(&self.core.state);
         self.core
             .record(&mut state, QueueRole::Compute, |command_buffer| {
-                record_dispatch(device, command_buffer, pipeline, &handles, push, groups);
+                record_dispatch(device, command_buffer, pipeline, &infos, push, groups);
             })?;
 
         Ok(())

@@ -19,7 +19,7 @@ pub(super) fn dispatch_copy_words(
         kernel: &COPY_WORDS,
         spec: &[],
         push: bytemuck::cast_slice(&push),
-        bindings: &[source, target],
+        bindings: &[source.whole(), target.whole()],
         groups: [groups, 1, 1],
     };
     client.dispatch(&launch)

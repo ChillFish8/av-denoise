@@ -273,23 +273,15 @@ fn create_pipeline_layout(
     created.map_err(|error| backend_error("create a pipeline layout", error))
 }
 
-/// Records one dispatch of `pipeline` with `buffers` bound in order and `push` as push constants.
+/// Records one dispatch of `pipeline` with `buffer_infos` bound in order and `push` as push constants.
 pub(super) fn record_dispatch(
     device: &VulkanDevice,
     command_buffer: vk::CommandBuffer,
     pipeline: BoundPipeline,
-    buffers: &[vk::Buffer],
+    buffer_infos: &[vk::DescriptorBufferInfo],
     push: &[u8],
     groups: [u32; 3],
 ) {
-    let buffer_infos: Vec<vk::DescriptorBufferInfo> = buffers
-        .iter()
-        .map(|buffer| vk::DescriptorBufferInfo {
-            buffer: *buffer,
-            offset: 0,
-            range: vk::WHOLE_SIZE,
-        })
-        .collect();
     let writes: Vec<vk::WriteDescriptorSet> = buffer_infos
         .iter()
         .enumerate()
