@@ -232,7 +232,7 @@ fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> 
     let mut energy = 0.0f32;
     for sample in samples {
         let deviation = sample - mean;
-        energy += deviation * deviation;
+        energy = deviation.mul_add(deviation, energy);
     }
 
     let noise_energy = (v * block_pixels).max(MIN_NOISE_ENERGY);
@@ -245,6 +245,8 @@ fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> 
 }
 
 /// The SSD between `samples` and the `neighbour` block at `origin` moved by `vector`.
+///
+/// Each square fuses onto the sum in row order with one rounding, as the shaders' Fma does.
 fn candidate_ssd(
     neighbour: &Plane,
     samples: &[f32],
@@ -260,7 +262,7 @@ fn candidate_ssd(
             let moved = neighbour.at(moved_x, moved_y);
             let index = (pixel_y * block as i32 + pixel_x) as usize;
             let difference = moved - samples[index];
-            ssd += difference * difference;
+            ssd = difference.mul_add(difference, ssd);
         }
     }
 
@@ -991,7 +993,7 @@ pub(crate) fn host_quick_noise(
                         let moved_y = origin_y + candidate_y + pixel_y;
                         let moved = neighbour.at(moved_x, moved_y);
                         let difference = moved - reference;
-                        ssd += difference * difference;
+                        ssd = difference.mul_add(difference, ssd);
                     }
                 }
 

@@ -2,7 +2,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use crate::gpu::parity::{
-    assert_field_parity,
+    FieldBound,
+    assert_fma_field_parity,
     assert_sum_parity,
     cubecl_client,
     is_bit_exact,
@@ -54,6 +55,17 @@ use crate::tune::tests::fixtures::{hashed_unit, upload};
 
 /// The workgroup size of the grain stats' scope and finish in the twins.
 const STATS_THREADS: u32 = 1024;
+
+/// How far a recalculated cost may stray from CubeCL's, about four times the largest gap seen.
+const RECALC_COST_BOUND: [FieldBound; 1] = [FieldBound::relative(6.0e-7)];
+
+/// How far a sub-pixel offset word may stray from CubeCL's.
+///
+/// Offsets sit near zero, so the floor is a millionth of a pixel.
+const SUBPIXEL_OFFSET_BOUND: FieldBound = FieldBound::with_floor(1.0e-6, 1.0e-6);
+
+/// The bounds of both words of a sub-pixel offset.
+const SUBPIXEL_OFFSET_BOUNDS: [FieldBound; 2] = [SUBPIXEL_OFFSET_BOUND; 2];
 
 /// The model of the camera within the uploaded models, after the junk camera.
 const CAMERA_INDEX: u32 = 1;
@@ -655,11 +667,11 @@ fn rust_gpu_fine(client: &GpuClient, inputs: &FineParityInputs, kernel: FineKern
     ring.read_slice(client, blocks)
 }
 
-/// Compares the costs bit for bit where kernels are bit-exact, and elsewhere only the blocks
-/// whose vectors agree.
+/// Compares every cost within [RECALC_COST_BOUND] on Vulkan, and elsewhere only the blocks whose
+/// vectors agree.
 fn assert_costs_parity(api: GpuApi, label: &str, expected: &FineOutputs, got: &FineOutputs) {
     if is_bit_exact(api) {
-        assert_sum_parity(api, label, &expected.costs, &got.costs);
+        assert_fma_field_parity(api, label, &expected.costs, &got.costs, &RECALC_COST_BOUND);
         return;
     }
 
@@ -778,7 +790,13 @@ fn subpixel_matches_cubecl() {
         let got = rust_gpu_fine(&gpu, &inputs, FineKernel::Subpixel);
 
         let label = format!("{width}x{height} sub-pixel offsets");
-        assert_field_parity(api, &label, &expected.offsets, &got.offsets, 2);
+        assert_fma_field_parity(
+            api,
+            &label,
+            &expected.offsets,
+            &got.offsets,
+            &SUBPIXEL_OFFSET_BOUNDS,
+        );
     }
 
     assert!(narrow > 0, "no block took the narrow window");

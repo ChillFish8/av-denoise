@@ -193,6 +193,116 @@ pub(crate) fn assert_field_parity(api: GpuApi, label: &str, expected: &[f32], go
     }
 }
 
+/// The largest gap one field of a record may show between CubeCL and rust-gpu on Vulkan.
+///
+/// A value passes when its gap is at most `absolute` plus `relative` times the expected value's
+/// magnitude.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FieldBound {
+    /// The gap allowed per unit of the expected value's magnitude.
+    pub(crate) relative: f32,
+    /// The gap always allowed, in the field's own units.
+    pub(crate) absolute: f32,
+}
+
+impl FieldBound {
+    /// A bound that only lets the same bits through.
+    pub(crate) const EXACT: Self = Self {
+        relative: 0.0,
+        absolute: 0.0,
+    };
+
+    /// A bound relative to each expected value alone.
+    pub(crate) const fn relative(relative: f32) -> Self {
+        Self {
+            relative,
+            absolute: 0.0,
+        }
+    }
+
+    /// A bound relative to each expected value, with a floor for values near zero.
+    pub(crate) const fn with_floor(relative: f32, absolute: f32) -> Self {
+        Self { relative, absolute }
+    }
+
+    fn allows(&self, expected: f32, got: f32) -> bool {
+        let exact = (self.relative == 0.0) & (self.absolute == 0.0);
+        if exact {
+            return expected.to_bits() == got.to_bits();
+        }
+
+        let gap = (expected - got).abs();
+        let scaled = self.relative * expected.abs();
+        gap <= self.absolute + scaled
+    }
+}
+
+/// Compares records of one word per bound, each field within its own bound.
+///
+/// rust-gpu rounds every explicit Fma once, while CubeCL's driver splits some of them and fuses
+/// either product. So on Vulkan each field only has to stay within its [FieldBound]. Sentinels,
+/// NaNs and empty records must match exactly. Metal compares as [assert_field_parity] does.
+pub(crate) fn assert_fma_field_parity(
+    api: GpuApi,
+    label: &str,
+    expected: &[f32],
+    got: &[f32],
+    bounds: &[FieldBound],
+) {
+    let fields = bounds.len();
+    if !is_bit_exact(api) {
+        assert_field_parity(api, label, expected, got, fields as u32);
+        return;
+    }
+
+    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
+    assert_eq!(
+        expected.len() % fields,
+        0,
+        "{label}: not whole records of {fields} words"
+    );
+
+    let records = expected.chunks(fields).zip(got.chunks(fields));
+    for (index, (expected_record, got_record)) in records.enumerate() {
+        if is_empty_record(expected_record) {
+            let empty_label = format!("{label} empty record {index}");
+            assert_same_bits(&empty_label, expected_record, got_record);
+        }
+    }
+
+    for (field, bound) in bounds.iter().enumerate() {
+        let expected_field: Vec<f32> = expected.iter().skip(field).step_by(fields).copied().collect();
+        let got_field: Vec<f32> = got.iter().skip(field).step_by(fields).copied().collect();
+        let field_label = format!("{label} field {field}");
+        assert_bounded(&field_label, &expected_field, &got_field, bound);
+    }
+}
+
+/// Panics unless every value of `got` lies within `bound` of the same value of `expected`.
+///
+/// Sentinels and NaNs must match exactly.
+fn assert_bounded(label: &str, expected: &[f32], got: &[f32], bound: &FieldBound) {
+    let mut mismatches = expected
+        .iter()
+        .zip(got)
+        .enumerate()
+        .filter(|(_, (expected, got))| {
+            let exact = is_sentinel(**expected) | expected.is_nan();
+            if exact {
+                return expected.to_bits() != got.to_bits();
+            }
+
+            !bound.allows(**expected, **got)
+        });
+    let Some((first, (first_expected, first_got))) = mismatches.next() else {
+        return;
+    };
+
+    let count = 1 + mismatches.count();
+    let values = format!("expected {first_expected}, got {first_got}");
+    panic!("{label}: {count} values fall outside {bound:?}, first at {first}, {values}");
+}
+
 fn is_empty_record(record: &[f32]) -> bool {
     let several_words = record.len() > 1;
     let all_zero = record.iter().all(|&value| value == 0.0);

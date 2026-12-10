@@ -15,6 +15,8 @@ mod memory;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;
 #[cfg(feature = "vulkan")]
+mod parity;
+#[cfg(feature = "vulkan")]
 mod pipeline_cache;
 mod shaders;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

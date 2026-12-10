@@ -1,5 +1,6 @@
 use crate::helpers::{
     clamp_fast,
+    fadd_unfused,
     ffloor,
     ffma,
     fmax,
@@ -110,14 +111,11 @@ pub(super) fn block_ssd<const BLOCK: u32, const PIXELS: usize, const ROW_BASED: 
 ) -> f32 {
     const { assert!(PIXELS == (BLOCK * BLOCK) as usize, "one sample per block pixel") };
 
-    // A row loop counted from a constant 0 unrolls fully on RADV. The zero start then folds away, so
-    // the first two squares meet in one add, which fuses them in the other order and changes the
-    // last bit. Both forms start from a value the compiler cannot see, which keeps the loop and its
-    // running sum, so every square fuses onto the sum in row order.
-    //
-    // The level search counts from `loop_base`. That value is the same for every unit, so the
-    // loop's exit is one scalar compare. The quick search counts from `origin_y`, which measures
-    // faster there than the scalar exit.
+    // Every square fuses onto the sum with one rounding, so the loop form never changes the bits and
+    // is chosen for speed alone. Counting from `loop_base` measures faster on the level search than
+    // a row count from a constant 0, which unrolls fully. `loop_base` is the same for every unit, so
+    // the loop's exit is one scalar compare. The quick search measures faster counting from
+    // `origin_y`.
     let end_y = origin_y + BLOCK as i32;
     let end_row = loop_base + BLOCK;
     let mut ssd = 0.0_f32;
@@ -263,7 +261,7 @@ pub(super) fn deviation_weight<const PIXELS: usize>(samples: &[f32; PIXELS], inp
     const {
         assert!(
             PIXELS.is_power_of_two(),
-            "the mean multiplies by an exact reciprocal"
+            "the mean is an exact product with a power of two reciprocal"
         )
     };
 
@@ -284,13 +282,16 @@ pub(super) fn deviation_weight<const PIXELS: usize>(samples: &[f32; PIXELS], inp
         }
     }
 
-    // Each deviation takes the mean off in one fused step, `sample - total / n`.
+    // `inverse_pixels` is a power of two, so the mean is an exact product. Adding it rounds once,
+    // which gives the same bits as one fused `sample - total / n`. The add stays unfused, so every
+    // pixel shares the one product.
     let negative_total = -total;
+    let negative_mean = negative_total * inverse_pixels;
     let mut energy = 0.0_f32;
     let mut pixel = 0;
     loop {
         let sample = read_unchecked(samples, pixel);
-        let deviation = ffma(negative_total, inverse_pixels, sample);
+        let deviation = fadd_unfused(sample, negative_mean);
         energy = ffma(deviation, deviation, energy);
         pixel += 1;
 

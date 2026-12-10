@@ -3,15 +3,18 @@ use std::f32::consts::PI;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{assert_field_parity, assert_sum_parity, cubecl_client, read_cubecl};
-use crate::gpu::parity::is_bit_exact;
+use super::{cubecl_client, read_cubecl};
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity, is_bit_exact};
 use crate::gpu::shader_index::COLOUR_GAIN_PROBE;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 use crate::noise::colour::{
     COLOUR_CELL_WORDS,
     COLOUR_CELLS,
     COLOUR_FIT_CELL_FIELDS,
+    COLOUR_FIT_KNOTS,
     COLOUR_FIT_PLANE_WORDS,
+    COLOUR_FIT_RESIDUAL,
+    COLOUR_FIT_WEIGHT,
     COLOUR_LEVEL_FIELDS,
     ColourFit,
     record_count,
@@ -48,6 +51,59 @@ const PROBE_OUTPUTS: usize = 3;
 
 /// The threads of one [COLOUR_GAIN_PROBE] workgroup.
 const PROBE_THREADS: u32 = 64;
+
+/// How far a log value that can sit near zero may stray from CubeCL's.
+///
+/// The floor is a millionth of a log unit.
+const LOG_BOUND: FieldBound = FieldBound::with_floor(2.0e-6, 1.0e-6);
+
+/// How far a ceiling may stray from CubeCL's, about four times the largest gap seen.
+const CEILING_BOUNDS: [FieldBound; 1] = [FieldBound::relative(5.0e-6)];
+
+/// How far the kept count and the level of a cell may stray from CubeCL's.
+const LEVEL_BOUNDS: [FieldBound; COLOUR_LEVEL_FIELDS as usize] =
+    [FieldBound::relative(5.0e-7), FieldBound::relative(2.0e-6)];
+
+/// How far each word of a fit cell may stray from CubeCL's.
+///
+/// The mean colour matches exactly. The weight gets about four times the largest gap seen, and the
+/// residual sits near zero.
+const FIT_CELL_BOUNDS: [FieldBound; COLOUR_FIT_CELL_FIELDS as usize] = fit_cell_bounds();
+
+/// How far each word of a plane header may stray from CubeCL's.
+///
+/// The knots get about four times the largest gap seen. The rest of the header matches exactly.
+const FIT_PLANE_BOUNDS: [FieldBound; COLOUR_FIT_PLANE_WORDS as usize] = fit_plane_bounds();
+
+/// How far a brightness base may stray from CubeCL's.
+const BASE_BOUNDS: [FieldBound; 1] = [LOG_BOUND];
+
+/// How far a log grain table entry may stray from CubeCL's.
+const TABLE_BOUNDS: [FieldBound; 1] = [LOG_BOUND];
+
+/// How far a log gain may stray from CubeCL's.
+const GAIN_BOUNDS: [FieldBound; 1] = [LOG_BOUND];
+
+/// How far a looked-up gain may stray from CubeCL's, about four times the largest gap seen.
+const LOOKUP_BOUNDS: [FieldBound; 1] = [FieldBound::relative(6.0e-6)];
+
+const fn fit_cell_bounds() -> [FieldBound; COLOUR_FIT_CELL_FIELDS as usize] {
+    let mut bounds = [FieldBound::EXACT; COLOUR_FIT_CELL_FIELDS as usize];
+    bounds[COLOUR_FIT_WEIGHT as usize] = FieldBound::relative(5.0e-7);
+    bounds[COLOUR_FIT_RESIDUAL as usize] = LOG_BOUND;
+    bounds
+}
+
+const fn fit_plane_bounds() -> [FieldBound; COLOUR_FIT_PLANE_WORDS as usize] {
+    let mut bounds = [FieldBound::EXACT; COLOUR_FIT_PLANE_WORDS as usize];
+    let mut knot = 0;
+    while knot < COLOUR_FIT_KNOTS as usize {
+        bounds[knot] = FieldBound::relative(7.0e-6);
+        knot += 1;
+    }
+
+    bounds
+}
 
 /// A scene pooled and fitted on rust-gpu.
 struct GpuFitRun {
@@ -207,18 +263,55 @@ struct FitBuffers {
     gains: Vec<f32>,
 }
 
+/// One buffer of the fit chain, ready to compare.
+struct NamedBuffer<'a> {
+    /// The buffer's name in failure labels.
+    name: &'static str,
+    /// The buffer's values.
+    values: &'a [f32],
+    /// The bounds of one of its records.
+    bounds: &'static [FieldBound],
+}
+
 impl FitBuffers {
-    /// Every buffer with its name and the words of one of its records, in the order the chain
-    /// writes them.
-    fn named(&self) -> [(&'static str, &[f32], u32); 7] {
+    /// Every buffer, in the order the chain writes them.
+    fn named(&self) -> [NamedBuffer<'_>; 7] {
         [
-            ("ceilings", &self.ceilings, 1),
-            ("levels", &self.levels, COLOUR_LEVEL_FIELDS),
-            ("fit cells", &self.fit_cells, COLOUR_FIT_CELL_FIELDS),
-            ("fit planes", &self.fit_planes, COLOUR_FIT_PLANE_WORDS),
-            ("bases", &self.bases, 1),
-            ("table", &self.table, 1),
-            ("gains", &self.gains, 1),
+            NamedBuffer {
+                name: "ceilings",
+                values: &self.ceilings,
+                bounds: &CEILING_BOUNDS,
+            },
+            NamedBuffer {
+                name: "levels",
+                values: &self.levels,
+                bounds: &LEVEL_BOUNDS,
+            },
+            NamedBuffer {
+                name: "fit cells",
+                values: &self.fit_cells,
+                bounds: &FIT_CELL_BOUNDS,
+            },
+            NamedBuffer {
+                name: "fit planes",
+                values: &self.fit_planes,
+                bounds: &FIT_PLANE_BOUNDS,
+            },
+            NamedBuffer {
+                name: "bases",
+                values: &self.bases,
+                bounds: &BASE_BOUNDS,
+            },
+            NamedBuffer {
+                name: "table",
+                values: &self.table,
+                bounds: &TABLE_BOUNDS,
+            },
+            NamedBuffer {
+                name: "gains",
+                values: &self.gains,
+                bounds: &GAIN_BOUNDS,
+            },
         ]
     }
 }
@@ -347,9 +440,15 @@ fn fit_chain_matches_cubecl() {
         let got = rust_gpu_fit(&gpu, &case.window, case.planes, case.luma);
 
         let pairs = expected.named().into_iter().zip(got.named());
-        for ((name, expected, fields), (_, got, _)) in pairs {
-            let label = format!("{} {name}", case.label);
-            assert_field_parity(api, &label, expected, got, fields);
+        for (expected_buffer, got_buffer) in pairs {
+            let label = format!("{} {}", case.label, expected_buffer.name);
+            assert_fma_field_parity(
+                api,
+                &label,
+                expected_buffer.values,
+                got_buffer.values,
+                expected_buffer.bounds,
+            );
         }
     }
 }
@@ -410,9 +509,21 @@ fn colour_gain_probe_matches_cubecl() {
     let first: Vec<f32> = got.iter().map(|outputs| outputs[1]).collect();
     let second: Vec<f32> = got.iter().map(|outputs| outputs[2]).collect();
 
-    assert_sum_parity(api, "single gain", &expected[0], &single);
-    assert_sum_parity(api, "first gain of the pair", &expected[0], &first);
-    assert_sum_parity(api, "second gain of the pair", &expected[1], &second);
+    assert_fma_field_parity(api, "single gain", &expected[0], &single, &LOOKUP_BOUNDS);
+    assert_fma_field_parity(
+        api,
+        "first gain of the pair",
+        &expected[0],
+        &first,
+        &LOOKUP_BOUNDS,
+    );
+    assert_fma_field_parity(
+        api,
+        "second gain of the pair",
+        &expected[1],
+        &second,
+        &LOOKUP_BOUNDS,
+    );
 
     if is_bit_exact(api) {
         let single_bits: Vec<u32> = single.iter().map(|gain| gain.to_bits()).collect();

@@ -1,10 +1,12 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::fold::{DERIVED_BOUNDS, TABLE_BOUNDS};
 use super::noise_stream::GpuNoiseStream;
 use super::{cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
+use crate::gpu::parity::FieldBound;
 use crate::gpu::tests::stream::{FieldKind, FieldLayout, FrameRing, RingSlot, StreamTwin, run_twins};
 use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
@@ -68,6 +70,15 @@ const CHROMA_NAMES: [&str; 10] = [
     "chroma colour gains",
     "chroma recorded frames",
 ];
+
+/// How far a log grain table entry may stray from CubeCL's after a stream of fits, about four
+/// times the largest gap seen.
+const COLOUR_TABLE_BOUNDS: [FieldBound; 1] = [FieldBound::relative(2.0e-5)];
+
+/// How far a log gain may stray from CubeCL's after a stream of fits.
+///
+/// Gains sit near zero, so the floor is a hundred-thousandth of a log unit.
+const GAIN_BOUNDS: [FieldBound; 1] = [FieldBound::with_floor(2.0e-5, 1.0e-5)];
 
 /// The pair stats of one push, whose cut word flags the pair as crossing a scene cut.
 type PairStats = [u32; PAIR_STATS_WORDS as usize];
@@ -549,17 +560,17 @@ fn stream_fields(plane: Plane) -> Vec<FieldLayout> {
         FieldLayout {
             name: derived,
             words: DERIVED_WORDS as usize,
-            kind: FieldKind::Floats(DERIVED_WORDS),
+            kind: FieldKind::FmaFloats(&DERIVED_BOUNDS),
         },
         FieldLayout {
             name: spatial_offsets,
             words: table_words,
-            kind: FieldKind::Floats(1),
+            kind: FieldKind::FmaFloats(&TABLE_BOUNDS),
         },
         FieldLayout {
             name: pilot_offsets,
             words: table_words,
-            kind: FieldKind::Floats(1),
+            kind: FieldKind::FmaFloats(&TABLE_BOUNDS),
         },
         FieldLayout {
             name: colour_window,
@@ -569,12 +580,12 @@ fn stream_fields(plane: Plane) -> Vec<FieldLayout> {
         FieldLayout {
             name: colour_table,
             words: plane_cells,
-            kind: FieldKind::Floats(1),
+            kind: FieldKind::FmaFloats(&COLOUR_TABLE_BOUNDS),
         },
         FieldLayout {
             name: colour_gains,
             words: plane_cells,
-            kind: FieldKind::Floats(1),
+            kind: FieldKind::FmaFloats(&GAIN_BOUNDS),
         },
         FieldLayout {
             name: recorded_frames,

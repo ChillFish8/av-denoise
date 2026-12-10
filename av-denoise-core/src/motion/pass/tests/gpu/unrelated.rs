@@ -1,6 +1,12 @@
 use cubecl::prelude::*;
 
-use crate::gpu::parity::{assert_sum_parity, cubecl_client, read_cubecl};
+use crate::gpu::parity::{
+    FieldBound,
+    assert_fma_field_parity,
+    assert_sum_parity,
+    cubecl_client,
+    read_cubecl,
+};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pass::guide::GpuLevelGuide;
 use crate::motion::gpu::pass::unrelated::{GpuUnrelatedInputs, GpuUnrelatedOutputs, run_unrelated_energy};
@@ -27,6 +33,9 @@ const TINY_FRAME: (u32, u32) = (9, 9);
 
 /// The pans the parity cases run, one inside the search reach and one far past the frame.
 const PARITY_PANS: [(i32, i32); 2] = [(3, -2), (900, -600)];
+
+/// How far an energy may stray from CubeCL's, about four times the largest gap seen.
+const ENERGY_BOUND: [FieldBound; 1] = [FieldBound::relative(5.0e-7)];
 
 /// The frame shapes every parity test runs, [MOTION_PARITY_SIZES] then [TINY_FRAME].
 fn parity_sizes() -> Vec<(u32, u32)> {
@@ -203,7 +212,13 @@ fn unrelated_energy_matches_cubecl() {
 
             let label = format!("{width}x{height} pan {pan:?}");
             let energies_label = format!("{label} energies");
-            assert_sum_parity(api, &energies_label, &expected.energies, &got.energies);
+            assert_fma_field_parity(
+                api,
+                &energies_label,
+                &expected.energies,
+                &got.energies,
+                &ENERGY_BOUND,
+            );
 
             let parts_label = format!("{label} part energies");
             assert_sum_parity(api, &parts_label, &expected.part_energies, &got.part_energies);

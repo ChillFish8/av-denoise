@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::gpu::GpuApi;
-use crate::gpu::parity::{assert_bits_eq, assert_field_parity};
+use crate::gpu::parity::{FieldBound, assert_bits_eq, assert_field_parity, assert_fma_field_parity};
 
 /// Where one push lands in a [FrameRing].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,8 @@ pub(crate) trait StreamTwin {
 pub(crate) enum FieldKind {
     /// `f32` records of this many words, compared with [assert_field_parity].
     Floats(u32),
+    /// `f32` records of one word per bound, compared with [assert_fma_field_parity].
+    FmaFloats(&'static [FieldBound]),
     /// Integer words, compared bit for bit on every API.
     Bits,
 }
@@ -156,14 +158,23 @@ fn assert_push_parity(api: GpuApi, push: usize, expected: &[u32], got: &[u32], f
         match field.kind {
             FieldKind::Bits => assert_bits_eq(&label, expected_words, got_words),
             FieldKind::Floats(record) => {
-                let expected_values: Vec<f32> = expected_words.iter().copied().map(f32::from_bits).collect();
-                let got_values: Vec<f32> = got_words.iter().copied().map(f32::from_bits).collect();
+                let expected_values = as_floats(expected_words);
+                let got_values = as_floats(got_words);
                 assert_field_parity(api, &label, &expected_values, &got_values, record);
+            },
+            FieldKind::FmaFloats(bounds) => {
+                let expected_values = as_floats(expected_words);
+                let got_values = as_floats(got_words);
+                assert_fma_field_parity(api, &label, &expected_values, &got_values, bounds);
             },
         }
 
         start = end;
     }
+}
+
+fn as_floats(words: &[u32]) -> Vec<f32> {
+    words.iter().copied().map(f32::from_bits).collect()
 }
 
 /// A twin that reads back its push count, plus `offset` from push `from` on.

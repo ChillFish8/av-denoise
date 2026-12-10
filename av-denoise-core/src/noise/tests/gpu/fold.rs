@@ -1,14 +1,22 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{assert_field_parity, assert_sum_parity, cubecl_client, read_cubecl};
+use super::{cubecl_client, read_cubecl};
 use crate::bench_api::noise_fold::HistoryWords;
-use crate::gpu::parity::is_bit_exact;
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity, is_bit_exact};
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
-use crate::noise::NOISE_BLOCK_1D;
 use crate::noise::correlation::build_spatial_offset_lut;
-use crate::noise::derived::{DERIVED_WORDS, DerivedCoefficients, DerivedValues, NoiseConsumer};
-use crate::noise::fold::{FOLD_WORDS, FoldSettings, NO_SCENE_SIGMA, STATE_WORDS, fold_words};
+use crate::noise::derived::{
+    DERIVED_H2_INV_NORM,
+    DERIVED_INPUT_NOISE_OFFSET,
+    DERIVED_NOISE_OFFSET,
+    DERIVED_PILOT_H2_INV_NORM,
+    DERIVED_WORDS,
+    DerivedCoefficients,
+    DerivedValues,
+    NoiseConsumer,
+};
+use crate::noise::fold::{FOLD_WORDS, FoldSettings, NO_SCENE_SIGMA, STATE_LOW, STATE_WORDS, fold_words};
 use crate::noise::gpu::fold::{GpuNoiseFold, fold_history};
 use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
 use crate::noise::history::{WindowBounds, history_capacity};
@@ -64,6 +72,7 @@ use crate::noise::tests::window::{
     check_the_window_fold_is_byte_identical_across_runs,
     check_window_fold_matches_the_host_model,
 };
+use crate::noise::{NOISE_BLOCK_1D, NOISE_CHANNELS};
 use crate::testing::test_gpu_client;
 use crate::tune::gpu::bind;
 
@@ -90,6 +99,42 @@ const PARITY_TABLE_RADII: [Option<u32>; 10] = [
 
 /// The scene sigmas each parity window folds with, none then a scene reading.
 const PARITY_LUMA_SIGMAS: [Option<f32>; 2] = [None, Some(2.7 / 255.0)];
+
+/// How far each state word may stray from CubeCL's.
+///
+/// The low chain's sigmas sum Fma squares and get about four times the largest gap seen. Every
+/// other word matches exactly.
+const STATE_BOUNDS: [FieldBound; STATE_WORDS as usize] = state_bounds();
+
+/// How far each derived word may stray from CubeCL's.
+///
+/// The inverse norms and noise offsets follow the low chain and get about four times the largest
+/// gap seen. Every other word matches exactly.
+pub(super) const DERIVED_BOUNDS: [FieldBound; DERIVED_WORDS as usize] = derived_bounds();
+
+/// How far an offset table entry may stray from CubeCL's, about four times the largest gap seen.
+pub(super) const TABLE_BOUNDS: [FieldBound; 1] = [FieldBound::relative(9.0e-7)];
+
+const fn state_bounds() -> [FieldBound; STATE_WORDS as usize] {
+    let mut bounds = [FieldBound::EXACT; STATE_WORDS as usize];
+    let mut channel = 0;
+    while channel < NOISE_CHANNELS {
+        let word = STATE_LOW + 1 + channel;
+        bounds[word as usize] = FieldBound::relative(4.0e-7);
+        channel += 1;
+    }
+
+    bounds
+}
+
+const fn derived_bounds() -> [FieldBound; DERIVED_WORDS as usize] {
+    let mut bounds = [FieldBound::EXACT; DERIVED_WORDS as usize];
+    bounds[DERIVED_H2_INV_NORM as usize] = FieldBound::relative(1.0e-6);
+    bounds[DERIVED_PILOT_H2_INV_NORM as usize] = FieldBound::relative(1.0e-6);
+    bounds[DERIVED_NOISE_OFFSET as usize] = FieldBound::relative(7.0e-7);
+    bounds[DERIVED_INPUT_NOISE_OFFSET as usize] = FieldBound::relative(7.0e-7);
+    bounds
+}
 
 /// The rust-gpu [FoldBackend], a reading history and a window fold.
 struct RustGpuFold {
@@ -612,7 +657,7 @@ fn assert_table_parity(api: GpuApi, label: &str, expected: &Option<Vec<f32>>, go
     assert_eq!(presence.0, presence.1, "{label}: one side has no table");
 
     if let (Some(expected_table), Some(got_table)) = (expected, got) {
-        assert_sum_parity(api, label, expected_table, got_table);
+        assert_fma_field_parity(api, label, expected_table, got_table, &TABLE_BOUNDS);
     }
 }
 
@@ -648,14 +693,23 @@ fn window_fold_matches_cubecl() {
                         let derived_label = format!("{label} derived");
                         let spatial_label = format!("{label} spatial table");
                         let pilot_label = format!("{label} pilot table");
-                        assert_field_parity(api, &state_label, &expected.state, &got.state, STATE_WORDS);
-                        assert_field_parity(
+
+                        assert_fma_field_parity(
+                            api,
+                            &state_label,
+                            &expected.state,
+                            &got.state,
+                            &STATE_BOUNDS,
+                        );
+
+                        assert_fma_field_parity(
                             api,
                             &derived_label,
                             &expected.derived,
                             &got.derived,
-                            DERIVED_WORDS,
+                            &DERIVED_BOUNDS,
                         );
+
                         assert_table_parity(api, &spatial_label, &expected.spatial, &got.spatial);
                         assert_table_parity(api, &pilot_label, &expected.pilot, &got.pilot);
                     }

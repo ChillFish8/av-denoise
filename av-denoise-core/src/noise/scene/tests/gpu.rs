@@ -14,12 +14,13 @@ use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_re
 use super::reference::HostStack;
 use super::runner::{RingPlacement, gpu_cell_readings_at, rust_gpu_cell_readings, rust_gpu_cell_readings_at};
 use crate::collab::geometry::cell_map_len;
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
 use crate::noise::gpu::FrameGeometry;
-use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LUMA};
+use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, GRADIENT, LUMA, MOTION};
 use crate::noise::scene::cells::{cell_readings_len, run_cell_colour as cubecl_run_cell_colour};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
 use crate::noise::scene::gpu::{
@@ -33,7 +34,6 @@ use crate::noise::scene::gpu::{
 use crate::noise::scene::map::{coefficient_words, run_map_predict as cubecl_run_map_predict};
 use crate::noise::tests::gpu::{
     NOISE_PARITY_SIZES,
-    assert_field_parity,
     assert_same_bits,
     assert_sum_parity,
     cubecl_client,
@@ -56,6 +56,19 @@ const PARITY_PLACEMENT: RingPlacement = RingPlacement {
     depth: 2,
     centre_slot: 1,
 };
+
+/// How far each cell reading field may stray from CubeCL's.
+///
+/// The gradient and motion sums round each Fma once, so they get about four times the largest gap
+/// seen. Every other field matches exactly.
+const CELL_BOUNDS: [FieldBound; FIELDS as usize] = cell_bounds();
+
+const fn cell_bounds() -> [FieldBound; FIELDS as usize] {
+    let mut bounds = [FieldBound::EXACT; FIELDS as usize];
+    bounds[GRADIENT as usize] = FieldBound::relative(1.0e-6);
+    bounds[MOTION as usize] = FieldBound::relative(1.0e-6);
+    bounds
+}
 
 /// The side of the frames the refusal test binds.
 const REFUSAL_SIDE: u32 = 64;
@@ -389,7 +402,7 @@ fn cell_readings_match_cubecl() {
             let label = format!("{width}x{height} {}", case.label);
             let expected_words = expected.as_flattened();
             let got_words = got.as_flattened();
-            assert_field_parity(api, &label, expected_words, got_words, FIELDS);
+            assert_fma_field_parity(api, &label, expected_words, got_words, &CELL_BOUNDS);
         }
     }
 }

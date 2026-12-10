@@ -228,14 +228,35 @@ pub(crate) fn to_u32_fast(value: f32) -> u32 {
     unsafe { value.to_int_unchecked() }
 }
 
-/// `a * b + c` as `GLSL.std.450` `Fma`.
+/// `a * b + c` as `GLSL.std.450` `Fma`, rounded once.
 ///
-/// The driver may still split it into a multiply and an add, so it pins the shape of the sum rather
-/// than its rounding.
+/// The result is marked `NoContraction`, so the driver keeps it as one fused operation.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 pub(crate) fn ffma(a: f32, b: f32, c: f32) -> f32 {
     glsl_ternary::<f32, GLSL_FMA>(a, b, c)
+}
+
+/// `a + b`, never fused with the multiply that feeds either operand.
+///
+/// The result is marked `NoContraction`, so the driver keeps it as a plain add.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fadd_unfused(a: f32, b: f32) -> f32 {
+    let mut result = 0.0_f32;
+    unsafe {
+        core::arch::asm!(
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%result = OpFAdd typeof*{result} %a %b",
+            "OpDecorate %result NoContraction",
+            "OpStore {result} %result",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            result = in(reg) &mut result,
+        );
+    }
+    result
 }
 
 /// Fused multiply add on `f16`, rounded once.
@@ -246,6 +267,8 @@ pub(crate) fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
 }
 
 /// Runs a three operand `GLSL.std.450` instruction on a float type.
+///
+/// Its result is marked `NoContraction`, so the driver keeps the instruction whole.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> T {
@@ -257,6 +280,7 @@ fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> 
             "%b = OpLoad _ {b}",
             "%c = OpLoad _ {c}",
             "%result = OpExtInst typeof*{result} %glsl {instruction} %a %b %c",
+            "OpDecorate %result NoContraction",
             "OpStore {result} %result",
             a = in(reg) &a,
             b = in(reg) &b,
