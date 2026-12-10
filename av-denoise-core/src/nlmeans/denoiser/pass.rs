@@ -127,13 +127,14 @@ impl PassCameras {
         }
 
         let max_steps = self.max_steps;
-        let lag_gaps = compose_gaps(lag_frames, centre_index as usize, max_steps as usize, models);
+        let ring_depth = models.depth();
+        let lag_gaps = compose_gaps(lag_frames, centre_index as usize, max_steps as usize, ring_depth);
         let lag_gap_bytes = u32::as_bytes(&lag_gaps);
         let lag_gap_table = client.create_from_slice(lag_gap_bytes);
 
         let step_gaps: Vec<u32> = lag_frames
             .windows(2)
-            .flat_map(|pair| compose_gaps(pair, 0, 1, models))
+            .flat_map(|pair| compose_gaps(pair, 0, 1, ring_depth))
             .collect();
         let step_gap_bytes = u32::as_bytes(&step_gaps);
         let step_gap_table = client.create_from_slice(step_gap_bytes);

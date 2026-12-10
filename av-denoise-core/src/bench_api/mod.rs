@@ -2,6 +2,8 @@
 
 pub mod grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod motion_fit;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_match_gpu;
 pub mod motion_pass;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

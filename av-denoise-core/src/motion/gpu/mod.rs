@@ -1,6 +1,8 @@
 pub(crate) mod block_match;
 pub(crate) mod chroma_map;
 pub(crate) mod compensate;
+pub(crate) mod compose;
+pub(crate) mod fit;
 pub(crate) mod pass;
 pub(crate) mod producer_kernels;
 pub(crate) mod pyramid;
@@ -16,6 +18,13 @@ fn image_groups(width: u32, height: u32) -> [u32; 3] {
     let groups_y = height.div_ceil(IMAGE_TILE);
 
     [groups_x, groups_y, 1]
+}
+
+/// The value of each of `kernel`'s spec ids, taken from `values` by id.
+///
+/// An entry that never reads a spec constant has it stripped, so its ids may skip some values.
+fn spec_values(kernel: &KernelEntry, values: &[u32]) -> Vec<u32> {
+    kernel.spec_ids.iter().map(|id| values[*id as usize]).collect()
 }
 
 /// Fails with a frame slot mismatch of `kernel` unless `slot` is one of a ring's `frame_count`.

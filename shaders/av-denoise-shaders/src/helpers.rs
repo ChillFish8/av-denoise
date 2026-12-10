@@ -41,6 +41,13 @@ pub(crate) fn sync_cube() {
     spirv_std::arch::workgroup_memory_barrier_with_group_sync();
 }
 
+/// Waits for every thread of the workgroup and makes their storage buffer writes visible.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn sync_cube_storage() {
+    spirv_std::arch::device_memory_barrier_with_group_sync();
+}
+
 /// Waits for every thread of the subgroup and makes their shared memory writes visible.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]

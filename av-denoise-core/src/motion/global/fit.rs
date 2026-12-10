@@ -181,16 +181,25 @@ pub(crate) fn run_model_fit(
 }
 
 /// The buffers, shapes and slots every dispatch of one fit binds.
-struct FitLaunch<'a> {
-    client: &'a Client,
-    ctx: &'a MotionCtx,
-    width: u32,
-    height: u32,
-    input: &'a FitField<'a>,
-    scratch: &'a FitScratch,
-    ring: &'a ModelRing,
-    prior: Option<u32>,
-    slot: u32,
+pub(crate) struct FitLaunch<'a> {
+    /// The client the fit launches on.
+    pub client: &'a Client,
+    /// The block grid of the field.
+    pub ctx: &'a MotionCtx,
+    /// The frame width in pixels.
+    pub width: u32,
+    /// The frame height in pixels.
+    pub height: u32,
+    /// The field and its block statistics.
+    pub input: &'a FitField<'a>,
+    /// The buffers the stages pass between them.
+    pub scratch: &'a FitScratch,
+    /// The model ring.
+    pub ring: &'a ModelRing,
+    /// The ring slot of the prior, when the fit starts from one.
+    pub prior: Option<u32>,
+    /// The ring slot the score writes.
+    pub slot: u32,
 }
 
 impl FitLaunch<'_> {
@@ -214,7 +223,7 @@ impl FitLaunch<'_> {
         bind(self.input.sad, sad_len)
     }
 
-    fn bands(&self) {
+    pub(crate) fn bands(&self) {
         let means_offset = self.ctx.conf_stride();
         let cube_count = CubeCount::new_1d(1);
         let cube_dim = CubeDim::new_1d(FIT_THREADS);
@@ -244,7 +253,7 @@ impl FitLaunch<'_> {
         }
     }
 
-    fn sums(&self, stage: u32, scale: f32) {
+    pub(crate) fn sums(&self, stage: u32, scale: f32) {
         let blocks = self.scratch.blocks as usize;
         let partial_count = self.scratch.partial_count();
         let partial_words = (partial_count * FIT_LANES) as usize;
@@ -288,7 +297,7 @@ impl FitLaunch<'_> {
         }
     }
 
-    fn finish(&self, stage: u32) {
+    pub(crate) fn finish(&self, stage: u32) {
         let partial_count = self.scratch.partial_count();
         let partial_words = (partial_count * FIT_LANES) as usize;
         let cube_count = CubeCount::new_1d(1);

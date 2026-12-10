@@ -15,20 +15,20 @@ pub const NO_PAIR: u32 = u32::MAX;
 ///
 /// `window_frames` holds the stream frame at each window position, oldest first, and `centre` is
 /// the position of the centre frame. Every other position is a neighbour, in window order, with
-/// `max_steps` entries listed from the centre outward. A gap is the ring slot of its newer frame's
-/// pair. A gap that does not step exactly one stream frame, such as an edge duplicate, and every
-/// entry past the neighbour's distance, is [NO_PAIR].
+/// `max_steps` entries listed from the centre outward. A gap is the slot of its newer frame's pair
+/// in a ring of `ring_depth` slots. A gap that does not step exactly one stream frame, such as an
+/// edge duplicate, and every entry past the neighbour's distance, is [NO_PAIR].
 ///
 /// # Panics
 ///
 /// Panics if a neighbour lies more than `max_steps` positions from the centre.
-pub fn compose_gaps(window_frames: &[u32], centre: usize, max_steps: usize, ring: &ModelRing) -> Vec<u32> {
+pub fn compose_gaps(window_frames: &[u32], centre: usize, max_steps: usize, ring_depth: u32) -> Vec<u32> {
     let gap_between = |older: usize| {
         let older_frame = window_frames[older];
         let newer_frame = window_frames[older + 1];
         let next_frame = older_frame.wrapping_add(1);
         if newer_frame == next_frame {
-            ring.slot(newer_frame)
+            newer_frame % ring_depth
         } else {
             NO_PAIR
         }

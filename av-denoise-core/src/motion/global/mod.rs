@@ -22,7 +22,7 @@ pub use self::fit::{
     FitScratch,
     MAX_ROLL_TAN,
 };
-pub(crate) use self::fit::{FitField, run_model_fit};
+pub(crate) use self::fit::{FitField, FitLaunch, run_model_fit};
 pub use self::model::{MODEL_WORDS, ModelRing};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::producer::HIGH_PASS_TILE;

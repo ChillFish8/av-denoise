@@ -34,7 +34,8 @@ impl Benchmark for ComposeModelsBench {
         let slot_frames: Vec<u32> = (100..100 + COMPOSE_NEIGHBOURS + 1).collect();
         let centre = COMPOSE_RADIUS as usize;
         let radius = COMPOSE_RADIUS as usize;
-        let gap_table = compose_gaps(&slot_frames, centre, radius, &ring);
+        let ring_depth = ring.depth();
+        let gap_table = compose_gaps(&slot_frames, centre, radius, ring_depth);
         let gap_bytes = u32::as_bytes(&gap_table);
         let gaps = self.client.create_from_slice(gap_bytes);
         let out_bytes = (COMPOSE_NEIGHBOURS * AFFINE_WORDS) as usize * size_of::<f32>();

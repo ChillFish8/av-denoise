@@ -1,4 +1,4 @@
-use super::check_frame_slot;
+use super::{check_frame_slot, spec_values};
 use crate::gpu::shader_index::{
     MC_BLOCK_MATCH_COARSE_DEEP,
     MC_BLOCK_MATCH_COARSE_REFIT,
@@ -540,11 +540,4 @@ fn inverse_candidates_bits(search_radius: u32) -> u32 {
     let inverse = 1.0_f32 / candidates as f32;
 
     inverse.to_bits()
-}
-
-/// The value of each of `kernel`'s spec ids, taken from `values` by id.
-///
-/// An entry that never reads a spec constant has it stripped, so its ids may skip some values.
-fn spec_values(kernel: &KernelEntry, values: &[u32]) -> Vec<u32> {
-    kernel.spec_ids.iter().map(|id| values[*id as usize]).collect()
 }

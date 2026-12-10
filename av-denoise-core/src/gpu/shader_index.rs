@@ -369,6 +369,25 @@ pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
     source_hash: 0xad400b7f75e00ab5,
 };
 
+pub(crate) const MC_COMPOSE_MODELS: KernelEntry = KernelEntry {
+    name: "mc_compose_models",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::compose::mc_compose_models",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_compose_models.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_compose_mc_compose_models",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_compose_models.msl.zst"),
+    spec_ids: &[0],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xc0718c49fe51ba44,
+};
+
 pub(crate) const MC_DOWNSCALE: KernelEntry = KernelEntry {
     name: "mc_downscale",
     #[cfg(feature = "vulkan")]
@@ -405,6 +424,215 @@ pub(crate) const MC_EXTRACT_LUMA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     source_hash: 0xdda88d1c02117138,
+};
+
+pub(crate) const MC_FIT_BANDS: KernelEntry = KernelEntry {
+    name: "mc_fit_bands",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::bands::mc_fit_bands",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_bands.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_bands_mc_fit_bands",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_bands.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x2bf7920642ed18ea,
+};
+
+pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
+    name: "mc_fit_finish_gate",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_finish_gate",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_finish_gate.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_finish_gate",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_finish_gate.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: &[0, 1, 2],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe7b4a164b6433636,
+};
+
+pub(crate) const MC_FIT_FINISH_POLISH: KernelEntry = KernelEntry {
+    name: "mc_fit_finish_polish",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_finish_polish",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_finish_polish.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_finish_polish",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_finish_polish.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x165af4d7833fe402,
+};
+
+pub(crate) const MC_FIT_FINISH_SCORE: KernelEntry = KernelEntry {
+    name: "mc_fit_finish_score",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_finish_score",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_finish_score.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_finish_score",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_finish_score.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: &[0, 1, 2],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x68a6af238483ab89,
+};
+
+pub(crate) const MC_FIT_FINISH_SOLVE: KernelEntry = KernelEntry {
+    name: "mc_fit_finish_solve",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_finish_solve",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_finish_solve.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_finish_solve",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_finish_solve.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x75e80c5543f40032,
+};
+
+pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
+    name: "mc_fit_finish_weigh",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_finish_weigh",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_finish_weigh.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_finish_weigh",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_finish_weigh.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x350e9b51e6454c13,
+};
+
+pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
+    name: "mc_fit_sums_gate",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_sums_gate",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_sums_gate.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_sums_gate",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_sums_gate.msl.zst"),
+    spec_ids: &[2, 3, 4, 5],
+    bindings: &[0, 1, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4118e4c892124b5b,
+};
+
+pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
+    name: "mc_fit_sums_polish",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_sums_polish",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_sums_polish.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_sums_polish",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_sums_polish.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: &[0, 1, 3, 4, 6],
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x2729e18b99ab6995,
+};
+
+pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
+    name: "mc_fit_sums_score",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_sums_score",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_sums_score.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_sums_score",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_sums_score.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: &[0, 1, 3, 4, 6],
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6e97965917e6d2e0,
+};
+
+pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
+    name: "mc_fit_sums_solve",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_sums_solve",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_sums_solve.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_sums_solve",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_sums_solve.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: &[0, 1, 3, 4, 6],
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x1c08c3c6d91fb10b,
+};
+
+pub(crate) const MC_FIT_SUMS_WEIGH: KernelEntry = KernelEntry {
+    name: "mc_fit_sums_weigh",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit::mc_fit_sums_weigh",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_sums_weigh.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_mc_fit_sums_weigh",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_sums_weigh.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1, 2, 3, 6],
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x5c68c8b8ec7fa4d7,
 };
 
 pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
@@ -2004,8 +2232,20 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &MC_BLOCK_MATCH_FINE_SERIAL_PROBE,
     &MC_BLOCK_MEANS,
     &MC_BOX_ROWS,
+    &MC_COMPOSE_MODELS,
     &MC_DOWNSCALE,
     &MC_EXTRACT_LUMA,
+    &MC_FIT_BANDS,
+    &MC_FIT_FINISH_GATE,
+    &MC_FIT_FINISH_POLISH,
+    &MC_FIT_FINISH_SCORE,
+    &MC_FIT_FINISH_SOLVE,
+    &MC_FIT_FINISH_WEIGH,
+    &MC_FIT_SUMS_GATE,
+    &MC_FIT_SUMS_POLISH,
+    &MC_FIT_SUMS_SCORE,
+    &MC_FIT_SUMS_SOLVE,
+    &MC_FIT_SUMS_WEIGH,
     &MC_HIGH_PASS_COLS,
     &MC_MAP_LUMA_CONFIDENCE_YUV420,
     &MC_MAP_LUMA_CONFIDENCE_YUV422,

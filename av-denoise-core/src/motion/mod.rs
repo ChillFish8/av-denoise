@@ -48,11 +48,14 @@ pub use self::global::{
     run_compose_models,
 };
 pub(crate) use self::global::{
+    FitField,
+    FitLaunch,
     HIGH_PASS_RADIUS,
     PRODUCER_BLKSIZE,
     PRODUCER_STEP,
     SharedMotion,
     producer_buffer_sizes,
+    run_model_fit,
 };
 pub(crate) use self::luma_ring::{LumaMotionRing, RingRole};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;

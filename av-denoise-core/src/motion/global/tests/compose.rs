@@ -12,22 +12,26 @@ use crate::tune::gpu::read_f32;
 use crate::tune::tests::fixtures::upload;
 use crate::tune::tests::runtime::test_client;
 
-const RING_DEPTH: u32 = 8;
+pub(super) const RING_DEPTH: u32 = 8;
 const RADIUS: usize = 2;
 const NEIGHBOURS: usize = 2 * RADIUS;
 const TOLERANCE: f64 = 1e-4;
 
 /// A pair model as `a, b, tx, ty` in luma pixels.
 #[derive(Debug, Clone, Copy)]
-struct Similarity {
-    a: f64,
-    b: f64,
-    tx: f64,
-    ty: f64,
+pub(super) struct Similarity {
+    /// The zoom times the cosine of the roll.
+    pub a: f64,
+    /// The zoom times the sine of the roll.
+    pub b: f64,
+    /// The shift along x.
+    pub tx: f64,
+    /// The shift along y.
+    pub ty: f64,
 }
 
 impl Similarity {
-    fn new(degrees: f64, zoom: f64, tx: f64, ty: f64) -> Self {
+    pub(super) fn new(degrees: f64, zoom: f64, tx: f64, ty: f64) -> Self {
         let radians = degrees.to_radians();
         Self {
             a: zoom * radians.cos(),
@@ -71,8 +75,8 @@ fn inverse(affine: Affine) -> Affine {
     [m00, m01, m10, m11, tx, ty]
 }
 
-/// A ring whose slot for each listed stream frame holds that pair model.
-fn ring_with(client: &Client, pairs: &[(u32, Similarity, bool)]) -> ModelRing {
+/// The words of a ring whose slot for each listed stream frame holds that pair model.
+pub(super) fn ring_words(pairs: &[(u32, Similarity, bool)]) -> Vec<f32> {
     let mut words = vec![0.0f32; (RING_DEPTH * MODEL_WORDS) as usize];
     for &(frame, model, valid) in pairs {
         let base = ((frame % RING_DEPTH) * MODEL_WORDS) as usize;
@@ -83,32 +87,66 @@ fn ring_with(client: &Client, pairs: &[(u32, Similarity, bool)]) -> ModelRing {
         words[base + 4] = if valid { 1.0 } else { 0.0 };
     }
 
-    let handle = upload(client, &words);
-    ModelRing {
-        handle,
-        depth: RING_DEPTH,
-    }
+    words
 }
 
-/// Composes every neighbour of the window `slot_frames`, centred on logical slot `RADIUS`.
-fn compose(client: &Client, ring: &ModelRing, slot_frames: &[u32]) -> Vec<Affine> {
-    let gaps = compose_gaps(slot_frames, RADIUS, RADIUS, ring);
-    let gap_bytes = u32::as_bytes(&gaps);
-    let gaps_handle = client.create_from_slice(gap_bytes);
-    let out_len = NEIGHBOURS * AFFINE_WORDS as usize;
+/// One compose launch the checks run, with every input as plain values.
+pub(super) struct ComposeCase<'a> {
+    /// The model ring's words.
+    pub models: &'a [f32],
+    /// The gap table, `max_steps` entries per neighbour.
+    pub gaps: &'a [u32],
+    /// The neighbours to compose.
+    pub neighbours: u32,
+    /// The neighbours behind the centre, first in the table.
+    pub past_neighbours: u32,
+    /// The gap entries of each neighbour.
+    pub max_steps: u32,
+}
+
+/// Composes one case on a backend and reads back its [AFFINE_WORDS] words per neighbour.
+pub(super) type ComposeRunner = fn(&ComposeCase) -> Vec<f32>;
+
+/// Composes `case` on CubeCL.
+fn compose_on_cubecl(case: &ComposeCase) -> Vec<f32> {
+    let client = test_client();
+    let handle = upload(&client, case.models);
+    let ring = ModelRing {
+        handle,
+        depth: RING_DEPTH,
+    };
+    let gap_bytes = u32::as_bytes(case.gaps);
+    let gaps = client.create_from_slice(gap_bytes);
+    let out_len = (case.neighbours * AFFINE_WORDS) as usize;
     let out = client.empty(out_len * size_of::<f32>());
 
     run_compose_models(
-        client,
-        ring,
-        &gaps_handle,
+        &client,
+        &ring,
+        &gaps,
         &out,
-        NEIGHBOURS as u32,
-        RADIUS as u32,
-        RADIUS as u32,
+        case.neighbours,
+        case.past_neighbours,
+        case.max_steps,
     );
 
-    let words = read_f32(client, &out, out_len).expect("composed predictions read back");
+    read_f32(&client, &out, out_len).expect("composed predictions read back")
+}
+
+/// Composes every neighbour of the window `slot_frames` from `models`, centred on logical slot
+/// `centre`, with at least [RADIUS] steps per neighbour.
+fn compose(runner: ComposeRunner, models: &[f32], slot_frames: &[u32], centre: usize) -> Vec<Affine> {
+    let max_steps = centre.max(RADIUS);
+    let gaps = compose_gaps(slot_frames, centre, max_steps, RING_DEPTH);
+    let case = ComposeCase {
+        models,
+        gaps: &gaps,
+        neighbours: NEIGHBOURS as u32,
+        past_neighbours: centre as u32,
+        max_steps: max_steps as u32,
+    };
+
+    let words = runner(&case);
     let (predictions, _) = words.as_chunks::<{ AFFINE_WORDS as usize }>();
     predictions
         .iter()
@@ -128,7 +166,7 @@ fn assert_affine_close(actual: Affine, expected: Affine, label: &str) {
     }
 }
 
-fn window_pairs() -> [(u32, Similarity, bool); 4] {
+pub(super) fn window_pairs() -> [(u32, Similarity, bool); 4] {
     [
         (9, Similarity::new(2.0, 1.02, 3.0, 1.5), true),
         (10, Similarity::new(-4.0, 0.98, -6.0, 2.0), true),
@@ -137,12 +175,10 @@ fn window_pairs() -> [(u32, Similarity, bool); 4] {
     ]
 }
 
-#[test]
-fn composed_forward_matches_the_product_of_pair_models() {
-    let client = test_client();
+pub(super) fn check_composed_forward_matches_the_product_of_pair_models(runner: ComposeRunner) {
     let pairs = window_pairs();
-    let ring = ring_with(&client, &pairs);
-    let predictions = compose(&client, &ring, &[8, 9, 10, 11, 12]);
+    let models = ring_words(&pairs);
+    let predictions = compose(runner, &models, &[8, 9, 10, 11, 12], RADIUS);
 
     let one_step = as_affine(pairs[2].1);
     let second_step = as_affine(pairs[3].1);
@@ -153,11 +189,14 @@ fn composed_forward_matches_the_product_of_pair_models() {
 }
 
 #[test]
-fn composed_past_neighbour_is_the_inverse_product() {
-    let client = test_client();
+fn composed_forward_matches_the_product_of_pair_models() {
+    check_composed_forward_matches_the_product_of_pair_models(compose_on_cubecl);
+}
+
+pub(super) fn check_composed_past_neighbour_is_the_inverse_product(runner: ComposeRunner) {
     let pairs = window_pairs();
-    let ring = ring_with(&client, &pairs);
-    let predictions = compose(&client, &ring, &[8, 9, 10, 11, 12]);
+    let models = ring_words(&pairs);
+    let predictions = compose(runner, &models, &[8, 9, 10, 11, 12], RADIUS);
 
     let older_pair = as_affine(pairs[0].1);
     let newer_pair = as_affine(pairs[1].1);
@@ -170,11 +209,30 @@ fn composed_past_neighbour_is_the_inverse_product() {
 }
 
 #[test]
-fn no_pair_gaps_compose_to_identity() {
-    let client = test_client();
+fn composed_past_neighbour_is_the_inverse_product() {
+    check_composed_past_neighbour_is_the_inverse_product(compose_on_cubecl);
+}
+
+pub(super) fn check_no_pair_gaps_compose_to_identity(runner: ComposeRunner) {
     let pairs = window_pairs();
-    let ring = ring_with(&client, &pairs);
-    let predictions = compose(&client, &ring, &[10, 10, 10, 10, 10]);
+    let models = ring_words(&pairs);
+    let predictions = compose(runner, &models, &[10, 10, 10, 10, 10], RADIUS);
+
+    for (neighbour, prediction) in predictions.into_iter().enumerate() {
+        let label = format!("neighbour {neighbour}");
+        assert_affine_close(prediction, IDENTITY, &label);
+    }
+}
+
+#[test]
+fn no_pair_gaps_compose_to_identity() {
+    check_no_pair_gaps_compose_to_identity(compose_on_cubecl);
+}
+
+pub(super) fn check_invalid_models_compose_to_identity(runner: ComposeRunner) {
+    let pairs = window_pairs().map(|(frame, model, _)| (frame, model, false));
+    let models = ring_words(&pairs);
+    let predictions = compose(runner, &models, &[8, 9, 10, 11, 12], RADIUS);
 
     for (neighbour, prediction) in predictions.into_iter().enumerate() {
         let label = format!("neighbour {neighbour}");
@@ -184,22 +242,12 @@ fn no_pair_gaps_compose_to_identity() {
 
 #[test]
 fn invalid_models_compose_to_identity() {
-    let client = test_client();
-    let pairs = window_pairs().map(|(frame, model, _)| (frame, model, false));
-    let ring = ring_with(&client, &pairs);
-    let predictions = compose(&client, &ring, &[8, 9, 10, 11, 12]);
-
-    for (neighbour, prediction) in predictions.into_iter().enumerate() {
-        let label = format!("neighbour {neighbour}");
-        assert_affine_close(prediction, IDENTITY, &label);
-    }
+    check_invalid_models_compose_to_identity(compose_on_cubecl);
 }
 
 #[test]
 fn compose_gaps_skips_duplicated_frames() {
-    let client = test_client();
-    let ring = ring_with(&client, &[]);
-    let gaps = compose_gaps(&[0, 0, 0, 1, 2], RADIUS, RADIUS, &ring);
+    let gaps = compose_gaps(&[0, 0, 0, 1, 2], RADIUS, RADIUS, RING_DEPTH);
 
     let expected = vec![
         NO_PAIR, NO_PAIR, // -2
@@ -212,9 +260,7 @@ fn compose_gaps_skips_duplicated_frames() {
 
 #[test]
 fn compose_gaps_lists_past_gaps_from_the_centre_outward() {
-    let client = test_client();
-    let ring = ring_with(&client, &[]);
-    let gaps = compose_gaps(&[13, 14, 15, 16, 16], RADIUS, RADIUS, &ring);
+    let gaps = compose_gaps(&[13, 14, 15, 16, 16], RADIUS, RADIUS, RING_DEPTH);
 
     let ends_at_14 = 14 % RING_DEPTH;
     let ends_at_15 = 15 % RING_DEPTH;
@@ -230,9 +276,7 @@ fn compose_gaps_lists_past_gaps_from_the_centre_outward() {
 
 #[test]
 fn compose_gaps_walks_an_off_centre_window() {
-    let client = test_client();
-    let ring = ring_with(&client, &[]);
-    let gaps = compose_gaps(&[8, 9, 10, 11, 12], 0, 4, &ring);
+    let gaps = compose_gaps(&[8, 9, 10, 11, 12], 0, 4, RING_DEPTH);
 
     let ends_at_9 = 9 % RING_DEPTH;
     let ends_at_10 = 10 % RING_DEPTH;
@@ -247,23 +291,12 @@ fn compose_gaps_walks_an_off_centre_window() {
     assert_eq!(gaps, expected);
 }
 
-#[test]
-fn an_off_centre_window_composes_its_past_neighbours() {
-    let client = test_client();
+pub(super) fn check_an_off_centre_window_composes_its_past_neighbours(runner: ComposeRunner) {
     let pairs = window_pairs();
-    let ring = ring_with(&client, &pairs);
-    let gaps = compose_gaps(&[8, 9, 10, 11, 12], 3, 3, &ring);
-    let gap_bytes = u32::as_bytes(&gaps);
-    let gaps_handle = client.create_from_slice(gap_bytes);
-    let out_len = NEIGHBOURS * AFFINE_WORDS as usize;
-    let out = client.empty(out_len * size_of::<f32>());
-
-    run_compose_models(&client, &ring, &gaps_handle, &out, NEIGHBOURS as u32, 3, 3);
-
-    let words = read_f32(&client, &out, out_len).expect("composed predictions read back");
-    let (predictions, _) = words.as_chunks::<{ AFFINE_WORDS as usize }>();
-    let three_back = predictions[0].map(f64::from);
-    let one_ahead = predictions[3].map(f64::from);
+    let models = ring_words(&pairs);
+    let predictions = compose(runner, &models, &[8, 9, 10, 11, 12], 3);
+    let three_back = predictions[0];
+    let one_ahead = predictions[3];
 
     let first_pair = as_affine(pairs[0].1);
     let second_pair = as_affine(pairs[1].1);
@@ -275,4 +308,9 @@ fn an_off_centre_window_composes_its_past_neighbours() {
 
     assert_affine_close(three_back, three_back_expected, "-3");
     assert_affine_close(one_ahead, one_ahead_expected, "+1");
+}
+
+#[test]
+fn an_off_centre_window_composes_its_past_neighbours() {
+    check_an_off_centre_window_composes_its_past_neighbours(compose_on_cubecl);
 }
