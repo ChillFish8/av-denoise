@@ -1,5 +1,7 @@
+use super::motion_pass::PassStatsKind;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::motion::AFFINE_WORDS;
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::clear::clear_slice;
 use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
@@ -7,9 +9,22 @@ pub use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
 pub use crate::motion::gpu::pass::plane::run_frame_plane;
 pub use crate::motion::gpu::pass::pool::apply_pooled;
 use crate::motion::gpu::pass::seed::extrapolate_seeds;
+use crate::motion::gpu::pass::stats::{
+    GpuLevel3Inputs,
+    GpuQuickInputs,
+    GpuStatsScratch,
+    ResidualLaunch,
+    StatsFinish,
+    VectorSource,
+    queue_finish,
+    queue_quick_search,
+    queue_scope,
+    run_level3_stats,
+    run_quick_noise,
+};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
-use crate::motion::pass::params::{FINE, LEVELS};
-use crate::motion::pass::ring::RingLayout;
+use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
 
 /// The frames a benched ring reaches either side of its centre, enough for lag 3.
 const RING_REACH: u32 = 2;
@@ -160,4 +175,197 @@ pub fn gather_lags(
     };
 
     launch_gather(client, &views, shape, recalc_k)
+}
+
+/// One kernel of a grain measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsStage {
+    /// The quick estimate's block search.
+    QuickSearch,
+    /// The quick estimate's camera-motion residuals over the area grid.
+    ResidualArea,
+    /// The level-3 field's residuals.
+    ResidualLevel3,
+    /// The scope over the area grid's gates.
+    ScopeArea,
+    /// The scope over the level-3 grid's gates.
+    ScopeLevel3,
+    /// The reduction to the quick stats.
+    FinishQuick,
+    /// The reduction to the level-3 stats.
+    FinishLevel3,
+}
+
+impl StatsStage {
+    /// The kernels before this one, which leave the arrays it reads.
+    pub fn earlier(self) -> &'static [StatsStage] {
+        match self {
+            StatsStage::QuickSearch | StatsStage::ResidualArea | StatsStage::ResidualLevel3 => &[],
+            StatsStage::ScopeArea => &[StatsStage::ResidualArea],
+            StatsStage::ScopeLevel3 => &[StatsStage::ResidualLevel3],
+            StatsStage::FinishQuick => &[
+                StatsStage::QuickSearch,
+                StatsStage::ResidualArea,
+                StatsStage::ScopeArea,
+            ],
+            StatsStage::FinishLevel3 => &[StatsStage::ResidualLevel3, StatsStage::ScopeLevel3],
+        }
+    }
+}
+
+/// Every kernel of a `kind` grain measurement, in the order production queues them.
+pub fn stats_chain(kind: PassStatsKind) -> &'static [StatsStage] {
+    match kind {
+        PassStatsKind::Quick => &[
+            StatsStage::QuickSearch,
+            StatsStage::ResidualArea,
+            StatsStage::ScopeArea,
+            StatsStage::FinishQuick,
+        ],
+        PassStatsKind::Level3 => &[
+            StatsStage::ResidualLevel3,
+            StatsStage::ScopeLevel3,
+            StatsStage::FinishLevel3,
+        ],
+    }
+}
+
+/// The camera model of a frame pair panned by `pan` whole pixels.
+pub fn pan_camera(pan: [i32; 2]) -> [f32; AFFINE_WORDS as usize] {
+    let [pan_x, pan_y] = pan;
+
+    [1.0, 0.0, 0.0, 1.0, pan_x as f32, pan_y as f32]
+}
+
+/// A frame pair's guides, a level-3 field and the buffers one grain measurement fills.
+pub struct BenchStats {
+    /// The centre frame's blur 1.0 guide.
+    centre: GpuBuffer,
+    /// The neighbour frame's blur 1.0 guide.
+    neighbour: GpuBuffer,
+    /// One camera model, the pan between the frames.
+    camera: GpuBuffer,
+    /// The level-3 field, every block set to one vector.
+    vectors: GpuBuffer,
+    /// The per-block arrays the kernels fill.
+    scratch: GpuStatsScratch,
+    /// The pair stats the finishes write.
+    stats: GpuBuffer,
+    /// The frame width in pixels.
+    width: u32,
+    /// The frame height in pixels.
+    height: u32,
+}
+
+impl BenchStats {
+    /// Uploads both guides with the camera and every level-3 vector set to `pan`, reducing on
+    /// `cube_threads` threads.
+    pub fn new(
+        client: &GpuClient,
+        width: u32,
+        height: u32,
+        guides: [&[f32]; 2],
+        pan: [i32; 2],
+        cube_threads: u32,
+    ) -> Result<Self, GpuError> {
+        let [centre, neighbour] = guides;
+        let camera_words = pan_camera(pan);
+        let grid = PassGrid::for_level(width, height, &LEVEL3);
+        let vector_words: Vec<i32> = (0..grid.blocks()).flat_map(|_| pan).collect();
+        let stats_words = [0.0_f32; PAIR_STATS_WORDS as usize];
+
+        Ok(Self {
+            centre: client.upload_read_only(centre)?,
+            neighbour: client.upload_read_only(neighbour)?,
+            camera: client.upload_read_only(&camera_words)?,
+            vectors: client.upload_read_only(&vector_words)?,
+            scratch: GpuStatsScratch::new(client, width, height, cube_threads)?,
+            stats: client.upload(&stats_words)?,
+            width,
+            height,
+        })
+    }
+
+    fn quick_inputs(&self) -> GpuQuickInputs<'_> {
+        GpuQuickInputs {
+            centre: &self.centre,
+            neighbour: &self.neighbour,
+            camera: &self.camera,
+            camera_index: 0,
+            width: self.width,
+            height: self.height,
+            quantile: PassParams::default().guide_quantile,
+        }
+    }
+
+    /// Queues one whole grain measurement of `kind`.
+    pub fn run(&self, client: &GpuClient, kind: PassStatsKind) -> Result<(), GpuError> {
+        let stats = self.stats.whole();
+        match kind {
+            PassStatsKind::Quick => {
+                let inputs = self.quick_inputs();
+
+                run_quick_noise(client, &inputs, &self.scratch, stats)
+            },
+            PassStatsKind::Level3 => {
+                let inputs = GpuLevel3Inputs {
+                    vectors: &self.vectors,
+                    centre: &self.centre,
+                    neighbour: &self.neighbour,
+                    width: self.width,
+                    height: self.height,
+                };
+
+                run_level3_stats(client, &inputs, &self.scratch, stats)
+            },
+        }
+    }
+
+    /// Queues the kernels before `stage` once, so the scratch holds what `stage` reads.
+    pub fn prime(&self, client: &GpuClient, stage: StatsStage) -> Result<(), GpuError> {
+        for &earlier_stage in stage.earlier() {
+            self.run_stage(client, earlier_stage)?;
+        }
+
+        Ok(())
+    }
+
+    /// Queues the one kernel `stage`.
+    pub fn run_stage(&self, client: &GpuClient, stage: StatsStage) -> Result<(), GpuError> {
+        let quick = self.quick_inputs();
+        let quick_finish = StatsFinish::quick(self.width, self.height, quick.quantile);
+        let level3_finish = StatsFinish::level3(self.width, self.height);
+        let stats = self.stats.whole();
+
+        match stage {
+            StatsStage::QuickSearch => queue_quick_search(client, &quick, &self.scratch),
+            StatsStage::ResidualArea => {
+                let source = VectorSource::Camera {
+                    camera: &self.camera,
+                    index: 0,
+                };
+
+                self.residuals(source).queue(client, &self.scratch)
+            },
+            StatsStage::ResidualLevel3 => {
+                let source = VectorSource::Vectors(&self.vectors);
+
+                self.residuals(source).queue(client, &self.scratch)
+            },
+            StatsStage::ScopeArea => queue_scope(client, &self.scratch, &quick_finish),
+            StatsStage::ScopeLevel3 => queue_scope(client, &self.scratch, &level3_finish),
+            StatsStage::FinishQuick => queue_finish(client, &self.scratch, &quick_finish, stats),
+            StatsStage::FinishLevel3 => queue_finish(client, &self.scratch, &level3_finish, stats),
+        }
+    }
+
+    fn residuals<'a>(&'a self, source: VectorSource<'a>) -> ResidualLaunch<'a> {
+        ResidualLaunch {
+            centre: &self.centre,
+            neighbour: &self.neighbour,
+            source,
+            width: self.width,
+            height: self.height,
+        }
+    }
 }

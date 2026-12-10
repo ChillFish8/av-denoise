@@ -3,6 +3,8 @@
 use spirv_std::arch::{
     IndexUnchecked,
     atomic_i_add,
+    atomic_load,
+    atomic_store,
     subgroup_broadcast,
     subgroup_f_add,
     subgroup_shuffle,
@@ -274,6 +276,33 @@ pub(crate) fn atomic_add_relaxed_i32(target: &mut i32, value: i32) -> i32 {
 #[inline(always)]
 pub(crate) fn atomic_add_relaxed_u32(target: &mut u32, value: u32) -> u32 {
     unsafe { atomic_i_add::<u32, { Scope::Device as u32 }, 0>(target, value) }
+}
+
+/// The semantics of a workgroup atomic load, acquire on workgroup memory as CubeCL emits it.
+const WORKGROUP_LOAD_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semantics::ACQUIRE.bits();
+
+/// The semantics of a workgroup atomic store, release on workgroup memory as CubeCL emits it.
+const WORKGROUP_STORE_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semantics::RELEASE.bits();
+
+/// The semantics of a workgroup atomic add, acquire-release on workgroup memory as CubeCL emits it.
+const WORKGROUP_ADD_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semantics::ACQUIRE_RELEASE.bits();
+
+/// Reads the shared `target` atomically at workgroup scope.
+#[inline(always)]
+pub(crate) fn workgroup_atomic_load_u32(target: &u32) -> u32 {
+    unsafe { atomic_load::<u32, { Scope::Workgroup as u32 }, WORKGROUP_LOAD_SEMANTICS>(target) }
+}
+
+/// Writes `value` to the shared `target` atomically at workgroup scope.
+#[inline(always)]
+pub(crate) fn workgroup_atomic_store_u32(target: &mut u32, value: u32) {
+    unsafe { atomic_store::<u32, { Scope::Workgroup as u32 }, WORKGROUP_STORE_SEMANTICS>(target, value) }
+}
+
+/// Adds `value` to the shared `target` atomically at workgroup scope and returns the old value.
+#[inline(always)]
+pub(crate) fn workgroup_atomic_add_u32(target: &mut u32, value: u32) -> u32 {
+    unsafe { atomic_i_add::<u32, { Scope::Workgroup as u32 }, WORKGROUP_ADD_SEMANTICS>(target, value) }
 }
 
 /// Defines the subgroup helpers for one scalar type.

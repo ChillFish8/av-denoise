@@ -4,6 +4,7 @@ pub(crate) mod guide;
 pub(crate) mod plane;
 pub(crate) mod pool;
 pub(crate) mod seed;
+pub(crate) mod stats;
 
 use super::check_frame_slot;
 use crate::gpu::{GpuBuffer, GpuError, KernelEntry};

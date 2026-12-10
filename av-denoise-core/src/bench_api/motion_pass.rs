@@ -56,6 +56,11 @@ pub fn pass_fine_step() -> u32 {
     FINE.step
 }
 
+/// The quantile of the quick estimate's block variances that becomes `quick_v`.
+pub fn pass_guide_quantile() -> f32 {
+    PassParams::default().guide_quantile
+}
+
 /// The block grid of motion pass level `level_index` over a `width` by `height` frame, as blocks
 /// across and down.
 pub fn pass_level_grid_dims(level_index: usize, width: u32, height: u32) -> (u32, u32) {

@@ -314,6 +314,7 @@ pub mod pass_kernels {
         CLEAR_UNITS,
         GATHER_WORDS,
         POOLED_WORDS,
+        SEARCH_UNITS,
         SEED_UNITS,
         pass_clear_lag,
         pass_extrapolate_seeds,
@@ -322,10 +323,26 @@ pub mod pass_kernels {
         pass_guide_cols,
         pass_guide_rows,
         pass_pool_quick,
+        pass_quick_search,
+        pass_residual_stats,
+        pass_stats_finish,
+        pass_stats_scope,
     };
 
     /// The words of one lag's pair stats.
     pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
+
+    /// The words of one camera model.
+    pub const AFFINE_WORDS: usize = crate::motion::AFFINE_WORDS as usize;
+
+    /// The side of one quick estimate block, which touches its neighbours without overlap.
+    pub const QUICK_BLOCK: u32 = crate::motion::pass::stats::QUICK_LEVEL.block;
+
+    /// How far the quick estimate searches either side of the camera's motion.
+    pub const QUICK_RADIUS: u32 = crate::motion::pass::stats::QUICK_LEVEL.radius;
+
+    /// The side of one grain area block, which touches its neighbours without overlap.
+    pub const AREA_BLOCK: u32 = crate::motion::pass::stats::AREA_LEVEL.block;
 
     /// The side of the guide square one coarse guide sample averages.
     pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;

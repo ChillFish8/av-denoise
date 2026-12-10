@@ -141,7 +141,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     bindings: &[0, 1],
     push_bytes: 8,
     workgroup: [256, 1, 1],
-    source_hash: 0x070997396ef52c11,
+    source_hash: 0x3f8ccb2b9133a2e3,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -1249,6 +1249,159 @@ pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
     source_hash: 0xdc6ea74945761a39,
 };
 
+pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
+    name: "pass_quick_search",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_quick_search",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_quick_search.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_quick_search",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_quick_search.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 12,
+    workgroup: [128, 1, 1],
+    source_hash: 0x33c3214810dad710,
+};
+
+pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
+    name: "pass_residual_stats_area",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_residual_stats_area",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_residual_stats_area.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_residual_stats_area",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_residual_stats_area.msl.zst"),
+    spec_ids: &[0],
+    bindings: &[0, 1, 2, 4, 5, 6],
+    push_bytes: 12,
+    workgroup: [64, 1, 1],
+    source_hash: 0xd51c24f6c73a0892,
+};
+
+pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
+    name: "pass_residual_stats_level3",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_residual_stats_level3",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_residual_stats_level3.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_residual_stats_level3",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_residual_stats_level3.msl.zst"),
+    spec_ids: &[0],
+    bindings: &[0, 1, 3, 4, 5, 6],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0x66bd13ea53b37440,
+};
+
+pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
+    name: "pass_stats_finish_level3_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_finish_level3_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_finish_level3_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_finish_level3_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_finish_level3_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: &[1, 2, 3, 4],
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0xc1cde3a1df2faff0,
+};
+
+pub(crate) const PASS_STATS_FINISH_LEVEL3_256: KernelEntry = KernelEntry {
+    name: "pass_stats_finish_level3_256",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_finish_level3_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_finish_level3_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_finish_level3_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_finish_level3_256.msl.zst"),
+    spec_ids: &[],
+    bindings: &[1, 2, 3, 4],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0x6daf74a5be61005a,
+};
+
+pub(crate) const PASS_STATS_FINISH_QUICK_1024: KernelEntry = KernelEntry {
+    name: "pass_stats_finish_quick_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_finish_quick_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_finish_quick_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_finish_quick_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_finish_quick_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4],
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    source_hash: 0x54cc3d9d0f14bd5a,
+};
+
+pub(crate) const PASS_STATS_FINISH_QUICK_256: KernelEntry = KernelEntry {
+    name: "pass_stats_finish_quick_256",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_finish_quick_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_finish_quick_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_finish_quick_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_finish_quick_256.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4],
+    push_bytes: 12,
+    workgroup: [256, 1, 1],
+    source_hash: 0x8b25f38399535751,
+};
+
+pub(crate) const PASS_STATS_SCOPE_1024: KernelEntry = KernelEntry {
+    name: "pass_stats_scope_1024",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_scope_1024",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_scope_1024.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_scope_1024",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_scope_1024.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 4,
+    workgroup: [1024, 1, 1],
+    source_hash: 0xaa153e17c0e5512a,
+};
+
+pub(crate) const PASS_STATS_SCOPE_256: KernelEntry = KernelEntry {
+    name: "pass_stats_scope_256",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::stats::pass_stats_scope_256",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_stats_scope_256.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_stats_pass_stats_scope_256",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_stats_scope_256.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xbfdc17cd8d823ceb,
+};
+
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     name: "scene_cell_colour",
     #[cfg(feature = "vulkan")]
@@ -1408,6 +1561,15 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_GUIDE_ROWS_R5,
     &PASS_GUIDE_ROWS_R6,
     &PASS_POOL_QUICK,
+    &PASS_QUICK_SEARCH,
+    &PASS_RESIDUAL_STATS_AREA,
+    &PASS_RESIDUAL_STATS_LEVEL3,
+    &PASS_STATS_FINISH_LEVEL3_1024,
+    &PASS_STATS_FINISH_LEVEL3_256,
+    &PASS_STATS_FINISH_QUICK_1024,
+    &PASS_STATS_FINISH_QUICK_256,
+    &PASS_STATS_SCOPE_1024,
+    &PASS_STATS_SCOPE_256,
     &SCENE_CELL_COLOUR,
     &SCENE_CELL_READINGS,
     &SCENE_MAP_PREDICT,

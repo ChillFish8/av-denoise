@@ -25,52 +25,65 @@ use crate::testing::test_client;
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// A value no stats word holds, so a word the kernels must not write shows.
-const SENTINEL: f32 = -7.25;
+pub(super) const SENTINEL: f32 = -7.25;
+
+/// The model index of the camera a stats run reads, after [JUNK_CAMERA].
+pub(super) const CAMERA_INDEX: u32 = 1;
+
+/// Runs the quick estimate then the level-3 measurement of a frame pair on the GPU.
+///
+/// The camera sits at [CAMERA_INDEX] of the uploaded models and the field holds the level-3
+/// vectors.
+pub(super) type StatsRunner = fn(&Plane, &Plane, &Affine, &VectorField) -> StatsRun;
 
 /// The stats words after each GPU measurement, and the blur 1.0 guides they read.
-struct StatsRun {
-    quick_words: Vec<f32>,
-    level3_words: Vec<f32>,
-    centre: Plane,
-    neighbour: Plane,
+pub(super) struct StatsRun {
+    /// The stats words after the quick estimate.
+    pub quick_words: Vec<f32>,
+    /// The stats words after the level-3 measurement.
+    pub level3_words: Vec<f32>,
+    /// The centre frame's blur 1.0 guide.
+    pub centre: Plane,
+    /// The neighbour frame's blur 1.0 guide.
+    pub neighbour: Plane,
 }
 
-/// Runs the quick estimate then the level-3 measurement on one stats buffer.
-///
-/// `camera` is the second model of the uploaded buffer, after [JUNK_CAMERA].
-fn run_stats(
-    client: &Client,
-    centre: &Plane,
-    neighbour: &Plane,
-    camera: &Affine,
-    field: &VectorField,
-) -> StatsRun {
+/// The camera models a stats run uploads, [JUNK_CAMERA] then `camera`.
+pub(super) fn camera_models(camera: &Affine) -> Vec<f32> {
+    let mut models = JUNK_CAMERA.to_vec();
+    models.extend_from_slice(camera);
+
+    models
+}
+
+/// Runs the quick estimate then the level-3 measurement on one stats buffer, on CubeCL.
+fn stats_on_cubecl(centre: &Plane, neighbour: &Plane, camera: &Affine, field: &VectorField) -> StatsRun {
+    let client = test_client();
     let width = centre.width;
     let height = centre.height;
     let level = &LEVELS[LEVELS.len() - 1];
-    let centre_plane = upload(client, &centre.samples);
-    let neighbour_plane = upload(client, &neighbour.samples);
-    let (centre_guide, centre_samples) = gpu_guide(client, &centre_plane, width, height, level);
-    let (neighbour_guide, neighbour_samples) = gpu_guide(client, &neighbour_plane, width, height, level);
+    let centre_plane = upload(&client, &centre.samples);
+    let neighbour_plane = upload(&client, &neighbour.samples);
+    let (centre_guide, centre_samples) = gpu_guide(&client, &centre_plane, width, height, level);
+    let (neighbour_guide, neighbour_samples) = gpu_guide(&client, &neighbour_plane, width, height, level);
 
-    let mut models = JUNK_CAMERA.to_vec();
-    models.extend_from_slice(camera);
-    let camera_handle = upload(client, &models);
+    let models = camera_models(camera);
+    let camera_handle = upload(&client, &models);
     let sentinels = vec![SENTINEL; PAIR_STATS_WORDS as usize];
-    let stats = upload(client, &sentinels);
-    let scratch = StatsScratch::new(client, width, height);
+    let stats = upload(&client, &sentinels);
+    let scratch = StatsScratch::new(&client, width, height);
 
     let quick = QuickInputs {
         centre: &centre_guide,
         neighbour: &neighbour_guide,
         camera: &camera_handle,
-        camera_index: 1,
+        camera_index: CAMERA_INDEX,
         width,
         height,
         quantile: PassParams::default().guide_quantile,
     };
-    run_quick_noise(client, &quick, &scratch, &stats).expect("quick noise failed");
-    let quick_words = read_f32(client, &stats);
+    run_quick_noise(&client, &quick, &scratch, &stats).expect("quick noise failed");
+    let quick_words = read_f32(&client, &stats);
 
     let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
     let vector_bytes = i32::as_bytes(&words);
@@ -82,8 +95,8 @@ fn run_stats(
         width,
         height,
     };
-    run_level3_stats(client, &level3, &scratch, &stats).expect("level-3 stats failed");
-    let level3_words = read_f32(client, &stats);
+    run_level3_stats(&client, &level3, &scratch, &stats).expect("level-3 stats failed");
+    let level3_words = read_f32(&client, &stats);
 
     StatsRun {
         quick_words,
@@ -139,18 +152,16 @@ fn assert_close(size: &str, label: &str, gpu: f32, host: f32) {
     assert!(relative <= 1e-3, "{size} {label}: gpu {gpu} host {host}");
 }
 
-#[test]
-fn quick_noise_reads_white_grain_near_its_variance() {
-    let client = test_client();
+pub(super) fn check_quick_noise_reads_white_grain_near_its_variance(run: StatsRunner) {
     let (width, height) = (256, 192);
     let pan = [3, 1];
     let (centre, neighbour, (truth_v, _)) = panned_pair(width, height, pan, 0.0);
     let camera = translation(pan[0] as f32, pan[1] as f32);
     let field = uniform_field(width, height, pan);
 
-    let run = run_stats(&client, &centre, &neighbour, &camera, &field);
+    let stats = run(&centre, &neighbour, &camera, &field);
 
-    let quick_v = run.quick_words[0];
+    let quick_v = stats.quick_words[0];
     let ratio = quick_v / truth_v;
     assert!(
         (0.85..=1.15).contains(&ratio),
@@ -158,19 +169,22 @@ fn quick_noise_reads_white_grain_near_its_variance() {
     );
 }
 
-/// The blur 1.0 guide correlates white grain, so it reads an area near 60 rather than 1.
 #[test]
-fn area_grows_with_grain_clumping() {
-    let client = test_client();
+fn quick_noise_reads_white_grain_near_its_variance() {
+    check_quick_noise_reads_white_grain_near_its_variance(stats_on_cubecl);
+}
+
+/// The blur 1.0 guide correlates white grain, so it reads an area near 60 rather than 1.
+pub(super) fn check_area_grows_with_grain_clumping(run: StatsRunner) {
     let (width, height) = (256, 192);
     let pan = [3, 1];
     let camera = translation(pan[0] as f32, pan[1] as f32);
     let field = uniform_field(width, height, pan);
 
     let (white_centre, white_neighbour, _) = panned_pair(width, height, pan, 0.0);
-    let white = run_stats(&client, &white_centre, &white_neighbour, &camera, &field);
+    let white = run(&white_centre, &white_neighbour, &camera, &field);
     let (clumped_centre, clumped_neighbour, _) = panned_pair(width, height, pan, 2.0);
-    let clumped = run_stats(&client, &clumped_centre, &clumped_neighbour, &camera, &field);
+    let clumped = run(&clumped_centre, &clumped_neighbour, &camera, &field);
 
     let white_quick = white.quick_words[1];
     let white_level3 = white.level3_words[3];
@@ -196,8 +210,11 @@ fn area_grows_with_grain_clumping() {
 }
 
 #[test]
-fn stats_match_host_reference() {
-    let client = test_client();
+fn area_grows_with_grain_clumping() {
+    check_area_grows_with_grain_clumping(stats_on_cubecl);
+}
+
+pub(super) fn check_stats_match_host_reference(run: StatsRunner) {
     let camera: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
     let quantile = PassParams::default().guide_quantile;
 
@@ -206,12 +223,12 @@ fn stats_match_host_reference() {
         let (centre, neighbour, _) = panned_pair(width, height, [3, -2], 0.0);
         let field = jittered_field(width, height, [3, -2], 61);
 
-        let run = run_stats(&client, &centre, &neighbour, &camera, &field);
+        let stats = run(&centre, &neighbour, &camera, &field);
 
-        let (quick_v, quick_area) = host_quick_noise(&run.centre, &run.neighbour, &camera, quantile);
-        let (v, area) = host_level3_stats(&run.centre, &run.neighbour, &field);
-        let quick = &run.quick_words;
-        let level3 = &run.level3_words;
+        let (quick_v, quick_area) = host_quick_noise(&stats.centre, &stats.neighbour, &camera, quantile);
+        let (v, area) = host_level3_stats(&stats.centre, &stats.neighbour, &field);
+        let quick = &stats.quick_words;
+        let level3 = &stats.level3_words;
         let size = format!("{width}x{height}");
 
         assert_close(&size, "quick v", quick[0], quick_v);
@@ -227,6 +244,11 @@ fn stats_match_host_reference() {
         assert_close(&size, "level-3 area", level3[3], area);
         assert_eq!(level3[4], SENTINEL, "{size} level-3 wrote the cut word");
     }
+}
+
+#[test]
+fn stats_match_host_reference() {
+    check_stats_match_host_reference(stats_on_cubecl);
 }
 
 /// Grain only right of `split`, so the pair is identical to its left.
@@ -248,9 +270,7 @@ fn grain_right_of(plate: &Plane, split: u32, seed: u32) -> Plane {
     add(plate, &partial_grain)
 }
 
-#[test]
-fn stats_match_host_reference_on_grain_free_regions() {
-    let client = test_client();
+pub(super) fn check_stats_match_host_reference_on_grain_free_regions(run: StatsRunner) {
     let (width, height) = (200, 136);
     let plates = fbm_frames(width, height, &[(0, 0)]);
     let quantile = PassParams::default().guide_quantile;
@@ -260,13 +280,13 @@ fn stats_match_host_reference_on_grain_free_regions() {
         let centre = grain_right_of(&plates[0], split, 71);
         let neighbour = grain_right_of(&plates[0], split, 72);
 
-        let run = run_stats(&client, &centre, &neighbour, &IDENTITY, &field);
+        let stats = run(&centre, &neighbour, &IDENTITY, &field);
 
-        let (quick_v, quick_area) = host_quick_noise(&run.centre, &run.neighbour, &IDENTITY, quantile);
-        let (v, area) = host_level3_stats(&run.centre, &run.neighbour, &field);
+        let (quick_v, quick_area) = host_quick_noise(&stats.centre, &stats.neighbour, &IDENTITY, quantile);
+        let (v, area) = host_level3_stats(&stats.centre, &stats.neighbour, &field);
         let label = format!("split {split}");
-        let quick = &run.quick_words;
-        let level3 = &run.level3_words;
+        let quick = &stats.quick_words;
+        let level3 = &stats.level3_words;
 
         assert_close(&label, "quick v", quick[0], quick_v);
         assert_close(&label, "quick area", quick[1], quick_area);
@@ -277,4 +297,9 @@ fn stats_match_host_reference_on_grain_free_regions() {
             "{label} area is not finite"
         );
     }
+}
+
+#[test]
+fn stats_match_host_reference_on_grain_free_regions() {
+    check_stats_match_host_reference_on_grain_free_regions(stats_on_cubecl);
 }

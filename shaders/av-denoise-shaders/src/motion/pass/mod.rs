@@ -1,9 +1,12 @@
 pub mod clear;
+mod common;
 pub mod cut;
 pub mod gather;
 pub mod guide;
 pub mod plane;
+mod quantile;
 pub mod seed;
+pub mod stats;
 
 /// The pair stats word holding `quick_v`.
 const STATS_QUICK_V: u32 = 0;

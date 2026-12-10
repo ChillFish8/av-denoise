@@ -17,7 +17,7 @@ use cubecl::prelude::*;
 use super::{HEIGHT, WIDTH, block_sync};
 
 /// The pan between the search bench's two frames, in pixels.
-const PAN: usize = 5;
+pub const PAN: usize = 5;
 
 /// The spread of the stats bench's grain, 8 code values in 8 bits.
 const GRAIN_SPREAD: f32 = 8.0 / 255.0;
@@ -38,7 +38,7 @@ fn textured_plane(shift: usize) -> Vec<f32> {
 }
 
 /// [textured_plane] with fresh uniform grain of 8 code values, drawn from `seed`.
-fn grained_plane(shift: usize, seed: u32) -> Vec<f32> {
+pub fn grained_plane(shift: usize, seed: u32) -> Vec<f32> {
     let plane = textured_plane(shift);
 
     plane

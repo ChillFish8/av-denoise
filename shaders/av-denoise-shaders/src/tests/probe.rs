@@ -17,6 +17,9 @@ use crate::helpers::{
     to_i32_fast,
     to_u32_fast,
     unroll,
+    workgroup_atomic_add_u32,
+    workgroup_atomic_load_u32,
+    workgroup_atomic_store_u32,
     write_unchecked,
 };
 use crate::noise::colour_fit::{ColourTableDivisors, colour_gain_pair, colour_table_value};
@@ -59,6 +62,13 @@ pub const MODE_SYNC_CUBE: u32 = 10;
 
 /// Writes shared memory, runs `sync_plane`, then writes the slot of the lane found by xor-ing with 1.
 pub const MODE_SYNC_PLANE: u32 = 11;
+
+/// Zeroes [ATOMIC_BINS] shared bins, adds 1 to bin `thread % ATOMIC_BINS` from every thread, then
+/// writes each bin's total from its own thread.
+pub const MODE_WORKGROUP_ATOMIC_ADD: u32 = 12;
+
+/// The shared bins [MODE_WORKGROUP_ATOMIC_ADD] counts into.
+const ATOMIC_BINS: u32 = 4;
 
 /// Threads in one workgroup of [helper_probe].
 const PROBE_THREADS: u32 = 256;
@@ -151,6 +161,35 @@ pub fn helper_probe(
         // SAFETY: flipping the low bit keeps an index below the even workgroup size.
         let value = unsafe { *shared.index_unchecked(neighbour as usize) };
         write_unchecked(outputs, index, value);
+    } else if mode == MODE_WORKGROUP_ATOMIC_ADD {
+        probe_workgroup_atomics(index, local_index, outputs, shared);
+    }
+}
+
+/// Counts every thread into [ATOMIC_BINS] shared bins with the workgroup atomics.
+#[inline(always)]
+fn probe_workgroup_atomics(index: u32, local_index: u32, outputs: &mut [u32], shared: &mut [u32; 256]) {
+    let owns_bin = local_index < ATOMIC_BINS;
+    if owns_bin {
+        // SAFETY: the bin index is below the shared length.
+        let bin = unsafe { shared.index_unchecked_mut(local_index as usize) };
+        workgroup_atomic_store_u32(bin, 0);
+    }
+
+    sync_cube();
+
+    let target = local_index % ATOMIC_BINS;
+    // SAFETY: the bin index is below the shared length.
+    let bin = unsafe { shared.index_unchecked_mut(target as usize) };
+    workgroup_atomic_add_u32(bin, 1);
+
+    sync_cube();
+
+    if owns_bin {
+        // SAFETY: the bin index is below the shared length.
+        let bin = unsafe { shared.index_unchecked(local_index as usize) };
+        let total = workgroup_atomic_load_u32(bin);
+        write_unchecked(outputs, index, total);
     }
 }
 

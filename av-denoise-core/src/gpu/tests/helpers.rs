@@ -3,7 +3,12 @@ use std::collections::{BTreeSet, HashMap};
 use half::f16;
 
 use super::kernels::BLOCK_1D;
-use crate::gpu::shader_index::{HELPER_PROBE, SIZED_PROBE_NARROW, SIZED_PROBE_TILE};
+use crate::gpu::shader_index::{
+    HELPER_PROBE,
+    PASS_STATS_FINISH_QUICK_1024,
+    SIZED_PROBE_NARROW,
+    SIZED_PROBE_TILE,
+};
 use crate::gpu::shaders::{KernelEntry, spirv_words};
 use crate::gpu::{GpuClient, Launch};
 use crate::testing::test_gpu_client;
@@ -21,12 +26,34 @@ const MODE_FMAX_FMIN: u32 = 8;
 const MODE_UNROLL: u32 = 9;
 const MODE_SYNC_CUBE: u32 = 10;
 const MODE_SYNC_PLANE: u32 = 11;
+const MODE_WORKGROUP_ATOMIC_ADD: u32 = 12;
 
 /// Outputs of [MODE_UNROLL], 25 flat steps then a nested 3 by 5 grid.
 const UNROLL_OUTPUTS: u32 = 25 + 3 * 5;
 
+/// The shared bins of [MODE_WORKGROUP_ATOMIC_ADD].
+const ATOMIC_BINS: u32 = 4;
+
 const OP_CONSTANT: u32 = 43;
 const OP_CONTROL_BARRIER: u32 = 224;
+const OP_ATOMIC_LOAD: u32 = 227;
+const OP_ATOMIC_STORE: u32 = 228;
+const OP_ATOMIC_I_ADD: u32 = 234;
+
+/// The `Workgroup` scope.
+const WORKGROUP_SCOPE: u32 = 2;
+
+/// The `Device` scope.
+const DEVICE_SCOPE: u32 = 1;
+
+/// The semantics CubeCL gives a workgroup atomic load, acquire on workgroup memory.
+const LOAD_SEMANTICS: u32 = 0x102;
+
+/// The semantics CubeCL gives a workgroup atomic store, release on workgroup memory.
+const STORE_SEMANTICS: u32 = 0x104;
+
+/// The semantics CubeCL gives a workgroup atomic add, acquire-release on workgroup memory.
+const ADD_SEMANTICS: u32 = 0x108;
 
 /// `OpControlBarrier` operands for a workgroup barrier on workgroup memory with acquire-release.
 const WORKGROUP_BARRIER: [u32; 3] = [2, 2, 0x108];
@@ -82,27 +109,54 @@ fn run_sized_probe(client: &GpuClient, kernel: &'static KernelEntry) -> Vec<u32>
 
 /// The resolved operands of every `OpControlBarrier` in a SPIR-V module.
 fn control_barriers(words: &[u32]) -> BTreeSet<[u32; 3]> {
+    let barriers = resolved_operands::<3>(words, OP_CONTROL_BARRIER, 0);
+
+    barriers.into_iter().collect()
+}
+
+/// The opcode, scope and semantics of every atomic load, store and add in a SPIR-V module.
+fn atomic_scopes(words: &[u32]) -> BTreeSet<[u32; 3]> {
+    // The scope follows the pointer, which follows the result type and id when there is a result.
+    let loads = resolved_operands::<2>(words, OP_ATOMIC_LOAD, 3);
+    let stores = resolved_operands::<2>(words, OP_ATOMIC_STORE, 1);
+    let adds = resolved_operands::<2>(words, OP_ATOMIC_I_ADD, 3);
+
+    let found = [
+        (OP_ATOMIC_LOAD, loads),
+        (OP_ATOMIC_STORE, stores),
+        (OP_ATOMIC_I_ADD, adds),
+    ];
+    let mut atomics = BTreeSet::new();
+    for (opcode, operands) in found {
+        for [scope, semantics] in operands {
+            atomics.insert([opcode, scope, semantics]);
+        }
+    }
+
+    atomics
+}
+
+/// `N` constant operands of every `opcode` instruction, from operand `first` on.
+fn resolved_operands<const N: usize>(words: &[u32], opcode: u32, first: usize) -> Vec<[u32; N]> {
     let mut constants = HashMap::new();
-    let mut barrier_ids = Vec::new();
+    let mut found_ids = Vec::new();
 
     let mut position = 5;
     while position < words.len() {
         let word_count = (words[position] >> 16) as usize;
-        let opcode = words[position] & 0xffff;
+        let current = words[position] & 0xffff;
         let operands = &words[position + 1..position + word_count];
-        if opcode == OP_CONSTANT {
+        if current == OP_CONSTANT {
             constants.insert(operands[1], operands[2]);
-        } else if opcode == OP_CONTROL_BARRIER {
-            barrier_ids.push([operands[0], operands[1], operands[2]]);
+        } else if current == opcode {
+            let ids: [u32; N] = std::array::from_fn(|index| operands[first + index]);
+            found_ids.push(ids);
         }
 
         position += word_count;
     }
 
-    barrier_ids
-        .iter()
-        .map(|ids| ids.map(|id| constants[&id]))
-        .collect()
+    found_ids.iter().map(|ids| ids.map(|id| constants[&id])).collect()
 }
 
 #[test]
@@ -245,6 +299,49 @@ fn sync_plane_orders_shared_writes_within_a_subgroup() {
 
     let expected: Vec<u32> = lanes.iter().map(|lane| lane ^ 1).collect();
     assert_eq!(outputs, expected);
+}
+
+#[test]
+fn workgroup_atomic_add_counts_every_lane() {
+    let client = test_gpu_client();
+
+    let outputs = run_probe(&client, MODE_WORKGROUP_ATOMIC_ADD, &[], BLOCK_1D);
+
+    let lanes_per_bin = BLOCK_1D / ATOMIC_BINS;
+    let bins = &outputs[..ATOMIC_BINS as usize];
+    assert!(bins.iter().all(|total| *total == lanes_per_bin), "{bins:?}");
+
+    let rest = &outputs[ATOMIC_BINS as usize..];
+    assert!(rest.iter().all(|word| *word == 0), "a lane past the bins wrote");
+}
+
+#[test]
+fn atomics_encode_cubecl_scopes_and_semantics() {
+    let words = spirv_words(&HELPER_PROBE).unwrap();
+
+    let atomics = atomic_scopes(&words);
+
+    let expected = BTreeSet::from([
+        [OP_ATOMIC_I_ADD, DEVICE_SCOPE, 0],
+        [OP_ATOMIC_I_ADD, WORKGROUP_SCOPE, ADD_SEMANTICS],
+        [OP_ATOMIC_LOAD, WORKGROUP_SCOPE, LOAD_SEMANTICS],
+        [OP_ATOMIC_STORE, WORKGROUP_SCOPE, STORE_SEMANTICS],
+    ]);
+    assert_eq!(atomics, expected);
+}
+
+#[test]
+fn stats_finish_atomics_encode_cubecl_scopes_and_semantics() {
+    let words = spirv_words(&PASS_STATS_FINISH_QUICK_1024).unwrap();
+
+    let atomics = atomic_scopes(&words);
+
+    let expected = BTreeSet::from([
+        [OP_ATOMIC_I_ADD, WORKGROUP_SCOPE, ADD_SEMANTICS],
+        [OP_ATOMIC_LOAD, WORKGROUP_SCOPE, LOAD_SEMANTICS],
+        [OP_ATOMIC_STORE, WORKGROUP_SCOPE, STORE_SEMANTICS],
+    ]);
+    assert_eq!(atomics, expected);
 }
 
 #[test]

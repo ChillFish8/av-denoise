@@ -1,6 +1,7 @@
 mod io;
 mod motion;
 mod motion_pass;
+mod motion_stats;
 mod noise;
 
 use std::time::Duration;
@@ -300,4 +301,5 @@ pub fn run() {
     noise::run_all(&cubecl, &gpu);
     motion::run_all(&cubecl, &gpu);
     motion_pass::run_all(&cubecl, &gpu);
+    motion_stats::run_all(&cubecl, &gpu);
 }
