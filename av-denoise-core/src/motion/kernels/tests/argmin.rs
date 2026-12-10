@@ -1,22 +1,63 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use crate::motion::kernels::{coarse_match_threads, mc_block_match_coarse, mc_block_match_fine};
+use crate::motion::kernels::{
+    BLOCK_MATCH_THREADS,
+    coarse_match_threads,
+    mc_block_match_coarse,
+    mc_block_match_fine,
+};
 use crate::tune::gpu::{read_i32, zero_words};
 use crate::tune::tests::fixtures::{hashed_unit, upload};
 use crate::tune::tests::runtime::test_client;
 
-/// Cube sizes the argmin runs at. 16 threads leave a 32-wide plane partly empty, and 32 up to 256
-/// cover every size [coarse_match_threads] picks, spanning one to 32 planes depending on the device.
-const CUBE_THREADS: [u32; 5] = [16, 32, 64, 128, 256];
+/// A cube that fills no plane, so the kernels take their serial scan.
+///
+/// Production takes that scan on a device whose planes are wider than its cube.
+const SERIAL_SCAN_THREADS: u32 = 16;
 
 const WIDTH: u32 = 70;
 const HEIGHT: u32 = 45;
-const BLKSIZE: u32 = 16;
-const STEP: u32 = 8;
 
-/// Search radii with fewer and more candidates than the widest cube has threads.
-const SEARCH_RADII: [u32; 3] = [4, 7, 12];
+/// The block size, block spacing and search radius of one block match.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    blksize: u32,
+    step: u32,
+    search_radius: u32,
+}
+
+/// The fine shapes production launches.
+///
+/// The camera producer matches 16-pixel blocks at radius 4. The motion refine matches 8-pixel
+/// blocks at radius 1, with fewer candidates than the cube has threads.
+const FINE_SHAPES: [Shape; 2] = [
+    Shape {
+        blksize: 16,
+        step: 8,
+        search_radius: 4,
+    },
+    Shape {
+        blksize: 8,
+        step: 4,
+        search_radius: 1,
+    },
+];
+
+/// The coarse shapes production launches, the refit search at radius 4 and the acquisition search
+/// at radius 12.
+const COARSE_SHAPES: [Shape; 2] = [
+    Shape {
+        blksize: 8,
+        step: 4,
+        search_radius: 4,
+    },
+    Shape {
+        blksize: 8,
+        step: 2,
+        search_radius: 12,
+    },
+];
 
 /// Neighbours each argmin launch covers on z, each matching its own frame.
 const NEIGHBOURS: usize = 3;
@@ -107,17 +148,17 @@ fn frames(content: Content) -> (Vec<f32>, Vec<Vec<f32>>) {
     }
 }
 
-fn blocks_x() -> u32 {
-    WIDTH.div_ceil(STEP)
+fn blocks_x(shape: Shape) -> u32 {
+    WIDTH.div_ceil(shape.step)
 }
 
-fn blocks_y() -> u32 {
-    HEIGHT.div_ceil(STEP)
+fn blocks_y(shape: Shape) -> u32 {
+    HEIGHT.div_ceil(shape.step)
 }
 
 /// Seeds between -6 and 6 that vary by block.
-fn seeds() -> Vec<i32> {
-    let blocks = blocks_x() * blocks_y();
+fn seeds(shape: Shape) -> Vec<i32> {
+    let blocks = blocks_x(shape) * blocks_y(shape);
     (0..2 * blocks).map(|index| (index % 13) as i32 - 6).collect()
 }
 
@@ -135,17 +176,17 @@ fn block_sads(
     neighbour: &[f32],
     origin: (i32, i32),
     window_origin: (i32, i32),
-    search_radius: u32,
+    shape: Shape,
 ) -> Vec<f32> {
-    let side = 2 * search_radius + 1;
+    let side = 2 * shape.search_radius + 1;
     let mut sads = Vec::with_capacity((side * side) as usize);
 
     for dy in 0..side {
         for dx in 0..side {
             let mut sad = 0.0f32;
 
-            for iy in 0..BLKSIZE {
-                for ix in 0..BLKSIZE {
+            for iy in 0..shape.blksize {
+                for ix in 0..shape.blksize {
                     let centre_x = clamp_coord(origin.0 + ix as i32, WIDTH);
                     let centre_y = clamp_coord(origin.1 + iy as i32, HEIGHT);
                     let neighbour_x = clamp_coord(window_origin.0 + (dx + ix) as i32, WIDTH);
@@ -224,11 +265,11 @@ fn slot_frames(client: &Client, centre: &[f32], neighbours: &[Vec<f32>]) -> (Han
 }
 
 /// Runs the fine kernel over [NEIGHBOURS] neighbours and returns each neighbour's field.
-fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>> {
+fn run_fine(content: Content, shape: Shape, threads: u32) -> Vec<Vec<i32>> {
     let client = test_client();
     let (centre, neighbours) = frames(content);
     let (pyramid, neighbour_slots) = slot_frames(&client, &centre, &neighbours);
-    let seeds = seeds();
+    let seeds = seeds(shape);
     let mv_stride = seeds.len();
     let field_values = seeds.repeat(NEIGHBOURS);
     let field_len = field_values.len();
@@ -237,8 +278,8 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
 
     let pixels = (WIDTH * HEIGHT) as usize;
     let pyramid_len = pixels * SLOT_COUNT;
-    let columns = blocks_x();
-    let rows = blocks_y();
+    let columns = blocks_x(shape);
+    let rows = blocks_y(shape);
     let cube_count = CubeCount::new_3d(columns, rows, NEIGHBOURS as u32);
     let cube_dim = CubeDim::new_1d(threads);
     let mv_field_handle = mv_field.clone();
@@ -269,9 +310,9 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
             WIDTH,
             HEIGHT,
             pixels as u32,
-            BLKSIZE,
-            STEP,
-            search_radius,
+            shape.blksize,
+            shape.step,
+            shape.search_radius,
             1u32,
             columns,
             mv_stride as u32,
@@ -284,32 +325,30 @@ fn run_fine(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>>
 }
 
 /// Each neighbour's field from the serial scan against that neighbour's own frame.
-fn expected_fine(content: Content, search_radius: u32) -> Vec<Vec<i32>> {
+fn expected_fine(content: Content, shape: Shape) -> Vec<Vec<i32>> {
     let (centre, neighbours) = frames(content);
 
     neighbours
         .iter()
-        .map(|neighbour| expected_fine_field(&centre, neighbour, search_radius))
+        .map(|neighbour| expected_fine_field(&centre, neighbour, shape))
         .collect()
 }
 
-fn expected_fine_field(centre: &[f32], neighbour: &[f32], search_radius: u32) -> Vec<i32> {
-    let seeds = seeds();
-    let columns = blocks_x();
-    let rows = blocks_y();
+fn expected_fine_field(centre: &[f32], neighbour: &[f32], shape: Shape) -> Vec<i32> {
+    let seeds = seeds(shape);
+    let columns = blocks_x(shape);
+    let rows = blocks_y(shape);
+    let radius = shape.search_radius as i32;
     let mut field = Vec::with_capacity(seeds.len());
 
     for block_row in 0..rows {
         for block_col in 0..columns {
             let block = (block_row * columns + block_col) as usize;
             let seed = (seeds[2 * block], seeds[2 * block + 1]);
-            let origin = ((block_col * STEP) as i32, (block_row * STEP) as i32);
-            let window_origin = (
-                origin.0 + seed.0 - search_radius as i32,
-                origin.1 + seed.1 - search_radius as i32,
-            );
-            let sads = block_sads(centre, neighbour, origin, window_origin, search_radius);
-            let (vector_x, vector_y) = expected_vector(&sads, seed, search_radius);
+            let origin = ((block_col * shape.step) as i32, (block_row * shape.step) as i32);
+            let window_origin = (origin.0 + seed.0 - radius, origin.1 + seed.1 - radius);
+            let sads = block_sads(centre, neighbour, origin, window_origin, shape);
+            let (vector_x, vector_y) = expected_vector(&sads, seed, shape.search_radius);
             field.push(vector_x);
             field.push(vector_y);
         }
@@ -321,12 +360,12 @@ fn expected_fine_field(centre: &[f32], neighbour: &[f32], search_radius: u32) ->
 /// Runs the coarse kernel over [NEIGHBOURS] neighbours and returns each neighbour's field.
 ///
 /// The fine grid equals the coarse one, so each block writes only itself.
-fn run_coarse(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32>> {
+fn run_coarse(content: Content, shape: Shape, threads: u32) -> Vec<Vec<i32>> {
     let client = test_client();
     let (centre, neighbours) = frames(content);
     let (pyramid, neighbour_slots) = slot_frames(&client, &centre, &neighbours);
-    let columns = blocks_x();
-    let rows = blocks_y();
+    let columns = blocks_x(shape);
+    let rows = blocks_y(shape);
     let mv_stride = (2 * columns * rows) as usize;
     let field_len = mv_stride * NEIGHBOURS;
     let mv_field = client.empty(field_len * size_of::<i32>());
@@ -361,13 +400,13 @@ fn run_coarse(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32
             HEIGHT,
             0,
             pixels as u32,
-            BLKSIZE,
-            STEP,
-            search_radius,
+            shape.blksize,
+            shape.step,
+            shape.search_radius,
             1,
             columns,
             rows,
-            STEP,
+            shape.step,
             mv_stride as u32,
         );
     }
@@ -377,24 +416,25 @@ fn run_coarse(content: Content, search_radius: u32, threads: u32) -> Vec<Vec<i32
 }
 
 /// Each neighbour's field from the serial scan against that neighbour's own frame.
-fn expected_coarse(content: Content, search_radius: u32) -> Vec<Vec<i32>> {
+fn expected_coarse(content: Content, shape: Shape) -> Vec<Vec<i32>> {
     let (centre, neighbours) = frames(content);
 
     neighbours
         .iter()
-        .map(|neighbour| expected_coarse_field(&centre, neighbour, search_radius))
+        .map(|neighbour| expected_coarse_field(&centre, neighbour, shape))
         .collect()
 }
 
-fn expected_coarse_field(centre: &[f32], neighbour: &[f32], search_radius: u32) -> Vec<i32> {
+fn expected_coarse_field(centre: &[f32], neighbour: &[f32], shape: Shape) -> Vec<i32> {
+    let radius = shape.search_radius as i32;
     let mut field = Vec::new();
 
-    for block_row in 0..blocks_y() {
-        for block_col in 0..blocks_x() {
-            let origin = ((block_col * STEP) as i32, (block_row * STEP) as i32);
-            let window_origin = (origin.0 - search_radius as i32, origin.1 - search_radius as i32);
-            let sads = block_sads(centre, neighbour, origin, window_origin, search_radius);
-            let (vector_x, vector_y) = expected_vector(&sads, (0, 0), search_radius);
+    for block_row in 0..blocks_y(shape) {
+        for block_col in 0..blocks_x(shape) {
+            let origin = ((block_col * shape.step) as i32, (block_row * shape.step) as i32);
+            let window_origin = (origin.0 - radius, origin.1 - radius);
+            let sads = block_sads(centre, neighbour, origin, window_origin, shape);
+            let (vector_x, vector_y) = expected_vector(&sads, (0, 0), shape.search_radius);
             field.push(vector_x);
             field.push(vector_y);
         }
@@ -403,52 +443,62 @@ fn expected_coarse_field(centre: &[f32], neighbour: &[f32], search_radius: u32) 
     field
 }
 
-fn assert_fine_matches_the_serial_scan(content: Content) {
-    for search_radius in SEARCH_RADII {
-        let expected = expected_fine(content, search_radius);
+fn assert_fields_match(
+    content: Content,
+    shape: Shape,
+    threads: u32,
+    fields: &[Vec<i32>],
+    expected: &[Vec<i32>],
+) {
+    assert_eq!(fields.len(), expected.len());
 
-        for threads in CUBE_THREADS {
-            let fields = run_fine(content, search_radius, threads);
-
-            assert_eq!(fields.len(), expected.len());
-
-            let pairs = fields.iter().zip(expected.iter()).enumerate();
-            for (neighbour, (got, want)) in pairs {
-                let label =
-                    format!("{content:?} radius {search_radius} on {threads} threads, neighbour {neighbour}");
-                assert_eq!(got, want, "{label}");
-            }
-        }
+    let pairs = fields.iter().zip(expected.iter()).enumerate();
+    for (neighbour, (got, want)) in pairs {
+        let label = format!("{content:?} {shape:?} on {threads} threads, neighbour {neighbour}");
+        assert_eq!(got, want, "{label}");
     }
 }
 
-fn assert_coarse_matches_the_serial_scan(content: Content) {
-    for search_radius in SEARCH_RADII {
-        let expected = expected_coarse(content, search_radius);
+/// Checks every fine shape on `threads(shape)` threads against the serial scan.
+fn assert_fine_matches_the_serial_scan(content: Content, threads: impl Fn(Shape) -> u32) {
+    for shape in FINE_SHAPES {
+        let expected = expected_fine(content, shape);
+        let shape_threads = threads(shape);
+        let fields = run_fine(content, shape, shape_threads);
 
-        for threads in CUBE_THREADS {
-            let fields = run_coarse(content, search_radius, threads);
-
-            assert_eq!(fields.len(), expected.len());
-
-            let pairs = fields.iter().zip(expected.iter()).enumerate();
-            for (neighbour, (got, want)) in pairs {
-                let label =
-                    format!("{content:?} radius {search_radius} on {threads} threads, neighbour {neighbour}");
-                assert_eq!(got, want, "{label}");
-            }
-        }
+        assert_fields_match(content, shape, shape_threads, &fields, &expected);
     }
+}
+
+/// Checks every coarse shape on `threads(shape)` threads against the serial scan.
+fn assert_coarse_matches_the_serial_scan(content: Content, threads: impl Fn(Shape) -> u32) {
+    for shape in COARSE_SHAPES {
+        let expected = expected_coarse(content, shape);
+        let shape_threads = threads(shape);
+        let fields = run_coarse(content, shape, shape_threads);
+
+        assert_fields_match(content, shape, shape_threads, &fields, &expected);
+    }
+}
+
+fn fine_threads(_shape: Shape) -> u32 {
+    BLOCK_MATCH_THREADS
+}
+
+fn coarse_threads(shape: Shape) -> u32 {
+    coarse_match_threads(shape.search_radius)
+}
+
+fn serial_scan_threads(_shape: Shape) -> u32 {
+    SERIAL_SCAN_THREADS
 }
 
 #[test]
 fn a_wider_coarse_window_gets_more_threads() {
     let narrow = coarse_match_threads(4);
-    let middle = coarse_match_threads(8);
     let wide = coarse_match_threads(12);
 
     assert_eq!(narrow, 32);
-    assert_eq!(middle, 64);
     assert_eq!(wide, 128);
 }
 
@@ -459,7 +509,7 @@ fn periodic_content_has_blocks_with_several_lowest_sads() {
     let window_origin = (20, 12);
 
     for (index, neighbour) in neighbours.iter().enumerate() {
-        let sads = block_sads(&centre, neighbour, origin, window_origin, 4);
+        let sads = block_sads(&centre, neighbour, origin, window_origin, FINE_SHAPES[0]);
         let lowest = sads.iter().copied().fold(f32::INFINITY, f32::min);
         let tied = sads.iter().filter(|&&sad| sad == lowest).count();
 
@@ -470,8 +520,8 @@ fn periodic_content_has_blocks_with_several_lowest_sads() {
 #[test]
 fn every_neighbour_expects_a_different_field() {
     for content in [Content::Periodic, Content::Textured] {
-        let fine = expected_fine(content, 4);
-        let coarse = expected_coarse(content, 4);
+        let fine = expected_fine(content, FINE_SHAPES[0]);
+        let coarse = expected_coarse(content, COARSE_SHAPES[0]);
 
         for first in 0..NEIGHBOURS {
             for second in first + 1..NEIGHBOURS {
@@ -490,30 +540,40 @@ fn every_neighbour_expects_a_different_field() {
 
 #[test]
 fn fine_argmin_matches_the_serial_scan_on_flat_frames() {
-    assert_fine_matches_the_serial_scan(Content::Flat);
+    assert_fine_matches_the_serial_scan(Content::Flat, fine_threads);
 }
 
 #[test]
 fn fine_argmin_matches_the_serial_scan_on_periodic_frames() {
-    assert_fine_matches_the_serial_scan(Content::Periodic);
+    assert_fine_matches_the_serial_scan(Content::Periodic, fine_threads);
 }
 
 #[test]
 fn fine_argmin_matches_the_serial_scan_on_textured_frames() {
-    assert_fine_matches_the_serial_scan(Content::Textured);
+    assert_fine_matches_the_serial_scan(Content::Textured, fine_threads);
 }
 
 #[test]
 fn coarse_argmin_matches_the_serial_scan_on_flat_frames() {
-    assert_coarse_matches_the_serial_scan(Content::Flat);
+    assert_coarse_matches_the_serial_scan(Content::Flat, coarse_threads);
 }
 
 #[test]
 fn coarse_argmin_matches_the_serial_scan_on_periodic_frames() {
-    assert_coarse_matches_the_serial_scan(Content::Periodic);
+    assert_coarse_matches_the_serial_scan(Content::Periodic, coarse_threads);
 }
 
 #[test]
 fn coarse_argmin_matches_the_serial_scan_on_textured_frames() {
-    assert_coarse_matches_the_serial_scan(Content::Textured);
+    assert_coarse_matches_the_serial_scan(Content::Textured, coarse_threads);
+}
+
+#[test]
+fn fine_serial_scan_matches_on_periodic_frames() {
+    assert_fine_matches_the_serial_scan(Content::Periodic, serial_scan_threads);
+}
+
+#[test]
+fn coarse_serial_scan_matches_on_periodic_frames() {
+    assert_coarse_matches_the_serial_scan(Content::Periodic, serial_scan_threads);
 }

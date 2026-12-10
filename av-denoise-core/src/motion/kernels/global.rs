@@ -300,17 +300,15 @@ const MAX_CORNER_SHIFT: f32 = 400.0;
 /// block, and the opposite edge must hold a bar of nearly the same length. One workgroup writes
 /// the four band words to `bands`.
 ///
-/// With `has_contrast` set, `sad` holds each block's winning SAD, then `means_offset` words later
-/// its window mean SAD, and as far again its mean sample. A still block then belongs to a bar
-/// only when it is flat, at most [BAR_MAX_CONTRAST], and dark, at most [BAR_MAX_LUMA]. Without
-/// them, a still background beside a moving layer that spans the frame can pass for a symmetric
-/// pair of bars.
+/// `sad` holds each block's winning SAD, then `means_offset` words later its window mean SAD, and
+/// as far again its mean sample. A still block belongs to a bar only when it is flat, at most
+/// [BAR_MAX_CONTRAST], and dark, at most [BAR_MAX_LUMA]. These checks keep a still background
+/// beside a moving layer that spans the frame from passing for a symmetric pair of bars.
 #[cube(launch_unchecked)]
 pub fn mc_fit_bands(
     field: &[i32],
     sad: &[f32],
     bands: &mut [u32],
-    #[comptime] has_contrast: bool,
     #[comptime] means_offset: u32,
     #[comptime] width: u32,
     #[comptime] height: u32,
@@ -337,7 +335,7 @@ pub fn mc_fit_bands(
         if row >= 1 && row <= last_row {
             for col in 1..comptime!(last_col + 1) {
                 let block = row * blocks_x + col;
-                moving += block_in_picture(field, sad, block, has_contrast, means_offset);
+                moving += block_in_picture(field, sad, block, means_offset);
             }
         }
 
@@ -351,7 +349,7 @@ pub fn mc_fit_bands(
         if col >= 1 && col <= last_col {
             for row in 1..comptime!(last_row + 1) {
                 let block = row * blocks_x + col;
-                moving += block_in_picture(field, sad, block, has_contrast, means_offset);
+                moving += block_in_picture(field, sad, block, means_offset);
             }
         }
 
@@ -395,11 +393,9 @@ pub fn mc_fit_bands(
 ///
 /// One thread handles one block and each workgroup reduces the [FIT_LANES] stage sums of its
 /// blocks into `partials` in a fixed order. Each point is a block centre, `origin + blksize / 2`,
-/// measured from the frame centre, and its motion is the block's vector. With `older_to_newer`
-/// unset, `field` is the newer-to-older direction and each block is turned around, so every
-/// stage sees the older frame's points moving into the newer frame. With `has_contrast` set, `sad`
-/// holds each block's window mean SAD `means_offset` words after its winning SAD, and the weigh
-/// stage scales each block by its contrast.
+/// measured from the frame centre, and its motion is the block's vector in the older-to-newer
+/// `field`. `sad` holds each block's window mean SAD `means_offset` words after its winning SAD,
+/// and the weigh stage scales each block by its contrast.
 #[cube(launch_unchecked)]
 pub fn mc_fit_sums(
     field: &[i32],
@@ -412,10 +408,7 @@ pub fn mc_fit_sums(
     scale: f32,
     prior_slot: u32,
     #[comptime] stage: u32,
-    #[comptime] has_sad: bool,
-    #[comptime] has_contrast: bool,
     #[comptime] means_offset: u32,
-    #[comptime] older_to_newer: bool,
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] blksize: u32,
@@ -443,29 +436,15 @@ pub fn mc_fit_sums(
         let row = block / blocks_x;
         let mvx = field[(block * 2) as usize];
         let mvy = field[(block * 2 + 1) as usize];
-        let mut block_sad = 0.0f32;
-        if has_sad {
-            block_sad = sad[block as usize];
-        }
+        let block_sad = sad[block as usize];
 
         let half = f32::cast_from(blksize) * 0.5f32;
         let centre_x = f32::cast_from(width) * 0.5f32;
         let centre_y = f32::cast_from(height) * 0.5f32;
-        let block_x = f32::cast_from(col * step) + half - centre_x;
-        let block_y = f32::cast_from(row * step) + half - centre_y;
-        let shift_x = f32::cast_from(mvx);
-        let shift_y = f32::cast_from(mvy);
-
-        let mut point_x = block_x;
-        let mut point_y = block_y;
-        let mut motion_x = shift_x;
-        let mut motion_y = shift_y;
-        if !older_to_newer {
-            point_x = block_x + shift_x;
-            point_y = block_y + shift_y;
-            motion_x = -shift_x;
-            motion_y = -shift_y;
-        }
+        let point_x = f32::cast_from(col * step) + half - centre_x;
+        let point_y = f32::cast_from(row * step) + half - centre_y;
+        let motion_x = f32::cast_from(mvx);
+        let motion_y = f32::cast_from(mvy);
 
         let scale_sq = scale * scale;
 
@@ -473,10 +452,8 @@ pub fn mc_fit_sums(
             let mut base = block_base_weight(
                 field, bands, col, row, mvx, mvy, width, height, blksize, step, blocks_x, blocks_y,
             );
-            if has_contrast {
-                let mean_sad = sad[(means_offset + block) as usize];
-                base *= contrast_weight(block_sad, mean_sad);
-            }
+            let mean_sad = sad[(means_offset + block) as usize];
+            base *= contrast_weight(block_sad, mean_sad);
 
             weights[block as usize] = base;
 
@@ -485,14 +462,12 @@ pub fn mc_fit_sums(
             set_lane(&mut scratch, LANE_BASE_SAD, thread_id, base_sad);
         } else {
             let mut matched = weights[block as usize];
-            if has_sad {
-                let sad_scale = state[STATE_SAD_SCALE as usize];
-                let safe_scale = f32::max(sad_scale, 1e-12f32);
-                let ratio = block_sad / safe_scale;
-                let ratio_sq = ratio * ratio;
-                let sad_weight = 1.0f32 / (1.0f32 + ratio_sq * ratio_sq);
-                matched *= select(sad_scale > 0.0f32, sad_weight, 1.0f32);
-            }
+            let sad_scale = state[STATE_SAD_SCALE as usize];
+            let safe_scale = f32::max(sad_scale, 1e-12f32);
+            let ratio = block_sad / safe_scale;
+            let ratio_sq = ratio * ratio;
+            let sad_weight = 1.0f32 / (1.0f32 + ratio_sq * ratio_sq);
+            matched *= select(sad_scale > 0.0f32, sad_weight, 1.0f32);
 
             let reference_valid = state[STATE_REFERENCE_VALID as usize] != 0.0f32;
             let reference_a = state[STATE_REFERENCE as usize];
@@ -830,29 +805,20 @@ fn neighbour_agrees(field: &[i32], neighbour: u32, mvx: i32, mvy: i32, tolerance
     select(close_x && close_y, 1u32, 0u32)
 }
 
-/// 1 when the block cannot be part of a bar, because it moves or, with `has_contrast`, holds
-/// detail or is not dark.
+/// 1 when the block cannot be part of a bar, because it moves, holds detail or is not dark.
 #[cube]
-fn block_in_picture(
-    field: &[i32],
-    sad: &[f32],
-    block: u32,
-    #[comptime] has_contrast: bool,
-    #[comptime] means_offset: u32,
-) -> u32 {
+fn block_in_picture(field: &[i32], sad: &[f32], block: u32, #[comptime] means_offset: u32) -> u32 {
     let mvx = field[(block * 2) as usize];
     let mvy = field[(block * 2 + 1) as usize];
-    let mut in_picture = mvx != 0i32 || mvy != 0i32;
+    let moving = mvx != 0i32 || mvy != 0i32;
 
-    if has_contrast {
-        let best_sad = sad[block as usize];
-        let mean_sad = sad[(means_offset + block) as usize];
-        let luma = sad[(2 * means_offset + block) as usize];
-        let contrast = block_contrast(best_sad, mean_sad);
-        let detailed = contrast > BAR_MAX_CONTRAST;
-        let bright = luma > BAR_MAX_LUMA;
-        in_picture = in_picture || detailed || bright;
-    }
+    let best_sad = sad[block as usize];
+    let mean_sad = sad[(means_offset + block) as usize];
+    let luma = sad[(2 * means_offset + block) as usize];
+    let contrast = block_contrast(best_sad, mean_sad);
+    let detailed = contrast > BAR_MAX_CONTRAST;
+    let bright = luma > BAR_MAX_LUMA;
+    let in_picture = moving || detailed || bright;
 
     select(in_picture, 1u32, 0u32)
 }

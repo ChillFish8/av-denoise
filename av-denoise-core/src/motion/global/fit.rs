@@ -4,7 +4,7 @@ use cubecl::server::Handle;
 use super::ModelRing;
 use crate::motion::MotionCtx;
 use crate::motion::kernels::{mc_fit_bands, mc_fit_finish, mc_fit_sums};
-use crate::tune::gpu::{bind, zeroed_words};
+use crate::tune::gpu::bind;
 
 /// Threads in every fit workgroup, one block each in the sums kernel.
 pub const FIT_THREADS: u32 = 256;
@@ -46,24 +46,17 @@ pub const FIT_INLIER_CAP: f32 = 2.0;
 /// The tangent of the largest roll a model may carry, 15 degrees.
 pub const MAX_ROLL_TAN: f32 = 0.267_949_2;
 
-/// One direction of a pair field to fit a camera model to.
+/// A motion field to fit a camera model to, with its block statistics.
 pub(crate) struct FitField<'a> {
-    /// One pair slot, with both directions laid out as [MotionCtx::pair_direction_bytes] describes.
-    pub pairs: &'a Handle,
-    /// 0 fits the older-to-newer direction and 1 the newer-to-older one.
-    pub direction: u32,
-    /// The winning SAD of each block in that direction, one `f32` per block in block-row-major
-    /// order.
-    ///
-    /// Only each SAD's size relative to the field's mean matters, so any noise level works. Without
-    /// it every block counts as an equally good match.
-    pub sad: Option<&'a Handle>,
-    /// Whether `sad` also holds each block's window mean SAD and then its mean sample, each one
+    /// The older-to-newer field, two `i32` per block in block-row-major order.
+    pub field: &'a Handle,
+    /// The winning SAD of each block, then its window mean SAD and then its mean sample, each one
     /// [MotionCtx::conf_stride] after the last.
     ///
-    /// A block whose winner barely stands out from its window, such as a flat wall, then counts
-    /// for little in the solve and in the score. Only flat, dark still blocks can form bars.
-    pub has_contrast: bool,
+    /// Only each SAD's size relative to the field's mean matters, so any noise level works. A
+    /// block whose winner barely stands out from its window, such as a flat wall, counts for little
+    /// in the solve and in the score. Only flat, dark still blocks can form bars.
+    pub sad: &'a Handle,
 }
 
 /// The device buffers one fit works in, reusable from fit to fit.
@@ -73,7 +66,6 @@ pub struct FitScratch {
     weights: Handle,
     state: Handle,
     partials: Handle,
-    sad_placeholder: Handle,
     blocks: u32,
 }
 
@@ -86,14 +78,12 @@ impl FitScratch {
         let weights = client.empty(blocks as usize * size_of::<f32>());
         let state = client.empty(FIT_STATE_WORDS as usize * size_of::<f32>());
         let partials = client.empty(partial_words * size_of::<f32>());
-        let sad_placeholder = zeroed_words(client, 1);
 
         Self {
             bands,
             weights,
             state,
             partials,
-            sad_placeholder,
             blocks,
         }
     }
@@ -124,15 +114,14 @@ impl FitScratch {
     }
 }
 
-/// Fits a similarity camera model to one pair field and writes it to `ring` slot `slot`.
+/// Fits a similarity camera model to one motion field and writes it to `ring` slot `slot`.
 ///
-/// The model maps the older frame onto the newer one whichever direction `field` names. Static
-/// letterbox and pillarbox bars are found first and left out. The fit starts from the model in
-/// ring slot `prior` when it is valid and would be accepted on this field, and from an unweighted
-/// fit otherwise. Each of [FIT_SCALES] then reweights it, and a last pass refits the blocks within
-/// [FIT_INLIER_CAP] of it. The model must cut the outlier-capped residual of no motion by a clear
-/// margin and stay within the roll, zoom and corner bounds, or identity is written with `valid`
-/// at 0.
+/// The model maps the older frame onto the newer one. Static letterbox and pillarbox bars are found
+/// first and left out. The fit starts from the model in ring slot `prior` when it is valid and
+/// would be accepted on this field, and from an unweighted fit otherwise. Each of [FIT_SCALES]
+/// then reweights it, and a last pass refits the blocks within [FIT_INLIER_CAP] of it. The model
+/// must cut the outlier-capped residual of no motion by a clear margin and stay within the roll,
+/// zoom and corner bounds, or identity is written with `valid` at 0.
 ///
 /// Every step runs on the device in a fixed order, so the same field always gives the same bits.
 #[expect(
@@ -162,7 +151,7 @@ pub(crate) fn run_model_fit(
         ctx,
         width,
         height,
-        field: &field,
+        input: &field,
         scratch,
         ring,
         prior,
@@ -197,7 +186,7 @@ struct FitLaunch<'a> {
     ctx: &'a MotionCtx,
     width: u32,
     height: u32,
-    field: &'a FitField<'a>,
+    input: &'a FitField<'a>,
     scratch: &'a FitScratch,
     ring: &'a ModelRing,
     prior: Option<u32>,
@@ -209,41 +198,28 @@ impl FitLaunch<'_> {
         self.prior.unwrap_or(0)
     }
 
-    fn direction(&self) -> Handle {
-        let direction_offset = self.field.direction as u64 * self.ctx.pair_direction_bytes();
+    /// The older-to-newer field bound over the words the kernels read.
+    fn field_arg(&self) -> BufferArg {
+        let direction_len = self.ctx.pair_direction_len() as usize;
 
-        self.field.pairs.clone().offset_start(direction_offset)
+        bind(self.input.field, direction_len)
     }
 
-    fn has_contrast(&self) -> bool {
-        self.field.sad.is_some() && self.field.has_contrast
-    }
-
-    /// The SAD buffer bound over the words the kernels read, or a placeholder without one.
+    /// The SAD buffer bound over the words the kernels read.
     fn sad_arg(&self) -> BufferArg {
         let blocks = self.scratch.blocks as usize;
         let means_offset = self.ctx.conf_stride() as usize;
-        let sad_len = if self.has_contrast() {
-            2 * means_offset + blocks
-        } else {
-            blocks
-        };
+        let sad_len = 2 * means_offset + blocks;
 
-        match self.field.sad {
-            Some(sad) => bind(sad, sad_len),
-            None => bind(&self.scratch.sad_placeholder, 1),
-        }
+        bind(self.input.sad, sad_len)
     }
 
     fn bands(&self) {
-        let direction_len = self.ctx.pair_direction_len() as usize;
-        let direction = self.direction();
-        let has_contrast = self.has_contrast();
         let means_offset = self.ctx.conf_stride();
         let cube_count = CubeCount::new_1d(1);
         let cube_dim = CubeDim::new_1d(FIT_THREADS);
 
-        let field_arg = bind(&direction, direction_len);
+        let field_arg = self.field_arg();
         let sad_arg = self.sad_arg();
         let bands_arg = bind(&self.scratch.bands, FIT_BAND_WORDS as usize);
 
@@ -257,7 +233,6 @@ impl FitLaunch<'_> {
                 field_arg,
                 sad_arg,
                 bands_arg,
-                has_contrast,
                 means_offset,
                 self.width,
                 self.height,
@@ -273,16 +248,11 @@ impl FitLaunch<'_> {
         let blocks = self.scratch.blocks as usize;
         let partial_count = self.scratch.partial_count();
         let partial_words = (partial_count * FIT_LANES) as usize;
-        let direction_len = self.ctx.pair_direction_len() as usize;
-        let direction = self.direction();
-        let older_to_newer = self.field.direction == 0;
-        let has_sad = self.field.sad.is_some();
-        let has_contrast = self.has_contrast();
         let means_offset = self.ctx.conf_stride();
         let cube_count = CubeCount::new_1d(partial_count);
         let cube_dim = CubeDim::new_1d(FIT_THREADS);
 
-        let field_arg = bind(&direction, direction_len);
+        let field_arg = self.field_arg();
         let sad_arg = self.sad_arg();
         let bands_arg = bind(&self.scratch.bands, FIT_BAND_WORDS as usize);
         let weights_arg = bind(&self.scratch.weights, blocks);
@@ -307,10 +277,7 @@ impl FitLaunch<'_> {
                 scale,
                 self.prior_slot(),
                 stage,
-                has_sad,
-                has_contrast,
                 means_offset,
-                older_to_newer,
                 self.width,
                 self.height,
                 self.ctx.blksize,

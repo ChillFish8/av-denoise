@@ -395,10 +395,8 @@ impl PairModelProducer {
     /// Fits the matched field into ring slot `slot`, starting from ring slot `prior` when given.
     fn fit(&self, prior: Option<u32>, slot: u32) {
         let field = FitField {
-            pairs: &self.field,
-            direction: 0,
-            sad: Some(&self.sad),
-            has_contrast: true,
+            field: &self.field,
+            sad: &self.sad,
         };
 
         run_model_fit(

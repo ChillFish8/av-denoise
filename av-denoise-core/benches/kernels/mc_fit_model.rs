@@ -42,9 +42,10 @@ impl FitKernel {
 
 /// The camera-model fit over the 1080p luma block grid.
 ///
-/// The field is a synthetic 3 px pan with a SAD per block. Each fit finds the bars, then runs a
-/// weigh pass, a solve pass per reweighting scale, a polish pass and a score pass, each a sums
-/// launch and a finish launch. A prior adds a gate pass.
+/// The field is a synthetic 3 px pan. Each block has a winning SAD, a window mean SAD and a mean
+/// sample, each an unpadded block grid apart. Each fit finds the bars, then runs a weigh pass, a
+/// solve pass per reweighting scale, a polish pass and a score pass, each a sums launch and a finish
+/// launch. A prior adds a gate pass.
 pub struct FitModelBench {
     pub client: Client,
     pub kernel: FitKernel,
@@ -64,6 +65,11 @@ fn blocks_x() -> u32 {
 
 fn blocks_y() -> u32 {
     HEIGHT.div_ceil(FIT_STEP)
+}
+
+/// The `f32` words of the SAD buffer, three per block.
+fn sad_words(blocks: usize) -> usize {
+    3 * blocks
 }
 
 impl FitModelBench {
@@ -86,6 +92,7 @@ impl FitModelBench {
 
     fn launch_bands(&self, args: &FitModelInput) {
         let blocks = args.scratch.blocks() as usize;
+        let means_offset = args.scratch.blocks();
         let cube_count = CubeCount::new_1d(1);
         let cube_dim = CubeDim::new_1d(FIT_THREADS);
 
@@ -95,7 +102,7 @@ impl FitModelBench {
 
         unsafe {
             let field_arg = BufferArg::from_raw_parts(field, 2 * blocks);
-            let sad_arg = BufferArg::from_raw_parts(sad, blocks);
+            let sad_arg = BufferArg::from_raw_parts(sad, sad_words(blocks));
             let bands_arg = BufferArg::from_raw_parts(bands, FIT_BAND_WORDS as usize);
 
             mc_fit_bands::launch_unchecked(
@@ -105,8 +112,7 @@ impl FitModelBench {
                 field_arg,
                 sad_arg,
                 bands_arg,
-                false,
-                0,
+                means_offset,
                 WIDTH,
                 HEIGHT,
                 FIT_BLKSIZE,
@@ -119,6 +125,7 @@ impl FitModelBench {
 
     fn launch_sums(&self, args: &FitModelInput, stage: u32, scale: f32) {
         let blocks = args.scratch.blocks() as usize;
+        let means_offset = args.scratch.blocks();
         let partial_count = args.scratch.partial_count();
         let partial_words = (partial_count * FIT_LANES) as usize;
         let cube_count = CubeCount::new_1d(partial_count);
@@ -134,7 +141,7 @@ impl FitModelBench {
 
         unsafe {
             let field_arg = BufferArg::from_raw_parts(field, 2 * blocks);
-            let sad_arg = BufferArg::from_raw_parts(sad, blocks);
+            let sad_arg = BufferArg::from_raw_parts(sad, sad_words(blocks));
             let bands_arg = BufferArg::from_raw_parts(bands, FIT_BAND_WORDS as usize);
             let weights_arg = BufferArg::from_raw_parts(weights, blocks);
             let state_arg = BufferArg::from_raw_parts(state, FIT_STATE_WORDS as usize);
@@ -155,10 +162,7 @@ impl FitModelBench {
                 scale,
                 0,
                 stage,
-                true,
-                false,
-                0,
-                true,
+                means_offset,
                 WIDTH,
                 HEIGHT,
                 FIT_BLKSIZE,
@@ -211,7 +215,10 @@ impl Benchmark for FitModelBench {
         let vectors: Vec<i32> = (0..blocks).flat_map(|_| [3, 0]).collect();
         let vector_bytes = i32::as_bytes(&vectors);
         let field = self.client.create_from_slice(vector_bytes);
-        let sad_values: Vec<f32> = (0..blocks).map(|block| 1.0 + (block % 7) as f32 * 0.1).collect();
+        let best_sads = (0..blocks).map(|block| 1.0 + (block % 7) as f32 * 0.1);
+        let mean_sads = best_sads.clone().map(|best| 3.0 * best);
+        let luma = (0..blocks).map(|_| 0.4f32);
+        let sad_values: Vec<f32> = best_sads.chain(mean_sads).chain(luma).collect();
         let sad_bytes = f32::as_bytes(&sad_values);
         let sad = self.client.create_from_slice(sad_bytes);
         let scratch = FitScratch::new(&self.client, blocks);

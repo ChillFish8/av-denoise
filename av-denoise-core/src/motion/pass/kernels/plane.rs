@@ -2,8 +2,8 @@ use cubecl::prelude::*;
 
 /// Averages the channels of one interleaved frame into a single plane the pass reads.
 ///
-/// The frame starts `offset` values into `frames` and holds `channels` values per pixel. A frame
-/// of one channel is copied as it is.
+/// The frame starts `offset` values into `frames` and holds `channels` values per pixel, 1 or 2. A
+/// frame of one channel is copied as it is.
 #[cube(launch_unchecked)]
 pub fn pass_frame_plane(
     frames: &[f32],

@@ -206,28 +206,57 @@ fn ring_with_prior(client: &Client, prior: Option<Similarity>) -> ModelRing {
     }
 }
 
-/// Fits one direction of a pair slot and reads back the model it writes.
+/// One block's winning SAD, window mean SAD and mean sample.
+#[derive(Debug, Clone, Copy)]
+struct BlockStats {
+    best: f32,
+    mean: f32,
+    luma: f32,
+}
+
+/// A flat, dark block.
+///
+/// When every block carries it, each has the same contrast weight and only a block's vector
+/// decides whether it can form a bar.
+const FLAT_DARK: BlockStats = BlockStats {
+    best: 1.0,
+    mean: 1.24,
+    luma: 18.0 / 255.0,
+};
+
+const DETAILED: BlockStats = BlockStats {
+    best: 1.0,
+    mean: 4.0,
+    luma: 0.4,
+};
+
+fn block_row(ctx: &MotionCtx, block: usize) -> u32 {
+    block as u32 / ctx.blocks_x
+}
+
+/// The SAD buffer with `stats(block)` for each block, laid out as the producer writes it.
+fn upload_stats(client: &Client, ctx: &MotionCtx, stats: impl Fn(usize) -> BlockStats) -> Handle {
+    let stride = ctx.conf_stride() as usize;
+    let mut values = vec![0.0f32; 3 * stride];
+    for block in 0..block_count(ctx) {
+        let block_stats = stats(block);
+        values[block] = block_stats.best;
+        values[stride + block] = block_stats.mean;
+        values[2 * stride + block] = block_stats.luma;
+    }
+
+    upload(client, &values)
+}
+
+/// Fits the older-to-newer direction of a pair slot and reads back the model it writes.
 fn fit_pairs(
     client: &Client,
     ctx: &MotionCtx,
     pairs: &Handle,
-    direction: u32,
-    sad: Option<&[f32]>,
+    sad: &Handle,
     prior: Option<Similarity>,
 ) -> Fitted {
-    let sad_handle = sad.map(|values| upload(client, values));
-    let field = FitField {
-        pairs,
-        direction,
-        sad: sad_handle.as_ref(),
-        has_contrast: false,
-    };
-
-    fit_field(client, ctx, field, prior)
-}
-
-/// Fits `field` and reads back the model it writes.
-fn fit_field(client: &Client, ctx: &MotionCtx, field: FitField<'_>, prior: Option<Similarity>) -> Fitted {
+    let field = FitField { field: pairs, sad };
     let ring = ring_with_prior(client, prior);
     let blocks = ctx.blocks_x * ctx.blocks_y;
     let scratch = FitScratch::new(client, blocks);
@@ -244,12 +273,31 @@ fn fit_field(client: &Client, ctx: &MotionCtx, field: FitField<'_>, prior: Optio
     Fitted::from_words(&words[base..end])
 }
 
-/// Fits an older-to-newer field, with a random field in the other direction.
-fn fit_forward(client: &Client, ctx: &MotionCtx, field: &[[i32; 2]], sad: Option<&[f32]>) -> Fitted {
+/// Fits an older-to-newer field whose blocks carry `stats(block)`, with a random field in the other
+/// direction.
+fn fit_forward_with_stats(
+    client: &Client,
+    ctx: &MotionCtx,
+    field: &[[i32; 2]],
+    stats: impl Fn(usize) -> BlockStats,
+) -> Fitted {
     let other = random_field(ctx, 91);
     let pairs = upload_pair(client, ctx, field, &other);
+    let sad = upload_stats(client, ctx, stats);
 
-    fit_pairs(client, ctx, &pairs, 0, sad, None)
+    fit_pairs(client, ctx, &pairs, &sad, None)
+}
+
+/// Fits an older-to-newer field of [FLAT_DARK] blocks.
+fn fit_forward(client: &Client, ctx: &MotionCtx, field: &[[i32; 2]]) -> Fitted {
+    fit_forward_with_stats(client, ctx, field, |_| FLAT_DARK)
+}
+
+/// Fits the older-to-newer direction of a pair slot of [FLAT_DARK] blocks.
+fn fit_flat_pairs(client: &Client, ctx: &MotionCtx, pairs: &Handle, prior: Option<Similarity>) -> Fitted {
+    let sad = upload_stats(client, ctx, |_| FLAT_DARK);
+
+    fit_pairs(client, ctx, pairs, &sad, prior)
 }
 
 /// A camera roll with a block group moving on its own over 30% of the blocks.
@@ -273,22 +321,7 @@ fn recovers_a_known_roll_zoom_and_shift() {
     let camera = Similarity::about_centre(2.5, 1.01, 6.0, -4.0);
     let field = camera_field(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
-
-    fitted.assert_matches(camera);
-}
-
-#[test]
-fn fits_the_newer_to_older_direction_as_the_same_model() {
-    let client = test_client();
-    let ctx = fit_ctx(&client, 4, 2);
-    let camera = Similarity::about_centre(-1.5, 0.99, -8.0, 3.0);
-    let backward = camera.inverse();
-    let field = camera_field(&ctx, backward);
-    let other = random_field(&ctx, 17);
-    let pairs = upload_pair(&client, &ctx, &other, &field);
-
-    let fitted = fit_pairs(&client, &ctx, &pairs, 1, None, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_matches(camera);
 }
@@ -300,7 +333,7 @@ fn rejects_an_independently_moving_block_group() {
     let camera = Similarity::about_centre(1.5, 1.0, 5.0, 2.0);
     let field = field_with_independent_group(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_matches(camera);
 }
@@ -311,7 +344,7 @@ fn a_uniform_zero_field_fits_identity() {
     let ctx = fit_ctx(&client, 4, 2);
     let field = vec![[0, 0]; block_count(&ctx)];
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -322,7 +355,7 @@ fn a_nonsense_field_falls_back_to_identity() {
     let ctx = fit_ctx(&client, 4, 2);
     let field = random_field(&ctx, 5);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -342,7 +375,7 @@ fn a_static_border_band_does_not_anchor_the_fit() {
         }
     }
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_matches(camera);
 }
@@ -354,7 +387,7 @@ fn accepts_a_roll_inside_15_degrees() {
     let camera = Similarity::about_centre(14.0, 1.0, 0.0, 0.0);
     let field = camera_field(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_matches(camera);
 }
@@ -366,7 +399,7 @@ fn fails_plausibility_beyond_15_degrees() {
     let camera = Similarity::about_centre(20.0, 1.0, 0.0, 0.0);
     let field = camera_field(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -401,7 +434,7 @@ fn a_moving_subject_on_a_still_camera_falls_back_to_identity() {
     for share in [0.2, 0.3, 0.4] {
         let field = still_field_with_moving_group(&ctx, share);
 
-        let fitted = fit_forward(&client, &ctx, &field, None);
+        let fitted = fit_forward(&client, &ctx, &field);
 
         assert_eq!(fitted.valid, 0.0, "a {share} share was accepted as {fitted:?}");
     }
@@ -423,7 +456,7 @@ fn a_moving_layer_under_a_still_top_falls_back_to_identity() {
             }
         }
 
-        let fitted = fit_forward(&client, &ctx, &field, None);
+        let fitted = fit_forward(&client, &ctx, &field);
 
         assert_eq!(fitted.valid, 0.0, "a {share} layer was accepted as {fitted:?}");
     }
@@ -443,7 +476,7 @@ fn a_moving_strip_down_one_side_falls_back_to_identity() {
         }
     }
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -462,48 +495,9 @@ fn a_pillarboxed_pan_is_recovered() {
         }
     }
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_matches(camera);
-}
-
-/// One block's winning SAD, window mean SAD and mean sample.
-#[derive(Debug, Clone, Copy)]
-struct BlockStats {
-    best: f32,
-    mean: f32,
-    luma: f32,
-}
-
-/// Fits an older-to-newer field whose blocks carry `stats(row)`, laid out as the producer writes
-/// them.
-fn fit_forward_with_stats(
-    client: &Client,
-    ctx: &MotionCtx,
-    field: &[[i32; 2]],
-    stats: impl Fn(u32) -> BlockStats,
-) -> Fitted {
-    let other = random_field(ctx, 91);
-    let pairs = upload_pair(client, ctx, field, &other);
-    let stride = ctx.conf_stride() as usize;
-    let mut values = vec![0.0f32; 3 * stride];
-    for block in 0..block_count(ctx) {
-        let row = block as u32 / ctx.blocks_x;
-        let block_stats = stats(row);
-        values[block] = block_stats.best;
-        values[stride + block] = block_stats.mean;
-        values[2 * stride + block] = block_stats.luma;
-    }
-
-    let sad = upload(client, &values);
-    let fit_input = FitField {
-        pairs: &pairs,
-        direction: 0,
-        sad: Some(&sad),
-        has_contrast: true,
-    };
-
-    fit_field(client, ctx, fit_input, None)
 }
 
 /// A still field with a layer moving across the middle third of the block rows.
@@ -523,11 +517,17 @@ fn layer_between_bands(ctx: &MotionCtx) -> (Vec<[i32; 2]>, impl Fn(u32) -> bool 
     (field, in_layer)
 }
 
-const DETAILED: BlockStats = BlockStats {
-    best: 1.0,
-    mean: 4.0,
-    luma: 0.4,
-};
+/// [DETAILED] stats on the rows `in_layer` picks, and `band` on every other row.
+fn banded_stats<'a>(
+    ctx: &'a MotionCtx,
+    in_layer: impl Fn(u32) -> bool + 'a,
+    band: BlockStats,
+) -> impl Fn(usize) -> BlockStats + 'a {
+    move |block: usize| {
+        let row = block_row(ctx, block);
+        if in_layer(row) { DETAILED } else { band }
+    }
+}
 
 #[test]
 fn still_dark_bands_with_detail_are_not_bars() {
@@ -538,16 +538,13 @@ fn still_dark_bands_with_detail_are_not_bars() {
         luma: 18.0 / 255.0,
         ..DETAILED
     };
-    let stats = |row: u32| if in_layer(row) { DETAILED } else { dark_detail };
+    let stats = banded_stats(&ctx, in_layer, dark_detail);
 
-    let field_only = fit_forward(&client, &ctx, &field, None);
-    let with_stats = fit_forward_with_stats(&client, &ctx, &field, stats);
+    let flat_bands = fit_forward(&client, &ctx, &field);
+    let detailed_bands = fit_forward_with_stats(&client, &ctx, &field, stats);
 
-    assert_eq!(
-        field_only.valid, 1.0,
-        "premise: without stats the bands pass as bars"
-    );
-    with_stats.assert_identity_fallback();
+    assert_eq!(flat_bands.valid, 1.0, "premise: flat bands pass as bars");
+    detailed_bands.assert_identity_fallback();
 }
 
 #[test]
@@ -556,17 +553,15 @@ fn only_dark_flat_bands_are_bars() {
     let ctx = fit_ctx(&client, 4, 2);
     let (field, in_layer) = layer_between_bands(&ctx);
     // A contrast of 0.24 sits just inside the bar limit and still keeps about half its weight.
-    let band_at = |luma: f32| BlockStats {
-        best: 1.0,
-        mean: 1.24,
-        luma,
+    let grey = BlockStats {
+        luma: 0.5,
+        ..FLAT_DARK
     };
-    let stats_with = |band: BlockStats| move |row: u32| if in_layer(row) { DETAILED } else { band };
-    let grey = band_at(0.5);
-    let black = band_at(18.0 / 255.0);
+    let grey_stats = banded_stats(&ctx, in_layer, grey);
+    let black_stats = banded_stats(&ctx, in_layer, FLAT_DARK);
 
-    let grey_bands = fit_forward_with_stats(&client, &ctx, &field, stats_with(grey));
-    let black_bands = fit_forward_with_stats(&client, &ctx, &field, stats_with(black));
+    let grey_bands = fit_forward_with_stats(&client, &ctx, &field, grey_stats);
+    let black_bands = fit_forward_with_stats(&client, &ctx, &field, black_stats);
 
     grey_bands.assert_identity_fallback();
     assert_eq!(
@@ -582,7 +577,7 @@ fn fails_plausibility_beyond_15_percent_zoom() {
     let camera = Similarity::about_centre(0.0, 1.2, 0.0, 0.0);
     let field = camera_field(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -594,7 +589,7 @@ fn fails_plausibility_beyond_400_px_at_a_corner() {
     let camera = Similarity::about_centre(0.0, 1.0, 410.0, 0.0);
     let field = camera_field(&ctx, camera);
 
-    let fitted = fit_forward(&client, &ctx, &field, None);
+    let fitted = fit_forward(&client, &ctx, &field);
 
     fitted.assert_identity_fallback();
 }
@@ -623,7 +618,15 @@ fn weights_survive_high_grain() {
         }
     }
 
-    let fitted = fit_forward(&client, &ctx, &field, Some(&sad));
+    // Each mean keeps FLAT_DARK's ratio to its best SAD, so every block has the same contrast and
+    // only the SADs tell the groups apart.
+    let mean_ratio = FLAT_DARK.mean / FLAT_DARK.best;
+    let stats = |block: usize| BlockStats {
+        best: sad[block],
+        mean: sad[block] * mean_ratio,
+        ..FLAT_DARK
+    };
+    let fitted = fit_forward_with_stats(&client, &ctx, &field, stats);
 
     fitted.assert_matches(camera);
 }
@@ -638,7 +641,7 @@ fn a_stale_prior_does_not_bias_the_fit() {
     let other = random_field(&ctx, 23);
     let pairs = upload_pair(&client, &ctx, &field, &other);
 
-    let fitted = fit_pairs(&client, &ctx, &pairs, 0, None, Some(stale));
+    let fitted = fit_flat_pairs(&client, &ctx, &pairs, Some(stale));
 
     fitted.assert_matches(camera);
 }
@@ -660,8 +663,8 @@ fn a_valid_prior_holds_the_fit_on_the_camera() {
     let other = random_field(&ctx, 29);
     let pairs = upload_pair(&client, &ctx, &field, &other);
 
-    let without_prior = fit_pairs(&client, &ctx, &pairs, 0, None, None);
-    let with_prior = fit_pairs(&client, &ctx, &pairs, 0, None, Some(previous));
+    let without_prior = fit_flat_pairs(&client, &ctx, &pairs, None);
+    let with_prior = fit_flat_pairs(&client, &ctx, &pairs, Some(previous));
 
     let b_error = (without_prior.b as f64 - camera.b).abs();
     assert!(
@@ -678,8 +681,8 @@ fn the_fit_is_bit_identical_across_runs() {
     let camera = Similarity::about_centre(1.5, 1.0, 5.0, 2.0);
     let field = field_with_independent_group(&ctx, camera);
 
-    let first = fit_forward(&client, &ctx, &field, None);
-    let second = fit_forward(&client, &ctx, &field, None);
+    let first = fit_forward(&client, &ctx, &field);
+    let second = fit_forward(&client, &ctx, &field);
 
     let first_bits = [first.a, first.b, first.tx, first.ty, first.valid].map(f32::to_bits);
     let second_bits = [second.a, second.b, second.tx, second.ty, second.valid].map(f32::to_bits);
@@ -727,6 +730,8 @@ fn a_block_matched_roll_and_shift_follows_the_field_sign() {
     let neighbour_slots = client.create_from_slice(neighbour_bytes);
     let pair_words = 2 * ctx.pair_direction_stride() as usize;
     let pairs = zeroed_words(&client, pair_words);
+    // The match writes both SADs. The mean sample stays bright, so no block can form a bar.
+    let sad = upload_stats(&client, &ctx, |_| DETAILED);
 
     let targets = MatchTargets {
         pyramid: &pyramid,
@@ -737,11 +742,11 @@ fn a_block_matched_roll_and_shift_follows_the_field_sign() {
         mv_field: &pairs,
         mv_len: ctx.pair_direction_len() as usize,
         predictions: None,
-        sad: None,
+        sad: Some(&sad),
     };
     run_block_search(&client, &ctx, WIDTH, HEIGHT, &targets);
 
-    let fitted = fit_pairs(&client, &ctx, &pairs, 0, None, None);
+    let fitted = fit_pairs(&client, &ctx, &pairs, &sad, None);
 
     fitted.assert_matches(camera);
 }

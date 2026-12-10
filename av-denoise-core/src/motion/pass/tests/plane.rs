@@ -6,7 +6,7 @@ use crate::testing::test_client;
 
 /// Pixels per frame, not a multiple of the launch's cube size so the tail runs.
 const PIXELS: usize = 301;
-const THREADS: u32 = 64;
+const THREADS: u32 = 256;
 /// Values past the plane, which the kernel never writes.
 const TAIL: usize = 3;
 const SENTINEL: f32 = -9.0;
@@ -99,9 +99,4 @@ fn a_one_channel_plane_matches_host() {
 #[test]
 fn a_two_channel_plane_matches_host() {
     assert_second_frame_matches_host(2);
-}
-
-#[test]
-fn a_three_channel_plane_matches_host() {
-    assert_second_frame_matches_host(3);
 }

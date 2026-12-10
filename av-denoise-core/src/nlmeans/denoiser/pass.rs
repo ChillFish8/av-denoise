@@ -765,6 +765,11 @@ impl NlmDenoiser {
     /// Adds one frame, at `offset` values into `frames`, to the front's own motion pass and runs
     /// the centres it completes.
     fn add_pass_frame(&mut self, frames: &Handle, frames_len: usize, offset: u32) -> anyhow::Result<()> {
+        let channels = self.params.channels.count();
+        if !matches!(channels, 1 | 2) {
+            anyhow::bail!("the motion pass reads frames of 1 or 2 channels, got {channels}");
+        }
+
         let pass = self
             .frame_pass
             .as_mut()
@@ -775,7 +780,6 @@ impl NlmDenoiser {
 
         let plane = pass.own().plane.clone();
         let pixels = self.width * self.height;
-        let channels = self.params.channels.count();
         let cubes = CubeCount::new_1d(pixels.div_ceil(PLANE_THREADS));
         let dim = CubeDim::new_1d(PLANE_THREADS);
 
