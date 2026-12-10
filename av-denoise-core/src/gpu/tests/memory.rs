@@ -1,5 +1,6 @@
 use ash::vk;
 
+use super::kernels::{dispatch_copy_words, hashed_words};
 use crate::gpu::vulkan::{FitCheck, HeapBudget, Intent};
 use crate::gpu::{OpenOptions, Placement};
 use crate::testing::{test_gpu_client, test_gpu_client_with};
@@ -28,7 +29,86 @@ fn unified_memory(heap_bytes: u64) -> vk::PhysicalDeviceMemoryProperties {
 }
 
 #[test]
-fn upload_larger_than_budget_falls_back_to_staging() {
+fn upload_a_kernel_writes_lands_in_device_only_memory() {
+    let client = test_gpu_client();
+    let words = hashed_words(4096);
+    let zeros = vec![0u32; words.len()];
+
+    let source = client.upload(&words).unwrap();
+    let target = client.upload(&zeros).unwrap();
+    dispatch_copy_words(&client, &source, &target, 4).unwrap();
+    let read = client.read::<u32>(&target).unwrap();
+
+    assert_eq!(target.placement(), Placement::DeviceWithStaging);
+    assert!(!target.is_host_visible());
+    assert_eq!(read, words);
+}
+
+#[test]
+fn staged_upload_is_visible_to_the_first_dispatch() {
+    let client = test_gpu_client();
+    let count = (4 * MIB / 4) as usize;
+    let words = hashed_words(count);
+
+    let source = client.upload(&words).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+    dispatch_copy_words(&client, &source, &target, 64).unwrap();
+    let read = client.read::<u32>(&target).unwrap();
+
+    assert!(!source.is_host_visible());
+    assert_eq!(read, words);
+}
+
+#[test]
+fn upload_ignores_room_in_host_mapped_device_memory() {
+    let client = test_gpu_client();
+    if !client.properties().host_mapped_device_memory {
+        eprintln!("skipped, the device has no host-visible device-local memory");
+        return;
+    }
+
+    let words: Vec<u32> = (0..1024).collect();
+
+    let buffer = client.upload(&words).unwrap();
+    let read = client.read::<u32>(&buffer).unwrap();
+
+    assert_eq!(buffer.placement(), Placement::DeviceWithStaging);
+    assert!(!buffer.is_host_visible());
+    assert_eq!(read, words);
+}
+
+#[test]
+fn read_only_upload_within_budget_uses_host_mapped_device_memory() {
+    let client = test_gpu_client();
+    if !client.properties().host_mapped_device_memory {
+        eprintln!("skipped, the device has no host-visible device-local memory");
+        return;
+    }
+
+    let words: Vec<u32> = (0..1024).collect();
+    let buffer = client.upload_read_only(&words).unwrap();
+    let read = client.read::<u32>(&buffer).unwrap();
+
+    assert_eq!(buffer.placement(), Placement::HostMappedDevice);
+    assert!(buffer.is_host_visible());
+    assert_eq!(read, words);
+}
+
+#[test]
+fn read_only_upload_feeds_a_dispatch() {
+    let client = test_gpu_client();
+    let words = hashed_words(4096);
+
+    let source = client.upload_read_only(&words).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+    dispatch_copy_words(&client, &source, &target, 4).unwrap();
+    let read = client.read::<u32>(&target).unwrap();
+
+    assert_eq!(read, words);
+}
+
+#[test]
+fn read_only_upload_larger_than_budget_falls_back_to_staging() {
     let options = OpenOptions {
         heap_budget_override: Some(MIB),
         ..OpenOptions::default()
@@ -36,20 +116,17 @@ fn upload_larger_than_budget_falls_back_to_staging() {
     let client = test_gpu_client_with(options);
     let words: Vec<u32> = (0..(4 * MIB / 4) as u32).collect();
 
-    let buffer = client.upload(&words).unwrap();
+    let buffer = client.upload_read_only(&words).unwrap();
     let read = client.read::<u32>(&buffer).unwrap();
 
     assert_eq!(buffer.placement(), Placement::DeviceWithStaging);
+    assert!(!buffer.is_host_visible());
     assert_eq!(read, words);
 }
 
 #[test]
 fn staged_uploads_past_the_ring_stay_correct() {
-    let options = OpenOptions {
-        heap_budget_override: Some(0),
-        ..OpenOptions::default()
-    };
-    let client = test_gpu_client_with(options);
+    let client = test_gpu_client();
     let uploads: Vec<Vec<u32>> = (1..=9u32)
         .map(|count| (0..count * 1000).map(|i| i * count).collect())
         .collect();
@@ -64,22 +141,6 @@ fn staged_uploads_past_the_ring_stay_correct() {
         assert_eq!(buffer.placement(), Placement::DeviceWithStaging);
         assert_eq!(&read, words);
     }
-}
-
-#[test]
-fn upload_within_budget_uses_host_mapped_device_memory() {
-    let client = test_gpu_client();
-    if !client.properties().host_mapped_device_memory {
-        eprintln!("skipped, the device has no host-visible device-local memory");
-        return;
-    }
-
-    let words: Vec<u32> = (0..1024).collect();
-    let buffer = client.upload(&words).unwrap();
-    let read = client.read::<u32>(&buffer).unwrap();
-
-    assert_eq!(buffer.placement(), Placement::HostMappedDevice);
-    assert_eq!(read, words);
 }
 
 #[test]

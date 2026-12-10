@@ -1,15 +1,7 @@
-use super::kernels::{BLOCK_1D, dispatch_copy_words};
+use super::kernels::{BLOCK_1D, dispatch_copy_words, hashed_words};
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
 use crate::gpu::{GpuClient, GpuError, Launch};
 use crate::testing::test_gpu_client;
-
-const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
-
-fn hashed_words(count: usize) -> Vec<u32> {
-    (0..count as u32)
-        .map(|i| i.wrapping_mul(GOLDEN_RATIO_HASH))
-        .collect()
-}
 
 /// Copies `words` hashed words with `copy_words` on `groups` workgroups and returns the copy.
 fn run_copy_words(client: &GpuClient, words: u32, groups: u32) -> Vec<u32> {

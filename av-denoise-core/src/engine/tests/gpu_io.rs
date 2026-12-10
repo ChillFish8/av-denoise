@@ -155,7 +155,10 @@ fn assert_ingest_parity(label: &str, sizes: &[(u32, u32)], channels: u32, format
         );
         let expected = read_cubecl(&cubecl, cubecl_ring);
 
-        let gpu_planes: Vec<GpuBuffer> = planes.iter().map(|words| gpu.upload(words).unwrap()).collect();
+        let gpu_planes: Vec<GpuBuffer> = planes
+            .iter()
+            .map(|words| gpu.upload_read_only(words).unwrap())
+            .collect();
         let gpu_ring = gpu.upload(&ring_words).unwrap();
         let gpu_placeholder = gpu.alloc(4).unwrap();
         let gpu_target = GpuIngestTarget {
@@ -517,7 +520,7 @@ fn run_ingest_on_rust_gpu(
         .iter()
         .map(|codes| {
             let bytes = encode(codes, format);
-            client.upload(&bytes).unwrap()
+            client.upload_read_only(&bytes).unwrap()
         })
         .collect();
 
@@ -658,7 +661,7 @@ fn run_f32_ingest_on_rust_gpu(
     let pixels = (width * height) as usize;
     let planes: Vec<GpuBuffer> = channel_values
         .iter()
-        .map(|values| client.upload(values).unwrap())
+        .map(|values| client.upload_read_only(values).unwrap())
         .collect();
     let ring_values = vec![-1.0f32; pixels * 2];
     let ring = client.upload(&ring_values).unwrap();

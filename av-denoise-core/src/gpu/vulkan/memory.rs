@@ -255,6 +255,12 @@ impl BufferMemory {
         flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     }
 
+    #[cfg(test)]
+    pub fn is_host_visible(&self) -> bool {
+        let flags = self.allocation.memory_properties();
+        flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+    }
+
     pub fn size(&self) -> u64 {
         self.allocation.size()
     }

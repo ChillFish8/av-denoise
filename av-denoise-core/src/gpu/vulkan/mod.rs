@@ -61,6 +61,12 @@ impl VulkanBuffer {
     pub(crate) fn placement(&self) -> Placement {
         self.placement
     }
+
+    /// Whether the host can map the buffer's memory.
+    #[cfg(test)]
+    pub(crate) fn is_host_visible(&self) -> bool {
+        self.memory.as_ref().is_some_and(BufferMemory::is_host_visible)
+    }
 }
 
 impl Drop for VulkanBuffer {
@@ -195,8 +201,13 @@ impl VulkanBackend {
         &self.core.device.properties
     }
 
-    /// Copies `data` into a new buffer, writing it in place when host-mapped device memory fits.
+    /// Copies `data` into a new device-only buffer through the staging ring.
     pub(crate) fn upload(&self, data: &[u8]) -> Result<VulkanBuffer, GpuError> {
+        self.upload_staged(data)
+    }
+
+    /// Copies `data` into a new buffer, writing it in place when host-mapped device memory fits.
+    pub(crate) fn upload_read_only(&self, data: &[u8]) -> Result<VulkanBuffer, GpuError> {
         let bytes = data.len() as u64;
 
         let placement = {

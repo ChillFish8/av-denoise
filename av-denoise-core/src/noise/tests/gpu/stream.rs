@@ -288,9 +288,9 @@ impl NoiseSteps for GpuNoiseStream {
 
     fn queue_colour_planes(&mut self, planes: &[Vec<u8>; 3], frame: u32) -> Result<(), anyhow::Error> {
         let client = self.client();
-        let luma = client.upload(&planes[0])?;
-        let cb = client.upload(&planes[1])?;
-        let cr = client.upload(&planes[2])?;
+        let luma = client.upload_read_only(&planes[0])?;
+        let cb = client.upload_read_only(&planes[1])?;
+        let cr = client.upload_read_only(&planes[2])?;
 
         self.queue_colour_means([&luma, &cb, &cr], frame)
     }
@@ -305,7 +305,7 @@ impl NoiseSteps for GpuNoiseStream {
 
     fn queue_cut_flag(&self, slot: u32, pair_stats: &PairStats) -> Result<(), anyhow::Error> {
         let client = self.client();
-        let buffer = client.upload(pair_stats)?;
+        let buffer = client.upload_read_only(pair_stats)?;
 
         self.queue_cut_gate(slot, &buffer)
     }

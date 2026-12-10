@@ -68,7 +68,7 @@ pub struct OpenOptions {
     ///
     /// On Metal it caps the bytes the device holds across all its allocations.
     ///
-    /// Tests use it to force uploads off host-mapped device memory.
+    /// Tests use it to force read-only uploads off host-mapped device memory.
     pub heap_budget_override: Option<u64>,
     /// The directory the pipeline cache file is kept in.
     ///
@@ -96,6 +96,15 @@ pub struct GpuClient {
     pub(super) backend: Arc<Backend>,
     /// A 4-byte buffer bound to kernel slots a launch never touches.
     dummy: GpuBuffer,
+}
+
+/// How kernels use an uploaded buffer.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum UploadUse {
+    /// A kernel may write the buffer.
+    KernelWritten,
+    /// Kernels only read the buffer.
+    ReadOnly,
 }
 
 /// The bytes of the client's dummy buffer, one word.
@@ -226,19 +235,44 @@ impl GpuClient {
         }
     }
 
-    /// Copies `data` into a new buffer.
+    /// Copies `data` into a new buffer that kernels may read and write.
+    ///
+    /// On Vulkan the buffer lives in device-only memory, filled through a staging copy. Metal keeps
+    /// every buffer in shared memory.
+    ///
+    /// Each call copies through a small staging ring that stalls on bursts of uploads, so data the
+    /// host sends every frame belongs in [GpuClient::upload_read_only].
     pub fn upload<T: Pod>(&self, data: &[T]) -> Result<GpuBuffer, GpuError> {
         let bytes: &[u8] = bytemuck::cast_slice(data);
+        self.upload_bytes(bytes, UploadUse::KernelWritten)
+    }
 
+    /// Copies `data` into a new buffer that kernels only read, such as a frame from the host.
+    ///
+    /// On Vulkan the host writes it in place in host-mapped device memory when that fits, and
+    /// stages it otherwise. A kernel that writes such a buffer makes later dispatches that read it
+    /// slower, so use [GpuClient::upload] for those.
+    pub fn upload_read_only<T: Pod>(&self, data: &[T]) -> Result<GpuBuffer, GpuError> {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        self.upload_bytes(bytes, UploadUse::ReadOnly)
+    }
+
+    fn upload_bytes(&self, bytes: &[u8], usage: UploadUse) -> Result<GpuBuffer, GpuError> {
         let memory = match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => {
-                let buffer = vulkan.upload(bytes)?;
+                let buffer = match usage {
+                    UploadUse::KernelWritten => vulkan.upload(bytes)?,
+                    UploadUse::ReadOnly => vulkan.upload_read_only(bytes)?,
+                };
                 BufferMemory::Vulkan(buffer)
             },
             #[cfg(feature = "metal")]
             Backend::Metal(metal) => {
-                let buffer = metal.upload(bytes)?;
+                let buffer = match usage {
+                    UploadUse::KernelWritten => metal.upload(bytes)?,
+                    UploadUse::ReadOnly => metal.upload_read_only(bytes)?,
+                };
                 BufferMemory::Metal(buffer)
             },
         };
@@ -489,6 +523,17 @@ impl GpuBuffer {
             BufferMemory::Vulkan(memory) => memory.placement(),
             #[cfg(feature = "metal")]
             BufferMemory::Metal(memory) => memory.placement(),
+        }
+    }
+
+    /// Whether the host can map the buffer's memory.
+    #[cfg(test)]
+    pub(crate) fn is_host_visible(&self) -> bool {
+        match &*self.memory {
+            #[cfg(feature = "vulkan")]
+            BufferMemory::Vulkan(memory) => memory.is_host_visible(),
+            #[cfg(feature = "metal")]
+            BufferMemory::Metal(_) => true,
         }
     }
 }

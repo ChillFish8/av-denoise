@@ -269,6 +269,11 @@ impl MetalBackend {
         Ok(buffer)
     }
 
+    /// Same as [MetalBackend::upload], as every Metal buffer lives in shared memory.
+    pub(crate) fn upload_read_only(&self, data: &[u8]) -> Result<MetalBuffer, GpuError> {
+        self.upload(data)
+    }
+
     /// Allocates a buffer of `bytes`. Its contents are undefined.
     ///
     /// Dropped buffers the GPU has finished with are freed first, so they do not count against

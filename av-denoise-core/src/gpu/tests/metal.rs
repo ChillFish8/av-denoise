@@ -5,12 +5,10 @@ use std::time::Duration;
 
 use half::f16;
 
-use super::kernels::{BLOCK_1D, dispatch_copy_words};
+use super::kernels::{BLOCK_1D, dispatch_copy_words, hashed_words};
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, Launch, OpenOptions, Placement};
 use crate::testing::test_gpu_client_with;
-
-const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
@@ -35,12 +33,6 @@ fn metal_client() -> GpuClient {
         ..OpenOptions::default()
     };
     test_gpu_client_with(options)
-}
-
-fn hashed_words(count: usize) -> Vec<u32> {
-    (0..count as u32)
-        .map(|i| i.wrapping_mul(GOLDEN_RATIO_HASH))
-        .collect()
 }
 
 fn assert_close(actual: &[f32], expected: &[f32]) {

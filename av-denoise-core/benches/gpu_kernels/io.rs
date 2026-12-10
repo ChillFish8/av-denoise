@@ -102,7 +102,7 @@ fn ingest_launch(
     let plane_bytes = format.plane_bytes(pixels as u64) as usize;
     let plane_data = vec![0x5Au8; plane_bytes];
     let planes = (0..channels)
-        .map(|_| gpu.upload(&plane_data))
+        .map(|_| gpu.upload_read_only(&plane_data))
         .collect::<Result<Vec<GpuBuffer>, GpuError>>()?;
     let ring_bytes = u64::from(pixels * channels) * 4;
     let ring = gpu.alloc(ring_bytes)?;

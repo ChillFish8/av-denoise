@@ -5,20 +5,13 @@ use std::time::Duration;
 
 use half::f16;
 
+use super::kernels::hashed_words;
 use crate::gpu::vulkan::RING_SLOTS;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::testing::test_gpu_client;
 
-const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
-
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
-
-fn hashed_words(count: usize) -> Vec<u32> {
-    (0..count as u32)
-        .map(|i| i.wrapping_mul(GOLDEN_RATIO_HASH))
-        .collect()
-}
 
 #[test]
 fn upload_then_read_round_trips_u32() {

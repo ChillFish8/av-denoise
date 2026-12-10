@@ -78,7 +78,7 @@ pub fn run_noise_estimate(
 /// Writes zeros to row `slot` of `results` by reducing one block of zero partials.
 fn queue_zero_row(client: &GpuClient, results: BufferRange<'_>, slot: u32) -> Result<(), GpuError> {
     let zero_partials = [0.0_f32; IMMERKAER_LANES as usize];
-    let zeros = client.upload(&zero_partials)?;
+    let zeros = client.upload_read_only(&zero_partials)?;
 
     queue_reduce(client, zeros.whole(), results, slot, 1)
 }

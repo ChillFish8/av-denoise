@@ -206,7 +206,7 @@ impl GpuNoiseStream {
 
     /// Uploads `ring` as the input ring every later step reads.
     pub(super) fn upload_input(&mut self, ring: &[f32]) -> Result<(), anyhow::Error> {
-        self.input = self.client.upload(ring)?;
+        self.input = self.client.upload_read_only(ring)?;
         Ok(())
     }
 

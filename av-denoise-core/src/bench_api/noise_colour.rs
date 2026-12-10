@@ -249,9 +249,9 @@ impl GpuColourMeasurement {
         let cb_plane = hashed_plane(chroma_width, chroma_height, 2);
         let cr_plane = hashed_plane(chroma_width, chroma_height, 3);
         let planes = [
-            gpu.upload(&luma_plane)?,
-            gpu.upload(&cb_plane)?,
-            gpu.upload(&cr_plane)?,
+            gpu.upload_read_only(&luma_plane)?,
+            gpu.upload_read_only(&cb_plane)?,
+            gpu.upload_read_only(&cr_plane)?,
         ];
 
         let blocks = GpuColourBlocks::new(gpu, geometry, 0)?;
