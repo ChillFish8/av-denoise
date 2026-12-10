@@ -11,6 +11,8 @@ pub(crate) mod frames;
 pub(crate) mod gpu;
 mod grain_autocov;
 mod records;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod reference;
 mod sample;
 pub(crate) mod select;
 mod spatial;

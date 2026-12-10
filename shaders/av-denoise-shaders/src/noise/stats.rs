@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::{MOVED_LANE, NOISE_BLOCK};
-use crate::helpers::{fmax, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{ffma, fmax, read_unchecked, sync_cube, unroll, write_unchecked};
 use crate::sized::sized_entries;
 
 /// The Immerkær lanes in each partial and each results row, one per channel.
@@ -108,6 +108,8 @@ struct Mask {
 
 impl Mask {
     /// The mask response of `lane`, four times the centre less twice the edges plus the corners.
+    ///
+    /// Two fused steps add the corners to four times the centre, then take away twice the edges.
     #[inline(always)]
     fn response(self, input: &[f32], lane: u32) -> f32 {
         let up = self.centre - self.width;
@@ -125,7 +127,8 @@ impl Mask {
 
         let edges = left + right + above + below;
         let corners = up_left + up_right + down_left + down_right;
-        middle * 4.0 - edges * 2.0 + corners
+        let middle_and_corners = ffma(middle, 4.0, corners);
+        ffma(edges, -2.0, middle_and_corners)
     }
 
     #[inline(always)]
@@ -555,7 +558,8 @@ fn write_cell_means<const N: usize>(scratch: &mut [f32; N], tile_base: u32, thre
 
 /// The mean squared difference between adjacent cell means that lie fully inside the block.
 ///
-/// A block with fewer than two such cells reads 0.
+/// Each step adds its square with one fused rounding. A block with fewer than two such cells
+/// reads 0.
 #[inline(always)]
 fn cell_texture<const N: usize>(scratch: &[f32; N], block_w: u32, block_h: u32) -> f32 {
     let full_cols = block_w / CELL_SIDE;
@@ -572,14 +576,14 @@ fn cell_texture<const N: usize>(scratch: &[f32; N], block_w: u32, block_h: u32) 
                 if CELL_X + 1 < full_cols {
                     let right_cell = read_unchecked(scratch, CELL_Y * CELL_SIDE + CELL_X + 1);
                     let step_x = here - right_cell;
-                    energy += step_x * step_x;
+                    energy = ffma(step_x, step_x, energy);
                     pairs += 1;
                 }
 
                 if CELL_Y + 1 < full_rows {
                     let below_cell = read_unchecked(scratch, (CELL_Y + 1) * CELL_SIDE + CELL_X);
                     let step_y = here - below_cell;
-                    energy += step_y * step_y;
+                    energy = ffma(step_y, step_y, energy);
                     pairs += 1;
                 }
             }

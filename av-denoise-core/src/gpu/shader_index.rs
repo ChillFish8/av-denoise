@@ -822,7 +822,7 @@ pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x1b1436c8bc5c91a1,
+    source_hash: 0x0e377f9bbab0e1cd,
 };
 
 pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
@@ -860,7 +860,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C1: KernelEntry = KernelEntry {
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x1a31c6c743dfe4d5,
+    source_hash: 0xf1da30aa7f03a2d5,
 };
 
 pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
@@ -879,7 +879,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x647642ce38dbf020,
+    source_hash: 0x8fed60861045f539,
 };
 
 pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {

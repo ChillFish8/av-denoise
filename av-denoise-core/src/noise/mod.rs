@@ -103,12 +103,7 @@ pub(crate) use self::temporal::{
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::temporal::{StillField, temporal_stats_buf_bytes};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::temporal::{
-    TemporalStatsCtx,
-    aggregate_temporal_noise_stats,
-    run_temporal_noise_stats,
-    texture_lane,
-};
+pub(crate) use self::temporal::{TemporalStatsCtx, aggregate_temporal_noise_stats, run_temporal_noise_stats};
 
 /// The most channels a noise reading holds, which sizes every per-channel slot.
 pub(crate) const NOISE_CHANNELS: u32 = 2;

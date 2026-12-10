@@ -3,7 +3,7 @@ use cubecl::prelude::*;
 use super::{NoiseParityCase, assert_field_parity, assert_same_bits, cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
-use crate::nlmeans::tests::noise_reference::{reference_noise_partial, reference_noise_reduce};
+use crate::noise::IMMERKAER_LANES;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::spatial::run_noise_estimate;
 use crate::noise::spatial::{
@@ -16,6 +16,7 @@ use crate::noise::spatial::{
     sigma_block_p25_from_partials,
     sigma_from_abs_sum,
 };
+use crate::noise::tests::reference::{host_noise_partials, host_noise_reduce};
 use crate::noise::tests::spatial::{
     EMPTY_FRAME,
     EMPTY_RING_FRAMES,
@@ -23,7 +24,6 @@ use crate::noise::tests::spatial::{
     check_an_empty_frame_zeroes_only_its_results_row,
     empty_frame_results,
 };
-use crate::noise::{IMMERKAER_BLOCK_X, IMMERKAER_BLOCK_Y, IMMERKAER_LANES, NOISE_BLOCK_1D};
 use crate::testing::test_gpu_client;
 
 /// Frames in each test ring, enough for the highest slot in [PARITY_SLOTS].
@@ -172,58 +172,11 @@ fn cubecl_estimate(client: &Client, case: NoiseParityCase, ring: &[f32], slot: u
     Estimate { partials, results }
 }
 
-/// Runs the single-thread reference kernels over frame 0 of `ring`.
-fn reference_estimate(client: &Client, case: NoiseParityCase, ring: &[f32]) -> Estimate {
-    let partials_count = partials_len(case.width, case.height);
-    let block_count = partials_count as u32 / IMMERKAER_LANES;
-    let cubes_x = case.width.div_ceil(IMMERKAER_BLOCK_X);
-    let cubes_y = case.height.div_ceil(IMMERKAER_BLOCK_Y);
-    let partials_fill = vec![f32::NAN; partials_count];
-    let results_fill = vec![f32::NAN; RESULTS_PER_SLOT];
-
-    let ring_bytes = f32::as_bytes(ring);
-    let input = client.create_from_slice(ring_bytes);
-    let partials_bytes = f32::as_bytes(&partials_fill);
-    let partials = client.create_from_slice(partials_bytes);
-    let results_bytes = f32::as_bytes(&results_fill);
-    let results = client.create_from_slice(results_bytes);
-
-    unsafe {
-        let input_arg = BufferArg::from_raw_parts(input.clone(), ring.len());
-        let partials_arg = BufferArg::from_raw_parts(partials.clone(), partials_count);
-        reference_noise_partial::launch_unchecked(
-            client,
-            CubeCount::new_2d(cubes_x, cubes_y),
-            CubeDim::new_2d(IMMERKAER_BLOCK_X, IMMERKAER_BLOCK_Y),
-            case.channels as usize,
-            input_arg,
-            partials_arg,
-            0,
-            case.width,
-            case.height,
-            case.channels,
-            IMMERKAER_BLOCK_X,
-            IMMERKAER_BLOCK_Y,
-        );
-    }
-
-    unsafe {
-        let partials_arg = BufferArg::from_raw_parts(partials.clone(), partials_count);
-        let results_arg = BufferArg::from_raw_parts(results.clone(), RESULTS_PER_SLOT);
-        reference_noise_reduce::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(NOISE_BLOCK_1D),
-            partials_arg,
-            results_arg,
-            0,
-            block_count,
-            NOISE_BLOCK_1D,
-        );
-    }
-
-    let partials = read_cubecl(client, partials);
-    let results = read_cubecl(client, results);
+/// The host reference estimate over frame 0 of `ring`.
+fn reference_estimate(case: NoiseParityCase, ring: &[f32]) -> Estimate {
+    let partials = host_noise_partials(ring, case.width, case.height, case.channels);
+    let block_count = partials.len() as u32 / IMMERKAER_LANES;
+    let results = host_noise_reduce(&partials, block_count);
     Estimate { partials, results }
 }
 
@@ -279,14 +232,13 @@ fn noise_estimate_matches_cubecl() {
 }
 
 #[test]
-fn noise_estimate_matches_the_reference_kernels() {
-    let cubecl = cubecl_client();
+fn noise_estimate_matches_the_host_reference_on_rust_gpu() {
     let gpu = test_gpu_client();
     let api = gpu.api();
 
     for case in NoiseParityCase::all() {
         let ring = case.noisy_ring(1, case.channels + 7);
-        let expected = reference_estimate(&cubecl, case, &ring);
+        let expected = reference_estimate(case, &ring);
         let got = rust_gpu_estimate(&gpu, case, &ring, 0);
 
         let partials_label = format!("{case:?} partials");

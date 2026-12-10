@@ -9,8 +9,8 @@ use super::{
     read_cubecl,
 };
 use crate::engine::align::StorageAlign;
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{BufferRange, GpuApi, GpuBuffer, GpuClient, GpuError};
-use crate::nlmeans::tests::noise_reference::reference_temporal_noise_stats;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::temporal::{
@@ -19,12 +19,13 @@ use crate::noise::temporal::{
     TEMPORAL_NOISE_BLOCK,
     TemporalStatsCtx,
     run_temporal_noise_stats as run_cubecl_temporal_noise_stats,
-    temporal_stats_blocks,
     temporal_stats_buf_bytes,
     temporal_stats_record_len,
     temporal_stats_slot_len,
     temporal_stats_slot_stride_bytes,
+    texture_lane,
 };
+use crate::noise::tests::reference::host_temporal_noise_stats;
 use crate::noise::tests::stats::{
     DECOY_VECTOR,
     DecoyField,
@@ -77,6 +78,12 @@ const FIELD_DECOYS: usize = 3;
 
 /// The value every stats word holds before a dispatch.
 const STATS_FILL: f32 = -7.0;
+
+/// The bound on a texture lane against the host reference, 2^-21 relative.
+///
+/// It is the smallest power of two at least four times the largest gap between the kernel and the
+/// host, 1.19e-7.
+const TEXTURE_RECIPROCAL_BOUND: FieldBound = FieldBound::relative(4.768_371_6e-7);
 
 /// A motion field and the shape the stats kernel reads it with.
 struct TestField {
@@ -307,39 +314,6 @@ fn assert_every_path(label: &str, case: NoiseParityCase, stats: &[f32], slot: u3
     );
 }
 
-/// Runs the single-thread reference kernel on slot 1 against slot 0 of `ring`.
-fn reference_stats(client: &Client, case: NoiseParityCase, ring: &[f32]) -> Vec<f32> {
-    let (blocks_x, blocks_y) = temporal_stats_blocks(case.width, case.height);
-    let slot_len = temporal_stats_slot_len(case.width, case.height, case.channels);
-    let fill = vec![STATS_FILL; slot_len];
-
-    let ring_bytes = f32::as_bytes(ring);
-    let input = client.create_from_slice(ring_bytes);
-    let fill_bytes = f32::as_bytes(&fill);
-    let stats = client.create_from_slice(fill_bytes);
-
-    unsafe {
-        let input_arg = BufferArg::from_raw_parts(input.clone(), ring.len());
-        let stats_arg = BufferArg::from_raw_parts(stats.clone(), slot_len);
-        reference_temporal_noise_stats::launch_unchecked(
-            client,
-            CubeCount::new_2d(blocks_x, blocks_y),
-            CubeDim::new_2d(TEMPORAL_NOISE_BLOCK, TEMPORAL_NOISE_BLOCK),
-            case.channels as usize,
-            input_arg,
-            stats_arg,
-            1,
-            0,
-            case.width,
-            case.height,
-            case.channels,
-            TEMPORAL_NOISE_BLOCK,
-        );
-    }
-
-    read_cubecl(client, stats)
-}
-
 /// Runs the rust-gpu kernel on `frames` and reads slot 1's records back.
 fn run_stats_on_rust_gpu(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
     let gpu = test_gpu_client();
@@ -445,9 +419,10 @@ fn temporal_noise_stats_matches_cubecl() {
     }
 }
 
+/// The texture lanes are bounded by [TEXTURE_RECIPROCAL_BOUND] since the driver's reciprocal in the
+/// kernel's divide is not exact. Every other lane matches bit for bit.
 #[test]
-fn temporal_noise_stats_matches_the_reference_kernel() {
-    let cubecl = cubecl_client();
+fn temporal_noise_stats_matches_the_host_reference_on_rust_gpu() {
     let gpu = test_gpu_client();
     let api = gpu.api();
     let still = TestField::still();
@@ -455,7 +430,14 @@ fn temporal_noise_stats_matches_the_reference_kernel() {
 
     for case in NoiseParityCase::all() {
         let ring = case.noisy_ring(2, case.channels + 5);
-        let expected = reference_stats(&cubecl, case, &ring);
+        let expected = host_temporal_noise_stats(
+            &ring,
+            case.width,
+            case.height,
+            case.channels,
+            slots.new,
+            slots.prev,
+        );
 
         let input = gpu.upload(&ring).expect("upload the ring");
         let fill = vec![STATS_FILL; expected.len()];
@@ -477,9 +459,25 @@ fn temporal_noise_stats_matches_the_reference_kernel() {
 
         let got: Vec<f32> = gpu.read(&stats).expect("read the stats");
         let label = format!("{case:?}");
-        let record_len = temporal_stats_record_len(case.channels);
-        assert_field_parity(api, &label, &expected, &got, record_len);
+        let bounds = host_reference_bounds(case.channels);
+        assert_fma_field_parity(api, &label, &expected, &got, &bounds);
     }
+}
+
+/// The bound on each lane of a record when the host reference stands in for the kernel.
+///
+/// The kernel divides each texture by its pair count through the driver's reciprocal, which sits an
+/// ULP off the host's exact divide. The texture lanes take a bound, and every other lane is exact.
+fn host_reference_bounds(channels: u32) -> Vec<FieldBound> {
+    let record_len = temporal_stats_record_len(channels) as usize;
+    let mut bounds = vec![FieldBound::EXACT; record_len];
+
+    for channel in 0..channels {
+        let lane = texture_lane(channels, channel);
+        bounds[lane as usize] = TEXTURE_RECIPROCAL_BOUND;
+    }
+
+    bounds
 }
 
 #[test]
