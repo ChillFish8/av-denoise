@@ -1,7 +1,10 @@
+mod cases;
 mod chroma;
 mod export;
 mod fine_noise;
 mod fit;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu;
 mod kernels;
 mod mirror;
 mod modes;

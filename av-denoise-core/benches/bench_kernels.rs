@@ -40,6 +40,7 @@ use kernels::grain::{
     GRAIN_SIZES,
     GrainMeasureBench,
     GrainPersistBench,
+    GrainPersistReduceBench,
     GrainProjectBench,
     GrainReducePartialsBench,
     GrainSaveVectorsBench,
@@ -377,6 +378,10 @@ fn run_all(backend: &str, client: Client) {
             chroma: true,
         });
         run(GrainPersistBench {
+            client: client.clone(),
+            size,
+        });
+        run(GrainPersistReduceBench {
             client: client.clone(),
             size,
         });

@@ -1,5 +1,6 @@
 mod collab;
 mod copy;
+mod grain;
 mod io;
 mod motion;
 mod motion_cut;
@@ -318,4 +319,5 @@ pub fn run() {
     motion_fit::run_all(&cubecl, &gpu);
     collab::run_all(&cubecl, &gpu);
     motion_producer::run_all(&cubecl, &gpu);
+    grain::run_all(&cubecl, &gpu);
 }

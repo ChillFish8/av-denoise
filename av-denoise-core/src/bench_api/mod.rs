@@ -12,6 +12,8 @@ pub mod motion_pass_gpu;
 pub mod motion_pass_run_gpu;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_producer_gpu;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod nl4d_gpu;
 pub mod noise_colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod noise_fold;

@@ -11,6 +11,8 @@
 pub(crate) mod collab_pass;
 pub(crate) mod denoiser;
 mod engine;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 pub mod grain;
 pub(crate) mod harness;
 pub(crate) mod kernels;

@@ -3,6 +3,15 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::cases::{
+    PersistCase,
+    PersistOutput,
+    PersistRunner,
+    Plane,
+    ProjectCase,
+    ProjectFrame,
+    ProjectRunner,
+};
 use super::synthetic::gaussian_field;
 use crate::nl4d::grain::chunk::GrainChunk;
 use crate::nl4d::grain::consts::{
@@ -38,7 +47,7 @@ const CELLS: usize = (CELLS_X * CELLS_X) as usize;
 const CELL_PIXELS: usize = (CELL * CELL) as usize;
 const FLAT: f32 = 0.5;
 const GRAIN_CODES: f64 = 3.0;
-const GRAIN: f32 = (GRAIN_CODES / 255.0) as f32;
+pub(crate) const GRAIN: f32 = (GRAIN_CODES / 255.0) as f32;
 /// The step a denoised edge adds to the right half of a cell.
 const EDGE_STEP: f32 = 10.0 / 255.0;
 /// Frames in a scene, long enough that every lag of [MID_ROW] has both sides.
@@ -170,42 +179,18 @@ fn mirror_persist(now: &[f32], earlier: &[f32]) -> [f64; LAG_RECORD_LEN] {
     sums
 }
 
-#[derive(Clone, Copy)]
-struct Plane {
-    width: u32,
-    height: u32,
-}
-
-impl Plane {
-    fn pixels(&self) -> usize {
-        (self.width * self.height) as usize
-    }
-
-    fn cells_x(&self) -> u32 {
-        self.width / CELL
-    }
-
-    fn cells(&self) -> usize {
-        (self.cells_x() * (self.height / CELL)) as usize
-    }
-
-    fn history_len(&self) -> usize {
-        HISTORY_FRAMES as usize * self.cells() * HISTORY_ENTRY_LEN
-    }
-}
-
 fn unit_grain(seed: u64) -> Vec<f32> {
     unit_grain_on(SQUARE, seed)
 }
 
 /// Unit Gaussian samples over one frame.
-fn unit_grain_on(plane: Plane, seed: u64) -> Vec<f32> {
+pub(crate) fn unit_grain_on(plane: Plane, seed: u64) -> Vec<f32> {
     let field = gaussian_field(plane.width as usize, plane.height as usize, seed);
     field.iter().map(|&sample| sample as f32).collect()
 }
 
 /// A flat frame the size of the first grain field, with each field added at its std.
-fn frame_of(layers: &[(&[f32], f32)]) -> Vec<f32> {
+pub(crate) fn frame_of(layers: &[(&[f32], f32)]) -> Vec<f32> {
     let pixels = layers[0].0.len();
     let mut frame = vec![FLAT; pixels];
     for &(field, sigma) in layers {
@@ -332,7 +317,7 @@ fn edged_output(cells: &[(u32, u32)]) -> Vec<f32> {
 }
 
 /// A flat output with a step across the right half of each listed cell.
-fn edged_output_on(plane: Plane, cells: &[(u32, u32)]) -> Vec<f32> {
+pub(crate) fn edged_output_on(plane: Plane, cells: &[(u32, u32)]) -> Vec<f32> {
     let mut output = vec![FLAT; plane.pixels()];
     for &(cell_x, cell_y) in cells {
         for y in cell_y * CELL..(cell_y + 1) * CELL {
@@ -483,46 +468,85 @@ fn assert_close(actual: f64, expected: f64, scale: f64) {
     );
 }
 
-fn history_handle(client: &Client, plane: Plane) -> Handle {
+/// Projects every frame of `case` on CubeCL.
+pub(crate) fn project_on_cubecl(case: &ProjectCase) -> Vec<f32> {
+    let client = make_client();
+    let plane = case.plane;
     let zeros = vec![0.0f32; plane.history_len()];
-
-    upload(client, &zeros)
-}
-
-fn launch_project(
-    client: &Client,
-    history: &Handle,
-    plane: Plane,
-    source: &[f32],
-    denoised: &[f32],
-    slot: u32,
-) {
-    let input = upload(client, source);
-    let output = upload(client, denoised);
+    let history = upload(&client, &zeros);
     let words = pattern_words();
     let patterns_bytes = u32::as_bytes(&words);
     let patterns = client.create_from_slice(patterns_bytes);
-    let pixels = plane.pixels();
+    let samples = plane.pixels() * case.channels as usize;
+
+    for frame in &case.frames {
+        let input = upload(&client, &frame.source);
+        let output = upload(&client, &frame.denoised);
+
+        unsafe {
+            grain_project::launch_unchecked(
+                &client,
+                CubeCount::new_2d(plane.cells_x(), plane.height / CELL),
+                CubeDim::new_2d(CELL, CELL),
+                case.channels as usize,
+                BufferArg::from_raw_parts(input, samples),
+                BufferArg::from_raw_parts(output, samples),
+                BufferArg::from_raw_parts(patterns.clone(), words.len()),
+                BufferArg::from_raw_parts(history.clone(), plane.history_len()),
+                0u32,
+                frame.slot,
+                plane.width,
+                plane.height,
+                case.channels,
+                case.channel,
+                case.luma_band,
+            );
+        }
+    }
+
+    read_floats(&client, history)
+}
+
+/// Sums every lag of `case` on CubeCL and adds them into its record.
+pub(crate) fn persist_on_cubecl(case: &PersistCase) -> PersistOutput {
+    let client = make_client();
+    let plane = case.plane;
+    let history = upload(&client, &case.history);
+    let zeros = vec![0.0f32; case.record_len];
+    let record = upload(&client, &zeros);
+    let cells = plane.cells() as u32;
+    let blocks = cells.div_ceil(PERSIST_BLOCK_CELLS);
+    let lags = case.lags;
+    let partials_len = persistence_partials_len(plane.width, plane.height, lags as usize) as usize;
+    let partials = client.empty(partials_len * size_of::<f32>());
 
     unsafe {
-        grain_project::launch_unchecked(
-            client,
-            CubeCount::new_2d(plane.cells_x(), plane.height / CELL),
-            CubeDim::new_2d(CELL, CELL),
-            1usize,
-            BufferArg::from_raw_parts(input, pixels),
-            BufferArg::from_raw_parts(output, pixels),
-            BufferArg::from_raw_parts(patterns, words.len()),
-            BufferArg::from_raw_parts(history.clone(), plane.history_len()),
-            0u32,
-            slot,
-            plane.width,
-            plane.height,
-            1u32,
-            0u32,
-            true,
+        grain_persist::launch_unchecked(
+            &client,
+            CubeCount::new_2d(blocks, lags),
+            CubeDim::new_1d(PERSIST_THREADS),
+            BufferArg::from_raw_parts(history, plane.history_len()),
+            BufferArg::from_raw_parts(partials.clone(), partials_len),
+            case.now_slot,
+            cells,
+            blocks,
+        );
+
+        grain_persist_reduce::launch_unchecked(
+            &client,
+            CubeCount::new_1d(lags),
+            CubeDim::new_1d(REDUCE_THREADS),
+            BufferArg::from_raw_parts(partials.clone(), partials_len),
+            BufferArg::from_raw_parts(record.clone(), case.record_len),
+            case.record_offset,
+            blocks,
         );
     }
+
+    let partials = read_floats(&client, partials);
+    let record = read_floats(&client, record);
+
+    PersistOutput { partials, record }
 }
 
 fn read_floats(client: &Client, handle: Handle) -> Vec<f32> {
@@ -582,7 +606,10 @@ fn every_pattern_ignores_curved_shading() {
 
 #[test]
 fn projections_and_flags_match_the_mirror() {
-    let client = make_client();
+    check_projections_and_flags_match_the_mirror(project_on_cubecl);
+}
+
+pub(crate) fn check_projections_and_flags_match_the_mirror(project: ProjectRunner) {
     let grain = unit_grain(21);
     let frame = frame_of(&[(&grain, GRAIN)]);
     let high_cells = [(2, 3), (9, 9)];
@@ -593,11 +620,10 @@ fn projections_and_flags_match_the_mirror() {
     let denoised = edged_output(&edged_cells);
     let left_out = high_cells.len() + low_cells.len() + edged_cells.len();
     let slot = 4;
-    let history = history_handle(&client, SQUARE);
+    let case = ProjectCase::luma(SQUARE, &source, &denoised, slot);
 
-    launch_project(&client, &history, SQUARE, &source, &denoised, slot);
+    let gpu_history = project(&case);
 
-    let gpu_history = read_floats(&client, history);
     let gpu_slot = slot_values(&gpu_history, slot);
     let expected = mirror_project(SIZE, SIZE, &source, &denoised);
     let (expected_entries, _) = expected.as_chunks::<HISTORY_ENTRY_LEN>();
@@ -614,7 +640,10 @@ fn projections_and_flags_match_the_mirror() {
 
 #[test]
 fn the_luma_gate_reads_the_denoised_output() {
-    let client = make_client();
+    check_the_luma_gate_reads_the_denoised_output(project_on_cubecl);
+}
+
+pub(crate) fn check_the_luma_gate_reads_the_denoised_output(project: ProjectRunner) {
     let dark_cells = [(1, 1), (8, 3)];
     let bright_cells = [(5, 12)];
     let dark_source_cell = (10, 10);
@@ -625,11 +654,10 @@ fn the_luma_gate_reads_the_denoised_output() {
     let dark_output = with_cells_filled(&flat, &dark_cells, DARK_LUMA);
     let denoised = with_cells_filled(&dark_output, &bright_cells, BRIGHT_LUMA);
     let slot = 0;
-    let history = history_handle(&client, SQUARE);
+    let case = ProjectCase::luma(SQUARE, &source, &denoised, slot);
 
-    launch_project(&client, &history, SQUARE, &source, &denoised, slot);
+    let gpu_history = project(&case);
 
-    let gpu_history = read_floats(&client, history);
     let gpu_slot = slot_values(&gpu_history, slot);
     let (gpu_entries, _) = gpu_slot.as_chunks::<HISTORY_ENTRY_LEN>();
     let expected = mirror_project(SIZE, SIZE, &source, &denoised);
@@ -653,60 +681,54 @@ fn the_luma_gate_reads_the_denoised_output() {
 
 #[test]
 fn sums_match_the_mirror_at_every_lag() {
-    let client = make_client();
+    check_sums_match_the_mirror_at_every_lag(project_on_cubecl, persist_on_cubecl);
+}
+
+pub(crate) fn check_sums_match_the_mirror_at_every_lag(project: ProjectRunner, persist: PersistRunner) {
     let frames = half_fixed_frames_on(WIDE, HISTORY_FRAMES);
-    let history = history_handle(&client, WIDE);
     let first_slot = 5;
     let mut expected_slots = Vec::with_capacity(frames.len());
+    let mut projected = Vec::with_capacity(frames.len());
 
     for (index, frame) in frames.iter().enumerate() {
         let edged_cells = [(index as u32, 2), (3, index as u32)];
         let denoised = edged_output_on(WIDE, &edged_cells);
         let slot = (first_slot + index as u32) % HISTORY_FRAMES;
-        launch_project(&client, &history, WIDE, frame, &denoised, slot);
-
         let expected = mirror_project(WIDE.width, WIDE.height, frame, &denoised);
         expected_slots.push(expected);
+
+        projected.push(ProjectFrame {
+            source: frame.clone(),
+            denoised,
+            slot,
+        });
     }
+
+    let project_case = ProjectCase {
+        plane: WIDE,
+        channels: 1,
+        channel: 0,
+        luma_band: true,
+        frames: projected,
+    };
+    let history = project(&project_case);
 
     // The sums land in the third of three frame records.
     let record_frame = 2;
     let now_slot = (first_slot + HISTORY_FRAMES - 1) % HISTORY_FRAMES;
     let record_offset = (record_frame * FRAME_RECORD_LEN) as u32;
-    let record_len = (record_frame + 1) * FRAME_RECORD_LEN;
-    let zeros = vec![0.0f32; record_len];
-    let record = upload(&client, &zeros);
-    let cells = WIDE.cells() as u32;
-    let blocks = cells.div_ceil(PERSIST_BLOCK_CELLS);
-    let partials_len = persistence_partials_len(WIDE.width, WIDE.height, PERSISTENCE_LAGS) as usize;
-    let partials = client.empty(partials_len * size_of::<f32>());
-    let lags = PERSISTENCE_LAGS as u32;
+    let persist_case = PersistCase {
+        plane: WIDE,
+        history,
+        now_slot,
+        lags: PERSISTENCE_LAGS as u32,
+        record_offset,
+        record_len: (record_frame + 1) * FRAME_RECORD_LEN,
+    };
 
-    unsafe {
-        grain_persist::launch_unchecked(
-            &client,
-            CubeCount::new_2d(blocks, lags),
-            CubeDim::new_1d(PERSIST_THREADS),
-            BufferArg::from_raw_parts(history, WIDE.history_len()),
-            BufferArg::from_raw_parts(partials.clone(), partials_len),
-            now_slot,
-            cells,
-            blocks,
-        );
+    let output = persist(&persist_case);
 
-        grain_persist_reduce::launch_unchecked(
-            &client,
-            CubeCount::new_1d(lags),
-            CubeDim::new_1d(REDUCE_THREADS),
-            BufferArg::from_raw_parts(partials, partials_len),
-            BufferArg::from_raw_parts(record.clone(), record_len),
-            record_offset,
-            blocks,
-        );
-    }
-
-    let gpu_record = read_floats(&client, record);
-    let records: Vec<f64> = gpu_record.iter().map(|&value| value as f64).collect();
+    let records: Vec<f64> = output.record.iter().map(|&value| value as f64).collect();
     let newest = expected_slots.last().expect("nine frames");
 
     for lag in 1..=PERSISTENCE_LAGS {

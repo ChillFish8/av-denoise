@@ -10,6 +10,7 @@ mod sized;
 pub mod collab;
 pub mod engine;
 pub mod motion;
+pub mod nl4d;
 pub mod nlmeans;
 pub mod noise;
 pub mod tests;
