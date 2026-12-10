@@ -1,4 +1,6 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod clip;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod coarse;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod fine;

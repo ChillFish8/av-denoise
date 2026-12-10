@@ -21,10 +21,10 @@ use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unre
 use crate::testing::test_client;
 
 /// The stats stride of the cut tests, wider than the pair stats so a wrong stride shows.
-const STEP_STATS_STRIDE: u32 = 8;
+pub(super) const STEP_STATS_STRIDE: u32 = 8;
 
 /// The ring stats stride of the cut tests.
-const RING_STATS_STRIDE: u32 = 6;
+pub(super) const RING_STATS_STRIDE: u32 = 6;
 
 /// The level-1 blocks of each synthetic pair.
 const CUT_BLOCKS: u32 = 40;
@@ -154,17 +154,49 @@ fn extrapolated_seeds_match_host() {
 ///
 /// A pair across a cut costs about its unrelated energy, so most cases give each pair the cost of
 /// three quarters of its blocks.
-struct CutCase {
-    name: &'static str,
-    quick: Vec<(f32, f32)>,
-    costs: Vec<Vec<f32>>,
-    unrelated: Vec<Vec<f32>>,
+pub(super) struct CutCase {
+    /// The name a mismatch is reported under.
+    pub name: &'static str,
+    /// Each pair's quick `v` and `area`.
+    pub quick: Vec<(f32, f32)>,
+    /// Each pair's level-1 costs, the same block count for every pair.
+    pub costs: Vec<Vec<f32>>,
+    /// Each pair's level-1 unrelated energies.
+    pub unrelated: Vec<Vec<f32>>,
     /// Each pair's least part energies, or each block's share of its unrelated energy when `None`.
-    parts: Option<Vec<Vec<f32>>>,
-    centre_index: u32,
-    reach: u32,
+    pub parts: Option<Vec<Vec<f32>>>,
+    /// The position of the centre frame in the window.
+    pub centre_index: u32,
+    /// The frames the ring reaches either side of a centre.
+    pub reach: u32,
     /// The cache slot of the window's first pair.
-    first_slot: u32,
+    pub first_slot: u32,
+}
+
+/// A cut case's pair cache and ring stats as the cut kernel reads and writes them.
+///
+/// Every word no pair of the window fills is NaN, and every ring stats word is `u32::MAX`.
+pub(super) struct CutWords {
+    /// The pair stats, [STEP_STATS_STRIDE] words per cache slot.
+    pub stats: Vec<f32>,
+    /// The level-1 costs, `cost_stride` words per cache slot.
+    pub costs: Vec<f32>,
+    /// The level-1 unrelated energies, laid out as `costs`.
+    pub unrelated: Vec<f32>,
+    /// The least part energies, laid out as `costs`.
+    pub parts: Vec<f32>,
+    /// The ring stats of one centre, [RING_STATS_STRIDE] words per slice.
+    pub ring: Vec<u32>,
+    /// The cache slots, one per pair of the widest window.
+    pub slots: u32,
+    /// The words between two cache slots' costs.
+    pub cost_stride: u32,
+    /// The level-1 blocks of each pair.
+    pub blocks: u32,
+    /// The adjacent pairs of the window.
+    pub steps: u32,
+    /// The ring slices of one centre.
+    pub span: u32,
 }
 
 /// Every block of a pair at `cost`, with every fourth block at `cost * 0.1`.
@@ -215,47 +247,76 @@ impl CutCase {
 
         host_cut_flags(&measures, centre_index, frames, &lags, params)
     }
+
+    /// The case's pair cache, each pair in its slot from `first_slot` on.
+    pub(super) fn words(&self) -> CutWords {
+        let steps = self.quick.len() as u32;
+        let slots = 2 * self.reach;
+        let blocks = self.costs[0].len() as u32;
+        let cost_stride = blocks + COST_PADDING;
+        let span = 2 * self.reach;
+
+        let mut stats = vec![f32::NAN; (slots * STEP_STATS_STRIDE) as usize];
+        let mut costs = vec![f32::NAN; (slots * cost_stride) as usize];
+        let mut unrelated = vec![f32::NAN; (slots * cost_stride) as usize];
+        let mut parts = vec![f32::NAN; (slots * cost_stride) as usize];
+        let case_parts = self.part_energies();
+        for (step, (quick, pair_costs)) in self.quick.iter().zip(&self.costs).enumerate() {
+            let slot = (self.first_slot + step as u32) % slots;
+            let stats_base = (slot * STEP_STATS_STRIDE) as usize;
+            stats[stats_base] = quick.0;
+            stats[stats_base + 1] = quick.1;
+
+            let cost_base = (slot * cost_stride) as usize;
+            let cost_end = cost_base + blocks as usize;
+            costs[cost_base..cost_end].copy_from_slice(pair_costs);
+            unrelated[cost_base..cost_end].copy_from_slice(&self.unrelated[step]);
+            parts[cost_base..cost_end].copy_from_slice(&case_parts[step]);
+        }
+
+        CutWords {
+            stats,
+            costs,
+            unrelated,
+            parts,
+            ring: vec![u32::MAX; (span * RING_STATS_STRIDE) as usize],
+            slots,
+            cost_stride,
+            blocks,
+            steps,
+            span,
+        }
+    }
 }
 
 /// What the cut kernel wrote, the cut word of each ring slice and the pooled words.
-struct GpuCuts {
-    slices: Vec<u32>,
-    pooled: Vec<f32>,
+pub(super) struct GpuCuts {
+    /// The cut word of each ring slice.
+    pub slices: Vec<u32>,
+    /// The pooled `quick_v`, `quick_area` and 1 when any pair pooled.
+    pub pooled: Vec<f32>,
 }
 
-fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCuts {
-    let steps = case.quick.len() as u32;
-    let slots = 2 * case.reach;
-    let cost_stride = CUT_BLOCKS + COST_PADDING;
+/// Runs a cut case's window through the cut kernel on the GPU with `params`.
+pub(super) type CutRunner = fn(&CutCase, &PassParams) -> GpuCuts;
 
-    let mut stats_words = vec![f32::NAN; (slots * STEP_STATS_STRIDE) as usize];
-    let mut cost_words = vec![f32::NAN; (slots * cost_stride) as usize];
-    let mut unrelated_words = vec![f32::NAN; (slots * cost_stride) as usize];
-    let mut part_words = vec![f32::NAN; (slots * cost_stride) as usize];
-    let case_parts = case.part_energies();
-    for (step, (quick, costs)) in case.quick.iter().zip(&case.costs).enumerate() {
-        let slot = (case.first_slot + step as u32) % slots;
-        let stats_base = (slot * STEP_STATS_STRIDE) as usize;
-        stats_words[stats_base] = quick.0;
-        stats_words[stats_base + 1] = quick.1;
+/// The cut word of each of `span` ring slices in `ring`, [RING_STATS_STRIDE] words apart.
+pub(super) fn slice_cut_words(ring: &[u32], span: u32) -> Vec<u32> {
+    (0..span)
+        .map(|slice| ring[(slice * RING_STATS_STRIDE + CUT_WORD) as usize])
+        .collect()
+}
 
-        let cost_base = (slot * cost_stride) as usize;
-        cost_words[cost_base..cost_base + costs.len()].copy_from_slice(costs);
+pub(super) fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCuts {
+    let words = case.words();
+    let steps = words.steps;
+    let span = words.span;
 
-        let unrelated = &case.unrelated[step];
-        unrelated_words[cost_base..cost_base + unrelated.len()].copy_from_slice(unrelated);
-
-        let parts = &case_parts[step];
-        part_words[cost_base..cost_base + parts.len()].copy_from_slice(parts);
-    }
-
-    let step_stats = upload(client, &stats_words);
-    let step_costs = upload(client, &cost_words);
-    let step_unrelated = upload(client, &unrelated_words);
-    let step_parts = upload(client, &part_words);
-    let span = 2 * case.reach;
-    let ring_words = vec![u32::MAX; (span * RING_STATS_STRIDE) as usize];
-    let ring_bytes = u32::as_bytes(&ring_words);
+    let step_stats = upload(client, &words.stats);
+    let step_costs = upload(client, &words.costs);
+    let step_unrelated = upload(client, &words.unrelated);
+    let step_parts = upload(client, &words.parts);
+    let ring_bytes = u32::as_bytes(&words.ring);
     let ring_stats = client.create_from_slice(ring_bytes);
     let pooled_words = vec![f32::NAN; POOLED_WORDS as usize];
     let pooled = upload(client, &pooled_words);
@@ -263,11 +324,11 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
     let block_pixels = level.block * level.block;
 
     unsafe {
-        let step_stats_arg = BufferArg::from_raw_parts(step_stats, stats_words.len());
-        let step_costs_arg = BufferArg::from_raw_parts(step_costs, cost_words.len());
-        let step_unrelated_arg = BufferArg::from_raw_parts(step_unrelated, unrelated_words.len());
-        let step_parts_arg = BufferArg::from_raw_parts(step_parts, part_words.len());
-        let ring_stats_arg = BufferArg::from_raw_parts(ring_stats.clone(), ring_words.len());
+        let step_stats_arg = BufferArg::from_raw_parts(step_stats, words.stats.len());
+        let step_costs_arg = BufferArg::from_raw_parts(step_costs, words.costs.len());
+        let step_unrelated_arg = BufferArg::from_raw_parts(step_unrelated, words.unrelated.len());
+        let step_parts_arg = BufferArg::from_raw_parts(step_parts, words.parts.len());
+        let ring_stats_arg = BufferArg::from_raw_parts(ring_stats.clone(), words.ring.len());
         let pooled_arg = BufferArg::from_raw_parts(pooled.clone(), POOLED_WORDS as usize);
 
         pass_cut_flags::launch_unchecked(
@@ -282,10 +343,10 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
             pooled_arg,
             steps,
             case.first_slot,
-            slots,
+            words.slots,
             STEP_STATS_STRIDE,
-            cost_stride,
-            CUT_BLOCKS,
+            words.cost_stride,
+            words.blocks,
             case.centre_index,
             steps + 1,
             span,
@@ -300,12 +361,16 @@ fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCut
 
     let ring_bytes = client.read_one(ring_stats).expect("readback failed");
     let ring_values = u32::from_bytes(&ring_bytes);
-    let slices = (0..span)
-        .map(|slice| ring_values[(slice * RING_STATS_STRIDE + CUT_WORD) as usize])
-        .collect();
+    let slices = slice_cut_words(ring_values, span);
     let pooled = read_f32(client, &pooled);
 
     GpuCuts { slices, pooled }
+}
+
+fn cut_flags_on_cubecl(case: &CutCase, params: &PassParams) -> GpuCuts {
+    let client = test_client();
+
+    gpu_cut_flags(&client, case, params)
 }
 
 /// The cut word each of `span` ring slices holds, from the cuts of the window's `lags`.
@@ -338,7 +403,7 @@ fn assert_cuts_match(gpu: &GpuCuts, host: &HostCuts, lags: &[i32], span: u32, na
     }
 }
 
-fn cut_cases() -> Vec<CutCase> {
+pub(super) fn cut_cases() -> Vec<CutCase> {
     vec![
         // Pair 3 is judged against pair 1, as pair 2 repeats.
         CutCase {
@@ -542,20 +607,23 @@ fn cut_cases() -> Vec<CutCase> {
     ]
 }
 
-#[test]
-fn cut_flags_match_host() {
-    let client = test_client();
+pub(super) fn check_cut_flags_match_host(run: CutRunner) {
     let params = PassParams::default();
 
     for case in cut_cases() {
         let frames = case.quick.len() + 1;
         let lags = window_lags(case.centre_index, frames as u32);
         let host = case.host_cuts(&params);
-        let gpu = gpu_cut_flags(&client, &case, &params);
+        let gpu = run(&case, &params);
         let span = 2 * case.reach;
 
         assert_cuts_match(&gpu, &host, &lags, span, case.name);
     }
+}
+
+#[test]
+fn cut_flags_match_host() {
+    check_cut_flags_match_host(cut_flags_on_cubecl);
 }
 
 #[test]

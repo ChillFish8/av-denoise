@@ -109,10 +109,6 @@ impl FineSlice {
 /// Queues the fine level for one centre slot and lag, writing its vectors, costs and offsets.
 ///
 /// It reads the pair's level-3 `v` and `area` from the slice's stats.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the tests run the whole fine level")
-)]
 pub(crate) fn run_fine(
     client: &GpuClient,
     inputs: &GpuFineInputs,

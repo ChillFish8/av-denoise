@@ -1319,6 +1319,25 @@ pub(crate) const PASS_CLEAR_LAG: KernelEntry = KernelEntry {
     source_hash: 0xb78c52c05821a401,
 };
 
+pub(crate) const PASS_CUT_FLAGS: KernelEntry = KernelEntry {
+    name: "pass_cut_flags",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::cut::pass_cut_flags",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_cut_flags.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_cut_pass_cut_flags",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_cut_flags.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 56,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb163b8edc7f3e750,
+};
+
 pub(crate) const PASS_DOWNSAMPLE: KernelEntry = KernelEntry {
     name: "pass_downsample",
     #[cfg(feature = "vulkan")]
@@ -1392,7 +1411,7 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0xcc9b3010fa5f79c7,
+    source_hash: 0x7c93b965695bb613,
 };
 
 pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
@@ -1563,7 +1582,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x6cb0db20089bae43,
+    source_hash: 0x7444cf8f520fcc8e,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -1582,7 +1601,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0xf188303d72f14346,
+    source_hash: 0xeedd6167dfe6700b,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -1677,7 +1696,7 @@ pub(crate) const PASS_RECALCULATE: KernelEntry = KernelEntry {
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x7f49a1d345d4fba3,
+    source_hash: 0x71c8d958105c566f,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
@@ -1867,7 +1886,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0x7699822c7c5b278e,
+    source_hash: 0xcc6c9b8db89d6268,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -2035,6 +2054,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_SPECTRUM_FINISH_256,
     &NOISE_WINDOW_FOLD,
     &PASS_CLEAR_LAG,
+    &PASS_CUT_FLAGS,
     &PASS_DOWNSAMPLE,
     &PASS_EXTRAPOLATE_SEEDS,
     &PASS_FRAME_PLANE,

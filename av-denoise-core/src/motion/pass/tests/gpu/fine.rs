@@ -57,7 +57,7 @@ use crate::tune::tests::fixtures::{hashed_unit, upload};
 const STATS_THREADS: u32 = 1024;
 
 /// How far a recalculated cost may stray from CubeCL's, about four times the largest gap seen.
-const RECALC_COST_BOUND: [FieldBound; 1] = [FieldBound::relative(6.0e-7)];
+pub(super) const RECALC_COST_BOUND: [FieldBound; 1] = [FieldBound::relative(6.0e-7)];
 
 /// How far a sub-pixel offset word may stray from CubeCL's.
 ///

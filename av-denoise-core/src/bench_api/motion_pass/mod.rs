@@ -359,6 +359,22 @@ pub enum PassCutKind {
 /// The adjacent pairs of the cut flags bench's window, a radius 2 window.
 const CUT_STEPS: u32 = 4;
 
+/// The pair cache of the cut flags bench's window, each pair's words one after another.
+pub struct CutFlagsWords {
+    /// The adjacent pairs of the window, one cache slot each.
+    pub steps: u32,
+    /// The level-1 blocks of each pair.
+    pub blocks: u32,
+    /// Each pair's [PAIR_STATS_WORDS] stats words.
+    pub stats: Vec<f32>,
+    /// Each pair's level-1 costs.
+    pub costs: Vec<f32>,
+    /// Each pair's level-1 unrelated energies.
+    pub unrelated: Vec<f32>,
+    /// Each pair's least part energies.
+    pub parts: Vec<f32>,
+}
+
 /// A frame pair's level-1 field, its unrelated and part energies and a window of pairs that repeat
 /// them.
 #[derive(Clone)]
@@ -461,6 +477,24 @@ impl PassCutFixture {
             },
             PassCutKind::Flags => self.launch_flags(client),
         }
+    }
+
+    /// The pair cache the cut flags read, as plain words.
+    pub fn flags_words(&self, client: &Client) -> Result<CutFlagsWords, anyhow::Error> {
+        let grid = PassGrid::for_level(self.search.width, self.search.height, &LEVELS[0]);
+        let stats_bytes = client.read_one(self.step_stats.clone())?;
+        let costs_bytes = client.read_one(self.step_costs.clone())?;
+        let unrelated_bytes = client.read_one(self.step_unrelated.clone())?;
+        let parts_bytes = client.read_one(self.step_parts.clone())?;
+
+        Ok(CutFlagsWords {
+            steps: CUT_STEPS,
+            blocks: grid.blocks() as u32,
+            stats: f32::from_bytes(&stats_bytes).to_vec(),
+            costs: f32::from_bytes(&costs_bytes).to_vec(),
+            unrelated: f32::from_bytes(&unrelated_bytes).to_vec(),
+            parts: f32::from_bytes(&parts_bytes).to_vec(),
+        })
     }
 
     fn launch_flags(&self, client: &Client) {
