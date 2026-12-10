@@ -1,3 +1,5 @@
+mod search;
+
 use std::fs;
 use std::path::Path;
 
@@ -5,6 +7,13 @@ use anyhow::{Context, ensure};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+pub use self::search::{
+    LevelSearchData,
+    LevelSearchFixture,
+    LevelSearchRow,
+    PassSearchFixture,
+    PassSearchLevel,
+};
 use crate::engine::align::StorageAlign;
 use crate::engine::{DevicePlane, SampleFormat};
 use crate::motion::PairModelProducer;
@@ -12,10 +21,9 @@ use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::{LevelGuide, coarse_dims, gaussian_weights, run_downsample};
 use crate::motion::pass::kernels::{CUT_UNITS, POOLED_WORDS, pass_cut_flags};
-use crate::motion::pass::params::{COARSE, FINE, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::params::{FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout, pass_reach, window_lags};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
-use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use crate::motion::pass::stats::{
     Level3Inputs,
     QuickInputs,
@@ -146,167 +154,6 @@ impl PassDownsampleFixture {
 
     pub fn launch(&self, client: &Client) {
         run_downsample(client, &self.guide, self.width, self.height, &self.coarse);
-    }
-}
-
-/// Which motion pass level a [PassSearchFixture] searches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassSearchLevel {
-    /// The coarse level before level 1.
-    Coarse,
-    /// Level `index + 1` of levels 1 to 3.
-    Level(usize),
-}
-
-/// Where a [PassSearchFixture]'s level starts.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FixtureStarts {
-    Coarse,
-    Camera,
-    Parent,
-}
-
-/// A frame pair's guides and buffers for one motion pass level's search, seeded by the coarser
-/// levels.
-#[derive(Clone)]
-pub struct PassSearchFixture {
-    level: LevelSpec,
-    starts: FixtureStarts,
-    width: u32,
-    height: u32,
-    centre: Handle,
-    neighbour: Handle,
-    parent: Option<Handle>,
-    unused: Handle,
-    camera: Handle,
-    stats: Handle,
-    vectors: Handle,
-    costs: Handle,
-}
-
-impl PassSearchFixture {
-    /// Builds the guides of every level up to `level` and runs the coarser levels once to seed
-    /// it, with an identity camera.
-    pub fn new(
-        client: &Client,
-        width: u32,
-        height: u32,
-        centre: &[f32],
-        neighbour: &[f32],
-        level: PassSearchLevel,
-    ) -> Result<Self, anyhow::Error> {
-        let centre_bytes = f32::as_bytes(centre);
-        let centre_plane = client.create_from_slice(centre_bytes);
-        let neighbour_bytes = f32::as_bytes(neighbour);
-        let neighbour_plane = client.create_from_slice(neighbour_bytes);
-        let camera_words = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let camera_bytes = f32::as_bytes(&camera_words);
-        let camera = client.create_from_slice(camera_bytes);
-        let stats_words = [FIXTURE_V, FIXTURE_AREA, FIXTURE_V, FIXTURE_AREA, 0.0];
-        let stats_bytes = f32::as_bytes(&stats_words);
-        let stats = client.create_from_slice(stats_bytes);
-        let unused = client.empty(size_of::<i32>());
-
-        let (coarse_width, coarse_height) = coarse_dims(width, height);
-        let coarse_len = (coarse_width * coarse_height) as usize;
-        let first_centre = level_guide(client, &centre_plane, width, height, &LEVELS[0]);
-        let first_neighbour = level_guide(client, &neighbour_plane, width, height, &LEVELS[0]);
-        let coarse_centre = client.empty(coarse_len * size_of::<f32>());
-        let coarse_neighbour = client.empty(coarse_len * size_of::<f32>());
-        run_downsample(client, &first_centre, width, height, &coarse_centre);
-        run_downsample(client, &first_neighbour, width, height, &coarse_neighbour);
-
-        let coarse_grid = PassGrid::for_level(coarse_width, coarse_height, &COARSE);
-        let coarse_blocks = coarse_grid.blocks() as usize;
-        let coarse_vectors = client.empty(coarse_blocks * 2 * size_of::<i32>());
-        let coarse_costs = client.empty(coarse_blocks * size_of::<f32>());
-        let coarse = Self {
-            level: COARSE,
-            starts: FixtureStarts::Coarse,
-            width: coarse_width,
-            height: coarse_height,
-            centre: coarse_centre,
-            neighbour: coarse_neighbour,
-            parent: None,
-            unused: unused.clone(),
-            camera: camera.clone(),
-            stats: stats.clone(),
-            vectors: coarse_vectors,
-            costs: coarse_costs,
-        };
-        coarse.launch(client)?;
-
-        let PassSearchLevel::Level(level_index) = level else {
-            return Ok(coarse);
-        };
-
-        let mut fixture = coarse;
-        for (index, level) in LEVELS[..=level_index].iter().enumerate() {
-            let first = index == 0;
-            let centre_guide = level_guide(client, &centre_plane, width, height, level);
-            let neighbour_guide = level_guide(client, &neighbour_plane, width, height, level);
-            let grid = PassGrid::for_level(width, height, level);
-            let blocks = grid.blocks() as usize;
-            let vectors = client.empty(blocks * 2 * size_of::<i32>());
-            let costs = client.empty(blocks * size_of::<f32>());
-            let starts = if first {
-                FixtureStarts::Camera
-            } else {
-                FixtureStarts::Parent
-            };
-
-            let current = Self {
-                level: *level,
-                starts,
-                width,
-                height,
-                centre: centre_guide,
-                neighbour: neighbour_guide,
-                parent: Some(fixture.vectors),
-                unused: unused.clone(),
-                camera: camera.clone(),
-                stats: stats.clone(),
-                vectors,
-                costs,
-            };
-            current.launch(client)?;
-            fixture = current;
-        }
-
-        Ok(fixture)
-    }
-
-    pub fn launch(&self, client: &Client) -> Result<(), anyhow::Error> {
-        let parent = self.parent.as_ref();
-        let starts = match self.starts {
-            FixtureStarts::Coarse => LevelStarts::Coarse,
-            FixtureStarts::Camera => LevelStarts::Camera {
-                seeds: None,
-                coarse: parent,
-            },
-            FixtureStarts::Parent => {
-                let parent = parent.expect("a child level has a parent");
-                LevelStarts::Parent(parent)
-            },
-        };
-        let inputs = LevelInputs {
-            centre: &self.centre,
-            neighbour: &self.neighbour,
-            starts,
-            unused: &self.unused,
-            camera: &self.camera,
-            camera_index: 0,
-            guide_stats: &self.stats,
-            width: self.width,
-            height: self.height,
-            params: PassParams::default(),
-        };
-        let outputs = LevelOutputs {
-            vectors: &self.vectors,
-            costs: &self.costs,
-        };
-
-        run_level_search(client, &self.level, &inputs, &outputs)
     }
 }
 

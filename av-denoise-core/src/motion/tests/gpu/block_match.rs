@@ -1,11 +1,9 @@
 use cubecl::prelude::*;
 
 use super::match_runner::GpuRunner;
-use super::{MOTION_PARITY_SIZES, UNWRITTEN, hashed_values, shared_align};
+use super::{MOTION_PARITY_SIZES, UNWRITTEN, assert_vectors_parity, hashed_values, shared_align};
 use crate::engine::align::StorageAlign;
-#[cfg(feature = "vulkan")]
-use crate::gpu::SubgroupSizes;
-use crate::gpu::parity::{assert_bits_eq, assert_sum_parity, cubecl_client, is_bit_exact, read_cubecl};
+use crate::gpu::parity::{assert_sum_parity, cubecl_client, read_cubecl};
 use crate::gpu::shader_index::{
     MC_BLOCK_MATCH_COARSE_DEEP,
     MC_BLOCK_MATCH_COARSE_REFIT,
@@ -15,7 +13,9 @@ use crate::gpu::shader_index::{
     MC_BLOCK_MATCH_FINE_SAD_MODEL,
     MC_BLOCK_MATCH_FINE_SERIAL_PROBE,
 };
-use crate::gpu::{GpuApi, GpuClient, KernelEntry};
+#[cfg(feature = "vulkan")]
+use crate::gpu::{GpuApi, SubgroupSizes};
+use crate::gpu::{GpuClient, KernelEntry};
 use crate::motion::block_match::coarse_level;
 use crate::motion::gpu::block_match::{
     GpuMatchTargets,
@@ -420,27 +420,6 @@ fn rust_gpu_search(
     };
 
     (field, sad)
-}
-
-/// Compares motion vectors exactly where kernels are bit-exact, and allows 1% of them to differ
-/// elsewhere.
-fn assert_vectors_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32]) {
-    if is_bit_exact(api) {
-        assert_bits_eq(label, expected, got);
-        return;
-    }
-
-    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
-    let differing = expected
-        .iter()
-        .zip(got)
-        .filter(|(expected, got)| expected != got)
-        .count();
-    assert!(
-        differing * 100 <= expected.len(),
-        "{label}: {differing} of {} vectors differ",
-        expected.len()
-    );
 }
 
 #[test]

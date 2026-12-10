@@ -2,7 +2,16 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::common::{LevelVector, SEARCH_UNITS, block_ssd, camera_vector, clamp_position, stage_block};
+use super::common::{
+    LevelVector,
+    SEARCH_UNITS,
+    UNSEARCHED_COST,
+    UNSEARCHED_INDEX,
+    block_ssd,
+    camera_vector,
+    clamp_position,
+    stage_block,
+};
 use super::quantile::{RADIX_BINS, count_at_or_below, linear_quantile};
 use super::{STATS_AREA, STATS_QUICK_AREA, STATS_QUICK_V, STATS_V};
 use crate::helpers::{
@@ -44,17 +53,6 @@ const QUICK_CANDIDATES: u32 = QUICK_SIDE * QUICK_SIDE;
 
 /// `1 / QUICK_PIXELS`, a power of two.
 const QUICK_INVERSE_PIXELS: f32 = 1.0 / QUICK_PIXELS as f32;
-
-/// The cost every unit's search starts from, above any SSD.
-const UNSEARCHED_COST: f32 = 1.0e30;
-
-/// The candidate index every unit's search starts from, after every candidate.
-const UNSEARCHED_INDEX: u32 = u32::MAX;
-
-const _: () = assert!(
-    SEARCH_UNITS.trailing_zeros() == 7,
-    "the quick search halves its winners over 7 unrolled rounds"
-);
 
 /// Push constants for [pass_quick_search] and the `pass_residual_stats` entries.
 #[repr(C)]
@@ -115,8 +113,9 @@ pub fn pass_quick_search(
             let candidate_y = start.dy + (index / QUICK_SIDE) as i32 - reach;
             let moved_x = origin_x + candidate_x;
             let moved_y = origin_y + candidate_y;
-            let ssd =
-                block_ssd::<QUICK_BLOCK, QUICK_PIXELS>(neighbour, samples, moved_x, moved_y, width, height);
+            let ssd = block_ssd::<QUICK_BLOCK, QUICK_PIXELS, false>(
+                neighbour, samples, moved_x, moved_y, width, height, 0,
+            );
 
             if ssd < best_cost {
                 best_cost = ssd;

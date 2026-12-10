@@ -1,6 +1,6 @@
-use super::motion_pass::PassStatsKind;
+use super::motion_pass::{LevelSearchData, LevelSearchRow, PassStatsKind};
 use crate::engine::align::StorageAlign;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::clear::clear_slice;
@@ -8,6 +8,7 @@ use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
 pub use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
 pub use crate::motion::gpu::pass::plane::run_frame_plane;
 pub use crate::motion::gpu::pass::pool::apply_pooled;
+use crate::motion::gpu::pass::search::{GpuLevelInputs, GpuLevelOutputs, GpuLevelStarts, run_level_search};
 use crate::motion::gpu::pass::seed::extrapolate_seeds;
 use crate::motion::gpu::pass::stats::{
     GpuLevel3Inputs,
@@ -367,5 +368,87 @@ impl BenchStats {
             width: self.width,
             height: self.height,
         }
+    }
+}
+
+/// One level search row's buffers on rust-gpu.
+pub struct BenchLevelSearch {
+    /// The entry the row times.
+    row: LevelSearchRow,
+    /// The guide's width in pixels.
+    width: u32,
+    /// The guide's height in pixels.
+    height: u32,
+    /// The centre frame's guide.
+    centre: GpuBuffer,
+    /// The neighbour frame's guide.
+    neighbour: GpuBuffer,
+    /// The parent field.
+    parent: GpuBuffer,
+    /// One extra start per block.
+    seeds: GpuBuffer,
+    /// One camera model.
+    camera: GpuBuffer,
+    /// The pair stats words.
+    stats: GpuBuffer,
+    /// Two `i32` words per block.
+    vectors: GpuBuffer,
+    /// One `f32` per block.
+    costs: GpuBuffer,
+}
+
+impl BenchLevelSearch {
+    /// Uploads `data` and allocates the row's outputs.
+    pub fn new(client: &GpuClient, data: &LevelSearchData) -> Result<Self, GpuError> {
+        let (blocks_x, blocks_y) = data.row.grid_dims(data.width, data.height);
+        let blocks = u64::from(blocks_x * blocks_y);
+
+        Ok(Self {
+            row: data.row,
+            width: data.width,
+            height: data.height,
+            centre: client.upload_read_only(&data.centre)?,
+            neighbour: client.upload_read_only(&data.neighbour)?,
+            parent: client.upload_read_only(&data.parent)?,
+            seeds: client.upload_read_only(&data.seeds)?,
+            camera: client.upload_read_only(&data.camera)?,
+            stats: client.upload_read_only(&data.stats)?,
+            vectors: client.alloc(blocks * 2 * WORD_BYTES)?,
+            costs: client.alloc(blocks * WORD_BYTES)?,
+        })
+    }
+
+    /// Queues the row's search once.
+    pub fn run(&self, client: &GpuClient) -> Result<(), GpuError> {
+        let starts = match self.row {
+            LevelSearchRow::Coarse | LevelSearchRow::CoarseStep => GpuLevelStarts::Coarse,
+            LevelSearchRow::Level1 => GpuLevelStarts::Camera {
+                seeds: None,
+                coarse: Some(&self.parent),
+            },
+            LevelSearchRow::Level1Seeded => GpuLevelStarts::Camera {
+                seeds: Some(&self.seeds),
+                coarse: Some(&self.parent),
+            },
+            LevelSearchRow::Level2 | LevelSearchRow::Level3 => GpuLevelStarts::Parent(&self.parent),
+        };
+        let inputs = GpuLevelInputs {
+            centre: &self.centre,
+            neighbour: &self.neighbour,
+            starts,
+            camera: &self.camera,
+            camera_index: 0,
+            guide_stats: self.stats.whole(),
+            width: self.width,
+            height: self.height,
+            params: PassParams::default(),
+        };
+        let outputs = GpuLevelOutputs {
+            vectors: self.vectors.whole(),
+            costs: self.costs.whole(),
+        };
+        let level = self.row.level();
+
+        run_level_search(client, &level, &inputs, &outputs)
     }
 }

@@ -3,6 +3,7 @@ pub(crate) mod gather;
 pub(crate) mod guide;
 pub(crate) mod plane;
 pub(crate) mod pool;
+pub(crate) mod search;
 pub(crate) mod seed;
 pub(crate) mod stats;
 

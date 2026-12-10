@@ -5,6 +5,7 @@ pub mod gather;
 pub mod guide;
 pub mod plane;
 mod quantile;
+pub mod search;
 pub mod seed;
 pub mod stats;
 

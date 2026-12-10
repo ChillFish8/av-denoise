@@ -20,16 +20,39 @@ use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_le
 use crate::testing::test_client;
 
 /// One level's guides and results from the GPU.
-struct LevelRun {
-    level: LevelSpec,
-    centre: Plane,
-    neighbour: Plane,
+pub(super) struct LevelRun {
+    /// The level searched.
+    pub level: LevelSpec,
+    /// The centre frame's guide for the level.
+    pub centre: Plane,
+    /// The neighbour frame's guide for the level.
+    pub neighbour: Plane,
     /// The coarse field on level 1, the coarser level's field below it, and `None` on the coarse
     /// level.
-    parent: Option<VectorField>,
-    field: VectorField,
-    costs: Vec<f32>,
+    pub parent: Option<VectorField>,
+    /// Each block's winning vector.
+    pub field: VectorField,
+    /// Each block's winning SSD.
+    pub costs: Vec<f32>,
 }
+
+/// A frame pair with the camera and grain stats every level search reads.
+pub(super) struct LevelsCase<'a> {
+    /// The centre frame.
+    pub centre: &'a Plane,
+    /// The neighbour frame.
+    pub neighbour: &'a Plane,
+    /// The camera model, which the levels read as the model after [JUNK_CAMERA].
+    pub camera: &'a Affine,
+    /// The grain variance the levels read as `quick_v`.
+    pub v: f32,
+    /// The grain area the levels read as `quick_area`.
+    pub area: f32,
+}
+
+/// Runs the coarse level and levels 1 to 3 of a frame pair on the GPU, each level seeded by the
+/// one before.
+pub(super) type LevelsRunner = fn(&LevelsCase) -> Vec<LevelRun>;
 
 impl LevelRun {
     fn host_starts(&self, index: usize) -> HostStarts<'_> {
@@ -62,11 +85,14 @@ pub(super) fn read_i32(client: &Client, handle: &Handle) -> Vec<i32> {
 /// A model the search must never read, so a wrong camera index shows.
 pub(super) const JUNK_CAMERA: Affine = [0.5, 0.3, -0.2, 1.7, 40.0, -33.0];
 
+/// A slight zoom with a sub-pixel pan, the camera of the host and parity comparisons.
+pub(super) const ZOOM_PAN_CAMERA: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
+
 /// How far the stats' full `v` and `area` sit from the quick ones, so reading the wrong words shows.
 const FULL_STATS_FACTOR: f32 = 10.0;
 
 /// The pair stats words, with `v` and `area` as the quick values the levels read.
-fn stats_words(v: f32, area: f32) -> Vec<u32> {
+pub(super) fn stats_words(v: f32, area: f32) -> Vec<u32> {
     let stats = PairStats {
         quick_v: v,
         quick_area: area,
@@ -166,25 +192,24 @@ fn run_one_level(
     (vectors, field, costs)
 }
 
-/// Runs the coarse level and levels 1 to 3 on the GPU, each level seeded by the one before.
+/// Runs the coarse level and levels 1 to 3 on CubeCL, each level seeded by the one before.
 ///
-/// The coarse level comes first. `camera` is the second model of the uploaded buffer, after
-/// [JUNK_CAMERA].
-fn run_levels(
-    client: &Client,
-    centre: &Plane,
-    neighbour: &Plane,
-    camera: &Affine,
-    v: f32,
-    area: f32,
-) -> Vec<LevelRun> {
-    let width = centre.width;
-    let height = centre.height;
-    let centre_handle = upload(client, &centre.samples);
-    let neighbour_handle = upload(client, &neighbour.samples);
+/// The coarse level comes first. The case's camera is the second model of the uploaded buffer,
+/// after [JUNK_CAMERA].
+fn levels_on_cubecl(case: &LevelsCase) -> Vec<LevelRun> {
+    let client = test_client();
+
+    run_levels(&client, case)
+}
+
+fn run_levels(client: &Client, case: &LevelsCase) -> Vec<LevelRun> {
+    let width = case.centre.width;
+    let height = case.centre.height;
+    let centre_handle = upload(client, &case.centre.samples);
+    let neighbour_handle = upload(client, &case.neighbour.samples);
     let mut models = JUNK_CAMERA.to_vec();
-    models.extend_from_slice(camera);
-    let words = stats_words(v, area);
+    models.extend_from_slice(case.camera);
+    let words = stats_words(case.v, case.area);
     let stats_bytes = u32::as_bytes(&words);
     let camera_handle = upload(client, &models);
     let stats_handle = client.create_from_slice(stats_bytes);
@@ -265,9 +290,7 @@ fn is_interior(grid: &PassGrid, level: &LevelSpec, block_x: u32, block_y: u32) -
     fits_x && fits_y
 }
 
-#[test]
-fn whole_pixel_pan_is_found_at_every_level() {
-    let client = test_client();
+pub(super) fn check_whole_pixel_pan_is_found_at_every_level(runner: LevelsRunner) {
     let (width, height) = (256, 192);
     let truth = [5, -3];
     let plates = fbm_frames(width, height, &[(0, 0), (truth[0], truth[1])]);
@@ -276,8 +299,15 @@ fn whole_pixel_pan_is_found_at_every_level() {
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
+    let case = LevelsCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &IDENTITY,
+        v,
+        area,
+    };
 
-    let runs = run_levels(&client, &centre, &neighbour, &IDENTITY, v, area);
+    let runs = runner(&case);
 
     // The coarse level reads the pan in coarse pixels, which do not divide it.
     for run in &runs[1..] {
@@ -301,6 +331,11 @@ fn whole_pixel_pan_is_found_at_every_level() {
 
         assert!(checked > 0, "level {} has no interior block", run.level.block);
     }
+}
+
+#[test]
+fn whole_pixel_pan_is_found_at_every_level() {
+    check_whole_pixel_pan_is_found_at_every_level(levels_on_cubecl);
 }
 
 /// Builds the guide of `level` from a frame plane on the GPU.
@@ -389,20 +424,32 @@ fn coarse_guide_matches_host_reference() {
     check_coarse_guide_matches_host_reference(coarse_guide_on_cubecl);
 }
 
+/// The frame shape the host reference checks run on.
+pub(super) const ON_THE_COARSE_GRID: (u32, u32) = (200, 136);
+
+/// A frame shape whose sides the coarse grid does not divide.
+pub(super) const OFF_THE_COARSE_GRID: (u32, u32) = (202, 138);
+
 /// Runs every level of a fBm pair shifted by (3, -2) on the GPU and checks each against the host
 /// reference.
-fn assert_levels_match_host(width: u32, height: u32) {
-    let client = test_client();
+pub(super) fn check_levels_match_host(runner: LevelsRunner, size: (u32, u32)) {
+    let (width, height) = size;
     let plates = fbm_frames(width, height, &[(0, 0), (3, -2)]);
     let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 21);
     let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 22);
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
-    let camera: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
     let params = PassParams::default();
+    let case = LevelsCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &ZOOM_PAN_CAMERA,
+        v,
+        area,
+    };
 
-    let runs = run_levels(&client, &centre, &neighbour, &camera, v, area);
+    let runs = runner(&case);
 
     for (index, run) in runs.iter().enumerate() {
         let level_index = index.saturating_sub(1);
@@ -410,7 +457,7 @@ fn assert_levels_match_host(width: u32, height: u32) {
             &run.centre,
             &run.neighbour,
             run.host_starts(level_index),
-            &camera,
+            &ZOOM_PAN_CAMERA,
             v,
             area,
             &run.level,
@@ -433,17 +480,15 @@ fn assert_levels_match_host(width: u32, height: u32) {
 
 #[test]
 fn kernel_matches_host_reference() {
-    assert_levels_match_host(200, 136);
+    check_levels_match_host(levels_on_cubecl, ON_THE_COARSE_GRID);
 }
 
 #[test]
 fn kernel_matches_host_reference_off_the_coarse_grid() {
-    assert_levels_match_host(202, 138);
+    check_levels_match_host(levels_on_cubecl, OFF_THE_COARSE_GRID);
 }
 
-#[test]
-fn whole_coarse_pixel_pan_is_found_by_the_coarse_level() {
-    let client = test_client();
+pub(super) fn check_whole_coarse_pixel_pan_is_found_by_the_coarse_level(runner: LevelsRunner) {
     let (width, height) = (512, 384);
     let truth = [8, -4];
     let plates = fbm_frames(width, height, &[(0, 0), (truth[0], truth[1])]);
@@ -452,8 +497,15 @@ fn whole_coarse_pixel_pan_is_found_by_the_coarse_level() {
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
+    let case = LevelsCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &IDENTITY,
+        v,
+        area,
+    };
 
-    let runs = run_levels(&client, &centre, &neighbour, &IDENTITY, v, area);
+    let runs = runner(&case);
 
     let coarse = &runs[0];
     let scale = COARSE_SCALE as i32;
@@ -476,8 +528,11 @@ fn whole_coarse_pixel_pan_is_found_by_the_coarse_level() {
 }
 
 #[test]
-fn clumped_flat_does_not_lock_to_grain() {
-    let client = test_client();
+fn whole_coarse_pixel_pan_is_found_by_the_coarse_level() {
+    check_whole_coarse_pixel_pan_is_found_by_the_coarse_level(levels_on_cubecl);
+}
+
+pub(super) fn check_clumped_flat_does_not_lock_to_grain(runner: LevelsRunner) {
     let (width, height) = (256, 256);
     let truth = [2, 0];
     let plate = flat_plate(width, height);
@@ -487,8 +542,15 @@ fn clumped_flat_does_not_lock_to_grain() {
     let neighbour = add(&plate, &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
     let camera = translation(truth[0] as f32, truth[1] as f32);
+    let case = LevelsCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &camera,
+        v,
+        area,
+    };
 
-    let runs = run_levels(&client, &centre, &neighbour, &camera, v, area);
+    let runs = runner(&case);
 
     let finest = runs.last().expect("three levels ran");
     let total = finest.field.vectors.len();
@@ -506,17 +568,30 @@ fn clumped_flat_does_not_lock_to_grain() {
 }
 
 #[test]
-fn levels_on_a_tiny_odd_frame() {
-    let client = test_client();
-    let (width, height) = (37, 23);
+fn clumped_flat_does_not_lock_to_grain() {
+    check_clumped_flat_does_not_lock_to_grain(levels_on_cubecl);
+}
+
+/// A frame smaller than one coarse block, with odd sides.
+pub(super) const TINY_ODD_FRAME: (u32, u32) = (37, 23);
+
+pub(super) fn check_levels_on_a_tiny_odd_frame(runner: LevelsRunner) {
+    let (width, height) = TINY_ODD_FRAME;
     let plates = fbm_frames(width, height, &[(0, 0), (1, 1)]);
     let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 41);
     let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 42);
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
+    let case = LevelsCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &IDENTITY,
+        v,
+        area,
+    };
 
-    let runs = run_levels(&client, &centre, &neighbour, &IDENTITY, v, area);
+    let runs = runner(&case);
 
     // The coarse field is in coarse pixels, so level 1 reaches the scaled coarse reach plus its own.
     let mut reach = 0;
@@ -538,4 +613,9 @@ fn levels_on_a_tiny_odd_frame() {
             assert!(cost.is_finite());
         }
     }
+}
+
+#[test]
+fn levels_on_a_tiny_odd_frame() {
+    check_levels_on_a_tiny_odd_frame(levels_on_cubecl);
 }

@@ -10,7 +10,8 @@ mod seeding;
 use cubecl::prelude::*;
 
 use crate::engine::align::StorageAlign;
-use crate::gpu::GpuClient;
+use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
+use crate::gpu::{GpuApi, GpuClient};
 
 /// Width and height of each motion parity case.
 ///
@@ -78,6 +79,27 @@ pub(crate) fn shared_align(cubecl: &Client, gpu: &GpuClient) -> StorageAlign {
     let bytes = cubecl_bytes.max(gpu_bytes);
 
     StorageAlign::new(bytes)
+}
+
+/// Compares motion vectors exactly where kernels are bit-exact, and allows 1% of them to differ
+/// elsewhere.
+pub(crate) fn assert_vectors_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32]) {
+    if is_bit_exact(api) {
+        assert_bits_eq(label, expected, got);
+        return;
+    }
+
+    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
+    let differing = expected
+        .iter()
+        .zip(got)
+        .filter(|(expected, got)| expected != got)
+        .count();
+    assert!(
+        differing * 100 <= expected.len(),
+        "{label}: {differing} of {} vectors differ",
+        expected.len()
+    );
 }
 
 /// The rust-gpu device's own storage alignment, for tests that never open CubeCL.
