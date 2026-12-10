@@ -3,6 +3,7 @@ use std::cell::Cell;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::noise_stream::{GpuNoiseStream, STREAM_THREADS};
 use super::{assert_field_parity, cubecl_client, read_cubecl, read_cubecl_u32};
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
@@ -20,6 +21,7 @@ use crate::noise::colour::{
     ColourGrid,
     queue_colour_levels as cubecl_queue_colour_levels,
 };
+use crate::noise::fold::NoiseSettings;
 use crate::noise::gpu::colour::{GpuCellFrame, GpuColourBlocks, GpuColourCells, queue_colour_levels};
 use crate::noise::history::{WindowBounds, history_capacity};
 use crate::noise::temporal::temporal_stats_blocks;
@@ -37,9 +39,11 @@ use crate::noise::tests::colour::{
     colour_planes,
     frame_inputs,
     measured_means,
+    noisy_ring_samples,
     pack,
     total_count,
 };
+use crate::noise::tests::frames::Plane;
 use crate::noise::tests::records::hashed_unit;
 use crate::testing::test_gpu_client;
 
@@ -763,4 +767,92 @@ fn short_level_buffers_are_refused() {
     let levels: Vec<f32> = gpu.read(&levels).expect("the levels read back");
     let kept = levels[COLOUR_CELL_COUNT as usize];
     assert_eq!(kept, 0.0, "an empty window keeps no blocks");
+}
+
+/// A two-frame luma stream pooling colour cells from `geometry`'s block means, on rust-gpu.
+fn colour_stream(gpu: &GpuClient, geometry: Geometry) -> GpuNoiseStream {
+    let plane = Plane::luma(geometry.width, geometry.height);
+    let settings = NoiseSettings::default();
+    let stream = GpuNoiseStream::new(gpu, plane, 2, settings, STREAM_THREADS);
+    let mut stream = stream.expect("the stream builds");
+    stream
+        .measure_colour(geometry, ColourGrid::Luma)
+        .expect("a colour frame has block means");
+
+    stream
+}
+
+/// Pools one frame of flat `codes` with noise from `seed` into `stream` as stream frame `frame`.
+fn pool_stream_frame(gpu: &GpuClient, stream: &mut GpuNoiseStream, codes: [u8; 3], seed: u32, frame: u32) {
+    let plane = stream.plane();
+    let pixels = (plane.width * plane.height) as usize;
+    let luma = f32::from(codes[0]);
+    let ring = noisy_ring_samples(plane.width, plane.height, luma, seed);
+    stream.upload_input(&ring).expect("the ring uploads");
+
+    let buffers: Vec<GpuBuffer> = codes
+        .iter()
+        .map(|&code| {
+            let samples = vec![code; pixels];
+            gpu.upload(&samples).expect("upload the plane")
+        })
+        .collect();
+    let planes = [&buffers[0], &buffers[1], &buffers[2]];
+    stream
+        .queue_colour_means(planes, frame)
+        .expect("the block means queue");
+
+    stream.queue_still_stats(1, 0).expect("the stats queue");
+    stream
+        .queue_colour_cells(1, frame)
+        .expect("the frame's means are held");
+    stream.record_reading(1, frame).expect("the reading records");
+}
+
+/// Folds the window around stream frame 0 of the frames `stream` recorded, and reads its colour
+/// sums back.
+fn stream_window(gpu: &GpuClient, stream: &GpuNoiseStream) -> Vec<f32> {
+    let recorded = stream.stream_frame_count();
+    let bounds = WindowBounds::around(0, recorded - 1);
+    stream.queue_window_fold(bounds).expect("the window folds");
+
+    let window = stream.colour_window().expect("the stream pools colour cells");
+    gpu.read(window).expect("the window's sums read back")
+}
+
+#[test]
+fn a_stream_reset_windows_only_the_new_stream_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let width = 64;
+    let height = 48;
+    let geometry = geometry(width, height, ChromaLayout::Yuv444, SampleFormat::U8);
+    let scene_a = [120, 128, 128];
+    let scene_b = [70, 160, 100];
+
+    let mut stream = colour_stream(&gpu, geometry);
+    pool_stream_frame(&gpu, &mut stream, scene_a, 11, 0);
+    pool_stream_frame(&gpu, &mut stream, scene_a, 12, 1);
+    let first_scene = stream_window(&gpu, &stream);
+    stream.reset_stream();
+    pool_stream_frame(&gpu, &mut stream, scene_b, 13, 0);
+    let after_reset = stream_window(&gpu, &stream);
+
+    let mut fresh = colour_stream(&gpu, geometry);
+    pool_stream_frame(&gpu, &mut fresh, scene_b, 13, 0);
+    let expected = stream_window(&gpu, &fresh);
+
+    let blocks_per_frame = {
+        let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+        (blocks_x * blocks_y) as f32
+    };
+    let pooled = total_count(&first_scene, 0..COLOUR_CELLS as usize);
+    assert_eq!(
+        pooled,
+        2.0 * blocks_per_frame,
+        "both frames of the first scene pool"
+    );
+    assert_eq!(
+        after_reset, expected,
+        "the new stream's window holds only its own frames"
+    );
 }

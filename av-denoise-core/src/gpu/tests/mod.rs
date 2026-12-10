@@ -19,6 +19,8 @@ mod pipeline_cache;
 mod shaders;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod stamps;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod stream;
 #[cfg(feature = "vulkan")]
 mod timing;
 #[cfg(feature = "vulkan")]

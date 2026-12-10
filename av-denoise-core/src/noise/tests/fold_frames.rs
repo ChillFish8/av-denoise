@@ -1,5 +1,15 @@
 use super::fold_reference::{COEFFICIENTS, CONSUMER, HostRecord, SnapshotGap, fold_window};
-use super::frames::{Agreement, MAX_RELATIVE, Plane, RADIUS, ReadingHarness, TEXTURE, synthetic_stream};
+use super::frames::{
+    Agreement,
+    MAX_RELATIVE,
+    OpenStream,
+    Plane,
+    RADIUS,
+    ReadingStream,
+    TEXTURE,
+    open_cubecl,
+    synthetic_stream,
+};
 use super::y4m::read_y4m;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
@@ -8,7 +18,6 @@ use crate::noise::reading::ReadingRecord;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::sigma_from_abs_sum;
 use crate::noise::state::ReadingSettings;
-use crate::tune::gpu::sync;
 
 /// What one window fold showed on both sides.
 struct FoldStep {
@@ -18,22 +27,24 @@ struct FoldStep {
     decisions_match: bool,
 }
 
-/// A reading harness that records every push and folds the window, with the host's readings
+/// A reading stream that records every push and folds the window, with the host's readings
 /// folded beside it.
 ///
 /// Frame 0 folds alone, and every push from a full ring folds the window around the ring centre.
 struct FoldHarness {
-    readings: ReadingHarness,
+    readings: Box<dyn ReadingStream>,
     settings: NoiseSettings,
     records: Vec<HostRecord>,
     decisions: Vec<bool>,
     /// The push whose host reading is forced onto the no-sample path, to flip one decision.
     forced_flip: Option<u32>,
+    /// The frames pushed so far.
+    pushed: u32,
 }
 
 impl FoldHarness {
-    fn new(plane: Plane, settings: NoiseSettings) -> Self {
-        let readings = ReadingHarness::with_settings(plane, settings);
+    fn new(open: OpenStream<'_>, plane: Plane, settings: NoiseSettings) -> Self {
+        let readings = open(plane, settings);
 
         Self {
             readings,
@@ -41,6 +52,7 @@ impl FoldHarness {
             records: Vec::new(),
             decisions: Vec::new(),
             forced_flip: None,
+            pushed: 0,
         }
     }
 
@@ -48,8 +60,9 @@ impl FoldHarness {
     fn push(&mut self, frame: &[f32]) -> Option<(WindowBounds, FoldStep)> {
         let (gpu, host) = self.readings.push(frame);
         let agreement = Agreement::measure(&gpu, &host);
-        let push = self.readings.pushed - 1;
+        let push = self.pushed;
         let slot = push % (2 * RADIUS + 1);
+        self.pushed += 1;
 
         let mut sample = host.sample;
         let mut decisions_match = agreement.decisions_match();
@@ -58,7 +71,7 @@ impl FoldHarness {
             decisions_match = false;
         }
 
-        let plane = self.readings.plane;
+        let plane = self.readings.plane();
         let mut immerkaer = [0.0f32; NOISE_CHANNELS as usize];
         for (channel, sigma) in immerkaer.iter_mut().enumerate().take(plane.channels as usize) {
             *sigma = sigma_from_abs_sum(host.sums[channel], plane.width, plane.height);
@@ -71,7 +84,7 @@ impl FoldHarness {
         };
         let record = HostRecord { reading, immerkaer };
 
-        self.readings.state.record_reading(slot, push);
+        self.readings.record_reading(slot, push);
         self.records.push(record);
         self.decisions.push(decisions_match);
 
@@ -88,13 +101,11 @@ impl FoldHarness {
         };
 
         let bounds = WindowBounds::around(centre, newest);
-        self.readings
-            .state
-            .queue_window_fold(bounds)
-            .expect("the window fold queues");
-        let gpu = self.readings.state.snapshot().expect("the snapshot reads back");
+        self.readings.queue_window_fold(bounds);
+        let gpu = self.readings.snapshot();
 
-        let channels = self.readings.plane.channels;
+        let plane = self.readings.plane();
+        let channels = plane.channels;
         let sigma_scale = self.settings.fold.sigma_scale;
         let host_window = fold_window(&self.records, bounds, sigma_scale);
         let host = host_window.snapshot(self.settings, channels);
@@ -121,18 +132,19 @@ struct FoldSummary {
     largest_state_gap: f32,
 }
 
-/// Folds `frames` through a harness and checks every fold against the host window.
+/// Folds `frames` through a stream `open` opens and checks every fold against the host window.
 ///
 /// A fold whose window holds only frames with matching decisions holds the same chains and rho as
 /// the host, every value within 1e-5 relative.
 fn check_fold_stream<'a>(
+    open: OpenStream<'_>,
     plane: Plane,
     settings: NoiseSettings,
     frames: impl IntoIterator<Item = &'a [f32]>,
     forced_flip: Option<u32>,
     what: &str,
 ) -> FoldSummary {
-    let mut harness = FoldHarness::new(plane, settings);
+    let mut harness = FoldHarness::new(open, plane, settings);
     harness.forced_flip = forced_flip;
     let channels = plane.channels as usize;
     let mut summary = FoldSummary::default();
@@ -171,7 +183,7 @@ fn check_fold_stream<'a>(
         summary.largest_state_gap = summary.largest_state_gap.max(state_gap);
     }
 
-    sync(&harness.readings.client).expect("the device syncs");
+    harness.readings.sync();
     summary
 }
 
@@ -189,13 +201,13 @@ fn fold_settings() -> NoiseSettings {
     NoiseSettings { reading, fold }
 }
 
-#[test]
-fn synthetic_folds_track_the_host_window() {
+/// Checks that every fold of a synthetic stream tracks the host window.
+pub(super) fn check_synthetic_folds(open: OpenStream<'_>) {
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 11);
     let frame_slices = frames.iter().map(Vec::as_slice);
     let settings = fold_settings();
-    let summary = check_fold_stream(plane, settings, frame_slices, None, "synthetic luma");
+    let summary = check_fold_stream(open, plane, settings, frame_slices, None, "synthetic luma");
 
     let folds = summary.folds;
     let flipped = summary.flipped;
@@ -208,14 +220,20 @@ fn synthetic_folds_track_the_host_window() {
 }
 
 #[test]
-fn a_one_sided_flip_only_reaches_the_windows_that_hold_it() {
+fn synthetic_folds_track_the_host_window() {
+    check_synthetic_folds(&open_cubecl);
+}
+
+/// Checks that a flip on the host alone reaches exactly the folds whose window holds it.
+pub(super) fn check_one_sided_flip(open: OpenStream<'_>) {
     // Push 6 takes the no-sample path on the host alone.
     const FLIPPED_PUSH: u32 = 6;
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 11);
     let frame_slices = frames.iter().map(Vec::as_slice);
     let settings = fold_settings();
-    let summary = check_fold_stream(plane, settings, frame_slices, Some(FLIPPED_PUSH), "forced flip");
+    let flip = Some(FLIPPED_PUSH);
+    let summary = check_fold_stream(open, plane, settings, frame_slices, flip, "forced flip");
 
     // Every fold from a full ring centres on `push - RADIUS` and reads up to `push`.
     let pushes = frames.len() as u32;
@@ -234,7 +252,12 @@ fn a_one_sided_flip_only_reaches_the_windows_that_hold_it() {
 }
 
 #[test]
-fn texture_folds_track_the_host_window() {
+fn a_one_sided_flip_only_reaches_the_windows_that_hold_it() {
+    check_one_sided_flip(&open_cubecl);
+}
+
+/// Checks that every fold of the texture clip's luma and chroma tracks the host window.
+pub(super) fn check_texture_folds(open: OpenStream<'_>) {
     let clip = read_y4m(TEXTURE).expect("the clip reads");
     let luma = Plane::luma(clip.width, clip.height);
     let (chroma_width, chroma_height) = clip.chroma_dims();
@@ -248,7 +271,7 @@ fn texture_folds_track_the_host_window() {
             samples.as_slice()
         });
         let settings = fold_settings();
-        let summary = check_fold_stream(plane, settings, frames, None, what);
+        let summary = check_fold_stream(open, plane, settings, frames, None, what);
 
         // Decision agreement of 0.999 over 21 folds allows no flip.
         let folds = summary.folds;
@@ -256,4 +279,9 @@ fn texture_folds_track_the_host_window() {
         assert!(folds > 0, "{what}: nothing folded");
         assert_eq!(flipped, 0, "{what}: a window holds a flip");
     }
+}
+
+#[test]
+fn texture_folds_track_the_host_window() {
+    check_texture_folds(&open_cubecl);
 }

@@ -326,7 +326,8 @@ impl NoiseState {
         words[READING_FLAT_CUT as usize]
     }
 
-    fn read_reading_words(&self, slot: u32) -> Vec<f32> {
+    /// Reads every word of `slot`'s reading back.
+    pub(crate) fn read_reading_words(&self, slot: u32) -> Vec<f32> {
         let row_bytes = u64::from(READING_WORDS) * size_of::<f32>() as u64;
         let total_bytes = u64::from(self.shape.frames) * row_bytes;
         let start = u64::from(slot) * row_bytes;
@@ -367,6 +368,17 @@ impl NoiseState {
         let end = start + SPECTRUM_BANDS as usize;
 
         records[start..end].to_vec()
+    }
+
+    /// Reads the chains and rho the last fold wrote back.
+    pub(crate) fn read_fold_state(&self) -> Vec<f32> {
+        let state = &self.measurement().fold_state;
+        self.read_words(state)
+    }
+
+    /// Reads the derived values back.
+    pub(crate) fn read_derived_words(&self) -> Vec<f32> {
+        self.read_words(&self.derived)
     }
 
     fn read_words(&self, handle: &Handle) -> Vec<f32> {

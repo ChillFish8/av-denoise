@@ -801,7 +801,7 @@ fn noise_shape(client: &Client, width: u32, height: u32) -> NoiseShape {
 }
 
 /// Two normalised frames of flat `luma` codes, each with its own hashed noise of about 2 codes.
-fn noisy_ring(client: &Client, width: u32, height: u32, luma: f32, seed: u32) -> Handle {
+pub(crate) fn noisy_ring_samples(width: u32, height: u32, luma: f32, seed: u32) -> Vec<f32> {
     let pixels = width * height;
     let mut ring = Vec::with_capacity(2 * pixels as usize);
     for frame in 0..2 {
@@ -812,6 +812,12 @@ fn noisy_ring(client: &Client, width: u32, height: u32, luma: f32, seed: u32) ->
         }
     }
 
+    ring
+}
+
+/// [noisy_ring_samples] on the GPU.
+fn noisy_ring(client: &Client, width: u32, height: u32, luma: f32, seed: u32) -> Handle {
+    let ring = noisy_ring_samples(width, height, luma, seed);
     let bytes = f32::as_bytes(&ring);
     client.create_from_slice(bytes)
 }

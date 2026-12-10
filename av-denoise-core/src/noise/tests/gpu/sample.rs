@@ -23,7 +23,7 @@ use crate::noise::select::{SelectBatch, batch_args, order_key_host};
 use crate::noise::spatial::{RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
 use crate::noise::state::{BLOCK_FIELDS, NoiseShape, NoiseState, ReadingSettings, SlotStats, block_count};
 use crate::noise::temporal::{temporal_stats_slot_len, temporal_stats_slot_stride_bytes};
-use crate::noise::tests::frames::{self, ReadingHarness};
+use crate::noise::tests::frames::{self, ReadingHarness, ReadingStream};
 use crate::noise::tests::records::{BlockSpec, hashed_partials};
 use crate::noise::tests::sample::channels::{
     check_a_channel_1_moving_texture_block_is_excluded_from_channel_1_only,

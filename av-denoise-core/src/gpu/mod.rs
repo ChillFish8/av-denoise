@@ -17,7 +17,7 @@ mod timing;
 mod vulkan;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
