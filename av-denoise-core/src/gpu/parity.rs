@@ -225,7 +225,8 @@ impl FieldBound {
         Self { relative, absolute }
     }
 
-    fn allows(&self, expected: f32, got: f32) -> bool {
+    /// Whether `got` lies within the bound of `expected`.
+    pub(crate) fn allows(&self, expected: f32, got: f32) -> bool {
         let exact = (self.relative == 0.0) & (self.absolute == 0.0);
         if exact {
             return expected.to_bits() == got.to_bits();
@@ -301,6 +302,126 @@ fn assert_bounded(label: &str, expected: &[f32], got: &[f32], bound: &FieldBound
     let count = 1 + mismatches.count();
     let values = format!("expected {first_expected}, got {first_got}");
     panic!("{label}: {count} values fall outside {bound:?}, first at {first}, {values}");
+}
+
+/// How far a chain's final pixels may stray between CubeCL and rust-gpu.
+///
+/// Planes are normalised to 0..=1 and PSNR uses a peak of 1.0.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PixelBound {
+    /// The lowest PSNR in dB the two planes may show.
+    pub(crate) min_psnr_db: f64,
+    /// The largest share of pixels that may differ, between 0 and 1.
+    pub(crate) max_differing_fraction: f64,
+    /// The gap past which a pixel differs.
+    pub(crate) code_step: f32,
+}
+
+/// One 16-bit output code on a plane normalised to 0..=1.
+const SIXTEEN_BIT_CODE: f32 = 1.0 / 65535.0;
+
+/// The bound for a chain whose stages read identical inputs on both sides.
+///
+/// A near-tie member swap or keep-flag flip moves at most one patch by about 2/255. About one group
+/// in a thousand flips on noisy content, which touches about 0.4% of the pixels, so a 1% cap leaves
+/// 2.5x headroom. At that cap the PSNR stays near 62 dB. A defect that touches every group leaves
+/// about 39 dB.
+pub(crate) const CHAIN_PIXEL_BOUND: PixelBound = PixelBound {
+    min_psnr_db: 60.0,
+    max_differing_fraction: 0.01,
+    code_step: SIXTEEN_BIT_CODE,
+};
+
+/// The bound for the full denoiser, whose noise and motion fields already differ within their own
+/// bounds.
+///
+/// Sigma and members then shift a little every frame. Five times the chain's pixels at up to 3/255
+/// gives about 51.6 dB, still 11 dB clear of the 39 dB a defect leaves.
+pub(crate) const STREAM_PIXEL_BOUND: PixelBound = PixelBound {
+    min_psnr_db: 50.0,
+    max_differing_fraction: 0.05,
+    code_step: SIXTEEN_BIT_CODE,
+};
+
+/// What [assert_pixel_parity] measured between two planes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PixelReport {
+    /// The PSNR in dB with a peak of 1.0, infinite for identical planes.
+    pub(crate) psnr_db: f64,
+    /// The pixels whose gap is past the bound's code step.
+    pub(crate) differing: usize,
+    /// The largest gap of any pixel.
+    pub(crate) max_gap: f32,
+}
+
+/// Compares two planes normalised to 0..=1 by PSNR and by the share of pixels that differ.
+///
+/// It prints the report, then panics when the PSNR is below the bound or too many pixels differ.
+/// A NaN on one side only counts as an infinite gap. On Metal a pixel differs only past the code
+/// step plus [METAL_F32_TOLERANCE].
+pub(crate) fn assert_pixel_parity(
+    api: GpuApi,
+    label: &str,
+    expected: &[f32],
+    got: &[f32],
+    bound: PixelBound,
+) -> PixelReport {
+    assert_eq!(expected.len(), got.len(), "{label}: the lengths differ");
+    assert!(!expected.is_empty(), "{label}: the planes are empty");
+
+    let threshold = if is_bit_exact(api) {
+        bound.code_step
+    } else {
+        bound.code_step + METAL_F32_TOLERANCE
+    };
+
+    let mut squared_sum = 0.0_f64;
+    let mut differing = 0;
+    let mut max_gap = 0.0_f32;
+    for (expected, got) in expected.iter().zip(got) {
+        let gap = pixel_gap(*expected, *got);
+        let wide = f64::from(gap);
+        squared_sum += wide * wide;
+        max_gap = max_gap.max(gap);
+
+        if gap > threshold {
+            differing += 1;
+        }
+    }
+
+    let pixels = expected.len();
+    let mse = squared_sum / pixels as f64;
+    let psnr_db = -10.0 * mse.log10();
+    let report = PixelReport {
+        psnr_db,
+        differing,
+        max_gap,
+    };
+    println!("{label}: {report:?} over {pixels} pixels");
+
+    let fraction = differing as f64 / pixels as f64;
+    assert!(
+        fraction <= bound.max_differing_fraction,
+        "{label}: {differing} of {pixels} pixels differ, past {bound:?}"
+    );
+    assert!(
+        psnr_db >= bound.min_psnr_db,
+        "{label}: PSNR {psnr_db} dB is below {bound:?}"
+    );
+
+    report
+}
+
+/// The gap between two pixels, infinite when only one of them is NaN.
+fn pixel_gap(expected: f32, got: f32) -> f32 {
+    let expected_nan = expected.is_nan();
+    let got_nan = got.is_nan();
+    if expected_nan | got_nan {
+        let same = expected_nan & got_nan;
+        return if same { 0.0 } else { f32::INFINITY };
+    }
+
+    (expected - got).abs()
 }
 
 fn is_empty_record(record: &[f32]) -> bool {

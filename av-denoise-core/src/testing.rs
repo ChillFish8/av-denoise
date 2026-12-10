@@ -6,9 +6,15 @@ use cubecl::prelude::Client;
 use crate::bench_api::Device;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuApi, GpuClient, OpenOptions};
+#[cfg(all(test, feature = "vulkan"))]
+use crate::gpu::{KernelEntry, SubgroupSizes};
 
 const ACCELERATOR_ENV: &str = "AVD_TEST_ACCELERATOR";
 const DEVICE_ENV: &str = "AVD_TEST_DEVICE";
+
+/// The subgroup size every subgroup probe pins.
+#[cfg(all(test, feature = "vulkan"))]
+pub(crate) const PROBE_SUBGROUP_SIZE: u32 = 64;
 
 /// Every accelerator name, in the order the default is picked from.
 const ACCELERATORS: &[&str] = &["cuda", "vulkan", "metal", "rocm"];
@@ -70,6 +76,23 @@ pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
     let selector = test_selector();
     let opened = GpuClient::open_with(selector, options);
     opened.unwrap_or_else(|error| panic!("{DEVICE_ENV}={selector:?}: {error}"))
+}
+
+/// Whether `client` runs `probe` on the [PROBE_SUBGROUP_SIZE] lanes the probe pins.
+///
+/// A device that cannot pin that size runs the probe on the driver's width, and the caller skips
+/// its test. Metal never pins a size.
+#[cfg(all(test, feature = "vulkan"))]
+pub(crate) fn probe_runs_pinned(client: &GpuClient, probe: &KernelEntry) -> bool {
+    let sizes = client.properties().pinnable_subgroup_sizes;
+    let pinned = SubgroupSizes::pinned(sizes, probe.subgroup_size);
+    if pinned == Some(PROBE_SUBGROUP_SIZE) {
+        return true;
+    }
+
+    let name = probe.name;
+    eprintln!("skipped: {name} needs a device that can pin wave{PROBE_SUBGROUP_SIZE}");
+    false
 }
 
 /// The GPU API `AVD_TEST_ACCELERATOR` names, or the default one.

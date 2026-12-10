@@ -23,13 +23,13 @@ const MOVED_LANE: u32 = 2;
 const LAST_ROW_PASS: u32 = 2;
 
 /// The means each block of a colour grid holds, luma then Cb then Cr.
-const COLOUR_MEAN_FIELDS: u32 = 3;
+pub(crate) const COLOUR_MEAN_FIELDS: u32 = 3;
 
 /// The Cb and Cr code of a neutral grey.
-const CHROMA_CENTRE: f32 = 128.0;
+pub(crate) const CHROMA_CENTRE: f32 = 128.0;
 
 /// The side of one temporal noise block, in pixels.
-const NOISE_BLOCK: u32 = 16;
+pub(crate) const NOISE_BLOCK: u32 = 16;
 
 /// The values of one Immerkær results row, one per channel.
 const RESULTS_PER_SLOT: u32 = 2;
@@ -71,7 +71,7 @@ const READING_FLAT_CUT: u32 = READING_BANDS + SPECTRUM_BANDS;
 const READING_WORDS: u32 = READING_FLAT_CUT + 1;
 
 /// The derived word holding the luma sigma.
-const DERIVED_SIGMA: u32 = 0;
+pub(crate) const DERIVED_SIGMA: u32 = 0;
 
 /// The derived word of the weight scale.
 const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
@@ -96,7 +96,7 @@ const _: () = assert!(
 );
 
 /// The derived word holding the sigma scale the sigmas already include.
-const DERIVED_SIGMA_SCALE: u32 = 8;
+pub(crate) const DERIVED_SIGMA_SCALE: u32 = 8;
 
 /// The lags a grain autocovariance holds on each axis, from 0 to 7.
-const GRAIN_LAGS: u32 = 8;
+pub(crate) const GRAIN_LAGS: u32 = 8;

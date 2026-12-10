@@ -65,6 +65,25 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x44ccfd247d2ac799,
 };
 
+pub(crate) const DCT8_PROBE: KernelEntry = KernelEntry {
+    name: "dct8_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::dct8_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/dct8_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_dct8_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/dct8_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0],
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb4dc542e09d6148e,
+};
+
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     name: "egress_f32",
     #[cfg(feature = "vulkan")]
@@ -1468,7 +1487,7 @@ pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
-    source_hash: 0xdb5dfb155f473175,
+    source_hash: 0xc0e104fd92286796,
 };
 
 pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
@@ -2212,10 +2231,49 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     source_hash: 0xefb5d61c6bde2f84,
 };
 
+pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
+    name: "subgroup_probe_full",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::subgroup_probe_full",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/subgroup_probe_full.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_subgroup_probe_full",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/subgroup_probe_full.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0],
+    push_bytes: 12,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    source_hash: 0xe2072bb4fafdb20f,
+};
+
+pub(crate) const SUBGROUP_PROBE_PARTIAL: KernelEntry = KernelEntry {
+    name: "subgroup_probe_partial",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::subgroup_probe_partial",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/subgroup_probe_partial.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_subgroup_probe_partial",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/subgroup_probe_partial.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0],
+    push_bytes: 12,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    source_hash: 0x65dafacd58d2a556,
+};
+
 pub(crate) const ALL: &[&KernelEntry] = &[
     &COLOUR_GAIN_PROBE,
     &COPY_WORDS,
     &DCT8_BASIS_PROBE,
+    &DCT8_PROBE,
     &EGRESS_F32,
     &EGRESS_WORDS,
     &GAP_PROBE,
@@ -2329,4 +2387,6 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &SCENE_MAP_PREDICT,
     &SIZED_PROBE_NARROW,
     &SIZED_PROBE_TILE,
+    &SUBGROUP_PROBE_FULL,
+    &SUBGROUP_PROBE_PARTIAL,
 ];

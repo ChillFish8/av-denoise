@@ -23,7 +23,6 @@ use super::collab::{
     scratch_collab_outputs,
 };
 use super::no_cubes;
-use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::fused_cubes_x;
 use crate::collab::kernels::fused::{
     CollabVariant,
@@ -33,6 +32,7 @@ use crate::collab::kernels::fused::{
     collab_filter,
     collab_search,
 };
+use crate::collab::{PATCH_SIZE, SEARCH_GROUPS};
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers};
@@ -48,9 +48,6 @@ pub const COLLAB_FILTER: &str = "collab_filter";
 
 /// How many search variants exist, the collab variants with 8 groups per cube.
 pub const SEARCH_VARIANT_COUNT: usize = VARIANT_COUNT / 3;
-
-/// The search's group count, which every search variant shares.
-const SEARCH_GROUPS: u32 = 8;
 
 const fn search_variants() -> [SearchVariant; SEARCH_VARIANT_COUNT] {
     let mut variants = [SearchVariant(VARIANTS[0]); SEARCH_VARIANT_COUNT];

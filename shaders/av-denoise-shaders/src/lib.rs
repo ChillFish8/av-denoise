@@ -7,6 +7,7 @@ mod helpers;
 mod shared;
 mod sized;
 
+pub mod collab;
 pub mod engine;
 pub mod motion;
 pub mod nlmeans;
@@ -25,4 +26,6 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("mc_block_match_fine_sad", 32),
     ("mc_block_match_fine_sad_model", 32),
     ("mc_block_match_fine_serial_probe", 64),
+    ("subgroup_probe_full", 64),
+    ("subgroup_probe_partial", 64),
 ];

@@ -3,6 +3,8 @@ use cubecl::prelude::*;
 use super::match_runner::GpuRunner;
 use super::{MOTION_PARITY_SIZES, UNWRITTEN, assert_vectors_parity, hashed_values, shared_align};
 use crate::engine::align::StorageAlign;
+#[cfg(feature = "vulkan")]
+use crate::gpu::GpuApi;
 use crate::gpu::parity::{assert_sum_parity, cubecl_client, read_cubecl};
 use crate::gpu::shader_index::{
     MC_BLOCK_MATCH_COARSE_DEEP,
@@ -13,8 +15,6 @@ use crate::gpu::shader_index::{
     MC_BLOCK_MATCH_FINE_SAD_MODEL,
     MC_BLOCK_MATCH_FINE_SERIAL_PROBE,
 };
-#[cfg(feature = "vulkan")]
-use crate::gpu::{GpuApi, SubgroupSizes};
 use crate::gpu::{GpuClient, KernelEntry};
 use crate::motion::block_match::coarse_level;
 use crate::motion::gpu::block_match::{
@@ -54,11 +54,9 @@ use crate::motion::{
     run_block_search,
     run_seeded_refine,
 };
-use crate::testing::test_gpu_client;
-
-/// The subgroup size the serial probe entry pins, wider than its 32-thread workgroup.
 #[cfg(feature = "vulkan")]
-const PROBE_SUBGROUP_SIZE: u32 = 64;
+use crate::testing::probe_runs_pinned;
+use crate::testing::test_gpu_client;
 
 /// The radius the motion refine searches around its seed.
 const REFINE_RADIUS: u32 = 1;
@@ -194,14 +192,7 @@ fn coarse_argmin_serial_fallback_matches_on_rust_gpu() {
 fn probe_can_run(client: &GpuClient, probe: &KernelEntry) -> bool {
     #[cfg(feature = "vulkan")]
     if client.api() == GpuApi::Vulkan {
-        let sizes = client.properties().pinnable_subgroup_sizes;
-        let pinned = SubgroupSizes::pinned(sizes, probe.subgroup_size);
-
-        if pinned != Some(PROBE_SUBGROUP_SIZE) {
-            let name = probe.name;
-            eprintln!("skipped: {name} needs a device that can pin wave{PROBE_SUBGROUP_SIZE}");
-            return false;
-        }
+        return probe_runs_pinned(client, probe);
     }
 
     true

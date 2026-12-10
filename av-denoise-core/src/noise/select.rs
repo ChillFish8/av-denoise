@@ -31,6 +31,22 @@ pub(crate) const SELECT_BINS_PER_THREAD: u32 = SELECT_BINS / SELECT_GROUP_THREAD
 /// written flag.
 pub(crate) const SELECT_SLOT_WORDS: u32 = 4;
 
+/// The word of a published slot holding its prefix.
+#[cfg(test)]
+pub(crate) const SLOT_PREFIX_WORD: usize = 0;
+
+/// The word of a published slot holding the rank left within its prefix.
+#[cfg(test)]
+pub(crate) const SLOT_RANK_WORD: usize = 1;
+
+/// The word of a published slot holding the count of the query's whole set.
+#[cfg(test)]
+pub(crate) const SLOT_COUNT_WORD: usize = 2;
+
+/// The word of a published slot holding its written flag.
+#[cfg(test)]
+pub(crate) const SLOT_WRITTEN_WORD: usize = 3;
+
 /// Published slots per query, one after each of the first two digits.
 pub(crate) const SELECT_SLOTS: u32 = 2;
 

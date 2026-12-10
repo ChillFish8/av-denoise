@@ -3,15 +3,20 @@ use std::collections::{BTreeSet, HashMap};
 use half::f16;
 
 use super::kernels::BLOCK_1D;
+use crate::collab::kernels::transforms::dct8_basis;
+use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
 use crate::gpu::shader_index::{
+    DCT8_PROBE,
     HELPER_PROBE,
     PASS_STATS_FINISH_QUICK_1024,
     SIZED_PROBE_NARROW,
     SIZED_PROBE_TILE,
+    SUBGROUP_PROBE_FULL,
+    SUBGROUP_PROBE_PARTIAL,
 };
 use crate::gpu::shaders::{KernelEntry, spirv_words};
 use crate::gpu::{GpuClient, Launch};
-use crate::testing::test_gpu_client;
+use crate::testing::{PROBE_SUBGROUP_SIZE, probe_runs_pinned, test_gpu_client};
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.
 const MODE_CLAMP_FAST: u32 = 0;
@@ -27,6 +32,17 @@ const MODE_UNROLL: u32 = 9;
 const MODE_SYNC_CUBE: u32 = 10;
 const MODE_SYNC_PLANE: u32 = 11;
 const MODE_WORKGROUP_ATOMIC_ADD: u32 = 12;
+
+// Subgroup probe modes, matching the `SUBGROUP_MODE_*` constants beside the `subgroup_probe` shader.
+const SUBGROUP_MODE_SIZE: u32 = 0;
+const SUBGROUP_MODE_ANY: u32 = 1;
+const SUBGROUP_MODE_SHUFFLE_DOWN: u32 = 2;
+
+/// The `subgroup_probe` voter past every thread, so no lane votes.
+const NO_VOTER: u32 = u32::MAX;
+
+/// The threads of one `dct8_probe` workgroup.
+const DCT8_PROBE_THREADS: u32 = 64;
 
 /// Outputs of [MODE_UNROLL], 25 flat steps then a nested 3 by 5 grid.
 const UNROLL_OUTPUTS: u32 = 25 + 3 * 5;
@@ -370,4 +386,328 @@ fn sized_entries_emit_one_workgroup_size_per_row() {
         let untouched = outputs[size as usize..].iter().all(|value| *value == 0);
         assert!(untouched, "a {size} thread probe wrote past its threads");
     }
+}
+
+/// Runs one workgroup of a `subgroup_probe` entry over `words` zeroed outputs.
+///
+/// `push` holds the probe's mode, its shuffle delta and its voter.
+fn run_subgroup_probe(
+    client: &GpuClient,
+    kernel: &'static KernelEntry,
+    push: [u32; 3],
+    words: u32,
+) -> Vec<u32> {
+    let zeros = vec![0_u32; words as usize];
+    let output_buffer = client.upload(&zeros).unwrap();
+
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[output_buffer.whole()],
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch).unwrap();
+
+    client.read::<u32>(&output_buffer).unwrap()
+}
+
+/// The 64-thread and the 32-thread `subgroup_probe` entries.
+const SUBGROUP_PROBES: [&KernelEntry; 2] = [&SUBGROUP_PROBE_FULL, &SUBGROUP_PROBE_PARTIAL];
+
+/// Whether `client` pins every subgroup probe to [PROBE_SUBGROUP_SIZE].
+fn subgroup_probes_run_pinned(client: &GpuClient) -> bool {
+    SUBGROUP_PROBES
+        .iter()
+        .all(|kernel| probe_runs_pinned(client, kernel))
+}
+
+#[test]
+fn plane_shuffle_down_reads_the_lane_above() {
+    let client = test_gpu_client();
+    if !subgroup_probes_run_pinned(&client) {
+        return;
+    }
+
+    for kernel in SUBGROUP_PROBES {
+        let threads = kernel.workgroup[0];
+
+        for delta in [1, 3] {
+            let push = [SUBGROUP_MODE_SHUFFLE_DOWN, delta, NO_VOTER];
+            let outputs = run_subgroup_probe(&client, kernel, push, threads);
+            let sources = as_f32(&outputs);
+
+            // A lane whose source is past the last thread reads an undefined value.
+            let defined = (threads - delta) as usize;
+            let expected: Vec<f32> = (delta..threads).map(|lane| lane as f32).collect();
+            assert_eq!(sources[..defined], expected, "{} delta {delta}", kernel.name);
+        }
+    }
+}
+
+#[test]
+fn plane_any_sees_every_active_lane() {
+    let client = test_gpu_client();
+    if !subgroup_probes_run_pinned(&client) {
+        return;
+    }
+
+    for kernel in SUBGROUP_PROBES {
+        let threads = kernel.workgroup[0];
+
+        let last_lane_votes = [SUBGROUP_MODE_ANY, 0, threads - 1];
+        let votes = run_subgroup_probe(&client, kernel, last_lane_votes, threads);
+        let expected = vec![1_u32; threads as usize];
+        assert_eq!(votes, expected, "{} with the last lane voting", kernel.name);
+
+        let nobody_votes = [SUBGROUP_MODE_ANY, 0, NO_VOTER];
+        let votes = run_subgroup_probe(&client, kernel, nobody_votes, threads);
+        let expected = vec![0_u32; threads as usize];
+        assert_eq!(votes, expected, "{} with no lane voting", kernel.name);
+    }
+}
+
+#[test]
+fn partial_subgroup_pin_runs_with_32_active_lanes() {
+    let client = test_gpu_client();
+    if !subgroup_probes_run_pinned(&client) {
+        return;
+    }
+
+    for kernel in SUBGROUP_PROBES {
+        let threads = kernel.workgroup[0];
+
+        let push = [SUBGROUP_MODE_SIZE, 0, NO_VOTER];
+        let outputs = run_subgroup_probe(&client, kernel, push, 2 * threads);
+
+        for record in outputs.chunks(2) {
+            assert_eq!(record, [PROBE_SUBGROUP_SIZE, threads], "{}", kernel.name);
+        }
+    }
+
+    assert_eq!(SUBGROUP_PROBE_PARTIAL.workgroup, [32, 1, 1]);
+}
+
+/// Every impulse, so each basis column is checked on its own, plus three mixed lines.
+fn dct8_lines() -> Vec<[f32; 8]> {
+    let mut lines = Vec::new();
+    for position in 0..8 {
+        let mut impulse = [0.0_f32; 8];
+        impulse[position] = 1.0;
+        lines.push(impulse);
+    }
+
+    let ramp = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0].map(|step: f32| step / 7.0);
+    lines.push(ramp);
+    lines.push([0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5]);
+    lines.push([0.31, 0.29, 0.35, 0.62, 0.66, 0.30, 0.28, 0.33]);
+    lines
+}
+
+/// Runs `dct8_probe` over `lines`, with the inverse after the forward transform when `round_trip`
+/// is set.
+fn run_dct8_probe(client: &GpuClient, lines: &[[f32; 8]], round_trip: bool) -> Vec<[f32; 8]> {
+    let flat: Vec<f32> = lines.iter().flatten().copied().collect();
+    let buffer = client.upload(&flat).unwrap();
+
+    let count = lines.len() as u32;
+    let push = [count, u32::from(round_trip)];
+    let launch = Launch {
+        kernel: &DCT8_PROBE,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[buffer.whole()],
+        groups: [count.div_ceil(DCT8_PROBE_THREADS), 1, 1],
+    };
+    client.dispatch(&launch).unwrap();
+
+    let values = client.read::<f32>(&buffer).unwrap();
+    let (chunks, _remainder) = values.as_chunks::<8>();
+    chunks.to_vec()
+}
+
+/// The basis entry at `row` and `col` as the shader holds it, rounded to f32.
+fn f32_tap(row: usize, col: usize) -> f32 {
+    dct8_basis(row as u32, col as u32) as f32
+}
+
+fn f32_basis(row: usize, col: usize) -> f64 {
+    let entry = f32_tap(row, col);
+    f64::from(entry)
+}
+
+/// Lines of seeded values between 0 and 1, on top of [dct8_lines].
+fn seeded_dct8_lines() -> Vec<[f32; 8]> {
+    let mut lines = dct8_lines();
+    let mut state = 0x9e37_79b9_u32;
+
+    for _ in 0..53 {
+        let mut line = [0.0_f32; 8];
+        for value in line.iter_mut() {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let unit = (state >> 8) as f32;
+            *value = unit / (1 << 24) as f32;
+        }
+        lines.push(line);
+    }
+
+    lines
+}
+
+/// The forward transform of `line` in the shader's order, one fused multiply add per tap.
+fn fused_forward(line: &[f32; 8]) -> [f32; 8] {
+    let mut coefficients = [0.0_f32; 8];
+
+    for pair in 0..4 {
+        let even_row = 2 * pair;
+        let odd_row = even_row + 1;
+        let mut even_sum = 0.0_f32;
+        let mut odd_sum = 0.0_f32;
+
+        for col in 0..4 {
+            let pair_sum = line[col] + line[7 - col];
+            let pair_diff = line[col] - line[7 - col];
+            let even_tap = f32_tap(even_row, col);
+            let odd_tap = f32_tap(odd_row, col);
+            even_sum = pair_sum.mul_add(even_tap, even_sum);
+            odd_sum = pair_diff.mul_add(odd_tap, odd_sum);
+        }
+
+        coefficients[even_row] = even_sum;
+        coefficients[odd_row] = odd_sum;
+    }
+
+    coefficients
+}
+
+/// The inverse transform of `coefficients` in the shader's order, one fused multiply add per tap.
+fn fused_inverse(coefficients: &[f32; 8]) -> [f32; 8] {
+    let mut line = [0.0_f32; 8];
+
+    for col in 0..4 {
+        let mut even_sum = 0.0_f32;
+        let mut odd_sum = 0.0_f32;
+
+        for pair in 0..4 {
+            let even_row = 2 * pair;
+            let odd_row = even_row + 1;
+            let even_tap = f32_tap(even_row, col);
+            let odd_tap = f32_tap(odd_row, col);
+            even_sum = coefficients[even_row].mul_add(even_tap, even_sum);
+            odd_sum = coefficients[odd_row].mul_add(odd_tap, odd_sum);
+        }
+
+        line[col] = even_sum + odd_sum;
+        line[7 - col] = even_sum - odd_sum;
+    }
+
+    line
+}
+
+fn line_bits(lines: &[[f32; 8]]) -> Vec<u32> {
+    lines.iter().flatten().map(|value| value.to_bits()).collect()
+}
+
+/// The forward transform of `line` in f64 through the f32 basis.
+fn host_forward(line: &[f32; 8]) -> [f32; 8] {
+    let mut coefficients = [0.0_f32; 8];
+    for (row, coefficient) in coefficients.iter_mut().enumerate() {
+        let mut sum = 0.0_f64;
+        for (col, value) in line.iter().enumerate() {
+            sum += f32_basis(row, col) * f64::from(*value);
+        }
+        *coefficient = sum as f32;
+    }
+
+    coefficients
+}
+
+/// The inverse transform of `coefficients` in f64 through the f32 basis.
+fn host_inverse(coefficients: &[f32; 8]) -> [f32; 8] {
+    let mut line = [0.0_f32; 8];
+    for (col, value) in line.iter_mut().enumerate() {
+        let mut sum = 0.0_f64;
+        for (row, coefficient) in coefficients.iter().enumerate() {
+            sum += f32_basis(row, col) * f64::from(*coefficient);
+        }
+        *value = sum as f32;
+    }
+
+    line
+}
+
+/// The gap between `magnitude` and the next f32 above it.
+fn ulp(magnitude: f32) -> f32 {
+    let next = f32::from_bits(magnitude.to_bits() + 1);
+    next - magnitude
+}
+
+/// Panics unless every value of `got` is within 2 ULP of the largest value of `expected`.
+fn assert_within_two_ulp(label: &str, expected: &[f32; 8], got: &[f32; 8]) {
+    let peak = expected.iter().fold(0.0_f32, |peak, value| peak.max(value.abs()));
+    let tolerance = 2.0 * ulp(peak);
+
+    for (position, (expected, got)) in expected.iter().zip(got).enumerate() {
+        let gap = (expected - got).abs();
+        assert!(
+            gap <= tolerance,
+            "{label} position {position}: expected {expected}, got {got}, gap {gap} past {tolerance}"
+        );
+    }
+}
+
+#[test]
+fn dct8_forward_matches_the_basis_product() {
+    let client = test_gpu_client();
+    let lines = dct8_lines();
+
+    let coefficients = run_dct8_probe(&client, &lines, false);
+
+    for (index, (line, got)) in lines.iter().zip(&coefficients).enumerate() {
+        let expected = host_forward(line);
+        let label = format!("line {index}");
+        assert_within_two_ulp(&label, &expected, got);
+    }
+}
+
+#[test]
+fn dct8_inverse_round_trips_forward() {
+    let client = test_gpu_client();
+    let lines = dct8_lines();
+
+    let coefficients = run_dct8_probe(&client, &lines, false);
+    let round_trips = run_dct8_probe(&client, &lines, true);
+
+    let cases = lines.iter().zip(&coefficients).zip(&round_trips);
+    for (index, ((line, coefficients), got)) in cases.enumerate() {
+        let expected = host_inverse(coefficients);
+        let label = format!("line {index}");
+        assert_within_two_ulp(&label, &expected, got);
+        assert_within_two_ulp(&label, line, got);
+    }
+}
+
+#[test]
+fn dct8_matches_the_fused_host_chain_bit_for_bit() {
+    let client = test_gpu_client();
+    if !is_bit_exact(client.api()) {
+        return;
+    }
+
+    let lines = seeded_dct8_lines();
+    let coefficients = run_dct8_probe(&client, &lines, false);
+    let round_trips = run_dct8_probe(&client, &lines, true);
+
+    let expected_coefficients: Vec<[f32; 8]> = lines.iter().map(fused_forward).collect();
+    let expected_round_trips: Vec<[f32; 8]> = expected_coefficients.iter().map(fused_inverse).collect();
+
+    let expected_bits = line_bits(&expected_coefficients);
+    let got_bits = line_bits(&coefficients);
+    assert_bits_eq("the dct8 forward", &expected_bits, &got_bits);
+
+    let expected_bits = line_bits(&expected_round_trips);
+    let got_bits = line_bits(&round_trips);
+    assert_bits_eq("the dct8 round trip", &expected_bits, &got_bits);
 }

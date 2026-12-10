@@ -1,4 +1,4 @@
-use spirv_std::arch::IndexUnchecked;
+use spirv_std::arch::{IndexUnchecked, subgroup_ballot, subgroup_ballot_bit_count};
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
@@ -9,6 +9,8 @@ use crate::helpers::{
     fma_f16,
     fmax,
     fmin,
+    plane_any,
+    plane_shuffle_down_f32,
     plane_shuffle_xor,
     plane_sum,
     read_unchecked,
@@ -24,7 +26,7 @@ use crate::helpers::{
 };
 use crate::motion::block_match::{coarse_entries, fine_entries, mc_block_match_coarse, mc_block_match_fine};
 use crate::noise::colour_fit::{ColourTableDivisors, colour_gain_pair, colour_table_value};
-use crate::shared::dct8::DCT8_BASIS;
+use crate::shared::dct8::{DCT8_BASIS, dct8_reg_fwd, dct8_reg_inv};
 use crate::sized::sized_entries;
 
 /// Writes `clamp_fast(input, 0.0, 1.0)` as f32 bits.
@@ -329,3 +331,102 @@ pub fn dct8_basis_probe(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)
         write_unchecked(outputs, I, ENTRY.to_bits());
     });
 }
+
+/// Push constants for [dct8_probe].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Dct8ProbeParams {
+    /// Threads at or past this index do nothing.
+    pub count: u32,
+    /// 1 to run [dct8_reg_inv] after [dct8_reg_fwd], 0 to run the forward transform alone.
+    pub round_trip: u32,
+}
+
+/// Transforms each 8-value line of `lines` in place, one line per thread, for tests on the GPU.
+#[spirv(compute(threads(64)))]
+pub fn dct8_probe(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &Dct8ProbeParams,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] lines: &mut [f32],
+) {
+    let index = global_id.x;
+    if index >= params.count {
+        return;
+    }
+
+    let start = index * 8;
+    let mut line = [0.0_f32; 8];
+    unroll!(I in 0..8 => {
+        line[I as usize] = read_unchecked(lines, start + I);
+    });
+
+    dct8_reg_fwd(&mut line);
+    if params.round_trip != 0 {
+        dct8_reg_inv(&mut line);
+    }
+
+    unroll!(I in 0..8 => {
+        write_unchecked(lines, start + I, line[I as usize]);
+    });
+}
+
+/// Writes each thread's subgroup size, then the lanes a ballot of every thread counts.
+pub const SUBGROUP_MODE_SIZE: u32 = 0;
+
+/// The `voter` thread votes true and every thread writes what [plane_any] returns, as 0 or 1.
+pub const SUBGROUP_MODE_ANY: u32 = 1;
+
+/// Writes the lane index [plane_shuffle_down_f32] reads `delta` lanes above, as f32 bits.
+pub const SUBGROUP_MODE_SHUFFLE_DOWN: u32 = 2;
+
+/// Push constants for the `subgroup_probe` entries.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct SubgroupProbeParams {
+    /// Which helper to run, one of the `SUBGROUP_MODE_*` constants.
+    pub mode: u32,
+    /// The lanes [SUBGROUP_MODE_SHUFFLE_DOWN] reads above each lane.
+    pub delta: u32,
+    /// The thread that votes true in [SUBGROUP_MODE_ANY], or a value past every thread for none.
+    pub voter: u32,
+}
+
+/// Runs one subgroup helper on every thread of a `THREADS` thread workgroup.
+///
+/// Every thread reaches every helper, so the votes and shuffles see each active lane.
+#[inline(always)]
+fn subgroup_probe<const THREADS: u32>(
+    local_index: u32,
+    lane: u32,
+    subgroup_size: u32,
+    params: &SubgroupProbeParams,
+    outputs: &mut [u32],
+) {
+    let mode = params.mode;
+    if mode == SUBGROUP_MODE_SIZE {
+        let ballot = subgroup_ballot(true);
+        let active = subgroup_ballot_bit_count(ballot);
+        write_unchecked(outputs, local_index * 2, subgroup_size);
+        write_unchecked(outputs, local_index * 2 + 1, active);
+    } else if mode == SUBGROUP_MODE_ANY {
+        let vote = local_index == params.voter;
+        let any = plane_any(vote);
+        write_unchecked(outputs, local_index, u32::from(any));
+    } else if mode == SUBGROUP_MODE_SHUFFLE_DOWN {
+        let source = plane_shuffle_down_f32(lane as f32, params.delta);
+        write_unchecked(outputs, local_index, source.to_bits());
+    }
+}
+
+// Both entries are pinned to 64 lanes in `ENTRY_SUBGROUP_SIZES`, so the partial one runs 32 active
+// lanes in a 64-lane subgroup.
+sized_entries!(
+    subgroup_probe(
+        #[spirv(local_invocation_index)] local_index: u32,
+        #[spirv(subgroup_local_invocation_id)] lane: u32,
+        #[spirv(subgroup_size)] subgroup_size: u32,
+        #[spirv(push_constant)] params: &SubgroupProbeParams,
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outputs: &mut [u32],
+    ),
+    [(full, 64, 64), (partial, 32, 32)],
+);

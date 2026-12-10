@@ -3,6 +3,7 @@ use cubecl::server::Handle;
 
 use super::fold::{DERIVED_BOUNDS, TABLE_BOUNDS};
 use super::noise_stream::GpuNoiseStream;
+use super::spectrum::assert_band_rms_follows_cells;
 use super::{cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
@@ -12,10 +13,11 @@ use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::noise::colour::{COLOUR_CELL_WORDS, COLOUR_CELLS, ColourBlocks, ColourGrid, record_count};
 use crate::noise::correlation::spatial_offset_lut_len;
-use crate::noise::derived::{DERIVED_WORDS, DerivedValues};
+use crate::noise::derived::{DERIVED_FLAT_CUT, DERIVED_SPECTRUM, DERIVED_WORDS, DerivedValues};
 use crate::noise::fold::{FoldSettings, NoiseSettings, STATE_WORDS};
 use crate::noise::history::WindowBounds;
-use crate::noise::reading::{READING_WORDS, ReadingRecord};
+use crate::noise::kernels::spectrum_cells;
+use crate::noise::reading::{READING_BANDS, READING_FLAT_CUT, READING_WORDS, ReadingRecord};
 use crate::noise::select::resolve_cube_threads;
 use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings, frame_block_count};
 use crate::noise::tests::fold_reference::{COEFFICIENTS, CONSUMER};
@@ -32,7 +34,7 @@ const RESET_PUSH: usize = 23;
 const CUT_PUSH: usize = 31;
 
 /// The width and height of every stream parity frame.
-const STREAM_SIZE: (u32, u32) = (256, 192);
+const STREAM_SIZE: (u32, u32) = (512, 384);
 
 /// The grain seed of the frames before the cut.
 const FIRST_SCENE_SEED: u32 = 300;
@@ -80,6 +82,56 @@ const COLOUR_TABLE_BOUNDS: [FieldBound; 1] = [FieldBound::relative(2.0e-5)];
 /// Gains sit near zero, so the floor is a hundred-thousandth of a log unit.
 const GAIN_BOUNDS: [FieldBound; 1] = [FieldBound::with_floor(2.0e-5, 1.0e-5)];
 
+/// How far a luma reading's band rms may stray from CubeCL's after a stream of pushes.
+///
+/// rust-gpu rounds every DCT tap once, so a cell near the flat cut can be selected on one side only.
+/// One such cell moves the mean of the 768 cells a 512x384 frame selects by about 6.5e-4, and this
+/// allows about nine. No cell flipped in the runs seen, where the largest gap is 5.2e-7.
+const BAND_RMS_BOUND: FieldBound = FieldBound::relative(6.0e-3);
+
+/// How far a luma reading's flat cut may stray from CubeCL's, about four times the 2.8e-6 seen.
+const FLAT_CUT_BOUND: FieldBound = FieldBound::relative(1.2e-5);
+
+/// How far a derived band factor may stray from CubeCL's, which follows [BAND_RMS_BOUND].
+///
+/// The largest gap seen is 1.2e-6.
+const BAND_FACTOR_BOUND: FieldBound = FieldBound::relative(4.2e-3);
+
+/// How far the derived flat cut may stray from CubeCL's, about four times the 2.8e-6 seen.
+const DERIVED_FLAT_CUT_BOUND: FieldBound = FieldBound::relative(1.2e-5);
+
+/// The bound of each luma reading word. Only the band rms and the flat cut come from the spectrum.
+const LUMA_READING_BOUNDS: [FieldBound; READING_WORDS as usize] = luma_reading_bounds();
+
+/// The bound of each luma derived word, the fold's bounds plus the spectrum's band factors and
+/// flat cut.
+const LUMA_DERIVED_BOUNDS: [FieldBound; DERIVED_WORDS as usize] = luma_derived_bounds();
+
+const fn luma_reading_bounds() -> [FieldBound; READING_WORDS as usize] {
+    let mut bounds = [FieldBound::EXACT; READING_WORDS as usize];
+    let mut word = READING_BANDS;
+    while word < READING_FLAT_CUT {
+        bounds[word as usize] = BAND_RMS_BOUND;
+        word += 1;
+    }
+
+    bounds[READING_FLAT_CUT as usize] = FLAT_CUT_BOUND;
+    bounds
+}
+
+/// The DC factor stays exact, since no band rms feeds it.
+const fn luma_derived_bounds() -> [FieldBound; DERIVED_WORDS as usize] {
+    let mut bounds = DERIVED_BOUNDS;
+    let mut word = DERIVED_SPECTRUM + 1;
+    while word < DERIVED_FLAT_CUT {
+        bounds[word as usize] = BAND_FACTOR_BOUND;
+        word += 1;
+    }
+
+    bounds[DERIVED_FLAT_CUT as usize] = DERIVED_FLAT_CUT_BOUND;
+    bounds
+}
+
 /// The pair stats of one push, whose cut word flags the pair as crossing a scene cut.
 type PairStats = [u32; PAIR_STATS_WORDS as usize];
 
@@ -125,6 +177,9 @@ trait NoiseSteps {
 
     /// The colour window's sums, then the fit's table, then its gains.
     fn read_colour_words(&self) -> Vec<f32>;
+
+    /// The energies of every cell of the latest spectrum, on a stream that reads one.
+    fn read_spectrum_cells(&self) -> Option<Vec<f32>>;
 }
 
 /// A CubeCL noise state, with the block means it pools colour cells from.
@@ -290,6 +345,14 @@ impl NoiseSteps for CubeclNoiseStream {
 
         words
     }
+
+    fn read_spectrum_cells(&self) -> Option<Vec<f32>> {
+        let measurement = self.state.measurement.as_ref()?;
+        let spectrum = measurement.spectrum.as_ref()?;
+        let cells = spectrum.cells.clone();
+
+        Some(read_cubecl(&self.client, cells))
+    }
 }
 
 impl NoiseSteps for GpuNoiseStream {
@@ -368,6 +431,10 @@ impl NoiseSteps for GpuNoiseStream {
     fn read_colour_words(&self) -> Vec<f32> {
         GpuNoiseStream::read_colour_words(self)
     }
+
+    fn read_spectrum_cells(&self) -> Option<Vec<f32>> {
+        GpuNoiseStream::read_spectrum_cells(self)
+    }
 }
 
 /// One backend's noise stream, pushed frame by frame in the order the CubeCL front runs a frame
@@ -376,8 +443,12 @@ impl NoiseSteps for GpuNoiseStream {
 /// Each push measures its block means, reads its stats, gates them on its pair's cut flag, pools
 /// its colour cells, records the reading and folds the window around `RADIUS` frames back.
 struct NoiseTwin<'a, S: NoiseSteps> {
+    /// The backend name a failed check is reported under.
+    side: &'static str,
     /// The backend's per-frame steps.
     steps: S,
+    /// The whole 8x8 cells of each frame.
+    cell_count: u32,
     /// The host copy of the input ring.
     ring: FrameRing,
     /// Each push's 8-bit planes, luma then Cb then Cr.
@@ -393,13 +464,22 @@ struct NoiseTwin<'a, S: NoiseSteps> {
 }
 
 impl<'a, S: NoiseSteps> NoiseTwin<'a, S> {
-    fn new(steps: S, plane: Plane, colour: &'a [[Vec<u8>; 3]], pair_stats: &'a [PairStats]) -> Self {
+    fn new(
+        side: &'static str,
+        steps: S,
+        plane: Plane,
+        colour: &'a [[Vec<u8>; 3]],
+        pair_stats: &'a [PairStats],
+    ) -> Self {
         let frames = 2 * RADIUS + 1;
         let frame_len = plane.frame_len();
         let ring = FrameRing::new(frames, frame_len);
+        let cell_count = spectrum_cells(plane.width, plane.height);
 
         Self {
+            side,
             steps,
+            cell_count,
             ring,
             colour,
             pair_stats,
@@ -441,6 +521,11 @@ impl<S: NoiseSteps> StreamTwin for NoiseTwin<'_, S> {
         let reading_words = self.steps.read_reading_words(slot);
         let reading = ReadingRecord::from_words(&reading_words);
         self.sampled.push(reading.sample.is_some());
+
+        if let Some(cells) = self.steps.read_spectrum_cells() {
+            let label = format!("{} push {push}", self.side);
+            assert_band_rms_follows_cells(&label, &cells, self.cell_count, &reading_words);
+        }
 
         self.pushes += 1;
         self.slot = slot;
@@ -541,11 +626,24 @@ fn stream_fields(plane: Plane) -> Vec<FieldLayout> {
     let window_words = (cell_records * COLOUR_CELL_WORDS) as usize;
     let plane_cells = (plane.channels * COLOUR_CELLS) as usize;
 
+    // Only luma reads the frame spectrum, so chroma's readings and derived words stay as the fold's.
+    let reading_kind = if luma {
+        FieldKind::FmaFloats(&LUMA_READING_BOUNDS)
+    } else {
+        FieldKind::Floats(READING_WORDS)
+    };
+
+    let derived_bounds: &'static [FieldBound] = if luma {
+        &LUMA_DERIVED_BOUNDS
+    } else {
+        &DERIVED_BOUNDS
+    };
+
     vec![
         FieldLayout {
             name: reading,
             words: READING_WORDS as usize,
-            kind: FieldKind::Floats(READING_WORDS),
+            kind: reading_kind,
         },
         FieldLayout {
             name: block_flags,
@@ -560,7 +658,7 @@ fn stream_fields(plane: Plane) -> Vec<FieldLayout> {
         FieldLayout {
             name: derived,
             words: DERIVED_WORDS as usize,
-            kind: FieldKind::FmaFloats(&DERIVED_BOUNDS),
+            kind: FieldKind::FmaFloats(derived_bounds),
         },
         FieldLayout {
             name: spatial_offsets,
@@ -682,8 +780,8 @@ fn check_stream_parity(
         .measure_colour(geometry, grid)
         .expect("a colour frame has block means");
 
-    let mut cubecl = NoiseTwin::new(cubecl_steps, plane, colour, pair_stats);
-    let mut rust_gpu = NoiseTwin::new(rust_gpu_steps, plane, colour, pair_stats);
+    let mut cubecl = NoiseTwin::new("CubeCL", cubecl_steps, plane, colour, pair_stats);
+    let mut rust_gpu = NoiseTwin::new("rust-gpu", rust_gpu_steps, plane, colour, pair_stats);
     let fields = stream_fields(plane);
     let api = gpu.api();
     run_twins(api, &mut cubecl, &mut rust_gpu, frames, &[RESET_PUSH], &fields);

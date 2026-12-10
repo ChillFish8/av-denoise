@@ -1,4 +1,7 @@
 pub mod geometry;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "only the tests pick collab entries"))]
+pub(crate) mod gpu;
 pub mod kernels;
 
 // The tests run against a real GPU runtime, so they need a wgpu-backed feature.
@@ -25,6 +28,9 @@ pub const MAX_K: u32 = 8;
 /// The widest cross-frame accumulator holds `2 * MAX_TEMPORAL_RADIUS + 1` frames, which bounds how
 /// many passes can write into one pixel before it is read back.
 pub const MAX_TEMPORAL_RADIUS: u32 = 8;
+
+/// The group count every split search runs.
+pub(crate) const SEARCH_GROUPS: u32 = 8;
 
 /// Whether `client` only runs the fused kernel's uniform walk.
 ///

@@ -5,10 +5,12 @@ use spirv_std::arch::{
     atomic_i_add,
     atomic_load,
     atomic_store,
+    subgroup_any,
     subgroup_broadcast,
     subgroup_f_add,
     subgroup_f_min,
     subgroup_shuffle,
+    subgroup_shuffle_down,
     subgroup_shuffle_up,
     subgroup_shuffle_xor,
     subgroup_u_min,
@@ -381,6 +383,22 @@ plane_ops!(
     plane_shuffle_up_u32,
     plane_broadcast_u32
 );
+
+/// Reads `value` from the lane `delta` above the own lane.
+///
+/// A lane whose source lane is past the subgroup or inactive reads an undefined value.
+#[inline(always)]
+pub(crate) fn plane_shuffle_down_f32(value: f32, delta: u32) -> f32 {
+    subgroup_shuffle_down(value, delta)
+}
+
+/// Whether `vote` is true on any active lane of the subgroup.
+///
+/// Every lane of the workgroup must reach the call, or the lanes that left take no part in the vote.
+#[inline(always)]
+pub(crate) fn plane_any(vote: bool) -> bool {
+    subgroup_any(vote)
+}
 
 /// Sums `value` across the subgroup.
 #[inline(always)]

@@ -432,6 +432,14 @@ impl GpuNoiseStream {
         readings[start..end].to_vec()
     }
 
+    /// The energies of every cell of the latest spectrum, on a stream that reads one.
+    pub(super) fn read_spectrum_cells(&self) -> Option<Vec<f32>> {
+        let spectrum = self.spectrum.as_ref()?;
+        let cells = self.read_words(&spectrum.cells);
+
+        Some(cells)
+    }
+
     pub(super) fn read_reading(&self, slot: u32) -> ReadingRecord {
         let words = self.read_reading_words(slot);
         ReadingRecord::from_words(&words)

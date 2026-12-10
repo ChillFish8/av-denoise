@@ -1,0 +1,306 @@
+use super::SEARCH_GROUPS;
+use crate::gpu::GpuError;
+
+/// The size bucket a user-sized collab workgroup array takes, by the largest spatial radius it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RadiusBucket {
+    /// Spatial radii from 1 to 9.
+    R9,
+    /// Spatial radii from 10 to 16.
+    R16,
+}
+
+impl RadiusBucket {
+    /// The smallest bucket that holds `spatial_radius`.
+    pub(crate) fn for_radius(spatial_radius: u32) -> Result<RadiusBucket, GpuError> {
+        match spatial_radius {
+            1..=9 => Ok(RadiusBucket::R9),
+            10..=16 => Ok(RadiusBucket::R16),
+            _ => Err(GpuError::MissingVariant {
+                name: "collab",
+                variant: format!("spatial radius {spatial_radius}"),
+            }),
+        }
+    }
+
+    /// The largest spatial radius the bucket holds.
+    pub(crate) fn max_radius(self) -> u32 {
+        match self {
+            RadiusBucket::R9 => 9,
+            RadiusBucket::R16 => 16,
+        }
+    }
+}
+
+/// A collab kernel with one entry per size combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CollabKind {
+    /// The search and the filter in one dispatch.
+    Fused,
+    /// The search alone, writing each reference's members.
+    Search,
+    /// The filter alone, reading the members the search wrote.
+    Filter,
+}
+
+/// The type the candidate search reads the frame ring as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SearchType {
+    /// The f32 ring, on every device.
+    F32,
+    /// A half precision copy of the ring, on devices with f16 storage and arithmetic.
+    F16,
+}
+
+/// The sizes that pick one collab entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CollabEntryKey {
+    /// The kernel the entry runs.
+    pub(crate) kind: CollabKind,
+    /// The 8-lane groups of one workgroup, each filtering one reference.
+    pub(crate) groups: u32,
+    /// The channels of one pixel, 1 for luma and 2 for chroma.
+    pub(crate) channels: u32,
+    /// The type the search reads candidates as.
+    pub(crate) search: SearchType,
+    /// Whether the centre search reads from a shared tile.
+    pub(crate) tiled: bool,
+    /// The radius bucket of the tile and the grain rows, for the entries sized by one.
+    pub(crate) bucket: Option<RadiusBucket>,
+}
+
+/// Non-tiled luma fused entries, by group count, search type and radius bucket.
+const FUSED_LUMA: [[[&str; 2]; 2]; 3] = [
+    [
+        ["collab_fused_g4_c1_f32_r9", "collab_fused_g4_c1_f32_r16"],
+        ["collab_fused_g4_c1_f16_r9", "collab_fused_g4_c1_f16_r16"],
+    ],
+    [
+        ["collab_fused_g8_c1_f32_r9", "collab_fused_g8_c1_f32_r16"],
+        ["collab_fused_g8_c1_f16_r9", "collab_fused_g8_c1_f16_r16"],
+    ],
+    [
+        ["collab_fused_g16_c1_f32_r9", "collab_fused_g16_c1_f32_r16"],
+        ["collab_fused_g16_c1_f16_r9", "collab_fused_g16_c1_f16_r16"],
+    ],
+];
+
+/// Non-tiled chroma fused entries, by group count and search type.
+const FUSED_CHROMA: [[&str; 2]; 3] = [
+    ["collab_fused_g4_c2_f32", "collab_fused_g4_c2_f16"],
+    ["collab_fused_g8_c2_f32", "collab_fused_g8_c2_f16"],
+    ["collab_fused_g16_c2_f32", "collab_fused_g16_c2_f16"],
+];
+
+/// Tiled fused entries, by group count, channels, search type and radius bucket.
+///
+/// The groups-16 chroma f32 entry at R16 needs 9040 words of shared memory with its transpose
+/// regions, past the 32 KB budget, so it has no entry.
+const FUSED_TILED: [[[[Option<&str>; 2]; 2]; 2]; 3] = [
+    [
+        [
+            [
+                Some("collab_fused_tiled_g4_c1_f32_r9"),
+                Some("collab_fused_tiled_g4_c1_f32_r16"),
+            ],
+            [
+                Some("collab_fused_tiled_g4_c1_f16_r9"),
+                Some("collab_fused_tiled_g4_c1_f16_r16"),
+            ],
+        ],
+        [
+            [
+                Some("collab_fused_tiled_g4_c2_f32_r9"),
+                Some("collab_fused_tiled_g4_c2_f32_r16"),
+            ],
+            [
+                Some("collab_fused_tiled_g4_c2_f16_r9"),
+                Some("collab_fused_tiled_g4_c2_f16_r16"),
+            ],
+        ],
+    ],
+    [
+        [
+            [
+                Some("collab_fused_tiled_g8_c1_f32_r9"),
+                Some("collab_fused_tiled_g8_c1_f32_r16"),
+            ],
+            [
+                Some("collab_fused_tiled_g8_c1_f16_r9"),
+                Some("collab_fused_tiled_g8_c1_f16_r16"),
+            ],
+        ],
+        [
+            [
+                Some("collab_fused_tiled_g8_c2_f32_r9"),
+                Some("collab_fused_tiled_g8_c2_f32_r16"),
+            ],
+            [
+                Some("collab_fused_tiled_g8_c2_f16_r9"),
+                Some("collab_fused_tiled_g8_c2_f16_r16"),
+            ],
+        ],
+    ],
+    [
+        [
+            [
+                Some("collab_fused_tiled_g16_c1_f32_r9"),
+                Some("collab_fused_tiled_g16_c1_f32_r16"),
+            ],
+            [
+                Some("collab_fused_tiled_g16_c1_f16_r9"),
+                Some("collab_fused_tiled_g16_c1_f16_r16"),
+            ],
+        ],
+        [
+            [Some("collab_fused_tiled_g16_c2_f32_r9"), None],
+            [
+                Some("collab_fused_tiled_g16_c2_f16_r9"),
+                Some("collab_fused_tiled_g16_c2_f16_r16"),
+            ],
+        ],
+    ],
+];
+
+/// Non-tiled luma search entries, by search type and radius bucket.
+const SEARCH_LUMA: [[&str; 2]; 2] = [
+    ["collab_search_c1_f32_r9", "collab_search_c1_f32_r16"],
+    ["collab_search_c1_f16_r9", "collab_search_c1_f16_r16"],
+];
+
+/// Non-tiled chroma search entries, by search type.
+const SEARCH_CHROMA: [&str; 2] = ["collab_search_c2_f32", "collab_search_c2_f16"];
+
+/// Tiled search entries, by channels, search type and radius bucket.
+const SEARCH_TILED: [[[&str; 2]; 2]; 2] = [
+    [
+        ["collab_search_tiled_c1_f32_r9", "collab_search_tiled_c1_f32_r16"],
+        ["collab_search_tiled_c1_f16_r9", "collab_search_tiled_c1_f16_r16"],
+    ],
+    [
+        ["collab_search_tiled_c2_f32_r9", "collab_search_tiled_c2_f32_r16"],
+        ["collab_search_tiled_c2_f16_r9", "collab_search_tiled_c2_f16_r16"],
+    ],
+];
+
+/// Filter entries, by group count and channels.
+const FILTER: [[&str; 2]; 3] = [
+    ["collab_filter_g4_c1", "collab_filter_g4_c2"],
+    ["collab_filter_g8_c1", "collab_filter_g8_c2"],
+    ["collab_filter_g16_c1", "collab_filter_g16_c2"],
+];
+
+/// The name of the collab entry `key` picks.
+///
+/// A key no entry matches is an error. That covers an unknown group count or channel count, a
+/// bucket on an entry not sized by one or a missing bucket on one that is, and the groups-16 chroma
+/// f32 tile at R16.
+pub(crate) fn collab_entry_name(key: CollabEntryKey) -> Result<&'static str, GpuError> {
+    let name = match key.kind {
+        CollabKind::Fused => fused_name(key),
+        CollabKind::Search => search_name(key),
+        CollabKind::Filter => filter_name(key),
+    };
+
+    name.ok_or_else(|| missing_entry(key))
+}
+
+fn fused_name(key: CollabEntryKey) -> Option<&'static str> {
+    let groups = groups_index(key.groups)?;
+    let search = search_index(key.search);
+
+    if key.tiled {
+        let channels = channels_index(key.channels)?;
+        let bucket = key.bucket?;
+        let bucket = bucket_index(bucket);
+        return FUSED_TILED[groups][channels][search][bucket];
+    }
+
+    match (key.channels, key.bucket) {
+        (1, Some(bucket)) => {
+            let bucket = bucket_index(bucket);
+            Some(FUSED_LUMA[groups][search][bucket])
+        },
+        (2, None) => Some(FUSED_CHROMA[groups][search]),
+        _ => None,
+    }
+}
+
+fn search_name(key: CollabEntryKey) -> Option<&'static str> {
+    if key.groups != SEARCH_GROUPS {
+        return None;
+    }
+
+    let search = search_index(key.search);
+
+    if key.tiled {
+        let channels = channels_index(key.channels)?;
+        let bucket = key.bucket?;
+        let bucket = bucket_index(bucket);
+        return Some(SEARCH_TILED[channels][search][bucket]);
+    }
+
+    match (key.channels, key.bucket) {
+        (1, Some(bucket)) => {
+            let bucket = bucket_index(bucket);
+            Some(SEARCH_LUMA[search][bucket])
+        },
+        (2, None) => Some(SEARCH_CHROMA[search]),
+        _ => None,
+    }
+}
+
+/// The filter reads the f32 ring and has no tile, so only an untiled f32 key without a bucket
+/// names one.
+fn filter_name(key: CollabEntryKey) -> Option<&'static str> {
+    let plain = (key.search == SearchType::F32) & !key.tiled & key.bucket.is_none();
+    if !plain {
+        return None;
+    }
+
+    let groups = groups_index(key.groups)?;
+    let channels = channels_index(key.channels)?;
+    Some(FILTER[groups][channels])
+}
+
+fn groups_index(groups: u32) -> Option<usize> {
+    match groups {
+        4 => Some(0),
+        8 => Some(1),
+        16 => Some(2),
+        _ => None,
+    }
+}
+
+fn channels_index(channels: u32) -> Option<usize> {
+    match channels {
+        1 => Some(0),
+        2 => Some(1),
+        _ => None,
+    }
+}
+
+fn search_index(search: SearchType) -> usize {
+    match search {
+        SearchType::F32 => 0,
+        SearchType::F16 => 1,
+    }
+}
+
+fn bucket_index(bucket: RadiusBucket) -> usize {
+    match bucket {
+        RadiusBucket::R9 => 0,
+        RadiusBucket::R16 => 1,
+    }
+}
+
+fn missing_entry(key: CollabEntryKey) -> GpuError {
+    let name = match key.kind {
+        CollabKind::Fused => "collab_fused",
+        CollabKind::Search => "collab_search",
+        CollabKind::Filter => "collab_filter",
+    };
+
+    let variant = format!("{key:?}");
+    GpuError::MissingVariant { name, variant }
+}

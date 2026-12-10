@@ -1,5 +1,18 @@
 use crate::gpu::GpuApi;
-use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
+use crate::gpu::parity::{
+    CHAIN_PIXEL_BOUND,
+    FieldBound,
+    PixelBound,
+    STREAM_PIXEL_BOUND,
+    assert_fma_field_parity,
+    assert_pixel_parity,
+};
+
+/// The pixels of each crafted plane.
+const PLANE_PIXELS: usize = 10_000;
+
+/// One 8-bit output code on a plane normalised to 0..=1.
+const ONE_8_BIT_CODE: f32 = 1.0 / 255.0;
 
 /// A record of an exact word then a word within one part in a million.
 const BOUNDS: [FieldBound; 2] = [FieldBound::EXACT, FieldBound::relative(1.0e-6)];
@@ -87,4 +100,96 @@ fn an_empty_record_must_match_exactly() {
     let got = [0.0, 1.0e-12];
 
     assert_fma_field_parity(GpuApi::Vulkan, "empty", &expected, &got, &BOUNDS);
+}
+
+/// A plane of mid-grey ramps between 0.25 and 0.75.
+fn crafted_plane() -> Vec<f32> {
+    (0..PLANE_PIXELS)
+        .map(|pixel| 0.25 + (pixel % 128) as f32 / 255.0)
+        .collect()
+}
+
+/// `plane` with every `stride`th pixel raised by one 8-bit code.
+fn nudged_plane(plane: &[f32], stride: usize) -> Vec<f32> {
+    plane
+        .iter()
+        .enumerate()
+        .map(|(pixel, value)| {
+            let nudged = pixel % stride == 0;
+            if nudged { value + ONE_8_BIT_CODE } else { *value }
+        })
+        .collect()
+}
+
+/// The PSNR of `differing` pixels off by `gap` in a plane of [PLANE_PIXELS].
+fn expected_psnr(differing: usize, gap: f64) -> f64 {
+    let mse = differing as f64 * gap * gap / PLANE_PIXELS as f64;
+    -10.0 * mse.log10()
+}
+
+#[test]
+fn pixel_parity_reports_psnr_and_differing_pixels() {
+    let plane = crafted_plane();
+    let one_off = nudged_plane(&plane, PLANE_PIXELS);
+    let two_percent_off = nudged_plane(&plane, 50);
+
+    let identical = assert_pixel_parity(GpuApi::Vulkan, "identical", &plane, &plane, CHAIN_PIXEL_BOUND);
+    let single = assert_pixel_parity(GpuApi::Vulkan, "one pixel", &plane, &one_off, CHAIN_PIXEL_BOUND);
+    let spread = assert_pixel_parity(
+        GpuApi::Vulkan,
+        "two percent",
+        &plane,
+        &two_percent_off,
+        STREAM_PIXEL_BOUND,
+    );
+
+    assert_eq!(identical.psnr_db, f64::INFINITY);
+    assert_eq!(identical.differing, 0);
+    assert_eq!(identical.max_gap, 0.0);
+
+    let single_gap = f64::from(single.max_gap);
+    let single_psnr = expected_psnr(1, single_gap);
+    assert_eq!(single.differing, 1);
+    assert!((single.max_gap - ONE_8_BIT_CODE).abs() < 1.0e-7);
+    assert!((single.psnr_db - single_psnr).abs() < 1.0e-6);
+
+    let spread_gap = f64::from(spread.max_gap);
+    let spread_psnr = expected_psnr(PLANE_PIXELS / 50, spread_gap);
+    assert_eq!(spread.differing, PLANE_PIXELS / 50);
+    assert!((spread.psnr_db - spread_psnr).abs() < 0.01);
+}
+
+#[test]
+#[should_panic(expected = "two percent: 200 of 10000 pixels differ")]
+fn two_percent_of_pixels_off_fails_the_chain_bound() {
+    let plane = crafted_plane();
+    let two_percent_off = nudged_plane(&plane, 50);
+
+    assert_pixel_parity(
+        GpuApi::Vulkan,
+        "two percent",
+        &plane,
+        &two_percent_off,
+        CHAIN_PIXEL_BOUND,
+    );
+}
+
+#[test]
+#[should_panic(expected = "noise: PSNR")]
+fn noise_on_every_pixel_fails_the_psnr_floor() {
+    let plane = crafted_plane();
+    let noisy: Vec<f32> = plane
+        .iter()
+        .enumerate()
+        .map(|(pixel, value)| {
+            let sign = if pixel % 2 == 0 { 1.0 } else { -1.0 };
+            value + sign * 3.0 * ONE_8_BIT_CODE
+        })
+        .collect();
+
+    let loose = PixelBound {
+        max_differing_fraction: 1.0,
+        ..STREAM_PIXEL_BOUND
+    };
+    assert_pixel_parity(GpuApi::Vulkan, "noise", &plane, &noisy, loose);
 }

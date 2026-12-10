@@ -96,10 +96,10 @@ const DERIVED_INPUT_NOISE_OFFSET: u32 = DERIVED_NOISE_OFFSET + 1;
 const DERIVED_RHO: u32 = DERIVED_INPUT_NOISE_OFFSET + 1;
 
 /// The derived word of the DC band factor, followed by one factor per band.
-const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
+pub(crate) const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
 
 /// The derived word of the centre frame's flat cut, after the DC term and every band factor.
-const DERIVED_FLAT_CUT: u32 = DERIVED_SPECTRUM + SPECTRUM_BANDS + 1;
+pub(crate) const DERIVED_FLAT_CUT: u32 = DERIVED_SPECTRUM + SPECTRUM_BANDS + 1;
 
 /// The words of one state chain, its valid flag then one sigma per channel.
 const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
