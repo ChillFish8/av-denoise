@@ -52,14 +52,15 @@ pub fn nan_cell_map(client: &Client, width: u32, height: u32) -> Handle {
     client.create_from_slice(bytes)
 }
 
-/// Frames per volume in a cross-frame group at `temporal_radius`.
+/// Frames per volume in a cross-frame group at `temporal_radius`, which is at least 1.
 ///
-/// A group holds `MAX_K` patches as `MAX_K / grid_frames` volumes. Radius 0 has no neighbour to
-/// follow, so every group is a single-frame one.
+/// A group holds `MAX_K` patches as `MAX_K / grid_frames` volumes. Panics when `temporal_radius`
+/// is 0.
 pub fn grid_frames(temporal_radius: u32) -> u32 {
-    match temporal_radius {
-        0 => 1,
-        1 => 2,
-        _ => 4,
-    }
+    assert!(
+        temporal_radius >= 1,
+        "a cross-frame group needs a temporal radius of at least 1"
+    );
+
+    if temporal_radius == 1 { 2 } else { 4 }
 }

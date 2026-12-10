@@ -165,27 +165,6 @@ pub(crate) fn haar_reg_inv_level(stack: &mut [f32], #[comptime] len: u32) {
     }
 }
 
-/// One level of the variance propagation that shadows `haar_reg_fwd_level`.
-///
-/// Both outputs of a butterfly carry `(va + vb) / 2`, so running this over the same levels turns
-/// `v[j]` into the variance of stack coefficient `j`.
-#[cube]
-pub(crate) fn variance_reg_level(v: &mut [f32], #[comptime] len: u32) {
-    let half = comptime!(len / 2);
-    let mut snapshot = Array::<f32>::new(MAX_K as usize);
-    #[unroll]
-    for k in 0..len {
-        snapshot[k as usize] = v[k as usize];
-    }
-
-    #[unroll]
-    for p in 0..half {
-        let mean = (snapshot[(2u32 * p) as usize] + snapshot[(2u32 * p + 1u32) as usize]) * 0.5f32;
-        v[p as usize] = mean;
-        v[(half + p) as usize] = mean;
-    }
-}
-
 /// The per-DCT-frequency variance multiplier for a residual whose covariance falls off as `rho^d`.
 ///
 /// `g(u) = sum_i sum_j B_u(i) * B_u(j) * rho^|i-j|`, where `B_u` is row `u` of
@@ -218,26 +197,6 @@ pub fn dct_noise_profile(rho: f32) -> [f32; 8] {
         *slot = sum as f32;
     }
     profile
-}
-
-/// Host mirror of the variance propagation `variance_reg_level` applies over `k_use` members.
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) fn haar_variance_ladder(sig2: &[f32], k_use: u32) -> Vec<f32> {
-    let mut variances = sig2.to_vec();
-    let mut len = k_use;
-    while len > 1 {
-        let half = len / 2;
-        let snapshot = variances[..len as usize].to_vec();
-        for p in 0..half {
-            let first = snapshot[(2 * p) as usize];
-            let second = snapshot[(2 * p + 1) as usize];
-            let mean = (first + second) / 2.0;
-            variances[p as usize] = mean;
-            variances[(half + p) as usize] = mean;
-        }
-        len = half;
-    }
-    variances
 }
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -285,44 +244,6 @@ mod tests {
                     profile[u + 1],
                 );
             }
-        }
-    }
-
-    #[test]
-    fn uniform_variance_is_unchanged_by_the_ladder() {
-        for k in [1u32, 2, 4, 8] {
-            let sig2 = vec![0.3f32; k as usize];
-            let variances = haar_variance_ladder(&sig2, k);
-            for (idx, &variance) in variances.iter().enumerate() {
-                assert!((variance - 0.3).abs() < 1e-6, "k={k} idx={idx}: got {variance}");
-            }
-        }
-    }
-
-    #[test]
-    fn two_element_ladder_averages_the_pair() {
-        let variances = haar_variance_ladder(&[1.0, 0.0], 2);
-        assert_eq!(variances.len(), 2);
-        assert!((variances[0] - 0.5).abs() < 1e-6);
-        assert!((variances[1] - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn k_use_of_one_is_the_identity() {
-        let variances = haar_variance_ladder(&[0.7], 1);
-        assert_eq!(variances, vec![0.7]);
-    }
-
-    #[test]
-    fn eight_element_ladder_matches_hand_computed_levels() {
-        // Level 1 averages each pair into both its slots, giving [2, 2, 3, 2, 2, 2, 3, 2]. Level 2
-        // turns positions 0..4 into [2, 2.5, 2, 2.5], and level 3 folds 0..2 into [2.25, 2.25].
-        let sig2 = vec![1.0, 3.0, 2.0, 2.0, 5.0, 1.0, 4.0, 0.0];
-        let variances = haar_variance_ladder(&sig2, 8);
-
-        let expected = [2.25f32, 2.25, 2.0, 2.5, 2.0, 2.0, 3.0, 2.0];
-        for (idx, (&got, &want)) in variances.iter().zip(expected.iter()).enumerate() {
-            assert!((got - want).abs() < 1e-6, "idx={idx}: got {got} want {want}");
         }
     }
 }

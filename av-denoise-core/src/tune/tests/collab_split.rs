@@ -3,7 +3,9 @@ use cubecl::prelude::*;
 use super::equivalence::{assert_candidates_match_baseline, assert_listed_candidates_match_baseline};
 use super::fixtures::{CollabSpec, collab_site, collab_site_f16, split_sites, with_grain_matching};
 use super::runtime::test_client;
+use crate::collab::geometry::{ref_pos, refs_along};
 use crate::collab::kernels::fused::{GROUP_SIZE_MASK, MEMBER_WORDS};
+use crate::collab::kernels::group::{unpack_pos_host, unpack_t_host};
 use crate::collab::supports_f16_search;
 use crate::nlmeans::ChannelMode;
 use crate::tune::gpu::read_i32;
@@ -35,23 +37,39 @@ pub(crate) fn assert_split_matches_fused<S: Float>(client: &Client, fused: &Coll
 }
 
 #[test]
-fn the_split_matches_the_fused_kernel_at_every_grid_k_max_and_channel_mode() {
+fn the_split_matches_the_fused_kernel_at_every_grid_and_channel_mode() {
     let client = test_client();
     let channel_modes = [ChannelMode::Luma, ChannelMode::Chroma];
 
     for channels in channel_modes {
-        for radius in [0u32, 1, 2] {
-            for k_max in [2u32, 4, 8] {
-                for pooled in [false, true] {
-                    let mut spec = CollabSpec::new(72, 40, channels, radius);
-                    spec.pooled = pooled;
-                    let mut fused = collab_site(&client, &spec);
-                    fused.shape.k_max = k_max;
-                    let label = format!("{channels:?} radius={radius} k_max={k_max} pooled={pooled}");
+        for radius in [1u32, 2] {
+            for pooled in [false, true] {
+                let mut spec = CollabSpec::new(72, 40, channels, radius);
+                spec.pooled = pooled;
+                let fused = collab_site(&client, &spec);
+                let label = format!("{channels:?} radius={radius} pooled={pooled}");
 
-                    assert_split_matches_fused(&client, &fused, &label);
-                }
+                assert_split_matches_fused(&client, &fused, &label);
             }
+        }
+    }
+}
+
+/// A search rectangle of 1 to 3 positions per axis rounds each group down to 1, 2 or 4 members.
+#[test]
+fn the_split_matches_the_fused_kernel_on_small_fallback_groups() {
+    let client = test_client();
+    let channel_modes = [ChannelMode::Luma, ChannelMode::Chroma];
+
+    for channels in channel_modes {
+        for (width, height) in [(8u32, 8u32), (10, 8), (10, 10)] {
+            let mut spec = CollabSpec::new(width, height, channels, 1);
+            spec.spatial_radius = 1;
+            spec.pooled = true;
+            let fused = collab_site(&client, &spec);
+            let label = format!("{channels:?} {width}x{height}");
+
+            assert_split_matches_fused(&client, &fused, &label);
         }
     }
 }
@@ -71,9 +89,8 @@ fn the_split_matches_the_fused_kernel_with_an_f16_search() {
                 let mut spec = CollabSpec::new(72, 40, channels, radius);
                 spec.pooled = pooled;
                 spec.f16_search = true;
-                let mut fused = collab_site_f16(&client, &spec);
-                fused.shape.k_max = 8;
-                let label = format!("f16 {channels:?} radius={radius} k_max=8 pooled={pooled}");
+                let fused = collab_site_f16(&client, &spec);
+                let label = format!("f16 {channels:?} radius={radius} pooled={pooled}");
 
                 assert_split_matches_fused(&client, &fused, &label);
             }
@@ -88,7 +105,7 @@ const SPLIT_GRAIN_LEVEL: f32 = 0.17;
 fn the_split_matches_the_fused_kernel_with_grain_matching() {
     let client = test_client();
 
-    for radius in [0u32, 2] {
+    for radius in [1u32, 2] {
         for pooled in [false, true] {
             let mut spec = CollabSpec::new(72, 40, ChannelMode::Luma, radius);
             spec.pooled = pooled;
@@ -202,6 +219,38 @@ fn split_site_names_round_trip_and_are_known() {
     }
 }
 
+/// A search result reaching slot 0 would put a member off the reference grid there.
+#[test]
+fn the_reference_patch_is_always_the_first_member() {
+    let client = test_client();
+    let spec = CollabSpec::new(64, 48, ChannelMode::Luma, 2);
+    let fused = collab_site(&client, &spec);
+    let (search, _) = split_sites(&fused);
+    let outputs = search.real_outputs();
+
+    let baseline = search.baseline();
+    search.launch(baseline, &outputs);
+
+    let word_count = outputs.words();
+    let words = read_i32(&client, &outputs.members, word_count).expect("members read back");
+
+    let refs_x = refs_along(spec.width);
+    for (ref_idx, group) in words.chunks(MEMBER_WORDS as usize).enumerate() {
+        let ref_index = ref_idx as u32;
+        let ref_x = ref_pos(ref_index % refs_x, spec.width);
+        let ref_y = ref_pos(ref_index / refs_x, spec.height);
+        let first = group[0] as u32;
+        let first_pos = unpack_pos_host(first);
+        let first_t = unpack_t_host(first);
+
+        assert_eq!(
+            (first_pos, first_t),
+            ((ref_x, ref_y), 0),
+            "reference ({ref_x}, {ref_y}) does not lead its own group"
+        );
+    }
+}
+
 #[test]
 fn every_reference_gets_a_group_past_the_dead_groups() {
     let client = test_client();
@@ -210,8 +259,11 @@ fn every_reference_gets_a_group_past_the_dead_groups() {
     let (search, _) = split_sites(&fused);
     let outputs = search.real_outputs();
 
-    search.launch(search.baseline(), &outputs);
-    let words = read_i32(&client, &outputs.members, outputs.words()).expect("members read back");
+    let baseline = search.baseline();
+    search.launch(baseline, &outputs);
+
+    let word_count = outputs.words();
+    let words = read_i32(&client, &outputs.members, word_count).expect("members read back");
 
     let group_words = words.chunks(MEMBER_WORDS as usize);
     let filled = group_words

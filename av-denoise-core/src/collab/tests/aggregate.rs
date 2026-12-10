@@ -279,8 +279,8 @@ fn zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp() {
 
 /// Groups, filters and aggregates a frame end to end, returning the finished plane and its weight sum.
 ///
-/// The search runs at radius 0, a one-frame ring with no neighbours, so only the single-frame scatter
-/// path runs.
+/// The search runs at radius 1 on a one-frame ring whose neighbours fall below every `c_min`, so
+/// only the single-frame scatter path runs.
 fn run_scatter_stage(frame: &[f32], width: u32, height: u32, sigma: f32) -> (Vec<f32>, Vec<i32>) {
     run_scatter_stage_windowed(frame, width, height, sigma, 0.0)
 }
@@ -298,13 +298,12 @@ fn run_scatter_stage_windowed(
     let client = make_client();
     let refs_y = refs_along(height);
     let refs = ref_count(width, height);
-    let k_max = 8u32;
     let pixels = (width * height) as usize;
 
     let frame_bytes = f32::as_bytes(frame);
-    let mv_dummy_bytes = i32::as_bytes(&[0i32, 0i32]);
-    let conf_dummy_bytes = f32::as_bytes(&[1.0f32]);
-    let slots_dummy_bytes = u32::as_bytes(&[0u32]);
+    let mv_dummy_bytes = i32::as_bytes(&[0i32; 4]);
+    let conf_dummy_bytes = f32::as_bytes(&[f32::NEG_INFINITY; 2]);
+    let slots_dummy_bytes = u32::as_bytes(&[0u32; 2]);
     let input = client.create_from_slice(frame_bytes);
     let mv_dummy = client.create_from_slice(mv_dummy_bytes);
     let conf_dummy = client.create_from_slice(conf_dummy_bytes);
@@ -341,7 +340,7 @@ fn run_scatter_stage_windowed(
     let cubes_x = fused_cubes_x(width, variant.groups);
     let fused_grid = CubeCount::new_2d(cubes_x, refs_y);
     let fused_dim = CubeDim::new_1d(variant.lanes());
-    let grid_frame_count = grid_frames(0);
+    let grid_frame_count = grid_frames(1);
     let refs_x = refs_along(width);
     let blocks_x = width.div_ceil(BLOCK_X);
     let blocks_y = height.div_ceil(BLOCK_Y);
@@ -372,9 +371,9 @@ fn run_scatter_stage_windowed(
             BufferArg::from_raw_parts(input.clone(), pixels),
             ring_scalar,
             BufferArg::from_raw_parts(input.clone(), channels),
-            BufferArg::from_raw_parts(mv_dummy, 2),
-            BufferArg::from_raw_parts(conf_dummy, 1),
-            BufferArg::from_raw_parts(slots_dummy, 1),
+            BufferArg::from_raw_parts(mv_dummy, 4),
+            BufferArg::from_raw_parts(conf_dummy, 2),
+            BufferArg::from_raw_parts(slots_dummy, 2),
             BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
             BufferArg::from_raw_parts(unused_colour.clone(), 1),
             BufferArg::from_raw_parts(unused_colour, 1),
@@ -392,7 +391,7 @@ fn run_scatter_stage_windowed(
             0.0f32,
             0u32,
             false,
-            0u32,
+            1u32,
             grid_frame_count,
             2u32,
             1u32,
@@ -403,7 +402,6 @@ fn run_scatter_stage_windowed(
             width,
             height,
             1u32,
-            k_max,
             9u32,
             refs_x,
             0.0f32,

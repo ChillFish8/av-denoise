@@ -1,15 +1,8 @@
 use cubecl::prelude::*;
 
 use super::helpers::make_client;
-use crate::collab::kernels::fused::grid::{
-    grid_fwd,
-    grid_fwd_host,
-    grid_inv,
-    grid_inv_host,
-    grid_variance,
-    grid_variance_host,
-};
-use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, grid_frames};
+use crate::collab::kernels::fused::grid::{grid_fwd, grid_fwd_host, grid_inv, grid_inv_host};
+use crate::collab::{MAX_TEMPORAL_RADIUS, PATCH_AREA, PATCH_SIZE, grid_frames};
 
 #[cube(launch_unchecked)]
 fn grid_probe(input: &[f32], output: &mut [f32], #[comptime] grid_frames: u32, #[comptime] inverse: bool) {
@@ -28,22 +21,6 @@ fn grid_probe(input: &[f32], output: &mut [f32], #[comptime] grid_frames: u32, #
     #[unroll]
     for i in 0..PATCH_AREA {
         output[i as usize] = stack[i as usize];
-    }
-}
-
-#[cube(launch_unchecked)]
-fn grid_variance_probe(input: &[f32], output: &mut [f32], #[comptime] grid_frames: u32) {
-    let mut variances = Array::<f32>::new(MAX_K as usize);
-    #[unroll]
-    for m in 0..MAX_K {
-        variances[m as usize] = input[m as usize];
-    }
-
-    grid_variance(variances.as_mut_slice(), grid_frames);
-
-    #[unroll]
-    for m in 0..MAX_K {
-        output[m as usize] = variances[m as usize];
     }
 }
 
@@ -69,28 +46,6 @@ fn run_grid(stack: &[f32], grid_frames: u32, inverse: bool) -> Vec<f32> {
     let output_bytes = client.read_one(output).expect("grid readback failed");
 
     f32::from_bytes(&output_bytes)[..stack.len()].to_vec()
-}
-
-fn run_grid_variance(variances: &[f32; 8], grid_frames: u32) -> Vec<f32> {
-    let client = make_client();
-    let variance_bytes = f32::as_bytes(variances);
-    let input = client.create_from_slice(variance_bytes);
-    let output = client.empty(8 * size_of::<f32>());
-
-    unsafe {
-        grid_variance_probe::launch_unchecked(
-            &client,
-            CubeCount::new_single(),
-            CubeDim::new_1d(1),
-            BufferArg::from_raw_parts(input, 8),
-            BufferArg::from_raw_parts(output.clone(), 8),
-            grid_frames,
-        );
-    }
-
-    let output_bytes = client.read_one(output).expect("grid variance readback failed");
-
-    f32::from_bytes(&output_bytes)[..8].to_vec()
 }
 
 /// A stack of distinct, non-symmetric values so a wrong pairing or level order shows.
@@ -165,37 +120,6 @@ fn host_grid_inverse_undoes_the_host_forward() {
     }
 }
 
-#[test]
-fn gpu_grid_variance_matches_the_host_mirror() {
-    let sig2 = [0.7f32, 1.3, 0.2, 2.5, 0.05, 3.0, 1.1, 0.4];
-
-    for grid_frames in [2u32, 4] {
-        let host = grid_variance_host(&sig2, grid_frames);
-        let gpu = run_grid_variance(&sig2, grid_frames);
-
-        for m in 0..8 {
-            assert!(
-                (host[m] - gpu[m]).abs() < 1e-5,
-                "T={grid_frames} m={m}: host {} gpu {}",
-                host[m],
-                gpu[m]
-            );
-        }
-    }
-}
-
-/// The DC of a Haar grid averages every member, so its variance is the members' mean.
-#[test]
-fn grid_dc_variance_is_the_mean_member_variance() {
-    let sig2 = [0.7f32, 1.3, 0.2, 2.5, 0.05, 3.0, 1.1, 0.4];
-    let mean = sig2.iter().sum::<f32>() / 8.0;
-
-    for grid_frames in [2u32, 4] {
-        let propagated = grid_variance_host(&sig2, grid_frames);
-        assert!((propagated[0] - mean).abs() < 1e-6, "T={grid_frames}");
-    }
-}
-
 /// Coefficient `s * T + t` with `t > 0` is temporal detail after both passes.
 #[test]
 fn a_volume_constant_in_time_has_no_temporal_detail() {
@@ -225,7 +149,6 @@ fn a_volume_constant_in_time_has_no_temporal_detail() {
 
 #[test]
 fn grid_frames_follows_the_temporal_radius() {
-    assert_eq!(grid_frames(0), 1);
     assert_eq!(grid_frames(1), 2);
     assert_eq!(grid_frames(2), 4);
     assert_eq!(grid_frames(MAX_TEMPORAL_RADIUS), 4);

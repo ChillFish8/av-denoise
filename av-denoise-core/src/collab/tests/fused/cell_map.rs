@@ -26,7 +26,7 @@ const SPLIT_CELL: usize = 4;
 
 fn setup_for(side: u32) -> Setup {
     let frame = noisy_flat_field(side, side, 0.5, 0.02);
-    let mut setup = Setup::spatial_only(frame, side, side);
+    let mut setup = Setup::centre_only(frame, side, side);
     setup.sigma = SIGMA;
     setup.lambda_ht = LAMBDA;
 

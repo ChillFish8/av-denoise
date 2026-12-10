@@ -118,6 +118,7 @@ fn collab_site(client: &Client) -> CollabSite<f32> {
         split_mv: false,
         colour: false,
         pooled: false,
+        f16_search: false,
         candidate: CollabVariant::BASELINE,
     };
     let args = bench.prepare();

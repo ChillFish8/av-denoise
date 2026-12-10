@@ -1,6 +1,7 @@
 mod kernels;
 
 use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::collab::supports_f16_search;
 use av_denoise_core::bench_api::motion_pass::{
     PassCutKind,
     PassFineKind,
@@ -10,7 +11,12 @@ use av_denoise_core::bench_api::motion_pass::{
 };
 use av_denoise_core::bench_api::noise_colour::ColourStage;
 use av_denoise_core::bench_api::noise_reading::ReadingStage;
-use av_denoise_core::bench_api::tune_sites::{AccumulateCandidate, CollabVariant, WindowCandidate};
+use av_denoise_core::bench_api::tune_sites::{
+    AccumulateCandidate,
+    CollabVariant,
+    SearchVariant,
+    WindowCandidate,
+};
 use av_denoise_core::testing;
 use av_denoise_core::tune::SiteCandidate;
 use clap::Parser;
@@ -20,7 +26,7 @@ use kernels::bilateral::BilateralBench;
 use kernels::cast_f16::CastF16Bench;
 use kernels::collab_aggregate::{CollabNormaliseBench, CollabZeroAccumBench};
 use kernels::collab_fused::{CollabFusedBench, fitted_variants};
-use kernels::collab_split::{CollabSplitBench, fitted_split_kernels};
+use kernels::collab_split::{CollabSplitBench, SplitKernel, fitted_split_kernels};
 use kernels::compilation_cache::install_bench_compilation_cache;
 use kernels::copy::CopyBench;
 use kernels::distance::DistanceBench;
@@ -388,6 +394,7 @@ fn run_all(backend: &str, client: Client) {
                 split_mv: false,
                 colour: false,
                 pooled: false,
+                f16_search: false,
                 candidate,
             });
         }
@@ -402,41 +409,68 @@ fn run_all(backend: &str, client: Client) {
                 channels,
                 channel_name,
                 kernel,
+                f16_search: false,
             });
         }
     }
 
     let collab_baseline = CollabVariant::for_client(&client);
 
-    run(CollabFusedBench {
-        client: client.clone(),
-        channels: 1,
-        channel_name: "luma",
-        split_mv: false,
-        colour: false,
-        pooled: true,
-        candidate: collab_baseline,
-    });
-    run(CollabFusedBench {
-        client: client.clone(),
-        channels: 2,
-        channel_name: "chroma",
-        split_mv: false,
-        colour: true,
-        pooled: false,
-        candidate: collab_baseline,
-    });
+    // The f16 search rows only run where the device can store and compute f16.
+    let f16_supported = supports_f16_search(&client);
+    let mut search_types = vec![false];
+    if f16_supported {
+        search_types.push(true);
+    }
 
-    for &(channels, channel_name) in CHANNELS {
+    for &f16_search in &search_types {
         run(CollabFusedBench {
             client: client.clone(),
-            channels,
-            channel_name,
-            split_mv: true,
+            channels: 1,
+            channel_name: "luma",
+            split_mv: false,
             colour: false,
-            pooled: false,
+            pooled: true,
+            f16_search,
             candidate: collab_baseline,
         });
+        run(CollabFusedBench {
+            client: client.clone(),
+            channels: 2,
+            channel_name: "chroma",
+            split_mv: false,
+            colour: true,
+            pooled: false,
+            f16_search,
+            candidate: collab_baseline,
+        });
+
+        for &(channels, channel_name) in CHANNELS {
+            run(CollabFusedBench {
+                client: client.clone(),
+                channels,
+                channel_name,
+                split_mv: true,
+                colour: false,
+                pooled: false,
+                f16_search,
+                candidate: collab_baseline,
+            });
+        }
+    }
+
+    if f16_supported {
+        let search_baseline = SearchVariant(collab_baseline);
+
+        for &(channels, channel_name) in CHANNELS {
+            run(CollabSplitBench {
+                client: client.clone(),
+                channels,
+                channel_name,
+                kernel: SplitKernel::Search(search_baseline),
+                f16_search: true,
+            });
+        }
     }
 
     for &(channels, channel_name) in CHANNELS {

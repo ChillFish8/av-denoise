@@ -28,7 +28,6 @@ use super::nl4d_geometry::{
     BLK_STEP,
     BLKSIZE,
     CENTRE_SLOT,
-    K_MAX,
     LAMBDA_HT,
     N_FRAMES,
     NEIGHBOUR_SLOTS,
@@ -60,6 +59,8 @@ pub struct CollabFusedBench {
     pub colour: bool,
     /// Launches with the pooled threshold on.
     pub pooled: bool,
+    /// Scores candidates from an f16 copy of the ring.
+    pub f16_search: bool,
     pub candidate: CollabVariant,
 }
 
@@ -82,6 +83,7 @@ pub fn fitted_variants(client: &Client, channels: u32, channel_name: &'static st
         split_mv: false,
         colour: false,
         pooled: false,
+        f16_search: false,
         candidate: CollabVariant::BASELINE,
     };
     let input = bench.prepare();
@@ -110,12 +112,19 @@ fn hashed_values(count: usize, spread: f32) -> Vec<f32> {
         .collect()
 }
 
+fn launch_site<S: Float>(site: &CollabSite<S>, candidate: CollabVariant) {
+    let real_outputs = site.real_outputs();
+    site.launch(candidate, &real_outputs);
+}
+
 /// How far apart two neighbouring blocks' vectors sit in the split field, in pixels.
 const SPLIT_MV_SPACING: i32 = 8;
 
 #[derive(Clone)]
 pub struct CollabFusedInput {
     pub ring: Handle,
+    /// The ring rounded to f16 on the host, built only for an f16 bench.
+    pub search_ring: Option<Handle>,
     pub mv_field: Handle,
     pub confidence: Handle,
     pub neighbour_slots: Handle,
@@ -202,7 +211,6 @@ impl CollabFusedBench {
             width: WIDTH,
             height: HEIGHT,
             channels: self.channels,
-            k_max: K_MAX,
             spatial_radius: SPATIAL_RADIUS,
             refs_x,
             refs_y,
@@ -227,6 +235,33 @@ impl CollabFusedBench {
             search: PhantomData,
         }
     }
+
+    /// [CollabFusedBench::site] scoring its candidates from the f16 ring in `args`.
+    pub fn site_f16(&self, args: &CollabFusedInput) -> CollabSite<half::f16> {
+        let site = self.site(args);
+        let search_ring = args
+            .search_ring
+            .clone()
+            .expect("an f16 bench builds the f16 ring");
+        let inputs = CollabInputs {
+            search_ring,
+            search_len: args.ring_len,
+            ..site.inputs
+        };
+        let shape = CollabShape {
+            f16_search: true,
+            ..site.shape
+        };
+
+        CollabSite::<half::f16> {
+            client: site.client,
+            inputs,
+            values: site.values,
+            shape,
+            outputs: site.outputs,
+            search: PhantomData,
+        }
+    }
 }
 
 impl Benchmark for CollabFusedBench {
@@ -242,6 +277,19 @@ impl Benchmark for CollabFusedBench {
 
         let ring_bytes = f32::as_bytes(&ring_data);
         let ring = self.client.create_from_slice(ring_bytes);
+
+        // Rounded on the host, as the denoiser's cast rounds it on the device.
+        let search_ring = if self.f16_search {
+            let search_values: Vec<half::f16> = ring_data
+                .iter()
+                .map(|&value| half::f16::from_f32(value))
+                .collect();
+            let search_bytes = half::f16::as_bytes(&search_values);
+            let handle = self.client.create_from_slice(search_bytes);
+            Some(handle)
+        } else {
+            None
+        };
 
         let blocks_x = WIDTH.div_ceil(BLK_STEP);
         let blocks_y = HEIGHT.div_ceil(BLK_STEP);
@@ -310,6 +358,7 @@ impl Benchmark for CollabFusedBench {
 
         CollabFusedInput {
             ring,
+            search_ring,
             mv_field,
             confidence,
             neighbour_slots,
@@ -328,10 +377,13 @@ impl Benchmark for CollabFusedBench {
     }
 
     fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let site = self.site(&args);
-
-        let real_outputs = site.real_outputs();
-        site.launch(self.candidate, &real_outputs);
+        if self.f16_search {
+            let site = self.site_f16(&args);
+            launch_site(&site, self.candidate);
+        } else {
+            let site = self.site(&args);
+            launch_site(&site, self.candidate);
+        }
 
         Ok(())
     }
@@ -340,9 +392,10 @@ impl Benchmark for CollabFusedBench {
         let field = if self.split_mv { "_split_mv" } else { "" };
         let colour = if self.colour { "_colour" } else { "" };
         let pool = if self.pooled { "_pooled" } else { "" };
+        let search = if self.f16_search { "_f16" } else { "" };
 
         format!(
-            "{}/{}/1080p_{}{field}{colour}{pool}",
+            "{}/{}/1080p_{}{field}{colour}{pool}{search}",
             CollabVariant::SITE,
             self.candidate.name(),
             self.channel_name,

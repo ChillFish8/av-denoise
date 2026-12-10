@@ -13,7 +13,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::MEMBER_WORDS;
 use crate::collab::kernels::transforms::{RECIPROCAL_FLOOR, dct_noise_profile};
-use crate::collab::{MAX_K, PATCH_SIZE, nan_cell_map, needs_warp_uniform_search, supports_f16_search};
+use crate::collab::{PATCH_SIZE, nan_cell_map, needs_warp_uniform_search, supports_f16_search};
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{DevicePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
@@ -90,7 +90,6 @@ pub struct Nl4dDenoiser {
     /// Whether the front pools the grain into colour cells, for the chroma gains or the grain data.
     pub(super) pools_colour: bool,
     pub(super) c_min: f32,
-    pub(super) k_max: u32,
     /// Whether candidate distances read the f16 search ring.
     pub(super) f16_search: bool,
     /// Whether the fused kernel may run only its uniform walk.
@@ -275,7 +274,6 @@ impl Nl4dDenoiser {
         let uniform_walk_only = cuda_needs_uniform || legality.uniform_walk_only;
 
         let channel_count = channels.count();
-        let k_max = MAX_K;
         let refs = ref_count(width, height);
         let pixels = (width * height) as usize;
         let frame_len = pixels * channel_count as usize;
@@ -374,7 +372,6 @@ impl Nl4dDenoiser {
             colour_gains,
             pools_colour,
             c_min: params.c_min,
-            k_max,
             f16_search,
             uniform_walk_only,
             kernels,

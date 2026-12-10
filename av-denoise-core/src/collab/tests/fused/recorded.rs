@@ -24,7 +24,7 @@ fn assert_case_matches_recorded(case: RecordedCase, variants: &[CollabVariant]) 
 fn on_unique_content_case() -> RecordedCase {
     let (width, height) = (128u32, 96u32);
     let frame = unique_frame(width, height);
-    let setup = Setup::spatial_only(frame, width, height);
+    let setup = Setup::centre_only(frame, width, height);
     let want = Digest {
         covered: 12288,
         pixel_mean: 0.500102660422,
@@ -58,7 +58,7 @@ fn on_a_transposed_ramp_case() -> RecordedCase {
         }
     }
 
-    let setup = Setup::spatial_only(frame, width, height);
+    let setup = Setup::centre_only(frame, width, height);
     let want = Digest {
         covered: 12288,
         pixel_mean: 0.500026936557,
@@ -87,7 +87,7 @@ fn on_a_transposed_ramp_case() -> RecordedCase {
 fn when_refs_are_not_a_multiple_of_eight_case() -> RecordedCase {
     let (width, height) = (104u32, 96u32);
     let frame = unique_frame(width, height);
-    let setup = Setup::spatial_only(frame, width, height);
+    let setup = Setup::centre_only(frame, width, height);
     let want = Digest {
         covered: 9984,
         pixel_mean: 0.500121022858,
@@ -116,7 +116,7 @@ fn when_refs_are_not_a_multiple_of_eight_case() -> RecordedCase {
 fn on_a_short_search_space_case() -> RecordedCase {
     let (width, height) = (64u32, 64u32);
     let frame = unique_frame(width, height);
-    let mut setup = Setup::spatial_only(frame, width, height);
+    let mut setup = Setup::centre_only(frame, width, height);
     setup.spatial_radius = 1;
     let want = Digest {
         covered: 4096,
@@ -143,7 +143,7 @@ fn on_a_short_search_space_case() -> RecordedCase {
 fn on_noise_case() -> RecordedCase {
     let (width, height) = (64u32, 64u32);
     let frame = noisy_flat_field(width, height, 0.5, 0.05);
-    let setup = Setup::spatial_only(frame, width, height);
+    let setup = Setup::centre_only(frame, width, height);
     let want = Digest {
         covered: 4096,
         pixel_mean: 0.500598531425,
@@ -173,7 +173,7 @@ fn on_noise_case() -> RecordedCase {
 fn under_correlation_shaping_case() -> RecordedCase {
     let (width, height) = (64u32, 64u32);
     let frame = noisy_flat_field(width, height, 0.5, 0.05);
-    let mut setup = Setup::spatial_only(frame, width, height);
+    let mut setup = Setup::centre_only(frame, width, height);
     setup.rho = 0.86;
     let want = Digest {
         covered: 4096,

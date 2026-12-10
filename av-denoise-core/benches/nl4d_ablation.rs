@@ -56,7 +56,6 @@ const PLANES: &[PlaneGeometry] = &[
 
 const RADIUS: u32 = 2;
 const SPATIAL_RADIUS: u32 = 9;
-const K_MAX: u32 = 8;
 const BLK_STEP: u32 = 4;
 const BLKSIZE: u32 = 8;
 const N_FRAMES: u32 = 2 * RADIUS + 1;
@@ -345,7 +344,6 @@ impl Rig {
                 geometry.width,
                 geometry.height,
                 geometry.channels,
-                K_MAX,
                 SPATIAL_RADIUS,
                 refs_x,
                 POOL_RATIO,

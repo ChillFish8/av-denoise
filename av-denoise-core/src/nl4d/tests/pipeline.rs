@@ -26,7 +26,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
+use crate::collab::{MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::noisy_field_over;
@@ -359,15 +359,15 @@ fn nl4d_output_is_byte_identical_across_runs() {
 }
 
 /// Runs the denoiser's collaborative and aggregation kernels standalone on a single-frame ring at
-/// `radius = 0`.
+/// `radius = 1`, with both neighbours below every `c_min`.
 ///
 /// Grouping, filter, noise floor and `c_min` match the denoiser, so the only difference is that
-/// no temporal candidates exist to search.
+/// no neighbour gives a member.
 #[expect(
     clippy::too_many_arguments,
     reason = "the test helper takes the full set of parameters its cases vary"
 )]
-fn run_spatial_only(
+fn run_centre_frame_only(
     client: &Client,
     noisy_centre: &[f32],
     width: u32,
@@ -378,7 +378,6 @@ fn run_spatial_only(
     sigma: f32,
     variant: CollabVariant,
 ) -> Vec<f32> {
-    let k_max = MAX_K;
     let channels = 1u32;
     let refs_x = refs_along(width);
     let refs_y = refs_along(height);
@@ -388,9 +387,12 @@ fn run_spatial_only(
 
     let centre_bytes = f32::as_bytes(noisy_centre);
     let ring_buf = client.create_from_slice(centre_bytes);
-    let mv_dummy = client.empty(size_of::<i32>());
-    let conf_dummy = client.empty(size_of::<f32>());
-    let neighbour_slots_dummy = client.empty(size_of::<u32>());
+    let mv_bytes = i32::as_bytes(&[0i32; 4]);
+    let conf_bytes = f32::as_bytes(&[f32::NEG_INFINITY; 2]);
+    let slot_bytes = u32::as_bytes(&[0u32; 2]);
+    let mv_dummy = client.create_from_slice(mv_bytes);
+    let conf_dummy = client.create_from_slice(conf_bytes);
+    let neighbour_slots_dummy = client.create_from_slice(slot_bytes);
     let group_weight = client.empty(refs * size_of::<f32>());
 
     let sigma_values = [sigma];
@@ -430,7 +432,7 @@ fn run_spatial_only(
     let fused_x = fused_cubes_x(width, variant.groups);
     let fused_grid = CubeCount::new_2d(fused_x, refs_y);
     let fused_dim = CubeDim::new_1d(variant.lanes());
-    let grid_frame_count = grid_frames(0);
+    let grid_frame_count = grid_frames(1);
     let centre_slot = 0u32;
 
     unsafe {
@@ -455,9 +457,9 @@ fn run_spatial_only(
             BufferArg::from_raw_parts(ring_buf.clone(), noisy_centre.len()),
             ring_scalar,
             BufferArg::from_raw_parts(ring_buf, channels as usize),
-            BufferArg::from_raw_parts(mv_dummy, 1),
-            BufferArg::from_raw_parts(conf_dummy, 1),
-            BufferArg::from_raw_parts(neighbour_slots_dummy, 1),
+            BufferArg::from_raw_parts(mv_dummy, 4),
+            BufferArg::from_raw_parts(conf_dummy, 2),
+            BufferArg::from_raw_parts(neighbour_slots_dummy, 2),
             BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
             BufferArg::from_raw_parts(unused_colour.clone(), 1),
             BufferArg::from_raw_parts(unused_colour, 1),
@@ -475,9 +477,9 @@ fn run_spatial_only(
             0.0f32,
             0u32,
             false,
-            0u32,
-            grid_frame_count,
             1u32,
+            grid_frame_count,
+            2u32,
             1u32,
             8u32,
             8u32,
@@ -486,7 +488,6 @@ fn run_spatial_only(
             width,
             height,
             channels,
-            k_max,
             spatial_radius,
             refs_x,
             0.0f32,
@@ -515,14 +516,14 @@ fn run_spatial_only(
     f32::from_bytes(&bytes).to_vec()
 }
 
-/// On a static clip, grouping across the temporal window cancels more grain than a spatial-only
-/// search on the same frame.
+/// On a static clip, grouping across the temporal window cancels more grain than grouping within
+/// the centre frame alone.
 ///
 /// Both arms run the same kernel with the same `spatial_radius`, `c_min`, `lambda_ht` and fixed
 /// `sigma` over the same noisy centre frame. Frame `radius` emits `radius` passes after its own,
 /// so `3 * radius + 1` frames are pushed.
 #[test]
-fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
+fn temporal_grouping_beats_centre_frame_grouping_on_a_static_clip() {
     let client = make_client();
     let (width, height) = (64u32, 64u32);
     let radius = 2u32;
@@ -549,7 +550,7 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
         .clone();
 
     let variant = CollabVariant::for_client(&client);
-    let spatial_out = run_spatial_only(
+    let centre_out = run_centre_frame_only(
         &client,
         &noisy_frames[centre_index],
         width,
@@ -562,18 +563,18 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
     );
 
     let temporal_psnr = psnr(&temporal_out, &base);
-    let spatial_psnr = psnr(&spatial_out, &base);
+    let centre_psnr = psnr(&centre_out, &base);
 
     eprintln!(
-        "temporal_grouping_beats_spatial_only_on_a_static_clip: radius=2 PSNR={temporal_psnr:.4} dB, \
-         radius=0 PSNR={spatial_psnr:.4} dB, delta={:.4} dB",
-        temporal_psnr - spatial_psnr
+        "temporal_grouping_beats_centre_frame_grouping_on_a_static_clip: radius=2 \
+         PSNR={temporal_psnr:.4} dB, centre frame PSNR={centre_psnr:.4} dB, delta={:.4} dB",
+        temporal_psnr - centre_psnr
     );
 
     assert!(
-        temporal_psnr > spatial_psnr + 0.5,
-        "expected the radius-2 arm to beat the radius-0 arm by at least 0.5 dB, got \
-         radius-2={temporal_psnr:.4} dB radius-0={spatial_psnr:.4} dB"
+        temporal_psnr > centre_psnr + 0.5,
+        "expected the radius-2 arm to beat the centre-frame arm by at least 0.5 dB, got \
+         radius-2={temporal_psnr:.4} dB centre frame={centre_psnr:.4} dB"
     );
 }
 
@@ -621,7 +622,6 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
     let pixels = (width * height) as usize;
     let refs_x = refs_along(width);
     let refs = ref_count(width, height);
-    let k_max = MAX_K;
     let total_frames = 1 + 2 * radius;
 
     let mut centre_only_out: Option<Vec<f32>> = None;
@@ -737,7 +737,6 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
                 width,
                 height,
                 1u32,
-                k_max,
                 SPATIAL_RADIUS,
                 refs_x,
                 0.0f32,

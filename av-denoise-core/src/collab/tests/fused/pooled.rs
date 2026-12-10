@@ -457,7 +457,7 @@ fn both_walks_agree_with_pooling_on() {
 #[test]
 fn a_ragged_frame_with_pooling_on_completes_and_both_walks_agree() {
     let frame = unique_frame(70, 54);
-    let mut setup = Setup::spatial_only(frame, 70, 54);
+    let mut setup = Setup::centre_only(frame, 70, 54);
     setup.pooled = Some(RATIO);
 
     let uniform_variant = CollabVariant {
@@ -475,11 +475,12 @@ fn a_ragged_frame_with_pooling_on_completes_and_both_walks_agree() {
     assert!(covered, "every pixel of a ragged frame should be covered");
 }
 
+/// At `spatial_radius = 1` every edge reference falls back to a group of 4.
 #[test]
 fn a_small_fallback_group_with_pooling_on_stays_finite() {
     let frame = unique_frame(64, 48);
-    let mut setup = Setup::spatial_only(frame, 64, 48);
-    setup.k_max = 4;
+    let mut setup = Setup::centre_only(frame, 64, 48);
+    setup.spatial_radius = 1;
     setup.pooled = Some(RATIO);
 
     let pooled = run_fused(&setup);
@@ -495,7 +496,7 @@ fn a_small_fallback_group_with_pooling_on_stays_finite() {
 #[test]
 fn a_noiseless_flat_frame_passes_through_with_pooling_on() {
     let frame = vec![0.4f32; 64 * 48];
-    let mut setup = Setup::spatial_only(frame, 64, 48);
+    let mut setup = Setup::centre_only(frame, 64, 48);
     setup.sigma = 1.0e-6;
     setup.pooled = Some(RATIO);
 

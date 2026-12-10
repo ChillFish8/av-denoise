@@ -108,11 +108,10 @@ const _: () = assert!(
 /// does a position already in the group.
 ///
 /// A member is a `pack_pos_t` word, and member `s * grid_frames + t` is frame `t` of volume `s`.
-/// The grid is used when the spatial search held at least `MAX_K` positions, `k_max` is `MAX_K`
-/// and every volume filled. Otherwise the group falls back to the single-frame group, its
-/// positions rounded down to a power of two and capped at `k_max`. A block skipped by `c_min` can
-/// leave a volume short of frames, which makes the group fall back, so `c_min` can change the
-/// output.
+/// The grid is used when the spatial search held at least `MAX_K` positions and every volume
+/// filled. Otherwise the group falls back to the single-frame group, its positions rounded down to
+/// a power of two and capped at `MAX_K`. A block skipped by `c_min` can leave a volume short of
+/// frames, which makes the group fall back, so `c_min` can change the output.
 ///
 /// For each channel, every member runs through a 2D DCT as a column pass, a transpose and a row
 /// pass. A grid group then runs a Haar along time and across volumes, and a fallback group a Haar
@@ -147,8 +146,7 @@ const _: () = assert!(
 /// [kaiser_window](crate::collab::kernels::aggregate::kaiser_window)'s taps. `dct_profile` holds
 /// [dct_noise_profile](crate::collab::kernels::transforms::dct_noise_profile)'s values, and
 /// coefficient `(u, v)`'s variance scales by `dct_profile[u] * dct_profile[v]`.
-/// `grid_frames` is the frames per volume from [grid_frames](crate::collab::grid_frames), and 1
-/// compiles the grid out.
+/// `grid_frames` is the frames per volume from [grid_frames](crate::collab::grid_frames), 2 or 4.
 ///
 /// `variant` picks how the searches run, and every variant gives the same output.
 /// [Walk::Uniform](crate::collab::kernels::fused::Walk::Uniform) walks both searches over fixed
@@ -212,7 +210,6 @@ pub fn collab_fused<S: Float, N: Size>(
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] channels: u32,
-    #[comptime] k_max: u32,
     #[comptime] spatial_radius: u32,
     #[comptime] refs_x: u32,
     pool_ratio: f32,
@@ -319,7 +316,6 @@ pub fn collab_fused<S: Float, N: Size>(
         blksize,
         blocks_x,
         blocks_y,
-        k_max,
         shape,
     );
 
@@ -443,7 +439,6 @@ pub(crate) fn search_group<S: Float, N: Size>(
     #[comptime] blksize: u32,
     #[comptime] blocks_x: u32,
     #[comptime] blocks_y: u32,
-    #[comptime] k_max: u32,
     #[comptime] shape: SearchShape,
 ) -> u32 {
     let width = comptime!(shape.width);
@@ -470,7 +465,7 @@ pub(crate) fn search_group<S: Float, N: Size>(
     );
 
     let mut k_use = 1u32;
-    while k_use * 2u32 <= n_live && k_use * 2u32 <= k_max {
+    while k_use * 2u32 <= n_live && k_use * 2u32 <= MAX_K {
         k_use *= 2u32;
     }
 
@@ -480,87 +475,84 @@ pub(crate) fn search_group<S: Float, N: Size>(
         member_pos[m as usize] = plane_shuffle(best_pos, cursor.base + m);
     }
 
-    let mut use_grid = false;
-    if comptime!(grid_frames > 1 && k_max == MAX_K) {
-        let volumes = comptime!(MAX_K / grid_frames);
-        let tail = comptime!(grid_frames - 1);
+    let volumes = comptime!(MAX_K / grid_frames);
+    let tail = comptime!(grid_frames - 1);
 
-        let mut grid_pos = Array::<u32>::new(MAX_K as usize);
-        let mut grid_d = Array::<f32>::new(MAX_K as usize);
+    let mut grid_pos = Array::<u32>::new(MAX_K as usize);
+    let mut grid_d = Array::<f32>::new(MAX_K as usize);
 
+    #[unroll]
+    for volume in 0..volumes {
+        let first = comptime!(volume * grid_frames);
+        let anchor_packed = member_pos[volume as usize];
+        let anchor_x = anchor_packed & 0x1FFFu32;
+        let anchor_y = (anchor_packed >> 13u32) & 0x1FFFu32;
+
+        grid_pos[first as usize] = anchor_packed;
+        grid_d[first as usize] = 0.0f32;
         #[unroll]
-        for volume in 0..volumes {
-            let first = comptime!(volume * grid_frames);
-            let anchor_packed = member_pos[volume as usize];
-            let anchor_x = anchor_packed & 0x1FFFu32;
-            let anchor_y = (anchor_packed >> 13u32) & 0x1FFFu32;
+        for j in 0..tail {
+            grid_pos[comptime!(first + 1 + j) as usize] = 0u32;
+            grid_d[comptime!(first + 1 + j) as usize] = UNFILLED_DISTANCE;
+        }
 
-            grid_pos[first as usize] = anchor_packed;
-            grid_d[first as usize] = 0.0f32;
-            #[unroll]
-            for j in 0..tail {
-                grid_pos[comptime!(first + 1 + j) as usize] = 0u32;
-                grid_d[comptime!(first + 1 + j) as usize] = UNFILLED_DISTANCE;
-            }
-
-            let mut anchor = Array::<f32>::new(comptime!(PATCH_SIZE * channels) as usize);
-            #[unroll]
-            for r in 0..PATCH_SIZE {
-                let pixel = read_line(
-                    ring,
-                    anchor_x + sub,
-                    anchor_y + r,
-                    cursor.centre_slot,
-                    width,
-                    height,
-                );
-                #[unroll]
-                for c in 0..channels {
-                    anchor[(r * channels + c) as usize] = pixel.extract(c as usize);
-                }
-            }
-
-            place_motion_members(
+        let mut anchor = Array::<f32>::new(comptime!(PATCH_SIZE * channels) as usize);
+        #[unroll]
+        for r in 0..PATCH_SIZE {
+            let pixel = read_line(
                 ring,
-                search_ring,
-                mv_field,
-                confidence,
-                neighbour_slots,
-                anchor.as_slice(),
-                anchor_x,
-                anchor_y,
-                sub,
-                cursor.scale,
-                c_min,
-                grid_d.as_mut_slice(),
-                grid_pos.as_mut_slice(),
-                comptime!(first + 1),
-                tail,
-                radius,
-                mv_stride,
-                conf_stride,
-                blk_step,
-                blksize,
-                blocks_x,
-                blocks_y,
-                shape,
+                anchor_x + sub,
+                anchor_y + r,
+                cursor.centre_slot,
+                width,
+                height,
             );
+            #[unroll]
+            for c in 0..channels {
+                anchor[(r * channels + c) as usize] = pixel.extract(c as usize);
+            }
         }
 
-        // The list is ascending, so a filled last slot means the whole volume is filled.
-        use_grid = k_use == MAX_K;
-        #[unroll]
-        for volume in 0..volumes {
-            let last = comptime!(volume * grid_frames + tail) as usize;
-            use_grid = use_grid && grid_d[last] < UNFILLED_DISTANCE;
-        }
-
-        #[unroll]
-        for m in 0..MAX_K {
-            member_pos[m as usize] = select(use_grid, grid_pos[m as usize], member_pos[m as usize]);
-        }
-        k_use = select(use_grid, MAX_K, k_use);
+        place_motion_members(
+            ring,
+            search_ring,
+            mv_field,
+            confidence,
+            neighbour_slots,
+            anchor.as_slice(),
+            anchor_x,
+            anchor_y,
+            sub,
+            cursor.scale,
+            c_min,
+            grid_d.as_mut_slice(),
+            grid_pos.as_mut_slice(),
+            comptime!(first + 1),
+            tail,
+            radius,
+            mv_stride,
+            conf_stride,
+            blk_step,
+            blksize,
+            blocks_x,
+            blocks_y,
+            shape,
+        );
     }
+
+    // The list is ascending, so a filled last slot means the whole volume is filled.
+    let mut use_grid = k_use == MAX_K;
+    #[unroll]
+    for volume in 0..volumes {
+        let last = comptime!(volume * grid_frames + tail) as usize;
+        use_grid = use_grid && grid_d[last] < UNFILLED_DISTANCE;
+    }
+
+    #[unroll]
+    for m in 0..MAX_K {
+        member_pos[m as usize] = select(use_grid, grid_pos[m as usize], member_pos[m as usize]);
+    }
+    k_use = select(use_grid, MAX_K, k_use);
 
     let grid_flag = select(use_grid, GROUP_USES_GRID, 0u32);
     k_use | grid_flag
@@ -697,12 +689,8 @@ pub(crate) fn filter_group(
         }
 
         // A lane owns every member at each of its positions, so nothing crosses lanes here.
-        if comptime!(grid_frames > 1) {
-            if use_grid {
-                grid_fwd(stack.as_mut_slice(), grid_frames);
-            } else {
-                stack_haar_fwd(stack.as_mut_slice(), k_use);
-            }
+        if use_grid {
+            grid_fwd(stack.as_mut_slice(), grid_frames);
         } else {
             stack_haar_fwd(stack.as_mut_slice(), k_use);
         }
@@ -804,12 +792,8 @@ pub(crate) fn filter_group(
 
         // The inverse runs in the opposite order, which leaves the lane holding a column again so
         // the scatter is coalesced.
-        if comptime!(grid_frames > 1) {
-            if use_grid {
-                grid_inv(stack.as_mut_slice(), grid_frames);
-            } else {
-                stack_haar_inv(stack.as_mut_slice(), k_use);
-            }
+        if use_grid {
+            grid_inv(stack.as_mut_slice(), grid_frames);
         } else {
             stack_haar_inv(stack.as_mut_slice(), k_use);
         }

@@ -20,20 +20,20 @@ pub(super) fn collab_corpus() -> Vec<(&'static str, Setup)> {
     let mut corpus = Vec::new();
 
     let unique = unique_frame(128, 96);
-    let unique_setup = Setup::spatial_only(unique, 128, 96);
+    let unique_setup = Setup::centre_only(unique, 128, 96);
     corpus.push(("unique", unique_setup));
 
     let ragged = unique_frame(104, 96);
-    let ragged_setup = Setup::spatial_only(ragged, 104, 96);
+    let ragged_setup = Setup::centre_only(ragged, 104, 96);
     corpus.push(("ragged", ragged_setup));
 
     let short = unique_frame(64, 64);
-    let mut short_search = Setup::spatial_only(short, 64, 64);
+    let mut short_search = Setup::centre_only(short, 64, 64);
     short_search.spatial_radius = 1;
     corpus.push(("short_search", short_search));
 
     let noise = noisy_flat_field(64, 64, 0.5, 0.05);
-    let noise_setup = Setup::spatial_only(noise, 64, 64);
+    let noise_setup = Setup::centre_only(noise, 64, 64);
     corpus.push(("noise", noise_setup));
 
     let cross_frame_r1 = cross_frame_setup(64, 64, 1);
@@ -69,7 +69,7 @@ pub(super) fn collab_corpus() -> Vec<(&'static str, Setup)> {
 
     let constant = constant_frame(64, 64, 0.5);
     let constant_cross_frame = repeated_ring(&constant, 64, 64, 2);
-    let constant_spatial = Setup::spatial_only(constant, 64, 64);
+    let constant_spatial = Setup::centre_only(constant, 64, 64);
     corpus.push(("constant_spatial", constant_spatial));
     corpus.push(("constant_cross_frame", constant_cross_frame));
 

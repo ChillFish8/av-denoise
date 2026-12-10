@@ -2,8 +2,6 @@
 pub const RADIUS: u32 = 2;
 /// `Nl4dParams::default().spatial_radius`.
 pub const SPATIAL_RADIUS: u32 = 9;
-/// `collab::MAX_K`, the group size the filter runs at.
-pub const K_MAX: u32 = 8;
 /// `Nl4dParams::default().lambda_ht`.
 pub const LAMBDA_HT: f32 = 4.158;
 

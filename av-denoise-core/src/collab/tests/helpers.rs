@@ -50,16 +50,6 @@ pub(super) fn make_unique_frame(width: u32, height: u32) -> Vec<f32> {
     frame
 }
 
-/// Writes an 8x8 patch into `frame` with its top-left corner at `(left, top)`.
-pub(super) fn plant_patch(frame: &mut [f32], width: u32, left: u32, top: u32, patch: &[f32; 64]) {
-    for row in 0..8u32 {
-        for col in 0..8u32 {
-            let idx = (top + row) * width + (left + col);
-            frame[idx as usize] = patch[(row * 8 + col) as usize];
-        }
-    }
-}
-
 /// A deterministic 8x8 texture with values well clear of the flat backgrounds the tests plant it over.
 pub(super) fn deterministic_texture(seed: u32) -> [f32; 64] {
     let mut texture = [0.0f32; 64];

@@ -144,18 +144,22 @@ fn adjacent_match_frame() -> Vec<f32> {
 }
 
 /// The position of the first reference's second member, with `table` bound when it is `Some`.
+///
+/// Every neighbour is gated, so the group is the centre frame's best positions in order.
 fn second_member(table: Option<Vec<f32>>) -> (u32, u32) {
     let client = test_client();
-    let mut spec = CollabSpec::new(FRAME_SIDE, FRAME_SIDE, ChannelMode::Luma, 0);
+    let mut spec = CollabSpec::new(FRAME_SIDE, FRAME_SIDE, ChannelMode::Luma, 1);
     spec.spatial_radius = 4;
 
     let mut site = collab_site(&client, &spec);
     let frame = adjacent_match_frame();
-    let ring = upload(&client, &frame);
+    let ring_frames = frame.repeat(3);
+    let ring = upload(&client, &ring_frames);
     site.inputs.ring = ring.clone();
-    site.inputs.ring_len = frame.len();
+    site.inputs.ring_len = ring_frames.len();
     site.inputs.search_ring = ring;
-    site.shape.k_max = 2;
+    // Above every confidence the fixture plants.
+    site.values.c_min = 2.0;
 
     if let Some(table) = table {
         site.inputs.grain_autocov = upload(&client, &table);

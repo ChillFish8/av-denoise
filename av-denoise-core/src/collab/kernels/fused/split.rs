@@ -54,7 +54,6 @@ pub fn collab_search<S: Float, N: Size>(
     #[comptime] width: u32,
     #[comptime] height: u32,
     #[comptime] channels: u32,
-    #[comptime] k_max: u32,
     #[comptime] spatial_radius: u32,
     #[comptime] refs_x: u32,
     #[comptime] grain_matching: bool,
@@ -152,7 +151,6 @@ pub fn collab_search<S: Float, N: Size>(
         blksize,
         blocks_x,
         blocks_y,
-        k_max,
         shape,
     );
 
@@ -210,7 +208,6 @@ pub fn collab_filter<N: Size>(
     #[comptime] height: u32,
     #[comptime] channels: u32,
     #[comptime] refs_x: u32,
-    #[comptime] k_max: u32,
     #[comptime] pooled: bool,
     #[comptime] groups: u32,
 ) {
@@ -240,11 +237,11 @@ pub fn collab_filter<N: Size>(
     }
 
     let group_word = members[(first_word + MAX_K) as usize];
-    // A group never holds more than `k_max` members, but the bound tells the shader compiler so.
+    // A group never holds more than `MAX_K` members, but the bound tells the shader compiler so.
     // It then drops the same unused stack levels it drops in `collab_fused`, which keeps the
     // float code, and so the output, bit identical on RADV.
     let stored_k_use = group_word & GROUP_SIZE_MASK;
-    let k_use = u32::min(stored_k_use, k_max);
+    let k_use = u32::min(stored_k_use, MAX_K);
     let use_grid = (group_word & GROUP_USES_GRID) != 0u32;
 
     let current = load_reference_column(ring, ref_x, ref_y, centre_slot, sub, width, height, channels);

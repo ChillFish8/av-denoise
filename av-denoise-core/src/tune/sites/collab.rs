@@ -335,7 +335,6 @@ pub struct CollabShape {
     pub width: u32,
     pub height: u32,
     pub channels: u32,
-    pub k_max: u32,
     pub spatial_radius: u32,
     pub refs_x: u32,
     pub refs_y: u32,
@@ -548,7 +547,6 @@ impl<S: Float> CollabSite<S> {
                 shape.width,
                 shape.height,
                 shape.channels,
-                shape.k_max,
                 shape.spatial_radius,
                 shape.refs_x,
                 values.pool_ratio,
@@ -568,7 +566,6 @@ pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> Sit
         .param("grid", shape.grid_frames)
         .param("blksize", shape.blksize)
         .param("step", shape.blk_step)
-        .param("kmax", shape.k_max)
         .param("spatial", shape.spatial_radius)
 }
 

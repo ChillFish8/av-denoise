@@ -10,7 +10,7 @@ use crate::collab::kernels::aggregate::{
 };
 use crate::collab::kernels::fused::{CollabVariant, Walk, collab_fused};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{PATCH_SIZE, STEP, grid_frames, nan_cell_map};
+use crate::collab::{MAX_K, PATCH_AREA, PATCH_SIZE, STEP, grid_frames, nan_cell_map};
 use crate::motion::neighbour_idx_for_k;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer};
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
@@ -22,7 +22,6 @@ use crate::tune::gpu::zeroed_words;
 /// patch boundary.
 pub(super) const BLKSIZE: u32 = 16;
 
-const K_MAX: u32 = 8;
 const SPATIAL_RADIUS: u32 = 4;
 
 /// Where [twin_ring] plants the reference's spatial twin in the centre frame.
@@ -31,7 +30,6 @@ const TWIN_POS: (u32, u32) = (64, 48);
 /// The knobs a run varies. Everything else follows the fixture.
 struct Knobs {
     c_min: f32,
-    k_max: u32,
     sigma: f32,
     lambda_ht: f32,
     /// Half-width of the centre frame's search window.
@@ -44,7 +42,6 @@ impl Default for Knobs {
     fn default() -> Self {
         Knobs {
             c_min: 0.05,
-            k_max: K_MAX,
             sigma: 0.02,
             lambda_ht: 2.7,
             spatial_radius: SPATIAL_RADIUS,
@@ -68,14 +65,6 @@ impl FusedRun {
             .iter()
             .map(|&weight| weight as i64)
             .sum()
-    }
-
-    /// The total weight the whole ring received.
-    ///
-    /// Every group contributes one patch of 64 pixels per member, so at a fixed per-group weight
-    /// this counts members.
-    fn total_weight(&self) -> i64 {
-        self.wsum.iter().map(|&weight| weight as i64).sum()
     }
 }
 
@@ -181,7 +170,6 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
             width,
             height,
             1u32,
-            knobs.k_max,
             knobs.spatial_radius,
             refs_x,
             0.0f32,
@@ -305,13 +293,12 @@ fn a_volume_short_of_frames_sends_the_group_to_the_fallback() {
     }
 }
 
-/// Every group fills to `k_max` however poor its candidates are, because there is no admission
+/// Every group fills to `MAX_K` however poor its candidates are, because there is no admission
 /// gate.
 ///
-/// No 8x8 window of `noisy_ring` resembles any other, so every candidate is a bad match. A huge
-/// `lambda_ht` keeps only the forced group DC, which pins every group's weight at the same
-/// constant, so the total weight in the ring counts members. A run capped at `k_max = 1` holds
-/// every group to its self-match, so the full run must deposit exactly eight times as much.
+/// No 8x8 window of `noisy_ring` resembles any other, so every candidate is a bad match. At
+/// `lambda_ht = 0` every coefficient survives, so each group weight is
+/// `1 / (k_use * PATCH_AREA * sigma^2)` and gives its member count back.
 #[test]
 fn no_admission_gate_means_the_group_always_fills() {
     let (width, height) = (64u32, 64u32);
@@ -320,28 +307,20 @@ fn no_admission_gate_means_the_group_always_fills() {
 
     // The smallest search space here is the 5x5 rectangle a corner clips to, so every group has
     // at least eight positions to choose from.
-    let full_knobs = Knobs {
-        lambda_ht: 1.0e6,
+    let knobs = Knobs {
+        lambda_ht: 0.0,
         ..Knobs::default()
     };
-    let single_knobs = Knobs {
-        k_max: 1,
-        lambda_ht: 1.0e6,
-        ..Knobs::default()
-    };
-    let full = run_fused_over(&fixture, &full_knobs);
-    let single = run_fused_over(&fixture, &single_knobs);
+    let run = run_fused_over(&fixture, &knobs);
 
-    let one = single.total_weight();
-    assert!(one > 0, "the k_max = 1 run deposited no weight at all");
-
-    let full_weight = full.total_weight();
-    assert_eq!(
-        full_weight,
-        one * K_MAX as i64,
-        "expected every group to carry {K_MAX} members, so {K_MAX}x the weight the \
-         one-member run deposited"
-    );
+    let sigma2 = knobs.sigma as f64 * knobs.sigma as f64;
+    for (ref_idx, &weight) in run.group_weight.iter().enumerate() {
+        let members = 1.0 / (weight as f64 * PATCH_AREA as f64 * sigma2);
+        assert!(
+            (members - MAX_K as f64).abs() < 1.0e-3,
+            "reference {ref_idx} holds {members} members, expected {MAX_K}"
+        );
+    }
 }
 
 /// Sets the vector of block `(block_x, block_y)` toward neighbour index `neighbour`.

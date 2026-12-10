@@ -9,26 +9,23 @@ use super::{
     three_frame_ring_with_a_planted_match,
     unique_frame,
 };
-use crate::collab::STEP;
 use crate::collab::geometry::refs_along;
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::tests::helpers::{deterministic_texture, plant_patch};
+use crate::collab::tests::helpers::deterministic_texture;
+use crate::collab::{PATCH_AREA, PATCH_SIZE};
 use crate::nlmeans::ChannelMode;
 
 /// At `sigma = 0` nothing is discarded, so every contribution a pixel receives is its own input
 /// value and the weighted mean must reproduce it.
 ///
-/// `k_max = 1` covers `k_use = 1`, where the stack transform is a no-op and only the 2D DCT round
-/// trip runs. `k_max = 8` forces a full stack over content where every position differs, so all
-/// three Haar levels carry non-trivial detail.
+/// An 8x8 frame holds one position, so its group is the reference alone, the stack transform is a
+/// no-op and only the 2D DCT round trip runs. A 32x32 frame fills every group to 8 over content
+/// where every position differs, so all three Haar levels carry non-trivial detail.
 #[test]
 fn zero_sigma_hands_every_member_back_unchanged() {
-    let (width, height) = (32u32, 32u32);
-    let frame = unique_frame(width, height);
-
-    for k_max in [1u32, 8] {
-        let mut setup = Setup::spatial_only(frame.clone(), width, height);
-        setup.k_max = k_max;
+    for side in [8u32, 32] {
+        let frame = unique_frame(side, side);
+        let mut setup = Setup::centre_only(frame.clone(), side, side);
         setup.sigma = 0.0;
         setup.spatial_radius = 4;
         let got = run_fused(&setup);
@@ -36,12 +33,12 @@ fn zero_sigma_hands_every_member_back_unchanged() {
         for (idx, &want) in frame.iter().enumerate() {
             assert!(
                 got.wsum[idx] > 0,
-                "k_max={k_max} idx={idx}: no member covered this pixel"
+                "side={side} idx={idx}: no member covered this pixel"
             );
             let have = got.pixel(idx);
             assert!(
                 (want as f64 - have).abs() < 1e-3,
-                "k_max={k_max} idx={idx}: want {want} got {have}"
+                "side={side} idx={idx}: want {want} got {have}"
             );
         }
     }
@@ -103,124 +100,91 @@ fn a_windowed_badly_matched_group_still_reaches_the_accumulators() {
     }
 }
 
-/// At `k_max = 1` a group scatters only slot 0, and `sigma = 0` gives every group the same weight,
-/// so a pixel's weight counts the patches that covered it.
+/// The group size is the search space size rounded down to a power of two, capped at `MAX_K`.
 ///
-/// That count matches the reference cover count only if every group scattered its own reference
-/// position. A search result reaching slot 0 would write off the reference grid and leave the
-/// counts uneven.
-#[test]
-fn the_reference_patch_is_always_the_first_member() {
-    let (width, height) = (32u32, 32u32);
-    let frame = unique_frame(width, height);
-    let mut setup = Setup::spatial_only(frame, width, height);
-    setup.k_max = 1;
-    setup.sigma = 0.0;
-    let got = run_fused(&setup);
-
-    let counts = reference_cover_counts(width, height);
-    let unit = got.wsum[0] as i64 / counts[0];
-    assert!(unit > 0, "the per-patch weight increment must be positive");
-
-    for (idx, &count) in counts.iter().enumerate() {
-        assert_eq!(
-            got.wsum[idx] as i64,
-            unit * count,
-            "pixel {idx} carries {} weight, expected {} reference patches at {unit} each",
-            got.wsum[idx],
-            count
-        );
-    }
-}
-
-/// The group size is the search space size rounded down to a power of two, capped at `k_max`.
-///
-/// At `spatial_radius = 1` the clipped rectangle holds 4 positions at a corner reference, 6 at an
-/// edge one and 9 in the interior, which round to 4, 4 and 8. A `k_max = 4` run must therefore
-/// match wherever rounding already reached 4 and differ wherever it reached 8. Clamping each offset
-/// instead of clipping the rectangle would count nine positions at a corner, several of them the
-/// same patch, and the corners would stop agreeing.
+/// At `lambda_ht = 0` every coefficient survives, so each group weight is
+/// `1 / (k_use * PATCH_AREA * sigma^2)` and gives its member count back. At `spatial_radius = 1`
+/// the clipped rectangle holds 4 positions at a corner reference, 6 at an edge one and 9 in the
+/// interior, which round to 4, 4 and 8. Clamping each offset instead of clipping the rectangle
+/// would count nine positions at a corner, several of them the same patch.
 #[test]
 fn group_size_rounds_down_to_a_power_of_two() {
     let (width, height) = (64u32, 64u32);
     let frame = unique_frame(width, height);
 
-    let mut wide = Setup::spatial_only(frame.clone(), width, height);
-    wide.spatial_radius = 1;
-    let mut narrow = Setup::spatial_only(frame, width, height);
-    narrow.spatial_radius = 1;
-    narrow.k_max = 4;
+    let mut setup = Setup::centre_only(frame, width, height);
+    setup.spatial_radius = 1;
+    setup.lambda_ht = 0.0;
+    let got = run_fused(&setup);
 
-    let wide = run_fused(&wide);
-    let narrow = run_fused(&narrow);
-
+    let sigma2 = setup.sigma as f64 * setup.sigma as f64;
     let refs_x = refs_along(width);
     let refs_y = refs_along(height);
-    let mut interior_differed = 0usize;
     for ref_y in 0..refs_y {
         for ref_x in 0..refs_x {
             let idx = (ref_y * refs_x + ref_x) as usize;
+            let weight = got.group_weight[idx] as f64;
+            let members = 1.0 / (weight * PATCH_AREA as f64 * sigma2);
+
             // A clipped axis contributes 2 positions instead of 3, so a reference is capped below 8
             // unless both of its axes are interior.
             let clipped = ref_x == 0 || ref_y == 0 || ref_x == refs_x - 1 || ref_y == refs_y - 1;
-            if clipped {
-                assert_eq!(
-                    wide.group_weight[idx], narrow.group_weight[idx],
-                    "reference ({ref_x}, {ref_y}) sees fewer than 8 positions, so both runs must \
-                     round it to a group of 4"
-                );
-            } else if wide.group_weight[idx] != narrow.group_weight[idx] {
-                interior_differed += 1;
-            }
+            let want = if clipped { 4.0 } else { 8.0 };
+            assert!(
+                (members - want).abs() < 1.0e-3,
+                "reference ({ref_x}, {ref_y}) holds {members} members, expected {want}"
+            );
+        }
+    }
+}
+
+/// An 8-row strip 10 pixels wide gives the first reference 3 positions, so its group is the
+/// self-match plus the best of the other two.
+///
+/// Every column repeats the texture column two to its left, so the patch 2 pixels right is an exact
+/// twin. With the twin the Haar difference across the pair is zero and the threshold keeps nothing
+/// from it. Without it the difference carries content too, so more coefficients survive and the
+/// weight drops.
+/// `lambda_ht = 1.0` keeps nearly every coefficient offered, so the retained count tracks how many
+/// levels carry content. The control breaks the pattern in the last two columns, leaving nothing to
+/// match.
+#[test]
+fn a_planted_twin_is_found() {
+    let (width, height) = (10u32, 8u32);
+    let texture = deterministic_texture(7);
+
+    let mut twinned = vec![0.0f32; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let column = x % 2;
+            let texture_index = (y * PATCH_SIZE + column) as usize;
+            twinned[(y * width + x) as usize] = texture[texture_index];
         }
     }
 
-    let interior = ((refs_x - 2) * (refs_y - 2)) as usize;
-    assert!(
-        interior_differed * 2 > interior,
-        "expected most of the {interior} interior references to reach a group of 8 and so \
-         differ from the k_max = 4 run, only {interior_differed} did"
-    );
-}
-
-/// One texture is planted at `(4, 4)` and `(16, 12)` over a flat background, and `k_max = 2` keeps
-/// the self-match plus one member.
-///
-/// When that member is the twin, the Haar difference across the pair is zero and the threshold
-/// keeps nothing from that level. When it is flat background, the difference level carries the
-/// texture too, roughly twice as many coefficients survive and the weight halves. `lambda_ht = 1.0`
-/// keeps nearly every coefficient offered, so the retained count tracks how many levels carry
-/// content. The control plants the texture once, leaving nothing to match.
-#[test]
-fn a_planted_twin_is_found() {
-    let (width, height) = (32u32, 32u32);
-    let texture = deterministic_texture(7);
-
-    let mut twinned = vec![0.2f32; (width * height) as usize];
-    plant_patch(&mut twinned, width, 4, 4, &texture);
-    plant_patch(&mut twinned, width, 16, 12, &texture);
-
-    let mut alone = vec![0.2f32; (width * height) as usize];
-    plant_patch(&mut alone, width, 4, 4, &texture);
+    let mut alone = twinned.clone();
+    for y in 0..height {
+        for x in PATCH_SIZE..width {
+            alone[(y * width + x) as usize] = 0.2;
+        }
+    }
 
     let run = |frame: Vec<f32>| {
-        let mut setup = Setup::spatial_only(frame, width, height);
-        setup.spatial_radius = 12;
-        setup.k_max = 2;
+        let mut setup = Setup::centre_only(frame, width, height);
+        setup.spatial_radius = 2;
         setup.lambda_ht = 1.0;
         run_fused(&setup)
     };
 
-    let ref_idx = (4 / STEP + (4 / STEP) * refs_along(width)) as usize;
     let twinned_run = run(twinned);
     let alone_run = run(alone);
-    let with_twin = twinned_run.group_weight[ref_idx];
-    let without_twin = alone_run.group_weight[ref_idx];
+    let with_twin = twinned_run.group_weight[0];
+    let without_twin = alone_run.group_weight[0];
 
     assert!(
         with_twin > without_twin * 1.5,
-        "expected the group at (4, 4) to keep far more of its variance when its twin at \
-         (16, 12) exists, got weight {with_twin} with the twin and {without_twin} without"
+        "expected the first group to keep far more of its variance when its twin 2 px right \
+         exists, got weight {with_twin} with the twin and {without_twin} without"
     );
 }
 
@@ -288,7 +252,7 @@ fn group_weight_matches_uniform_theory() {
     // `1 / (sigma^2 * n_ret)`, which backs out the mean retained count.
     //
     // That count must include the forced group DC. A hard threshold at 2.7 standard deviations lets
-    // about 0.7% of pure-noise coefficients through, so out of the `k_max * PATCH_AREA - 1`
+    // about 0.7% of pure-noise coefficients through, so out of the `MAX_K * PATCH_AREA - 1`
     // non-DC coefficients a full group offers, false positives stay far below that ceiling.
     let sigma2 = sigma * sigma;
     let weight_total: f64 = weights.iter().map(|&weight| weight as f64).sum();

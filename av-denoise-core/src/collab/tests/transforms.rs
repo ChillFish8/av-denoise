@@ -1,7 +1,6 @@
 use cubecl::prelude::*;
 
 use super::helpers::make_client;
-use crate::collab::MAX_K;
 use crate::collab::kernels::transforms::*;
 
 #[cube(launch_unchecked)]
@@ -82,75 +81,6 @@ fn safe_reciprocal_is_zero_for_a_non_finite_denominator_and_ordinary_otherwise()
         "a negative but finite denominator floors the same way zero does, got {}",
         reciprocals[5]
     );
-}
-
-/// Runs the same three-level variance ladder as
-/// [collab_fused](crate::collab::kernels::fused::collab_fused), in the same pairing order.
-#[cube(launch_unchecked)]
-fn variance_ladder_kernel(input: &[f32], k_use: u32, output: &mut [f32]) {
-    let mut variances = Array::<f32>::new(MAX_K as usize);
-    #[unroll]
-    for k in 0..MAX_K {
-        variances[k as usize] = input[k as usize];
-    }
-    if k_use >= 8u32 {
-        variance_reg_level(variances.as_mut_slice(), 8u32);
-    }
-    if k_use >= 4u32 {
-        variance_reg_level(variances.as_mut_slice(), 4u32);
-    }
-    if k_use >= 2u32 {
-        variance_reg_level(variances.as_mut_slice(), 2u32);
-    }
-    #[unroll]
-    for k in 0..MAX_K {
-        output[k as usize] = variances[k as usize];
-    }
-}
-
-fn run_variance_ladder(sig2: &[f32; 8], k_use: u32) -> Vec<f32> {
-    let client = make_client();
-    let input_bytes = f32::as_bytes(sig2);
-    let input_buf = client.create_from_slice(input_bytes);
-    let output_buf = client.empty(8 * size_of::<f32>());
-
-    unsafe {
-        variance_ladder_kernel::launch_unchecked(
-            &client,
-            CubeCount::new_single(),
-            CubeDim::new_2d(1, 1),
-            BufferArg::from_raw_parts(input_buf, 8),
-            k_use,
-            BufferArg::from_raw_parts(output_buf.clone(), 8),
-        );
-    }
-
-    let output_bytes = client
-        .read_one(output_buf)
-        .expect("variance ladder readback failed");
-
-    f32::from_bytes(&output_bytes)[..8].to_vec()
-}
-
-/// Uniform input sits at a fixed point under any pairing order, so only non-uniform input can catch
-/// a level or pairing mismatch against [haar_variance_ladder].
-#[test]
-fn gpu_variance_ladder_matches_the_host_mirror() {
-    let sig2 = [0.7f32, 1.3, 0.2, 2.5, 0.05, 3.0, 1.1, 0.4];
-
-    for k_use in [1u32, 2, 4, 8] {
-        let host = haar_variance_ladder(&sig2, k_use);
-        let gpu = run_variance_ladder(&sig2, k_use);
-
-        for idx in 0..8usize {
-            assert!(
-                (host[idx] - gpu[idx]).abs() < 1e-5,
-                "k_use={k_use} idx={idx}: host {} gpu {}",
-                host[idx],
-                gpu[idx]
-            );
-        }
-    }
 }
 
 #[cube(launch_unchecked)]

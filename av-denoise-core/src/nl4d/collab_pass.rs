@@ -295,7 +295,6 @@ impl Nl4dDenoiser {
             width: self.width,
             height: self.height,
             channels: pass.channels,
-            k_max: self.k_max,
             spatial_radius: self.spatial_radius,
             refs_x,
             refs_y,

@@ -60,7 +60,7 @@ fn luma_frame() -> Vec<f32> {
 }
 
 fn run_luma(lambda_ht: f32, colour: Option<SetupColour>) -> Aggregated {
-    let mut setup = Setup::spatial_only(luma_frame(), SIDE, SIDE);
+    let mut setup = Setup::centre_only(luma_frame(), SIDE, SIDE);
     setup.lambda_ht = lambda_ht;
     setup.colour = colour;
 
@@ -165,7 +165,7 @@ fn half_coloured_chroma() -> Vec<f32> {
 
 fn run_half_coloured_chroma(lambda_ht: f32, colour: Option<SetupColour>) -> Aggregated {
     let placeholder = vec![0.0f32; (SIDE * SIDE) as usize];
-    let mut setup = Setup::spatial_only(placeholder, SIDE, SIDE);
+    let mut setup = Setup::centre_only(placeholder, SIDE, SIDE);
     setup.ring = half_coloured_chroma();
     setup.channel_mode = ChannelMode::Chroma;
     setup.lambda_ht = lambda_ht;

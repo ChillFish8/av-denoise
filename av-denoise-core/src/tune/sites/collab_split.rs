@@ -404,7 +404,6 @@ impl<S: Float> CollabSearchSite<S> {
                 shape.width,
                 shape.height,
                 shape.channels,
-                shape.k_max,
                 shape.spatial_radius,
                 shape.refs_x,
                 shape.grain_matching,
@@ -581,7 +580,6 @@ impl CollabFilterSite {
                 shape.height,
                 shape.channels,
                 shape.refs_x,
-                shape.k_max,
                 shape.pooled,
                 groups,
             );

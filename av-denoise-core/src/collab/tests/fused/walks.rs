@@ -55,7 +55,7 @@ fn assert_case_agrees(case: Case, variants: &[CollabVariant]) {
 fn spatial_case() -> Case {
     let (width, height) = (48u32, 48u32);
     let frame = unique_frame(width, height);
-    let setup = Setup::spatial_only(frame, width, height);
+    let setup = Setup::centre_only(frame, width, height);
 
     ("spatial", setup)
 }

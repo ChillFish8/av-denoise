@@ -36,12 +36,6 @@ use crate::tune::SiteCandidate;
 /// group keeps, and the whole sweep stays quick.
 const SPATIAL_RADIUS: u32 = 4;
 
-/// The group size most runs use.
-///
-/// The fused kernel carries one member per lane of an 8-lane group, so this is the size it is built
-/// for.
-const K_MAX: u32 = 8;
-
 /// Motion-block side length, the motion pass's fine block.
 const BLKSIZE: u32 = 8;
 
@@ -87,7 +81,6 @@ pub(super) struct Setup {
     pub(super) blocks_y: u32,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) k_max: u32,
     pub(super) sigma: f32,
     /// One sigma per channel, in place of `sigma` for every channel.
     ///
@@ -142,21 +135,21 @@ pub(super) struct SetupColour {
 }
 
 impl Setup {
-    /// A single-frame ring with no neighbours.
+    /// A one-frame ring at temporal radius 1 whose neighbours never give a member.
     ///
-    /// Every candidate comes from the spatial window, and the motion, confidence and neighbour-slot
-    /// buffers are dummies nothing reads.
-    pub(super) fn spatial_only(frame: Vec<f32>, width: u32, height: u32) -> Self {
+    /// Both neighbours point back at the centre frame with a confidence below every `c_min`, so
+    /// every group is the single-frame group from the centre frame's spatial window.
+    pub(super) fn centre_only(frame: Vec<f32>, width: u32, height: u32) -> Self {
         assert_eq!(frame.len(), (width * height) as usize);
 
         Setup {
             ring: frame,
-            mv_field: vec![0i32, 0i32],
-            confidence: vec![1.0f32],
-            neighbour_slots: vec![0u32],
+            mv_field: vec![0i32; 4],
+            confidence: vec![f32::NEG_INFINITY; 2],
+            neighbour_slots: vec![0u32, 0u32],
             centre_slot: 0,
             c_min: 0.0,
-            radius: 0,
+            radius: 1,
             spatial_radius: SPATIAL_RADIUS,
             mv_stride: 2,
             conf_stride: 1,
@@ -164,7 +157,6 @@ impl Setup {
             blocks_y: 1,
             width,
             height,
-            k_max: K_MAX,
             sigma: SIGMA,
             channel_sigmas: None,
             lambda_ht: LAMBDA_HT,
@@ -636,7 +628,6 @@ fn launch_fused<S: Float>(setup: &Setup, handles: &Buffers, search_ring: Handle,
             setup.width,
             setup.height,
             channels,
-            setup.k_max,
             setup.spatial_radius,
             handles.refs_x,
             pooled_ratio,
@@ -697,7 +688,7 @@ pub(super) fn cross_frame_setup(width: u32, height: u32, radius: u32) -> Setup {
         conf_stride,
         blocks_x,
         blocks_y,
-        ..Setup::spatial_only(placeholder, width, height)
+        ..Setup::centre_only(placeholder, width, height)
     }
 }
 
@@ -744,7 +735,7 @@ pub(super) fn three_frame_ring_with_a_planted_match(width: u32, height: u32) -> 
         conf_stride,
         blocks_x,
         blocks_y,
-        ..Setup::spatial_only(placeholder, width, height)
+        ..Setup::centre_only(placeholder, width, height)
     }
 }
 
@@ -792,7 +783,7 @@ pub(super) fn five_frame_ring_with_jittered_copies(width: u32, height: u32) -> S
         conf_stride,
         blocks_x,
         blocks_y,
-        ..Setup::spatial_only(placeholder, width, height)
+        ..Setup::centre_only(placeholder, width, height)
     }
 }
 
@@ -841,7 +832,7 @@ pub(super) fn output_variance(got: &Aggregated) -> f64 {
 /// A flat field carrying nothing but noise, at the settings a real caller would filter it with.
 pub(super) fn flat_noise_setup(width: u32, height: u32, sigma: f32) -> Setup {
     let field = noisy_flat_field(width, height, 0.5, sigma);
-    let mut setup = Setup::spatial_only(field, width, height);
+    let mut setup = Setup::centre_only(field, width, height);
     setup.spatial_radius = 9;
     setup.sigma = sigma;
     setup.lambda_ht = 2.7;

@@ -103,7 +103,7 @@ variant_chunk_tests! {
 /// 104 pixels gives 25 references per row, so the last cube of a row has dead groups at every
 /// group count.
 fn dead_groups_spec() -> CollabSpec {
-    CollabSpec::new(104, 40, ChannelMode::Luma, 0)
+    CollabSpec::new(104, 40, ChannelMode::Luma, 1)
 }
 
 variant_chunk_tests! {

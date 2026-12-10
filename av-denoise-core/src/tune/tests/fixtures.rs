@@ -7,7 +7,7 @@ use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
 use crate::collab::kernels::aggregate::{cross_frame_accum_scale, kaiser_window, weight_scale};
 use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, grid_frames, nan_cell_map, needs_warp_uniform_search};
+use crate::collab::{grid_frames, nan_cell_map, needs_warp_uniform_search};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::tests::{CollabNoise, collab_noise_buffer, nlm_noise_buffer};
@@ -310,8 +310,8 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
     let conf_stride = blocks_x * blocks_y;
     let mv_stride = conf_stride * 2;
     let neighbours = 2 * spec.radius;
-    let mut mv_values = vec![0i32; (neighbours * mv_stride).max(2) as usize];
-    let mut confidence_values = vec![1.0f32; (neighbours * conf_stride).max(1) as usize];
+    let mut mv_values = vec![0i32; (neighbours * mv_stride) as usize];
+    let mut confidence_values = vec![1.0f32; (neighbours * conf_stride) as usize];
 
     for t in 0..neighbours {
         for block in 0..conf_stride {
@@ -330,11 +330,7 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
     let centre_slot = spec.radius;
     let behind = (0..spec.radius).map(|offset| centre_slot - 1 - offset);
     let ahead = (0..spec.radius).map(|offset| centre_slot + 1 + offset);
-    let mut slot_values: Vec<u32> = behind.chain(ahead).collect();
-    if slot_values.is_empty() {
-        slot_values.push(0);
-    }
-
+    let slot_values: Vec<u32> = behind.chain(ahead).collect();
     let slot_bytes = u32::as_bytes(&slot_values);
     let neighbour_slots = client.create_from_slice(slot_bytes);
 
@@ -419,7 +415,6 @@ pub(crate) fn collab_site(client: &Client, spec: &CollabSpec) -> CollabSite<f32>
         width: spec.width,
         height: spec.height,
         channels,
-        k_max: MAX_K,
         spatial_radius,
         refs_x,
         refs_y,

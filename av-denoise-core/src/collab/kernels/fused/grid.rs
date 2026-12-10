@@ -54,33 +54,6 @@ fn haar_strided_level_inv(
     }
 }
 
-/// Propagates independent variances through one Haar level.
-///
-/// Both outputs of a Haar pair carry the mean variance of its inputs.
-#[cube]
-fn variance_strided_level(
-    vals: &mut [f32],
-    #[comptime] start: u32,
-    #[comptime] stride: u32,
-    #[comptime] len: u32,
-) {
-    let half = comptime!(len / 2);
-    let mut snapshot = Array::<f32>::new(MAX_K as usize);
-    #[unroll]
-    for k in 0..len {
-        snapshot[k as usize] = vals[comptime!(start + k * stride) as usize];
-    }
-
-    #[unroll]
-    for p in 0..half {
-        let first = snapshot[comptime!(2 * p) as usize];
-        let second = snapshot[comptime!(2 * p + 1) as usize];
-        let mean = (first + second) * 0.5f32;
-        vals[comptime!(start + p * stride) as usize] = mean;
-        vals[comptime!(start + (half + p) * stride) as usize] = mean;
-    }
-}
-
 #[cube]
 fn haar_strided_fwd(vals: &mut [f32], #[comptime] start: u32, #[comptime] stride: u32, #[comptime] len: u32) {
     if comptime!(len >= 4) {
@@ -98,16 +71,6 @@ fn haar_strided_inv(vals: &mut [f32], #[comptime] start: u32, #[comptime] stride
     }
     if comptime!(len >= 4) {
         haar_strided_level_inv(vals, start, stride, 4u32);
-    }
-}
-
-#[cube]
-fn variance_strided(vals: &mut [f32], #[comptime] start: u32, #[comptime] stride: u32, #[comptime] len: u32) {
-    if comptime!(len >= 4) {
-        variance_strided_level(vals, start, stride, 4u32);
-    }
-    if comptime!(len >= 2) {
-        variance_strided_level(vals, start, stride, 2u32);
     }
 }
 
@@ -184,22 +147,6 @@ pub(crate) fn grid_inv(stack: &mut [f32], #[comptime] grid_frames: u32) {
     }
 }
 
-/// Propagates each member's variance to the coefficient it lands on under `grid_fwd`.
-#[cube]
-pub(crate) fn grid_variance(v: &mut [f32], #[comptime] grid_frames: u32) {
-    let volumes = comptime!(MAX_K / grid_frames);
-
-    #[unroll]
-    for volume in 0..volumes {
-        variance_strided(v, comptime!(volume * grid_frames), 1u32, grid_frames);
-    }
-
-    #[unroll]
-    for frame in 0..grid_frames {
-        variance_strided(v, frame, grid_frames, volumes);
-    }
-}
-
 /// One Haar level over `len` values spaced `stride` apart from `start`.
 ///
 /// Approximations land in the first half of the span and details in the second.
@@ -264,39 +211,6 @@ pub(crate) fn grid_inv_host(column: &[f32; 8], grid_frames: u32) -> [f32; 8] {
     for volume in 0..volumes {
         for level in levels(frames).into_iter().rev() {
             haar_level_host(&mut vals, volume * frames, 1, level, true);
-        }
-    }
-
-    vals
-}
-
-/// Propagates independent per-member variances through `grid_fwd_host`.
-///
-/// Both outputs of a Haar pair carry the mean variance of its inputs.
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) fn grid_variance_host(variances: &[f32; 8], grid_frames: u32) -> [f32; 8] {
-    let frames = grid_frames as usize;
-    let volumes = 8 / frames;
-    let mut vals = *variances;
-    let average = |vals: &mut [f32; 8], start: usize, stride: usize, len: usize| {
-        let half = len / 2;
-        let snapshot: Vec<f32> = (0..len).map(|k| vals[start + k * stride]).collect();
-        for p in 0..half {
-            let mean = (snapshot[2 * p] + snapshot[2 * p + 1]) * 0.5;
-            vals[start + p * stride] = mean;
-            vals[start + (half + p) * stride] = mean;
-        }
-    };
-
-    for volume in 0..volumes {
-        for level in levels(frames) {
-            average(&mut vals, volume * frames, 1, level);
-        }
-    }
-
-    for frame in 0..frames {
-        for level in levels(volumes) {
-            average(&mut vals, frame, frames, level);
         }
     }
 
