@@ -10,10 +10,8 @@ pub(crate) mod spectrum;
 pub(crate) mod temporal;
 pub(crate) mod temporal_ring;
 
+pub(crate) use crate::gpu::WORD_BYTES;
 use crate::gpu::{BufferRange, GpuError};
-
-/// The bytes of one `f32`, `u32` or `i32` word.
-pub(crate) const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
 /// The size of one frame of an interleaved ring.
 #[derive(Debug, Clone, Copy)]

@@ -1,6 +1,9 @@
 use crate::gpu::shaders::KernelEntry;
 use crate::gpu::{GpuBuffer, GpuError};
 
+/// The bytes of one `f32`, `u32` or `i32` word.
+pub const WORD_BYTES: u64 = size_of::<f32>() as u64;
+
 /// One dispatch of a kernel, passed to [GpuClient::dispatch](crate::gpu::GpuClient::dispatch).
 pub(crate) struct Launch<'a> {
     pub kernel: &'static KernelEntry,

@@ -1,4 +1,5 @@
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 
 use super::{frame_shifted_by, shift_clamped};
 use crate::engine::align::StorageAlign;
@@ -10,6 +11,9 @@ use crate::tune::tests::runtime::test_client;
 const BLKSIZE: u32 = 16;
 const OVERLAP: u32 = 8;
 const SEARCH_RADIUS: u32 = 4;
+
+/// The side of the square frame [check_level0_at_one_level] searches.
+pub(crate) const LEVEL0_CHECK_SIDE: u32 = 64;
 
 /// A block search of `blksize` blocks overlapping by `overlap` over a `width` by `height` frame.
 fn search_ctx(
@@ -60,22 +64,40 @@ fn block_search_field(ctx: &MotionCtx, width: u32, height: u32, base: &[f32], ne
     let client = test_client();
     let mut frames = base.to_vec();
     frames.extend_from_slice(neighbour);
-    let ring = upload(&client, &frames);
+    let pyramid = build_two_frame_pyramid(&client, ctx, width, height, &frames);
+
+    search_pyramid(&client, ctx, width, height, &pyramid)
+}
+
+/// Builds both slots of the pyramid of the two-frame luma ring `frames`.
+fn build_two_frame_pyramid(
+    client: &Client,
+    ctx: &MotionCtx,
+    width: u32,
+    height: u32,
+    frames: &[f32],
+) -> Handle {
+    let ring = upload(client, frames);
     let pyramid_pixels = pyramid_pixels_per_frame(width, height, ctx.pyramid_levels, ctx.align);
     let pyramid = client.empty(2 * pyramid_pixels * size_of::<f32>());
 
     for slot in 0..2 {
-        let built = run_pyramid_build(&client, ctx, width, height, 2, slot, &ring, &pyramid, 1);
+        let built = run_pyramid_build(client, ctx, width, height, 2, slot, &ring, &pyramid, 1);
         built.expect("the pyramid builds");
     }
 
+    pyramid
+}
+
+/// The field the block search of `ctx` matches pyramid slot 0 against slot 1 with.
+fn search_pyramid(client: &Client, ctx: &MotionCtx, width: u32, height: u32, pyramid: &Handle) -> Vec<i32> {
     let neighbour_table = [1u32];
     let neighbour_bytes = u32::as_bytes(&neighbour_table);
     let neighbour_slots = client.create_from_slice(neighbour_bytes);
     let mv_len = ctx.mv_stride() as usize;
-    let mv_field = zeroed_words(&client, mv_len);
+    let mv_field = zeroed_words(client, mv_len);
     let targets = MatchTargets {
-        pyramid: &pyramid,
+        pyramid,
         frame_count: 2,
         centre_slot: 0,
         neighbour_slots: &neighbour_slots,
@@ -85,9 +107,9 @@ fn block_search_field(ctx: &MotionCtx, width: u32, height: u32, base: &[f32], ne
         predictions: None,
         sad: None,
     };
-    run_block_search(&client, ctx, width, height, &targets);
+    run_block_search(client, ctx, width, height, &targets);
 
-    read_i32(&client, &mv_field, mv_len).expect("the field reads back")
+    read_i32(client, &mv_field, mv_len).expect("the field reads back")
 }
 
 /// At this geometry the coarse and fine grids have the same block count, so seeding must map by
@@ -236,30 +258,46 @@ fn coarse_seeding_still_correct_at_half_grid() {
 /// level 0 extraction leaves the recovered vector unrelated to the shift.
 #[test]
 fn pyramid_level0_extracted_at_one_level() {
-    let width = 64u32;
-    let height = 64u32;
+    let client = test_client();
+    let side = LEVEL0_CHECK_SIDE;
+    let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, side, side);
+
+    let build = |frames: &[f32]| build_two_frame_pyramid(&client, &motion_ctx, side, side, frames);
+    check_level0_at_one_level(&client, &motion_ctx, build);
+}
+
+/// Checks that the one-level block search of `ctx` recovers a clean shift at an interior block.
+///
+/// `build_pyramid` builds both slots of the pyramid of a [LEVEL0_CHECK_SIDE] square two-frame luma
+/// ring on `client`, a frame and its shifted copy.
+pub(crate) fn check_level0_at_one_level(
+    client: &Client,
+    ctx: &MotionCtx,
+    build_pyramid: impl Fn(&[f32]) -> Handle,
+) {
+    let side = LEVEL0_CHECK_SIDE;
     let shift_x = 2i32;
     let shift_y = 1i32;
 
-    let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, width, height);
+    let world = noisy_copy(side, 0.5, 0.2, 77);
+    let shifted = frame_shifted_by(&world, side, side, shift_x, shift_y);
+    let mut frames = world;
+    frames.extend_from_slice(&shifted);
 
-    let world = noisy_copy(width, 0.5, 0.2, 77);
-    let shifted = frame_shifted_by(&world, width, height, shift_x, shift_y);
-
-    let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
+    let pyramid = build_pyramid(&frames);
+    let field = search_pyramid(client, ctx, side, side, &pyramid);
 
     // An interior block, well clear of the frame edges.
-    let block_x = motion_ctx.blocks_x / 2;
-    let block_y = motion_ctx.blocks_y / 2;
-    let mv_index = ((block_y * motion_ctx.blocks_x + block_x) * 2) as usize;
+    let block_x = ctx.blocks_x / 2;
+    let block_y = ctx.blocks_y / 2;
+    let mv_index = ((block_y * ctx.blocks_x + block_x) * 2) as usize;
+    let vector = (field[mv_index], field[mv_index + 1]);
 
     assert_eq!(
-        (data[mv_index], data[mv_index + 1]),
+        vector,
         (shift_x, shift_y),
-        "a clean ({shift_x}, {shift_y}) shift with pyramid_levels=1 should give exactly that MV at an \
-         interior block once level-0 luma is actually extracted, got ({}, {})",
-        data[mv_index],
-        data[mv_index + 1],
+        "a clean ({shift_x}, {shift_y}) shift with one level should give exactly that vector at an \
+         interior block once level 0 is extracted, got {vector:?}",
     );
 }
 

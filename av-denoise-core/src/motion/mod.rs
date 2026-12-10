@@ -3,6 +3,8 @@ mod chroma_map;
 mod compensate;
 mod context;
 mod global;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 pub(crate) mod kernels;
 mod luma_ring;
 pub(crate) mod pass;
@@ -43,7 +45,13 @@ pub use self::global::{
     compose_gaps,
     run_compose_models,
 };
-pub(crate) use self::global::{SharedMotion, producer_buffer_sizes};
+pub(crate) use self::global::{
+    HIGH_PASS_RADIUS,
+    PRODUCER_BLKSIZE,
+    PRODUCER_STEP,
+    SharedMotion,
+    producer_buffer_sizes,
+};
 pub(crate) use self::luma_ring::{LumaMotionRing, RingRole};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

@@ -5,7 +5,22 @@ use cubecl::server::Handle;
 
 use super::{HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channels};
 
-const FINE_STEP: u32 = 8;
+/// The pixels between neighbouring motion blocks.
+pub const FINE_STEP: u32 = 8;
+
+/// The largest vector component of the benched field.
+const MAX_SHIFT: i32 = 6;
+
+/// The benched motion field, two `i32` per block, each component between `-MAX_SHIFT` and
+/// `MAX_SHIFT`.
+pub fn warp_vectors() -> Vec<i32> {
+    let blocks_x = WIDTH.div_ceil(FINE_STEP);
+    let blocks_y = HEIGHT.div_ceil(FINE_STEP);
+    let words = (blocks_x * blocks_y * 2) as i32;
+    let span = 2 * MAX_SHIFT + 1;
+
+    (0..words).map(|word| (word * 7) % span - MAX_SHIFT).collect()
+}
 
 /// Warps a neighbour into spatial alignment with the centre using the motion field.
 ///
@@ -35,10 +50,10 @@ impl Benchmark for WarpBench {
         let src = self.client.create_from_slice(frame_bytes);
         let dst = self.client.empty(frame.len() * size_of::<f32>());
 
-        let blocks_x = WIDTH.div_ceil(FINE_STEP);
-        let blocks_y = HEIGHT.div_ceil(FINE_STEP);
-        let mv_len = (blocks_x * blocks_y * 2) as usize;
-        let mv_field = self.client.empty(mv_len * size_of::<i32>());
+        let vectors = warp_vectors();
+        let mv_len = vectors.len();
+        let vector_bytes = i32::as_bytes(&vectors);
+        let mv_field = self.client.create_from_slice(vector_bytes);
 
         WarpInput {
             src,

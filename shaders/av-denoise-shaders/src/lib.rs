@@ -8,5 +8,6 @@ mod shared;
 mod sized;
 
 pub mod engine;
+pub mod motion;
 pub mod noise;
 pub mod tests;

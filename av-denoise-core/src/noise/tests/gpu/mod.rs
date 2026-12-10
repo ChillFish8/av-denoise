@@ -14,12 +14,16 @@ mod spectrum;
 mod stream;
 mod temporal;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
-pub(crate) use crate::gpu::parity::{assert_field_parity, assert_same_bits, assert_sum_parity};
+pub(crate) use crate::gpu::parity::{
+    assert_field_parity,
+    assert_same_bits,
+    assert_sum_parity,
+    cubecl_client,
+    read_cubecl,
+    read_cubecl_u32,
+};
 use crate::noise::gpu::FrameGeometry;
 
 /// Width and height of each noise parity case.
@@ -85,20 +89,4 @@ impl NoiseParityCase {
 pub(crate) fn device_align(client: &GpuClient) -> StorageAlign {
     let alignment = client.properties().storage_offset_alignment;
     StorageAlign::new(alignment)
-}
-
-pub(crate) fn cubecl_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
-}
-
-pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    f32::from_bytes(&bytes).to_vec()
-}
-
-pub(crate) fn read_cubecl_u32(client: &Client, handle: &Handle) -> Vec<u32> {
-    let handle = handle.clone();
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    u32::from_bytes(&bytes).to_vec()
 }

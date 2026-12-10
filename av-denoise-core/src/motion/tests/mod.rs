@@ -1,6 +1,8 @@
 mod block_match;
 mod blocked_equivalence;
 mod chroma_map;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu;
 mod luma_ring;
 mod merged;
 mod model_candidate;

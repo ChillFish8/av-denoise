@@ -178,6 +178,125 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     source_hash: 0x88df2ca7652e504d,
 };
 
+pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
+    name: "mc_block_means",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::means::mc_block_means",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_block_means.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_means_mc_block_means",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_block_means.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [256, 1, 1],
+    source_hash: 0x7da2550d3dca9672,
+};
+
+pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
+    name: "mc_box_rows",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pyramid::mc_box_rows",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_box_rows.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pyramid_mc_box_rows",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_box_rows.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [16, 16, 1],
+    source_hash: 0xad400b7f75e00ab5,
+};
+
+pub(crate) const MC_DOWNSCALE: KernelEntry = KernelEntry {
+    name: "mc_downscale",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pyramid::mc_downscale",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_downscale.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pyramid_mc_downscale",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_downscale.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [16, 16, 1],
+    source_hash: 0xfe06209cd74c9d88,
+};
+
+pub(crate) const MC_EXTRACT_LUMA: KernelEntry = KernelEntry {
+    name: "mc_extract_luma",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pyramid::mc_extract_luma",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_extract_luma.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pyramid_mc_extract_luma",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_extract_luma.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 4,
+    workgroup: [16, 16, 1],
+    source_hash: 0xdda88d1c02117138,
+};
+
+pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
+    name: "mc_high_pass_cols",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pyramid::mc_high_pass_cols",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_high_pass_cols.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pyramid_mc_high_pass_cols",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_high_pass_cols.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2],
+    push_bytes: 0,
+    workgroup: [16, 16, 1],
+    source_hash: 0x325ca9a026aa6859,
+};
+
+pub(crate) const MC_MODEL_IDENTITY: KernelEntry = KernelEntry {
+    name: "mc_model_identity",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::model::mc_model_identity",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_model_identity.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_model_mc_model_identity",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_model_identity.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0],
+    push_bytes: 4,
+    workgroup: [1, 1, 1],
+    source_hash: 0xc47ed3200a0f8461,
+};
+
+pub(crate) const MC_WARP: KernelEntry = KernelEntry {
+    name: "mc_warp",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::compensate::mc_warp",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_warp.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_compensate_mc_warp",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_warp.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5],
+    bindings: &[0, 1, 2],
+    push_bytes: 4,
+    workgroup: [16, 16, 1],
+    source_hash: 0x0070d1c7230ccbbe,
+};
+
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     name: "nlm_noise_partial",
     #[cfg(feature = "vulkan")]
@@ -920,6 +1039,13 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &HELPER_PROBE,
     &INGEST_F32,
     &INGEST_WORDS,
+    &MC_BLOCK_MEANS,
+    &MC_BOX_ROWS,
+    &MC_DOWNSCALE,
+    &MC_EXTRACT_LUMA,
+    &MC_HIGH_PASS_COLS,
+    &MC_MODEL_IDENTITY,
+    &MC_WARP,
     &NLM_NOISE_PARTIAL,
     &NLM_NOISE_REDUCE,
     &NLM_TEMPORAL_NOISE_STATS_C1,

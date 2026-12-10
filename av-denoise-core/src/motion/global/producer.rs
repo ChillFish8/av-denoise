@@ -21,22 +21,22 @@ use crate::nlmeans::ChannelMode;
 use crate::tune::gpu::bind;
 
 /// Frames the producer's pyramid holds, the newest and the one before it.
-const PYRAMID_SLOTS: u32 = 2;
+pub(crate) const PYRAMID_SLOTS: u32 = 2;
 
 /// How far either side, in luma pixels, the local mean each frame loses before matching reaches.
 ///
 /// A flickering lamp or a flare changes the brightness of whole regions between two frames, which
 /// swamps their SADs. Removing the local mean keeps the detail the match needs.
-const HIGH_PASS_RADIUS: u32 = 8;
+pub(crate) const HIGH_PASS_RADIUS: u32 = 8;
 
 /// The side of the square workgroup the high-pass kernels run.
-const HIGH_PASS_TILE: u32 = 16;
+pub(crate) const HIGH_PASS_TILE: u32 = 16;
 
 /// The side of each block the producer matches, in luma pixels.
-const BLKSIZE: u32 = 16;
+pub(crate) const PRODUCER_BLKSIZE: u32 = 16;
 
 /// The luma pixels between neighbouring blocks, so blocks overlap by half.
-const STEP: u32 = 8;
+pub(crate) const PRODUCER_STEP: u32 = 8;
 
 /// The search radius of the refit match, on each level.
 pub(super) const SEARCH_RADIUS: u32 = 4;
@@ -55,8 +55,8 @@ const ACQUISITION_COARSE_BLOCK_FACTOR: u32 = 2;
 /// The refit match's search over a `luma_width` by `luma_height` frame.
 fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     MotionCtx::new(
-        BLKSIZE,
-        STEP,
+        PRODUCER_BLKSIZE,
+        PRODUCER_STEP,
         SEARCH_RADIUS,
         REFIT_LEVELS,
         luma_width,
@@ -71,8 +71,8 @@ fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCt
 /// is found without a model to start from.
 fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     let ctx = MotionCtx::new(
-        BLKSIZE,
-        STEP,
+        PRODUCER_BLKSIZE,
+        PRODUCER_STEP,
         SEARCH_RADIUS,
         MAX_PYRAMID_LEVELS,
         luma_width,

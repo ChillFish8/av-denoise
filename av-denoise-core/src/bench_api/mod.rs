@@ -24,7 +24,7 @@ pub mod engine_kernels {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod gpu_io {
     pub use crate::engine::gpu_io::*;
-    pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions};
+    pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions, WORD_BYTES};
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -56,9 +56,6 @@ pub mod noise_gpu {
     /// The `f32` words of one ring slot's reading.
     pub const READING_WORDS: u32 = crate::noise::READING_WORDS;
 
-    /// The bytes of one `f32`, `u32` or `i32` word.
-    pub const WORD_BYTES: u64 = crate::noise::gpu::WORD_BYTES;
-
     /// The history slots a stream with `temporal_radius` keeps.
     pub fn history_capacity(temporal_radius: u32) -> u32 {
         crate::noise::history_capacity(temporal_radius)
@@ -78,6 +75,111 @@ pub mod noise_gpu {
     }
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod motion_gpu {
+    use crate::engine::align::StorageAlign;
+    use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+    use crate::motion::gpu::compensate::run_compensate;
+    use crate::motion::gpu::producer_kernels::run_block_means;
+    pub use crate::motion::gpu::producer_kernels::{
+        high_pass_into,
+        run_box_rows,
+        run_high_pass_cols,
+        run_model_identity,
+    };
+    use crate::motion::gpu::pyramid::{run_pyramid_build, run_pyramid_downscale};
+    use crate::motion::{MotionCtx, PRODUCER_BLKSIZE, pyramid_pixels_per_frame};
+
+    /// The search radius of every benched motion grid, which no benched kernel reads.
+    const SEARCH_RADIUS: u32 = 4;
+
+    /// A `width` by `height` block grid every `step` pixels with `levels` pyramid levels, laid out
+    /// on `client`'s storage alignment.
+    fn bench_ctx(client: &GpuClient, step: u32, levels: u32, width: u32, height: u32) -> MotionCtx {
+        let alignment = client.properties().storage_offset_alignment;
+        let align = StorageAlign::new(alignment);
+
+        MotionCtx::new(
+            PRODUCER_BLKSIZE,
+            step,
+            SEARCH_RADIUS,
+            levels,
+            width,
+            height,
+            align,
+        )
+    }
+
+    /// The `f32` words of a one-frame pyramid of `levels` levels on `client`.
+    pub fn pyramid_words(client: &GpuClient, width: u32, height: u32, levels: u32) -> usize {
+        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, levels, width, height);
+        pyramid_pixels_per_frame(width, height, levels, ctx.align)
+    }
+
+    /// Queues lane 0 of the one-frame ring `full_res` into the one-level, one-frame `pyramid`.
+    pub fn extract_luma(
+        client: &GpuClient,
+        full_res: &GpuBuffer,
+        pyramid: &GpuBuffer,
+        width: u32,
+        height: u32,
+        channels: u32,
+    ) -> Result<(), GpuError> {
+        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, 1, width, height);
+        run_pyramid_build(client, &ctx, width, height, 1, 0, full_res, pyramid, channels)
+    }
+
+    /// Queues level 1 of the two-level, one-frame `pyramid` from its level 0.
+    pub fn downscale(
+        client: &GpuClient,
+        pyramid: &GpuBuffer,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GpuError> {
+        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, 2, width, height);
+        run_pyramid_downscale(client, &ctx, width, height, 1, 0, pyramid)
+    }
+
+    /// Queues the warp of the one-frame ring `src` into `dst` by the block vectors of `mv_field`,
+    /// one per `step` pixels.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument mirrors one input of the CubeCL launch"
+    )]
+    pub fn warp(
+        client: &GpuClient,
+        src: &GpuBuffer,
+        dst: &GpuBuffer,
+        mv_field: &GpuBuffer,
+        width: u32,
+        height: u32,
+        channels: u32,
+        step: u32,
+    ) -> Result<(), GpuError> {
+        let ctx = bench_ctx(client, step, 1, width, height);
+        run_compensate(client, &ctx, channels, width, height, 1, 0, 0, src, dst, mv_field)
+    }
+
+    /// The `f32` words of a `sad` buffer whose third stride holds the means of a `step` grid.
+    pub fn means_sad_words(client: &GpuClient, width: u32, height: u32, step: u32) -> usize {
+        let ctx = bench_ctx(client, step, 1, width, height);
+        3 * ctx.conf_stride() as usize
+    }
+
+    /// Queues the 16x16 block means of `luma` every `step` pixels into the third stride of `sad`.
+    pub fn block_means(
+        client: &GpuClient,
+        luma: &GpuBuffer,
+        sad: &GpuBuffer,
+        width: u32,
+        height: u32,
+        step: u32,
+    ) -> Result<(), GpuError> {
+        let ctx = bench_ctx(client, step, 1, width, height);
+        run_block_means(client, &ctx, width, height, luma, sad)
+    }
+}
+
 pub mod harness {
     pub use crate::nl4d::harness::*;
 }
@@ -94,6 +196,15 @@ pub const MAX_GRID_1D: u32 = crate::engine::MAX_GRID_1D;
 
 pub mod motion {
     pub use crate::motion::*;
+
+    /// The pixels either side the producer's high-pass box reaches.
+    pub const HIGH_PASS_RADIUS: u32 = crate::motion::HIGH_PASS_RADIUS;
+
+    /// The side of each block the producer matches and averages.
+    pub const PRODUCER_BLKSIZE: u32 = crate::motion::PRODUCER_BLKSIZE;
+
+    /// The pixels between neighbouring producer blocks.
+    pub const PRODUCER_STEP: u32 = crate::motion::PRODUCER_STEP;
 }
 
 pub mod nl4d_kernels {

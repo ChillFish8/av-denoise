@@ -1,4 +1,5 @@
 mod io;
+mod motion;
 mod noise;
 
 use std::time::Duration;
@@ -99,6 +100,24 @@ pub fn compare<B>(
 /// Prints a row that could not be timed because its setup failed.
 pub fn print_setup_error(name: &str, error: GpuError) {
     println!("{GAP}{name:<NAME_WIDTH$}{GAP}rust-gpu setup error: {error}");
+}
+
+/// Compares `bench` with `launch`, or prints why `launch` could not be set up.
+pub fn compare_or_report<B>(
+    cubecl: &Client,
+    bench: &B,
+    gpu: &GpuClient,
+    launch: Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError>,
+) where
+    B: Benchmark + Sync,
+    B::Input: Send,
+{
+    let name = bench.name();
+
+    match launch {
+        Ok(launch) => compare(&name, cubecl, bench, gpu, launch),
+        Err(error) => print_setup_error(&name, error),
+    }
 }
 
 /// Runs both windows [WARMUPS] times, then [SAMPLES] times each, flipping which goes first.
@@ -278,4 +297,5 @@ pub fn run() {
 
     io::run_all(&cubecl, &gpu);
     noise::run_all(&cubecl, &gpu);
+    motion::run_all(&cubecl, &gpu);
 }

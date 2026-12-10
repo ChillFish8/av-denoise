@@ -1,3 +1,6 @@
+use cubecl::prelude::{Client, CubeElement};
+use cubecl::server::Handle;
+
 use crate::gpu::GpuApi;
 
 /// How far an f32 result on Metal may stray from the exact one, as Metal runs with fast math.
@@ -8,6 +11,23 @@ pub(crate) const METAL_CODE_TOLERANCE: f32 = 1.0;
 
 /// How far a sum on Metal may stray from the exact one, relative to the largest expected sum.
 const METAL_SUM_TOLERANCE: f32 = 1.0e-5;
+
+/// Opens the CubeCL client on the test device, with the shared test compilation cache.
+pub(crate) fn cubecl_client() -> Client {
+    crate::tests::compilation_cache::install_test_compilation_cache();
+    crate::testing::test_client()
+}
+
+pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
+    let bytes = client.read_one(handle).expect("read the cubecl buffer");
+    f32::from_bytes(&bytes).to_vec()
+}
+
+pub(crate) fn read_cubecl_u32(client: &Client, handle: &Handle) -> Vec<u32> {
+    let handle = handle.clone();
+    let bytes = client.read_one(handle).expect("read the cubecl buffer");
+    u32::from_bytes(&bytes).to_vec()
+}
 
 /// Whether kernels on `api` give bit-exact results, which holds on Vulkan only.
 pub(crate) fn is_bit_exact(api: GpuApi) -> bool {

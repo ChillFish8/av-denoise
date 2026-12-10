@@ -1,4 +1,4 @@
-use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError};
+use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
 use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement};
 use av_denoise_core::bench_api::noise_fold::{GpuWindowFold, HistoryWords};
@@ -11,7 +11,6 @@ use av_denoise_core::bench_api::noise_gpu::{
     READING_WORDS,
     ReadingViews,
     StatsSlots,
-    WORD_BYTES,
     history_capacity,
     partials_words,
     queue_block_accept,
@@ -42,7 +41,7 @@ use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{compare, print_setup_error};
+use super::compare_or_report;
 use crate::kernels::grain_autocov::GrainAutocovBench;
 use crate::kernels::noise_gpu::{
     ColourBench,
@@ -247,24 +246,6 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
         };
         let launch = window_fold_launch(gpu, &fold_bench);
         compare_or_report(cubecl, &fold_bench, gpu, launch);
-    }
-}
-
-/// Compares `bench` with `launch`, or prints why `launch` could not be set up.
-fn compare_or_report<B>(
-    cubecl: &Client,
-    bench: &B,
-    gpu: &GpuClient,
-    launch: Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError>,
-) where
-    B: Benchmark + Sync,
-    B::Input: Send,
-{
-    let name = bench.name();
-
-    match launch {
-        Ok(launch) => compare(&name, cubecl, bench, gpu, launch),
-        Err(error) => print_setup_error(&name, error),
     }
 }
 
