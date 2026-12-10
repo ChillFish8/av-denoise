@@ -1,3 +1,4 @@
+mod fine;
 mod search;
 
 use std::fs;
@@ -7,6 +8,8 @@ use anyhow::{Context, ensure};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+pub(crate) use self::fine::{FINE_RING_REACH, FINE_ROW_LAG};
+pub use self::fine::{FineData, FineFixture, FineRow};
 pub use self::search::{
     LevelSearchData,
     LevelSearchFixture,

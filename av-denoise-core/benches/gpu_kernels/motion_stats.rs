@@ -106,7 +106,7 @@ fn stats_guides(gpu: &GpuClient) -> Result<StatsGuides, GpuError> {
 fn guide_of(gpu: &GpuClient, plane: &[f32]) -> Result<Vec<f32>, GpuError> {
     let level3 = pass_level_count() - 1;
     let builder = pass_guide(gpu, level3)?;
-    let source = gpu.upload_read_only(plane)?;
+    let source = gpu.upload(plane)?;
     let plane_bytes = u64::from(WIDTH * HEIGHT) * WORD_BYTES;
     let scratch = gpu.alloc(plane_bytes)?;
     let guide = gpu.alloc(plane_bytes)?;

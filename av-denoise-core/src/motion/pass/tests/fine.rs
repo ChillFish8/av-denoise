@@ -19,21 +19,60 @@ use crate::motion::pass::stats::{
 };
 use crate::testing::test_client;
 
-/// The ring slice the tests write, away from the first so slice offsets matter.
-const CENTRE_SLOT: u32 = 1;
-const LAG: i32 = -1;
-const RING_DEPTH: u32 = 3;
+/// The centre slot the tests write, away from the first so slice offsets matter.
+pub(super) const CENTRE_SLOT: u32 = 1;
+
+/// The lag the tests write, away from the first slice so slice offsets matter.
+pub(super) const LAG: i32 = -1;
+
+/// The centre slots of the tests' rings.
+pub(super) const RING_DEPTH: u32 = 3;
+
+/// The frames the tests' rings reach either side of a centre.
+pub(super) const RING_REACH: u32 = 2;
+
+/// The pair stats word holding the level-3 grain variance `v`.
+pub(super) const LEVEL3_V_WORD: usize = 2;
+
+/// The pair stats word holding the level-3 grain area.
+pub(super) const LEVEL3_AREA_WORD: usize = 3;
+
+/// A frame pair and the level-3 field the fine level starts from.
+pub(super) struct FineCase<'a> {
+    /// The centre frame.
+    pub centre: &'a Plane,
+    /// The neighbour frame.
+    pub neighbour: &'a Plane,
+    /// The camera model, which the levels read as the model after [JUNK_CAMERA].
+    pub camera: &'a Affine,
+    /// The level-3 field, or `None` to search the levels for one.
+    pub parent: Option<&'a VectorField>,
+}
+
+/// Runs the pass up to the fine level of a frame pair on the GPU, writing one ring slice.
+///
+/// Without a parent the levels search the pair, seeded by the camera. The grain stats come from
+/// the quick estimate and the level-3 measurement.
+pub(super) type FineRunner = fn(&FineCase) -> FineRun;
 
 /// The fine level's results for one pair, and the inputs it read.
-struct FineRun {
-    centre: Plane,
-    neighbour: Plane,
-    parent: VectorField,
-    v: f32,
-    area: f32,
-    field: VectorField,
-    costs: Vec<f32>,
-    offsets: Vec<[f32; 2]>,
+pub(super) struct FineRun {
+    /// The centre frame's blur 1.0 guide.
+    pub centre: Plane,
+    /// The neighbour frame's blur 1.0 guide.
+    pub neighbour: Plane,
+    /// The level-3 field the fine level started from.
+    pub parent: VectorField,
+    /// The pair's level-3 grain variance.
+    pub v: f32,
+    /// The pair's level-3 grain area.
+    pub area: f32,
+    /// The fine field.
+    pub field: VectorField,
+    /// Each fine block's match cost.
+    pub costs: Vec<f32>,
+    /// Each fine block's sub-pixel offset.
+    pub offsets: Vec<[f32; 2]>,
 }
 
 impl FineRun {
@@ -47,50 +86,46 @@ impl FineRun {
 }
 
 /// The words of one ring slice, starting `offset` bytes in.
-fn slice_words<T: Copy>(words: &[T], offset: usize, count: usize) -> Vec<T> {
+pub(super) fn slice_words<T: Copy>(words: &[T], offset: usize, count: usize) -> Vec<T> {
     let start = offset / size_of::<T>();
 
     words[start..start + count].to_vec()
 }
 
-/// Runs the pass up to the fine level on the GPU, writing one ring slice.
+/// Runs the pass up to the fine level on CubeCL, writing one ring slice.
 ///
-/// Without `parent` the three levels search the pair, seeded by `camera`. With it, `parent` is the
-/// level-3 field. `camera` is the second model of the uploaded buffer, after [JUNK_CAMERA].
-fn run_pass(
-    client: &Client,
-    centre: &Plane,
-    neighbour: &Plane,
-    camera: &Affine,
-    parent: Option<&VectorField>,
-) -> FineRun {
+/// Without a parent levels 1 to 3 search the pair, seeded by the camera.
+fn fine_on_cubecl(case: &FineCase) -> FineRun {
+    let client = test_client();
+    let centre = case.centre;
+    let neighbour = case.neighbour;
     let width = centre.width;
     let height = centre.height;
     let params = PassParams::default();
     let fine_grid = PassGrid::for_level(width, height, &FINE);
     let level3_grid = PassGrid::for_level(width, height, &LEVEL3);
-    let ring = PassRing::new(client, fine_grid, 2, RING_DEPTH);
+    let ring = PassRing::new(&client, fine_grid, RING_REACH, RING_DEPTH);
     let stats_offset = ring.stats_offset(CENTRE_SLOT, LAG);
     let stats = ring.stats.clone().offset_start(stats_offset as u64);
 
-    let centre_plane = upload(client, &centre.samples);
-    let neighbour_plane = upload(client, &neighbour.samples);
+    let centre_plane = upload(&client, &centre.samples);
+    let neighbour_plane = upload(&client, &neighbour.samples);
     let mut models = JUNK_CAMERA.to_vec();
-    models.extend_from_slice(camera);
-    let camera_handle = upload(client, &models);
+    models.extend_from_slice(case.camera);
+    let camera_handle = upload(&client, &models);
 
     let mut guides: Vec<(Handle, Handle)> = Vec::new();
     let mut fine_planes: Option<(Plane, Plane)> = None;
     for level in &LEVELS {
-        let (centre_guide, centre_samples) = gpu_guide(client, &centre_plane, width, height, level);
-        let (neighbour_guide, neighbour_samples) = gpu_guide(client, &neighbour_plane, width, height, level);
+        let (centre_guide, centre_samples) = gpu_guide(&client, &centre_plane, width, height, level);
+        let (neighbour_guide, neighbour_samples) = gpu_guide(&client, &neighbour_plane, width, height, level);
         guides.push((centre_guide, neighbour_guide));
         fine_planes = Some((centre_samples, neighbour_samples));
     }
 
     let (fine_centre, fine_neighbour) = fine_planes.expect("three levels built guides");
     let (centre_guide, neighbour_guide) = guides.last().expect("three levels built guides");
-    let scratch = StatsScratch::new(client, width, height);
+    let scratch = StatsScratch::new(&client, width, height);
     let quick = QuickInputs {
         centre: centre_guide,
         neighbour: neighbour_guide,
@@ -100,15 +135,15 @@ fn run_pass(
         height,
         quantile: params.guide_quantile,
     };
-    run_quick_noise(client, &quick, &scratch, &stats).expect("quick noise failed");
+    run_quick_noise(&client, &quick, &scratch, &stats).expect("quick noise failed");
 
-    let parent_handle = match parent {
+    let parent_handle = match case.parent {
         Some(field) => {
             let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
             let bytes = i32::as_bytes(&words);
             client.create_from_slice(bytes)
         },
-        None => search_levels(client, &guides, &camera_handle, &stats, width, height),
+        None => search_levels(&client, &guides, &camera_handle, &stats, width, height),
     };
 
     let level3 = Level3Inputs {
@@ -118,7 +153,7 @@ fn run_pass(
         width,
         height,
     };
-    run_level3_stats(client, &level3, &scratch, &stats).expect("level-3 stats failed");
+    run_level3_stats(&client, &level3, &scratch, &stats).expect("level-3 stats failed");
 
     let inputs = FineInputs {
         parent: &parent_handle,
@@ -128,21 +163,21 @@ fn run_pass(
         height,
         params,
     };
-    run_fine(client, &inputs, &ring, CENTRE_SLOT, LAG).expect("fine level failed");
+    run_fine(&client, &inputs, &ring, CENTRE_SLOT, LAG).expect("fine level failed");
 
     let blocks = fine_grid.blocks() as usize;
-    let parent_words = read_i32(client, &parent_handle);
+    let parent_words = read_i32(&client, &parent_handle);
     let parent_field = VectorField::from_words(level3_grid.blocks_x, level3_grid.blocks_y, &parent_words);
-    let stats_words = read_f32(client, &ring.stats);
+    let stats_words = read_f32(&client, &ring.stats);
     let pair_stats = slice_words(&stats_words, stats_offset, PAIR_STATS_WORDS as usize);
-    let vector_words = read_i32(client, &ring.vectors);
+    let vector_words = read_i32(&client, &ring.vectors);
     let vector_offset = ring.vector_offset(CENTRE_SLOT, LAG);
     let field_words = slice_words(&vector_words, vector_offset, blocks * 2);
     let field = VectorField::from_words(fine_grid.blocks_x, fine_grid.blocks_y, &field_words);
-    let cost_words = read_f32(client, &ring.costs);
+    let cost_words = read_f32(&client, &ring.costs);
     let cost_offset = ring.cost_offset(CENTRE_SLOT, LAG);
     let costs = slice_words(&cost_words, cost_offset, blocks);
-    let offset_words = read_f32(client, &ring.offsets);
+    let offset_words = read_f32(&client, &ring.offsets);
     let offset_offset = ring.offset_offset(CENTRE_SLOT, LAG);
     let offset_pairs = slice_words(&offset_words, offset_offset, blocks * 2);
     let (pairs, _) = offset_pairs.as_chunks::<2>();
@@ -152,8 +187,8 @@ fn run_pass(
         centre: fine_centre,
         neighbour: fine_neighbour,
         parent: parent_field,
-        v: pair_stats[2],
-        area: pair_stats[3],
+        v: pair_stats[LEVEL3_V_WORD],
+        area: pair_stats[LEVEL3_AREA_WORD],
         field,
         costs,
         offsets,
@@ -243,9 +278,7 @@ fn median(values: &mut [f32]) -> f32 {
     values[values.len() / 2]
 }
 
-#[test]
-fn recalculation_keeps_good_inherited_vectors() {
-    let client = test_client();
+pub(super) fn check_recalculation_keeps_good_inherited_vectors(runner: FineRunner) {
     let (width, height) = (256, 192);
     let pan = [3, -2];
     let params = PassParams::default();
@@ -255,8 +288,14 @@ fn recalculation_keeps_good_inherited_vectors() {
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let camera = translation(pan[0] as f32, pan[1] as f32);
+    let case = FineCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &camera,
+        parent: None,
+    };
 
-    let run = run_pass(&client, &centre, &neighbour, &camera, None);
+    let run = runner(&case);
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let interior = interior_blocks(&grid, pan, 16);
@@ -284,6 +323,11 @@ fn recalculation_keeps_good_inherited_vectors() {
         "{searched} of {} interior blocks searched",
         interior.len()
     );
+}
+
+#[test]
+fn recalculation_keeps_good_inherited_vectors() {
+    check_recalculation_keeps_good_inherited_vectors(fine_on_cubecl);
 }
 
 /// The spread of the disc's texture, 25 code values in 8 bits.
@@ -392,9 +436,7 @@ fn field_over_disc(
     }
 }
 
-#[test]
-fn recalculation_fixes_a_small_moving_object() {
-    let client = test_client();
+pub(super) fn check_recalculation_fixes_a_small_moving_object(runner: FineRunner) {
     let (width, height) = (256, 192);
     let motion = [3, 0];
     let radius = 6.0;
@@ -406,8 +448,14 @@ fn recalculation_fixes_a_small_moving_object() {
     let neighbour = add(&plate_neighbour, &neighbour_grain);
     let camera = translation(0.0, 0.0);
     let parent = field_over_disc(width, height, disc_centre, radius, [2, 0]);
+    let case = FineCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &camera,
+        parent: Some(&parent),
+    };
 
-    let run = run_pass(&client, &centre, &neighbour, &camera, Some(&parent));
+    let run = runner(&case);
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let params = PassParams::default();
@@ -435,15 +483,18 @@ fn recalculation_fixes_a_small_moving_object() {
     assert!(inside > 0, "no fine block lies inside the disc");
 }
 
+#[test]
+fn recalculation_fixes_a_small_moving_object() {
+    check_recalculation_fixes_a_small_moving_object(fine_on_cubecl);
+}
+
 /// The fractional pan the sub-pixel test recovers.
 const FRACTIONAL_PAN: [f32; 2] = [2.4, -1.3];
 
 /// The whole-pixel motion that reaches past [FRACTIONAL_PAN] on both axes.
 const FRACTIONAL_PAN_REACH: [i32; 2] = [FRACTIONAL_PAN[0].ceil() as i32, FRACTIONAL_PAN[1].floor() as i32];
 
-#[test]
-fn subpixel_offset_recovers_a_fractional_pan() {
-    let client = test_client();
+pub(super) fn check_subpixel_offset_recovers_a_fractional_pan(runner: FineRunner) {
     let (width, height) = (256, 192);
     let truth = FRACTIONAL_PAN;
     let shifts = [(0.0, 0.0), (f64::from(truth[0]), f64::from(truth[1]))];
@@ -454,8 +505,14 @@ fn subpixel_offset_recovers_a_fractional_pan() {
     let centre = add(&plates[0], &centre_grain);
     let neighbour = add(&plates[1], &neighbour_grain);
     let camera = translation(truth[0], truth[1]);
+    let case = FineCase {
+        centre: &centre,
+        neighbour: &neighbour,
+        camera: &camera,
+        parent: None,
+    };
 
-    let run = run_pass(&client, &centre, &neighbour, &camera, None);
+    let run = runner(&case);
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let interior = interior_blocks(&grid, FRACTIONAL_PAN_REACH, 32);
@@ -480,8 +537,11 @@ fn subpixel_offset_recovers_a_fractional_pan() {
 }
 
 #[test]
-fn fine_matches_host_reference() {
-    let client = test_client();
+fn subpixel_offset_recovers_a_fractional_pan() {
+    check_subpixel_offset_recovers_a_fractional_pan(fine_on_cubecl);
+}
+
+pub(super) fn check_fine_matches_host_reference(runner: FineRunner) {
     let params = PassParams::default();
     let camera: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
 
@@ -493,8 +553,14 @@ fn fine_matches_host_reference() {
         let centre = add(&plates[0], &centre_grain);
         let neighbour = add(&plates[1], &neighbour_grain);
         let parent = jittered_field(width, height, [3, -2], 113);
+        let case = FineCase {
+            centre: &centre,
+            neighbour: &neighbour,
+            camera: &camera,
+            parent: Some(&parent),
+        };
 
-        let run = run_pass(&client, &centre, &neighbour, &camera, Some(&parent));
+        let run = runner(&case);
 
         let size = format!("{width}x{height}");
         let host = host_recalculate(&run.centre, &run.neighbour, &parent, run.v, run.area, &params);
@@ -523,4 +589,9 @@ fn fine_matches_host_reference() {
     }
 
     assert!(searched > 0, "the recalculation searched no block");
+}
+
+#[test]
+fn fine_matches_host_reference() {
+    check_fine_matches_host_reference(fine_on_cubecl);
 }

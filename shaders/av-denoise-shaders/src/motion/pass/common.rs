@@ -27,6 +27,9 @@ pub(super) const UNSEARCHED_COST: f32 = 1.0e30;
 /// The candidate index every unit's search starts from, after every candidate.
 pub(super) const UNSEARCHED_INDEX: u32 = u32::MAX;
 
+/// The SSD a block writes when no candidate has a comparable cost, such as on NaN input.
+pub(super) const NO_MATCH_COST: f32 = f32::MAX;
+
 /// The floor on a block's expected grain energy, so a zero noise reading never divides by zero.
 const MIN_NOISE_ENERGY: f32 = 1.0e-12;
 

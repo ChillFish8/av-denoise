@@ -1,5 +1,6 @@
 mod io;
 mod motion;
+mod motion_fine;
 mod motion_match;
 mod motion_pass;
 mod motion_search;
@@ -306,4 +307,5 @@ pub fn run() {
     motion_pass::run_all(&cubecl, &gpu);
     motion_stats::run_all(&cubecl, &gpu);
     motion_search::run_all(&cubecl, &gpu);
+    motion_fine::run_all(&cubecl, &gpu);
 }

@@ -5,9 +5,16 @@ pub mod gather;
 pub mod guide;
 pub mod plane;
 mod quantile;
+pub mod recalc;
 pub mod search;
 pub mod seed;
 pub mod stats;
+pub mod subpixel;
+pub mod unrelated;
+
+/// The least `v` a block's recalculation threshold or confidence reads, one code value in 8 bits
+/// squared.
+const V_FLOOR: f32 = (1.0 / 255.0) * (1.0 / 255.0);
 
 /// The pair stats word holding `quick_v`.
 const STATS_QUICK_V: u32 = 0;

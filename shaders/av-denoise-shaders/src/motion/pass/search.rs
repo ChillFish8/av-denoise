@@ -3,6 +3,7 @@ use spirv_std::spirv;
 
 use super::common::{
     LevelVector,
+    NO_MATCH_COST,
     PenaltyInputs,
     SEARCH_UNITS,
     WindowSearch,
@@ -17,9 +18,6 @@ use super::common::{
 use super::{STATS_QUICK_AREA, STATS_QUICK_V};
 use crate::helpers::{read_unchecked, sync_cube, unroll, write_unchecked};
 use crate::sized::sized_entries;
-
-/// The SSD a block writes when no candidate has a comparable cost, such as on NaN input.
-const NO_MATCH_COST: f32 = f32::MAX;
 
 /// The share of `quick_v` the coarse guide's grain keeps after its blur and 4x4 average.
 const COARSE_V_SHARE: f32 = 0.2;

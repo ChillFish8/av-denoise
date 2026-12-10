@@ -3,7 +3,7 @@ use cubecl::server::Handle;
 
 use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain};
 use super::levels::{gpu_guide, read_f32, read_i32, upload};
-use super::reference::{VectorField, host_unrelated_energy};
+use super::reference::{Plane, VectorField, host_unrelated_energy};
 use super::run_reference::{HostCuts, HostSteps, host_cut_flags, host_extrapolated_seeds};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::kernels::{
@@ -636,29 +636,34 @@ fn pooled_lags_take_the_pooled_quick_stats() {
     check_pooled_lags_take_the_pooled_quick_stats(pool_quick_on_cubecl);
 }
 
-#[test]
-fn unrelated_energy_matches_host() {
-    let client = test_client();
-    let (width, height) = (200, 136);
-    let level = &LEVELS[0];
-    let plates = fbm_frames(width, height, &[(0, 0), (900, -600)]);
-    let frames: Vec<_> = plates
-        .iter()
-        .enumerate()
-        .map(|(index, plate)| {
-            let frame_grain = grain(width, height, GRAIN_SIGMA, 0.0, 800 + index as u32);
-            add(plate, &frame_grain)
-        })
-        .collect();
+/// A frame pair's level-1 guides and the unrelated energies of one field over them.
+pub(super) struct UnrelatedRun {
+    /// The centre frame's level-1 guide.
+    pub centre: Plane,
+    /// The neighbour frame's level-1 guide.
+    pub neighbour: Plane,
+    /// Each block's unrelated energy.
+    pub energies: Vec<f32>,
+    /// The least unrelated energy over each block's parts.
+    pub part_energies: Vec<f32>,
+}
 
-    let centre_plane = upload(&client, &frames[0].samples);
-    let neighbour_plane = upload(&client, &frames[1].samples);
+/// Builds the level-1 guides of a frame pair on the GPU and measures the unrelated energy of a
+/// level-1 field over them.
+pub(super) type UnrelatedRunner = fn(&Plane, &Plane, &VectorField) -> UnrelatedRun;
+
+fn unrelated_on_cubecl(centre_frame: &Plane, neighbour_frame: &Plane, field: &VectorField) -> UnrelatedRun {
+    let client = test_client();
+    let width = centre_frame.width;
+    let height = centre_frame.height;
+    let level = &LEVELS[0];
+    let centre_plane = upload(&client, &centre_frame.samples);
+    let neighbour_plane = upload(&client, &neighbour_frame.samples);
     let (centre, centre_guide) = gpu_guide(&client, &centre_plane, width, height, level);
     let (neighbour, neighbour_guide) = gpu_guide(&client, &neighbour_plane, width, height, level);
 
     let grid = PassGrid::for_level(width, height, level);
-    let field = varied_field(&grid, 3);
-    let vectors = upload_field(&client, &field);
+    let vectors = upload_field(&client, field);
     let energies = client.empty(grid.blocks() as usize * size_of::<f32>());
     let part_energies = client.empty(grid.blocks() as usize * size_of::<f32>());
     let inputs = UnrelatedInputs {
@@ -674,11 +679,39 @@ fn unrelated_energy_matches_host() {
     };
     run_unrelated_energy(&client, &inputs, level, &outputs);
 
-    let gpu_energies = read_f32(&client, &energies);
-    let gpu_parts = read_f32(&client, &part_energies);
-    let host = host_unrelated_energy(&centre_guide, &neighbour_guide, &field, level);
-    assert_close(&gpu_energies, &host.energies, "energy");
-    assert_close(&gpu_parts, &host.part_energies, "part energy");
+    UnrelatedRun {
+        centre: centre_guide,
+        neighbour: neighbour_guide,
+        energies: read_f32(&client, &energies),
+        part_energies: read_f32(&client, &part_energies),
+    }
+}
+
+pub(super) fn check_unrelated_energy_matches_host(runner: UnrelatedRunner) {
+    let (width, height) = (200, 136);
+    let level = &LEVELS[0];
+    let plates = fbm_frames(width, height, &[(0, 0), (900, -600)]);
+    let frames: Vec<_> = plates
+        .iter()
+        .enumerate()
+        .map(|(index, plate)| {
+            let frame_grain = grain(width, height, GRAIN_SIGMA, 0.0, 800 + index as u32);
+            add(plate, &frame_grain)
+        })
+        .collect();
+    let grid = PassGrid::for_level(width, height, level);
+    let field = varied_field(&grid, 3);
+
+    let run = runner(&frames[0], &frames[1], &field);
+
+    let host = host_unrelated_energy(&run.centre, &run.neighbour, &field, level);
+    assert_close(&run.energies, &host.energies, "energy");
+    assert_close(&run.part_energies, &host.part_energies, "part energy");
+}
+
+#[test]
+fn unrelated_energy_matches_host() {
+    check_unrelated_energy_matches_host(unrelated_on_cubecl);
 }
 
 fn assert_close(gpu: &[f32], host: &[f32], what: &str) {

@@ -203,13 +203,13 @@ fn match_launch(
     neighbours: u32,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let pyramid_words = pyramid_values(geometry.pyramid_words);
-    let pyramid = gpu.upload_read_only(&pyramid_words)?;
+    let pyramid = gpu.upload(&pyramid_words)?;
     let table = neighbour_table(neighbours);
     let neighbour_slots = gpu.upload_read_only(&table)?;
     let zeros = vec![0i32; geometry.mv_words];
     let mv_field = gpu.upload(&zeros)?;
     let pans = pan_predictions(neighbours);
-    let predictions = gpu.upload_read_only(&pans)?;
+    let predictions = gpu.upload(&pans)?;
     let sad_values = vec![0.0f32; geometry.sad_words];
     let sad = gpu.upload(&sad_values)?;
 

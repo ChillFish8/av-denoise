@@ -1,9 +1,18 @@
-use super::motion_pass::{LevelSearchData, LevelSearchRow, PassStatsKind};
+use super::motion_pass::{
+    FINE_RING_REACH,
+    FINE_ROW_LAG,
+    FineData,
+    FineRow,
+    LevelSearchData,
+    LevelSearchRow,
+    PassStatsKind,
+};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::clear::clear_slice;
+use crate::motion::gpu::pass::fine::{GpuFineInputs, run_recalculate, run_subpixel};
 use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
 pub use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
 pub use crate::motion::gpu::pass::plane::run_frame_plane;
@@ -23,6 +32,7 @@ use crate::motion::gpu::pass::stats::{
     run_level3_stats,
     run_quick_noise,
 };
+use crate::motion::gpu::pass::unrelated::{GpuUnrelatedInputs, GpuUnrelatedOutputs, run_unrelated_energy};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
@@ -276,10 +286,10 @@ impl BenchStats {
         let stats_words = [0.0_f32; PAIR_STATS_WORDS as usize];
 
         Ok(Self {
-            centre: client.upload_read_only(centre)?,
-            neighbour: client.upload_read_only(neighbour)?,
-            camera: client.upload_read_only(&camera_words)?,
-            vectors: client.upload_read_only(&vector_words)?,
+            centre: client.upload(centre)?,
+            neighbour: client.upload(neighbour)?,
+            camera: client.upload(&camera_words)?,
+            vectors: client.upload(&vector_words)?,
             scratch: GpuStatsScratch::new(client, width, height, cube_threads)?,
             stats: client.upload(&stats_words)?,
             width,
@@ -407,12 +417,12 @@ impl BenchLevelSearch {
             row: data.row,
             width: data.width,
             height: data.height,
-            centre: client.upload_read_only(&data.centre)?,
-            neighbour: client.upload_read_only(&data.neighbour)?,
-            parent: client.upload_read_only(&data.parent)?,
-            seeds: client.upload_read_only(&data.seeds)?,
-            camera: client.upload_read_only(&data.camera)?,
-            stats: client.upload_read_only(&data.stats)?,
+            centre: client.upload(&data.centre)?,
+            neighbour: client.upload(&data.neighbour)?,
+            parent: client.upload(&data.parent)?,
+            seeds: client.upload(&data.seeds)?,
+            camera: client.upload(&data.camera)?,
+            stats: client.upload(&data.stats)?,
             vectors: client.alloc(blocks * 2 * WORD_BYTES)?,
             costs: client.alloc(blocks * WORD_BYTES)?,
         })
@@ -450,5 +460,109 @@ impl BenchLevelSearch {
         let level = self.row.level();
 
         run_level_search(client, &level, &inputs, &outputs)
+    }
+}
+
+/// One fine bench row's buffers on rust-gpu.
+pub struct BenchFine {
+    /// The entry the row times.
+    row: FineRow,
+    /// The guide's width in pixels.
+    width: u32,
+    /// The guide's height in pixels.
+    height: u32,
+    /// The centre frame's guide.
+    centre: GpuBuffer,
+    /// The neighbour frame's guide.
+    neighbour: GpuBuffer,
+    /// The level-3 field.
+    parent: GpuBuffer,
+    /// The level-1 field the unrelated energy reads.
+    level_vectors: GpuBuffer,
+    /// One `f32` per level-1 block.
+    energies: GpuBuffer,
+    /// One `f32` per level-1 block.
+    part_energies: GpuBuffer,
+    /// Each fine block's whole-pixel vector, two `i32` words per block.
+    ring_vectors: GpuBuffer,
+    /// Each fine block's sub-pixel offset, laid out as the vectors.
+    ring_offsets: GpuBuffer,
+    /// Each fine block's match cost.
+    ring_costs: GpuBuffer,
+    /// The pair stats of each lag.
+    ring_stats: GpuBuffer,
+    /// Where each lag sits in the ring.
+    layout: RingLayout,
+}
+
+impl BenchFine {
+    /// Uploads `data` and allocates the row's outputs.
+    pub fn new(client: &GpuClient, data: &FineData) -> Result<Self, GpuError> {
+        let fine_grid = PassGrid::for_level(data.width, data.height, &FINE);
+        let level_grid = PassGrid::for_level(data.width, data.height, &LEVELS[0]);
+        let level_bytes = level_grid.blocks() * WORD_BYTES;
+        let align = client_align(client);
+        let layout = RingLayout::new(&fine_grid, FINE_RING_REACH, 1, align);
+        let ring_words = data.ring_words(&layout);
+        let vector_bytes = layout.vector_bytes();
+        let cost_bytes = layout.cost_bytes();
+
+        Ok(Self {
+            row: data.row,
+            width: data.width,
+            height: data.height,
+            centre: client.upload(&data.centre)?,
+            neighbour: client.upload(&data.neighbour)?,
+            parent: client.upload(&data.parent)?,
+            level_vectors: client.upload(&data.vectors)?,
+            energies: client.alloc(level_bytes)?,
+            part_energies: client.alloc(level_bytes)?,
+            ring_vectors: client.upload(&ring_words.vectors)?,
+            ring_offsets: client.alloc(vector_bytes)?,
+            ring_costs: client.alloc(cost_bytes)?,
+            ring_stats: client.upload(&ring_words.stats)?,
+            layout,
+        })
+    }
+
+    /// Queues the row's kernel once.
+    pub fn run(&self, client: &GpuClient) -> Result<(), GpuError> {
+        let fine = GpuFineInputs {
+            parent: &self.parent,
+            centre: &self.centre,
+            neighbour: &self.neighbour,
+            width: self.width,
+            height: self.height,
+            params: PassParams::default(),
+        };
+        let ring = PassRingBuffers {
+            vectors: &self.ring_vectors,
+            offsets: &self.ring_offsets,
+            costs: &self.ring_costs,
+            stats: &self.ring_stats,
+            layout: &self.layout,
+        };
+
+        match self.row {
+            FineRow::Recalculate => run_recalculate(client, &fine, &ring, 0, FINE_ROW_LAG),
+            FineRow::Subpixel => run_subpixel(client, &fine, &ring, 0, FINE_ROW_LAG),
+            FineRow::Unrelated => self.run_unrelated(client),
+        }
+    }
+
+    fn run_unrelated(&self, client: &GpuClient) -> Result<(), GpuError> {
+        let inputs = GpuUnrelatedInputs {
+            vectors: &self.level_vectors,
+            centre: &self.centre,
+            neighbour: &self.neighbour,
+            width: self.width,
+            height: self.height,
+        };
+        let outputs = GpuUnrelatedOutputs {
+            energies: self.energies.whole(),
+            part_energies: self.part_energies.whole(),
+        };
+
+        run_unrelated_energy(client, &inputs, &LEVELS[0], &outputs)
     }
 }

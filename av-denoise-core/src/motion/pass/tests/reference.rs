@@ -674,7 +674,7 @@ fn bilinear(plane: &Plane, whole: (i32, i32), fraction: (f32, f32)) -> f32 {
 }
 
 /// Whether any of a block's eight neighbours differs from its vector by at least `edge_px` (L1).
-fn is_motion_edge(field: &VectorField, block_x: i32, block_y: i32, edge_px: u32) -> bool {
+pub(crate) fn is_motion_edge(field: &VectorField, block_x: i32, block_y: i32, edge_px: u32) -> bool {
     let own = field.at(block_x, block_y);
 
     let mut largest = 0u32;

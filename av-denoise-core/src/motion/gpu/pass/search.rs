@@ -21,7 +21,7 @@ const SEARCH_SLOTS: u32 = 8;
 /// It reaches the shader as a push constant, so the compiler keeps the row loop and its exit stays
 /// one scalar compare. It is always 0, since a value within the block size less one of `u32::MAX`
 /// stops each SSD after one row.
-const SSD_LOOP_BASE: u32 = 0;
+pub(super) const SSD_LOOP_BASE: u32 = 0;
 
 /// Where one level's search starts, as the entries see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

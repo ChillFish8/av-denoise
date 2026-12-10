@@ -14,18 +14,18 @@ use crate::kernels::pass_search::{PAN, grained_plane};
 use crate::kernels::{HEIGHT, WIDTH, block_sync};
 
 /// The pan between the frames, which the camera and every field hold.
-const PAN_VECTOR: [i32; 2] = [PAN as i32, 0];
+pub(super) const PAN_VECTOR: [i32; 2] = [PAN as i32, 0];
 
 /// One guide pair, centre then neighbour, read back.
-struct GuidePair {
+pub(super) struct GuidePair {
     /// The guide's width in pixels.
-    width: u32,
+    pub(super) width: u32,
     /// The guide's height in pixels.
-    height: u32,
+    pub(super) height: u32,
     /// The centre frame's guide.
-    centre: Vec<f32>,
+    pub(super) centre: Vec<f32>,
     /// The neighbour frame's guide, panned by [PAN].
-    neighbour: Vec<f32>,
+    pub(super) neighbour: Vec<f32>,
 }
 
 pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
@@ -69,8 +69,8 @@ struct SearchGuides {
 fn search_guides(gpu: &GpuClient) -> Result<SearchGuides, GpuError> {
     let centre_plane = grained_plane(0, 1);
     let neighbour_plane = grained_plane(PAN, 2);
-    let centre_source = gpu.upload_read_only(&centre_plane)?;
-    let neighbour_source = gpu.upload_read_only(&neighbour_plane)?;
+    let centre_source = gpu.upload(&centre_plane)?;
+    let neighbour_source = gpu.upload(&neighbour_plane)?;
 
     let mut levels = Vec::with_capacity(pass_level_count());
     for level_index in 0..pass_level_count() {
@@ -84,7 +84,7 @@ fn search_guides(gpu: &GpuClient) -> Result<SearchGuides, GpuError> {
 }
 
 /// The guides of motion pass level `level_index` of a 1080p frame pair, read back.
-fn guide_pair(
+pub(super) fn guide_pair(
     gpu: &GpuClient,
     centre_source: &GpuBuffer,
     neighbour_source: &GpuBuffer,
@@ -114,8 +114,8 @@ fn guide_pair(
 fn coarse_pair(gpu: &GpuClient, first: &GuidePair) -> Result<GuidePair, GpuError> {
     let (width, height) = LevelSearchRow::Coarse.guide_dims(WIDTH, HEIGHT);
     let coarse_bytes = u64::from(width * height) * WORD_BYTES;
-    let first_centre = gpu.upload_read_only(&first.centre)?;
-    let first_neighbour = gpu.upload_read_only(&first.neighbour)?;
+    let first_centre = gpu.upload(&first.centre)?;
+    let first_neighbour = gpu.upload(&first.neighbour)?;
     let coarse_centre = gpu.alloc(coarse_bytes)?;
     let coarse_neighbour = gpu.alloc(coarse_bytes)?;
 

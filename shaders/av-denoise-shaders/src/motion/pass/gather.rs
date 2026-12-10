@@ -1,7 +1,7 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{STATS_AREA, STATS_V};
+use super::{STATS_AREA, STATS_V, V_FLOOR};
 use crate::helpers::{ffma, fmax, fsqrt, read_unchecked, write_unchecked};
 use crate::noise::STATS_CUT;
 
@@ -13,9 +13,6 @@ const FINE_PIXELS: f32 = 64.0;
 
 /// The pixels the grain spread of one block's match is taken over.
 const SPREAD_PIXELS: f32 = 8.0 * FINE_PIXELS;
-
-/// The least `v` a block's confidence reads, one code value in 8 bits squared.
-const V_FLOOR: f32 = (1.0 / 255.0) * (1.0 / 255.0);
 
 /// Push constants for [pass_gather_lags].
 #[repr(C)]
