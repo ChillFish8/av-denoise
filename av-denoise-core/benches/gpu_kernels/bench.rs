@@ -7,6 +7,7 @@ mod motion_fine;
 mod motion_fit;
 mod motion_match;
 mod motion_pass;
+mod motion_producer;
 mod motion_search;
 mod motion_stats;
 mod noise;
@@ -316,4 +317,5 @@ pub fn run() {
     copy::run_all(&cubecl, &gpu);
     motion_fit::run_all(&cubecl, &gpu);
     collab::run_all(&cubecl, &gpu);
+    motion_producer::run_all(&cubecl, &gpu);
 }

@@ -332,7 +332,6 @@ pub(crate) fn coarse_variant(
 /// each neighbour's `mv_field` slice. Both passes search around the camera model's prediction too
 /// when `targets` carries one, and keep their existing seed unless the prediction scores a lower
 /// SAD. A search production never runs is refused.
-#[cfg_attr(not(test), expect(dead_code, reason = "only the tests run the whole search"))]
 pub(crate) fn run_block_search(
     client: &GpuClient,
     ctx: &MotionCtx,

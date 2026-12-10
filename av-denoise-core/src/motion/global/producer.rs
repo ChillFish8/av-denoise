@@ -53,7 +53,7 @@ const ACQUISITION_COARSE_RADIUS: u32 = 12;
 const ACQUISITION_COARSE_BLOCK_FACTOR: u32 = 2;
 
 /// The refit match's search over a `luma_width` by `luma_height` frame.
-fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+pub(crate) fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     MotionCtx::new(
         PRODUCER_BLKSIZE,
         PRODUCER_STEP,
@@ -69,7 +69,7 @@ fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCt
 ///
 /// It searches the most pyramid levels with a wide coarse radius, so a pan of about 50 luma pixels
 /// is found without a model to start from.
-fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+pub(crate) fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     let ctx = MotionCtx::new(
         PRODUCER_BLKSIZE,
         PRODUCER_STEP,
@@ -100,16 +100,34 @@ impl SharedMotion {
 
 /// The consecutive stream frames taken since the producer last started over.
 #[derive(Debug, Clone, Copy)]
-struct Run {
+pub(crate) struct ProducerRun {
+    /// The frame the run started on.
     first: u32,
+    /// The frame pushed last.
     last: u32,
 }
 
-impl Run {
+impl ProducerRun {
+    /// A run that starts on `frame`.
+    pub(crate) fn start(frame: u32) -> Self {
+        Self {
+            first: frame,
+            last: frame,
+        }
+    }
+
+    /// The run taken on to `frame`.
+    pub(crate) fn to(self, frame: u32) -> Self {
+        Self {
+            first: self.first,
+            last: frame,
+        }
+    }
+
     /// Whether `frame` follows on from the run, as the next frame or as the last one again.
     ///
     /// A frame comes again when a pass refused its push after the producer took it.
-    fn continues_to(&self, frame: u32) -> bool {
+    pub(crate) fn continues_to(&self, frame: u32) -> bool {
         let next = self.last.checked_add(1);
         let repeats = self.last == frame;
 
@@ -151,7 +169,7 @@ pub struct PairModelProducer {
     /// The newest frame's luma averaged along each row.
     luma_rows: Handle,
     plane_placeholder: Handle,
-    run: Option<Run>,
+    run: Option<ProducerRun>,
 }
 
 impl PairModelProducer {
@@ -213,6 +231,30 @@ impl PairModelProducer {
         &self.ring
     }
 
+    /// The refit match's field of the last pair fitted.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn field(&self) -> &Handle {
+        &self.field
+    }
+
+    /// The SADs and block means of the last pair fitted.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn sad(&self) -> &Handle {
+        &self.sad
+    }
+
+    /// The prediction the refit match of the last pair searched around.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn predictions(&self) -> &Handle {
+        &self.predictions
+    }
+
+    /// The fit's running state after the last fit.
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    pub(crate) fn fit_state(&self) -> &Handle {
+        self.scratch.state()
+    }
+
     /// Starts over, so the next frame pushed writes identity.
     pub fn reset(&mut self) {
         self.run = None;
@@ -228,18 +270,12 @@ impl PairModelProducer {
 
         let run = self.run.filter(|run| run.continues_to(frame));
         let Some(run) = run else {
-            self.run = Some(Run {
-                first: frame,
-                last: frame,
-            });
+            self.run = Some(ProducerRun::start(frame));
             self.write_identity(frame);
             return Ok(());
         };
 
-        self.run = Some(Run {
-            first: run.first,
-            last: frame,
-        });
+        self.run = Some(run.to(frame));
 
         let older_slot = (frame - 1) % PYRAMID_SLOTS;
         let slot = self.ring.slot(frame);

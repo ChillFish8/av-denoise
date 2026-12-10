@@ -20,9 +20,9 @@ use crate::tune::gpu::read_f32;
 use crate::tune::tests::fixtures::{hashed_unit, noisy_field_over, upload};
 use crate::tune::tests::runtime::test_client;
 
-const WIDTH: u32 = 960;
-const HEIGHT: u32 = 540;
-const RING_DEPTH: u32 = 4;
+pub(crate) const WIDTH: u32 = 960;
+pub(crate) const HEIGHT: u32 = 540;
+pub(crate) const RING_DEPTH: u32 = 4;
 const PAN_TOLERANCE: f64 = 0.1;
 /// Block vectors are whole pixels, so a fractional pan fits to the nearest pixel.
 const SUBPIXEL_TOLERANCE: f64 = 0.5;
@@ -30,19 +30,23 @@ const ROLL_TOLERANCE: f64 = 0.08;
 
 /// A camera model in luma pixels, `x' = a*x - b*y + tx` and `y' = b*x + a*y + ty`.
 #[derive(Debug, Clone, Copy)]
-struct Similarity {
+pub(crate) struct Similarity {
+    /// The scaled cosine of the roll.
     a: f64,
+    /// The scaled sine of the roll.
     b: f64,
+    /// The shift along x.
     tx: f64,
+    /// The shift along y.
     ty: f64,
 }
 
 impl Similarity {
-    fn identity() -> Self {
+    pub(crate) fn identity() -> Self {
         Self::shift(0.0, 0.0)
     }
 
-    fn shift(shift_x: f64, shift_y: f64) -> Self {
+    pub(crate) fn shift(shift_x: f64, shift_y: f64) -> Self {
         Self {
             a: 1.0,
             b: 0.0,
@@ -52,7 +56,7 @@ impl Similarity {
     }
 
     /// A roll about the frame centre.
-    fn roll(degrees: f64) -> Self {
+    pub(crate) fn roll(degrees: f64) -> Self {
         let radians = degrees.to_radians();
         let a = radians.cos();
         let b = radians.sin();
@@ -85,10 +89,15 @@ impl Similarity {
 /// The five words of one ring slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Fitted {
+    /// The scaled cosine of the roll.
     a: f32,
+    /// The scaled sine of the roll.
     b: f32,
+    /// The shift along x.
     tx: f32,
+    /// The shift along y.
     ty: f32,
+    /// 1 for an accepted model, 0 for no motion.
     valid: f32,
 }
 
@@ -144,20 +153,102 @@ impl Fitted {
         };
         assert_eq!(*self, expected, "{label}");
     }
+
+    /// The model in ring slot `slot` of the ring words `words`.
+    fn of_slot(words: &[f32], slot: u32) -> Self {
+        let base = (slot * MODEL_WORDS) as usize;
+
+        Fitted {
+            a: words[base],
+            b: words[base + 1],
+            tx: words[base + 2],
+            ty: words[base + 3],
+            valid: words[base + 4],
+        }
+    }
 }
 
-fn read_slot(client: &Client, ring: &ModelRing, frame: u32) -> Fitted {
-    let words = read_f32(client, ring.handle(), ring.words()).unwrap();
-    let slot = ring.slot(frame);
-    let base = (slot * MODEL_WORDS) as usize;
+/// One backend's pair model producer, as the shared producer tests drive it.
+pub(crate) trait ProducerBackend {
+    /// The backend's producer.
+    type Producer;
 
-    Fitted {
-        a: words[base],
-        b: words[base + 1],
-        tx: words[base + 2],
-        ty: words[base + 3],
-        valid: words[base + 4],
+    /// A producer of [WIDTH] by [HEIGHT] `f32` frames into a ring [RING_DEPTH] slots deep.
+    fn new_producer(&self) -> Self::Producer;
+
+    /// Uploads the luma `samples` and pushes them as stream frame `frame`.
+    fn push(&self, producer: &mut Self::Producer, samples: &[f32], frame: u32) -> Result<(), anyhow::Error>;
+
+    /// Starts `producer` over.
+    fn reset(&self, producer: &mut Self::Producer);
+
+    /// Reads back every word of the model ring of `producer`.
+    fn read_models(&self, producer: &Self::Producer) -> Vec<f32>;
+}
+
+/// The CubeCL pair model producer on one client.
+pub(crate) struct CubeclProducers {
+    /// The client every producer runs on.
+    pub(crate) client: Client,
+}
+
+impl CubeclProducers {
+    /// Producers on the test client.
+    pub(crate) fn on_test_client() -> Self {
+        let client = test_client();
+
+        Self { client }
     }
+}
+
+impl ProducerBackend for CubeclProducers {
+    type Producer = PairModelProducer;
+
+    fn new_producer(&self) -> PairModelProducer {
+        PairModelProducer::new(&self.client, WIDTH, HEIGHT, SampleFormat::F32, RING_DEPTH)
+    }
+
+    fn push(
+        &self,
+        producer: &mut PairModelProducer,
+        samples: &[f32],
+        frame: u32,
+    ) -> Result<(), anyhow::Error> {
+        let handle = upload(&self.client, samples);
+        let plane = DevicePlane::new(&handle, WIDTH, HEIGHT);
+
+        producer.push(&plane, frame)
+    }
+
+    fn reset(&self, producer: &mut PairModelProducer) {
+        producer.reset();
+    }
+
+    fn read_models(&self, producer: &PairModelProducer) -> Vec<f32> {
+        let ring = producer.ring();
+        let handle = ring.handle();
+        let words = ring.words();
+        let read = read_f32(&self.client, handle, words);
+
+        read.expect("read the model ring")
+    }
+}
+
+/// The model of the pair ending on stream frame `frame`.
+fn read_slot<B: ProducerBackend>(backend: &B, producer: &B::Producer, frame: u32) -> Fitted {
+    let words = backend.read_models(producer);
+    let slot = frame % RING_DEPTH;
+
+    Fitted::of_slot(&words, slot)
+}
+
+fn read_ring_slot(client: &Client, ring: &ModelRing, frame: u32) -> Fitted {
+    let handle = ring.handle();
+    let len = ring.words();
+    let words = read_f32(client, handle, len).unwrap();
+    let slot = ring.slot(frame);
+
+    Fitted::of_slot(&words, slot)
 }
 
 /// How far the producer's refit match reaches unseeded, its coarse reach plus the fine radius.
@@ -229,22 +320,24 @@ fn render(camera: Similarity, width: u32, height: u32) -> Vec<f32> {
     frame
 }
 
-fn producer(client: &Client) -> PairModelProducer {
-    PairModelProducer::new(client, WIDTH, HEIGHT, SampleFormat::F32, RING_DEPTH)
+/// A [WIDTH] by [HEIGHT] frame of [texture] under `camera` with grain of `sigma`, seeded by
+/// `seed`.
+pub(crate) fn grained_render(camera: Similarity, sigma: f32, seed: u32) -> Vec<f32> {
+    let clean = render(camera, WIDTH, HEIGHT);
+
+    noisy_field_over(&clean, WIDTH, HEIGHT, sigma, seed)
 }
 
-fn push_frame(client: &Client, producer: &mut PairModelProducer, camera: Similarity, frame: u32) {
+fn push_frame<B: ProducerBackend>(backend: &B, producer: &mut B::Producer, camera: Similarity, frame: u32) {
     let samples = render(camera, WIDTH, HEIGHT);
-    let handle = upload(client, &samples);
-    let plane = DevicePlane::new(&handle, WIDTH, HEIGHT);
 
-    producer.push(&plane, frame).unwrap();
+    backend.push(producer, &samples, frame).unwrap();
 }
 
 /// Pushes frames `first..first + count` of a constant `velocity` pan and checks each pair's model.
-fn assert_pan_recovered(
-    client: &Client,
-    producer: &mut PairModelProducer,
+fn assert_pan_recovered<B: ProducerBackend>(
+    backend: &B,
+    producer: &mut B::Producer,
     first: u32,
     count: u32,
     velocity: f64,
@@ -252,36 +345,44 @@ fn assert_pan_recovered(
 ) {
     let expected = Similarity::shift(velocity, 0.0);
     let start = Similarity::identity();
-    push_frame(client, producer, start, first);
+    push_frame(backend, producer, start, first);
 
     for step in 1..count {
         let frame = first + step;
         let offset = velocity * step as f64;
         let camera = Similarity::shift(offset, 0.0);
-        push_frame(client, producer, camera, frame);
+        push_frame(backend, producer, camera, frame);
 
-        let fitted = read_slot(client, producer.ring(), frame);
+        let fitted = read_slot(backend, producer, frame);
         let label = format!("frame {frame} at {velocity} px");
         fitted.assert_matches(expected, tolerance, &label);
     }
 }
 
-#[test]
-fn a_synthetic_pan_is_recovered_frame_by_frame() {
-    let client = test_client();
+pub(crate) fn check_a_synthetic_pan_is_recovered_frame_by_frame<B: ProducerBackend>(backend: &B) {
     let reach = REFIT_REACH;
     assert!(30 > reach, "test premise: 30 px lies past the {reach} px reach");
 
-    let mut producer = producer(&client);
-    assert_pan_recovered(&client, &mut producer, 0, 8, 30.0, PAN_TOLERANCE);
+    let mut producer = backend.new_producer();
+    assert_pan_recovered(backend, &mut producer, 0, 8, 30.0, PAN_TOLERANCE);
+}
+
+#[test]
+fn a_synthetic_pan_is_recovered_frame_by_frame() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_synthetic_pan_is_recovered_frame_by_frame(&backend);
+}
+
+pub(crate) fn check_a_46_px_pan_is_recovered_from_frame_0<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
+
+    assert_pan_recovered(backend, &mut producer, 0, 6, 46.0, PAN_TOLERANCE);
 }
 
 #[test]
 fn a_46_px_pan_is_recovered_from_frame_0() {
-    let client = test_client();
-    let mut producer = producer(&client);
-
-    assert_pan_recovered(&client, &mut producer, 0, 6, 46.0, PAN_TOLERANCE);
+    let backend = CubeclProducers::on_test_client();
+    check_a_46_px_pan_is_recovered_from_frame_0(&backend);
 }
 
 /// How far the camera of frame `frame` has panned, speeding up by 10 px a frame to 70 px a frame.
@@ -293,38 +394,33 @@ fn ramp_offset(frame: u32) -> f64 {
 }
 
 /// Pushes frame `frame` of a grainy ramping pan, numbered `run_frame` in its run.
-fn push_ramp_frame(client: &Client, producer: &mut PairModelProducer, frame: u32, run_frame: u32) {
+fn push_ramp_frame<B: ProducerBackend>(backend: &B, producer: &mut B::Producer, frame: u32, run_frame: u32) {
     let offset = ramp_offset(frame);
     let camera = Similarity::shift(offset, 0.0);
-    let clean = render(camera, WIDTH, HEIGHT);
-    let samples = noisy_field_over(&clean, WIDTH, HEIGHT, 0.04, frame);
-    let handle = upload(client, &samples);
-    let plane = DevicePlane::new(&handle, WIDTH, HEIGHT);
+    let samples = grained_render(camera, 0.04, frame);
 
-    producer.push(&plane, run_frame).unwrap();
+    backend.push(producer, &samples, run_frame).unwrap();
 }
 
-#[test]
-fn a_pair_fits_the_same_model_in_any_run() {
-    let client = test_client();
+pub(crate) fn check_a_pair_fits_the_same_model_in_any_run<B: ProducerBackend>(backend: &B) {
     let restart = 8u32;
     let last = 11u32;
 
-    let mut streamed = producer(&client);
+    let mut streamed = backend.new_producer();
 
     for frame in 0..=last {
-        push_ramp_frame(&client, &mut streamed, frame, frame);
+        push_ramp_frame(backend, &mut streamed, frame, frame);
     }
 
-    let mut restarted = producer(&client);
+    let mut restarted = backend.new_producer();
 
     for frame in restart..=last {
-        push_ramp_frame(&client, &mut restarted, frame, frame - restart);
+        push_ramp_frame(backend, &mut restarted, frame, frame - restart);
     }
 
     for frame in restart + 1..=last {
-        let streamed_model = read_slot(&client, streamed.ring(), frame);
-        let restarted_model = read_slot(&client, restarted.ring(), frame - restart);
+        let streamed_model = read_slot(backend, &streamed, frame);
+        let restarted_model = read_slot(backend, &restarted, frame - restart);
         assert_eq!(
             streamed_model, restarted_model,
             "frame {frame}: a pair's model must not depend on the pairs before it"
@@ -333,89 +429,119 @@ fn a_pair_fits_the_same_model_in_any_run() {
 }
 
 #[test]
-fn a_fractional_fast_pan_is_recovered_to_the_pixel() {
-    let client = test_client();
-    let mut producer = producer(&client);
+fn a_pair_fits_the_same_model_in_any_run() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_pair_fits_the_same_model_in_any_run(&backend);
+}
 
-    assert_pan_recovered(&client, &mut producer, 0, 6, 34.7, SUBPIXEL_TOLERANCE);
+pub(crate) fn check_a_fractional_fast_pan_is_recovered_to_the_pixel<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
+
+    assert_pan_recovered(backend, &mut producer, 0, 6, 34.7, SUBPIXEL_TOLERANCE);
+}
+
+#[test]
+fn a_fractional_fast_pan_is_recovered_to_the_pixel() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_fractional_fast_pan_is_recovered_to_the_pixel(&backend);
+}
+
+pub(crate) fn check_a_fast_pan_after_a_reset_is_recovered<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
+    let still = Similarity::identity();
+    for frame in 0..4u32 {
+        push_frame(backend, &mut producer, still, frame);
+    }
+
+    let settled = read_slot(backend, &producer, 3);
+    assert_eq!(settled.valid, 0.0, "a still shot fits no motion, got {settled:?}");
+
+    backend.reset(&mut producer);
+    assert_pan_recovered(backend, &mut producer, 0, 6, 30.0, PAN_TOLERANCE);
 }
 
 #[test]
 fn a_fast_pan_after_a_reset_is_recovered() {
-    let client = test_client();
-    let mut producer = producer(&client);
+    let backend = CubeclProducers::on_test_client();
+    check_a_fast_pan_after_a_reset_is_recovered(&backend);
+}
+
+pub(crate) fn check_a_cut_from_a_still_shot_into_a_fast_pan_is_recovered<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
     let still = Similarity::identity();
-    for frame in 0..4u32 {
-        push_frame(&client, &mut producer, still, frame);
+    for frame in 0..3u32 {
+        push_frame(backend, &mut producer, still, frame);
     }
 
-    let settled = read_slot(&client, producer.ring(), 3);
-    assert_eq!(settled.valid, 0.0, "a still shot fits no motion, got {settled:?}");
-
-    producer.reset();
-    assert_pan_recovered(&client, &mut producer, 0, 6, 30.0, PAN_TOLERANCE);
+    assert_pan_recovered(backend, &mut producer, 3, 5, 30.0, PAN_TOLERANCE);
 }
 
 #[test]
 fn a_cut_from_a_still_shot_into_a_fast_pan_is_recovered() {
-    let client = test_client();
-    let mut producer = producer(&client);
-    let still = Similarity::identity();
-    for frame in 0..3u32 {
-        push_frame(&client, &mut producer, still, frame);
-    }
-
-    assert_pan_recovered(&client, &mut producer, 3, 5, 30.0, PAN_TOLERANCE);
+    let backend = CubeclProducers::on_test_client();
+    check_a_cut_from_a_still_shot_into_a_fast_pan_is_recovered(&backend);
 }
 
-#[test]
-fn a_synthetic_roll_is_recovered_with_one_refit() {
-    let client = test_client();
-    let mut producer = producer(&client);
+pub(crate) fn check_a_synthetic_roll_is_recovered_with_one_refit<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
     let step = Similarity::roll(3.0);
 
     for frame in 0..4u32 {
         let degrees = 3.0 * frame as f64;
         let camera = Similarity::roll(degrees);
-        push_frame(&client, &mut producer, camera, frame);
+        push_frame(backend, &mut producer, camera, frame);
         if frame == 0 {
             continue;
         }
 
-        let fitted = read_slot(&client, producer.ring(), frame);
+        let fitted = read_slot(backend, &producer, frame);
         let label = format!("frame {frame}");
         fitted.assert_matches(step, ROLL_TOLERANCE, &label);
     }
 }
 
 #[test]
-fn the_first_frame_and_after_reset_are_identity() {
-    let client = test_client();
-    let mut producer = producer(&client);
+fn a_synthetic_roll_is_recovered_with_one_refit() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_synthetic_roll_is_recovered_with_one_refit(&backend);
+}
+
+pub(crate) fn check_the_first_frame_and_after_reset_are_identity<B: ProducerBackend>(backend: &B) {
+    let mut producer = backend.new_producer();
     let step = Similarity::shift(4.0, 0.0);
     let camera_at = |frame: u32| Similarity::shift(4.0 * frame as f64, 0.0);
 
-    push_frame(&client, &mut producer, camera_at(0), 0);
-    let first = read_slot(&client, producer.ring(), 0);
+    let first_camera = camera_at(0);
+    push_frame(backend, &mut producer, first_camera, 0);
+    let first = read_slot(backend, &producer, 0);
     first.assert_identity("frame 0");
 
     for frame in 1..=RING_DEPTH {
-        push_frame(&client, &mut producer, camera_at(frame), frame);
+        let camera = camera_at(frame);
+        push_frame(backend, &mut producer, camera, frame);
     }
 
-    let wrapped = read_slot(&client, producer.ring(), RING_DEPTH);
+    let wrapped = read_slot(backend, &producer, RING_DEPTH);
     wrapped.assert_matches(step, PAN_TOLERANCE, "the frame reusing slot 0");
 
-    producer.reset();
+    backend.reset(&mut producer);
     let restart = RING_DEPTH + 1;
-    push_frame(&client, &mut producer, camera_at(restart), restart);
-    let after_reset = read_slot(&client, producer.ring(), restart);
+    let restart_camera = camera_at(restart);
+    push_frame(backend, &mut producer, restart_camera, restart);
+    let after_reset = read_slot(backend, &producer, restart);
     after_reset.assert_identity("the first frame after reset");
 
     let resumed = restart + 1;
-    push_frame(&client, &mut producer, camera_at(resumed), resumed);
-    let fitted = read_slot(&client, producer.ring(), resumed);
+    let resumed_camera = camera_at(resumed);
+    push_frame(backend, &mut producer, resumed_camera, resumed);
+    let fitted = read_slot(backend, &producer, resumed);
     fitted.assert_matches(step, PAN_TOLERANCE, "the frame after the restart");
+}
+
+#[test]
+fn the_first_frame_and_after_reset_are_identity() {
+    let backend = CubeclProducers::on_test_client();
+    check_the_first_frame_and_after_reset_are_identity(&backend);
 }
 
 /// The grain every scene frame carries.
@@ -425,9 +551,9 @@ const SCENE_GRAIN: f32 = 0.01;
 const LAYER_SEED: u32 = 5;
 
 /// Pushes frame `frame` of a scene, each pixel given by `sample(frame, x, y)` plus `grain`.
-fn push_scene(
-    client: &Client,
-    producer: &mut PairModelProducer,
+fn push_scene<B: ProducerBackend>(
+    backend: &B,
+    producer: &mut B::Producer,
     frame: u32,
     grain: f32,
     sample: &impl Fn(u32, f64, f64) -> f32,
@@ -441,45 +567,43 @@ fn push_scene(
     }
 
     let samples = noisy_field_over(&clean, WIDTH, HEIGHT, grain, frame);
-    let handle = upload(client, &samples);
-    let plane = DevicePlane::new(&handle, WIDTH, HEIGHT);
 
-    producer.push(&plane, frame).unwrap();
+    backend.push(producer, &samples, frame).unwrap();
 }
 
 /// Pushes four frames of a scene and checks every pair fits no camera motion.
-fn assert_still_camera(client: &Client, sample: &impl Fn(u32, f64, f64) -> f32, label: &str) {
-    let mut producer = producer(client);
+fn assert_still_camera<B: ProducerBackend>(backend: &B, sample: &impl Fn(u32, f64, f64) -> f32, label: &str) {
+    let mut producer = backend.new_producer();
 
     for frame in 0..4u32 {
-        push_scene(client, &mut producer, frame, SCENE_GRAIN, sample);
+        push_scene(backend, &mut producer, frame, SCENE_GRAIN, sample);
         if frame == 0 {
             continue;
         }
 
-        let fitted = read_slot(client, producer.ring(), frame);
+        let fitted = read_slot(backend, &producer, frame);
         let pair_label = format!("{label}, frame {frame}");
         fitted.assert_identity(&pair_label);
     }
 }
 
 /// Pushes four frames of a scene with `grain` and checks every pair fits `expected`.
-fn assert_scene_pan(
-    client: &Client,
+fn assert_scene_pan<B: ProducerBackend>(
+    backend: &B,
     grain: f32,
     sample: &impl Fn(u32, f64, f64) -> f32,
     expected: Similarity,
     label: &str,
 ) {
-    let mut producer = producer(client);
+    let mut producer = backend.new_producer();
 
     for frame in 0..4u32 {
-        push_scene(client, &mut producer, frame, grain, sample);
+        push_scene(backend, &mut producer, frame, grain, sample);
         if frame == 0 {
             continue;
         }
 
-        let fitted = read_slot(client, producer.ring(), frame);
+        let fitted = read_slot(backend, &producer, frame);
         let pair_label = format!("{label}, frame {frame}");
         fitted.assert_matches(expected, SUBPIXEL_TOLERANCE, &pair_label);
     }
@@ -493,9 +617,7 @@ fn within_share(value: f64, extent: u32, low: f64, high: f64) -> bool {
     value >= start && value < end
 }
 
-#[test]
-fn a_moving_subject_on_a_still_camera_fits_no_motion() {
-    let client = test_client();
+pub(crate) fn check_a_moving_subject_on_a_still_camera_fits_no_motion<B: ProducerBackend>(backend: &B) {
     let scene = |frame: u32, x: f64, y: f64| {
         let subject_x = x - 12.0 * frame as f64;
         let inside_x = within_share(subject_x, WIDTH, 0.2, 0.83);
@@ -507,12 +629,18 @@ fn a_moving_subject_on_a_still_camera_fits_no_motion() {
         }
     };
 
-    assert_still_camera(&client, &scene, "a subject over 40% of the frame");
+    assert_still_camera(backend, &scene, "a subject over 40% of the frame");
 }
 
 #[test]
-fn a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion() {
-    let client = test_client();
+fn a_moving_subject_on_a_still_camera_fits_no_motion() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_moving_subject_on_a_still_camera_fits_no_motion(&backend);
+}
+
+pub(crate) fn check_a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion<B: ProducerBackend>(
+    backend: &B,
+) {
     let scene = |frame: u32, x: f64, y: f64| {
         let layer_x = x - 20.0 * frame as f64;
         if within_share(y, HEIGHT, 0.32, 0.68) {
@@ -522,12 +650,18 @@ fn a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion() {
         }
     };
 
-    assert_still_camera(&client, &scene, "a full-width layer");
+    assert_still_camera(backend, &scene, "a full-width layer");
 }
 
 #[test]
-fn a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion() {
-    let client = test_client();
+fn a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion(&backend);
+}
+
+pub(crate) fn check_a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion<B: ProducerBackend>(
+    backend: &B,
+) {
     let scene = |frame: u32, x: f64, y: f64| {
         let strip_y = y - 16.0 * frame as f64;
         if within_share(x, WIDTH, 0.32, 0.68) {
@@ -537,12 +671,18 @@ fn a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion() {
         }
     };
 
-    assert_still_camera(&client, &scene, "a full-height strip");
+    assert_still_camera(backend, &scene, "a full-height strip");
 }
 
 #[test]
-fn still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion() {
-    let client = test_client();
+fn a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion(&backend);
+}
+
+pub(crate) fn check_still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion<B: ProducerBackend>(
+    backend: &B,
+) {
     let scene = |frame: u32, x: f64, y: f64| {
         let layer_x = x - 20.0 * frame as f64;
         if within_share(y, HEIGHT, 0.32, 0.68) {
@@ -553,12 +693,16 @@ fn still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion() {
         }
     };
 
-    assert_still_camera(&client, &scene, "grey bands");
+    assert_still_camera(backend, &scene, "grey bands");
 }
 
 #[test]
-fn a_letterboxed_pan_with_grainy_black_bars_is_recovered() {
-    let client = test_client();
+fn still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion() {
+    let backend = CubeclProducers::on_test_client();
+    check_still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion(&backend);
+}
+
+pub(crate) fn check_a_letterboxed_pan_with_grainy_black_bars_is_recovered<B: ProducerBackend>(backend: &B) {
     let bar_level = 18.0 / 255.0;
     let scene = |frame: u32, x: f64, y: f64| {
         let picture_x = x - 30.0 * frame as f64;
@@ -570,7 +714,13 @@ fn a_letterboxed_pan_with_grainy_black_bars_is_recovered() {
     };
     let expected = Similarity::shift(30.0, 0.0);
 
-    assert_scene_pan(&client, SCENE_GRAIN, &scene, expected, "a letterboxed pan");
+    assert_scene_pan(backend, SCENE_GRAIN, &scene, expected, "a letterboxed pan");
+}
+
+#[test]
+fn a_letterboxed_pan_with_grainy_black_bars_is_recovered() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_letterboxed_pan_with_grainy_black_bars_is_recovered(&backend);
 }
 
 /// How much a soft lamp glow centred on the frame lights each pixel on odd frames, up to 0.4.
@@ -587,9 +737,7 @@ fn lamp_glow(frame: u32, x: f64, y: f64) -> f32 {
     (0.4 * falloff) as f32
 }
 
-#[test]
-fn a_pan_under_a_flickering_lamp_is_recovered() {
-    let client = test_client();
+pub(crate) fn check_a_pan_under_a_flickering_lamp_is_recovered<B: ProducerBackend>(backend: &B) {
     let scene = |frame: u32, x: f64, y: f64| {
         let picture_x = x - 30.0 * frame as f64;
         let glow = lamp_glow(frame, x, y);
@@ -598,13 +746,19 @@ fn a_pan_under_a_flickering_lamp_is_recovered() {
     };
     let expected = Similarity::shift(30.0, 0.0);
 
-    assert_scene_pan(&client, SCENE_GRAIN, &scene, expected, "a flickering pan");
+    assert_scene_pan(backend, SCENE_GRAIN, &scene, expected, "a flickering pan");
+}
+
+#[test]
+fn a_pan_under_a_flickering_lamp_is_recovered() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_pan_under_a_flickering_lamp_is_recovered(&backend);
 }
 
 /// The wall has no grain, so its flat blocks match every offset equally and settle on zero.
-#[test]
-fn a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered() {
-    let client = test_client();
+pub(crate) fn check_a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered<B: ProducerBackend>(
+    backend: &B,
+) {
     let scene = |frame: u32, x: f64, y: f64| {
         let wall_x = x - 35.0 * frame as f64;
         let foreground_x = x + 10.0 * frame as f64;
@@ -619,7 +773,13 @@ fn a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered() {
     };
     let expected = Similarity::shift(35.0, 0.0);
 
-    assert_scene_pan(&client, 0.0, &scene, expected, "a flat wall pan");
+    assert_scene_pan(backend, 0.0, &scene, expected, "a flat wall pan");
+}
+
+#[test]
+fn a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered() {
+    let backend = CubeclProducers::on_test_client();
+    check_a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered(&backend);
 }
 
 /// HQ nlmeans with a pinned sigma when `hq`, which follows motion, and fast nlmeans otherwise.
@@ -728,7 +888,7 @@ fn a_chroma_only_engine_still_fits_on_luma() {
 
     let step = Similarity::shift(4.0, 0.0);
     for frame in 1..3u32 {
-        let fitted = read_slot(&client, &ring, frame);
+        let fitted = read_ring_slot(&client, &ring, frame);
         let label = format!("frame {frame}");
         fitted.assert_matches(step, PAN_TOLERANCE, &label);
     }
@@ -748,12 +908,12 @@ fn context_pushes_feed_the_producer() {
 
     drive_pan(&client, &mut engine, 2, 3);
 
-    let first = read_slot(&client, &ring, 0);
+    let first = read_ring_slot(&client, &ring, 0);
     first.assert_identity("the first context frame");
 
     let step = Similarity::shift(4.0, 0.0);
     for frame in 1..3u32 {
-        let fitted = read_slot(&client, &ring, frame);
+        let fitted = read_ring_slot(&client, &ring, frame);
         let label = format!("frame {frame}");
         fitted.assert_matches(step, PAN_TOLERANCE, &label);
     }

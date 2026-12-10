@@ -26,8 +26,6 @@ pub(crate) use self::fit::{FitField, FitLaunch, run_model_fit};
 pub use self::model::{MODEL_WORDS, ModelRing};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::producer::HIGH_PASS_TILE;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::producer::PYRAMID_SLOTS;
 pub use self::producer::PairModelProducer;
 pub(crate) use self::producer::{
     HIGH_PASS_RADIUS,
@@ -36,3 +34,5 @@ pub(crate) use self::producer::{
     SharedMotion,
     producer_buffer_sizes,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::producer::{PYRAMID_SLOTS, ProducerRun, acquisition_ctx, refit_ctx};

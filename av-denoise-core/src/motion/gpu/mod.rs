@@ -4,6 +4,7 @@ pub(crate) mod compensate;
 pub(crate) mod compose;
 pub(crate) mod fit;
 pub(crate) mod pass;
+pub(crate) mod producer;
 pub(crate) mod producer_kernels;
 pub(crate) mod pyramid;
 
