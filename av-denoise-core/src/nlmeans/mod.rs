@@ -8,6 +8,8 @@
 //! - motion compensation and prefilters
 
 pub(crate) mod denoiser;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu;
 pub(crate) mod kernels;
 pub(crate) mod mirror;
 pub(crate) mod params;

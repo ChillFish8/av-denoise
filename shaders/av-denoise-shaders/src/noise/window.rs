@@ -2,8 +2,12 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::{
+    DERIVED_H2_INV_NORM,
+    DERIVED_NOISE_OFFSET,
+    DERIVED_PILOT_H2_INV_NORM,
     DERIVED_SIGMA,
     DERIVED_SIGMA_SCALE,
+    DERIVED_WEIGHT_SCALE,
     NOISE_CHANNELS,
     READING_BANDS,
     READING_FLAT_CUT,
@@ -84,18 +88,6 @@ const FOLD_SEGMENT_RECIPROCALS: u32 = 10;
 
 /// The fold settings word that is 1 when the fold writes the DCT band factors.
 const FOLD_SPECTRUM: u32 = 13;
-
-/// The derived word of the weight scale.
-const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
-
-/// The derived word of `h2`.
-const DERIVED_H2_INV_NORM: u32 = DERIVED_WEIGHT_SCALE + 1;
-
-/// The derived word of the pilot's `h2`.
-const DERIVED_PILOT_H2_INV_NORM: u32 = DERIVED_H2_INV_NORM + 1;
-
-/// The derived word of the main pass's noise offset.
-const DERIVED_NOISE_OFFSET: u32 = DERIVED_PILOT_H2_INV_NORM + 1;
 
 /// The derived word of the input noise offset.
 const DERIVED_INPUT_NOISE_OFFSET: u32 = DERIVED_NOISE_OFFSET + 1;

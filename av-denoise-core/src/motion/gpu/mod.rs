@@ -19,7 +19,7 @@ fn image_groups(width: u32, height: u32) -> [u32; 3] {
 }
 
 /// Fails with a frame slot mismatch of `kernel` unless `slot` is one of a ring's `frame_count`.
-fn check_frame_slot(kernel: &KernelEntry, slot: u32, frame_count: u32) -> Result<(), GpuError> {
+pub(crate) fn check_frame_slot(kernel: &KernelEntry, slot: u32, frame_count: u32) -> Result<(), GpuError> {
     if slot < frame_count {
         return Ok(());
     }

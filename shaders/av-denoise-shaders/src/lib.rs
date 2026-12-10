@@ -9,6 +9,7 @@ mod sized;
 
 pub mod engine;
 pub mod motion;
+pub mod nlmeans;
 pub mod noise;
 pub mod tests;
 

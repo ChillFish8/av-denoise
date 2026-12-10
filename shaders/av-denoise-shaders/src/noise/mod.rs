@@ -73,6 +73,28 @@ const READING_WORDS: u32 = READING_FLAT_CUT + 1;
 /// The derived word holding the luma sigma.
 const DERIVED_SIGMA: u32 = 0;
 
+/// The derived word of the weight scale.
+const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
+
+/// The derived word of `h2`.
+pub const DERIVED_H2_INV_NORM: u32 = DERIVED_WEIGHT_SCALE + 1;
+
+/// The derived word of the pilot's `h2`.
+pub const DERIVED_PILOT_H2_INV_NORM: u32 = DERIVED_H2_INV_NORM + 1;
+
+/// The derived word of the main pass's noise offset.
+pub const DERIVED_NOISE_OFFSET: u32 = DERIVED_PILOT_H2_INV_NORM + 1;
+
+const _: () = assert!(DERIVED_H2_INV_NORM == 3, "the host reads h2 from derived word 3");
+const _: () = assert!(
+    DERIVED_PILOT_H2_INV_NORM == 4,
+    "the host reads the pilot's h2 from derived word 4"
+);
+const _: () = assert!(
+    DERIVED_NOISE_OFFSET == 5,
+    "the host reads the noise offset from derived word 5"
+);
+
 /// The derived word holding the sigma scale the sigmas already include.
 const DERIVED_SIGMA_SCALE: u32 = 8;
 
