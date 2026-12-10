@@ -31,7 +31,7 @@ use self::readback::Readback;
 use self::timestamps::{StampWrite, Timestamps};
 use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{BoundRange, DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{BoundRange, CopyRegion, DeviceProperties, GpuError, OpenOptions, Placement};
 
 /// Commands recorded before the open command buffer is submitted.
 const COMMANDS_PER_BATCH: u32 = 256;
@@ -295,35 +295,33 @@ impl MetalBackend {
         })
     }
 
-    /// Queues a copy of all of `source` into `target`.
-    pub(crate) fn copy(&self, source: &MetalBuffer, target: &MetalBuffer) -> Result<(), GpuError> {
+    /// Queues a copy of `region` from `source` into `target`.
+    ///
+    /// The caller has checked the region lies inside both buffers and the source and target
+    /// windows do not overlap.
+    pub(crate) fn copy_range(
+        &self,
+        source: &MetalBuffer,
+        target: &MetalBuffer,
+        region: &CopyRegion,
+    ) -> Result<(), GpuError> {
         self.check_owned(source)?;
         self.check_owned(target)?;
 
-        if std::ptr::eq(source, target) {
-            let message = "cannot copy a buffer onto itself".to_string();
-            return Err(GpuError::Backend(message));
-        }
-
-        if source.bytes != target.bytes {
-            let message = format!("cannot copy {} bytes into {} bytes", source.bytes, target.bytes);
-            return Err(GpuError::Backend(message));
-        }
-
-        let Some(size) = NonZeroU64::new(source.bytes) else {
+        let Some(size) = NonZeroU64::new(region.bytes) else {
             return Ok(());
         };
 
-        let region = BufferCopy {
-            src_offset: 0,
-            dst_offset: 0,
+        let copy = BufferCopy {
+            src_offset: region.source_offset,
+            dst_offset: region.target_offset,
             size,
         };
-        let regions = iter::once(region);
+        let regions = iter::once(copy);
         let mut state = lock(&self.core.state);
         self.core.record_blit(&mut state, |encoder| {
-            // SAFETY: the encoder is recording with no pass open, and the region lies inside
-            // both buffers.
+            // SAFETY: the encoder is recording with no pass open, the region lies inside both
+            // buffers, and the source and target windows do not overlap.
             unsafe { encoder.copy_buffer_to_buffer(&source.memory.hal, &target.memory.hal, regions) };
         })
     }

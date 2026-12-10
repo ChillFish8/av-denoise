@@ -36,10 +36,10 @@ use self::timestamps::Timestamps;
 pub(crate) use self::timestamps::elapsed_between;
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
-use self::transfer::{Ring, Slot, record_copy, record_host_read_barrier};
+use self::transfer::{Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
 use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{BoundRange, DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{BoundRange, CopyRegion, DeviceProperties, GpuError, OpenOptions, Placement};
 
 /// The Vulkan side of a [GpuClient](crate::gpu::GpuClient).
 pub(crate) struct VulkanBackend {
@@ -233,30 +233,30 @@ impl VulkanBackend {
         self.allocate(bytes, Placement::Device)
     }
 
-    /// Queues a copy of all of `source` into `target`.
-    pub(crate) fn copy(&self, source: &VulkanBuffer, target: &VulkanBuffer) -> Result<(), GpuError> {
+    /// Queues a copy of `region` from `source` into `target`.
+    ///
+    /// The caller has checked the region lies inside both buffers and the source and target
+    /// windows do not overlap.
+    pub(crate) fn copy_range(
+        &self,
+        source: &VulkanBuffer,
+        target: &VulkanBuffer,
+        region: &CopyRegion,
+    ) -> Result<(), GpuError> {
         self.check_owned(source)?;
         self.check_owned(target)?;
 
-        if source.buffer == target.buffer {
-            let message = "cannot copy a buffer onto itself".to_string();
-            return Err(GpuError::Backend(message));
-        }
-
-        if source.bytes != target.bytes {
-            let message = format!("cannot copy {} bytes into {} bytes", source.bytes, target.bytes);
-            return Err(GpuError::Backend(message));
-        }
-
-        if source.bytes == 0 {
-            return Ok(());
-        }
+        let copy = vk::BufferCopy {
+            src_offset: region.source_offset,
+            dst_offset: region.target_offset,
+            size: region.bytes,
+        };
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
         self.core
             .record(&mut state, QueueRole::Compute, |command_buffer| {
-                record_copy(device, command_buffer, source.buffer, target.buffer, source.bytes);
+                record_copy_region(device, command_buffer, source.buffer, target.buffer, copy);
             })?;
 
         Ok(())

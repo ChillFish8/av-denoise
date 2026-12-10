@@ -22,11 +22,13 @@ pub(crate) struct Launch<'a> {
     pub groups: [u32; 3],
 }
 
-/// A window of a [GpuBuffer] bound to one kernel slot.
+/// A window of a [GpuBuffer].
 ///
-/// A window covering the whole buffer is always valid. Any other window needs an offset on the
-/// device's [storage offset alignment](crate::gpu::DeviceProperties::storage_offset_alignment), a
-/// non-zero size in whole 4-byte words, and an end inside the buffer.
+/// As a kernel binding, a window covering the whole buffer is always valid. Any other window needs
+/// an offset on the device's
+/// [storage offset alignment](crate::gpu::DeviceProperties::storage_offset_alignment), a non-zero
+/// size in whole 4-byte words, and an end inside the buffer. A copy needs only whole words inside
+/// the buffer.
 #[derive(Clone, Copy)]
 pub struct BufferRange<'a> {
     pub buffer: &'a GpuBuffer,
@@ -69,6 +71,46 @@ impl BufferRange<'_> {
             size,
         })
     }
+
+    /// Fails unless the window is in whole 4-byte words and ends inside its buffer.
+    ///
+    /// A copy needs no storage offset alignment, and an empty window passes.
+    pub(crate) fn check_copy(&self) -> Result<(), GpuError> {
+        let size = self.buffer.bytes();
+        let end = self.offset.checked_add(self.bytes);
+        let inside = end.is_some_and(|end| end <= size);
+        let whole_words = self.offset.is_multiple_of(4) && self.bytes.is_multiple_of(4);
+        if inside && whole_words {
+            return Ok(());
+        }
+
+        Err(GpuError::BindingRange {
+            offset: self.offset,
+            bytes: self.bytes,
+            size,
+        })
+    }
+
+    /// Whether the window shares a byte with `other`.
+    pub(crate) fn overlaps(&self, other: &BufferRange<'_>) -> bool {
+        if self.buffer.id() != other.buffer.id() {
+            return false;
+        }
+
+        let self_end = self.offset.saturating_add(self.bytes);
+        let other_end = other.offset.saturating_add(other.bytes);
+        self.offset < other_end && other.offset < self_end
+    }
+}
+
+/// The bytes one buffer copy reads and writes.
+pub(crate) struct CopyRegion {
+    /// The first byte read from the source.
+    pub source_offset: u64,
+    /// The first byte written to the target.
+    pub target_offset: u64,
+    /// The bytes copied, never zero.
+    pub bytes: u64,
 }
 
 /// A window of one backend buffer, bound to one kernel slot.

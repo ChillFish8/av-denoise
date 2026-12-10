@@ -171,7 +171,8 @@ fn copy_rejects_mismatched_sizes() {
 
     let copied = client.copy(&source, &target);
 
-    assert!(copied.is_err());
+    let error = copied.unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
 }
 
 #[test]
@@ -181,7 +182,11 @@ fn copy_rejects_the_same_buffer_on_both_sides() {
 
     let copied = client.copy(&buffer, &buffer);
 
-    assert!(copied.is_err());
+    let error = copied.unwrap_err();
+    assert!(
+        matches!(&error, GpuError::Backend(message) if message == "overlapping copy ranges"),
+        "{error}"
+    );
 }
 
 #[test]

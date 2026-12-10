@@ -9,7 +9,7 @@ use crate::bench_api::Device;
 use crate::gpu::metal::{MetalBackend, MetalBuffer};
 #[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
-use crate::gpu::{BoundRange, BufferRange, GpuError, Launch};
+use crate::gpu::{BoundRange, BufferRange, CopyRegion, GpuError, Launch};
 
 /// The next [GpuBuffer::id] to hand out, across every client.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -368,18 +368,55 @@ impl GpuClient {
 
     /// Queues a copy of `source` into `target`. Both must be the same size.
     pub fn copy(&self, source: &GpuBuffer, target: &GpuBuffer) -> Result<(), GpuError> {
+        let source = source.whole();
+        let target = target.whole();
+        self.copy_range(source, target)
+    }
+
+    /// Queues a copy of the bytes of `source` into `target`.
+    ///
+    /// Both windows must hold the same number of bytes, in whole 4-byte words, inside their
+    /// buffers. Offsets need only be multiples of 4. The windows may share a buffer when they do
+    /// not overlap. A copy of zero bytes does nothing. Later dispatches see the copied bytes.
+    pub fn copy_range(&self, source: BufferRange<'_>, target: BufferRange<'_>) -> Result<(), GpuError> {
+        source.check_copy()?;
+        target.check_copy()?;
+
+        if source.bytes != target.bytes {
+            return Err(GpuError::BindingRange {
+                offset: target.offset,
+                bytes: source.bytes,
+                size: target.bytes,
+            });
+        }
+
+        if source.bytes == 0 {
+            return Ok(());
+        }
+
+        if source.overlaps(&target) {
+            let message = "overlapping copy ranges".to_string();
+            return Err(GpuError::Backend(message));
+        }
+
+        let region = CopyRegion {
+            source_offset: source.offset,
+            target_offset: target.offset,
+            bytes: source.bytes,
+        };
+
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => {
-                let source = source.memory.vulkan()?;
-                let target = target.memory.vulkan()?;
-                vulkan.copy(source, target)
+                let source = source.buffer.memory.vulkan()?;
+                let target = target.buffer.memory.vulkan()?;
+                vulkan.copy_range(source, target, &region)
             },
             #[cfg(feature = "metal")]
             Backend::Metal(metal) => {
-                let source = source.memory.metal()?;
-                let target = target.memory.metal()?;
-                metal.copy(source, target)
+                let source = source.buffer.memory.metal()?;
+                let target = target.buffer.memory.metal()?;
+                metal.copy_range(source, target, &region)
             },
         }
     }

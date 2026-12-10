@@ -2,6 +2,8 @@
 mod arena;
 #[cfg(feature = "vulkan")]
 mod bindings;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod copy_range;
 #[cfg(feature = "vulkan")]
 mod device;
 #[cfg(feature = "vulkan")]

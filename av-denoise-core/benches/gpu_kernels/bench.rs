@@ -1,3 +1,4 @@
+mod copy;
 mod io;
 mod motion;
 mod motion_cut;
@@ -310,4 +311,5 @@ pub fn run() {
     motion_search::run_all(&cubecl, &gpu);
     motion_fine::run_all(&cubecl, &gpu);
     motion_cut::run_all(&cubecl, &gpu);
+    copy::run_all(&cubecl, &gpu);
 }

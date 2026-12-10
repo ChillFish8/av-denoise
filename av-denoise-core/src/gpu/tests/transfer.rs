@@ -7,7 +7,7 @@ use half::f16;
 
 use super::kernels::hashed_words;
 use crate::gpu::vulkan::RING_SLOTS;
-use crate::gpu::{GpuBuffer, GpuClient};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::testing::test_gpu_client;
 
 /// How long a test waits on another thread before calling it stuck.
@@ -72,7 +72,8 @@ fn copy_rejects_mismatched_sizes() {
 
     let copied = client.copy(&source, &target);
 
-    assert!(copied.is_err());
+    let error = copied.unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
 }
 
 #[test]
@@ -82,7 +83,11 @@ fn copy_rejects_the_same_buffer_on_both_sides() {
 
     let copied = client.copy(&buffer, &buffer);
 
-    assert!(copied.is_err());
+    let error = copied.unwrap_err();
+    assert!(
+        matches!(&error, GpuError::Backend(message) if message == "overlapping copy ranges"),
+        "{error}"
+    );
 }
 
 /// Reads held open on other threads until released.

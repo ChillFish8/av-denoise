@@ -115,9 +115,19 @@ pub(super) fn record_copy(
     bytes: u64,
 ) {
     let region = vk::BufferCopy::default().size(bytes);
+    record_copy_region(device, command_buffer, source, target, region);
+}
 
-    // SAFETY: the command buffer is recording under the lock, and both buffers are live and at
-    // least `bytes` long.
+/// Records a copy of `region` from `source` into `target`.
+pub(super) fn record_copy_region(
+    device: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    source: vk::Buffer,
+    target: vk::Buffer,
+    region: vk::BufferCopy,
+) {
+    // SAFETY: the command buffer is recording under the lock, both buffers are live, the region
+    // lies inside both, and the source and target windows do not overlap.
     unsafe { device.cmd_copy_buffer(command_buffer, source, target, &[region]) };
 }
 
