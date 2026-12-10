@@ -5,11 +5,17 @@ use crate::motion::pass::kernels::pass_frame_plane;
 use crate::testing::test_client;
 
 /// Pixels per frame, not a multiple of the launch's cube size so the tail runs.
-const PIXELS: usize = 301;
+pub(super) const PIXELS: usize = 301;
+/// The threads of one CubeCL cube.
 const THREADS: u32 = 256;
 /// Values past the plane, which the kernel never writes.
-const TAIL: usize = 3;
-const SENTINEL: f32 = -9.0;
+pub(super) const TAIL: usize = 3;
+/// The value every plane word starts at, so a word the kernel skips or overruns shows.
+pub(super) const SENTINEL: f32 = -9.0;
+
+/// Averages the frame `offset` values into `frames`, of `channels` values per pixel, into a plane
+/// of [PIXELS] values followed by [TAIL] sentinels.
+pub(super) type FramePlaneRunner = fn(&[f32], usize, u32) -> Vec<f32>;
 
 /// The mean of each pixel's `channels` values, from the frame `offset` values into `frames`.
 fn frame_plane_host(frames: &[f32], offset: usize, channels: usize) -> Vec<f32> {
@@ -64,11 +70,11 @@ fn two_frames(channels: usize) -> Vec<f32> {
         .collect()
 }
 
-fn assert_second_frame_matches_host(channels: u32) {
+pub(super) fn check_second_frame_matches_host(run: FramePlaneRunner, channels: u32) {
     let frames = two_frames(channels as usize);
     let offset = PIXELS * channels as usize;
 
-    let gpu = frame_plane_gpu(&frames, offset, channels);
+    let gpu = run(&frames, offset, channels);
     let host = frame_plane_host(&frames, offset, channels as usize);
 
     for (pixel, (actual, expected)) in gpu.iter().zip(&host).enumerate() {
@@ -82,21 +88,25 @@ fn assert_second_frame_matches_host(channels: u32) {
     assert_eq!(&gpu[PIXELS..], &[SENTINEL; TAIL]);
 }
 
-#[test]
-fn a_one_channel_frame_is_copied() {
+pub(super) fn check_a_one_channel_frame_is_copied(run: FramePlaneRunner) {
     let frames = two_frames(1);
 
-    let gpu = frame_plane_gpu(&frames, PIXELS, 1);
+    let gpu = run(&frames, PIXELS, 1);
 
     assert_eq!(&gpu[..PIXELS], &frames[PIXELS..]);
 }
 
 #[test]
+fn a_one_channel_frame_is_copied() {
+    check_a_one_channel_frame_is_copied(frame_plane_gpu);
+}
+
+#[test]
 fn a_one_channel_plane_matches_host() {
-    assert_second_frame_matches_host(1);
+    check_second_frame_matches_host(frame_plane_gpu, 1);
 }
 
 #[test]
 fn a_two_channel_plane_matches_host() {
-    assert_second_frame_matches_host(2);
+    check_second_frame_matches_host(frame_plane_gpu, 2);
 }

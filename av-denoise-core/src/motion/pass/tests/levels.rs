@@ -303,17 +303,28 @@ fn whole_pixel_pan_is_found_at_every_level() {
     }
 }
 
-#[test]
-fn guides_match_host_reference() {
-    let client = test_client();
+/// Builds the guide of `level` from a frame plane on the GPU.
+pub(super) type GuideRunner = fn(&Plane, &LevelSpec) -> Plane;
+
+/// Builds the level-1 guide of a frame plane on the GPU, then the coarse guide from it.
+pub(super) type CoarseGuideRunner = fn(&Plane) -> CoarseGuides;
+
+/// The level-1 guide of a frame and the coarse guide averaged down from it.
+pub(super) struct CoarseGuides {
+    /// The level-1 guide.
+    pub first: Plane,
+    /// The coarse guide.
+    pub coarse: Plane,
+}
+
+pub(super) fn check_guides_match_host_reference(run: GuideRunner) {
     for (width, height) in [(37, 23), (200, 136)] {
         let plates = fbm_frames(width, height, &[(0, 0)]);
         let plate_grain = grain(width, height, GRAIN_SIGMA, 0.0, 3);
         let frame = add(&plates[0], &plate_grain);
-        let handle = upload(&client, &frame.samples);
 
         for level in &LEVELS {
-            let (_, gpu) = gpu_guide(&client, &handle, width, height, level);
+            let gpu = run(&frame, level);
             let host = host_blur(&frame, level.blur);
             assert_eq!((gpu.width, gpu.height), (host.width, host.height));
 
@@ -329,18 +340,28 @@ fn guides_match_host_reference() {
     }
 }
 
-#[test]
-fn coarse_guide_matches_host_reference() {
+fn guide_on_cubecl(frame: &Plane, level: &LevelSpec) -> Plane {
     let client = test_client();
+    let handle = upload(&client, &frame.samples);
+    let (_, plane) = gpu_guide(&client, &handle, frame.width, frame.height, level);
+
+    plane
+}
+
+#[test]
+fn guides_match_host_reference() {
+    check_guides_match_host_reference(guide_on_cubecl);
+}
+
+pub(super) fn check_coarse_guide_matches_host_reference(run: CoarseGuideRunner) {
     for (width, height) in [(37, 23), (200, 136)] {
         let plates = fbm_frames(width, height, &[(0, 0)]);
         let plate_grain = grain(width, height, GRAIN_SIGMA, 0.0, 5);
         let frame = add(&plates[0], &plate_grain);
-        let handle = upload(&client, &frame.samples);
-        let (first_guide, first_plane) = gpu_guide(&client, &handle, width, height, &LEVELS[0]);
 
-        let (_, gpu) = gpu_coarse_guide(&client, &first_guide, width, height);
-        let host = host_downsample(&first_plane);
+        let guides = run(&frame);
+        let gpu = guides.coarse;
+        let host = host_downsample(&guides.first);
         assert_eq!((gpu.width, gpu.height), coarse_dims(width, height));
         assert_eq!((gpu.width, gpu.height), (host.width, host.height));
 
@@ -352,6 +373,20 @@ fn coarse_guide_matches_host_reference() {
             );
         }
     }
+}
+
+fn coarse_guide_on_cubecl(frame: &Plane) -> CoarseGuides {
+    let client = test_client();
+    let handle = upload(&client, &frame.samples);
+    let (first_guide, first) = gpu_guide(&client, &handle, frame.width, frame.height, &LEVELS[0]);
+    let (_, coarse) = gpu_coarse_guide(&client, &first_guide, frame.width, frame.height);
+
+    CoarseGuides { first, coarse }
+}
+
+#[test]
+fn coarse_guide_matches_host_reference() {
+    check_coarse_guide_matches_host_reference(coarse_guide_on_cubecl);
 }
 
 /// Runs every level of a fBm pair shifted by (3, -2) on the GPU and checks each against the host

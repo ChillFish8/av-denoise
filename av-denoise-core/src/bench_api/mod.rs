@@ -2,6 +2,8 @@
 
 pub mod grain_autocov;
 pub mod motion_pass;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod motion_pass_gpu;
 pub mod noise_colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod noise_fold;
@@ -212,7 +214,26 @@ pub mod nl4d_kernels {
 }
 
 pub mod pass_kernels {
-    pub use crate::motion::pass::kernels::{GATHER_WORDS, pass_frame_plane, pass_gather_lags};
+    pub use crate::motion::pass::guide::GUIDE_UNITS;
+    pub use crate::motion::pass::kernels::{
+        CLEAR_UNITS,
+        GATHER_WORDS,
+        POOLED_WORDS,
+        SEED_UNITS,
+        pass_clear_lag,
+        pass_extrapolate_seeds,
+        pass_frame_plane,
+        pass_gather_lags,
+        pass_guide_cols,
+        pass_guide_rows,
+        pass_pool_quick,
+    };
+
+    /// The words of one lag's pair stats.
+    pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
+
+    /// The side of the guide square one coarse guide sample averages.
+    pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
 }
 
 pub mod scene_kernels {

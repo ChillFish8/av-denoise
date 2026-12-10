@@ -943,6 +943,210 @@ pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
     source_hash: 0xe66d993f1d7e9b80,
 };
 
+pub(crate) const PASS_CLEAR_LAG: KernelEntry = KernelEntry {
+    name: "pass_clear_lag",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::clear::pass_clear_lag",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_clear_lag.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_clear_pass_clear_lag",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_clear_lag.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    source_hash: 0xb78c52c05821a401,
+};
+
+pub(crate) const PASS_DOWNSAMPLE: KernelEntry = KernelEntry {
+    name: "pass_downsample",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_downsample",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_downsample.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_downsample",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_downsample.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 16,
+    workgroup: [16, 16, 1],
+    source_hash: 0x1c7d0fc8e3432d51,
+};
+
+pub(crate) const PASS_EXTRAPOLATE_SEEDS: KernelEntry = KernelEntry {
+    name: "pass_extrapolate_seeds",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::seed::pass_extrapolate_seeds",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_extrapolate_seeds.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_seed_pass_extrapolate_seeds",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_extrapolate_seeds.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2],
+    push_bytes: 16,
+    workgroup: [64, 1, 1],
+    source_hash: 0xfb5bdf19f71ed10e,
+};
+
+pub(crate) const PASS_FRAME_PLANE: KernelEntry = KernelEntry {
+    name: "pass_frame_plane",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::plane::pass_frame_plane",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_frame_plane.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_plane_pass_frame_plane",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_frame_plane.msl.zst"),
+    spec_ids: &[0],
+    bindings: &[0, 1],
+    push_bytes: 8,
+    workgroup: [256, 1, 1],
+    source_hash: 0xcccb07d3b4734274,
+};
+
+pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
+    name: "pass_gather_lags",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::gather::pass_gather_lags",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_gather_lags.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_gather_pass_gather_lags",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_gather_lags.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    source_hash: 0x7a4bbfcd01d8ea1f,
+};
+
+pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
+    name: "pass_guide_cols_r3",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_cols_r3",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_cols_r3.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_cols_r3",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_cols_r3.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0x08d953504acb6c47,
+};
+
+pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
+    name: "pass_guide_cols_r5",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_cols_r5",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_cols_r5.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_cols_r5",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_cols_r5.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0x9429be218bfafc5a,
+};
+
+pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
+    name: "pass_guide_cols_r6",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_cols_r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_cols_r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_cols_r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_cols_r6.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0x5e84f037a3c0cdb4,
+};
+
+pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
+    name: "pass_guide_rows_r3",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_rows_r3",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_rows_r3.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_rows_r3",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_rows_r3.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0x221cd031e23cf7b5,
+};
+
+pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
+    name: "pass_guide_rows_r5",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_rows_r5",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_rows_r5.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_rows_r5",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_rows_r5.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0x6e03353839b1a5f8,
+};
+
+pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
+    name: "pass_guide_rows_r6",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_rows_r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_rows_r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_rows_r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_rows_r6.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    source_hash: 0xa042e6317457c436,
+};
+
+pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
+    name: "pass_pool_quick",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::cut::pass_pool_quick",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_pool_quick.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_cut_pass_pool_quick",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_pool_quick.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [1, 1, 1],
+    source_hash: 0xdc6ea74945761a39,
+};
+
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     name: "scene_cell_colour",
     #[cfg(feature = "vulkan")]
@@ -1084,6 +1288,18 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_SPECTRUM_FINISH_1024,
     &NOISE_SPECTRUM_FINISH_256,
     &NOISE_WINDOW_FOLD,
+    &PASS_CLEAR_LAG,
+    &PASS_DOWNSAMPLE,
+    &PASS_EXTRAPOLATE_SEEDS,
+    &PASS_FRAME_PLANE,
+    &PASS_GATHER_LAGS,
+    &PASS_GUIDE_COLS_R3,
+    &PASS_GUIDE_COLS_R5,
+    &PASS_GUIDE_COLS_R6,
+    &PASS_GUIDE_ROWS_R3,
+    &PASS_GUIDE_ROWS_R5,
+    &PASS_GUIDE_ROWS_R6,
+    &PASS_POOL_QUICK,
     &SCENE_CELL_COLOUR,
     &SCENE_CELL_READINGS,
     &SCENE_MAP_PREDICT,

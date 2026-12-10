@@ -10,7 +10,7 @@ use crate::engine::{DevicePlane, SampleFormat};
 use crate::motion::PairModelProducer;
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
+use crate::motion::pass::guide::{LevelGuide, coarse_dims, gaussian_weights, run_downsample};
 use crate::motion::pass::kernels::{CUT_UNITS, POOLED_WORDS, pass_cut_flags};
 use crate::motion::pass::params::{COARSE, FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout, pass_reach, window_lags};
@@ -44,6 +44,30 @@ pub fn pass_level_block(level_index: usize) -> u32 {
 /// The motion pass levels from coarsest to finest.
 pub fn pass_level_count() -> usize {
     LEVELS.len()
+}
+
+/// The pixels between neighbouring blocks of motion pass level `level_index`.
+pub fn pass_level_step(level_index: usize) -> u32 {
+    LEVELS[level_index].step
+}
+
+/// The pixels between neighbouring fine blocks.
+pub fn pass_fine_step() -> u32 {
+    FINE.step
+}
+
+/// The block grid of motion pass level `level_index` over a `width` by `height` frame, as blocks
+/// across and down.
+pub fn pass_level_grid_dims(level_index: usize, width: u32, height: u32) -> (u32, u32) {
+    let grid = PassGrid::for_level(width, height, &LEVELS[level_index]);
+
+    (grid.blocks_x, grid.blocks_y)
+}
+
+/// The normalised Gaussian taps of motion pass level `level_index`'s guide blur.
+pub fn pass_level_weights(level_index: usize) -> Vec<f32> {
+    let level = LEVELS[level_index];
+    gaussian_weights(level.blur)
 }
 
 /// One frame plane and the guide one motion pass level builds from it.

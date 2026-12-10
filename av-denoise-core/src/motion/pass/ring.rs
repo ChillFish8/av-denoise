@@ -52,11 +52,15 @@ pub(crate) fn lag_slice(lag: i32, span: u32) -> u32 {
 /// off centre, so a lag reaches up to `span` frames either side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RingLayout {
+    /// The slices of one centre.
     span: u32,
+    /// The centre slots the ring holds.
     depth: u32,
     /// Bytes of one slice of vectors or offsets, two words per block.
     pub(crate) vector_stride_bytes: u64,
+    /// Bytes of one slice of costs.
     pub(crate) cost_stride_bytes: u64,
+    /// Bytes of one slice of pair stats.
     pub(crate) stats_stride_bytes: u64,
 }
 
@@ -91,8 +95,13 @@ impl RingLayout {
         (self.cost_stride_bytes / size_of::<f32>() as u64) as u32
     }
 
+    /// The centre slots the ring holds.
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
+    }
+
     pub(crate) fn slices(&self) -> u64 {
-        u64::from(self.depth) * u64::from(self.span)
+        u64::from(self.depth()) * u64::from(self.span)
     }
 
     pub(crate) fn vector_bytes(&self) -> u64 {

@@ -5,7 +5,7 @@ use super::kernels::{pass_downsample, pass_guide_cols, pass_guide_rows};
 use super::params::{COARSE_SCALE, LevelSpec};
 
 /// Units along each axis of one cube of the guide kernels.
-const GUIDE_UNITS: u32 = 16;
+pub const GUIDE_UNITS: u32 = 16;
 
 /// How far the Gaussian taps reach, in multiples of the blur.
 const TAP_REACH: f32 = 3.0;

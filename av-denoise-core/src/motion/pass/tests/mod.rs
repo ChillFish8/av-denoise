@@ -5,6 +5,8 @@ mod fine;
 pub(crate) mod fixtures;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gather;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu;
 mod grid;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod levels;

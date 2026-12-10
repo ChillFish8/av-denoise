@@ -15,7 +15,10 @@ const GATHER_THREADS: u32 = 64;
 const FINE_STEP: u32 = 4;
 
 /// The neighbours of a radius 2 window.
-const NEIGHBOURS: u32 = 4;
+pub const NEIGHBOURS: u32 = 4;
+
+/// The recalculation's margin in grain spreads.
+pub const RECALC_K: f32 = 3.0;
 
 /// The neighbour whose lag is not live, as at a scene cut or the stream's start.
 const DEAD_NEIGHBOUR: u32 = 2;
@@ -123,7 +126,8 @@ pub struct PassGatherInput {
     pub out_confidence: Handle,
 }
 
-fn fine_blocks() -> u32 {
+/// The fine blocks of the 1080p frame.
+pub fn fine_blocks() -> u32 {
     let blocks_x = WIDTH.div_ceil(FINE_STEP);
     let blocks_y = HEIGHT.div_ceil(FINE_STEP);
 
@@ -157,26 +161,51 @@ fn lag_table(blocks: u32) -> Vec<u32> {
         .collect()
 }
 
+/// The pass ring and lag table one 1080p gather reads.
+pub struct GatherSource {
+    /// [NEIGHBOURS] lags of whole-pixel vectors.
+    pub vectors: Vec<i32>,
+    /// [NEIGHBOURS] lags of match costs.
+    pub costs: Vec<f32>,
+    /// [NEIGHBOURS] lags of stats, [STATS_STRIDE] words apart.
+    pub stats: Vec<u32>,
+    /// The lag table of [lag_table].
+    pub table: Vec<u32>,
+}
+
+/// The ring and table every 1080p gather row reads.
+pub fn gather_source() -> GatherSource {
+    let blocks = fine_blocks();
+    let vector_len = NEIGHBOURS * 2 * blocks;
+    let vectors = (0..vector_len)
+        .map(|index| (index as i32 * 7919) % 33 - 16)
+        .collect();
+    let costs = (0..NEIGHBOURS * blocks)
+        .map(|index| (index % 97) as f32 * 1.0e-4)
+        .collect();
+    let stats = (0..NEIGHBOURS).flat_map(|_| lag_stats()).collect();
+    let table = lag_table(blocks);
+
+    GatherSource {
+        vectors,
+        costs,
+        stats,
+        table,
+    }
+}
+
 impl Benchmark for PassGatherBench {
     type Input = PassGatherInput;
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
         let blocks = fine_blocks();
-        let vector_len = NEIGHBOURS * 2 * blocks;
-        let vectors: Vec<i32> = (0..vector_len)
-            .map(|index| (index as i32 * 7919) % 33 - 16)
-            .collect();
-        let costs: Vec<f32> = (0..NEIGHBOURS * blocks)
-            .map(|index| (index % 97) as f32 * 1.0e-4)
-            .collect();
-        let stats: Vec<u32> = (0..NEIGHBOURS).flat_map(|_| lag_stats()).collect();
-        let table = lag_table(blocks);
-        let vector_bytes = i32::as_bytes(&vectors);
-        let cost_bytes = f32::as_bytes(&costs);
-        let stats_bytes = u32::as_bytes(&stats);
-        let table_bytes = u32::as_bytes(&table);
-        let out_vector_bytes = vector_len as usize * size_of::<i32>();
+        let source = gather_source();
+        let vector_bytes = i32::as_bytes(&source.vectors);
+        let cost_bytes = f32::as_bytes(&source.costs);
+        let stats_bytes = u32::as_bytes(&source.stats);
+        let table_bytes = u32::as_bytes(&source.table);
+        let out_vector_bytes = source.vectors.len() * size_of::<i32>();
         let out_confidence_bytes = (NEIGHBOURS * blocks) as usize * size_of::<f32>();
 
         PassGatherInput {
@@ -198,7 +227,6 @@ impl Benchmark for PassGatherBench {
         let block_cubes = blocks.div_ceil(GATHER_THREADS);
         let cubes = CubeCount::new_2d(block_cubes, NEIGHBOURS);
         let dim = CubeDim::new_1d(GATHER_THREADS);
-        let recalc_k = 3.0f32;
 
         unsafe {
             let vectors = BufferArg::from_raw_parts(input.vectors.clone(), vector_len);
@@ -218,7 +246,7 @@ impl Benchmark for PassGatherBench {
                 table,
                 out_vectors,
                 out_confidence,
-                recalc_k,
+                RECALC_K,
                 blocks,
                 2 * blocks,
                 blocks,

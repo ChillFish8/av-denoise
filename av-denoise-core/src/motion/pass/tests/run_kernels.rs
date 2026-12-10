@@ -36,7 +36,7 @@ const COST_PADDING: u32 = 3;
 const CUT_WORD: u32 = 4;
 
 /// A fine field whose vectors change across the frame and run negative.
-fn varied_field(grid: &PassGrid, seed: i32) -> VectorField {
+pub(super) fn varied_field(grid: &PassGrid, seed: i32) -> VectorField {
     let mut vectors = Vec::with_capacity(grid.blocks() as usize);
     for block_y in 0..grid.blocks_y as i32 {
         for block_x in 0..grid.blocks_x as i32 {
@@ -60,7 +60,14 @@ fn upload_field(client: &Client, field: &VectorField) -> Handle {
     client.create_from_slice(bytes)
 }
 
-fn gpu_seeds(
+/// Extrapolates level 1's seeds of a `width` by `height` frame on the GPU, from the fine field
+/// `previous` and, when given, `before`.
+pub(super) type SeedRunner = fn(&VectorField, Option<&VectorField>, u32, u32) -> VectorField;
+
+/// Writes one lag's stats words over `own` with the window's `pooled` quick stats on the GPU.
+pub(super) type PoolRunner = fn(&[f32], &[f32]) -> Vec<f32>;
+
+pub(super) fn gpu_seeds(
     client: &Client,
     previous: &VectorField,
     before: Option<&VectorField>,
@@ -109,9 +116,7 @@ fn gpu_seeds(
     VectorField::from_words(grid.blocks_x, grid.blocks_y, &words)
 }
 
-#[test]
-fn extrapolated_seeds_match_host() {
-    let client = test_client();
+pub(super) fn check_extrapolated_seeds_match_host(run: SeedRunner) {
     let (width, height) = (200, 136);
     let fine_grid = PassGrid::for_level(width, height, &FINE);
     let previous = varied_field(&fine_grid, 4);
@@ -119,13 +124,29 @@ fn extrapolated_seeds_match_host() {
 
     for has_before in [false, true] {
         let before_field = has_before.then_some(&before);
-        let gpu = gpu_seeds(&client, &previous, before_field, width, height);
+        let gpu = run(&previous, before_field, width, height);
         let host = host_extrapolated_seeds(&previous, before_field, width, height);
         assert_eq!(gpu, host, "has_before {has_before}");
 
         let negative = gpu.vectors.iter().flatten().any(|word| *word < 0);
         assert!(negative, "has_before {has_before}: no seed runs negative");
     }
+}
+
+fn seeds_on_cubecl(
+    previous: &VectorField,
+    before: Option<&VectorField>,
+    width: u32,
+    height: u32,
+) -> VectorField {
+    let client = test_client();
+
+    gpu_seeds(&client, previous, before, width, height)
+}
+
+#[test]
+fn extrapolated_seeds_match_host() {
+    check_extrapolated_seeds_match_host(seeds_on_cubecl);
 }
 
 /// A synthetic window for the cut kernel, each pair's quick `(v, area)`, level-1 costs, level-1
@@ -561,20 +582,16 @@ fn cut_cases_read_as_intended() {
     }
 }
 
-#[test]
-fn unpooled_lags_keep_their_own_quick_stats() {
-    let client = test_client();
-    let own = [3e-5f32, 4.5, 2e-5, 3.0, 0.0];
-    let nothing_pooled = [1e-4f32, 2.0, 0.0];
-    let stats = upload(&client, &own);
-    let pooled = upload(&client, &nothing_pooled);
+fn pool_quick_gpu(client: &Client, own: &[f32], pooled: &[f32]) -> Vec<f32> {
+    let stats = upload(client, own);
+    let pooled = upload(client, pooled);
 
     unsafe {
         let pooled_arg = BufferArg::from_raw_parts(pooled, POOLED_WORDS as usize);
         let stats_arg = BufferArg::from_raw_parts(stats.clone(), own.len());
 
         pass_pool_quick::launch_unchecked(
-            &client,
+            client,
             CubeCount::new_1d(1),
             CubeDim::new_1d(1),
             pooled_arg,
@@ -582,8 +599,41 @@ fn unpooled_lags_keep_their_own_quick_stats() {
         );
     }
 
-    let words = read_f32(&client, &stats);
+    read_f32(client, &stats)
+}
+
+pub(super) fn check_unpooled_lags_keep_their_own_quick_stats(run: PoolRunner) {
+    let own = [3e-5f32, 4.5, 2e-5, 3.0, 0.0];
+    let nothing_pooled = [1e-4f32, 2.0, 0.0];
+
+    let words = run(&own, &nothing_pooled);
+
     assert_eq!(words, own);
+}
+
+pub(super) fn check_pooled_lags_take_the_pooled_quick_stats(run: PoolRunner) {
+    let own = [3e-5f32, 4.5, 2e-5, 3.0, 0.0];
+    let pooled = [1e-4f32, 2.0, 1.0];
+
+    let words = run(&own, &pooled);
+
+    assert_eq!(words, [1e-4f32, 2.0, 2e-5, 3.0, 0.0]);
+}
+
+fn pool_quick_on_cubecl(own: &[f32], pooled: &[f32]) -> Vec<f32> {
+    let client = test_client();
+
+    pool_quick_gpu(&client, own, pooled)
+}
+
+#[test]
+fn unpooled_lags_keep_their_own_quick_stats() {
+    check_unpooled_lags_keep_their_own_quick_stats(pool_quick_on_cubecl);
+}
+
+#[test]
+fn pooled_lags_take_the_pooled_quick_stats() {
+    check_pooled_lags_take_the_pooled_quick_stats(pool_quick_on_cubecl);
 }
 
 #[test]
