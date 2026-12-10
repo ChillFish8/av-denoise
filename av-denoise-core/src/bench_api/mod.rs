@@ -81,6 +81,7 @@ pub mod noise_gpu {
 pub mod motion_gpu {
     use crate::engine::align::StorageAlign;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+    use crate::motion::gpu::chroma_map::{GpuConfidencePlanes, map_luma_confidence, map_luma_fields};
     use crate::motion::gpu::compensate::run_compensate;
     use crate::motion::gpu::producer_kernels::run_block_means;
     pub use crate::motion::gpu::producer_kernels::{
@@ -90,10 +91,16 @@ pub mod motion_gpu {
         run_model_identity,
     };
     use crate::motion::gpu::pyramid::{run_pyramid_build, run_pyramid_downscale};
-    use crate::motion::{MotionCtx, PRODUCER_BLKSIZE, pyramid_pixels_per_frame};
+    use crate::motion::{FieldLayout, MotionCtx, PRODUCER_BLKSIZE, Subsampling, pyramid_pixels_per_frame};
 
     /// The search radius of every benched motion grid, which no benched kernel reads.
     const SEARCH_RADIUS: u32 = 4;
+
+    /// The subsampling of a 4:2:0 frame.
+    const FOUR_TWO_ZERO: Subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
 
     /// A `width` by `height` block grid every `step` pixels with `levels` pyramid levels, laid out
     /// on `client`'s storage alignment.
@@ -179,6 +186,94 @@ pub mod motion_gpu {
     ) -> Result<(), GpuError> {
         let ctx = bench_ctx(client, step, 1, width, height);
         run_block_means(client, &ctx, width, height, luma, sad)
+    }
+
+    /// The luma block grid of a frame the chroma map benches read.
+    #[derive(Debug, Clone, Copy)]
+    pub struct ChromaMapGrid {
+        /// The frame width in pixels.
+        pub width: u32,
+        /// The frame height in pixels.
+        pub height: u32,
+        /// Pixels between neighbouring blocks, on both planes.
+        pub step: u32,
+        /// The block size in pixels, on both planes.
+        pub blksize: u32,
+    }
+
+    impl ChromaMapGrid {
+        /// The block grid of a `width` by `height` plane, `words` words per block.
+        fn plane(&self, width: u32, height: u32, words: u32) -> FieldLayout {
+            let blocks_x = width.div_ceil(self.step);
+            let blocks_y = height.div_ceil(self.step);
+
+            FieldLayout {
+                blocks_x,
+                blocks_y,
+                step: self.step,
+                blksize: self.blksize,
+                stride: blocks_x * blocks_y * words,
+            }
+        }
+
+        /// The luma grid, `words` words per block.
+        fn luma(&self, words: u32) -> FieldLayout {
+            self.plane(self.width, self.height, words)
+        }
+
+        /// The 4:2:0 chroma grid, `words` words per block.
+        fn chroma(&self, words: u32) -> FieldLayout {
+            let chroma_width = self.width.div_ceil(2);
+            let chroma_height = self.height.div_ceil(2);
+
+            self.plane(chroma_width, chroma_height, words)
+        }
+    }
+
+    /// Queues the 4:2:0 chroma map of `fields` tightly packed luma motion fields of `grid`.
+    pub fn map_fields_420(
+        client: &GpuClient,
+        grid: ChromaMapGrid,
+        luma_field: &GpuBuffer,
+        chroma_field: &GpuBuffer,
+        fields: u32,
+    ) -> Result<(), GpuError> {
+        let luma = grid.luma(2);
+        let chroma = grid.chroma(2);
+
+        map_luma_fields(
+            client,
+            luma_field,
+            luma,
+            chroma_field,
+            chroma,
+            FOUR_TWO_ZERO,
+            fields,
+        )
+    }
+
+    /// Queues the 4:2:0 chroma map of `fields` tightly packed luma confidence planes of `grid`.
+    pub fn map_confidence_420(
+        client: &GpuClient,
+        grid: ChromaMapGrid,
+        luma_confidence: &GpuBuffer,
+        chroma_confidence: &GpuBuffer,
+        fields: u32,
+    ) -> Result<(), GpuError> {
+        let luma_layout = grid.luma(1);
+        let chroma_layout = grid.chroma(1);
+        let luma = GpuConfidencePlanes {
+            planes: luma_confidence,
+            layout: luma_layout,
+            stride: luma_layout.stride,
+        };
+        let chroma = GpuConfidencePlanes {
+            planes: chroma_confidence,
+            layout: chroma_layout,
+            stride: chroma_layout.stride,
+        };
+
+        map_luma_confidence(client, luma, chroma, FOUR_TWO_ZERO, fields)
     }
 }
 

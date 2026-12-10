@@ -263,6 +263,108 @@ pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
     source_hash: 0x325ca9a026aa6859,
 };
 
+pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV420: KernelEntry = KernelEntry {
+    name: "mc_map_luma_confidence_yuv420",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_confidence_yuv420",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv420.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv420",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv420.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0xd0058358b1b1f2b3,
+};
+
+pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV422: KernelEntry = KernelEntry {
+    name: "mc_map_luma_confidence_yuv422",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_confidence_yuv422",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv422.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv422",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv422.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0x19abb33a5f289d8f,
+};
+
+pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV444: KernelEntry = KernelEntry {
+    name: "mc_map_luma_confidence_yuv444",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_confidence_yuv444",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv444.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv444",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv444.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0x95517c0d315ee50c,
+};
+
+pub(crate) const MC_MAP_LUMA_FIELDS_YUV420: KernelEntry = KernelEntry {
+    name: "mc_map_luma_fields_yuv420",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_fields_yuv420",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv420.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv420",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv420.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0xabf538b74bc25a0b,
+};
+
+pub(crate) const MC_MAP_LUMA_FIELDS_YUV422: KernelEntry = KernelEntry {
+    name: "mc_map_luma_fields_yuv422",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_fields_yuv422",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv422.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv422",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv422.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0x5ed4ca66fd7ddd27,
+};
+
+pub(crate) const MC_MAP_LUMA_FIELDS_YUV444: KernelEntry = KernelEntry {
+    name: "mc_map_luma_fields_yuv444",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_fields_yuv444",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv444.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv444",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv444.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    source_hash: 0xf3d129c4a88fcf50,
+};
+
 pub(crate) const MC_MODEL_IDENTITY: KernelEntry = KernelEntry {
     name: "mc_model_identity",
     #[cfg(feature = "vulkan")]
@@ -1178,7 +1280,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     push_bytes: 80,
     workgroup: [64, 1, 1],
-    source_hash: 0xe13da624d5ad0c2c,
+    source_hash: 0x94d63db24d600d1b,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
@@ -1248,6 +1350,12 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &MC_DOWNSCALE,
     &MC_EXTRACT_LUMA,
     &MC_HIGH_PASS_COLS,
+    &MC_MAP_LUMA_CONFIDENCE_YUV420,
+    &MC_MAP_LUMA_CONFIDENCE_YUV422,
+    &MC_MAP_LUMA_CONFIDENCE_YUV444,
+    &MC_MAP_LUMA_FIELDS_YUV420,
+    &MC_MAP_LUMA_FIELDS_YUV422,
+    &MC_MAP_LUMA_FIELDS_YUV444,
     &MC_MODEL_IDENTITY,
     &MC_WARP,
     &NLM_NOISE_PARTIAL,

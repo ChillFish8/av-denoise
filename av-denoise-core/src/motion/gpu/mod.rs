@@ -1,3 +1,4 @@
+pub(crate) mod chroma_map;
 pub(crate) mod compensate;
 pub(crate) mod pass;
 pub(crate) mod producer_kernels;

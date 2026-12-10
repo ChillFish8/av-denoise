@@ -5,10 +5,27 @@ use cubecl::server::Handle;
 
 use super::{HEIGHT, WIDTH, block_sync, shapes_with_channels};
 
-const STEP: u32 = 8;
-const BLKSIZE: u32 = 16;
-const FIELDS: u32 = 8;
+pub const STEP: u32 = 8;
+pub const BLKSIZE: u32 = 16;
+pub const FIELDS: u32 = 8;
 const SHIFT: u32 = 1;
+
+/// The benched luma fields, two `i32` per block, each component between -16 and 16.
+pub fn chroma_map_vectors() -> Vec<i32> {
+    let grid = Grid::new();
+    let luma_len = (FIELDS * grid.luma_stride()) as usize;
+
+    (0..luma_len)
+        .map(|index| (index as i32 * 7919) % 33 - 16)
+        .collect()
+}
+
+/// The `i32` words of the mapped chroma fields.
+pub fn chroma_field_words() -> usize {
+    let grid = Grid::new();
+
+    (FIELDS * grid.chroma_stride()) as usize
+}
 
 /// The luma to chroma motion mapping at 1080p 4:2:0, over a full window of eight fields.
 ///
@@ -36,8 +53,8 @@ impl Grid {
         Self {
             luma_blocks_x: WIDTH.div_ceil(STEP),
             luma_blocks_y: HEIGHT.div_ceil(STEP),
-            chroma_blocks_x: (WIDTH / 2).div_ceil(STEP),
-            chroma_blocks_y: (HEIGHT / 2).div_ceil(STEP),
+            chroma_blocks_x: WIDTH.div_ceil(2).div_ceil(STEP),
+            chroma_blocks_y: HEIGHT.div_ceil(2).div_ceil(STEP),
         }
     }
 
@@ -55,15 +72,11 @@ impl Benchmark for ChromaMapBench {
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
-        let grid = Grid::new();
-        let luma_len = (FIELDS * grid.luma_stride()) as usize;
-        let vectors: Vec<i32> = (0..luma_len)
-            .map(|index| (index as i32 * 7919) % 33 - 16)
-            .collect();
+        let vectors = chroma_map_vectors();
         let vector_bytes = i32::as_bytes(&vectors);
         let luma_field = self.client.create_from_slice(vector_bytes);
 
-        let chroma_len = (FIELDS * grid.chroma_stride()) as usize;
+        let chroma_len = chroma_field_words();
         let chroma_field = self.client.empty(chroma_len * size_of::<i32>());
 
         ChromaMapInput {
@@ -122,11 +135,26 @@ impl Benchmark for ChromaMapBench {
 }
 
 /// The fine grid's step and block size, in pixels.
-const FINE_STEP: u32 = 4;
-const FINE_BLKSIZE: u32 = 8;
+pub const FINE_STEP: u32 = 4;
+pub const FINE_BLKSIZE: u32 = 8;
 
 /// The neighbours of a radius 2 window.
-const NEIGHBOURS: u32 = 4;
+pub const NEIGHBOURS: u32 = 4;
+
+/// The benched luma confidence planes, between 0 and 1.
+pub fn chroma_map_confidence() -> Vec<f32> {
+    let grid = FineGrid::new();
+    let luma_len = NEIGHBOURS * grid.luma_stride();
+
+    (0..luma_len).map(|index| (index % 101) as f32 / 100.0).collect()
+}
+
+/// The `f32` words of the mapped chroma confidence planes.
+pub fn chroma_confidence_words() -> usize {
+    let grid = FineGrid::new();
+
+    (NEIGHBOURS * grid.chroma_stride()) as usize
+}
 
 /// The luma to chroma confidence mapping at 1080p 4:2:0 on the fine grid, over four neighbours.
 ///
@@ -153,8 +181,8 @@ impl FineGrid {
         Self {
             luma_blocks_x: WIDTH.div_ceil(FINE_STEP),
             luma_blocks_y: HEIGHT.div_ceil(FINE_STEP),
-            chroma_blocks_x: (WIDTH / 2).div_ceil(FINE_STEP),
-            chroma_blocks_y: (HEIGHT / 2).div_ceil(FINE_STEP),
+            chroma_blocks_x: WIDTH.div_ceil(2).div_ceil(FINE_STEP),
+            chroma_blocks_y: HEIGHT.div_ceil(2).div_ceil(FINE_STEP),
         }
     }
 
@@ -172,13 +200,11 @@ impl Benchmark for ConfidenceMapBench {
     type Output = ();
 
     fn prepare(&self) -> Self::Input {
-        let grid = FineGrid::new();
-        let luma_len = NEIGHBOURS * grid.luma_stride();
-        let confidence: Vec<f32> = (0..luma_len).map(|index| (index % 101) as f32 / 100.0).collect();
+        let confidence = chroma_map_confidence();
         let confidence_bytes = f32::as_bytes(&confidence);
         let luma_confidence = self.client.create_from_slice(confidence_bytes);
 
-        let chroma_len = (NEIGHBOURS * grid.chroma_stride()) as usize;
+        let chroma_len = chroma_confidence_words();
         let chroma_confidence = self.client.empty(chroma_len * size_of::<f32>());
 
         ConfidenceMapInput {

@@ -5,7 +5,7 @@ use super::MotionCtx;
 use super::kernels::{mc_map_luma_confidence, mc_map_luma_fields};
 
 /// Threads along each side of the square workgroup that maps chroma blocks.
-const MAP_THREADS: u32 = 8;
+pub(crate) const MAP_THREADS: u32 = 8;
 
 /// The chroma subsampling of a frame, as a power of two per axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl FieldLayout {
 }
 
 /// The luma blocks a chroma block covers along each axis.
-fn covers(luma: FieldLayout, chroma: FieldLayout, subsampling: Subsampling) -> (u32, u32) {
+pub(crate) fn covers(luma: FieldLayout, chroma: FieldLayout, subsampling: Subsampling) -> (u32, u32) {
     let area_x = chroma.blksize << subsampling.shift_x;
     let area_y = chroma.blksize << subsampling.shift_y;
     let covers_x = area_x.saturating_sub(luma.blksize) / luma.step + 1;

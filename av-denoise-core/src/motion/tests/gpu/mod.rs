@@ -1,3 +1,4 @@
+mod chroma_map;
 mod compensate;
 mod producer_kernels;
 mod pyramid;

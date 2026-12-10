@@ -14,9 +14,12 @@ use av_denoise_core::bench_api::motion::{
     PRODUCER_STEP,
 };
 use av_denoise_core::bench_api::motion_gpu::{
+    ChromaMapGrid,
     block_means,
     downscale,
     extract_luma,
+    map_confidence_420,
+    map_fields_420,
     means_sad_words,
     pyramid_words,
     run_box_rows,
@@ -29,6 +32,20 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::compare_or_report;
+use crate::kernels::mc_chroma_map::{
+    BLKSIZE,
+    ChromaMapBench,
+    ConfidenceMapBench,
+    FIELDS,
+    FINE_BLKSIZE,
+    FINE_STEP as CONFIDENCE_STEP,
+    NEIGHBOURS,
+    STEP,
+    chroma_confidence_words,
+    chroma_field_words,
+    chroma_map_confidence,
+    chroma_map_vectors,
+};
 use crate::kernels::mc_downscale::DownscaleBench;
 use crate::kernels::mc_warp::{FINE_STEP, WarpBench, warp_vectors};
 use crate::kernels::{BLOCK_X, BLOCK_Y, CHANNELS, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
@@ -91,6 +108,18 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     };
     let launch = identity_launch(gpu);
     compare_or_report(cubecl, &identity_bench, gpu, launch);
+
+    let fields_bench = ChromaMapBench {
+        client: cubecl.clone(),
+    };
+    let launch = map_fields_launch(gpu);
+    compare_or_report(cubecl, &fields_bench, gpu, launch);
+
+    let confidence_bench = ConfidenceMapBench {
+        client: cubecl.clone(),
+    };
+    let launch = map_confidence_launch(gpu);
+    compare_or_report(cubecl, &confidence_bench, gpu, launch);
 }
 
 /// The 2D grid that covers the 1080p frame one 16x16 tile each.
@@ -472,6 +501,44 @@ fn identity_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), 
     let models = gpu.alloc(words * WORD_BYTES)?;
 
     let launch = move |gpu: &GpuClient| run_model_identity(gpu, &models, IDENTITY_SLOT);
+
+    Ok(launch)
+}
+
+/// A `map_fields_420` launch on the fields `ChromaMapBench` maps.
+fn map_fields_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let grid = ChromaMapGrid {
+        width: WIDTH,
+        height: HEIGHT,
+        step: STEP,
+        blksize: BLKSIZE,
+    };
+    let vectors = chroma_map_vectors();
+    let luma_field = gpu.upload(&vectors)?;
+    let chroma_words = chroma_field_words() as u64;
+    let chroma_field = gpu.alloc(chroma_words * WORD_BYTES)?;
+
+    let launch = move |gpu: &GpuClient| map_fields_420(gpu, grid, &luma_field, &chroma_field, FIELDS);
+
+    Ok(launch)
+}
+
+/// A `map_confidence_420` launch on the planes `ConfidenceMapBench` maps.
+fn map_confidence_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let grid = ChromaMapGrid {
+        width: WIDTH,
+        height: HEIGHT,
+        step: CONFIDENCE_STEP,
+        blksize: FINE_BLKSIZE,
+    };
+    let confidence = chroma_map_confidence();
+    let luma_confidence = gpu.upload(&confidence)?;
+    let chroma_words = chroma_confidence_words() as u64;
+    let chroma_confidence = gpu.alloc(chroma_words * WORD_BYTES)?;
+
+    let launch = move |gpu: &GpuClient| {
+        map_confidence_420(gpu, grid, &luma_confidence, &chroma_confidence, NEIGHBOURS)
+    };
 
     Ok(launch)
 }

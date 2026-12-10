@@ -1,3 +1,4 @@
+pub mod chroma_map;
 pub mod compensate;
 pub mod global;
 mod helpers;
