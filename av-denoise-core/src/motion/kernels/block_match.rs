@@ -41,7 +41,7 @@ const _: () = assert!(
 ///
 /// A wide window has many more work items than [BLOCK_MATCH_THREADS] threads, so the count
 /// doubles until each thread has at most two. The chosen offset is the same for any thread count.
-pub fn coarse_match_threads(search_radius: u32) -> u32 {
+pub const fn coarse_match_threads(search_radius: u32) -> u32 {
     let window_side = 2 * search_radius + 1;
     let groups_per_row = window_side.div_ceil(OFFSETS_PER_THREAD);
     let work_items = window_side * groups_per_row;

@@ -11,9 +11,9 @@ use super::device::VulkanDevice;
 use super::lock;
 use super::pipeline_cache::DiskCache;
 use super::queue::backend_error;
-use crate::gpu::GpuError;
 use crate::gpu::launch::check_push_size;
 use crate::gpu::shaders::{KernelEntry, spirv_words};
+use crate::gpu::{GpuError, SubgroupSizes};
 
 /// New pipelines built between saves of the disk cache.
 const PIPELINES_PER_SAVE: u64 = 32;
@@ -32,6 +32,17 @@ pub(super) struct Pipelines {
     builds: AtomicU64,
     /// The device's `maxPushConstantsSize`.
     max_push_bytes: u32,
+    /// The subgroup sizes a pipeline can require on the device.
+    subgroup_sizes: Option<SubgroupSizes>,
+}
+
+/// The subgroups a kernel's pipelines require.
+#[derive(Debug, Clone, Copy)]
+struct SubgroupPin {
+    /// The subgroup size every pipeline requires, or `None` for the driver's choice.
+    size: Option<u32>,
+    /// Whether every subgroup must be full.
+    full_subgroups: bool,
 }
 
 /// The shader module and layouts of one kernel, shared by its pipelines.
@@ -39,6 +50,8 @@ struct Kernel {
     module: vk::ShaderModule,
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
+    /// The subgroups every pipeline of the kernel requires.
+    subgroup: SubgroupPin,
     /// Pipelines keyed by their spec values.
     pipelines: HashMap<Vec<u32>, vk::Pipeline>,
 }
@@ -53,6 +66,7 @@ impl Pipelines {
             kernels: Mutex::new(HashMap::new()),
             builds: AtomicU64::new(0),
             max_push_bytes: device.max_push_bytes,
+            subgroup_sizes: device.properties.pinnable_subgroup_sizes,
         })
     }
 
@@ -77,7 +91,15 @@ impl Pipelines {
             let compiled = match kernels.entry(kernel.name) {
                 Entry::Occupied(occupied) => occupied.into_mut(),
                 Entry::Vacant(vacant) => {
-                    let created = Kernel::new(device, kernel, self.max_push_bytes)?;
+                    let subgroup_size = SubgroupSizes::pinned(self.subgroup_sizes, kernel.subgroup_size);
+                    let threads = kernel.workgroup[0];
+                    let full_subgroups =
+                        SubgroupSizes::fills_subgroups(self.subgroup_sizes, subgroup_size, threads);
+                    let pin = SubgroupPin {
+                        size: subgroup_size,
+                        full_subgroups,
+                    };
+                    let created = Kernel::new(device, kernel, self.max_push_bytes, pin)?;
                     vacant.insert(created)
                 },
             };
@@ -131,6 +153,7 @@ impl Kernel {
         device: &ash::Device,
         kernel: &'static KernelEntry,
         max_push_bytes: u32,
+        subgroup: SubgroupPin,
     ) -> Result<Kernel, GpuError> {
         check_push_size(kernel.name, kernel.push_bytes, max_push_bytes)?;
 
@@ -165,11 +188,14 @@ impl Kernel {
             module,
             set_layout,
             layout,
+            subgroup,
             pipelines: HashMap::new(),
         })
     }
 
     /// Builds the kernel's pipeline with `spec` applied through specialisation info.
+    ///
+    /// A kernel with a subgroup size requires it of the pipeline, and full subgroups when it can.
     fn build(
         &self,
         device: &ash::Device,
@@ -194,11 +220,22 @@ impl Kernel {
             .data(spec_data);
 
         let entry_name = CString::new(kernel.entry).map_err(|error| shader_error(kernel, error))?;
-        let stage = vk::PipelineShaderStageCreateInfo::default()
+        let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
             .module(self.module)
             .name(&entry_name)
             .specialization_info(&specialization);
+
+        let mut required_size = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default();
+        if let Some(size) = self.subgroup.size {
+            required_size = required_size.required_subgroup_size(size);
+            stage = stage.push_next(&mut required_size);
+        }
+
+        if self.subgroup.full_subgroups {
+            stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
+        }
+
         let create_info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(self.layout);

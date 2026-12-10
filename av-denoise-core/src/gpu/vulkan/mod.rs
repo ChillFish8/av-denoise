@@ -13,6 +13,8 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 
+#[cfg(test)]
+pub(crate) use self::device::SubgroupControl;
 use self::device::VulkanDevice;
 #[cfg(test)]
 pub(crate) use self::memory::HeapBudget;

@@ -7,7 +7,7 @@ mod helpers;
 mod pyramid;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use self::block_match::{
     BLOCK_MATCH_THREADS,

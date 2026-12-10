@@ -4,7 +4,7 @@ use std::fmt::Display;
 use ash::vk;
 
 use crate::bench_api::Device;
-use crate::gpu::{DeviceProperties, GpuError};
+use crate::gpu::{DeviceProperties, GpuError, SubgroupSizes};
 
 /// The subgroup operations every shader module declares.
 const SUBGROUP_OPERATIONS: &[(vk::SubgroupFeatureFlags, &str)] = &[
@@ -123,7 +123,8 @@ fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, Gp
 
     let family = compute_family(instance, physical)?;
     let timestamp_valid_bits = timestamp_valid_bits(instance, physical, family);
-    let device = create_device(instance, physical, family, support.memory_budget)?;
+    let subgroup_sizes = support.subgroup_control.pinnable_sizes();
+    let device = create_device(instance, physical, family, support.memory_budget, subgroup_sizes)?;
 
     // SAFETY: `physical` came from this instance.
     let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
@@ -207,6 +208,8 @@ struct Support {
     subgroup_size: u32,
     subgroup_stages: vk::ShaderStageFlags,
     subgroup_operations: vk::SubgroupFeatureFlags,
+    /// How far pipelines on the device can control their subgroups.
+    subgroup_control: SubgroupControl,
     storage_buffer_16bit: bool,
     shader_float16: bool,
     memory_model: bool,
@@ -217,20 +220,44 @@ struct Support {
 }
 
 impl Support {
+    /// Reads what the device supports.
+    ///
+    /// The Vulkan 1.3 structs are only chained on a 1.3 device, so an older one reads them as
+    /// unsupported and [Support::check] rejects it.
     fn query(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Support, GpuError> {
+        // SAFETY: `physical` came from this instance.
+        let base_properties = unsafe { instance.get_physical_device_properties(physical) };
+        let has_vulkan13 = base_properties.api_version >= vk::API_VERSION_1_3;
+
         let mut vulkan11_properties = vk::PhysicalDeviceVulkan11Properties::default();
+        let mut vulkan13_properties = vk::PhysicalDeviceVulkan13Properties::default();
         let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut vulkan11_properties);
+        if has_vulkan13 {
+            properties2 = properties2.push_next(&mut vulkan13_properties);
+        }
         // SAFETY: `physical` came from this instance and the chain outlives the call.
         unsafe { instance.get_physical_device_properties2(physical, &mut properties2) };
         let properties = properties2.properties;
 
         let mut vulkan11_features = vk::PhysicalDeviceVulkan11Features::default();
         let mut vulkan12_features = vk::PhysicalDeviceVulkan12Features::default();
+        let mut vulkan13_features = vk::PhysicalDeviceVulkan13Features::default();
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut vulkan11_features)
             .push_next(&mut vulkan12_features);
+        if has_vulkan13 {
+            features2 = features2.push_next(&mut vulkan13_features);
+        }
         // SAFETY: `physical` came from this instance and the chain outlives the call.
         unsafe { instance.get_physical_device_features2(physical, &mut features2) };
+
+        let subgroup_control = SubgroupControl {
+            size_control: vulkan13_features.subgroup_size_control == vk::TRUE,
+            full_subgroups: vulkan13_features.compute_full_subgroups == vk::TRUE,
+            stages: vulkan13_properties.required_subgroup_size_stages,
+            min: vulkan13_properties.min_subgroup_size,
+            max: vulkan13_properties.max_subgroup_size,
+        };
 
         // SAFETY: `physical` came from this instance.
         let listed = unsafe { instance.enumerate_device_extension_properties(physical) };
@@ -253,6 +280,7 @@ impl Support {
             subgroup_size: vulkan11_properties.subgroup_size,
             subgroup_stages: vulkan11_properties.subgroup_supported_stages,
             subgroup_operations: vulkan11_properties.subgroup_supported_operations,
+            subgroup_control,
             storage_buffer_16bit: vulkan11_features.storage_buffer16_bit_access == vk::TRUE,
             shader_float16: vulkan12_features.shader_float16 == vk::TRUE,
             memory_model: vulkan12_features.vulkan_memory_model == vk::TRUE,
@@ -327,11 +355,43 @@ impl Support {
             device_id: self.properties.device_id,
             driver_version: self.properties.driver_version,
             subgroup_size: self.subgroup_size,
+            pinnable_subgroup_sizes: self.subgroup_control.pinnable_sizes(),
             supports_f16: self.shader_float16,
             max_workgroups: self.properties.limits.max_compute_work_group_count,
             host_mapped_device_memory,
             storage_offset_alignment: storage_offset_alignment.max(4),
         }
+    }
+}
+
+/// How far pipelines on a device can control their subgroups.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SubgroupControl {
+    /// Whether the device has the `subgroupSizeControl` feature.
+    pub size_control: bool,
+    /// Whether the device has the `computeFullSubgroups` feature.
+    pub full_subgroups: bool,
+    /// The stages a pipeline can require a subgroup size on.
+    pub stages: vk::ShaderStageFlags,
+    /// The device's `minSubgroupSize`.
+    pub min: u32,
+    /// The device's `maxSubgroupSize`.
+    pub max: u32,
+}
+
+impl SubgroupControl {
+    /// The subgroup sizes a compute pipeline can require, or `None` when it cannot require one.
+    pub(crate) fn pinnable_sizes(&self) -> Option<SubgroupSizes> {
+        let compute = self.stages.contains(vk::ShaderStageFlags::COMPUTE);
+        if !(self.size_control && compute) {
+            return None;
+        }
+
+        Some(SubgroupSizes {
+            min: self.min,
+            max: self.max,
+            full_subgroups: self.full_subgroups,
+        })
     }
 }
 
@@ -360,11 +420,13 @@ fn timestamp_valid_bits(instance: &ash::Instance, physical: vk::PhysicalDevice, 
         .map_or(0, |properties| properties.timestamp_valid_bits)
 }
 
+/// Opens the logical device, with the subgroup features `subgroup_sizes` relies on turned on.
 fn create_device(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     family: u32,
     memory_budget: bool,
+    subgroup_sizes: Option<SubgroupSizes>,
 ) -> Result<ash::Device, GpuError> {
     let priorities = [1.0];
     let queue_info = vk::DeviceQueueCreateInfo::default()
@@ -386,11 +448,17 @@ fn create_device(
         .vulkan_memory_model(true)
         .vulkan_memory_model_device_scope(true)
         .timeline_semaphore(true);
+    let pins_subgroup_size = subgroup_sizes.is_some();
+    let full_subgroups = subgroup_sizes.is_some_and(|sizes| sizes.full_subgroups);
+    let mut vulkan13_features = vk::PhysicalDeviceVulkan13Features::default()
+        .subgroup_size_control(pins_subgroup_size)
+        .compute_full_subgroups(full_subgroups);
     let create_info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)
         .enabled_extension_names(&extensions)
         .push_next(&mut vulkan11_features)
-        .push_next(&mut vulkan12_features);
+        .push_next(&mut vulkan12_features)
+        .push_next(&mut vulkan13_features);
 
     // SAFETY: every feature and extension enabled here was checked as supported, and the create
     // info chain outlives the call.

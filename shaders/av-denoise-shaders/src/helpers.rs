@@ -7,9 +7,11 @@ use spirv_std::arch::{
     atomic_store,
     subgroup_broadcast,
     subgroup_f_add,
+    subgroup_f_min,
     subgroup_shuffle,
     subgroup_shuffle_up,
     subgroup_shuffle_xor,
+    subgroup_u_min,
 };
 use spirv_std::memory::{Scope, Semantics};
 
@@ -353,6 +355,18 @@ plane_ops!(
 #[inline(always)]
 pub(crate) fn plane_sum(value: f32) -> f32 {
     subgroup_f_add(value)
+}
+
+/// The lowest `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_min_f32(value: f32) -> f32 {
+    subgroup_f_min(value)
+}
+
+/// The lowest `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_min_u32(value: u32) -> u32 {
+    subgroup_u_min(value)
 }
 
 /// Reads `slice[index]` from a slice or an array without a bounds check.

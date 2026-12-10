@@ -1,3 +1,5 @@
+pub mod block_match;
+mod candidates;
 pub mod chroma_map;
 pub mod compensate;
 pub mod global;

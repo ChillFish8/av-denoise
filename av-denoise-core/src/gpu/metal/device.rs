@@ -70,6 +70,7 @@ impl MetalDevice {
             device_id: exposed.info.device,
             driver_version: 0,
             subgroup_size: exposed.info.subgroup_max_size,
+            pinnable_subgroup_sizes: None,
             supports_f16: features.contains(Features::SHADER_F16),
             max_workgroups: [max_groups; 3],
             host_mapped_device_memory: true,

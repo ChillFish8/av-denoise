@@ -13,6 +13,8 @@ mod pyramid;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::block_match::coarse_level;
 pub(crate) use self::block_match::{MatchTargets, run_block_search, run_seeded_refine};
 pub(crate) use self::chroma_map::{
     ConfidencePlanes,

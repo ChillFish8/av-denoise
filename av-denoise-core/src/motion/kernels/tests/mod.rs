@@ -1,1 +1,1 @@
-mod argmin;
+pub(crate) mod argmin;

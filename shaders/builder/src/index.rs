@@ -11,6 +11,30 @@ pub struct EntryInfo {
     /// The MSL kernel function name.
     pub msl_entry: String,
     pub layout: Layout,
+    /// The subgroup size the entry requires, when it pins one.
+    pub subgroup_size: Option<u32>,
+}
+
+/// The subgroup size of each entry in `names`, from a table of `(entry name, size)` pairs.
+///
+/// A table row that names no entry is an error, so a renamed entry cannot lose its size.
+pub fn subgroup_sizes(names: &[&str], table: &[(&str, u32)]) -> anyhow::Result<Vec<Option<u32>>> {
+    for (listed, _) in table {
+        let known = names.contains(listed);
+        if !known {
+            anyhow::bail!("the subgroup size table names `{listed}`, which is no entry point");
+        }
+    }
+
+    let sizes = names
+        .iter()
+        .map(|name| {
+            let row = table.iter().find(|(listed, _)| listed == name);
+            row.map(|(_, size)| *size)
+        })
+        .collect();
+
+    Ok(sizes)
 }
 
 /// Renders the Rust index of every compiled entry point.
@@ -64,6 +88,10 @@ fn render_entry(index: &mut String, entry: &EntryInfo) {
     let name = &entry.name;
     let const_name = const_name(entry);
     let [x, y, z] = layout.workgroup;
+    let subgroup_size = match entry.subgroup_size {
+        Some(size) => format!("Some({size})"),
+        None => "None".to_string(),
+    };
 
     let block = format!(
         "
@@ -81,6 +109,8 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
     bindings: &[{bindings}],
     push_bytes: {push_bytes},
     workgroup: [{x}, {y}, {z}],
+    #[cfg(feature = \"vulkan\")]
+    subgroup_size: {subgroup_size},
     source_hash: 0x{source_hash:016x},
 }};
 ",

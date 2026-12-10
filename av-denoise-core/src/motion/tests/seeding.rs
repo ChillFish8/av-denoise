@@ -1,6 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
+use super::runner::{CubeclRunner, MatchRunner, SearchJob};
 use super::{frame_shifted_by, shift_clamped};
 use crate::engine::align::StorageAlign;
 use crate::motion::{MatchTargets, MotionCtx, pyramid_pixels_per_frame, run_block_search, run_pyramid_build};
@@ -310,6 +311,13 @@ pub(crate) fn check_level0_at_one_level(
 /// positive shift there is unrecoverable by any search.
 #[test]
 fn coarse_seeding_covers_ragged_last_block() {
+    let runner = CubeclRunner::new();
+    check_coarse_seeding_covers_ragged_last_block(&runner);
+}
+
+/// Checks [coarse_seeding_covers_ragged_last_block] on `runner` with the camera producer's refit
+/// search.
+pub(crate) fn check_coarse_seeding_covers_ragged_last_block(runner: &dyn MatchRunner) {
     let shift = -6i32;
 
     // A ragged side of 57 is one more than a multiple of the step (8), so the coarse grid ends one
@@ -318,13 +326,24 @@ fn coarse_seeding_covers_ragged_last_block() {
     // buffers' 32-byte frame-stride alignment.
     let ragged_side = 57u32;
     let even_side = 64u32;
+    let align = runner.align();
+    let step = BLKSIZE - OVERLAP;
 
     let build_mv_field = |width: u32, height: u32| -> (MotionCtx, Vec<i32>) {
-        let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 2, width, height);
+        let motion_ctx = MotionCtx::new(BLKSIZE, step, SEARCH_RADIUS, 2, width, height, align);
         let flat = vec![0.5f32; (width * height) as usize];
         let world = noisy_field_over(&flat, width, height, 0.2, 57);
         let shifted = frame_shifted_by(&world, width, height, shift, shift);
-        let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
+        let mut frames = world;
+        frames.extend_from_slice(&shifted);
+        let job = SearchJob {
+            ctx: &motion_ctx,
+            width,
+            height,
+            frames: &frames,
+            predictions: None,
+        };
+        let data = runner.block_search(&job);
         (motion_ctx, data)
     };
     let mv_at = |motion_ctx: &MotionCtx, data: &[i32], block_x: u32, block_y: u32| -> (i32, i32) {

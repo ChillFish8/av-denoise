@@ -11,3 +11,17 @@ pub mod engine;
 pub mod motion;
 pub mod noise;
 pub mod tests;
+
+/// The subgroup size each listed entry point requires, by entry name.
+///
+/// Each size is the wave size CubeCL's kernel runs at on RADV. The serial probes run on a subgroup
+/// wider than their workgroup.
+pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
+    ("mc_block_match_coarse_deep", 64),
+    ("mc_block_match_coarse_refit", 32),
+    ("mc_block_match_coarse_serial_probe", 64),
+    ("mc_block_match_fine_refine", 32),
+    ("mc_block_match_fine_sad", 32),
+    ("mc_block_match_fine_sad_model", 32),
+    ("mc_block_match_fine_serial_probe", 64),
+];

@@ -1,3 +1,4 @@
+pub(crate) mod block_match;
 pub(crate) mod chroma_map;
 pub(crate) mod compensate;
 pub(crate) mod pass;

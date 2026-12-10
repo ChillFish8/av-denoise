@@ -22,6 +22,8 @@ mod stamps;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod stream;
 #[cfg(feature = "vulkan")]
+mod subgroup;
+#[cfg(feature = "vulkan")]
 mod timing;
 #[cfg(feature = "vulkan")]
 mod transfer;

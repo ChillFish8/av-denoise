@@ -1,4 +1,4 @@
-use crate::index::{EntryInfo, render};
+use crate::index::{EntryInfo, render, subgroup_sizes};
 use crate::spirv::Layout;
 
 fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
@@ -15,7 +15,42 @@ fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
         entry: format!("engine::{name}"),
         msl_entry: format!("engine_{name}"),
         layout,
+        subgroup_size: None,
     }
+}
+
+#[test]
+fn index_writes_each_subgroup_size_for_vulkan() {
+    let mut pinned = entry("pinned_pass", vec![]);
+    pinned.subgroup_size = Some(32);
+    let free = entry("free_pass", vec![]);
+
+    let rendered = render(&[pinned, free]);
+
+    let pinned_line = "#[cfg(feature = \"vulkan\")]\n    subgroup_size: Some(32),";
+    let free_line = "#[cfg(feature = \"vulkan\")]\n    subgroup_size: None,";
+    assert!(rendered.contains(pinned_line), "{rendered}");
+    assert!(rendered.contains(free_line), "{rendered}");
+}
+
+#[test]
+fn subgroup_sizes_follow_the_entry_names() {
+    let names = ["first", "second", "third"];
+    let table = [("third", 64), ("first", 32)];
+
+    let sizes = subgroup_sizes(&names, &table).expect("every row names an entry");
+
+    assert_eq!(sizes, [Some(32), None, Some(64)]);
+}
+
+#[test]
+fn a_subgroup_size_for_no_entry_is_refused() {
+    let names = ["first"];
+    let table = [("renamed", 32)];
+
+    let error = subgroup_sizes(&names, &table).expect_err("the row names no entry");
+
+    assert!(error.to_string().contains("`renamed`"), "{error}");
 }
 
 #[test]

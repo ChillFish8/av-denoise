@@ -24,6 +24,8 @@ pub struct DeviceProperties {
     pub driver_version: u32,
     /// The subgroup width the driver reports.
     pub subgroup_size: u32,
+    /// The subgroup sizes a pipeline can require, or `None` when the device cannot pin one.
+    pub pinnable_subgroup_sizes: Option<SubgroupSizes>,
     pub supports_f16: bool,
     /// The most workgroups one dispatch can launch on each axis.
     pub max_workgroups: [u32; 3],
@@ -31,6 +33,50 @@ pub struct DeviceProperties {
     pub host_mapped_device_memory: bool,
     /// The byte multiple every ranged binding's offset must be, never below 4.
     pub storage_offset_alignment: u64,
+}
+
+/// The range of subgroup sizes a compute pipeline can require on a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubgroupSizes {
+    /// The device's `minSubgroupSize`.
+    pub min: u32,
+    /// The device's `maxSubgroupSize`.
+    pub max: u32,
+    /// Whether a pipeline can require full subgroups, the device's `computeFullSubgroups`.
+    pub full_subgroups: bool,
+}
+
+impl SubgroupSizes {
+    /// Whether a pipeline can require `size`, a power of two between the smallest and the largest.
+    pub fn allows(&self, size: u32) -> bool {
+        let in_range = (self.min..=self.max).contains(&size);
+        in_range && size.is_power_of_two()
+    }
+
+    /// The size a pipeline asking for `requested` runs at, or `None` to leave the driver's choice.
+    ///
+    /// A size the device cannot pin falls back to the driver's choice rather than failing.
+    pub fn pinned(sizes: Option<SubgroupSizes>, requested: Option<u32>) -> Option<u32> {
+        let size = requested?;
+        let sizes = sizes?;
+
+        sizes.allows(size).then_some(size)
+    }
+
+    /// Whether a pipeline pinned to `pinned` with `threads` threads along x can require full
+    /// subgroups.
+    ///
+    /// Full subgroups need the device feature and a workgroup width that is a multiple of the size.
+    pub fn fills_subgroups(sizes: Option<SubgroupSizes>, pinned: Option<u32>, threads: u32) -> bool {
+        let Some(size) = pinned else {
+            return false;
+        };
+        let Some(sizes) = sizes else {
+            return false;
+        };
+
+        sizes.full_subgroups && threads.is_multiple_of(size)
+    }
 }
 
 /// The GPU APIs this build can drive, most preferred first.

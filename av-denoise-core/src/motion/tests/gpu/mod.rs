@@ -1,7 +1,11 @@
+mod block_match;
 mod chroma_map;
 mod compensate;
+mod match_runner;
+mod model_candidate;
 mod producer_kernels;
 mod pyramid;
+mod seeding;
 
 use cubecl::prelude::*;
 

@@ -32,10 +32,13 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
     let shader_crate = repository.join("shaders/av-denoise-shaders");
     let entries = spirv::build(&shader_crate)?;
 
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let subgroup_sizes = index::subgroup_sizes(&names, av_denoise_shaders::ENTRY_SUBGROUP_SIZES)?;
+
     let mut spirv_outputs = Vec::with_capacity(entries.len());
     let mut msl_outputs = Vec::with_capacity(entries.len());
     let mut infos = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (entry, subgroup_size) in entries.into_iter().zip(subgroup_sizes) {
         let name = &entry.name;
         let translation = msl::translate(&entry.words, &entry.entry)?;
         let spirv_bytes = spirv::words_to_bytes(&entry.words);
@@ -53,6 +56,7 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
             entry: entry.entry,
             msl_entry: translation.entry,
             layout: entry.layout,
+            subgroup_size,
         });
     }
 

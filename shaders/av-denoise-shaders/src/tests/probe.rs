@@ -22,6 +22,7 @@ use crate::helpers::{
     workgroup_atomic_store_u32,
     write_unchecked,
 };
+use crate::motion::block_match::{coarse_entries, fine_entries, mc_block_match_coarse, mc_block_match_fine};
 use crate::noise::colour_fit::{ColourTableDivisors, colour_gain_pair, colour_table_value};
 use crate::shared::dct8::DCT8_BASIS;
 use crate::sized::sized_entries;
@@ -224,6 +225,13 @@ sized_entries!(
     ),
     [(narrow, 64, 64), (tile, (8, 4), 32)],
 );
+
+// The fine 16-pixel SAD search, pinned to a subgroup wider than its workgroup in
+// `ENTRY_SUBGROUP_SIZES`, so its argmin takes the serial scan.
+fine_entries!((serial_probe, 16, 4, true, false));
+
+// The coarse refit search, pinned the same way so its argmin takes the serial scan.
+coarse_entries!((serial_probe, 32, 8, 4, 2, true));
 
 /// Push constants for [colour_gain_probe].
 #[repr(C)]

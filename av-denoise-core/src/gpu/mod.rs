@@ -19,6 +19,8 @@ mod vulkan;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(feature = "vulkan")]
+pub use self::client::SubgroupSizes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
 pub use self::error::GpuError;

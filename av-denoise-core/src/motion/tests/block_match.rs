@@ -1,277 +1,241 @@
-use cubecl::prelude::*;
-
-use super::{frame_shifted_by, pair_pyramid};
-use crate::motion::kernels::{BLOCK_MATCH_THREADS, mc_block_match_coarse, mc_block_match_fine};
+use super::frame_shifted_by;
+use super::runner::{
+    COARSE_PROFILES,
+    CoarseJob,
+    CoarseProfile,
+    CoarseShape,
+    CubeclRunner,
+    FineJob,
+    FineShape,
+    MatchRunner,
+};
 use crate::tune::tests::fixtures::noisy_copy;
-use crate::tune::tests::runtime::test_client;
 
 const BLKSIZE: u32 = 16;
 const SEARCH_RADIUS: u32 = 4;
 
-/// Runs the fine block-match kernel over one block covering the whole buffer.
+/// The neighbour table of a centre frame in slot 0 matched against slot 1.
+const PAIR_SLOTS: [u32; 1] = [1];
+
+fn pair_frames(centre: &[f32], neighbour: &[f32]) -> Vec<f32> {
+    let mut frames = centre.to_vec();
+    frames.extend_from_slice(neighbour);
+
+    frames
+}
+
+/// Runs the fine block match over one block covering the whole frame.
 ///
 /// It returns the winning motion vector and its SAD, with no seed and no pyramid.
-fn run_fine_block_match_single_block(
-    blksize: u32,
-    search_radius: u32,
+fn run_fine_single_block(runner: &dyn MatchRunner, centre: &[f32], neighbour: &[f32]) -> (i32, i32, f32) {
+    let level_len = (BLKSIZE * BLKSIZE) as usize;
+    assert_eq!(centre.len(), level_len);
+    assert_eq!(neighbour.len(), level_len);
+
+    let frames = pair_frames(centre, neighbour);
+    let field = [0i32; 2];
+    // The winning SAD, then the window mean.
+    let sad = [f32::NAN; 2];
+    let job = FineJob {
+        shape: FineShape {
+            width: BLKSIZE,
+            height: BLKSIZE,
+            blksize: BLKSIZE,
+            step: BLKSIZE,
+            search_radius: SEARCH_RADIUS,
+        },
+        frames: &frames,
+        slot_pixels: level_len as u32,
+        centre_slot: 0,
+        neighbour_slots: &PAIR_SLOTS,
+        mv_stride: 2,
+        conf_stride: 1,
+        field: &field,
+        use_seed: false,
+        predictions: None,
+        write_sad: true,
+        sad: Some(&sad),
+    };
+
+    let output = runner.fine(&job);
+    (output.vectors[0], output.vectors[1], output.sad[0])
+}
+
+/// Runs the coarse block match of `profile` over one block covering the whole level.
+///
+/// The block seeds one fine block, so the returned vector is the coarse offset times the scale.
+fn run_coarse_single_block(
+    runner: &dyn MatchRunner,
+    profile: CoarseProfile,
     centre: &[f32],
     neighbour: &[f32],
-) -> (i32, i32, f32) {
-    let client = test_client();
+) -> (i32, i32) {
+    let blksize = profile.blksize;
     let level_len = (blksize * blksize) as usize;
     assert_eq!(centre.len(), level_len);
     assert_eq!(neighbour.len(), level_len);
 
-    let (pyramid, neighbour_slots) = pair_pyramid(&client, centre, neighbour);
-    let mv_field = client.empty(2 * size_of::<i32>());
-    // The winning SAD, then the window mean.
-    let sad = client.empty(2 * size_of::<f32>());
-
-    let grid = CubeCount::new_2d(1, 1);
-    let dim = CubeDim::new_1d(BLOCK_MATCH_THREADS);
-
-    unsafe {
-        let mv_field_handle = mv_field.clone();
-        let sad_handle = sad.clone();
-        let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
-        let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
-        let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, 2);
-        let sad_arg = BufferArg::from_raw_parts(sad_handle, 2);
-
-        let predictions_placeholder = client.empty(size_of::<f32>());
-        let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
-
-        mc_block_match_fine::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            pyramid_arg,
-            neighbour_slots_arg,
-            mv_field_arg,
-            sad_arg,
-            predictions_arg,
-            0u32,
-            true,
-            false,
+    let frames = pair_frames(centre, neighbour);
+    let field = [0i32; 2];
+    let predictions = profile.identity_predictions(1);
+    let job = CoarseJob {
+        shape: CoarseShape {
+            level_width: blksize,
+            level_height: blksize,
             blksize,
-            blksize,
-            level_len as u32,
-            blksize,
-            blksize,
-            search_radius,
-            0u32,
-            1,
-            2,
-            1,
-        );
-    }
+            step: blksize,
+            search_radius: profile.search_radius,
+            scale: profile.scale,
+            fine_blocks_x: 1,
+            fine_blocks_y: 1,
+            fine_step: blksize * profile.scale,
+        },
+        frames: &frames,
+        level_offset: 0,
+        slot_pixels: level_len as u32,
+        centre_slot: 0,
+        neighbour_slots: &PAIR_SLOTS,
+        mv_stride: 2,
+        field: &field,
+        predictions: predictions.as_deref(),
+    };
 
-    let mv_bytes = client.read_one(mv_field).expect("mv readback failed");
-    let mv = i32::from_bytes(&mv_bytes);
-    let sad_bytes = client.read_one(sad).expect("SAD readback failed");
-    let best_sad = f32::from_bytes(&sad_bytes)[0];
-    (mv[0], mv[1], best_sad)
+    let field = runner.coarse(&job);
+    (field[0], field[1])
 }
 
 /// A racy shared-memory SAD reduction drops contributions and undercounts by orders of magnitude.
-#[test]
-fn block_match_fine_exact_sad_uniform_mismatch() {
-    let blksize = 16u32;
+pub(crate) fn check_fine_exact_sad_uniform_mismatch(runner: &dyn MatchRunner) {
     let mismatch = 0.1f32;
-    let centre = vec![0.25f32; (blksize * blksize) as usize];
-    let neighbour = vec![0.25f32 + mismatch; (blksize * blksize) as usize];
+    let pixels = (BLKSIZE * BLKSIZE) as usize;
+    let centre = vec![0.25f32; pixels];
+    let neighbour = vec![0.25f32 + mismatch; pixels];
 
-    let expected_sad = (blksize * blksize) as f32 * mismatch;
+    let expected_sad = pixels as f32 * mismatch;
 
-    let (_, _, measured_sad) = run_fine_block_match_single_block(blksize, 0, &centre, &neighbour);
+    let (_, _, measured_sad) = run_fine_single_block(runner, &centre, &neighbour);
 
     assert!(
         (measured_sad - expected_sad).abs() < expected_sad * 0.01,
-        "uniform |Δ|={mismatch} over a {blksize}x{blksize} block should give best_sad \
+        "uniform |Δ|={mismatch} over a {BLKSIZE}x{BLKSIZE} block should give best_sad \
          = {expected_sad} (blksize²·d), measured {measured_sad}",
     );
 }
 
+#[test]
+fn block_match_fine_exact_sad_uniform_mismatch() {
+    let runner = CubeclRunner::new();
+    check_fine_exact_sad_uniform_mismatch(&runner);
+}
+
 /// The neighbour is the centre shifted by `(+2, +1)`, so the argmin must land exactly there.
 ///
-/// Rich content keeps every other candidate's SAD strictly larger. A 3x3 grid gives the middle
-/// block the same clamped addressing the production dispatch uses. The SAD write is off, which
-/// also covers the path where it is compiled out.
-#[test]
-fn block_match_fine_argmin_finds_clean_shift() {
+/// Rich content keeps every other candidate's SAD strictly larger. The middle blocks of the grid
+/// get the same clamped addressing the production dispatch uses. The SAD write is off.
+pub(crate) fn check_fine_argmin_finds_clean_shift(runner: &dyn MatchRunner) {
     let width = 64u32;
     let height = 64u32;
-    let blksize = BLKSIZE;
-    let step = blksize;
-    let search_radius = SEARCH_RADIUS;
-    let blocks_x = 3u32;
-    let blocks_y = 3u32;
+    let shape = FineShape {
+        width,
+        height,
+        blksize: BLKSIZE,
+        step: BLKSIZE,
+        search_radius: SEARCH_RADIUS,
+    };
 
     let centre = noisy_copy(width, 0.5, 0.2, 123);
     let neighbour = frame_shifted_by(&centre, width, height, 2, 1);
+    let frames = pair_frames(&centre, &neighbour);
+    let mv_len = 2 * shape.blocks() as usize;
+    let field = vec![0i32; mv_len];
+    let job = FineJob {
+        shape,
+        frames: &frames,
+        slot_pixels: width * height,
+        centre_slot: 0,
+        neighbour_slots: &PAIR_SLOTS,
+        mv_stride: mv_len as u32,
+        conf_stride: shape.blocks(),
+        field: &field,
+        use_seed: false,
+        predictions: None,
+        write_sad: false,
+        sad: None,
+    };
 
-    let client = test_client();
-    let level_len = (width * height) as usize;
-    let (pyramid, neighbour_slots) = pair_pyramid(&client, &centre, &neighbour);
-    let mv_len = (blocks_x * blocks_y * 2) as usize;
-    let mv_field = client.empty(mv_len * size_of::<i32>());
+    let mv = runner.fine(&job).vectors;
 
-    let grid = CubeCount::new_2d(blocks_x, blocks_y);
-    let dim = CubeDim::new_1d(BLOCK_MATCH_THREADS);
-
-    unsafe {
-        let mv_field_handle = mv_field.clone();
-        let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
-        let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
-        let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, mv_len);
-
-        let sad_placeholder = client.empty(size_of::<f32>());
-        let predictions_placeholder = client.empty(size_of::<f32>());
-        let sad_arg = BufferArg::from_raw_parts(sad_placeholder, 1);
-        let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
-
-        mc_block_match_fine::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            pyramid_arg,
-            neighbour_slots_arg,
-            mv_field_arg,
-            sad_arg,
-            predictions_arg,
-            0u32,
-            false,
-            false,
-            width,
-            height,
-            level_len as u32,
-            blksize,
-            step,
-            search_radius,
-            0u32,
-            blocks_x,
-            mv_len as u32,
-            1,
-        );
-    }
-
-    let bytes = client.read_one(mv_field).expect("mv readback failed");
-    let mv = i32::from_bytes(&bytes);
-
-    // The middle block and its search window sit `blksize` pixels from every edge, so no clamped
-    // read is hit.
+    // The block and its search window sit `blksize` pixels from every edge, so no clamped read is
+    // hit.
     let middle_block_x = 1u32;
     let middle_block_y = 1u32;
-    let mv_index = ((middle_block_y * blocks_x + middle_block_x) * 2) as usize;
+    let mv_index = ((middle_block_y * shape.blocks_x() + middle_block_x) * 2) as usize;
     assert_eq!(
         (mv[mv_index], mv[mv_index + 1]),
         (2, 1),
         "a clean (+2, +1) shift of the centre content should give exactly \
-         MV=(2, 1) at blksize={blksize}/search_radius={search_radius}, got ({}, {})",
+         MV=(2, 1) at blksize={BLKSIZE}/search_radius={SEARCH_RADIUS}, got ({}, {})",
         mv[mv_index],
         mv[mv_index + 1],
     );
 }
 
-/// Runs the coarse block-match kernel over one block covering the whole buffer.
-///
-/// The block seeds exactly one fine block at a level scale of 1, so the returned vector is the raw
-/// coarse offset.
-fn run_coarse_block_match_single_block(
-    blksize: u32,
-    search_radius: u32,
-    centre: &[f32],
-    neighbour: &[f32],
-) -> (i32, i32) {
-    let client = test_client();
-    let level_len = (blksize * blksize) as usize;
-    assert_eq!(centre.len(), level_len);
-    assert_eq!(neighbour.len(), level_len);
-
-    let (pyramid, neighbour_slots) = pair_pyramid(&client, centre, neighbour);
-    let mv_field = client.empty(2 * size_of::<i32>());
-
-    let grid = CubeCount::new_2d(1, 1);
-    let dim = CubeDim::new_1d(BLOCK_MATCH_THREADS);
-
-    unsafe {
-        let mv_field_handle = mv_field.clone();
-        let pyramid_arg = BufferArg::from_raw_parts(pyramid, 2 * level_len);
-        let neighbour_slots_arg = BufferArg::from_raw_parts(neighbour_slots, 1);
-        let mv_field_arg = BufferArg::from_raw_parts(mv_field_handle, 2);
-
-        let predictions_placeholder = client.empty(size_of::<f32>());
-        let predictions_arg = BufferArg::from_raw_parts(predictions_placeholder, 1);
-
-        mc_block_match_coarse::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            pyramid_arg,
-            neighbour_slots_arg,
-            mv_field_arg,
-            predictions_arg,
-            0u32,
-            false,
-            blksize,
-            blksize,
-            0,
-            level_len as u32,
-            blksize,
-            blksize,
-            search_radius,
-            1,
-            1,
-            1,
-            blksize,
-            2,
-        );
-    }
-
-    let mv_bytes = client.read_one(mv_field).expect("mv readback failed");
-    let mv = i32::from_bytes(&mv_bytes);
-    (mv[0], mv[1])
+#[test]
+fn block_match_fine_argmin_finds_clean_shift() {
+    let runner = CubeclRunner::new();
+    check_fine_argmin_finds_clean_shift(&runner);
 }
 
 /// Every candidate ties at a SAD of 0, and the raster scan reaches the window corner first.
-#[test]
-fn block_match_fine_flat_region_tie_resolves_to_zero_motion() {
-    let blksize = 16u32;
-    let search_radius = 4u32;
+pub(crate) fn check_fine_flat_region_tie_resolves_to_zero_motion(runner: &dyn MatchRunner) {
     let value = 0.5f32;
-    let centre = vec![value; (blksize * blksize) as usize];
-    let neighbour = vec![value; (blksize * blksize) as usize];
+    let pixels = (BLKSIZE * BLKSIZE) as usize;
+    let centre = vec![value; pixels];
+    let neighbour = vec![value; pixels];
 
-    let (mv_x, mv_y, best_sad) =
-        run_fine_block_match_single_block(blksize, search_radius, &centre, &neighbour);
+    let (mv_x, mv_y, best_sad) = run_fine_single_block(runner, &centre, &neighbour);
 
     assert_eq!(
         (mv_x, mv_y),
         (0, 0),
         "a flat region gives an exact SAD tie at every candidate, which must \
          resolve to the zero-motion seed, not the window corner \
-         (-{search_radius}, -{search_radius}); got ({mv_x}, {mv_y})",
+         (-{SEARCH_RADIUS}, -{SEARCH_RADIUS}); got ({mv_x}, {mv_y})",
     );
 
     assert_eq!(best_sad, 0.0, "a flat region matches with a SAD of exactly 0");
 }
 
+#[test]
+fn block_match_fine_flat_region_tie_resolves_to_zero_motion() {
+    let runner = CubeclRunner::new();
+    check_fine_flat_region_tie_resolves_to_zero_motion(&runner);
+}
+
 /// A corner-biased tie here mis-seeds every fine block under it.
+pub(crate) fn check_coarse_flat_region_tie_resolves_to_zero_motion(runner: &dyn MatchRunner) {
+    let value = 0.5f32;
+
+    for profile in COARSE_PROFILES {
+        let pixels = (profile.blksize * profile.blksize) as usize;
+        let centre = vec![value; pixels];
+        let neighbour = vec![value; pixels];
+
+        let (mv_x, mv_y) = run_coarse_single_block(runner, profile, &centre, &neighbour);
+
+        let radius = profile.search_radius;
+        assert_eq!(
+            (mv_x, mv_y),
+            (0, 0),
+            "a flat region gives an exact SAD tie at every candidate, which the \
+             coarse pass must resolve to the zero-motion candidate, not the window \
+             corner (-{radius}, -{radius}); got ({mv_x}, {mv_y})",
+        );
+    }
+}
+
 #[test]
 fn block_match_coarse_flat_region_tie_resolves_to_zero_motion() {
-    let blksize = 16u32;
-    let search_radius = 4u32;
-    let value = 0.5f32;
-    let centre = vec![value; (blksize * blksize) as usize];
-    let neighbour = vec![value; (blksize * blksize) as usize];
-
-    let (mv_x, mv_y) = run_coarse_block_match_single_block(blksize, search_radius, &centre, &neighbour);
-
-    assert_eq!(
-        (mv_x, mv_y),
-        (0, 0),
-        "a flat region gives an exact SAD tie at every candidate, which the \
-         coarse pass must resolve to the zero-motion candidate, not the window \
-         corner (-{search_radius}, -{search_radius}); got ({mv_x}, {mv_y})",
-    );
+    let runner = CubeclRunner::new();
+    check_coarse_flat_region_tie_resolves_to_zero_motion(&runner);
 }

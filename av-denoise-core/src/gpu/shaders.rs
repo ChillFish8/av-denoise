@@ -23,6 +23,9 @@ pub(crate) struct KernelEntry {
     pub bindings: &'static [u32],
     pub push_bytes: u32,
     pub workgroup: [u32; 3],
+    /// The subgroup size the pipeline requires, when the device can pin it.
+    #[cfg(feature = "vulkan")]
+    pub subgroup_size: Option<u32>,
     pub source_hash: u64,
 }
 
