@@ -148,7 +148,55 @@ OpReturn
 OpFunctionEnd
 "#;
 
-fn assemble(source: &str) -> Vec<u32> {
+/// A compute entry point with storage buffers at bindings 0 and 2 and a push constant block.
+pub(super) const GAP_PROBE: &str = r#"
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "gap_probe" %gid %inputs %outputs %params
+OpExecutionMode %main LocalSize 64 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %runtime ArrayStride 4
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %block Block
+OpMemberDecorate %push_block 0 Offset 0
+OpDecorate %push_block Block
+OpDecorate %inputs DescriptorSet 0
+OpDecorate %inputs Binding 0
+OpDecorate %outputs DescriptorSet 0
+OpDecorate %outputs Binding 2
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%input_uint3 = OpTypePointer Input %uint3
+%gid = OpVariable %input_uint3 Input
+%runtime = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %runtime
+%storage_block = OpTypePointer StorageBuffer %block
+%inputs = OpVariable %storage_block StorageBuffer
+%outputs = OpVariable %storage_block StorageBuffer
+%push_block = OpTypeStruct %uint
+%push_pointer = OpTypePointer PushConstant %push_block
+%params = OpVariable %push_pointer PushConstant
+%push_uint = OpTypePointer PushConstant %uint
+%storage_uint = OpTypePointer StorageBuffer %uint
+%zero = OpConstant %uint 0
+%main = OpFunction %void None %function
+%label = OpLabel
+%id = OpLoad %uint3 %gid
+%x = OpCompositeExtract %uint %id 0
+%count_pointer = OpAccessChain %push_uint %params %zero
+%count = OpLoad %uint %count_pointer
+%input_pointer = OpAccessChain %storage_uint %inputs %zero %x
+%input = OpLoad %uint %input_pointer
+%sum = OpIAdd %uint %input %count
+%output_pointer = OpAccessChain %storage_uint %outputs %zero %x
+OpStore %output_pointer %sum
+OpReturn
+OpFunctionEnd
+"#;
+
+pub(super) fn assemble(source: &str) -> Vec<u32> {
     let assembler = spirv_tools::assembler::create(Some(TargetEnv::Vulkan_1_3));
     let options = AssemblerOptions::default();
     let binary = assembler.assemble(source, options).unwrap();
@@ -179,4 +227,17 @@ fn translate_rejects_buffer_length_reads() {
 
     let error = result.err().expect("translation should fail").to_string();
     assert!(error.contains("spvBufferSizeConstants"), "{error}");
+}
+
+#[test]
+fn translate_puts_push_constants_after_the_highest_binding() {
+    let words = assemble(GAP_PROBE);
+
+    let translation = translate(&words, "gap_probe").unwrap();
+
+    let source = &translation.source;
+    assert!(source.contains("[[buffer(0)]]"), "{source}");
+    assert!(source.contains("[[buffer(2)]]"), "{source}");
+    assert!(source.contains("[[buffer(3)]]"), "{source}");
+    assert!(!source.contains("[[buffer(1)]]"), "{source}");
 }

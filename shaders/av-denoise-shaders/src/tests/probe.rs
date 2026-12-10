@@ -245,6 +245,35 @@ pub fn colour_gain_probe(
     write_unchecked(gains, output + 2, second_gain);
 }
 
+/// Push constants for [gap_probe].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GapProbeParams {
+    /// Threads at or past this index do nothing.
+    pub count: u32,
+}
+
+/// Adds each word of `inputs` to the same word of `outputs`, for tests on the GPU.
+///
+/// `_unused` is never read, so the compiled entry has no binding 1.
+#[spirv(compute(threads(64)))]
+pub fn gap_probe(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &GapProbeParams,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] inputs: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] _unused: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] outputs: &mut [u32],
+) {
+    let index = global_id.x;
+    if index >= params.count {
+        return;
+    }
+
+    let input = read_unchecked(inputs, index);
+    let output = read_unchecked(outputs, index);
+    write_unchecked(outputs, index, input + output);
+}
+
 /// Writes every [DCT8_BASIS] entry as f32 bits, in order.
 #[spirv(compute(threads(1)))]
 pub fn dct8_basis_probe(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] outputs: &mut [u32]) {

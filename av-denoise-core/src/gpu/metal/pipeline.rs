@@ -133,13 +133,15 @@ impl Kernel {
     ///
     /// wgpu-hal numbers buffer slots in entry order when a layout has no immediates. Binding N is
     /// then `[[buffer(N)]]`, and the push constants, when the kernel takes any, sit in the slot
-    /// after the last binding.
+    /// after the highest binding. A stripped binding below the highest keeps its slot, so the
+    /// slots after it keep their numbers.
     fn new(device: &Device, kernel: &'static KernelEntry) -> Result<Kernel, GpuError> {
         check_push_size(kernel.name, kernel.push_bytes, MAX_PUSH_BYTES)?;
 
         let slots = slot_count(kernel);
+        let binding_slots = kernel.binding_slots();
         let entries: Vec<BindGroupLayoutEntry> = (0..slots)
-            .map(|slot| storage_entry(slot, slot >= kernel.bindings))
+            .map(|slot| storage_entry(slot, slot >= binding_slots))
             .collect();
         let group_info = BindGroupLayoutDescriptor {
             label: Some(kernel.name),
@@ -274,7 +276,8 @@ pub(super) fn record_dispatch(
         acceleration_structures: &[],
         external_textures: &[],
     };
-    // SAFETY: every binding lies inside its buffer, and the layout has one slot per binding.
+    // SAFETY: every binding lies inside its buffer, and the layout has one slot per binding number
+    // up to the highest, then the push slot.
     let created = unsafe { device.create_bind_group(&group_info) };
     let group = created.map_err(|error| shader_error(kernel, error))?;
 
@@ -294,7 +297,7 @@ pub(super) fn record_dispatch(
 /// The buffer slots a kernel binds, its bindings and then its push constants.
 fn slot_count(kernel: &KernelEntry) -> u32 {
     let push_slots = u32::from(kernel.push_bytes > 0);
-    kernel.bindings + push_slots
+    kernel.binding_slots() + push_slots
 }
 
 fn storage_entry(slot: u32, read_only: bool) -> BindGroupLayoutEntry {

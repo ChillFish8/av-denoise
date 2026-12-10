@@ -17,10 +17,31 @@ pub(crate) struct KernelEntry {
     #[cfg(feature = "metal")]
     pub msl: &'static [u8],
     pub spec_ids: &'static [u32],
-    pub bindings: u32,
+    /// The binding numbers the kernel reads, in ascending order.
+    ///
+    /// A binding the compiled kernel never reads is stripped, so the numbers may have gaps.
+    pub bindings: &'static [u32],
     pub push_bytes: u32,
     pub workgroup: [u32; 3],
     pub source_hash: u64,
+}
+
+impl KernelEntry {
+    /// The buffers a launch passes, one per number up to the highest binding the kernel reads.
+    ///
+    /// A stripped binding below that number still takes a buffer the kernel never reads. A
+    /// stripped binding above it takes none.
+    pub(crate) const fn binding_slots(&self) -> u32 {
+        match self.bindings.last() {
+            Some(highest) => *highest + 1,
+            None => 0,
+        }
+    }
+
+    /// Whether the kernel reads every binding between 0 and `count - 1`, and no other.
+    pub(crate) const fn binds_densely(&self, count: u32) -> bool {
+        self.bindings.len() as u32 == count && self.binding_slots() == count
+    }
 }
 
 /// Decompresses one packed kernel with its format's dictionary.

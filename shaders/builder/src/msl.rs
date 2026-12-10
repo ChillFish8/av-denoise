@@ -30,8 +30,8 @@ pub struct Translation {
 
 /// Translates the SPIR-V entry point `entry` into MSL 3.0 source.
 ///
-/// Storage buffer `N` in set 0 becomes `[[buffer(N)]]` and the push constants follow the last
-/// storage buffer. Spec constants are read from `AVD_SPEC_N` macros.
+/// Storage buffer `N` in set 0 becomes `[[buffer(N)]]` and the push constants sit in the slot after
+/// the highest binding number. Spec constants are read from `AVD_SPEC_N` macros.
 pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
     let module = Module::from_words(spirv);
     let mut compiler = Compiler::<Msl>::new(module)?;
@@ -42,7 +42,7 @@ pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
         .map(|resource| resource.id)
         .collect();
 
-    let mut bindings = 0;
+    let mut push_slot = 0;
     for buffer in storage_buffers {
         let binding = compiler.decoration(buffer, Decoration::Binding)?;
         let Some(DecorationValue::Literal(binding)) = binding else {
@@ -57,11 +57,11 @@ pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
             count: None,
         };
         compiler.add_resource_binding(ExecutionModel::GLCompute, resource, &target)?;
-        bindings += 1;
+        push_slot = push_slot.max(binding + 1);
     }
 
     let push_target = BindTarget {
-        buffer: bindings,
+        buffer: push_slot,
         texture: 0,
         sampler: 0,
         count: None,

@@ -34,7 +34,7 @@ const _: () = assert!(
     "noise_colour_means sums each block on one workgroup"
 );
 const _: () = assert!(
-    NOISE_COLOUR_MEANS.bindings == 5,
+    NOISE_COLOUR_MEANS.binds_densely(5),
     "noise_colour_means reads three planes and writes two grids"
 );
 const _: () = {
@@ -52,7 +52,7 @@ const _: () = {
             "the colour cell kernels run one block, word or cell per thread"
         );
         assert!(
-            entry.bindings == bindings,
+            entry.binds_densely(bindings),
             "the colour cell kernels read every binding"
         );
         index += 1;

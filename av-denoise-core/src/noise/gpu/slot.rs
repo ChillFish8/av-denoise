@@ -104,7 +104,7 @@ const _: () = assert!(
     "noise_block_derive runs one thread per cube or block"
 );
 const _: () = assert!(
-    NOISE_BLOCK_DERIVE.bindings == DERIVE_BINDINGS,
+    NOISE_BLOCK_DERIVE.binds_densely(DERIVE_BINDINGS),
     "noise_block_derive keeps every binding"
 );
 const _: () = {
@@ -116,7 +116,7 @@ const _: () = {
             "noise_block_accept resolves on one select workgroup"
         );
         assert!(
-            entries[index].bindings == ACCEPT_BINDINGS,
+            entries[index].binds_densely(ACCEPT_BINDINGS),
             "noise_block_accept never reads queries or tag ranges"
         );
         index += 1;
@@ -132,7 +132,7 @@ const _: () = {
             FINISH_SPATIAL_BINDINGS
         };
         assert!(
-            variant.kernel.bindings == expected,
+            variant.kernel.binds_densely(expected),
             "noise_sample_finish never reads queries, tag ranges or an unresolved batch"
         );
         index += 1;
@@ -480,7 +480,7 @@ pub fn queue_sample_finish(
         sample_histogram,
         sample_state,
     ];
-    let bound = &bindings[..kernel.bindings as usize];
+    let bound = &bindings[..kernel.binding_slots() as usize];
 
     let launch = Launch {
         kernel,

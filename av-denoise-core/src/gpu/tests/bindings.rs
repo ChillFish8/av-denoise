@@ -1,9 +1,25 @@
 use super::kernels::BLOCK_1D;
-use crate::gpu::shader_index::COPY_WORDS;
+use crate::gpu::shader_index::{COPY_WORDS, GAP_PROBE};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::testing::test_gpu_client;
 
 const SOURCE_WORDS: u32 = 256;
+
+/// Words `gap_probe` adds, one per thread of its single workgroup.
+const GAP_WORDS: u32 = 64;
+
+/// Queues one workgroup of `gap_probe` over `bindings`.
+fn run_gap_probe(client: &GpuClient, bindings: &[BufferRange<'_>]) -> Result<(), GpuError> {
+    let push = [GAP_WORDS];
+    let launch = Launch {
+        kernel: &GAP_PROBE,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings,
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch)
+}
 
 fn upload_counting_words(client: &GpuClient) -> GpuBuffer {
     let words: Vec<u32> = (0..SOURCE_WORDS).collect();
@@ -106,4 +122,70 @@ fn range_of_partial_words_is_rejected() {
         let rejected = matches!(result, Err(GpuError::BindingRange { .. }));
         assert!(rejected, "{bytes} bytes gave {result:?}");
     }
+}
+
+#[test]
+fn stripped_middle_binding_is_skipped() {
+    let client = test_gpu_client();
+    let inputs: Vec<u32> = (0..GAP_WORDS).collect();
+    let input_buffer = client.upload(&inputs).unwrap();
+    let skipped: Vec<u32> = vec![u32::MAX; GAP_WORDS as usize];
+    let skipped_buffer = client.upload(&skipped).unwrap();
+    let outputs: Vec<u32> = (0..GAP_WORDS).map(|word| word * 1000).collect();
+    let output_buffer = client.upload(&outputs).unwrap();
+
+    let bindings = [
+        input_buffer.whole(),
+        skipped_buffer.whole(),
+        output_buffer.whole(),
+    ];
+    run_gap_probe(&client, &bindings).unwrap();
+    let summed = client.read::<u32>(&output_buffer).unwrap();
+    let untouched = client.read::<u32>(&skipped_buffer).unwrap();
+
+    let expected: Vec<u32> = (0..GAP_WORDS).map(|word| word * 1001).collect();
+    assert_eq!(summed, expected);
+    assert_eq!(untouched, skipped);
+}
+
+#[test]
+fn short_binding_list_is_a_launch_mismatch() {
+    let client = test_gpu_client();
+    let input_buffer = client.alloc(u64::from(GAP_WORDS) * 4).unwrap();
+    let output_buffer = client.alloc(u64::from(GAP_WORDS) * 4).unwrap();
+
+    let bindings = [input_buffer.whole(), output_buffer.whole()];
+    let result = run_gap_probe(&client, &bindings);
+
+    let rejected = matches!(
+        result,
+        Err(GpuError::LaunchMismatch {
+            what: "bindings",
+            expected: 3,
+            got: 2,
+            ..
+        }),
+    );
+    assert!(rejected, "{result:?}");
+    assert_eq!(client.pipeline_builds(), 0);
+}
+
+#[test]
+fn long_binding_list_is_a_launch_mismatch() {
+    let client = test_gpu_client();
+    let buffer = client.alloc(u64::from(GAP_WORDS) * 4).unwrap();
+
+    let bindings = [buffer.whole(); 4];
+    let result = run_gap_probe(&client, &bindings);
+
+    let rejected = matches!(
+        result,
+        Err(GpuError::LaunchMismatch {
+            what: "bindings",
+            expected: 3,
+            got: 4,
+            ..
+        }),
+    );
+    assert!(rejected, "{result:?}");
 }

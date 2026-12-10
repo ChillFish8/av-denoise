@@ -49,7 +49,7 @@ const _: () = {
             "the colour fit kernels run on the CubeCL workgroup sizes"
         );
         assert!(
-            entry.bindings == bindings,
+            entry.binds_densely(bindings),
             "the colour fit kernels read every binding"
         );
         index += 1;

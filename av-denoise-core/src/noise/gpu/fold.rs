@@ -13,7 +13,7 @@ const _: () = assert!(
 );
 
 const _: () = assert!(
-    NOISE_WINDOW_FOLD.bindings == 7,
+    NOISE_WINDOW_FOLD.binds_densely(7),
     "the window fold reads every binding"
 );
 

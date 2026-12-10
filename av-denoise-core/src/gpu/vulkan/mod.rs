@@ -249,7 +249,8 @@ impl VulkanBackend {
         Ok(())
     }
 
-    /// Queues one dispatch of `kernel` with `buffers` bound in binding order.
+    /// Queues one dispatch of `kernel` with `buffers[n]` bound at each binding number `n` the
+    /// kernel reads.
     ///
     /// The caller has checked the spec, push and binding counts against the kernel, and every
     /// binding window against its buffer.
@@ -261,8 +262,9 @@ impl VulkanBackend {
         buffers: &[BoundRange<'_, VulkanBuffer>],
         groups: [u32; 3],
     ) -> Result<(), GpuError> {
-        let mut infos = Vec::with_capacity(buffers.len());
-        for bound in buffers {
+        let mut infos = Vec::with_capacity(kernel.bindings.len());
+        for &binding in kernel.bindings {
+            let bound = &buffers[binding as usize];
             self.check_owned(bound.buffer)?;
 
             let range = if bound.whole { vk::WHOLE_SIZE } else { bound.bytes };
@@ -279,7 +281,8 @@ impl VulkanBackend {
         let mut state = lock(&self.core.state);
         self.core
             .record(&mut state, QueueRole::Compute, |command_buffer| {
-                record_dispatch(device, command_buffer, pipeline, &infos, push, groups);
+                let descriptors = kernel.bindings.iter().copied().zip(&infos);
+                record_dispatch(device, command_buffer, pipeline, descriptors, push, groups);
             })?;
 
         Ok(())

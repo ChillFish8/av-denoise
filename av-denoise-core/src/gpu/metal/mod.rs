@@ -323,7 +323,7 @@ impl MetalBackend {
         })
     }
 
-    /// Queues one dispatch of `kernel` with `buffers` bound in binding order.
+    /// Queues one dispatch of `kernel` with `buffers[n]` bound at slot `n`.
     ///
     /// The caller has checked the spec, push and binding counts against the kernel.
     pub(crate) fn dispatch(

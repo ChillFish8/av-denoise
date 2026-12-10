@@ -19,7 +19,7 @@ pub(crate) const COLOUR_GAIN_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/colour_gain_probe.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [64, 1, 1],
     source_hash: 0xf0bfb560133cc249,
@@ -36,7 +36,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/copy_words.msl.zst"),
     spec_ids: &[],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0xb10550d8c53dc0f0,
@@ -53,7 +53,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/dct8_basis_probe.msl.zst"),
     spec_ids: &[],
-    bindings: 1,
+    bindings: &[0],
     push_bytes: 0,
     workgroup: [1, 1, 1],
     source_hash: 0x44ccfd247d2ac799,
@@ -70,7 +70,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/egress_f32.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x383c0f04c6f89555,
@@ -87,10 +87,27 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/egress_words.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0xfb10806781b7b8f7,
+};
+
+pub(crate) const GAP_PROBE: KernelEntry = KernelEntry {
+    name: "gap_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "tests::probe::gap_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/gap_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "tests_probe_gap_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/gap_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 2],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    source_hash: 0xafce3e478a130aa6,
 };
 
 pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
@@ -104,7 +121,7 @@ pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/grain_autocov.msl.zst"),
     spec_ids: &[],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 4,
     workgroup: [64, 1, 1],
     source_hash: 0x8abfa89c060053e7,
@@ -121,7 +138,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/helper_probe.msl.zst"),
     spec_ids: &[],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0x070997396ef52c11,
@@ -138,7 +155,7 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/ingest_f32.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0xe718f868f1c1ce62,
@@ -155,7 +172,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/ingest_words.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0x88df2ca7652e504d,
@@ -172,7 +189,7 @@ pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_noise_partial.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 4,
     workgroup: [32, 8, 1],
     source_hash: 0x1b1436c8bc5c91a1,
@@ -189,7 +206,7 @@ pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_noise_reduce.msl.zst"),
     spec_ids: &[],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0x291ec09dd23d34a5,
@@ -206,7 +223,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [16, 16, 1],
     source_hash: 0x1a31c6c743dfe4d5,
@@ -223,7 +240,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [16, 16, 1],
     source_hash: 0x647642ce38dbf020,
@@ -240,7 +257,7 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_temporal_stats_zero.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 1,
+    bindings: &[0],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0xb8a5add7aa6b490e,
@@ -257,7 +274,7 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0xbc17e3f5eca99466,
@@ -274,7 +291,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_block_accept_c1.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0x4774e684e80f5ca9,
@@ -291,7 +308,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_block_accept_c2.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0x3b95c7dc6661420e,
@@ -308,7 +325,7 @@ pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_block_derive.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
-    bindings: 10,
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x273af690f247df86,
@@ -325,7 +342,7 @@ pub(crate) const NOISE_COLOUR_ACCUMULATE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_accumulate.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0x808e3358e4263f07,
@@ -342,7 +359,7 @@ pub(crate) const NOISE_COLOUR_CLEAR: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_clear.msl.zst"),
     spec_ids: &[0],
-    bindings: 1,
+    bindings: &[0],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x300e0ebaa9255f68,
@@ -359,7 +376,7 @@ pub(crate) const NOISE_COLOUR_FIT_BASE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_fit_base.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0x32f294f9309c1590,
@@ -376,7 +393,7 @@ pub(crate) const NOISE_COLOUR_FIT_CEILINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_fit_ceilings.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0xd62664cc9f766211,
@@ -393,7 +410,7 @@ pub(crate) const NOISE_COLOUR_FIT_GAINS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_fit_gains.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0x39e138c8d0c1c1b7,
@@ -410,7 +427,7 @@ pub(crate) const NOISE_COLOUR_FIT_KERNEL: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_fit_kernel.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0x695580f5c201a1f5,
@@ -427,7 +444,7 @@ pub(crate) const NOISE_COLOUR_FIT_TABLE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_fit_table.msl.zst"),
     spec_ids: &[0],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0xf528a81de8230a22,
@@ -444,7 +461,7 @@ pub(crate) const NOISE_COLOUR_LEVELS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_levels.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 0,
     workgroup: [256, 1, 1],
     source_hash: 0xe49ca13a3691491f,
@@ -461,7 +478,7 @@ pub(crate) const NOISE_COLOUR_MEANS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_means.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
-    bindings: 5,
+    bindings: &[0, 1, 2, 3, 4],
     push_bytes: 8,
     workgroup: [64, 1, 1],
     source_hash: 0x48f9b724e5f088c4,
@@ -478,7 +495,7 @@ pub(crate) const NOISE_COLOUR_WINDOW: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_colour_window.msl.zst"),
     spec_ids: &[0],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 12,
     workgroup: [256, 1, 1],
     source_hash: 0x2b3045f36337d2b2,
@@ -495,7 +512,7 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_record.msl.zst"),
     spec_ids: &[],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 8,
     workgroup: [256, 1, 1],
     source_hash: 0xf6f95c4cb49feab3,
@@ -512,7 +529,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.msl.zst"),
     spec_ids: &[],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     source_hash: 0x3832c03033d398e7,
@@ -529,7 +546,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.msl.zst"),
     spec_ids: &[],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [256, 1, 1],
     source_hash: 0x666dc26666026d59,
@@ -546,7 +563,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.msl.zst"),
     spec_ids: &[],
-    bindings: 5,
+    bindings: &[0, 1, 2, 3, 4],
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     source_hash: 0x14865c443f15e345,
@@ -563,7 +580,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.msl.zst"),
     spec_ids: &[],
-    bindings: 5,
+    bindings: &[0, 1, 2, 3, 4],
     push_bytes: 12,
     workgroup: [256, 1, 1],
     source_hash: 0xeb5fac379ecc5c87,
@@ -580,7 +597,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.msl.zst"),
     spec_ids: &[],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     source_hash: 0x00e82dd249dc8df4,
@@ -597,7 +614,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.msl.zst"),
     spec_ids: &[],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 12,
     workgroup: [256, 1, 1],
     source_hash: 0x750f60ad54c81bae,
@@ -614,7 +631,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.msl.zst"),
     spec_ids: &[],
-    bindings: 5,
+    bindings: &[0, 1, 2, 3, 4],
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     source_hash: 0x30a2e810d99d41b7,
@@ -631,7 +648,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.msl.zst"),
     spec_ids: &[],
-    bindings: 5,
+    bindings: &[0, 1, 2, 3, 4],
     push_bytes: 12,
     workgroup: [256, 1, 1],
     source_hash: 0x16b173bb06220c2c,
@@ -648,7 +665,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t1_q1.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x4d2437c99b3119b7,
@@ -665,7 +682,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t2_q4.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x83f95605dd8c7a43,
@@ -682,7 +699,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t4_q11.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x65e0469c5fb8115e,
@@ -699,7 +716,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t5_q10.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x8dd7c8908af6023a,
@@ -716,7 +733,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t5_q12.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x5636b4d26897066e,
@@ -733,7 +750,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_select_histogram_t8_q16.msl.zst"),
     spec_ids: &[0],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x36e539eb5b2952e0,
@@ -750,7 +767,7 @@ pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_spectrum_cells.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 6,
+    bindings: &[0, 1, 2, 3, 4, 5],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0xdb5dfb155f473175,
@@ -767,7 +784,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_spectrum_finish_1024.msl.zst"),
     spec_ids: &[0],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 4,
     workgroup: [1024, 1, 1],
     source_hash: 0xa998d69424fdb671,
@@ -784,7 +801,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_spectrum_finish_256.msl.zst"),
     spec_ids: &[0],
-    bindings: 4,
+    bindings: &[0, 1, 2, 3],
     push_bytes: 4,
     workgroup: [256, 1, 1],
     source_hash: 0x27e0904e2aecfce1,
@@ -801,7 +818,7 @@ pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/noise_window_fold.msl.zst"),
     spec_ids: &[0, 1, 2],
-    bindings: 7,
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
     push_bytes: 16,
     workgroup: [256, 1, 1],
     source_hash: 0xe66d993f1d7e9b80,
@@ -818,7 +835,7 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/scene_cell_colour.msl.zst"),
     spec_ids: &[],
-    bindings: 2,
+    bindings: &[0, 1],
     push_bytes: 12,
     workgroup: [64, 1, 1],
     source_hash: 0x026ba00d7d76be61,
@@ -835,7 +852,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/scene_cell_readings.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 9,
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     push_bytes: 80,
     workgroup: [64, 1, 1],
     source_hash: 0xe13da624d5ad0c2c,
@@ -852,7 +869,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/scene_map_predict.msl.zst"),
     spec_ids: &[0, 1],
-    bindings: 3,
+    bindings: &[0, 1, 2],
     push_bytes: 4,
     workgroup: [64, 1, 1],
     source_hash: 0x09bdbac3d37c78cc,
@@ -869,7 +886,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/sized_probe_narrow.msl.zst"),
     spec_ids: &[],
-    bindings: 1,
+    bindings: &[0],
     push_bytes: 0,
     workgroup: [64, 1, 1],
     source_hash: 0xae240b0357f25135,
@@ -886,7 +903,7 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/sized_probe_tile.msl.zst"),
     spec_ids: &[],
-    bindings: 1,
+    bindings: &[0],
     push_bytes: 0,
     workgroup: [8, 4, 1],
     source_hash: 0xefb5d61c6bde2f84,
@@ -898,6 +915,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &DCT8_BASIS_PROBE,
     &EGRESS_F32,
     &EGRESS_WORDS,
+    &GAP_PROBE,
     &GRAIN_AUTOCOV,
     &HELPER_PROBE,
     &INGEST_F32,

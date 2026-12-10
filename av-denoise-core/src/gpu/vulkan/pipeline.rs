@@ -232,12 +232,13 @@ fn shader_error(kernel: &KernelEntry, error: impl std::fmt::Display) -> GpuError
     }
 }
 
-/// A push descriptor set layout of `bindings` storage buffers at bindings `0..bindings`.
-fn create_set_layout(device: &ash::Device, bindings: u32) -> Result<vk::DescriptorSetLayout, GpuError> {
-    let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..bindings)
+/// A push descriptor set layout of one storage buffer at each of `bindings`.
+fn create_set_layout(device: &ash::Device, bindings: &[u32]) -> Result<vk::DescriptorSetLayout, GpuError> {
+    let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
+        .iter()
         .map(|binding| {
             vk::DescriptorSetLayoutBinding::default()
-                .binding(binding)
+                .binding(*binding)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::COMPUTE)
@@ -273,22 +274,21 @@ fn create_pipeline_layout(
     created.map_err(|error| backend_error("create a pipeline layout", error))
 }
 
-/// Records one dispatch of `pipeline` with `buffer_infos` bound in order and `push` as push constants.
-pub(super) fn record_dispatch(
+/// Records one dispatch of `pipeline` with each buffer of `descriptors` bound at its binding number
+/// and `push` as push constants.
+pub(super) fn record_dispatch<'a>(
     device: &VulkanDevice,
     command_buffer: vk::CommandBuffer,
     pipeline: BoundPipeline,
-    buffer_infos: &[vk::DescriptorBufferInfo],
+    descriptors: impl Iterator<Item = (u32, &'a vk::DescriptorBufferInfo)>,
     push: &[u8],
     groups: [u32; 3],
 ) {
-    let writes: Vec<vk::WriteDescriptorSet> = buffer_infos
-        .iter()
-        .enumerate()
+    let writes: Vec<vk::WriteDescriptorSet> = descriptors
         .map(|(binding, info)| {
             let infos = std::slice::from_ref(info);
             vk::WriteDescriptorSet::default()
-                .dst_binding(binding as u32)
+                .dst_binding(binding)
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .buffer_info(infos)
         })

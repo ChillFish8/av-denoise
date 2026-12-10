@@ -26,8 +26,10 @@ const CAPABILITIES: &[Capability] = &[
 pub struct Layout {
     /// Spec constant ids in ascending order.
     pub spec_ids: Vec<u32>,
-    /// Storage buffers in set 0, bound at `0..bindings`.
-    pub bindings: u32,
+    /// The binding numbers of the storage buffers in set 0, in ascending order.
+    ///
+    /// A binding the compiled entry never reads is stripped, so the numbers may have gaps.
+    pub bindings: Vec<u32>,
     pub push_bytes: u32,
     pub workgroup: [u32; 3],
     /// FNV-1a hash of the uncompressed SPIR-V.
@@ -99,8 +101,8 @@ pub fn short_names(entries: &[&str]) -> anyhow::Result<Vec<String>> {
 
 /// Reads the dispatch layout of one entry point.
 ///
-/// Only storage buffers in set 0 with bindings `0..N` and at most one push constant block are
-/// accepted, which is the layout the host binds.
+/// Only storage buffers in set 0 with distinct binding numbers and at most one push constant block
+/// are accepted, which is the layout the host binds.
 pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
     let module = Module::from_words(words);
     let compiler = Compiler::<Reflection>::new(module)?;
@@ -124,10 +126,9 @@ pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
     }
 
     buffer_bindings.sort_unstable();
-    let bindings = buffer_bindings.len() as u32;
-    let expected: Vec<u32> = (0..bindings).collect();
-    if buffer_bindings != expected {
-        bail!("storage buffer bindings {buffer_bindings:?} are not contiguous from 0");
+    let shared = buffer_bindings.windows(2).any(|pair| pair[0] == pair[1]);
+    if shared {
+        bail!("storage buffer bindings {buffer_bindings:?} share a binding number");
     }
 
     let push_bytes = match all.push_constant_buffers.as_slice() {
@@ -152,7 +153,7 @@ pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
 
     Ok(Layout {
         spec_ids,
-        bindings,
+        bindings: buffer_bindings,
         push_bytes,
         workgroup,
         source_hash,

@@ -59,6 +59,8 @@ fn render_entry(index: &mut String, entry: &EntryInfo) {
 
     let spec_list: Vec<String> = spec_ids.iter().map(u32::to_string).collect();
     let spec_ids = spec_list.join(", ");
+    let binding_list: Vec<String> = layout.bindings.iter().map(u32::to_string).collect();
+    let bindings = binding_list.join(", ");
     let name = &entry.name;
     let const_name = const_name(entry);
     let [x, y, z] = layout.workgroup;
@@ -76,7 +78,7 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
     #[cfg(feature = \"metal\")]
     msl: include_bytes!(\"../../shaders/{name}.msl.zst\"),
     spec_ids: &[{spec_ids}],
-    bindings: {bindings},
+    bindings: &[{bindings}],
     push_bytes: {push_bytes},
     workgroup: [{x}, {y}, {z}],
     source_hash: 0x{source_hash:016x},
@@ -84,7 +86,6 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
 ",
         spirv_entry = entry.entry,
         msl_entry = entry.msl_entry,
-        bindings = layout.bindings,
         push_bytes = layout.push_bytes,
         source_hash = layout.source_hash,
     );

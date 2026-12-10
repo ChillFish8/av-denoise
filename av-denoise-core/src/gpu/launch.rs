@@ -8,7 +8,12 @@ pub(crate) struct Launch<'a> {
     pub spec: &'a [u32],
     /// The push constant bytes.
     pub push: &'a [u8],
-    /// One buffer window per binding, in binding order.
+    /// One buffer window per binding number up to the highest binding the kernel reads, in
+    /// binding order.
+    ///
+    /// A stripped binding number below that one takes
+    /// [GpuClient::dummy_buffer](crate::gpu::GpuClient::dummy_buffer), which the kernel never
+    /// reads.
     pub bindings: &'a [BufferRange<'a>],
     /// Workgroups on each axis.
     pub groups: [u32; 3],

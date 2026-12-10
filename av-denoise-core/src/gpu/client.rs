@@ -308,7 +308,8 @@ impl GpuClient {
     ///
     /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
     /// the kernel takes, when a binding window is misaligned or out of bounds, or when a group
-    /// count passes the device limit.
+    /// count passes the device limit. A launch passes one buffer per binding number up to the
+    /// highest binding the kernel reads, so a list that is shorter or longer is a launch mismatch.
     pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
         if launch.spec.len() != kernel.spec_ids.len() {
@@ -320,7 +321,7 @@ impl GpuClient {
         }
 
         let counts = [
-            ("bindings", kernel.bindings, launch.bindings.len()),
+            ("bindings", kernel.binding_slots(), launch.bindings.len()),
             ("push constant bytes", kernel.push_bytes, launch.push.len()),
         ];
         for (what, expected, got) in counts {

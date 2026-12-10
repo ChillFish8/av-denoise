@@ -4,7 +4,7 @@ use crate::spirv::Layout;
 fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
     let layout = Layout {
         spec_ids,
-        bindings: 3,
+        bindings: vec![0, 2, 3],
         push_bytes: 8,
         workgroup: [64, 1, 1],
         source_hash: 0x0123_4567_89ab_cdef,
@@ -45,6 +45,7 @@ fn index_lists_entries_in_name_order() {
         rendered.contains("include_bytes!(\"../../shaders/zeta_pass.msl.zst\")"),
         "{rendered}"
     );
+    assert!(rendered.contains("bindings: &[0, 2, 3],"), "{rendered}");
     assert!(rendered.contains("workgroup: [64, 1, 1],"), "{rendered}");
     assert!(
         rendered.contains("source_hash: 0x0123456789abcdef,"),

@@ -28,7 +28,7 @@ const _: () = {
     let mut index = 0;
     while index < FINISH_VARIANTS.len() {
         assert!(
-            FINISH_VARIANTS[index].bindings == FINISH_BINDINGS,
+            FINISH_VARIANTS[index].binds_densely(FINISH_BINDINGS),
             "noise_spectrum_finish never reads queries or tag ranges"
         );
         index += 1;
