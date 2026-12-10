@@ -38,18 +38,13 @@ fn hashed_unit(index: u32) -> f32 {
 
 /// Reads every 8x8 cell of a 1080p frame from a five frame stack, every member moved by a
 /// whole-pixel vector and a sub-pixel offset.
-///
-/// The stack reads the centre's 4:2:0 chroma when `chroma` is set.
 pub struct SceneCellsBench {
     pub client: Client,
-    /// Whether the readings sample the centre's chroma.
-    pub chroma: bool,
 }
 
 #[derive(Clone)]
 pub struct SceneCellsInput {
     pub frames: Vec<Handle>,
-    pub chroma: Handle,
     pub vectors: Handle,
     pub offsets: Handle,
     pub stats: Handle,
@@ -77,12 +72,6 @@ fn out_len() -> usize {
     (cells_x * cells_y * CELL_FIELDS) as usize
 }
 
-fn chroma_len() -> usize {
-    let chroma_pixels = WIDTH.div_ceil(2) * HEIGHT.div_ceil(2);
-
-    (chroma_pixels * 2) as usize
-}
-
 /// The lag table, member `m` reading ring slice `m` with no cut.
 fn member_table(blocks: u32) -> Vec<u32> {
     LAGS.iter()
@@ -99,14 +88,6 @@ fn member_table(blocks: u32) -> Vec<u32> {
 /// The luma plane every frame of the stack shows.
 pub fn stack_plane() -> Vec<f32> {
     make_synthetic_frame(WIDTH, HEIGHT, 1)
-}
-
-/// The centre's interleaved 4:2:0 Cb and Cr.
-pub fn stack_chroma() -> Vec<f32> {
-    let chroma_width = WIDTH.div_ceil(2);
-    let chroma_height = HEIGHT.div_ceil(2);
-
-    make_synthetic_frame(chroma_width, chroma_height, 2)
 }
 
 /// Each member's whole-pixel vectors, two words per fine block, member after member.
@@ -147,13 +128,11 @@ impl Benchmark for SceneCellsBench {
         let frames = (0..=STACK_MEMBERS)
             .map(|_| self.client.create_from_slice(frame_bytes))
             .collect();
-        let chroma = stack_chroma();
         let vectors = stack_vectors();
         let offsets = stack_offsets();
         let stats = vec![0u32; (STACK_MEMBERS * STATS_STRIDE) as usize];
         let table = member_table(blocks);
 
-        let chroma_bytes = f32::as_bytes(&chroma);
         let vector_bytes = i32::as_bytes(&vectors);
         let offset_bytes = f32::as_bytes(&offsets);
         let stats_bytes = u32::as_bytes(&stats);
@@ -162,7 +141,6 @@ impl Benchmark for SceneCellsBench {
 
         SceneCellsInput {
             frames,
-            chroma: self.client.create_from_slice(chroma_bytes),
             vectors: self.client.create_from_slice(vector_bytes),
             offsets: self.client.create_from_slice(offset_bytes),
             stats: self.client.create_from_slice(stats_bytes),
@@ -180,9 +158,6 @@ impl Benchmark for SceneCellsBench {
         let plane_len = (WIDTH * HEIGHT) as usize;
         let cubes = CubeCount::new_2d(cells_x, cells_y);
         let dim = CubeDim::new_1d(CELL_UNITS);
-        let chroma_width = WIDTH.div_ceil(2);
-        let chroma_height = HEIGHT.div_ceil(2);
-        let chroma_shift = u32::from(self.chroma);
         let frames = &input.frames;
 
         unsafe {
@@ -191,7 +166,6 @@ impl Benchmark for SceneCellsBench {
             let member_1 = BufferArg::from_raw_parts(frames[2].clone(), plane_len);
             let member_2 = BufferArg::from_raw_parts(frames[3].clone(), plane_len);
             let member_3 = BufferArg::from_raw_parts(frames[4].clone(), plane_len);
-            let chroma = BufferArg::from_raw_parts(input.chroma.clone(), chroma_len());
             let vectors = BufferArg::from_raw_parts(input.vectors.clone(), vector_len);
             let offsets = BufferArg::from_raw_parts(input.offsets.clone(), vector_len);
             let stats = BufferArg::from_raw_parts(input.stats.clone(), stats_len);
@@ -207,7 +181,6 @@ impl Benchmark for SceneCellsBench {
                 member_1,
                 member_2,
                 member_3,
-                chroma,
                 vectors,
                 offsets,
                 stats,
@@ -217,11 +190,6 @@ impl Benchmark for SceneCellsBench {
                 HEIGHT,
                 blocks_x,
                 blocks_y,
-                chroma_width,
-                chroma_height,
-                chroma_shift,
-                chroma_shift,
-                self.chroma,
             );
         }
 
@@ -229,11 +197,7 @@ impl Benchmark for SceneCellsBench {
     }
 
     fn name(&self) -> String {
-        if self.chroma {
-            return "scene_cell_readings/1080p".to_string();
-        }
-
-        "scene_cell_readings/1080p_luma".to_string()
+        "scene_cell_readings/1080p".to_string()
     }
 
     fn sync(&self) {

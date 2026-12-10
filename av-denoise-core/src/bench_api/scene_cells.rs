@@ -1,4 +1,3 @@
-use crate::engine::ChromaLayout;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
@@ -6,7 +5,7 @@ use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::scene::cells::cell_readings_len;
-use crate::noise::scene::gpu::{GpuCellStack, GpuCentreChroma, GpuPassRing, GpuStackMember, run_scene_cells};
+use crate::noise::scene::gpu::{GpuCellStack, GpuPassRing, GpuStackMember, run_scene_cells};
 
 /// The reach of the bench ring, which holds every lag up to 4 frames from the centre.
 const RING_REACH: u32 = 2;
@@ -25,8 +24,6 @@ pub struct CellStackData {
     pub height: u32,
     /// The luma plane every frame of the stack shows.
     pub plane: Vec<f32>,
-    /// The centre's interleaved 4:2:0 Cb and Cr, or none for a luma reading.
-    pub chroma: Option<Vec<f32>>,
     /// Each member's lag from the centre.
     pub lags: Vec<i32>,
     /// Each member's whole-pixel vectors, two words per fine block, member after member.
@@ -43,8 +40,6 @@ pub struct GpuSceneCells {
     lags: Vec<i32>,
     /// The centre's plane, then one plane per member.
     planes: Vec<GpuBuffer>,
-    /// The centre's interleaved 4:2:0 chroma, or none for a luma reading.
-    chroma: Option<GpuBuffer>,
     /// Where each lag's fields sit in the ring.
     layout: RingLayout,
     /// The ring's whole-pixel vectors.
@@ -89,14 +84,6 @@ impl GpuSceneCells {
             planes.push(plane);
         }
 
-        let chroma = match &data.chroma {
-            Some(samples) => {
-                let plane = client.upload(samples)?;
-                Some(plane)
-            },
-            None => None,
-        };
-
         let vectors = client.upload(&vectors)?;
         let offsets = client.upload(&offsets)?;
         let stats = client.upload(&stats)?;
@@ -109,7 +96,6 @@ impl GpuSceneCells {
             },
             lags: data.lags.clone(),
             planes,
-            chroma,
             layout,
             vectors,
             offsets,
@@ -126,15 +112,10 @@ impl GpuSceneCells {
             .zip(&self.planes[1..])
             .map(|(lag, plane)| GpuStackMember { lag: *lag, plane })
             .collect();
-        let chroma = self.chroma.as_ref().map(|plane| GpuCentreChroma {
-            plane,
-            layout: ChromaLayout::Yuv420,
-        });
         let stack = GpuCellStack {
             frame: self.frame,
             centre: &self.planes[0],
             members: &members,
-            chroma,
         };
         let ring = GpuPassRing {
             vectors: &self.vectors,

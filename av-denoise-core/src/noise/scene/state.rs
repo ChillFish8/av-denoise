@@ -436,7 +436,6 @@ impl SceneReading {
             height: self.shape.height,
             centre: &centre,
             members: &members,
-            chroma: None,
         };
         run_scene_cells(client, ring, centre_slot, &stack, &mut self.tables, &readings)?;
 

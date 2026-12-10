@@ -7,7 +7,6 @@ use super::cells::{
     check_fractional_pan_keeps_the_level,
     check_held_frames_on_twos_read_the_true_level,
     check_level_reads_injected_white_grain,
-    hashed_chroma,
     hashed_stack_sized,
 };
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
@@ -15,7 +14,6 @@ use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_re
 use super::reference::HostStack;
 use super::runner::{RingPlacement, gpu_cell_readings_at, rust_gpu_cell_readings, rust_gpu_cell_readings_at};
 use crate::collab::geometry::cell_map_len;
-use crate::engine::ChromaLayout;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
@@ -342,8 +340,7 @@ impl ParityCase {
 /// The stacks the cell parity reads on a `width` by `height` frame, labelled.
 ///
 /// They run from 0 to 4 live members. They cover a lone cut member, a cut member beside live ones,
-/// a held member that repeats the centre, members that all sit after the centre, and 4:2:2 and
-/// 4:2:0 chroma.
+/// a held member that repeats the centre and members that all sit after the centre.
 fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
     let sized = |lags: &[i32], seed: u32| hashed_stack_sized(width, height, lags, seed);
 
@@ -356,8 +353,6 @@ fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
 
     let mut two_live = sized(&[-2, -1, 1], 40);
     two_live.members[0].cut = true;
-    let chroma_422 = hashed_chroma(width, height, ChromaLayout::Yuv422, 41);
-    two_live.chroma = Some((chroma_422, ChromaLayout::Yuv422));
 
     let three_live = sized(&[1, 2, 3], 50);
 
@@ -365,8 +360,6 @@ fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
     held.members[1].plane = held.centre.clone();
     held.members[1].vectors.fill([0, 0]);
     held.members[1].offsets.fill([0.0, 0.0]);
-    let chroma_420 = hashed_chroma(width, height, ChromaLayout::Yuv420, 61);
-    held.chroma = Some((chroma_420, ChromaLayout::Yuv420));
 
     let stream_start = sized(&[1, 2, 3, 4], 70);
 
@@ -503,7 +496,6 @@ impl LaunchRig {
             frame,
             centre: &self.plane,
             members: &members,
-            chroma: None,
         };
         let ring = self.ring();
 

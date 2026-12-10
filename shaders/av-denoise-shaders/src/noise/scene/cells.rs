@@ -69,7 +69,7 @@ const STACK_SUMS: u32 = 2 * STACK_MEMBERS + 2;
 const LAG_SUMS: u32 = 2 * STACK_MEMBERS;
 
 /// Sums of the second reduction.
-const CELL_SUMS: u32 = 6;
+const CELL_SUMS: u32 = 4;
 
 /// The second reduction's minimum slot.
 const CELL_MIN: u32 = CELL_SUMS;
@@ -88,12 +88,6 @@ const SUM_DETAIL: u32 = 2;
 
 /// The second reduction's slot of the temporal mean.
 const SUM_LUMA: u32 = 3;
-
-/// The second reduction's slot of the Cb code.
-const SUM_CB: u32 = 4;
-
-/// The second reduction's slot of the Cr code.
-const SUM_CR: u32 = 5;
 
 /// The shared sums both reductions use, [CELL_UNITS] values per slot.
 const REDUCE_SLOTS: u32 = STACK_SUMS;
@@ -121,7 +115,7 @@ const MEMBER_WORDS: u32 = 4;
 /// The scale from a plane's values between 0 and 1 to 8-bit codes.
 const CODE_SCALE: f32 = 255.0;
 
-/// The chroma of a frame without chroma planes, in 8-bit codes.
+/// The Cb and Cr each reading holds, neutral grey in 8-bit codes.
 const CHROMA_NEUTRAL: f32 = 128.0;
 
 /// Distances below this read the shift filter's limit of 1 at 0.
@@ -161,10 +155,6 @@ pub struct CellReadingsParams {
     pub blocks_x: u32,
     /// The fine blocks down the frame.
     pub blocks_y: u32,
-    /// The chroma plane's width in pixels.
-    pub chroma_width: u32,
-    /// The chroma plane's height in pixels.
-    pub chroma_height: u32,
     /// The lag table, one entry per member slot.
     pub members: [StackMemberEntry; STACK_MEMBERS as usize],
 }
@@ -225,7 +215,7 @@ struct ShiftFrame {
 /// A member repeats its neighbour towards the centre when their mean squared difference is at most
 /// `2 * level * F * ln(1 / F) / (1 - F)`, with `F` the repeat floor and `level` half the median
 /// member to centre difference. Repeats merge with the frame they repeat before the variance, and
-/// members whose lag is cut are left out. Chroma comes from the centre frame alone.
+/// members whose lag is cut are left out. Cb and Cr hold [CHROMA_NEUTRAL].
 ///
 /// One workgroup runs per cell, one thread per pixel. Every member read comes from a clamped index
 /// ahead of any branch, and every barrier sits under a branch that is uniform across the
@@ -234,17 +224,14 @@ struct ShiftFrame {
 #[spirv(compute(threads(64)))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the reading binds five frames, the centre's chroma, the pass ring and its scratch"
+    reason = "the reading binds five frames, the pass ring and its scratch"
 )]
 pub fn scene_cell_readings(
     #[spirv(local_invocation_id)] local_id: UVec3,
     #[spirv(workgroup_id)] workgroup_id: UVec3,
     #[spirv(num_workgroups)] workgroups: UVec3,
-    #[spirv(spec_constant(id = 0))] has_chroma: u32,
-    #[spirv(spec_constant(id = 1))] chroma_shift_x: u32,
-    #[spirv(spec_constant(id = 2))] chroma_shift_y: u32,
-    #[spirv(spec_constant(id = 3))] tile_size_bits: u32,
-    #[spirv(spec_constant(id = 4))] box_taps_bits: u32,
+    #[spirv(spec_constant(id = 0))] tile_size_bits: u32,
+    #[spirv(spec_constant(id = 1))] box_taps_bits: u32,
     #[spirv(push_constant)] params: &CellReadingsParams,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] member_0: &[f32],
@@ -255,7 +242,6 @@ pub fn scene_cell_readings(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] offsets: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] stats: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] chroma: &[f32],
     #[spirv(workgroup)] tile: &mut [f32; TILE_PIXELS as usize],
     #[spirv(workgroup)] rows: &mut [f32; ROW_WORDS],
     #[spirv(workgroup)] sums: &mut [f32; SUM_WORDS],
@@ -446,20 +432,6 @@ pub fn scene_cell_readings(
     let box_mean = cell_box_mean(mean, local_x, local_y, box_taps);
     let high_pass = temporal_mean - box_mean;
 
-    let mut blue = CHROMA_NEUTRAL;
-    let mut red = CHROMA_NEUTRAL;
-    if has_chroma != 0 {
-        let shifted_x = pixel_x >> chroma_shift_x;
-        let shifted_y = pixel_y >> chroma_shift_y;
-        let chroma_x = shifted_x.min(params.chroma_width - 1);
-        let chroma_y = shifted_y.min(params.chroma_height - 1);
-        let chroma_index = (chroma_y * params.chroma_width + chroma_x) * 2;
-        let blue_value = read_unchecked(chroma, chroma_index);
-        let red_value = read_unchecked(chroma, chroma_index + 1);
-        blue = blue_value * CODE_SCALE;
-        red = red_value * CODE_SCALE;
-    }
-
     let gradient_y_square = gradient_y * gradient_y;
     let gradient_square = ffma(gradient_x, gradient_x, gradient_y_square);
     let detail_square = high_pass * high_pass;
@@ -467,8 +439,6 @@ pub fn scene_cell_readings(
     write_unchecked(sums, SUM_GRADIENT * CELL_UNITS + unit, gradient_square);
     write_unchecked(sums, SUM_DETAIL * CELL_UNITS + unit, detail_square);
     write_unchecked(sums, SUM_LUMA * CELL_UNITS + unit, temporal_mean);
-    write_unchecked(sums, SUM_CB * CELL_UNITS + unit, blue);
-    write_unchecked(sums, SUM_CR * CELL_UNITS + unit, red);
     write_unchecked(sums, CELL_MIN * CELL_UNITS + unit, temporal_mean);
     write_unchecked(sums, CELL_MAX * CELL_UNITS + unit, temporal_mean);
 
@@ -485,8 +455,6 @@ pub fn scene_cell_readings(
         let luma_total = read_unchecked(sums, SUM_LUMA * CELL_UNITS);
         let luma_min = read_unchecked(sums, CELL_MIN * CELL_UNITS);
         let luma_max = read_unchecked(sums, CELL_MAX * CELL_UNITS);
-        let blue_total = read_unchecked(sums, SUM_CB * CELL_UNITS);
-        let red_total = read_unchecked(sums, SUM_CR * CELL_UNITS);
 
         let mut level = level_total / pixel_count;
         if looks < 2 {
@@ -503,8 +471,8 @@ pub fn scene_cell_readings(
         write_unchecked(out, base + LUMA, luma_total / pixel_count);
         write_unchecked(out, base + LUMA_MIN, luma_min);
         write_unchecked(out, base + LUMA_MAX, luma_max);
-        write_unchecked(out, base + CB, blue_total / pixel_count);
-        write_unchecked(out, base + CR, red_total / pixel_count);
+        write_unchecked(out, base + CB, CHROMA_NEUTRAL);
+        write_unchecked(out, base + CR, CHROMA_NEUTRAL);
         write_unchecked(out, base + LOOKS, looks as f32);
     }
 }

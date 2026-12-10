@@ -73,7 +73,7 @@ const STACK_SUMS: u32 = 2 * STACK_MEMBERS + 2;
 const LAG_SUMS: u32 = 2 * STACK_MEMBERS;
 
 /// Sums of the second reduction.
-const CELL_SUMS: u32 = 6;
+const CELL_SUMS: u32 = 4;
 
 /// The second reduction's minimum and maximum slots.
 const CELL_MIN: u32 = CELL_SUMS;
@@ -84,8 +84,6 @@ const SUM_LEVEL: u32 = 0;
 const SUM_GRADIENT: u32 = 1;
 const SUM_DETAIL: u32 = 2;
 const SUM_LUMA: u32 = 3;
-const SUM_CB: u32 = 4;
-const SUM_CR: u32 = 5;
 
 const REDUCE_SLOTS: u32 = STACK_SUMS;
 
@@ -94,7 +92,7 @@ const _: () = assert!(CELL_MAX < REDUCE_SLOTS);
 /// The scale from a plane's values between 0 and 1 to 8-bit codes.
 const CODE_SCALE: f32 = 255.0;
 
-/// The chroma of a frame without chroma planes, in 8-bit codes.
+/// The Cb and Cr each reading holds, neutral grey in 8-bit codes.
 const CHROMA_NEUTRAL: f32 = 128.0;
 
 /// Distances below this read the shift filter's limit of 1 at 0.
@@ -113,13 +111,13 @@ const NAN_BITS: u32 = 0x7FC0_0000;
 /// A member repeats its neighbour towards the centre when their mean squared difference is at most
 /// `2 * level * F * ln(1 / F) / (1 - F)`, with `F` the [REPEAT_FLOOR] and `level` half the median
 /// member to centre difference. Repeats merge with the frame they repeat before the variance, and
-/// members whose lag is cut are left out. Chroma comes from the centre frame alone.
+/// members whose lag is cut are left out. Cb and Cr hold [CHROMA_NEUTRAL].
 ///
 /// One cube of [CELL_UNITS] units runs per cell, one unit per pixel.
 #[cube(launch_unchecked)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the reading binds five frames, the centre's chroma, the pass ring and the geometry"
+    reason = "the reading binds five frames, the pass ring and the geometry"
 )]
 pub fn scene_cell_readings(
     centre: &[f32],
@@ -127,7 +125,6 @@ pub fn scene_cell_readings(
     member_1: &[f32],
     member_2: &[f32],
     member_3: &[f32],
-    chroma: &[f32],
     vectors: &[i32],
     offsets: &[f32],
     stats: &[u32],
@@ -137,11 +134,6 @@ pub fn scene_cell_readings(
     height: u32,
     blocks_x: u32,
     blocks_y: u32,
-    chroma_width: u32,
-    chroma_height: u32,
-    #[comptime] chroma_shift_x: u32,
-    #[comptime] chroma_shift_y: u32,
-    #[comptime] has_chroma: bool,
 ) {
     let unit = UNIT_POS_X;
     let cell_x = CUBE_POS_X;
@@ -335,22 +327,10 @@ pub fn scene_cell_readings(
     let box_mean = cell_box_mean(&rows, local_x, local_y);
     let high_pass = temporal_mean - box_mean;
 
-    let mut blue = CHROMA_NEUTRAL.runtime();
-    let mut red = CHROMA_NEUTRAL.runtime();
-    if has_chroma {
-        let chroma_x = u32::min(pixel_x >> chroma_shift_x, chroma_width - 1);
-        let chroma_y = u32::min(pixel_y >> chroma_shift_y, chroma_height - 1);
-        let chroma_index = ((chroma_y * chroma_width + chroma_x) * 2u32) as usize;
-        blue = chroma[chroma_index] * CODE_SCALE;
-        red = chroma[chroma_index + 1] * CODE_SCALE;
-    }
-
     sums[SUM_LEVEL as usize * unit_stride + slot] = pixel_level;
     sums[SUM_GRADIENT as usize * unit_stride + slot] = gradient_x * gradient_x + gradient_y * gradient_y;
     sums[SUM_DETAIL as usize * unit_stride + slot] = high_pass * high_pass;
     sums[SUM_LUMA as usize * unit_stride + slot] = temporal_mean;
-    sums[SUM_CB as usize * unit_stride + slot] = blue;
-    sums[SUM_CR as usize * unit_stride + slot] = red;
     sums[CELL_MIN as usize * unit_stride + slot] = temporal_mean;
     sums[CELL_MAX as usize * unit_stride + slot] = temporal_mean;
 
@@ -375,8 +355,8 @@ pub fn scene_cell_readings(
         out[base + LUMA as usize] = sums[SUM_LUMA as usize * unit_stride] / pixel_count;
         out[base + LUMA_MIN as usize] = sums[CELL_MIN as usize * unit_stride];
         out[base + LUMA_MAX as usize] = sums[CELL_MAX as usize * unit_stride];
-        out[base + CB as usize] = sums[SUM_CB as usize * unit_stride] / pixel_count;
-        out[base + CR as usize] = sums[SUM_CR as usize * unit_stride] / pixel_count;
+        out[base + CB as usize] = CHROMA_NEUTRAL;
+        out[base + CR as usize] = CHROMA_NEUTRAL;
         out[base + LOOKS as usize] = looks as f32;
     }
 }

@@ -11,7 +11,6 @@ use super::kernels::{
     scene_cell_readings,
 };
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::engine::ChromaLayout;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{PassRing, lag_slice};
@@ -42,9 +41,9 @@ pub(crate) mod cell_fields {
     pub const LUMA: u32 = 6;
     pub const LUMA_MIN: u32 = 7;
     pub const LUMA_MAX: u32 = 8;
-    /// The centre frame's mean Cb over the cell, 128 without chroma.
+    /// The cell's mean Cb, 128 until the cell colour pass writes it.
     pub const CB: u32 = 9;
-    /// The centre frame's mean Cr over the cell, 128 without chroma.
+    /// The cell's mean Cr, 128 until the cell colour pass writes it.
     pub const CR: u32 = 10;
     /// The independent members of the stack, the centre included.
     pub const LOOKS: u32 = 11;
@@ -114,12 +113,6 @@ pub(crate) struct StackMember<'a> {
     pub plane: &'a Handle,
 }
 
-/// The interleaved Cb and Cr planes of the centre frame.
-pub(crate) struct CentreChroma<'a> {
-    pub plane: &'a Handle,
-    pub layout: ChromaLayout,
-}
-
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
 pub(crate) struct CellStack<'a> {
     pub width: u32,
@@ -128,52 +121,6 @@ pub(crate) struct CellStack<'a> {
     pub centre: &'a Handle,
     /// At most four members, each at a lag the pass ring holds for the centre.
     pub members: &'a [StackMember<'a>],
-    pub chroma: Option<CentreChroma<'a>>,
-}
-
-/// The chroma bindings of a launch, the centre's own plane when the stack has no chroma.
-struct ChromaBinding {
-    plane: Handle,
-    width: u32,
-    height: u32,
-    shift_x: u32,
-    shift_y: u32,
-    present: bool,
-}
-
-impl ChromaBinding {
-    fn new(stack: &CellStack) -> Self {
-        let chroma = stack.chroma.as_ref();
-        let dims = chroma.and_then(|chroma| chroma.layout.chroma_dims(stack.width, stack.height));
-        let (Some(chroma), Some((width, height))) = (chroma, dims) else {
-            return Self {
-                plane: stack.centre.clone(),
-                width: stack.width,
-                height: stack.height,
-                shift_x: 0,
-                shift_y: 0,
-                present: false,
-            };
-        };
-
-        let subsampling = chroma.layout.subsampling();
-
-        Self {
-            plane: chroma.plane.clone(),
-            width,
-            height,
-            shift_x: subsampling.shift_x,
-            shift_y: subsampling.shift_y,
-            present: true,
-        }
-    }
-
-    /// Values in the bound plane.
-    fn len(&self) -> usize {
-        let channels = if self.present { 2 } else { 1 };
-
-        (self.width * self.height) as usize * channels
-    }
 }
 
 /// The lag table of a stack, one entry per member slot with the unused slots not live.
@@ -281,7 +228,6 @@ pub(crate) fn run_scene_cells(
     let grid = PassGrid::for_level(width, height, &FINE);
     let table_handle = tables.table(client, ring, centre_slot, members);
     let table_len = (STACK_MEMBERS * MEMBER_WORDS) as usize;
-    let chroma = ChromaBinding::new(stack);
 
     let planes: Vec<Handle> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
@@ -307,7 +253,6 @@ pub(crate) fn run_scene_cells(
         let member_1 = BufferArg::from_raw_parts(planes[1].clone(), plane_len);
         let member_2 = BufferArg::from_raw_parts(planes[2].clone(), plane_len);
         let member_3 = BufferArg::from_raw_parts(planes[3].clone(), plane_len);
-        let chroma_arg = BufferArg::from_raw_parts(chroma.plane.clone(), chroma.len());
         let vectors_arg = BufferArg::from_raw_parts(ring.vectors.clone(), vector_len);
         let offsets_arg = BufferArg::from_raw_parts(ring.offsets.clone(), vector_len);
         let stats_arg = BufferArg::from_raw_parts(ring.stats.clone(), stats_len);
@@ -323,7 +268,6 @@ pub(crate) fn run_scene_cells(
             member_1,
             member_2,
             member_3,
-            chroma_arg,
             vectors_arg,
             offsets_arg,
             stats_arg,
@@ -333,11 +277,6 @@ pub(crate) fn run_scene_cells(
             height,
             grid.blocks_x,
             grid.blocks_y,
-            chroma.width,
-            chroma.height,
-            chroma.shift_x,
-            chroma.shift_y,
-            chroma.present,
         );
     }
 

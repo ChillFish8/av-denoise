@@ -6,17 +6,9 @@ use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::{PassRing, RingLayout};
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::scene::cells::cell_fields::FIELDS;
-use crate::noise::scene::cells::{
-    CellStack,
-    CentreChroma,
-    MemberTables,
-    StackMember,
-    cell_readings_len,
-    run_scene_cells,
-};
+use crate::noise::scene::cells::{CellStack, MemberTables, StackMember, cell_readings_len, run_scene_cells};
 use crate::noise::scene::gpu::{
     GpuCellStack,
-    GpuCentreChroma,
     GpuPassRing,
     GpuStackMember,
     run_scene_cells as rust_gpu_run_scene_cells,
@@ -149,21 +141,12 @@ pub(super) fn gpu_cell_readings_at(client: &Client, stack: &HostStack, placement
             plane,
         })
         .collect();
-    let chroma_planes = stack.chroma.as_ref().map(|(samples, layout)| {
-        let bytes = f32::as_bytes(samples);
-        (client.create_from_slice(bytes), *layout)
-    });
-    let chroma = chroma_planes.as_ref().map(|(plane, layout)| CentreChroma {
-        plane,
-        layout: *layout,
-    });
 
     let cell_stack = CellStack {
         width: stack.width,
         height: stack.height,
         centre: &centre,
         members: &members,
-        chroma,
     };
     let out_len = cell_readings_len(stack.width, stack.height);
     let out = client.empty(out_len * size_of::<f32>());
@@ -221,15 +204,6 @@ pub(super) fn rust_gpu_cell_readings_at(
             plane,
         })
         .collect();
-    let chroma_plane = stack
-        .chroma
-        .as_ref()
-        .map(|(samples, _)| client.upload(samples).expect("upload the chroma"));
-    let chroma_layout = stack.chroma.as_ref().map(|(_, layout)| *layout);
-    let chroma = chroma_plane
-        .as_ref()
-        .zip(chroma_layout)
-        .map(|(plane, layout)| GpuCentreChroma { plane, layout });
 
     let cell_stack = GpuCellStack {
         frame: FrameGeometry {
@@ -238,7 +212,6 @@ pub(super) fn rust_gpu_cell_readings_at(
         },
         centre: &centre,
         members: &members,
-        chroma,
     };
     let out_len = cell_readings_len(stack.width, stack.height);
     let out_fill = vec![f32::NAN; out_len];

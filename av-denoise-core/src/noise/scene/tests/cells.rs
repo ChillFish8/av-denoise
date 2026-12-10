@@ -2,7 +2,6 @@ use cubecl::prelude::*;
 
 use super::reference::{HostMember, HostStack, host_cell_readings};
 use super::runner::{CENTRE_SLOT, Readings, gpu_cell_readings};
-use crate::engine::ChromaLayout;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::PassRing;
@@ -117,7 +116,6 @@ fn still_stack(seed: u32) -> HostStack {
         height: SIDE,
         centre: grained(plate, seed + 2),
         members,
-        chroma: None,
     }
 }
 
@@ -158,7 +156,6 @@ pub(super) fn check_fractional_pan_keeps_the_level(run: impl Fn(&HostStack) -> R
         height: SIDE,
         centre: grained(&plates[2], 42),
         members,
-        chroma: None,
     };
     let readings = run(&stack);
 
@@ -204,7 +201,6 @@ fn twos_stack(centre: usize) -> HostStack {
         height: SIDE,
         centre: frame(centre),
         members,
-        chroma: None,
     }
 }
 
@@ -309,16 +305,7 @@ pub(super) fn hashed_stack_sized(width: u32, height: u32, lags: &[i32], seed: u3
         height,
         centre: grained(&plates[0], seed + 99),
         members,
-        chroma: None,
     }
-}
-
-/// Interleaved Cb and Cr of hashed values for a `layout` frame.
-pub(super) fn hashed_chroma(width: u32, height: u32, layout: ChromaLayout, seed: u32) -> Vec<f32> {
-    let (chroma_width, chroma_height) = layout.chroma_dims(width, height).expect("a chroma layout");
-    let len = chroma_width * chroma_height * 2;
-
-    (0..len).map(|index| hashed_unit(index, seed)).collect()
 }
 
 fn assert_readings_match(gpu: &[[f32; FIELDS as usize]], host: &[[f32; FIELDS as usize]], case: &str) {
@@ -352,13 +339,8 @@ pub(super) fn check_cells_match_host_reference(run: impl Fn(&HostStack) -> Readi
     centred.members[1].vectors.fill([0, 0]);
     centred.members[1].offsets.fill([0.0, 0.0]);
     centred.members[3].cut = true;
-    let chroma = hashed_chroma(REFERENCE_WIDTH, REFERENCE_HEIGHT, ChromaLayout::Yuv420, 7);
-    centred.chroma = Some((chroma, ChromaLayout::Yuv420));
 
-    let mut stream_start = hashed_stack(&[1, 2, 3, 4], 300);
-    let chroma = hashed_chroma(REFERENCE_WIDTH, REFERENCE_HEIGHT, ChromaLayout::Yuv422, 9);
-    stream_start.chroma = Some((chroma, ChromaLayout::Yuv422));
-
+    let stream_start = hashed_stack(&[1, 2, 3, 4], 300);
     let lone = hashed_stack(&[-1], 500);
 
     let cases = [
@@ -401,7 +383,6 @@ pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
         height: BRIGHT_SIDE,
         centre: faint(202),
         members,
-        chroma: None,
     };
 
     let gpu = run(&stack);
@@ -441,7 +422,6 @@ fn launcher_rejects_lags_the_ring_cannot_hold() {
             height: BRIGHT_SIDE,
             centre: &plane,
             members: &members,
-            chroma: None,
         };
 
         let mut tables = MemberTables::new(1);

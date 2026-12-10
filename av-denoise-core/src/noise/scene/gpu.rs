@@ -2,7 +2,6 @@ use super::cells::cell_readings_len;
 use super::fit::{CHROMA_RANGE, LUMA_KNOTS};
 use super::kernels::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::engine::ChromaLayout;
 use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::motion::pass::grid::PassGrid;
@@ -28,7 +27,7 @@ const BOX_SIDE: u32 = 3;
 const BOX_TAPS: f32 = (BOX_SIDE * BOX_SIDE) as f32;
 
 /// The push constant words of a cell reading that precede its lag table.
-const CELL_SHAPE_WORDS: usize = 6;
+const CELL_SHAPE_WORDS: usize = 4;
 
 /// The push constant words of a cell reading, its shape then one lag table entry per member.
 const CELL_PUSH_WORDS: usize = CELL_SHAPE_WORDS + (STACK_MEMBERS * MEMBER_WORDS) as usize;
@@ -63,14 +62,6 @@ pub(crate) struct GpuStackMember<'a> {
     pub plane: &'a GpuBuffer,
 }
 
-/// The interleaved Cb and Cr planes of the centre frame.
-pub(crate) struct GpuCentreChroma<'a> {
-    /// The Cb and Cr samples, interleaved pixel by pixel.
-    pub plane: &'a GpuBuffer,
-    /// The subsampling of the chroma planes.
-    pub layout: ChromaLayout,
-}
-
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
 pub(crate) struct GpuCellStack<'a> {
     /// The size of every frame of the stack.
@@ -79,8 +70,6 @@ pub(crate) struct GpuCellStack<'a> {
     pub centre: &'a GpuBuffer,
     /// At most four members, each at a lag the pass ring holds for the centre.
     pub members: &'a [GpuStackMember<'a>],
-    /// The centre frame's chroma, or none for a luma reading.
-    pub chroma: Option<GpuCentreChroma<'a>>,
 }
 
 /// The pass ring a cell reading takes each member's field and cut flag from.
@@ -93,56 +82,6 @@ pub(crate) struct GpuPassRing<'a> {
     pub stats: &'a GpuBuffer,
     /// Where each centre slot and lag sits in the ring's buffers.
     pub layout: &'a RingLayout,
-}
-
-/// The chroma binding of a cell reading, the dummy buffer when the stack has no chroma.
-struct ChromaBinding<'a> {
-    /// The bound chroma samples.
-    range: BufferRange<'a>,
-    /// The chroma plane's width in pixels.
-    width: u32,
-    /// The chroma plane's height in pixels.
-    height: u32,
-    /// The horizontal subsampling, as a right shift.
-    shift_x: u32,
-    /// The vertical subsampling, as a right shift.
-    shift_y: u32,
-    /// Whether the stack has chroma.
-    present: bool,
-}
-
-impl<'a> ChromaBinding<'a> {
-    fn new(client: &'a GpuClient, stack: &GpuCellStack<'a>) -> Self {
-        let width = stack.frame.width;
-        let height = stack.frame.height;
-        let chroma = stack.chroma.as_ref();
-        let dims = chroma.and_then(|chroma| chroma.layout.chroma_dims(width, height));
-        let (Some(chroma), Some((chroma_width, chroma_height))) = (chroma, dims) else {
-            let dummy = client.dummy_buffer();
-
-            return Self {
-                range: dummy.whole(),
-                width,
-                height,
-                shift_x: 0,
-                shift_y: 0,
-                present: false,
-            };
-        };
-
-        let subsampling = chroma.layout.subsampling();
-        let samples = u64::from(chroma_width) * u64::from(chroma_height) * 2;
-        let bytes = samples * WORD_BYTES;
-
-        Self {
-            range: chroma.plane.range(0, bytes),
-            width: chroma_width,
-            height: chroma_height,
-            shift_x: subsampling.shift_x,
-            shift_y: subsampling.shift_y,
-            present: true,
-        }
-    }
 }
 
 /// Fails unless `members` fit a stack and each reads its own slice of a ring of `span` slices.
@@ -193,15 +132,12 @@ fn cell_push(
     centre_slot: u32,
     members: &[GpuStackMember],
     grid: &PassGrid,
-    chroma: &ChromaBinding,
 ) -> [u32; CELL_PUSH_WORDS] {
     let mut push = [0_u32; CELL_PUSH_WORDS];
     push[0] = grid.width;
     push[1] = grid.height;
     push[2] = grid.blocks_x;
     push[3] = grid.blocks_y;
-    push[4] = chroma.width;
-    push[5] = chroma.height;
 
     let word = WORD_BYTES as usize;
     for (index, member) in members.iter().enumerate() {
@@ -220,8 +156,8 @@ fn cell_push(
 /// Reads every cell of `stack` into `out`, [cell_readings_len] values.
 ///
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
-/// member whose lag the pass flagged cut is left out. Unused member slots and a missing chroma
-/// plane bind the client's dummy buffer. A frame with no cells queues nothing.
+/// member whose lag the pass flagged cut is left out. Unused member slots bind the client's dummy
+/// buffer. A frame with no cells queues nothing.
 pub(crate) fn run_scene_cells(
     client: &GpuClient,
     ring: &GpuPassRing,
@@ -242,15 +178,8 @@ pub(crate) fn run_scene_cells(
     }
 
     let grid = PassGrid::for_level(frame.width, frame.height, &FINE);
-    let chroma = ChromaBinding::new(client, stack);
-    let push = cell_push(layout, centre_slot, members, &grid, &chroma);
-    let spec = [
-        u32::from(chroma.present),
-        chroma.shift_x,
-        chroma.shift_y,
-        SHIFT_TILE.to_bits(),
-        BOX_TAPS.to_bits(),
-    ];
+    let push = cell_push(layout, centre_slot, members, &grid);
+    let spec = [SHIFT_TILE.to_bits(), BOX_TAPS.to_bits()];
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * WORD_BYTES;
@@ -276,7 +205,6 @@ pub(crate) fn run_scene_cells(
         ring.offsets.range(0, vector_bytes),
         ring.stats.range(0, stats_bytes),
         out.range(0, out_bytes),
-        chroma.range,
     ];
     let launch = Launch {
         kernel: &SCENE_CELL_READINGS,

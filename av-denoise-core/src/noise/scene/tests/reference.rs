@@ -1,7 +1,6 @@
 use std::f64::consts::PI;
 
 use crate::collab::geometry::CELL_SIZE;
-use crate::engine::ChromaLayout;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::noise::scene::cells::cell_fields::{
@@ -32,7 +31,7 @@ const REPEAT_FLOOR: f64 = 0.1;
 /// The largest 8-bit code, the scale of every reading.
 const CODE_SCALE: f64 = 255.0;
 
-/// The chroma of a stack without chroma planes.
+/// The Cb and Cr every reading holds.
 const CHROMA_NEUTRAL: f64 = 128.0;
 
 const CELL: usize = CELL_SIZE as usize;
@@ -48,14 +47,13 @@ pub(super) struct HostMember {
     pub cut: bool,
 }
 
-/// A centre frame, its members and the centre's interleaved chroma, each plane between 0 and 1.
+/// A centre frame and its members, each plane between 0 and 1.
 #[derive(Debug, Clone)]
 pub(super) struct HostStack {
     pub width: u32,
     pub height: u32,
     pub centre: Vec<f32>,
     pub members: Vec<HostMember>,
-    pub chroma: Option<(Vec<f32>, ChromaLayout)>,
 }
 
 impl HostStack {
@@ -335,31 +333,6 @@ fn texture(mean: &[f64]) -> (f64, f64) {
     (gradient / CELL_PIXELS as f64, detail / CELL_PIXELS as f64)
 }
 
-/// The centre's mean Cb and Cr over the cell at `origin`, through each luma pixel's chroma sample.
-fn cell_chroma(stack: &HostStack, origin: [i32; 2]) -> (f64, f64) {
-    let Some((plane, layout)) = &stack.chroma else {
-        return (CHROMA_NEUTRAL, CHROMA_NEUTRAL);
-    };
-
-    let (chroma_width, chroma_height) = layout
-        .chroma_dims(stack.width, stack.height)
-        .expect("a chroma layout");
-    let subsampling = layout.subsampling();
-    let mut blue = 0.0;
-    let mut red = 0.0;
-    for pixel in 0..CELL_PIXELS {
-        let x = (origin[0] + (pixel % CELL) as i32).clamp(0, stack.width as i32 - 1) as u32;
-        let y = (origin[1] + (pixel / CELL) as i32).clamp(0, stack.height as i32 - 1) as u32;
-        let chroma_x = (x >> subsampling.shift_x).min(chroma_width - 1);
-        let chroma_y = (y >> subsampling.shift_y).min(chroma_height - 1);
-        let index = ((chroma_y * chroma_width + chroma_x) * 2) as usize;
-        blue += f64::from(plane[index]) * CODE_SCALE;
-        red += f64::from(plane[index + 1]) * CODE_SCALE;
-    }
-
-    (blue / CELL_PIXELS as f64, red / CELL_PIXELS as f64)
-}
-
 /// Reads one cell, [FIELDS] values.
 fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usize] {
     let grid = stack.grid();
@@ -399,7 +372,6 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
         })
         .collect();
     let (gradient, detail) = texture(&mean);
-    let (blue, red) = cell_chroma(stack, origin);
 
     let mut reading = [0.0f32; FIELDS as usize];
     reading[LEVEL as usize] = level as f32;
@@ -411,8 +383,8 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
     reading[LUMA as usize] = (mean.iter().sum::<f64>() / CELL_PIXELS as f64) as f32;
     reading[LUMA_MIN as usize] = mean.iter().copied().fold(f64::INFINITY, f64::min) as f32;
     reading[LUMA_MAX as usize] = mean.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32;
-    reading[CB as usize] = blue as f32;
-    reading[CR as usize] = red as f32;
+    reading[CB as usize] = CHROMA_NEUTRAL as f32;
+    reading[CR as usize] = CHROMA_NEUTRAL as f32;
     reading[LOOKS as usize] = looks as f32;
 
     reading

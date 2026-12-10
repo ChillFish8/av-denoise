@@ -834,11 +834,11 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     msl_entry: "noise_scene_cells_scene_cell_readings",
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/scene_cell_readings.msl.zst"),
-    spec_ids: &[0, 1, 2, 3, 4],
-    bindings: 10,
-    push_bytes: 88,
+    spec_ids: &[0, 1],
+    bindings: 9,
+    push_bytes: 80,
     workgroup: [64, 1, 1],
-    source_hash: 0x86d727b472b63de9,
+    source_hash: 0xe13da624d5ad0c2c,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
