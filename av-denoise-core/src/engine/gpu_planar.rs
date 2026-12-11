@@ -440,6 +440,14 @@ impl GpuPlanarEngine {
     }
 
     #[cfg(test)]
+    pub(crate) fn models_for_test(&self) -> Option<GpuModelRing> {
+        let producer = self.producer.as_ref()?;
+        let buffer = producer.models().clone();
+        let depth = producer.depth();
+        Some(GpuModelRing::from_buffer(buffer, depth))
+    }
+
+    #[cfg(test)]
     pub(crate) fn colour_cells_for_test(&self) -> [Option<&crate::noise::gpu::colour::GpuColourCells>; 2] {
         let luma = self.luma.as_ref();
         let chroma = self.chroma.as_ref();

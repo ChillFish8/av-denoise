@@ -1,9 +1,6 @@
 use std::fmt;
 
-use cubecl::prelude::*;
-
-use crate::gpu::parity::{assert_sum_parity, cubecl_client, is_bit_exact, read_cubecl, read_cubecl_u32};
-use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, WORD_BYTES, shader_index};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, shader_index};
 use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
 use crate::motion::gpu::pass::search::{
     GpuLevelInputs,
@@ -17,12 +14,6 @@ use crate::motion::gpu::pass::search::{
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::coarse_dims;
 use crate::motion::pass::params::{COARSE, COARSE_STEP, LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::search::{
-    LevelInputs,
-    LevelOutputs,
-    LevelStarts,
-    run_level_search as cubecl_level_search,
-};
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain, grain_stats};
 use crate::motion::pass::tests::levels::{
     JUNK_CAMERA,
@@ -30,7 +21,6 @@ use crate::motion::pass::tests::levels::{
     LevelsCase,
     OFF_THE_COARSE_GRID,
     ON_THE_COARSE_GRID,
-    TINY_ODD_FRAME,
     ZOOM_PAN_CAMERA,
     check_clumped_flat_does_not_lock_to_grain,
     check_levels_match_host,
@@ -40,9 +30,8 @@ use crate::motion::pass::tests::levels::{
     stats_words,
 };
 use crate::motion::pass::tests::reference::{Plane, VectorField, host_downsample};
-use crate::motion::tests::gpu::{MOTION_PARITY_SIZES, assert_vectors_parity, hashed_values};
+use crate::motion::tests::gpu::hashed_values;
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::upload;
 
 /// The model every search reads, after [JUNK_CAMERA].
 const CAMERA_INDEX: u32 = 1;
@@ -342,24 +331,12 @@ const SEARCH_CASES: [SearchCase; 6] = [
     },
 ];
 
-/// The frame shapes every parity test runs, [MOTION_PARITY_SIZES] then [TINY_ODD_FRAME].
-fn parity_sizes() -> Vec<(u32, u32)> {
-    let mut sizes = MOTION_PARITY_SIZES.to_vec();
-    sizes.push(TINY_ODD_FRAME);
-
-    sizes
-}
-
-/// A grained fBm pair [PARITY_PAN] apart, at full and coarse resolution.
+/// A grained fBm centre frame at full and coarse resolution.
 struct ParityFrames {
     /// The centre frame.
     centre: Plane,
-    /// The neighbour frame.
-    neighbour: Plane,
     /// The centre frame averaged down to the coarse guide's size.
     coarse_centre: Plane,
-    /// The neighbour frame averaged down to the coarse guide's size.
-    coarse_neighbour: Plane,
     /// The pair stats words.
     stats: Vec<u32>,
 }
@@ -367,18 +344,13 @@ struct ParityFrames {
 fn parity_frames(width: u32, height: u32) -> ParityFrames {
     let plates = fbm_frames(width, height, &[(0, 0), PARITY_PAN]);
     let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 51);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 52);
     let centre = add(&plates[0], &centre_grain);
-    let neighbour = add(&plates[1], &neighbour_grain);
     let (v, area) = grain_stats(&centre_grain);
     let coarse_centre = host_downsample(&centre);
-    let coarse_neighbour = host_downsample(&neighbour);
 
     ParityFrames {
         centre,
-        neighbour,
         coarse_centre,
-        coarse_neighbour,
         stats: stats_words(v, area),
     }
 }
@@ -398,28 +370,24 @@ fn hashed_vectors(blocks: u64, centre: [i32; 2], spread: i32, seed: u32) -> Vec<
         .collect()
 }
 
-/// Everything one parity search reads, the same on both backends.
+/// Everything one level search reads.
 struct SearchInputs<'a> {
     /// The centre guide.
     centre: &'a Plane,
-    /// The neighbour guide.
-    neighbour: &'a Plane,
     /// [JUNK_CAMERA] then [ZOOM_PAN_CAMERA].
     models: Vec<f32>,
     /// The pair stats words.
     stats: &'a [u32],
     /// The parent field, two `i32` words per block of the parent grid.
     parent: Vec<i32>,
-    /// One extra start per block, two `i32` words each.
-    seeds: Vec<i32>,
 }
 
 fn search_inputs<'a>(frames: &'a ParityFrames, case: &SearchCase) -> SearchInputs<'a> {
     let coarse = case.starts == SearchStarts::Coarse;
-    let (centre, neighbour) = if coarse {
-        (&frames.coarse_centre, &frames.coarse_neighbour)
+    let centre = if coarse {
+        &frames.coarse_centre
     } else {
-        (&frames.centre, &frames.neighbour)
+        &frames.centre
     };
 
     let grid = PassGrid::for_level(centre.width, centre.height, &case.level);
@@ -434,173 +402,9 @@ fn search_inputs<'a>(frames: &'a ParityFrames, case: &SearchCase) -> SearchInput
 
     SearchInputs {
         centre,
-        neighbour,
         models,
         stats: &frames.stats,
         parent: hashed_vectors(parent_blocks, parent_centre, parent_spread, 0x2a7),
-        seeds: hashed_vectors(grid.blocks(), [3, -2], 3, 0x5e3),
-    }
-}
-
-/// One search's vector bits and costs.
-struct SearchOutputs {
-    /// Two words per block, the vector's bits.
-    vectors: Vec<u32>,
-    /// Each block's winning SSD.
-    costs: Vec<f32>,
-}
-
-fn cubecl_search(client: &Client, inputs: &SearchInputs, case: &SearchCase) -> SearchOutputs {
-    let (width, height) = (inputs.centre.width, inputs.centre.height);
-    let grid = PassGrid::for_level(width, height, &case.level);
-    let blocks = grid.blocks() as usize;
-    let word = size_of::<i32>();
-    let parent_bytes = i32::as_bytes(&inputs.parent);
-    let seeds_bytes = i32::as_bytes(&inputs.seeds);
-    let stats_bytes = u32::as_bytes(inputs.stats);
-    let centre = upload(client, &inputs.centre.samples);
-    let neighbour = upload(client, &inputs.neighbour.samples);
-    let camera = upload(client, &inputs.models);
-    let stats = client.create_from_slice(stats_bytes);
-    let parent = client.create_from_slice(parent_bytes);
-    let seeds = client.create_from_slice(seeds_bytes);
-    let unused = client.empty(word);
-    let vectors = client.empty(blocks * 2 * word);
-    let costs = client.empty(blocks * word);
-
-    let starts = match case.starts {
-        SearchStarts::Coarse => LevelStarts::Coarse,
-        SearchStarts::Camera { seeded, parented } => LevelStarts::Camera {
-            seeds: seeded.then_some(&seeds),
-            coarse: parented.then_some(&parent),
-        },
-        SearchStarts::Parent => LevelStarts::Parent(&parent),
-    };
-    let level_inputs = LevelInputs {
-        centre: &centre,
-        neighbour: &neighbour,
-        starts,
-        unused: &unused,
-        camera: &camera,
-        camera_index: CAMERA_INDEX,
-        guide_stats: &stats,
-        width,
-        height,
-        params: PassParams::default(),
-    };
-    let level_outputs = LevelOutputs {
-        vectors: &vectors,
-        costs: &costs,
-    };
-    let launched = cubecl_level_search(client, &case.level, &level_inputs, &level_outputs);
-    launched.expect("the CubeCL level search launches");
-
-    let vector_words = read_cubecl_u32(client, &vectors);
-    let cost_values = read_cubecl(client, costs);
-
-    SearchOutputs {
-        vectors: vector_words[..blocks * 2].to_vec(),
-        costs: cost_values[..blocks].to_vec(),
-    }
-}
-
-fn rust_gpu_search(client: &GpuClient, inputs: &SearchInputs, case: &SearchCase) -> SearchOutputs {
-    let (width, height) = (inputs.centre.width, inputs.centre.height);
-    let grid = PassGrid::for_level(width, height, &case.level);
-    let blocks = grid.blocks();
-    let centre = client
-        .upload_read_only(&inputs.centre.samples)
-        .expect("upload the centre");
-    let neighbour = client
-        .upload_read_only(&inputs.neighbour.samples)
-        .expect("upload the neighbour");
-    let camera = client
-        .upload_read_only(&inputs.models)
-        .expect("upload the camera");
-    let stats = client.upload_read_only(inputs.stats).expect("upload the stats");
-    let parent = client
-        .upload_read_only(&inputs.parent)
-        .expect("upload the parent");
-    let seeds = client.upload_read_only(&inputs.seeds).expect("upload the seeds");
-    let vectors = client
-        .alloc(blocks * 2 * WORD_BYTES)
-        .expect("allocate the vectors");
-    let costs = client.alloc(blocks * WORD_BYTES).expect("allocate the costs");
-
-    let starts = match case.starts {
-        SearchStarts::Coarse => GpuLevelStarts::Coarse,
-        SearchStarts::Camera { seeded, parented } => GpuLevelStarts::Camera {
-            seeds: seeded.then_some(&seeds),
-            coarse: parented.then_some(&parent),
-        },
-        SearchStarts::Parent => GpuLevelStarts::Parent(&parent),
-    };
-    let level_inputs = GpuLevelInputs {
-        centre: &centre,
-        neighbour: &neighbour,
-        starts,
-        camera: &camera,
-        camera_index: CAMERA_INDEX,
-        guide_stats: stats.whole(),
-        width,
-        height,
-        params: PassParams::default(),
-    };
-    let level_outputs = GpuLevelOutputs {
-        vectors: vectors.whole(),
-        costs: costs.whole(),
-    };
-    let queued = run_level_search(client, &case.level, &level_inputs, &level_outputs);
-    queued.expect("the level search queues");
-
-    SearchOutputs {
-        vectors: client.read(&vectors).expect("read the vectors"),
-        costs: client.read(&costs).expect("read the costs"),
-    }
-}
-
-/// Compares the costs bit for bit where kernels are bit-exact, and elsewhere only the blocks
-/// whose vectors agree.
-fn assert_costs_parity(api: GpuApi, label: &str, expected: &SearchOutputs, got: &SearchOutputs) {
-    if is_bit_exact(api) {
-        assert_sum_parity(api, label, &expected.costs, &got.costs);
-        return;
-    }
-
-    let expected_vectors = expected.vectors.chunks(2);
-    let got_vectors = got.vectors.chunks(2);
-    let agreeing = expected_vectors
-        .zip(got_vectors)
-        .map(|(expected, got)| expected == got);
-    let pairs = expected.costs.iter().zip(&got.costs).zip(agreeing);
-    let (kept_expected, kept_got): (Vec<f32>, Vec<f32>) = pairs
-        .filter(|(_, agrees)| *agrees)
-        .map(|((expected, got), _)| (*expected, *got))
-        .unzip();
-    assert_sum_parity(api, label, &kept_expected, &kept_got);
-}
-
-#[test]
-fn every_level_search_entry_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for (width, height) in parity_sizes() {
-        let frames = parity_frames(width, height);
-
-        for case in &SEARCH_CASES {
-            let inputs = search_inputs(&frames, case);
-
-            let expected = cubecl_search(&cubecl, &inputs, case);
-            let got = rust_gpu_search(&gpu, &inputs, case);
-
-            let vectors_label = format!("{width}x{height} {case} vectors");
-            assert_vectors_parity(api, &vectors_label, &expected.vectors, &got.vectors);
-
-            let costs_label = format!("{width}x{height} {case} costs");
-            assert_costs_parity(api, &costs_label, &expected, &got);
-        }
     }
 }
 

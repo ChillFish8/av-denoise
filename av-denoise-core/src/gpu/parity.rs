@@ -18,11 +18,13 @@ pub(crate) fn cubecl_client() -> Client {
     crate::testing::test_client()
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
     let bytes = client.read_one(handle).expect("read the cubecl buffer");
     f32::from_bytes(&bytes).to_vec()
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn read_cubecl_u32(client: &Client, handle: &Handle) -> Vec<u32> {
     let handle = handle.clone();
     let bytes = client.read_one(handle).expect("read the cubecl buffer");

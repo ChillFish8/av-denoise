@@ -2,26 +2,15 @@ use cubecl::prelude::*;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use super::CubePassEngine;
-use super::align::StorageAlign;
 use super::gpu_planar::GpuPlanarEngine;
 #[cfg(test)]
 use super::planar::PlanarEngine;
 use super::{ChromaLayout, CubeFramePass, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
 use crate::error::Error;
 use crate::gpu::GpuClient;
-#[cfg(test)]
-use crate::motion::ModelRing;
-#[cfg(test)]
-use crate::motion::RingRole;
-use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{LumaMotionRing, PairModelProducer, SharedMotion, producer_buffer_sizes};
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
 use crate::tune::{EngineKernels, GpuEngineKernels};
-
-/// Model ring slots beyond the frames a pass holds and its temporal window.
-const MODEL_RING_MARGIN: u32 = 2;
 
 /// Which engine to build, and for what planes.
 #[derive(Debug, Clone, Copy)]
@@ -89,14 +78,11 @@ impl PassSpec {
         client: &Client,
         kernels: EngineKernels,
     ) -> Result<Box<dyn CubePassEngine>, Error> {
-        let engine: Box<dyn CubePassEngine> = self.build_pass(client, kernels, None, false)?;
+        let engine: Box<dyn CubePassEngine> = self.build_pass(client, kernels, false)?;
         Ok(engine)
     }
 
     /// Builds the CubeCL engine as a [CubeFramePass] that names the frame behind each emit.
-    ///
-    /// `motion` holds the camera models of the frames the pass sees, when they are fitted. With
-    /// `guides_only`, the pass runs its motion and noise reading but cleans nothing.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
@@ -105,7 +91,6 @@ impl PassSpec {
         &self,
         _client: &Client,
         _kernels: EngineKernels,
-        _motion: Option<SharedMotion>,
         _guides_only: bool,
     ) -> Result<Box<dyn CubeFramePass>, Error> {
         match *self {
@@ -335,32 +320,6 @@ impl EngineSpec {
         Ok(())
     }
 
-    /// The ring the luma pass shares its motion with the chroma pass through.
-    ///
-    /// It exists only when the chroma pass compensates motion, which a luma pass or the guide pass
-    /// then searches.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-    )]
-    pub(crate) fn luma_motion_ring(&self, client: &Client) -> Option<LumaMotionRing> {
-        let (_, chroma) = self.passes();
-        let chroma_pass = chroma?;
-        chroma_pass.motion()?;
-
-        let luma_pass = self.luma_motion_pass()?;
-        let radius = luma_pass.motion()?;
-
-        let chroma_geometry = chroma_pass.geometry();
-        let align = StorageAlign::from_client(client);
-        let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
-        let subsampling = self.geometry().chroma.subsampling();
-        let reading_slots = lookahead_frames(radius);
-        let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots);
-
-        Some(ring)
-    }
-
     /// Builds the engine on `client`, picking each pass's launch site candidates from `kernels`.
     ///
     /// A stream of gray frames logs a warning once, as it starts.
@@ -384,50 +343,9 @@ impl EngineSpec {
     }
 
     /// CubeCL planar engine for parity tests, kept as a 1-wave bridge.
-    #[cfg(test)]
-    pub(crate) fn build_with_models(
-        &self,
-        client: &Client,
-        kernels: impl FnMut(&PassSpec) -> EngineKernels,
-    ) -> Result<(PlanarEngine, Option<ModelRing>), Error> {
-        let engine = self.build_planar_engine(client, kernels, false)?;
-        let models = engine.models().cloned();
-
-        Ok((engine, models))
-    }
-
-    /// CubeCL planar engine for parity tests, kept as a 1-wave bridge.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn build_planar_for_test(&self, client: &Client) -> Result<PlanarEngine, Error> {
         self.build_planar_engine(client, |_| EngineKernels::default(), false)
-    }
-
-    /// The producer of the frame pair camera models, when any pass compensates motion.
-    ///
-    /// It fits on the luma plane of the pass that runs the luma motion pass. Its ring covers the
-    /// frames the passes hold and their temporal window.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-    )]
-    pub(crate) fn pair_model_producer(&self, client: &Client) -> Result<Option<PairModelProducer>, Error> {
-        let luma_pass = self.luma_motion_pass();
-        let luma_motion = luma_pass.and_then(|pass| pass.motion());
-        let Some(radius) = luma_motion else {
-            return Ok(None);
-        };
-
-        let geometry = self.geometry();
-        let held = self.max_held_frames() as u32;
-        let window = 2 * radius + 1;
-        let depth = held + window + MODEL_RING_MARGIN;
-
-        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, depth);
-        let indexable = check_u32_indexable(&sizes);
-        indexable.map_err(Error::InvalidGeometry)?;
-
-        let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth);
-        Ok(Some(producer))
     }
 
     #[cfg(test)]
@@ -440,20 +358,6 @@ impl EngineSpec {
         self.validate()?;
 
         let geometry = self.geometry();
-        let producer = self.pair_model_producer(client)?;
-        let ring = producer.as_ref().map(|producer| producer.ring());
-        let luma_motion_ring = self.luma_motion_ring(client);
-        let writer = luma_motion_ring.clone().map(RingRole::Writer);
-        let reader = luma_motion_ring.clone().map(RingRole::Reader);
-        let luma_motion = ring.map(|ring| SharedMotion {
-            ring: ring.clone(),
-            luma_motion: writer,
-        });
-        let chroma_motion = ring.map(|ring| SharedMotion {
-            ring: ring.clone(),
-            luma_motion: reader,
-        });
-
         let (luma, chroma) = self.passes();
         let guide = self.guide_pass();
         let guides_only = guide.is_some();
@@ -461,25 +365,17 @@ impl EngineSpec {
             .or(guide)
             .map(|pass| {
                 let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, luma_motion, guides_only)
+                pass.build_pass(client, pass_kernels, guides_only)
             })
             .transpose()?;
         let chroma_pass = chroma
             .map(|pass| {
                 let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, chroma_motion, false)
+                pass.build_pass(client, pass_kernels, false)
             })
             .transpose()?;
 
-        let engine = PlanarEngine::new(
-            client,
-            geometry,
-            luma_pass,
-            chroma_pass,
-            producer,
-            luma_motion_ring,
-            warns,
-        );
+        let engine = PlanarEngine::new(client, geometry, luma_pass, chroma_pass, warns);
 
         Ok(engine)
     }

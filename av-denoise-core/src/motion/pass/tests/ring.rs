@@ -4,7 +4,7 @@ use super::fixtures::pass_lags;
 use crate::engine::align::StorageAlign;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::{PassRing, RingLayout, lag_slice, window_lags};
+use crate::motion::pass::ring::{RingLayout, lag_slice, window_lags};
 
 #[test]
 fn lags_always_reach_two() {
@@ -96,22 +96,26 @@ fn memory_bytes_sum_the_four_buffers() {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu {
-    use super::*;
-    use crate::testing::test_client;
+    use crate::motion::gpu::pass::run::GpuMotionPass;
+    use crate::motion::pass::params::PassParams;
+    use crate::noise::gpu::state::resolve_gpu_cube_threads;
+    use crate::testing::test_gpu_client;
 
     #[test]
     fn ring_allocates_and_maps_frames_to_slots() {
-        let client = test_client();
-        let grid = PassGrid::for_level(64, 48, &FINE);
-        let ring = PassRing::new(&client, grid, 2, 3);
+        let client = test_gpu_client();
+        let threads = resolve_gpu_cube_threads(&client);
+        let pass = GpuMotionPass::new(&client, 64, 48, 2, 3, PassParams::default(), threads)
+            .expect("pass allocates");
+        let ring = pass.ring();
+        let layout = ring.layout;
 
-        assert_eq!(ring.slot(7), 1);
-        assert_eq!(ring.slot(9), 0);
-        let layout = ring.layout();
-        assert_eq!(ring.vector_stride() as u64 * 4, layout.vector_stride_bytes);
-        assert_eq!(ring.cost_stride() as u64 * 4, layout.cost_stride_bytes);
-        assert_eq!(ring.vector_offset(0, 1), 0);
-        assert!(ring.vector_offset(1, 1) > ring.vector_offset(0, -1));
-        assert_eq!(ring.vector_offset(0, 4), ring.vector_offset(0, -1));
+        assert_eq!(pass.ring_slot(7), 1);
+        assert_eq!(pass.ring_slot(9), 0);
+        assert_eq!(layout.vector_stride() as u64 * 4, layout.vector_stride_bytes);
+        assert_eq!(layout.cost_stride() as u64 * 4, layout.cost_stride_bytes);
+        assert_eq!(layout.vector_offset(0, 1), 0);
+        assert!(layout.vector_offset(1, 1) > layout.vector_offset(0, -1));
+        assert_eq!(layout.vector_offset(0, 4), layout.vector_offset(0, -1));
     }
 }

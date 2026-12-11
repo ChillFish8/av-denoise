@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,7 +104,6 @@ pub(crate) fn read_f32(client: &Client, handle: &Handle, len: usize) -> Result<V
 }
 
 /// Reads the first `len` `i32` values of `handle` back to the host.
-#[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) fn read_i32(client: &Client, handle: &Handle, len: usize) -> Result<Vec<i32>, anyhow::Error> {
     read_values(client, handle, len)
 }

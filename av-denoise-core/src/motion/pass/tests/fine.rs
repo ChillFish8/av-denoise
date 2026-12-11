@@ -1,23 +1,8 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
-use super::levels::{JUNK_CAMERA, gpu_guide, read_f32, read_i32, upload};
 use super::reference::{Affine, Plane, VectorField, host_recalculate, host_subpixel, translation};
 use super::stats::jittered_field;
-use crate::motion::pass::fine::{FineInputs, run_fine};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
-use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
-use crate::motion::pass::stats::{
-    Level3Inputs,
-    QuickInputs,
-    StatsScratch,
-    run_level3_stats,
-    run_quick_noise,
-};
-use crate::testing::test_client;
+use crate::motion::pass::params::{FINE, LEVEL3, PassParams};
 
 /// The centre slot the tests write, away from the first so slice offsets matter.
 pub(super) const CENTRE_SLOT: u32 = 1;
@@ -90,158 +75,6 @@ pub(super) fn slice_words<T: Copy>(words: &[T], offset: usize, count: usize) -> 
     let start = offset / size_of::<T>();
 
     words[start..start + count].to_vec()
-}
-
-/// Runs the pass up to the fine level on CubeCL, writing one ring slice.
-///
-/// Without a parent levels 1 to 3 search the pair, seeded by the camera.
-fn fine_on_cubecl(case: &FineCase) -> FineRun {
-    let client = test_client();
-    let centre = case.centre;
-    let neighbour = case.neighbour;
-    let width = centre.width;
-    let height = centre.height;
-    let params = PassParams::default();
-    let fine_grid = PassGrid::for_level(width, height, &FINE);
-    let level3_grid = PassGrid::for_level(width, height, &LEVEL3);
-    let ring = PassRing::new(&client, fine_grid, RING_REACH, RING_DEPTH);
-    let stats_offset = ring.stats_offset(CENTRE_SLOT, LAG);
-    let stats = ring.stats.clone().offset_start(stats_offset as u64);
-
-    let centre_plane = upload(&client, &centre.samples);
-    let neighbour_plane = upload(&client, &neighbour.samples);
-    let mut models = JUNK_CAMERA.to_vec();
-    models.extend_from_slice(case.camera);
-    let camera_handle = upload(&client, &models);
-
-    let mut guides: Vec<(Handle, Handle)> = Vec::new();
-    let mut fine_planes: Option<(Plane, Plane)> = None;
-    for level in &LEVELS {
-        let (centre_guide, centre_samples) = gpu_guide(&client, &centre_plane, width, height, level);
-        let (neighbour_guide, neighbour_samples) = gpu_guide(&client, &neighbour_plane, width, height, level);
-        guides.push((centre_guide, neighbour_guide));
-        fine_planes = Some((centre_samples, neighbour_samples));
-    }
-
-    let (fine_centre, fine_neighbour) = fine_planes.expect("three levels built guides");
-    let (centre_guide, neighbour_guide) = guides.last().expect("three levels built guides");
-    let scratch = StatsScratch::new(&client, width, height);
-    let quick = QuickInputs {
-        centre: centre_guide,
-        neighbour: neighbour_guide,
-        camera: &camera_handle,
-        camera_index: 1,
-        width,
-        height,
-        quantile: params.guide_quantile,
-    };
-    run_quick_noise(&client, &quick, &scratch, &stats).expect("quick noise failed");
-
-    let parent_handle = match case.parent {
-        Some(field) => {
-            let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
-            let bytes = i32::as_bytes(&words);
-            client.create_from_slice(bytes)
-        },
-        None => search_levels(&client, &guides, &camera_handle, &stats, width, height),
-    };
-
-    let level3 = Level3Inputs {
-        vectors: &parent_handle,
-        centre: centre_guide,
-        neighbour: neighbour_guide,
-        width,
-        height,
-    };
-    run_level3_stats(&client, &level3, &scratch, &stats).expect("level-3 stats failed");
-
-    let inputs = FineInputs {
-        parent: &parent_handle,
-        centre: centre_guide,
-        neighbour: neighbour_guide,
-        width,
-        height,
-        params,
-    };
-    run_fine(&client, &inputs, &ring, CENTRE_SLOT, LAG).expect("fine level failed");
-
-    let blocks = fine_grid.blocks() as usize;
-    let parent_words = read_i32(&client, &parent_handle);
-    let parent_field = VectorField::from_words(level3_grid.blocks_x, level3_grid.blocks_y, &parent_words);
-    let stats_words = read_f32(&client, &ring.stats);
-    let pair_stats = slice_words(&stats_words, stats_offset, PAIR_STATS_WORDS as usize);
-    let vector_words = read_i32(&client, &ring.vectors);
-    let vector_offset = ring.vector_offset(CENTRE_SLOT, LAG);
-    let field_words = slice_words(&vector_words, vector_offset, blocks * 2);
-    let field = VectorField::from_words(fine_grid.blocks_x, fine_grid.blocks_y, &field_words);
-    let cost_words = read_f32(&client, &ring.costs);
-    let cost_offset = ring.cost_offset(CENTRE_SLOT, LAG);
-    let costs = slice_words(&cost_words, cost_offset, blocks);
-    let offset_words = read_f32(&client, &ring.offsets);
-    let offset_offset = ring.offset_offset(CENTRE_SLOT, LAG);
-    let offset_pairs = slice_words(&offset_words, offset_offset, blocks * 2);
-    let (pairs, _) = offset_pairs.as_chunks::<2>();
-    let offsets = pairs.to_vec();
-
-    FineRun {
-        centre: fine_centre,
-        neighbour: fine_neighbour,
-        parent: parent_field,
-        v: pair_stats[LEVEL3_V_WORD],
-        area: pair_stats[LEVEL3_AREA_WORD],
-        field,
-        costs,
-        offsets,
-    }
-}
-
-/// Searches levels 1 to 3 without the coarse level, each seeded by the one before, and returns
-/// the level-3 vectors.
-fn search_levels(
-    client: &Client,
-    guides: &[(Handle, Handle)],
-    camera: &Handle,
-    stats: &Handle,
-    width: u32,
-    height: u32,
-) -> Handle {
-    let params = PassParams::default();
-    let unused = client.empty(size_of::<i32>());
-
-    let mut parent: Option<Handle> = None;
-    for (level, (centre_guide, neighbour_guide)) in LEVELS.iter().zip(guides) {
-        let grid = PassGrid::for_level(width, height, level);
-        let blocks = grid.blocks() as usize;
-        let vectors = client.empty(blocks * 2 * size_of::<i32>());
-        let costs = client.empty(blocks * size_of::<f32>());
-        let starts = match &parent {
-            Some(parent) => LevelStarts::Parent(parent),
-            None => LevelStarts::Camera {
-                seeds: None,
-                coarse: None,
-            },
-        };
-        let inputs = LevelInputs {
-            centre: centre_guide,
-            neighbour: neighbour_guide,
-            starts,
-            unused: &unused,
-            camera,
-            camera_index: 1,
-            guide_stats: stats,
-            width,
-            height,
-            params,
-        };
-        let outputs = LevelOutputs {
-            vectors: &vectors,
-            costs: &costs,
-        };
-        run_level_search(client, level, &inputs, &outputs).expect("level search failed");
-        parent = Some(vectors);
-    }
-
-    parent.expect("three levels ran")
 }
 
 /// Whether a fine block, moved by `motion`, stays at least `margin` px inside the frame.
@@ -323,11 +156,6 @@ pub(super) fn check_recalculation_keeps_good_inherited_vectors(runner: FineRunne
         "{searched} of {} interior blocks searched",
         interior.len()
     );
-}
-
-#[test]
-fn recalculation_keeps_good_inherited_vectors() {
-    check_recalculation_keeps_good_inherited_vectors(fine_on_cubecl);
 }
 
 /// The spread of the disc's texture, 25 code values in 8 bits.
@@ -483,11 +311,6 @@ pub(super) fn check_recalculation_fixes_a_small_moving_object(runner: FineRunner
     assert!(inside > 0, "no fine block lies inside the disc");
 }
 
-#[test]
-fn recalculation_fixes_a_small_moving_object() {
-    check_recalculation_fixes_a_small_moving_object(fine_on_cubecl);
-}
-
 /// The fractional pan the sub-pixel test recovers.
 const FRACTIONAL_PAN: [f32; 2] = [2.4, -1.3];
 
@@ -534,11 +357,6 @@ pub(super) fn check_subpixel_offset_recovers_a_fractional_pan(runner: FineRunner
     let median_relative = median(&mut relative);
     assert!(median_error < 0.05, "median offset error {median_error} px");
     assert!(median_relative < 0.05, "median relative error {median_relative}");
-}
-
-#[test]
-fn subpixel_offset_recovers_a_fractional_pan() {
-    check_subpixel_offset_recovers_a_fractional_pan(fine_on_cubecl);
 }
 
 pub(super) fn check_fine_matches_host_reference(runner: FineRunner) {
@@ -589,9 +407,4 @@ pub(super) fn check_fine_matches_host_reference(runner: FineRunner) {
     }
 
     assert!(searched > 0, "the recalculation searched no block");
-}
-
-#[test]
-fn fine_matches_host_reference() {
-    check_fine_matches_host_reference(fine_on_cubecl);
 }

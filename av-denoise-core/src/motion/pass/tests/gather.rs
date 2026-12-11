@@ -1,8 +1,8 @@
-use cubecl::prelude::*;
+use crate::motion::pass::constants::GATHER_WORDS;
+use crate::motion::pass::params::{FINE, V_FLOOR};
 
-use super::levels::{read_f32, read_i32};
-use crate::motion::pass::kernels::{GATHER_WORDS, block_confidence_host, pass_gather_lags};
-use crate::testing::test_client;
+/// The pixels of one fine block.
+const FINE_PIXELS: f32 = (FINE.block * FINE.block) as f32;
 
 /// The blocks of each lag in the source ring.
 pub(super) const BLOCKS: u32 = 37;
@@ -16,8 +16,6 @@ pub(super) const RECALC_K: f32 = 3.0;
 const SOURCE_LAGS: u32 = 2;
 /// The words between two lags' stats.
 const STATS_STRIDE: u32 = 8;
-/// The gather rows, one per neighbour of [gather_table].
-const NEIGHBOURS: u32 = 3;
 /// The value every vector word starts at, so a word the gather skips shows.
 pub(super) const UNWRITTEN_VECTOR: i32 = -99;
 /// The value every confidence word starts at, so a word the gather skips shows.
@@ -25,59 +23,40 @@ pub(super) const UNWRITTEN_CONFIDENCE: f32 = -9.0;
 
 /// The vector and confidence fields of one gather.
 pub(super) struct Gathered {
-    /// [NEIGHBOURS] vector fields, [VECTOR_STRIDE] words apart.
+    /// Vector fields, [VECTOR_STRIDE] words apart.
     pub vectors: Vec<i32>,
-    /// [NEIGHBOURS] confidence fields, [CONFIDENCE_STRIDE] words apart.
+    /// Confidence fields, [CONFIDENCE_STRIDE] words apart.
     pub confidence: Vec<f32>,
 }
 
 /// Gathers the table of [gather_table] from the ring `vectors`, `costs` and `stats` on the GPU.
 pub(super) type GatherRunner = fn(&[i32], &[f32], &[u32]) -> Gathered;
 
+/// Host reference of one fine block's match confidence, between -1 and 1.
+fn block_confidence_host(cost: f32, v: f32, area: f32, cut: u32, recalc_k: f32) -> f32 {
+    if cut != 0 {
+        return 0.0;
+    }
+
+    let v = v.max(V_FLOOR);
+    let excess = (cost - 2.0 * v * FINE_PIXELS).max(0.0);
+    let spread = (8.0 * FINE_PIXELS * area).sqrt();
+    let margin = recalc_k * v * spread;
+    let margin_square = margin * margin;
+    let excess_square = excess * excess;
+    let total = margin_square + excess_square;
+    if total <= 0.0 {
+        return 1.0;
+    }
+
+    (margin_square - excess_square) / total
+}
+
 /// Neighbour 0 reads lag 1, neighbour 1 nothing and neighbour 2 lag 0.
 pub(super) fn gather_table() -> Vec<u32> {
     let lag_entry = |lag: u32| [lag * 2 * BLOCKS, lag * BLOCKS, lag * STATS_STRIDE, 1];
 
     [lag_entry(1), [0; GATHER_WORDS as usize], lag_entry(0)].concat()
-}
-
-fn gather(vectors: &[i32], costs: &[f32], stats: &[u32]) -> Gathered {
-    let client = test_client();
-    let table = gather_table();
-
-    let vector_handle = client.create_from_slice(i32::as_bytes(vectors));
-    let cost_handle = client.create_from_slice(f32::as_bytes(costs));
-    let stats_handle = client.create_from_slice(u32::as_bytes(stats));
-    let table_handle = client.create_from_slice(u32::as_bytes(&table));
-    let out_vector_len = (NEIGHBOURS * VECTOR_STRIDE) as usize;
-    let out_confidence_len = (NEIGHBOURS * CONFIDENCE_STRIDE) as usize;
-    let unwritten_vectors = vec![UNWRITTEN_VECTOR; out_vector_len];
-    let unwritten_confidence = vec![UNWRITTEN_CONFIDENCE; out_confidence_len];
-    let out_vectors = client.create_from_slice(i32::as_bytes(&unwritten_vectors));
-    let out_confidence = client.create_from_slice(f32::as_bytes(&unwritten_confidence));
-
-    unsafe {
-        pass_gather_lags::launch_unchecked(
-            &client,
-            CubeCount::new_2d(1, NEIGHBOURS),
-            CubeDim::new_1d(64),
-            BufferArg::from_raw_parts(vector_handle, vectors.len()),
-            BufferArg::from_raw_parts(cost_handle, costs.len()),
-            BufferArg::from_raw_parts(stats_handle, stats.len()),
-            BufferArg::from_raw_parts(table_handle, table.len()),
-            BufferArg::from_raw_parts(out_vectors.clone(), out_vector_len),
-            BufferArg::from_raw_parts(out_confidence.clone(), out_confidence_len),
-            RECALC_K,
-            BLOCKS,
-            VECTOR_STRIDE,
-            CONFIDENCE_STRIDE,
-        );
-    }
-
-    Gathered {
-        vectors: read_i32(&client, &out_vectors),
-        confidence: read_f32(&client, &out_confidence),
-    }
 }
 
 fn lag_stats(v: f32, area: f32, cut: u32) -> Vec<u32> {
@@ -131,11 +110,6 @@ pub(super) fn check_gathered_lags_carry_their_vectors_and_confidence(run: Gather
     let row_padding = &gathered.vectors[2 * BLOCKS as usize..VECTOR_STRIDE as usize];
     let untouched = row_padding.iter().all(|word| *word == UNWRITTEN_VECTOR);
     assert!(untouched, "the gather wrote past a vector field");
-}
-
-#[test]
-fn gathered_lags_carry_their_vectors_and_confidence() {
-    check_gathered_lags_carry_their_vectors_and_confidence(gather);
 }
 
 #[test]

@@ -88,6 +88,7 @@ pub(crate) enum FieldKind {
     /// `f32` records of this many words, compared with [assert_field_parity].
     Floats(u32),
     /// `f32` records of one word per bound, compared with [assert_fma_field_parity].
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     FmaFloats(&'static [FieldBound]),
     /// Integer words, compared bit for bit on every API.
     Bits,

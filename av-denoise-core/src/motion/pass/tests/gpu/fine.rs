@@ -1,16 +1,4 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::gpu::parity::{
-    FieldBound,
-    assert_fma_field_parity,
-    assert_sum_parity,
-    cubecl_client,
-    is_bit_exact,
-    read_cubecl,
-    read_cubecl_u32,
-};
-use crate::gpu::{BufferRange, GpuApi, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::fine::{GpuFineInputs, run_fine, run_recalculate, run_subpixel};
 use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
@@ -22,15 +10,10 @@ use crate::motion::gpu::pass::stats::{
     run_level3_stats,
     run_quick_noise,
 };
-use crate::motion::pass::fine::{
-    FineInputs,
-    run_recalculate as cubecl_recalculate,
-    run_subpixel as cubecl_subpixel,
-};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::coarse_dims;
 use crate::motion::pass::params::{COARSE, FINE, LEVEL3, LEVELS, LevelSpec, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
 use crate::motion::pass::tests::fine::{
     CENTRE_SLOT,
     FineCase,
@@ -46,72 +29,19 @@ use crate::motion::pass::tests::fine::{
     check_subpixel_offset_recovers_a_fractional_pan,
     slice_words,
 };
-use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
-use crate::motion::pass::tests::reference::{Plane, VectorField, host_recalculate, is_motion_edge};
-use crate::motion::pass::tests::stats::{camera_models, uniform_field};
-use crate::motion::tests::gpu::{MOTION_PARITY_SIZES, assert_vectors_parity, gpu_align};
+use crate::motion::pass::tests::reference::{Plane, VectorField};
+use crate::motion::pass::tests::stats::camera_models;
+use crate::motion::tests::gpu::gpu_align;
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::{hashed_unit, upload};
 
 /// The workgroup size of the grain stats' scope and finish in the twins.
 const STATS_THREADS: u32 = 1024;
 
-/// How far a recalculated cost may stray from CubeCL's, about four times the largest gap seen.
-pub(super) const RECALC_COST_BOUND: [FieldBound; 1] = [FieldBound::relative(6.0e-7)];
-
-/// How far a sub-pixel offset word may stray from CubeCL's.
-///
-/// Offsets sit near zero, so the floor is a millionth of a pixel.
-const SUBPIXEL_OFFSET_BOUND: FieldBound = FieldBound::with_floor(1.0e-6, 1.0e-6);
-
-/// The bounds of both words of a sub-pixel offset.
-const SUBPIXEL_OFFSET_BOUNDS: [FieldBound; 2] = [SUBPIXEL_OFFSET_BOUND; 2];
-
 /// The model of the camera within the uploaded models, after the junk camera.
 const CAMERA_INDEX: u32 = 1;
 
-/// A frame where the fine grid has two blocks a side and the level-3 grid one.
-const TINY_FRAME: (u32, u32) = (9, 9);
-
-/// A frame whose sides are not multiples of any block size.
-const ODD_FRAME: (u32, u32) = (37, 23);
-
-/// The whole-pixel pan between the recalculation's parity frames.
-const PARITY_PAN: [i32; 2] = [3, -2];
-
-/// How far a moved level-3 block of the parity parent sits from [PARITY_PAN].
-const PARENT_MISS: [i32; 2] = [2, -2];
-
-/// The draw under which a level-3 block of the parity parent moves by [PARENT_MISS].
-///
-/// Draws fall between 0.2 and 0.8, so about one block in three moves.
-const PARENT_MISS_DRAW: f32 = 0.4;
-
-/// The fractional pan between the sub-pixel parity frames.
-const SUBPIXEL_PAN: (f64, f64) = (2.4, -1.3);
-
-/// The whole-pixel vector of the sub-pixel parity field away from its edges.
-const SUBPIXEL_VECTOR: [i32; 2] = [2, -1];
-
-/// The draw under which a fine block of the sub-pixel parity field moves off [SUBPIXEL_VECTOR].
-///
-/// Draws fall between 0.2 and 0.8, so about one block in six moves.
-const EDGE_DRAW: f32 = 0.3;
-
-/// How far one moved fine block of the sub-pixel parity field reaches either side.
-const EDGE_REACH: i32 = 3;
-
-/// The value every ring word the parity runs never fill holds, so a read of the wrong slice shows.
+/// The value every ring word starts at, so a read of the wrong slice shows.
 const FILLER: f32 = -7.25;
-
-/// The frame shapes every parity test runs, [MOTION_PARITY_SIZES] then the small odd frames.
-fn parity_sizes() -> Vec<(u32, u32)> {
-    let mut sizes = MOTION_PARITY_SIZES.to_vec();
-    sizes.push(ODD_FRAME);
-    sizes.push(TINY_FRAME);
-
-    sizes
-}
 
 /// A guide built on rust-gpu, on the GPU and read back.
 struct BuiltGuide {
@@ -227,6 +157,16 @@ impl GpuRing {
             offsets: slice_words(&offset_words, vector_offset, blocks * 2),
         }
     }
+}
+
+/// One fine kernel's slice of the ring after it ran.
+struct FineOutputs {
+    /// Two words per block, the vector's bits.
+    vectors: Vec<u32>,
+    /// Each block's match cost.
+    costs: Vec<f32>,
+    /// Two words per block, the sub-pixel offset.
+    offsets: Vec<f32>,
 }
 
 /// The ring layout of a `width` by `height` frame on `client`.
@@ -451,356 +391,6 @@ fn subpixel_offset_recovers_a_fractional_pan_on_rust_gpu() {
 #[test]
 fn fine_matches_host_reference_on_rust_gpu() {
     check_fine_matches_host_reference(fine_on_rust_gpu);
-}
-
-/// One fine parity case's guides and the words the kernel reads from the ring.
-struct FineParityInputs {
-    /// The centre guide.
-    centre: Plane,
-    /// The neighbour guide.
-    neighbour: Plane,
-    /// The level-3 field, two `i32` words per block.
-    parent: Vec<i32>,
-    /// The fine field, two `i32` words per block.
-    vectors: Vec<i32>,
-    /// The pair stats words.
-    stats: Vec<f32>,
-}
-
-/// The pair stats words with the level-3 `v` and `area`, and quick values the kernels must not
-/// read.
-fn pair_stats(v: f32, area: f32) -> Vec<f32> {
-    let quick_v = v * 10.0;
-    let quick_area = area * 10.0;
-
-    vec![quick_v, quick_area, v, area, 0.0]
-}
-
-/// The level-3 field at [PARITY_PAN], with a hashed share of its blocks moved by [PARENT_MISS].
-fn mixed_parent(width: u32, height: u32) -> VectorField {
-    let mut field = uniform_field(width, height, PARITY_PAN);
-    for (index, entry) in field.vectors.iter_mut().enumerate() {
-        let draw = hashed_unit(index as u32, 0x3c1);
-        if draw < PARENT_MISS_DRAW {
-            entry[0] += PARENT_MISS[0];
-            entry[1] += PARENT_MISS[1];
-        }
-    }
-
-    field
-}
-
-/// The fine field at [SUBPIXEL_VECTOR], with a hashed share of its blocks moved up to
-/// [EDGE_REACH] px along both axes.
-fn edged_field(width: u32, height: u32) -> VectorField {
-    let grid = PassGrid::for_level(width, height, &FINE);
-    let blocks = grid.blocks() as u32;
-
-    let span = (2 * EDGE_REACH + 1) as u32;
-    let mut vectors = Vec::with_capacity(blocks as usize);
-    for index in 0..blocks {
-        let draw = hashed_unit(index, 0x5e7);
-        let shift = (index * 5 % span) as i32 - EDGE_REACH;
-        let moved = draw < EDGE_DRAW;
-        let offset = if moved { shift } else { 0 };
-        vectors.push([SUBPIXEL_VECTOR[0] + offset, SUBPIXEL_VECTOR[1] - offset]);
-    }
-
-    VectorField {
-        blocks_x: grid.blocks_x,
-        blocks_y: grid.blocks_y,
-        vectors,
-    }
-}
-
-/// Two fBm plates with fresh white grain each, and the fields one fine parity case reads.
-///
-/// The stats hold the grain's own variance and an area of one pixel.
-fn parity_inputs(plates: &[Plane]) -> FineParityInputs {
-    let width = plates[0].width;
-    let height = plates[0].height;
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 61);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 62);
-    let parent = mixed_parent(width, height);
-    let field = edged_field(width, height);
-    let v = GRAIN_SIGMA * GRAIN_SIGMA;
-
-    FineParityInputs {
-        centre: add(&plates[0], &centre_grain),
-        neighbour: add(&plates[1], &neighbour_grain),
-        parent: parent.vectors.iter().flatten().copied().collect(),
-        vectors: field.vectors.iter().flatten().copied().collect(),
-        stats: pair_stats(v, 1.0),
-    }
-}
-
-/// The recalculation's parity case, a pair [PARITY_PAN] apart.
-fn recalc_inputs(width: u32, height: u32) -> FineParityInputs {
-    let shift = (PARITY_PAN[0], PARITY_PAN[1]);
-    let plates = fbm_frames(width, height, &[(0, 0), shift]);
-
-    parity_inputs(&plates)
-}
-
-/// The sub-pixel refinement's parity case, a pair [SUBPIXEL_PAN] apart.
-fn subpixel_inputs(width: u32, height: u32) -> FineParityInputs {
-    let plates = fbm_frames_at(width, height, &[(0.0, 0.0), SUBPIXEL_PAN]);
-
-    parity_inputs(&plates)
-}
-
-/// The ring words of every slice, with `slice` written at [CENTRE_SLOT] and [LAG] and [FILLER]
-/// elsewhere.
-fn ring_words<T: Copy>(total_bytes: u64, offset: usize, slice: &[T], filler: T) -> Vec<T> {
-    let total = (total_bytes / WORD_BYTES) as usize;
-    let start = offset / size_of::<T>();
-    let mut words = vec![filler; total];
-    words[start..start + slice.len()].copy_from_slice(slice);
-
-    words
-}
-
-/// One fine kernel's slice of the ring after it ran.
-struct FineOutputs {
-    /// Two words per block, the vector's bits.
-    vectors: Vec<u32>,
-    /// Each block's match cost.
-    costs: Vec<f32>,
-    /// Two words per block, the sub-pixel offset.
-    offsets: Vec<f32>,
-}
-
-/// Which fine kernel a parity run queues.
-#[derive(Clone, Copy)]
-enum FineKernel {
-    /// The recalculation, which writes the vectors and costs.
-    Recalculate,
-    /// The sub-pixel refinement, which writes the offsets.
-    Subpixel,
-}
-
-fn cubecl_fine(client: &Client, inputs: &FineParityInputs, kernel: FineKernel) -> FineOutputs {
-    let (width, height) = (inputs.centre.width, inputs.centre.height);
-    let fine_grid = PassGrid::for_level(width, height, &FINE);
-    let blocks = fine_grid.blocks() as usize;
-    let mut ring = PassRing::new(client, fine_grid, RING_REACH, RING_DEPTH);
-    let layout = ring.layout().clone();
-    let vector_offset = layout.vector_offset(CENTRE_SLOT, LAG);
-    let stats_offset = layout.stats_offset(CENTRE_SLOT, LAG);
-    let vector_total = layout.vector_bytes();
-    let stats_total = layout.stats_bytes();
-    let vector_words = ring_words(vector_total, vector_offset, &inputs.vectors, 0);
-    let stats_words = ring_words(stats_total, stats_offset, &inputs.stats, FILLER);
-    let vector_bytes = i32::as_bytes(&vector_words);
-    ring.vectors = client.create_from_slice(vector_bytes);
-    ring.stats = upload(client, &stats_words);
-
-    let centre = upload(client, &inputs.centre.samples);
-    let neighbour = upload(client, &inputs.neighbour.samples);
-    let parent_bytes = i32::as_bytes(&inputs.parent);
-    let parent: Handle = client.create_from_slice(parent_bytes);
-    let fine_inputs = FineInputs {
-        parent: &parent,
-        centre: &centre,
-        neighbour: &neighbour,
-        width,
-        height,
-        params: PassParams::default(),
-    };
-    let launched = match kernel {
-        FineKernel::Recalculate => cubecl_recalculate(client, &fine_inputs, &ring, CENTRE_SLOT, LAG),
-        FineKernel::Subpixel => cubecl_subpixel(client, &fine_inputs, &ring, CENTRE_SLOT, LAG),
-    };
-    launched.expect("the CubeCL fine kernel launches");
-
-    let vector_words = read_cubecl_u32(client, &ring.vectors);
-    let costs = ring.costs.clone();
-    let offsets = ring.offsets.clone();
-    let cost_words = read_cubecl(client, costs);
-    let offset_words = read_cubecl(client, offsets);
-    let cost_offset = layout.cost_offset(CENTRE_SLOT, LAG);
-
-    FineOutputs {
-        vectors: slice_words(&vector_words, vector_offset, blocks * 2),
-        costs: slice_words(&cost_words, cost_offset, blocks),
-        offsets: slice_words(&offset_words, vector_offset, blocks * 2),
-    }
-}
-
-fn rust_gpu_fine(client: &GpuClient, inputs: &FineParityInputs, kernel: FineKernel) -> FineOutputs {
-    let (width, height) = (inputs.centre.width, inputs.centre.height);
-    let fine_grid = PassGrid::for_level(width, height, &FINE);
-    let blocks = fine_grid.blocks() as usize;
-    let layout = ring_layout(client, width, height);
-    let vector_offset = layout.vector_offset(CENTRE_SLOT, LAG);
-    let stats_offset = layout.stats_offset(CENTRE_SLOT, LAG);
-    let vector_total = layout.vector_bytes();
-    let stats_total = layout.stats_bytes();
-    let vector_words = ring_words(vector_total, vector_offset, &inputs.vectors, 0);
-    let stats_words = ring_words(stats_total, stats_offset, &inputs.stats, FILLER);
-    let ring = GpuRing::filled(client, layout, &vector_words, &stats_words);
-
-    let centre = client
-        .upload_read_only(&inputs.centre.samples)
-        .expect("upload the centre");
-    let neighbour = client
-        .upload_read_only(&inputs.neighbour.samples)
-        .expect("upload the neighbour");
-    let parent = client
-        .upload_read_only(&inputs.parent)
-        .expect("upload the parent");
-    let fine_inputs = GpuFineInputs {
-        parent: &parent,
-        centre: &centre,
-        neighbour: &neighbour,
-        width,
-        height,
-        params: PassParams::default(),
-    };
-    let ring_buffers = ring.buffers();
-    let queued = match kernel {
-        FineKernel::Recalculate => run_recalculate(client, &fine_inputs, &ring_buffers, CENTRE_SLOT, LAG),
-        FineKernel::Subpixel => run_subpixel(client, &fine_inputs, &ring_buffers, CENTRE_SLOT, LAG),
-    };
-    queued.expect("the fine kernel queues");
-
-    ring.read_slice(client, blocks)
-}
-
-/// Compares every cost within [RECALC_COST_BOUND] on Vulkan, and elsewhere only the blocks whose
-/// vectors agree.
-fn assert_costs_parity(api: GpuApi, label: &str, expected: &FineOutputs, got: &FineOutputs) {
-    if is_bit_exact(api) {
-        assert_fma_field_parity(api, label, &expected.costs, &got.costs, &RECALC_COST_BOUND);
-        return;
-    }
-
-    let expected_vectors = expected.vectors.chunks(2);
-    let got_vectors = got.vectors.chunks(2);
-    let agreeing = expected_vectors
-        .zip(got_vectors)
-        .map(|(expected, got)| expected == got);
-    let pairs = expected.costs.iter().zip(&got.costs).zip(agreeing);
-    let (kept_expected, kept_got): (Vec<f32>, Vec<f32>) = pairs
-        .filter(|(_, agrees)| *agrees)
-        .map(|((expected, got), _)| (*expected, *got))
-        .unzip();
-    assert_sum_parity(api, label, &kept_expected, &kept_got);
-}
-
-/// How many fine blocks the recalculation searches and keeps on the host.
-struct ThresholdSides {
-    /// Blocks whose inherited SSD exceeds the threshold.
-    searched: usize,
-    /// Blocks that keep the inherited vector.
-    kept: usize,
-}
-
-fn threshold_sides(inputs: &FineParityInputs) -> ThresholdSides {
-    let (width, height) = (inputs.centre.width, inputs.centre.height);
-    let level3_grid = PassGrid::for_level(width, height, &LEVEL3);
-    let parent = VectorField::from_words(level3_grid.blocks_x, level3_grid.blocks_y, &inputs.parent);
-    let v = inputs.stats[LEVEL3_V_WORD];
-    let area = inputs.stats[LEVEL3_AREA_WORD];
-    let params = PassParams::default();
-
-    let host = host_recalculate(&inputs.centre, &inputs.neighbour, &parent, v, area, &params);
-    let searched = host.searched.iter().filter(|searched| **searched).count();
-    let blocks = host.searched.len();
-
-    ThresholdSides {
-        searched,
-        kept: blocks - searched,
-    }
-}
-
-#[test]
-fn recalculation_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    let mut searched = 0;
-    let mut kept = 0;
-    for (width, height) in parity_sizes() {
-        let inputs = recalc_inputs(width, height);
-        let sides = threshold_sides(&inputs);
-        searched += sides.searched;
-        kept += sides.kept;
-
-        let expected = cubecl_fine(&cubecl, &inputs, FineKernel::Recalculate);
-        let got = rust_gpu_fine(&gpu, &inputs, FineKernel::Recalculate);
-
-        let vectors_label = format!("{width}x{height} recalculated vectors");
-        assert_vectors_parity(api, &vectors_label, &expected.vectors, &got.vectors);
-
-        let costs_label = format!("{width}x{height} recalculated costs");
-        assert_costs_parity(api, &costs_label, &expected, &got);
-    }
-
-    assert!(searched > 0, "no workgroup searched");
-    assert!(kept > 0, "every workgroup searched");
-}
-
-/// How many fine blocks take each Lucas-Kanade window.
-struct WindowCounts {
-    /// Blocks on a motion edge, which take the narrow window.
-    narrow: usize,
-    /// Blocks inside a moving region, which take the wide window.
-    wide: usize,
-}
-
-fn window_counts(field: &VectorField) -> WindowCounts {
-    let edge_px = PassParams::default().lk_edge_px;
-
-    let mut narrow = 0;
-    for block_y in 0..field.blocks_y as i32 {
-        for block_x in 0..field.blocks_x as i32 {
-            if is_motion_edge(field, block_x, block_y, edge_px) {
-                narrow += 1;
-            }
-        }
-    }
-
-    let blocks = field.vectors.len();
-
-    WindowCounts {
-        narrow,
-        wide: blocks - narrow,
-    }
-}
-
-#[test]
-fn subpixel_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    let mut narrow = 0;
-    let mut wide = 0;
-    for (width, height) in parity_sizes() {
-        let inputs = subpixel_inputs(width, height);
-        let fine_grid = PassGrid::for_level(width, height, &FINE);
-        let field = VectorField::from_words(fine_grid.blocks_x, fine_grid.blocks_y, &inputs.vectors);
-        let counts = window_counts(&field);
-        narrow += counts.narrow;
-        wide += counts.wide;
-
-        let expected = cubecl_fine(&cubecl, &inputs, FineKernel::Subpixel);
-        let got = rust_gpu_fine(&gpu, &inputs, FineKernel::Subpixel);
-
-        let label = format!("{width}x{height} sub-pixel offsets");
-        assert_fma_field_parity(
-            api,
-            &label,
-            &expected.offsets,
-            &got.offsets,
-            &SUBPIXEL_OFFSET_BOUNDS,
-        );
-    }
-
-    assert!(narrow > 0, "no block took the narrow window");
-    assert!(wide > 0, "no block took the wide window");
 }
 
 #[test]

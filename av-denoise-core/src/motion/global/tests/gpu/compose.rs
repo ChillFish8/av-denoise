@@ -1,6 +1,3 @@
-use cubecl::prelude::*;
-
-use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_same_bits, cubecl_client, read_cubecl};
 use crate::gpu::{GpuClient, GpuError};
 use crate::motion::global::tests::compose::{
     ComposeCase,
@@ -13,38 +10,14 @@ use crate::motion::global::tests::compose::{
     check_no_pair_gaps_compose_to_identity,
     ring_words,
 };
-use crate::motion::global::{AFFINE_WORDS, ModelRing, NO_PAIR};
+use crate::motion::global::{AFFINE_WORDS, NO_PAIR};
 use crate::motion::gpu::compose::run_compose_models;
-use crate::motion::run_compose_models as cubecl_compose_models;
 use crate::motion::tests::gpu::UNWRITTEN;
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::{hashed_unit, upload};
-
-/// The most neighbours a production window composes.
-const MAX_NEIGHBOURS: u32 = 16;
+use crate::tune::tests::fixtures::hashed_unit;
 
 /// The neighbours the compose workgroup holds, past which nothing may be written.
 const WORKGROUP_NEIGHBOURS: u32 = 32;
-
-/// How far a composed matrix word may drift from CubeCL.
-///
-/// The largest drift seen is 2.1e-7 of the expected value.
-const MATRIX_BOUND: FieldBound = FieldBound::with_floor(1.0e-6, 1.0e-7);
-
-/// How far a composed translation may drift from CubeCL, in pixels.
-///
-/// The largest drift seen is 1.1e-6 of the expected value.
-const TRANSLATION_BOUND: FieldBound = FieldBound::with_floor(4.0e-6, 1.0e-5);
-
-/// How far each output word may drift from CubeCL, `m00, m01, m10, m11, tx, ty`.
-const COMPOSE_BOUNDS: [FieldBound; 6] = [
-    MATRIX_BOUND,
-    MATRIX_BOUND,
-    MATRIX_BOUND,
-    MATRIX_BOUND,
-    TRANSLATION_BOUND,
-    TRANSLATION_BOUND,
-];
 
 /// Composes `case` on rust-gpu.
 fn compose_on_rust_gpu(case: &ComposeCase) -> Vec<f32> {
@@ -73,32 +46,6 @@ fn rust_gpu_compose(gpu: &GpuClient, case: &ComposeCase, out_words: &[f32]) -> R
     )?;
 
     gpu.read(&out)
-}
-
-/// Composes `case` on CubeCL and reads back [AFFINE_WORDS] words per neighbour.
-fn cubecl_compose(client: &Client, case: &ComposeCase) -> Vec<f32> {
-    let handle = upload(client, case.models);
-    let ring = ModelRing {
-        handle,
-        depth: RING_DEPTH,
-    };
-    let gap_bytes = u32::as_bytes(case.gaps);
-    let gaps = client.create_from_slice(gap_bytes);
-    let out_len = (case.neighbours * AFFINE_WORDS) as usize;
-    let out_words = vec![UNWRITTEN; out_len];
-    let out = upload(client, &out_words);
-
-    cubecl_compose_models(
-        client,
-        &ring,
-        &gaps,
-        &out,
-        case.neighbours,
-        case.past_neighbours,
-        case.max_steps,
-    );
-
-    read_cubecl(client, out)
 }
 
 #[test]
@@ -150,48 +97,6 @@ fn hashed_gaps(count: u32, seed: u32) -> Vec<u32> {
             if draw < 0.32 { NO_PAIR } else { slot }
         })
         .collect()
-}
-
-#[test]
-fn compose_matches_cubecl_for_every_neighbour_count() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let models = hashed_ring();
-
-    for neighbours in 1..=MAX_NEIGHBOURS {
-        // An odd count splits both ways, so a lone neighbour runs both future and past.
-        let mut past_counts = vec![neighbours / 2, neighbours.div_ceil(2)];
-        past_counts.dedup();
-
-        for past_neighbours in past_counts {
-            for max_steps in [1, 2, MAX_NEIGHBOURS] {
-                let entries = neighbours * max_steps;
-                let gaps = hashed_gaps(entries, neighbours * 31 + max_steps);
-                let case = ComposeCase {
-                    models: &models,
-                    gaps: &gaps,
-                    neighbours,
-                    past_neighbours,
-                    max_steps,
-                };
-                let label = format!("{neighbours} neighbours, {past_neighbours} past, {max_steps} steps");
-                let written = (neighbours * AFFINE_WORDS) as usize;
-                let out_len = (WORKGROUP_NEIGHBOURS * AFFINE_WORDS) as usize + 1;
-                let out_words = vec![UNWRITTEN; out_len];
-
-                let expected = cubecl_compose(&cubecl, &case);
-                let composed = rust_gpu_compose(&gpu, &case, &out_words);
-                let got = composed.expect("the compose queues");
-
-                let api = gpu.api();
-                let composed_words = &got[..written];
-                assert_fma_field_parity(api, &label, &expected, composed_words, &COMPOSE_BOUNDS);
-
-                let tail_label = format!("{label}, past the neighbours");
-                assert_same_bits(&tail_label, &out_words[written..], &got[written..]);
-            }
-        }
-    }
 }
 
 #[test]

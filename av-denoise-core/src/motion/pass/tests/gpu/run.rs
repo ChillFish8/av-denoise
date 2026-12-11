@@ -1,9 +1,7 @@
-use crate::gpu::parity::cubecl_client;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::motion::gpu::pass::guide::GpuLevelGuide;
 use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
 use crate::motion::pass::params::{LevelSpec, PassParams};
-use crate::motion::pass::stats::resolve_cube_threads;
 use crate::motion::pass::tests::clip::{CameraWindow, PassBackend, RING_DEPTH, RingWords, SliceStart};
 use crate::motion::pass::tests::reference::{Affine, Plane};
 use crate::motion::pass::tests::run::{
@@ -22,6 +20,7 @@ use crate::motion::pass::tests::run::{
     check_reset_forgets_earlier_pictures,
     check_run_matches_host_pass,
 };
+use crate::noise::gpu::state::resolve_gpu_cube_threads;
 use crate::testing::test_gpu_client;
 
 /// The rust-gpu motion pass on one client.
@@ -33,15 +32,12 @@ pub(crate) struct RustGpuPasses {
 }
 
 impl RustGpuPasses {
-    /// Passes on the test client, the grain stats reduced on as many threads as CubeCL's.
+    /// Passes on the test client.
     pub(crate) fn on_test_client() -> Self {
-        let cubecl = cubecl_client();
-        let cube_threads = resolve_cube_threads(&cubecl);
+        let client = test_gpu_client();
+        let cube_threads = resolve_gpu_cube_threads(&client);
 
-        Self {
-            client: test_gpu_client(),
-            cube_threads,
-        }
+        Self { client, cube_threads }
     }
 
     fn upload_models(&self, models: &[Affine]) -> GpuBuffer {

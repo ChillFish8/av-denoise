@@ -126,28 +126,10 @@ impl GpuPairModelProducer {
         &self.models
     }
 
-    /// The refit match's field of the last pair fitted.
+    /// The slots the pair model ring holds.
     #[cfg(test)]
-    pub(crate) fn field(&self) -> &GpuBuffer {
-        &self.field
-    }
-
-    /// The SADs and block means of the last pair fitted.
-    #[cfg(test)]
-    pub(crate) fn sad(&self) -> &GpuBuffer {
-        &self.sad
-    }
-
-    /// The prediction the refit match of the last pair searched around.
-    #[cfg(test)]
-    pub(crate) fn predictions(&self) -> &GpuBuffer {
-        &self.predictions
-    }
-
-    /// The fit's running state after the last fit.
-    #[cfg(test)]
-    pub(crate) fn fit_state(&self) -> &GpuBuffer {
-        &self.scratch.state
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// Starts over, so the next frame pushed writes identity.

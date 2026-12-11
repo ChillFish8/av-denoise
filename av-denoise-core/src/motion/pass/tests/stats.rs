@@ -1,7 +1,5 @@
-use cubecl::prelude::*;
-
 use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain, grain_stats};
-use super::levels::{JUNK_CAMERA, gpu_guide, read_f32, upload};
+use super::levels::JUNK_CAMERA;
 use super::reference::{
     Affine,
     IDENTITY,
@@ -13,15 +11,6 @@ use super::reference::{
 };
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{LEVELS, PassParams};
-use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::motion::pass::stats::{
-    Level3Inputs,
-    QuickInputs,
-    StatsScratch,
-    run_level3_stats,
-    run_quick_noise,
-};
-use crate::testing::test_client;
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// A value no stats word holds, so a word the kernels must not write shows.
@@ -54,56 +43,6 @@ pub(super) fn camera_models(camera: &Affine) -> Vec<f32> {
     models.extend_from_slice(camera);
 
     models
-}
-
-/// Runs the quick estimate then the level-3 measurement on one stats buffer, on CubeCL.
-fn stats_on_cubecl(centre: &Plane, neighbour: &Plane, camera: &Affine, field: &VectorField) -> StatsRun {
-    let client = test_client();
-    let width = centre.width;
-    let height = centre.height;
-    let level = &LEVELS[LEVELS.len() - 1];
-    let centre_plane = upload(&client, &centre.samples);
-    let neighbour_plane = upload(&client, &neighbour.samples);
-    let (centre_guide, centre_samples) = gpu_guide(&client, &centre_plane, width, height, level);
-    let (neighbour_guide, neighbour_samples) = gpu_guide(&client, &neighbour_plane, width, height, level);
-
-    let models = camera_models(camera);
-    let camera_handle = upload(&client, &models);
-    let sentinels = vec![SENTINEL; PAIR_STATS_WORDS as usize];
-    let stats = upload(&client, &sentinels);
-    let scratch = StatsScratch::new(&client, width, height);
-
-    let quick = QuickInputs {
-        centre: &centre_guide,
-        neighbour: &neighbour_guide,
-        camera: &camera_handle,
-        camera_index: CAMERA_INDEX,
-        width,
-        height,
-        quantile: PassParams::default().guide_quantile,
-    };
-    run_quick_noise(&client, &quick, &scratch, &stats).expect("quick noise failed");
-    let quick_words = read_f32(&client, &stats);
-
-    let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
-    let vector_bytes = i32::as_bytes(&words);
-    let vectors = client.create_from_slice(vector_bytes);
-    let level3 = Level3Inputs {
-        vectors: &vectors,
-        centre: &centre_guide,
-        neighbour: &neighbour_guide,
-        width,
-        height,
-    };
-    run_level3_stats(&client, &level3, &scratch, &stats).expect("level-3 stats failed");
-    let level3_words = read_f32(&client, &stats);
-
-    StatsRun {
-        quick_words,
-        level3_words,
-        centre: centre_samples,
-        neighbour: neighbour_samples,
-    }
 }
 
 /// The same vector on every block of the level-3 grid.
@@ -169,11 +108,6 @@ pub(super) fn check_quick_noise_reads_white_grain_near_its_variance(run: StatsRu
     );
 }
 
-#[test]
-fn quick_noise_reads_white_grain_near_its_variance() {
-    check_quick_noise_reads_white_grain_near_its_variance(stats_on_cubecl);
-}
-
 /// The blur 1.0 guide correlates white grain, so it reads an area near 60 rather than 1.
 pub(super) fn check_area_grows_with_grain_clumping(run: StatsRunner) {
     let (width, height) = (256, 192);
@@ -209,11 +143,6 @@ pub(super) fn check_area_grows_with_grain_clumping(run: StatsRunner) {
     );
 }
 
-#[test]
-fn area_grows_with_grain_clumping() {
-    check_area_grows_with_grain_clumping(stats_on_cubecl);
-}
-
 pub(super) fn check_stats_match_host_reference(run: StatsRunner) {
     let camera: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
     let quantile = PassParams::default().guide_quantile;
@@ -244,11 +173,6 @@ pub(super) fn check_stats_match_host_reference(run: StatsRunner) {
         assert_close(&size, "level-3 area", level3[3], area);
         assert_eq!(level3[4], SENTINEL, "{size} level-3 wrote the cut word");
     }
-}
-
-#[test]
-fn stats_match_host_reference() {
-    check_stats_match_host_reference(stats_on_cubecl);
 }
 
 /// Grain only right of `split`, so the pair is identical to its left.
@@ -297,9 +221,4 @@ pub(super) fn check_stats_match_host_reference_on_grain_free_regions(run: StatsR
             "{label} area is not finite"
         );
     }
-}
-
-#[test]
-fn stats_match_host_reference_on_grain_free_regions() {
-    check_stats_match_host_reference_on_grain_free_regions(stats_on_cubecl);
 }

@@ -1,18 +1,13 @@
-use cubecl::prelude::*;
-
 use crate::engine::align::StorageAlign;
-use crate::gpu::parity::{assert_same_bits, cubecl_client, read_cubecl};
 use crate::gpu::{GpuClient, GpuError};
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::clear::clear_slice;
+use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{CLEAR_UNITS, STATS_CUT, pass_clear_lag};
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
-use crate::motion::pass::tests::levels::read_i32;
-use crate::motion::tests::gpu::{MOTION_PARITY_SIZES, gpu_align, hashed_values, shared_align};
+use crate::motion::pass::ring::RingLayout;
+use crate::motion::tests::gpu::{gpu_align, hashed_values};
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::upload;
 
 /// The frames the ring reaches either side of a centre.
 const RING_REACH: u32 = 2;
@@ -91,79 +86,6 @@ fn rust_gpu_clear(
         offsets: client.read(&offsets).expect("read the offsets"),
         costs: client.read(&costs).expect("read the costs"),
         stats: client.read(&stats).expect("read the stats"),
-    }
-}
-
-fn cubecl_clear(
-    client: &Client,
-    words: &RingWords,
-    layout: &RingLayout,
-    fine: &PassGrid,
-    slice: u32,
-) -> RingWords {
-    let lag = slice as i32 + 1;
-    let blocks = fine.blocks() as u32;
-    let vectors = client.create_from_slice(i32::as_bytes(&words.vectors));
-    let offsets = upload(client, &words.offsets);
-    let costs = upload(client, &words.costs);
-    let stats = upload(client, &words.stats);
-    let vector_offset = layout.vector_offset(SLOT, lag) as u64;
-    let cost_offset = layout.cost_offset(SLOT, lag) as u64;
-    let stats_offset = layout.stats_offset(SLOT, lag) as u64;
-    let vectors_view = vectors.clone().offset_start(vector_offset);
-    let offsets_view = offsets.clone().offset_start(vector_offset);
-    let costs_view = costs.clone().offset_start(cost_offset);
-    let stats_view = stats.clone().offset_start(stats_offset);
-    let groups = blocks.div_ceil(CLEAR_UNITS);
-    let cubes = CubeCount::new_1d(groups);
-    let dim = CubeDim::new_1d(CLEAR_UNITS);
-
-    unsafe {
-        let vectors_arg = BufferArg::from_raw_parts(vectors_view, (blocks * 2) as usize);
-        let offsets_arg = BufferArg::from_raw_parts(offsets_view, (blocks * 2) as usize);
-        let costs_arg = BufferArg::from_raw_parts(costs_view, blocks as usize);
-        let stats_arg = BufferArg::from_raw_parts(stats_view, PAIR_STATS_WORDS as usize);
-
-        pass_clear_lag::launch_unchecked(
-            client,
-            cubes,
-            dim,
-            vectors_arg,
-            offsets_arg,
-            costs_arg,
-            stats_arg,
-            blocks,
-        );
-    }
-
-    RingWords {
-        vectors: read_i32(client, &vectors),
-        offsets: read_cubecl(client, offsets),
-        costs: read_cubecl(client, costs),
-        stats: read_cubecl(client, stats),
-    }
-}
-
-#[test]
-fn cleared_slices_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = shared_align(&cubecl, &gpu);
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        let (fine, layout) = ring_layout(width, height, align);
-        let words = RingWords::filled(&layout);
-
-        for slice in [0, layout.span() - 1] {
-            let expected = cubecl_clear(&cubecl, &words, &layout, &fine, slice);
-            let got = rust_gpu_clear(&gpu, &words, &layout, &fine, slice);
-
-            let label = format!("{width}x{height} slice {slice}");
-            assert_eq!(expected.vectors, got.vectors, "{label} vectors");
-            assert_same_bits(&label, &expected.offsets, &got.offsets);
-            assert_same_bits(&label, &expected.costs, &got.costs);
-            assert_same_bits(&label, &expected.stats, &got.stats);
-        }
     }
 }
 

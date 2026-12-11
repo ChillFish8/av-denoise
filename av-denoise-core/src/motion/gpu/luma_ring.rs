@@ -229,23 +229,6 @@ impl GpuLumaMotionRing {
         tags.readings.fill(None);
     }
 
-    /// `f32` values between two neighbours' confidence planes.
-    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
-    pub(crate) fn confidence_stride(&self) -> u32 {
-        self.confidence_stride
-    }
-
-    /// The chroma pass's window field layout the window slots hold.
-    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
-    pub(crate) fn window_layout(&self) -> FieldLayout {
-        self.window
-    }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
-    pub(crate) fn subsampling(&self) -> Subsampling {
-        self.subsampling
-    }
-
     fn slot_index(&self, frame: u32) -> usize {
         frame as usize % self.fields.len()
     }

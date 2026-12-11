@@ -18,9 +18,6 @@ use super::{
     WindowSpan,
 };
 use crate::error::Error;
-#[cfg(test)]
-use crate::motion::ModelRing;
-use crate::motion::{LumaMotionRing, PairModelProducer};
 use crate::nl4d::grain::GrainChunks;
 
 /// The warning a stream of gray frames logs once, as it starts.
@@ -111,10 +108,6 @@ pub(crate) struct PlanarEngine {
     /// The pass that cleans luma, or the guide pass of a chroma only run.
     luma: Option<Box<dyn CubeFramePass>>,
     chroma: Option<Box<dyn CubeFramePass>>,
-    producer: Option<PairModelProducer>,
-    /// Emptied only by [Engine::reset], since the luma pass restarts its stream before the chroma
-    /// pass runs its last pass of the old one.
-    luma_motion: Option<LumaMotionRing>,
     passthrough: Option<PassthroughRing>,
     /// Logged once at the start of each stream.
     warning: Option<&'static str>,
@@ -130,8 +123,6 @@ impl PlanarEngine {
         geometry: Geometry,
         luma: Option<Box<dyn CubeFramePass>>,
         chroma: Option<Box<dyn CubeFramePass>>,
-        producer: Option<PairModelProducer>,
-        luma_motion: Option<LumaMotionRing>,
         warns: bool,
     ) -> Self {
         let gray = geometry.chroma == ChromaLayout::Gray;
@@ -141,8 +132,6 @@ impl PlanarEngine {
             geometry,
             luma,
             chroma,
-            producer,
-            luma_motion,
             passthrough: None,
             warning,
             stream_started: false,
@@ -174,29 +163,6 @@ impl PlanarEngine {
     pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let luma = self.luma.as_deref()?;
         luma.scene_limits_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn models(&self) -> Option<&ModelRing> {
-        let producer = self.producer.as_ref();
-        producer.map(|producer| producer.ring())
-    }
-
-    /// Fits stream frame `frame`'s camera model from its luma plane, when the engine fits models.
-    ///
-    /// A failure poisons the engine, since the ring may hold a partly written model.
-    fn fit_pair_model(&mut self, luma: &CubePlane<'_>, frame: u32) -> Result<(), Error> {
-        let Some(producer) = self.producer.as_mut() else {
-            return Ok(());
-        };
-
-        let pushed = producer.push(luma, frame);
-        if let Err(error) = pushed {
-            self.poisoned = true;
-            return Err(Error::Gpu(error));
-        }
-
-        Ok(())
     }
 
     /// The first present pass, luma before chroma.
@@ -349,7 +315,6 @@ impl PlanarEngine {
         self.start_stream();
 
         let frame = self.lead().next_frame();
-        self.fit_pair_model(&planes[0], frame)?;
 
         let ready = self.forward_planes(planes, |pass, pass_planes| pass.push(pass_planes))?;
         self.store_uncleaned(frame, planes);
@@ -364,11 +329,6 @@ impl PlanarEngine {
         let frame = self.lead().next_frame();
         let geometry = self.geometry;
         let mut staged = StagedFrame::new(source, geometry);
-        if self.producer.is_some() {
-            let handles = staged.handles(PlaneGroup::Luma)?;
-            let planes = geometry.cube_planes(0, handles);
-            self.fit_pair_model(&planes[0], frame)?;
-        }
 
         let ready = self.forward(|pass, group| {
             let first = group.indices(geometry.chroma).start;
@@ -391,7 +351,6 @@ impl PlanarEngine {
         self.start_stream();
 
         let frame = self.lead().next_frame();
-        self.fit_pair_model(&planes[0], frame)?;
 
         self.forward_planes(planes, |pass, pass_planes| pass.push_context(pass_planes))?;
         self.store_uncleaned(frame, planes);
@@ -436,14 +395,6 @@ impl PlanarEngine {
         let passes = [self.luma.as_deref_mut(), self.chroma.as_deref_mut()];
         for pass in passes.into_iter().flatten() {
             pass.reset();
-        }
-
-        if let Some(producer) = self.producer.as_mut() {
-            producer.reset();
-        }
-
-        if let Some(ring) = self.luma_motion.as_ref() {
-            ring.clear();
         }
 
         self.stream_started = false;

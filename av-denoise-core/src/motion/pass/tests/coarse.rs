@@ -1,4 +1,4 @@
-use super::clip::{Clip, CubeclPasses, PassBackend};
+use super::clip::{Clip, PassBackend};
 use super::fixtures::pass_lags;
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
 use super::run::{OBJECT_MARGIN, Rect, backend_guides, blocks_inside, grained_frames, moving_object};
@@ -76,12 +76,6 @@ pub(crate) fn check_a_fast_object_on_a_still_background_is_tracked<B: PassBacken
 
         assert_eq!(slice.cut, 0, "lag {lag} reads as cut");
     }
-}
-
-#[test]
-fn a_fast_object_on_a_still_background_is_tracked() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_fast_object_on_a_still_background_is_tracked(&backend);
 }
 
 /// A clip whose every centre runs with the same camera models, and the window the tests run.
@@ -172,12 +166,6 @@ pub(crate) fn check_a_still_scene_matches_the_pass_without_the_coarse_level<B: P
     }
 }
 
-#[test]
-fn a_still_scene_matches_the_pass_without_the_coarse_level() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_still_scene_matches_the_pass_without_the_coarse_level(&backend);
-}
-
 pub(crate) fn check_a_pan_matches_today<B: PassBackend>(backend: &B) {
     let shifts: Vec<(i32, i32)> = (0..5).map(|frame| (PAN[0] * frame, PAN[1] * frame)).collect();
     let lag_models = pass_lags(2)
@@ -191,10 +179,4 @@ pub(crate) fn check_a_pan_matches_today<B: PassBackend>(backend: &B) {
     };
 
     assert_matches_without_coarse(backend, &clip, PAN_TOLERANCE);
-}
-
-#[test]
-fn a_pan_matches_today() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_pan_matches_today(&backend);
 }

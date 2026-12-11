@@ -14,9 +14,12 @@ use super::reference::{
     host_subpixel,
     host_unrelated_energy,
 };
+use crate::motion::pass::constants::UNRELATED_PART;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{REPEAT_QUANTILE, REPEAT_SHARE, UNRELATED_PART};
 use crate::motion::pass::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams, V_FLOOR};
+
+const REPEAT_QUANTILE: f32 = 0.75;
+const REPEAT_SHARE: f32 = 0.25;
 
 /// One frame's guides, one per level from the coarsest.
 pub(crate) type FrameGuides = Vec<Plane>;

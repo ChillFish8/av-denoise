@@ -1,13 +1,10 @@
-use cubecl::prelude::*;
-
-use super::{MotionParityCase, UNWRITTEN, gpu_align, hashed_values, shared_align};
+use super::{MotionParityCase, UNWRITTEN, gpu_align, hashed_values};
 use crate::engine::align::StorageAlign;
-use crate::gpu::parity::{assert_same_bits, cubecl_client, read_cubecl};
+use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, GpuError};
+use crate::motion::MotionCtx;
 use crate::motion::gpu::compensate::run_compensate as gpu_compensate;
-use crate::motion::{MotionCtx, run_compensate};
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::upload;
 
 /// Frame slots of each test ring.
 const FRAMES: u32 = 3;
@@ -66,30 +63,6 @@ impl WarpInput {
     }
 }
 
-fn cubecl_warp(client: &Client, ctx: &MotionCtx, case: MotionParityCase, input: &WarpInput) -> Vec<f32> {
-    let src = upload(client, &input.src);
-    let dst = upload(client, &input.dst);
-    let field_bytes = i32::as_bytes(&input.mv_field);
-    let mv_field = client.create_from_slice(field_bytes);
-
-    let warped = run_compensate(
-        client,
-        ctx,
-        case.channels,
-        case.width,
-        case.height,
-        FRAMES,
-        NEIGHBOUR_SLOT,
-        NEIGHBOUR_IDX,
-        &src,
-        &dst,
-        &mv_field,
-    );
-    warped.expect("the cubecl warp runs");
-
-    read_cubecl(client, dst)
-}
-
 fn rust_gpu_warp(
     client: &GpuClient,
     ctx: &MotionCtx,
@@ -115,26 +88,6 @@ fn rust_gpu_warp(
     )?;
 
     client.read(&dst)
-}
-
-#[test]
-fn compensate_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = shared_align(&cubecl, &gpu);
-
-    for case in MotionParityCase::all() {
-        let ctx = warp_ctx(case.width, case.height, align);
-        let mv_field = hashed_field(&ctx);
-        let input = WarpInput::new(case, mv_field);
-
-        let expected = cubecl_warp(&cubecl, &ctx, case, &input);
-        let warped = rust_gpu_warp(&gpu, &ctx, case, &input);
-        let got = warped.expect("the rust-gpu warp runs");
-
-        let label = case.label();
-        assert_same_bits(&label, &expected, &got);
-    }
 }
 
 #[test]

@@ -1,17 +1,16 @@
+use crate::motion::pass::constants::UNRELATED_PART;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
-use crate::motion::pass::kernels::{
-    COARSE_AREA_SHARE,
-    COARSE_V_SHARE,
-    LK_NARROW,
-    LK_WIDE,
-    MAX_RHO,
-    MIN_NOISE_ENERGY,
-    NO_MATCH_COST,
-    UNRELATED_PART,
-};
 use crate::motion::pass::params::{COARSE_SCALE, FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
+
+const NO_MATCH_COST: f32 = f32::MAX;
+const MIN_NOISE_ENERGY: f32 = 1.0e-12;
+const COARSE_V_SHARE: f32 = 0.2;
+const COARSE_AREA_SHARE: f32 = 0.05;
+const LK_WIDE: u32 = 32;
+const LK_NARROW: u32 = 16;
+const MAX_RHO: f32 = 0.95;
 
 /// A plane of samples in row order.
 #[derive(Debug, Clone, PartialEq)]

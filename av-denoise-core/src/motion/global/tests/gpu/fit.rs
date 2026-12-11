@@ -1,19 +1,6 @@
-use cubecl::prelude::*;
-
-use crate::gpu::parity::{
-    FieldBound,
-    assert_bits_eq,
-    assert_fma_field_parity,
-    assert_sum_parity,
-    cubecl_client,
-    read_cubecl,
-    read_cubecl_u32,
-};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::MotionCtx;
 use crate::motion::global::tests::fit::{
-    BlockStats,
-    DETAILED,
     FIT_SLOT,
     FLAT_DARK,
     FitCase,
@@ -44,106 +31,15 @@ use crate::motion::global::tests::fit::{
     check_still_dark_bands_with_detail_are_not_bars,
     check_the_fit_is_bit_identical_across_runs,
     check_weights_survive_high_grain,
-    field_with_independent_group,
-    field_with_still_bands,
     fit_grid,
     pair_words,
-    pillarboxed_field,
     random_field,
     ring_words,
     stats_words,
 };
-use crate::motion::global::{
-    FIT_INLIER_CAP,
-    FitField,
-    FitScratch,
-    MODEL_WORDS,
-    ModelRing,
-    run_model_fit as cubecl_model_fit,
-};
 use crate::motion::gpu::fit::{GpuFitField, GpuFitScratch, run_model_fit};
-use crate::motion::tests::gpu::{MOTION_PARITY_SIZES, gpu_align, shared_align};
+use crate::motion::tests::gpu::gpu_align;
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::{hashed_unit, upload};
-
-/// The state words a fit writes.
-///
-/// The last state word is padding no stage writes.
-const WRITTEN_STATE_WORDS: u32 = 7;
-
-/// The state word holding the residual scale limit, which the gate sets on adopting its prior.
-const STATE_SCALE_LIMIT: usize = 6;
-
-/// The model word that is 1 for an accepted model.
-const MODEL_VALID: u32 = 4;
-
-/// How far a fitted rotation term `b` may drift from CubeCL.
-///
-/// It sits near zero, where the largest drift seen is 6.0e-8.
-const ROTATION_BOUND: FieldBound = FieldBound::with_floor(1.0e-6, 2.5e-7);
-
-/// How far the reference's translation may drift from CubeCL, in pixels.
-///
-/// The largest drift seen is 1.9e-6.
-const REFERENCE_SHIFT_BOUND: FieldBound = FieldBound::with_floor(1.0e-6, 8.0e-6);
-
-/// How far an accepted model's translation may drift from CubeCL, in pixels.
-///
-/// The largest drift seen is 6.6e-6 of the expected value.
-const MODEL_SHIFT_BOUND: FieldBound = FieldBound::with_floor(3.0e-5, 1.0e-5);
-
-/// How far the model score lane may drift from CubeCL.
-///
-/// The largest drift seen is 5.4e-7 of the expected value.
-const SCORE_BOUND: FieldBound = FieldBound::with_floor(2.0e-6, 1.0e-6);
-
-/// How far each state word may drift from CubeCL, the SAD scale, the reference's `valid`, `a`,
-/// `b`, `tx` and `ty`, then the scale limit.
-const STATE_BOUNDS: [FieldBound; 7] = [
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    ROTATION_BOUND,
-    REFERENCE_SHIFT_BOUND,
-    REFERENCE_SHIFT_BOUND,
-    FieldBound::EXACT,
-];
-
-/// How far each score lane may drift from CubeCL, the model score, the still score and the
-/// weight, then the unused lanes.
-const PARTIAL_BOUNDS: [FieldBound; 8] = [
-    SCORE_BOUND,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-    FieldBound::EXACT,
-];
-
-/// How far each model word may drift from CubeCL, `a`, `b`, `tx`, `ty`, then `valid`.
-const MODEL_BOUNDS: [FieldBound; 5] = [
-    FieldBound::EXACT,
-    ROTATION_BOUND,
-    MODEL_SHIFT_BOUND,
-    MODEL_SHIFT_BOUND,
-    FieldBound::EXACT,
-];
-
-/// The bar bounds and running state a fit leaves, with the model ring it writes.
-struct FitTrace {
-    /// The four bar bounds.
-    bands: Vec<u32>,
-    /// Each block's base weight.
-    weights: Vec<f32>,
-    /// The fit's running state.
-    state: Vec<f32>,
-    /// The score stage's lane totals per sums workgroup.
-    partials: Vec<f32>,
-    /// The model ring after the fit.
-    models: Vec<f32>,
-}
 
 /// The device buffers of one rust-gpu fit, uploaded from a case.
 struct GpuFitInputs {
@@ -169,8 +65,8 @@ impl GpuFitInputs {
     }
 }
 
-/// Fits `case` on rust-gpu over `ctx`'s grid and reads back everything the fit leaves.
-fn rust_gpu_fit(gpu: &GpuClient, ctx: &MotionCtx, case: &FitCase) -> Result<FitTrace, GpuError> {
+/// Fits `case` on rust-gpu over `ctx`'s grid and reads back the model ring.
+fn rust_gpu_fit_models(gpu: &GpuClient, ctx: &MotionCtx, case: &FitCase) -> Result<Vec<f32>, GpuError> {
     let inputs = GpuFitInputs::upload(gpu, ctx, case)?;
     let scratch = GpuFitScratch::new(gpu, ctx.blocks_x, ctx.blocks_y)?;
     let field = GpuFitField {
@@ -191,61 +87,7 @@ fn rust_gpu_fit(gpu: &GpuClient, ctx: &MotionCtx, case: &FitCase) -> Result<FitT
         FIT_SLOT,
     )?;
 
-    Ok(FitTrace {
-        bands: gpu.read(&scratch.bands)?,
-        weights: gpu.read(&scratch.weights)?,
-        state: gpu.read(&scratch.state)?,
-        partials: gpu.read(&scratch.partials)?,
-        models: gpu.read(&inputs.models)?,
-    })
-}
-
-/// Fits `case` on CubeCL over `ctx`'s grid and reads back everything the fit leaves.
-fn cubecl_fit(client: &Client, ctx: &MotionCtx, case: &FitCase) -> FitTrace {
-    let pair_values = pair_words(ctx, case.field, case.other);
-    let pair_bytes = i32::as_bytes(&pair_values);
-    let pairs = client.create_from_slice(pair_bytes);
-    let sad_values = stats_words(ctx, case.stats);
-    let sad = upload(client, &sad_values);
-    let ring_values = ring_words(case.prior);
-    let handle = upload(client, &ring_values);
-    let ring = ModelRing {
-        handle,
-        depth: RING_DEPTH,
-    };
-    let blocks = ctx.blocks_x * ctx.blocks_y;
-    let scratch = FitScratch::new(client, blocks);
-    let prior = case.prior.map(|_| PRIOR_SLOT);
-    let field = FitField {
-        field: &pairs,
-        sad: &sad,
-    };
-
-    cubecl_model_fit(
-        client,
-        ctx,
-        case.width,
-        case.height,
-        field,
-        &scratch,
-        prior,
-        &ring,
-        FIT_SLOT,
-    );
-
-    let bands_handle = scratch.bands().clone();
-    let weights_handle = scratch.weights().clone();
-    let state_handle = scratch.state().clone();
-    let partials_handle = scratch.partials().clone();
-    let models_handle = ring.handle().clone();
-
-    FitTrace {
-        bands: read_cubecl_u32(client, &bands_handle),
-        weights: read_cubecl(client, weights_handle),
-        state: read_cubecl(client, state_handle),
-        partials: read_cubecl(client, partials_handle),
-        models: read_cubecl(client, models_handle),
-    }
+    gpu.read(&inputs.models)
 }
 
 /// Fits `case` on rust-gpu.
@@ -253,10 +95,10 @@ fn fit_on_rust_gpu(case: &FitCase) -> Fitted {
     let gpu = test_gpu_client();
     let align = gpu_align(&gpu);
     let ctx = fit_grid(case.width, case.height, align);
-    let trace = rust_gpu_fit(&gpu, &ctx, case);
-    let trace = trace.expect("the fit queues");
+    let models = rust_gpu_fit_models(&gpu, &ctx, case);
+    let models = models.expect("the fit queues");
 
-    Fitted::from_ring(&trace.models)
+    Fitted::from_ring(&models)
 }
 
 #[test]
@@ -359,199 +201,6 @@ fn a_block_matched_roll_and_shift_follows_the_field_sign() {
     let pair = block_matched_pair();
 
     check_a_block_matched_roll_and_shift_follows_the_field_sign(fit_on_rust_gpu, &pair);
-}
-
-/// A camera at the centre of a `width` by `height` frame, rolled, zoomed and shifted.
-fn parity_camera(width: u32, height: u32, degrees: f64, zoom: f64, shift_x: f64, shift_y: f64) -> Similarity {
-    let radians = degrees.to_radians();
-    let a = zoom * radians.cos();
-    let b = zoom * radians.sin();
-    let centre_x = width as f64 / 2.0;
-    let centre_y = height as f64 / 2.0;
-    let mapped_x = a * centre_x - b * centre_y;
-    let mapped_y = b * centre_x + a * centre_y;
-    let tx = centre_x - mapped_x + shift_x;
-    let ty = centre_y - mapped_y + shift_y;
-
-    Similarity { a, b, tx, ty }
-}
-
-/// Hashed stats around [FLAT_DARK] and [DETAILED], so every block weighs differently.
-fn hashed_stats(ctx: &MotionCtx, seed: u32) -> Vec<BlockStats> {
-    let blocks = block_count(ctx) as u32;
-    (0..blocks)
-        .map(|block| {
-            let draw = hashed_unit(block, seed);
-            let base = if draw < 0.5 { FLAT_DARK } else { DETAILED };
-            let jitter = hashed_unit(block, seed + 1);
-            BlockStats {
-                best: base.best * (0.5 + jitter),
-                mean: base.mean * (0.6 + jitter),
-                luma: base.luma,
-            }
-        })
-        .collect()
-}
-
-/// One field shape the parity test fits at every size.
-#[derive(Debug, Clone, Copy)]
-enum ParityField {
-    /// A rolled camera with a group of blocks moving on their own.
-    IndependentGroup,
-    /// A panning camera between still letterbox bars.
-    Letterboxed,
-    /// A panning camera between still pillarbox bars.
-    Pillarboxed,
-    /// Random vectors that fit no camera.
-    Nonsense,
-}
-
-impl ParityField {
-    const ALL: [ParityField; 4] = [
-        ParityField::IndependentGroup,
-        ParityField::Letterboxed,
-        ParityField::Pillarboxed,
-        ParityField::Nonsense,
-    ];
-
-    fn vectors(self, ctx: &MotionCtx, camera: Similarity) -> Vec<[i32; 2]> {
-        match self {
-            ParityField::IndependentGroup => field_with_independent_group(ctx, camera),
-            ParityField::Letterboxed => {
-                let band_rows = (ctx.blocks_y / 6).max(1);
-                field_with_still_bands(ctx, camera, band_rows)
-            },
-            ParityField::Pillarboxed => pillarboxed_field(ctx, camera),
-            ParityField::Nonsense => random_field(ctx, 17),
-        }
-    }
-
-    /// The block stats of this shape, flat and dark for the barred fields so their bars count.
-    fn stats(self, ctx: &MotionCtx) -> Vec<BlockStats> {
-        let blocks = block_count(ctx);
-        match self {
-            ParityField::Letterboxed | ParityField::Pillarboxed => vec![FLAT_DARK; blocks],
-            ParityField::IndependentGroup | ParityField::Nonsense => hashed_stats(ctx, 7),
-        }
-    }
-}
-
-/// Compares the bands, weights, state, partials and models of two fits of one case.
-///
-/// The exact words, the reference's `valid`, the gate's scale limit and each model's `valid`,
-/// also hold every case to the same accept and adopt decisions.
-fn assert_trace_parity(gpu: &GpuClient, label: &str, expected: &FitTrace, got: &FitTrace) {
-    let api = gpu.api();
-    let bands_label = format!("{label} bands");
-    let weights_label = format!("{label} weights");
-    let state_label = format!("{label} state");
-    let partials_label = format!("{label} partials");
-    let models_label = format!("{label} models");
-
-    assert_bits_eq(&bands_label, &expected.bands, &got.bands);
-    assert_sum_parity(api, &weights_label, &expected.weights, &got.weights);
-
-    let written = WRITTEN_STATE_WORDS as usize;
-    let expected_state = &expected.state[..written];
-    let got_state = &got.state[..written];
-    assert_fma_field_parity(api, &state_label, expected_state, got_state, &STATE_BOUNDS);
-    assert_fma_field_parity(
-        api,
-        &partials_label,
-        &expected.partials,
-        &got.partials,
-        &PARTIAL_BOUNDS,
-    );
-    assert_fma_field_parity(api, &models_label, &expected.models, &got.models, &MODEL_BOUNDS);
-}
-
-/// What the parity cases reach, so the comparison covers the fit's real paths.
-#[derive(Default)]
-struct ParityCoverage {
-    /// A case found a bar.
-    found_bars: bool,
-    /// A case adopted its prior at the gate.
-    adopted_prior: bool,
-    /// A case accepted a model.
-    accepted_model: bool,
-}
-
-impl ParityCoverage {
-    fn record(&mut self, ctx: &MotionCtx, trace: &FitTrace) {
-        let no_bars = [0, ctx.blocks_y, 0, ctx.blocks_x];
-        let scale_limit = trace.state[STATE_SCALE_LIMIT];
-        let valid_word = (FIT_SLOT * MODEL_WORDS + MODEL_VALID) as usize;
-
-        self.found_bars |= trace.bands != no_bars;
-        self.adopted_prior |= scale_limit == FIT_INLIER_CAP;
-        self.accepted_model |= trace.models[valid_word] == 1.0;
-    }
-}
-
-/// One prior the parity cases start from.
-struct ParityPrior {
-    /// The prior's name in failure labels.
-    name: &'static str,
-    /// The prior model, if any.
-    model: Option<Similarity>,
-}
-
-#[test]
-fn fit_matches_cubecl_at_every_parity_size() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = shared_align(&cubecl, &gpu);
-    let mut coverage = ParityCoverage::default();
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        let ctx = fit_grid(width, height, align);
-        let camera = parity_camera(width, height, 1.2, 1.01, 4.0, -3.0);
-        let near_prior = parity_camera(width, height, 1.1, 1.01, 3.5, -3.0);
-        let stale_prior = parity_camera(width, height, 4.0, 1.0, 30.0, 0.0);
-        let priors = [
-            ParityPrior {
-                name: "none",
-                model: None,
-            },
-            ParityPrior {
-                name: "near",
-                model: Some(near_prior),
-            },
-            ParityPrior {
-                name: "stale",
-                model: Some(stale_prior),
-            },
-        ];
-        let other = random_field(&ctx, 41);
-
-        for shape in ParityField::ALL {
-            let field = shape.vectors(&ctx, camera);
-            let stats = shape.stats(&ctx);
-
-            for prior in &priors {
-                let case = FitCase {
-                    width,
-                    height,
-                    field: &field,
-                    other: &other,
-                    stats: &stats,
-                    prior: prior.model,
-                };
-                let label = format!("{width}x{height} {shape:?} prior {}", prior.name);
-
-                let expected = cubecl_fit(&cubecl, &ctx, &case);
-                let traced = rust_gpu_fit(&gpu, &ctx, &case);
-                let got = traced.expect("the fit queues");
-
-                coverage.record(&ctx, &expected);
-                assert_trace_parity(&gpu, &label, &expected, &got);
-            }
-        }
-    }
-
-    assert!(coverage.found_bars, "a parity case should find a bar");
-    assert!(coverage.adopted_prior, "a parity case should adopt its prior");
-    assert!(coverage.accepted_model, "a parity case should accept a model");
 }
 
 #[test]

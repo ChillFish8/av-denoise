@@ -1,4 +1,4 @@
-use super::clip::{CUT_WORD, Clip, CubeclPasses, LagSlice, PassBackend, centre_words};
+use super::clip::{CUT_WORD, Clip, LagSlice, PassBackend, centre_words};
 use super::fine::interior_blocks;
 use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain, pass_lags, turning_frames};
 use super::reference::{Affine, IDENTITY, Plane, translation};
@@ -258,12 +258,6 @@ pub(crate) fn check_fast_pan_is_tracked_at_lag_four<B: PassBackend>(backend: &B)
     }
 }
 
-#[test]
-fn fast_pan_is_tracked_at_lag_four() {
-    let backend = CubeclPasses::on_test_client();
-    check_fast_pan_is_tracked_at_lag_four(&backend);
-}
-
 /// Checks one lag of the whole-frame pan against the truth, by shares and by the worst block.
 fn assert_pan_lag_tracked(grid: &PassGrid, slice: &LagSlice, lag: i32) {
     let truth = [FAST_PAN * lag, 0];
@@ -342,42 +336,18 @@ pub(crate) fn check_fast_whole_frame_pan_is_tracked_at_lag_four<B: PassBackend>(
     }
 }
 
-#[test]
-fn fast_whole_frame_pan_is_tracked_at_lag_four() {
-    let backend = CubeclPasses::on_test_client();
-    check_fast_whole_frame_pan_is_tracked_at_lag_four(&backend);
-}
-
 pub(crate) fn check_cut_flag_on_a_hard_cut<B: PassBackend>(backend: &B) {
     assert_boxed_hard_cut(backend, 256, 192, |frame| frame);
-}
-
-#[test]
-fn cut_flag_on_a_hard_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_cut_flag_on_a_hard_cut(&backend);
 }
 
 pub(crate) fn check_a_letterboxed_hard_cut_reads_as_cut<B: PassBackend>(backend: &B) {
     assert_boxed_hard_cut(backend, 512, 384, |frame| letterboxed(frame, BOXED_BAR));
 }
 
-#[test]
-fn a_letterboxed_hard_cut_reads_as_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_letterboxed_hard_cut_reads_as_cut(&backend);
-}
-
 pub(crate) fn check_a_windowboxed_hard_cut_reads_as_cut<B: PassBackend>(backend: &B) {
     assert_boxed_hard_cut(backend, 512, 384, |frame| {
         windowboxed(frame, BOXED_BAR, BOXED_PILLAR)
     });
-}
-
-#[test]
-fn a_windowboxed_hard_cut_reads_as_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_windowboxed_hard_cut_reads_as_cut(&backend);
 }
 
 pub(crate) fn check_pass_is_a_function_of_the_window<B: PassBackend>(backend: &B) {
@@ -417,12 +387,6 @@ pub(crate) fn check_pass_is_a_function_of_the_window<B: PassBackend>(backend: &B
     assert_eq!(differing, 0, "{differing} of {} words differ", cold_words.len());
 }
 
-#[test]
-fn pass_is_a_function_of_the_window() {
-    let backend = CubeclPasses::on_test_client();
-    check_pass_is_a_function_of_the_window(&backend);
-}
-
 pub(crate) fn check_reset_forgets_earlier_pictures<B: PassBackend>(backend: &B) {
     let (width, height) = (200, 136);
     let reach = 2u32;
@@ -458,12 +422,6 @@ pub(crate) fn check_reset_forgets_earlier_pictures<B: PassBackend>(backend: &B) 
     assert_eq!(differing, 0, "{differing} of {} words differ", cold_words.len());
 }
 
-#[test]
-fn reset_forgets_earlier_pictures() {
-    let backend = CubeclPasses::on_test_client();
-    check_reset_forgets_earlier_pictures(&backend);
-}
-
 pub(crate) fn check_lags_outside_the_window_are_zeroed<B: PassBackend>(backend: &B) {
     let (width, height) = (200, 136);
     let reach = 2u32;
@@ -495,12 +453,6 @@ pub(crate) fn check_lags_outside_the_window_are_zeroed<B: PassBackend>(backend: 
     assert_eq!(slice.cut, 1, "the lag does not read as cut");
 }
 
-#[test]
-fn lags_outside_the_window_are_zeroed() {
-    let backend = CubeclPasses::on_test_client();
-    check_lags_outside_the_window_are_zeroed(&backend);
-}
-
 /// A grain-free pan across a letterboxed frame. The flat bars hold the quick `v` at zero while the
 /// sub-pixel part of the pan leaves a residual far below the grain floor.
 pub(crate) fn check_grain_free_pan_reads_no_cut<B: PassBackend>(backend: &B) {
@@ -517,12 +469,6 @@ pub(crate) fn check_grain_free_pan_reads_no_cut<B: PassBackend>(backend: &B) {
     let step_model = translation(2.0, 0.0);
 
     assert_no_lag_cut(backend, &frames, lag_models, step_model);
-}
-
-#[test]
-fn grain_free_pan_reads_no_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_grain_free_pan_reads_no_cut(&backend);
 }
 
 pub(crate) fn check_an_edge_centre_tracks_a_fast_pan_at_twice_the_reach<B: PassBackend>(backend: &B) {
@@ -574,12 +520,6 @@ pub(crate) fn check_an_edge_centre_tracks_a_fast_pan_at_twice_the_reach<B: PassB
     assert!(!holds_past, "the ring holds a lag past the window");
 }
 
-#[test]
-fn an_edge_centre_tracks_a_fast_pan_at_twice_the_reach() {
-    let backend = CubeclPasses::on_test_client();
-    check_an_edge_centre_tracks_a_fast_pan_at_twice_the_reach(&backend);
-}
-
 /// A grain-free pan with a sub-pixel part, whose residual sits below one code value.
 pub(crate) fn check_clean_sub_pixel_pan_reads_no_cut<B: PassBackend>(backend: &B) {
     let (width, height) = (384, 256);
@@ -591,12 +531,6 @@ pub(crate) fn check_clean_sub_pixel_pan_reads_no_cut<B: PassBackend>(backend: &B
     let step_model = translation(2.0, 0.0);
 
     assert_no_lag_cut(backend, &frames, lag_models, step_model);
-}
-
-#[test]
-fn clean_sub_pixel_pan_reads_no_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_clean_sub_pixel_pan_reads_no_cut(&backend);
 }
 
 /// Most level-1 blocks match well above the grain but far below unrelated content.
@@ -619,30 +553,12 @@ pub(crate) fn check_a_turning_subject_reads_no_cut<B: PassBackend>(backend: &B) 
     assert_no_lag_cut(backend, &frames, lag_models, IDENTITY);
 }
 
-#[test]
-fn a_turning_subject_reads_no_cut() {
-    let backend = CubeclPasses::on_test_client();
-    check_a_turning_subject_reads_no_cut(&backend);
-}
-
 pub(crate) fn check_run_matches_host_pass<B: PassBackend>(backend: &B) {
     assert_run_matches_host(backend, 2, 0, 5);
 }
 
-#[test]
-fn run_matches_host_pass() {
-    let backend = CubeclPasses::on_test_client();
-    check_run_matches_host_pass(&backend);
-}
-
 pub(crate) fn check_an_off_centre_run_matches_host_pass<B: PassBackend>(backend: &B) {
     assert_run_matches_host(backend, 0, 0, 5);
-}
-
-#[test]
-fn an_off_centre_run_matches_host_pass() {
-    let backend = CubeclPasses::on_test_client();
-    check_an_off_centre_run_matches_host_pass(&backend);
 }
 
 /// Every level's guide of each of `frames`, built on `backend`.

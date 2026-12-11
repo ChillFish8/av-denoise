@@ -1,7 +1,3 @@
-use cubecl::prelude::*;
-
-use super::{MOTION_PARITY_SIZES, UNWRITTEN, hashed_values};
-use crate::gpu::parity::{assert_bits_eq, assert_same_bits, cubecl_client, read_cubecl, read_cubecl_u32};
 use crate::gpu::shader_index::{
     MC_MAP_LUMA_CONFIDENCE_YUV420,
     MC_MAP_LUMA_CONFIDENCE_YUV422,
@@ -11,13 +7,7 @@ use crate::gpu::shader_index::{
     MC_MAP_LUMA_FIELDS_YUV444,
 };
 use crate::gpu::{GpuClient, GpuError};
-use crate::motion::chroma_map::{
-    ConfidencePlanes,
-    FieldLayout,
-    Subsampling,
-    map_luma_confidence as cubecl_map_luma_confidence,
-    map_luma_fields as cubecl_map_luma_fields,
-};
+use crate::motion::chroma_map::{FieldLayout, Subsampling};
 use crate::motion::gpu::chroma_map::{
     GpuConfidencePlanes,
     chroma_entries,
@@ -47,22 +37,12 @@ use crate::motion::tests::chroma_map::{
     layout,
 };
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::upload;
 
 /// Every chroma layout production maps onto.
 const PARITY_LAYOUTS: [Subsampling; 3] = [FOUR_FOUR_FOUR, FOUR_TWO_TWO, FOUR_TWO_ZERO];
 
-/// The fields each parity case maps.
-const PARITY_FIELDS: u32 = 3;
-
 /// The words past each parity field, so a wrong stride shows.
 const FIELD_PADDING: u32 = 6;
-
-/// The largest vector component the parity fields hold, small enough that ties are common.
-const MAX_VECTOR: i32 = 12;
-
-/// The value every chroma field word starts at, so a word the kernel skips or overruns shows.
-const UNWRITTEN_VECTOR: i32 = i32::MIN;
 
 /// The block size and step of one block grid, the same on both planes.
 #[derive(Debug, Clone, Copy)]
@@ -113,50 +93,6 @@ fn parity_layouts(width: u32, height: u32, subsampling: Subsampling, grid: Parit
     }
 }
 
-fn label(width: u32, height: u32, subsampling: Subsampling, grid: ParityGrid) -> String {
-    let shifts = format!("shift {},{}", subsampling.shift_x, subsampling.shift_y);
-    let blocks = format!("blk {} step {}", grid.blksize, grid.step);
-    format!("{width}x{height} {shifts} {blocks}")
-}
-
-/// `fields` hashed luma fields, each component between `-MAX_VECTOR` and `MAX_VECTOR`.
-fn hashed_vectors(luma: &FieldLayout, fields: u32) -> Vec<i32> {
-    let len = (luma.stride * fields) as usize;
-    let span = (2 * MAX_VECTOR + 1) as f32;
-
-    hashed_values(len, 0x5c1)
-        .into_iter()
-        .map(|value| (value * span) as i32 - MAX_VECTOR)
-        .collect()
-}
-
-fn cubecl_fields(
-    client: &Client,
-    luma_values: &[i32],
-    initial: &[i32],
-    luma: FieldLayout,
-    chroma: FieldLayout,
-    subsampling: Subsampling,
-    fields: u32,
-) -> Vec<u32> {
-    let luma_bytes = i32::as_bytes(luma_values);
-    let luma_field = client.create_from_slice(luma_bytes);
-    let initial_bytes = i32::as_bytes(initial);
-    let chroma_field = client.create_from_slice(initial_bytes);
-
-    cubecl_map_luma_fields(
-        client,
-        &luma_field,
-        luma,
-        &chroma_field,
-        chroma,
-        subsampling,
-        fields,
-    );
-
-    read_cubecl_u32(client, &chroma_field)
-}
-
 fn rust_gpu_fields(
     client: &GpuClient,
     luma_values: &[i32],
@@ -180,33 +116,6 @@ fn rust_gpu_fields(
     )?;
 
     client.read(&chroma_field)
-}
-
-fn cubecl_confidence(
-    client: &Client,
-    luma_values: &[f32],
-    initial: &[f32],
-    luma: FieldLayout,
-    chroma: FieldLayout,
-    subsampling: Subsampling,
-    fields: u32,
-) -> Vec<f32> {
-    let luma_planes = upload(client, luma_values);
-    let chroma_planes = upload(client, initial);
-
-    let luma_side = ConfidencePlanes {
-        planes: &luma_planes,
-        layout: luma,
-        stride: confidence_stride(&luma),
-    };
-    let chroma_side = ConfidencePlanes {
-        planes: &chroma_planes,
-        layout: chroma,
-        stride: confidence_stride(&chroma),
-    };
-    cubecl_map_luma_confidence(client, luma_side, chroma_side, subsampling, fields);
-
-    read_cubecl(client, chroma_planes)
 }
 
 fn rust_gpu_confidence(
@@ -234,88 +143,6 @@ fn rust_gpu_confidence(
     map_luma_confidence(client, luma_side, chroma_side, subsampling, fields)?;
 
     client.read(&chroma_planes)
-}
-
-#[test]
-fn map_luma_fields_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        for subsampling in PARITY_LAYOUTS {
-            for grid in PARITY_GRIDS {
-                let PlaneLayouts { luma, chroma } = parity_layouts(width, height, subsampling, grid);
-                let luma_values = hashed_vectors(&luma, PARITY_FIELDS);
-                let chroma_len = (chroma.stride * PARITY_FIELDS) as usize;
-                let initial = vec![UNWRITTEN_VECTOR; chroma_len];
-
-                let expected = cubecl_fields(
-                    &cubecl,
-                    &luma_values,
-                    &initial,
-                    luma,
-                    chroma,
-                    subsampling,
-                    PARITY_FIELDS,
-                );
-                let mapped = rust_gpu_fields(
-                    &gpu,
-                    &luma_values,
-                    &initial,
-                    luma,
-                    chroma,
-                    subsampling,
-                    PARITY_FIELDS,
-                );
-                let got = mapped.expect("the rust-gpu field map runs");
-
-                let label = label(width, height, subsampling, grid);
-                let got_words: &[u32] = bytemuck::cast_slice(&got);
-                assert_bits_eq(&label, &expected, got_words);
-            }
-        }
-    }
-}
-
-#[test]
-fn map_luma_confidence_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        for subsampling in PARITY_LAYOUTS {
-            for grid in PARITY_GRIDS {
-                let PlaneLayouts { luma, chroma } = parity_layouts(width, height, subsampling, grid);
-                let luma_len = (confidence_stride(&luma) * PARITY_FIELDS) as usize;
-                let luma_values = hashed_values(luma_len, 0x3e7);
-                let chroma_len = (confidence_stride(&chroma) * PARITY_FIELDS) as usize;
-                let initial = vec![UNWRITTEN; chroma_len];
-
-                let expected = cubecl_confidence(
-                    &cubecl,
-                    &luma_values,
-                    &initial,
-                    luma,
-                    chroma,
-                    subsampling,
-                    PARITY_FIELDS,
-                );
-                let mapped = rust_gpu_confidence(
-                    &gpu,
-                    &luma_values,
-                    &initial,
-                    luma,
-                    chroma,
-                    subsampling,
-                    PARITY_FIELDS,
-                );
-                let got = mapped.expect("the rust-gpu confidence map runs");
-
-                let label = label(width, height, subsampling, grid);
-                assert_same_bits(&label, &expected, &got);
-            }
-        }
-    }
 }
 
 #[test]

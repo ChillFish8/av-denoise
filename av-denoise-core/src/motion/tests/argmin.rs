@@ -1,20 +1,14 @@
-use crate::motion::kernels::coarse_match_threads;
+use crate::motion::constants::coarse_match_threads;
 use crate::motion::tests::runner::{
     COARSE_PROFILES,
     CoarseJob,
     CoarseProfile,
     CoarseShape,
-    CubeclRunner,
     FineJob,
     FineShape,
     MatchRunner,
 };
 use crate::tune::tests::fixtures::hashed_unit;
-
-/// A cube that fills no plane, so the kernels take their serial scan.
-///
-/// Production takes that scan on a device whose planes are wider than its cube.
-const SERIAL_SCAN_THREADS: u32 = 16;
 
 const WIDTH: u32 = 70;
 const HEIGHT: u32 = 45;
@@ -566,52 +560,4 @@ fn every_neighbour_expects_a_different_field() {
             }
         }
     }
-}
-
-#[test]
-fn fine_argmin_matches_the_serial_scan_on_flat_frames() {
-    let runner = CubeclRunner::new();
-    check_fine_matches_the_serial_scan(&runner, Content::Flat, &FINE_SHAPES);
-}
-
-#[test]
-fn fine_argmin_matches_the_serial_scan_on_periodic_frames() {
-    let runner = CubeclRunner::new();
-    check_fine_matches_the_serial_scan(&runner, Content::Periodic, &FINE_SHAPES);
-}
-
-#[test]
-fn fine_argmin_matches_the_serial_scan_on_textured_frames() {
-    let runner = CubeclRunner::new();
-    check_fine_matches_the_serial_scan(&runner, Content::Textured, &FINE_SHAPES);
-}
-
-#[test]
-fn coarse_argmin_matches_the_serial_scan_on_flat_frames() {
-    let runner = CubeclRunner::new();
-    check_coarse_matches_the_serial_scan(&runner, Content::Flat, &COARSE_PROFILES);
-}
-
-#[test]
-fn coarse_argmin_matches_the_serial_scan_on_periodic_frames() {
-    let runner = CubeclRunner::new();
-    check_coarse_matches_the_serial_scan(&runner, Content::Periodic, &COARSE_PROFILES);
-}
-
-#[test]
-fn coarse_argmin_matches_the_serial_scan_on_textured_frames() {
-    let runner = CubeclRunner::new();
-    check_coarse_matches_the_serial_scan(&runner, Content::Textured, &COARSE_PROFILES);
-}
-
-#[test]
-fn fine_serial_scan_matches_on_periodic_frames() {
-    let runner = CubeclRunner::with_threads(SERIAL_SCAN_THREADS);
-    check_fine_matches_the_serial_scan(&runner, Content::Periodic, &FINE_SHAPES);
-}
-
-#[test]
-fn coarse_serial_scan_matches_on_periodic_frames() {
-    let runner = CubeclRunner::with_threads(SERIAL_SCAN_THREADS);
-    check_coarse_matches_the_serial_scan(&runner, Content::Periodic, &COARSE_PROFILES);
 }

@@ -1,17 +1,10 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::ModelRing;
-use crate::motion::kernels::mc_compose_models;
-use crate::tune::gpu::bind;
-
 /// The `f32` words of one composed prediction, `m00, m01, m10, m11, tx, ty`, in luma pixels.
 pub const AFFINE_WORDS: u32 = 6;
 
 /// A gap-table entry with no pair model, which composes as no motion.
 pub const NO_PAIR: u32 = u32::MAX;
 
-/// Builds the gap table [mc_compose_models](crate::motion::kernels::mc_compose_models()) reads.
+/// Builds the gap table the compose models kernel reads.
 ///
 /// `window_frames` holds the stream frame at each window position, oldest first, and `centre` is
 /// the position of the centre frame. Every other position is a neighbour, in window order, with
@@ -57,45 +50,4 @@ pub fn compose_gaps(window_frames: &[u32], centre: usize, max_steps: usize, ring
     }
 
     gaps
-}
-
-/// Composes one prediction per neighbour from `ring` into `out`.
-///
-/// `gaps` holds the table [compose_gaps] builds for `neighbours` neighbours with `max_steps`
-/// entries each, the first `past_neighbours` of them behind the centre. `out` takes
-/// [AFFINE_WORDS] words per neighbour.
-pub fn run_compose_models(
-    client: &Client,
-    ring: &ModelRing,
-    gaps: &Handle,
-    out: &Handle,
-    neighbours: u32,
-    past_neighbours: u32,
-    max_steps: u32,
-) {
-    let gaps_len = (neighbours * max_steps) as usize;
-    let out_len = (neighbours * AFFINE_WORDS) as usize;
-    let cube_count = CubeCount::new_1d(1);
-    let cube_dim = CubeDim::new_1d(neighbours);
-
-    let models_len = ring.words();
-    let models_arg = bind(ring.handle(), models_len);
-    let gaps_arg = bind(gaps, gaps_len);
-    let out_arg = bind(out, out_len);
-
-    // SAFETY: each binding covers the words its buffer was allocated for, and the one cube holds a
-    // thread per neighbour.
-    unsafe {
-        mc_compose_models::launch_unchecked(
-            client,
-            cube_count,
-            cube_dim,
-            models_arg,
-            gaps_arg,
-            out_arg,
-            neighbours,
-            max_steps,
-            past_neighbours,
-        );
-    }
 }

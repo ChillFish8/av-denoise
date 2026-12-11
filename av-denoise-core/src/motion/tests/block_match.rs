@@ -4,7 +4,6 @@ use super::runner::{
     CoarseJob,
     CoarseProfile,
     CoarseShape,
-    CubeclRunner,
     FineJob,
     FineShape,
     MatchRunner,
@@ -122,12 +121,6 @@ pub(crate) fn check_fine_exact_sad_uniform_mismatch(runner: &dyn MatchRunner) {
     );
 }
 
-#[test]
-fn block_match_fine_exact_sad_uniform_mismatch() {
-    let runner = CubeclRunner::new();
-    check_fine_exact_sad_uniform_mismatch(&runner);
-}
-
 /// The neighbour is the centre shifted by `(+2, +1)`, so the argmin must land exactly there.
 ///
 /// Rich content keeps every other candidate's SAD strictly larger. The middle blocks of the grid
@@ -180,12 +173,6 @@ pub(crate) fn check_fine_argmin_finds_clean_shift(runner: &dyn MatchRunner) {
     );
 }
 
-#[test]
-fn block_match_fine_argmin_finds_clean_shift() {
-    let runner = CubeclRunner::new();
-    check_fine_argmin_finds_clean_shift(&runner);
-}
-
 /// Every candidate ties at a SAD of 0, and the raster scan reaches the window corner first.
 pub(crate) fn check_fine_flat_region_tie_resolves_to_zero_motion(runner: &dyn MatchRunner) {
     let value = 0.5f32;
@@ -204,12 +191,6 @@ pub(crate) fn check_fine_flat_region_tie_resolves_to_zero_motion(runner: &dyn Ma
     );
 
     assert_eq!(best_sad, 0.0, "a flat region matches with a SAD of exactly 0");
-}
-
-#[test]
-fn block_match_fine_flat_region_tie_resolves_to_zero_motion() {
-    let runner = CubeclRunner::new();
-    check_fine_flat_region_tie_resolves_to_zero_motion(&runner);
 }
 
 /// A corner-biased tie here mis-seeds every fine block under it.
@@ -232,10 +213,4 @@ pub(crate) fn check_coarse_flat_region_tie_resolves_to_zero_motion(runner: &dyn 
              corner (-{radius}, -{radius}); got ({mv_x}, {mv_y})",
         );
     }
-}
-
-#[test]
-fn block_match_coarse_flat_region_tie_resolves_to_zero_motion() {
-    let runner = CubeclRunner::new();
-    check_coarse_flat_region_tie_resolves_to_zero_motion(&runner);
 }

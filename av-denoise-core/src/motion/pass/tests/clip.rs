@@ -1,13 +1,7 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::levels::{gpu_guide, read_f32, read_i32, upload};
 use super::reference::{Affine, Plane, VectorField};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{LevelSpec, PassParams};
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::motion::pass::run::{MotionPass, WindowFrames};
-use crate::testing::test_client;
 
 /// The ring depth of the tests, short enough that centres share slots.
 pub(crate) const RING_DEPTH: u32 = 3;
@@ -237,97 +231,4 @@ struct WindowRange {
     first: usize,
     /// One past the last frame of the run.
     end: usize,
-}
-
-/// The CubeCL motion pass on one client.
-pub(crate) struct CubeclPasses {
-    /// The client every pass runs on.
-    pub client: Client,
-}
-
-impl CubeclPasses {
-    /// Passes on the test client.
-    pub(crate) fn on_test_client() -> Self {
-        let client = test_client();
-
-        Self { client }
-    }
-}
-
-/// Uploads one model after another.
-fn upload_models(client: &Client, models: &[Affine]) -> Handle {
-    let words: Vec<f32> = models.iter().flatten().copied().collect();
-
-    upload(client, &words)
-}
-
-impl PassBackend for CubeclPasses {
-    type Pass = MotionPass;
-
-    fn new_pass(&self, width: u32, height: u32, reach: u32, params: PassParams) -> MotionPass {
-        let built = MotionPass::new(&self.client, width, height, reach, RING_DEPTH, params);
-
-        built.expect("pass builds")
-    }
-
-    fn add_frame(&self, pass: &mut MotionPass, frame: u64, plane: &Plane) {
-        let handle = upload(&self.client, &plane.samples);
-
-        pass.add_frame(&self.client, frame, &handle);
-    }
-
-    fn run_centre(
-        &self,
-        pass: &mut MotionPass,
-        centre: u64,
-        window: &CameraWindow,
-    ) -> Result<(), anyhow::Error> {
-        let lag_cameras = upload_models(&self.client, window.lag_models);
-        let step_cameras = upload_models(&self.client, window.step_models);
-        let frames = WindowFrames {
-            first: window.first,
-            frames: window.frames,
-            lag_cameras: &lag_cameras,
-            step_cameras: &step_cameras,
-        };
-
-        pass.run_centre(&self.client, centre, &frames)
-    }
-
-    fn reset(&self, pass: &mut MotionPass) {
-        pass.reset();
-    }
-
-    fn holds_lag(&self, pass: &MotionPass, centre: u64, neighbour: u64) -> bool {
-        pass.holds_lag(centre, neighbour)
-    }
-
-    fn read_ring(&self, pass: &MotionPass) -> RingWords {
-        let ring = pass.ring();
-
-        RingWords {
-            vectors: read_i32(&self.client, &ring.vectors),
-            offsets: read_f32(&self.client, &ring.offsets),
-            costs: read_f32(&self.client, &ring.costs),
-            stats: read_f32(&self.client, &ring.stats),
-        }
-    }
-
-    fn slice_start(&self, pass: &MotionPass, centre: u64, lag: i32) -> SliceStart {
-        let ring = pass.ring();
-        let slot = ring.slot(centre);
-
-        SliceStart {
-            vectors: ring.vector_offset(slot, lag),
-            costs: ring.cost_offset(slot, lag),
-            stats: ring.stats_offset(slot, lag),
-        }
-    }
-
-    fn level_guide(&self, plane: &Plane, level: &LevelSpec) -> Plane {
-        let handle = upload(&self.client, &plane.samples);
-        let (_, guide) = gpu_guide(&self.client, &handle, plane.width, plane.height, level);
-
-        guide
-    }
 }

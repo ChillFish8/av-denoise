@@ -6,7 +6,11 @@ mod producer;
 #[cfg(test)]
 mod tests;
 
-pub use self::compose::{AFFINE_WORDS, NO_PAIR, compose_gaps, run_compose_models};
+#[cfg(test)]
+pub use self::compose::NO_PAIR;
+pub use self::compose::{AFFINE_WORDS, compose_gaps};
+#[cfg(test)]
+pub use self::fit::MAX_ROLL_TAN;
 pub use self::fit::{
     FIT_BAND_WORDS,
     FIT_INLIER_CAP,
@@ -19,20 +23,10 @@ pub use self::fit::{
     FIT_STAGE_WEIGH,
     FIT_STATE_WORDS,
     FIT_THREADS,
-    FitScratch,
-    MAX_ROLL_TAN,
 };
-pub(crate) use self::fit::{FitField, run_model_fit};
-pub use self::model::{MODEL_WORDS, ModelRing};
+pub use self::model::MODEL_WORDS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::producer::HIGH_PASS_TILE;
-pub use self::producer::PairModelProducer;
-pub(crate) use self::producer::{
-    HIGH_PASS_RADIUS,
-    PRODUCER_BLKSIZE,
-    PRODUCER_STEP,
-    SharedMotion,
-    producer_buffer_sizes,
-};
+pub(crate) use self::producer::{HIGH_PASS_RADIUS, PRODUCER_BLKSIZE, PRODUCER_STEP};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::producer::{PYRAMID_SLOTS, ProducerRun, acquisition_ctx, refit_ctx};

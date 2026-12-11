@@ -1,14 +1,4 @@
-use cubecl::prelude::*;
-
-use crate::motion::chroma_map::{
-    ConfidencePlanes,
-    FieldLayout,
-    Subsampling,
-    map_luma_confidence,
-    map_luma_fields,
-};
-use crate::tune::gpu::{read_f32, read_i32};
-use crate::tune::tests::runtime::test_client;
+use crate::motion::chroma_map::{FieldLayout, Subsampling};
 
 pub(crate) const STEP: u32 = 8;
 pub(crate) const BLKSIZE: u32 = 16;
@@ -71,34 +61,6 @@ fn field_vectors(
     }
 
     values
-}
-
-fn map_fields_on_cubecl(
-    luma_values: &[i32],
-    luma: FieldLayout,
-    chroma: FieldLayout,
-    subsampling: Subsampling,
-    fields: u32,
-) -> Vec<i32> {
-    let client = test_client();
-    let luma_bytes = i32::as_bytes(luma_values);
-    let luma_field = client.create_from_slice(luma_bytes);
-    let chroma_len = (fields * chroma.stride) as usize;
-    let zeroes = vec![0i32; chroma_len];
-    let zero_bytes = i32::as_bytes(&zeroes);
-    let chroma_field = client.create_from_slice(zero_bytes);
-
-    map_luma_fields(
-        &client,
-        &luma_field,
-        luma,
-        &chroma_field,
-        chroma,
-        subsampling,
-        fields,
-    );
-
-    read_i32(&client, &chroma_field, chroma_len).expect("the mapped field reads back")
 }
 
 fn vector_at(mapped: &[i32], chroma: &FieldLayout, field: u32, col: u32, row: u32) -> (i32, i32) {
@@ -265,46 +227,6 @@ pub(crate) fn check_an_even_count_of_in_bounds_luma_vectors_takes_the_lower_medi
     assert_eq!(vector_at(&mapped, &chroma, 0, 1, 0), (20, 0));
 }
 
-#[test]
-fn four_four_four_mapping_is_the_identity() {
-    check_four_four_four_mapping_is_the_identity(map_fields_on_cubecl);
-}
-
-#[test]
-fn four_two_zero_halves_both_axes() {
-    check_four_two_zero_halves_both_axes(map_fields_on_cubecl);
-}
-
-#[test]
-fn four_two_two_halves_x_only() {
-    check_four_two_two_halves_x_only(map_fields_on_cubecl);
-}
-
-#[test]
-fn the_footprint_median_is_taken_per_component() {
-    check_the_footprint_median_is_taken_per_component(map_fields_on_cubecl);
-}
-
-#[test]
-fn odd_vectors_round_half_away_from_zero() {
-    check_odd_vectors_round_half_away_from_zero(map_fields_on_cubecl);
-}
-
-#[test]
-fn pair_fields_map_like_window_fields() {
-    check_pair_fields_map_like_window_fields(map_fields_on_cubecl);
-}
-
-#[test]
-fn ragged_edge_chroma_blocks_take_in_bounds_luma_vectors() {
-    check_ragged_edge_chroma_blocks_take_in_bounds_luma_vectors(map_fields_on_cubecl);
-}
-
-#[test]
-fn an_even_count_of_in_bounds_luma_vectors_takes_the_lower_median() {
-    check_an_even_count_of_in_bounds_luma_vectors_takes_the_lower_median(map_fields_on_cubecl);
-}
-
 /// The `f32` values between two confidence planes, wider than the blocks so a wrong stride shows.
 pub(crate) fn confidence_stride(layout: &FieldLayout) -> u32 {
     layout.blocks_x * layout.blocks_y + 5
@@ -382,36 +304,6 @@ fn map_confidence_host(
     mapped
 }
 
-fn map_confidence_on_cubecl(
-    luma_values: &[f32],
-    luma: FieldLayout,
-    chroma: FieldLayout,
-    subsampling: Subsampling,
-    fields: u32,
-) -> Vec<f32> {
-    let client = test_client();
-    let luma_bytes = f32::as_bytes(luma_values);
-    let luma_planes = client.create_from_slice(luma_bytes);
-    let chroma_len = (fields * confidence_stride(&chroma)) as usize;
-    let sentinels = vec![SENTINEL; chroma_len];
-    let sentinel_bytes = f32::as_bytes(&sentinels);
-    let chroma_planes = client.create_from_slice(sentinel_bytes);
-
-    let luma_side = ConfidencePlanes {
-        planes: &luma_planes,
-        layout: luma,
-        stride: confidence_stride(&luma),
-    };
-    let chroma_side = ConfidencePlanes {
-        planes: &chroma_planes,
-        layout: chroma,
-        stride: confidence_stride(&chroma),
-    };
-    map_luma_confidence(&client, luma_side, chroma_side, subsampling, fields);
-
-    read_f32(&client, &chroma_planes, chroma_len).expect("the mapped confidence reads back")
-}
-
 fn assert_confidence_matches_host(
     map: ConfidenceMapRunner,
     luma: FieldLayout,
@@ -486,34 +378,4 @@ pub(crate) fn check_the_lowest_footprint_confidence_is_chosen(map: ConfidenceMap
     assert_eq!(mapped[0], 0.1);
     let next = (chroma.blocks_x + 1) as usize;
     assert_eq!(mapped[next], 0.05);
-}
-
-#[test]
-fn four_two_zero_confidence_matches_host() {
-    check_four_two_zero_confidence_matches_host(map_confidence_on_cubecl);
-}
-
-#[test]
-fn four_four_four_confidence_matches_host() {
-    check_four_four_four_confidence_matches_host(map_confidence_on_cubecl);
-}
-
-#[test]
-fn four_four_four_confidence_is_the_identity() {
-    check_four_four_four_confidence_is_the_identity(map_confidence_on_cubecl);
-}
-
-#[test]
-fn ragged_edge_confidence_matches_host() {
-    check_ragged_edge_confidence_matches_host(map_confidence_on_cubecl);
-}
-
-#[test]
-fn ragged_edge_chroma_blocks_take_the_lowest_in_bounds_confidence() {
-    check_ragged_edge_chroma_blocks_take_the_lowest_in_bounds_confidence(map_confidence_on_cubecl);
-}
-
-#[test]
-fn the_lowest_footprint_confidence_is_chosen() {
-    check_the_lowest_footprint_confidence_is_chosen(map_confidence_on_cubecl);
 }

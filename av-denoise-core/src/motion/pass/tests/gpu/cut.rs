@@ -1,8 +1,7 @@
-use crate::gpu::parity::{assert_bits_eq, assert_field_parity, cubecl_client};
 use crate::gpu::{GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pass::cut::{CutWindow, GpuCutOutputs, GpuStepCache, run_cut_flags};
+use crate::motion::pass::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use crate::motion::pass::params::{LEVELS, PassParams};
 use crate::motion::pass::tests::run_kernels::{
     CutCase,
@@ -11,7 +10,6 @@ use crate::motion::pass::tests::run_kernels::{
     STEP_STATS_STRIDE,
     check_cut_flags_match_host,
     cut_cases,
-    gpu_cut_flags,
     slice_cut_words,
 };
 use crate::motion::tests::gpu::MOTION_PARITY_SIZES;
@@ -150,45 +148,11 @@ fn wide_case(blocks: u32, reach: u32, seed: u32) -> CutCase {
     }
 }
 
-/// The cut cases, then one wide window per parity size.
-fn parity_cases() -> Vec<CutCase> {
-    let mut cases = cut_cases();
-    let sizes = MOTION_PARITY_SIZES.iter().zip(WIDE_REACHES);
-    for (index, ((width, height), reach)) in sizes.enumerate() {
-        let blocks = level1_blocks(*width, *height);
-        let case = wide_case(blocks, reach, 17 + index as u32);
-        cases.push(case);
-    }
-
-    cases
-}
-
 #[test]
 fn wide_windows_reach_the_largest_window() {
     let largest = WIDE_REACHES.iter().max().copied();
 
     assert_eq!(largest, Some(MAX_WINDOW_STEPS / 2));
-}
-
-#[test]
-fn cut_flags_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let params = PassParams::default();
-
-    for case in parity_cases() {
-        let expected = gpu_cut_flags(&cubecl, &case, &params);
-        let got = rust_gpu_cut_flags(&gpu, &case, &params);
-
-        let name = case.name;
-        let blocks = case.costs[0].len();
-        let slices_label = format!("{name} over {blocks} blocks: slice cuts");
-        assert_bits_eq(&slices_label, &expected.slices, &got.slices);
-
-        let pooled_label = format!("{name} over {blocks} blocks: pooled stats");
-        assert_field_parity(api, &pooled_label, &expected.pooled, &got.pooled, POOLED_WORDS);
-    }
 }
 
 #[test]

@@ -1,8 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
-
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::grid::PassGrid;
 use crate::engine::align::StorageAlign;
 
@@ -145,72 +140,5 @@ impl RingLayout {
 
     pub(crate) fn stats_offset(&self, centre_slot: u32, lag: i32) -> usize {
         (self.slice_index(centre_slot, lag) * self.stats_stride_bytes) as usize
-    }
-}
-
-/// The pass's results for a window of centre frames, on the fine grid.
-///
-/// Each centre slot and lag holds a vector and an offset per block, a match cost per block and one
-/// [PAIR_STATS_WORDS] stats words. All offsets are in bytes and respect the storage alignment.
-#[derive(Debug, Clone)]
-pub(crate) struct PassRing {
-    pub(crate) vectors: Handle,
-    pub(crate) offsets: Handle,
-    pub(crate) costs: Handle,
-    pub(crate) stats: Handle,
-    layout: RingLayout,
-}
-
-impl PassRing {
-    pub(crate) fn new(client: &Client, grid: PassGrid, reach: u32, depth: u32) -> Self {
-        let align = StorageAlign::from_client(client);
-        let layout = RingLayout::new(&grid, reach, depth, align);
-        let vectors = client.empty(layout.vector_bytes() as usize);
-        let offsets = client.empty(layout.vector_bytes() as usize);
-        let costs = client.empty(layout.cost_bytes() as usize);
-        let stats = client.empty(layout.stats_bytes() as usize);
-
-        Self {
-            vectors,
-            offsets,
-            costs,
-            stats,
-            layout,
-        }
-    }
-
-    pub(crate) fn vector_offset(&self, centre_slot: u32, lag: i32) -> usize {
-        self.layout.vector_offset(centre_slot, lag)
-    }
-
-    /// The byte offset of the sub-pixel offsets, which share the vectors' layout.
-    pub(crate) fn offset_offset(&self, centre_slot: u32, lag: i32) -> usize {
-        self.layout.vector_offset(centre_slot, lag)
-    }
-
-    pub(crate) fn cost_offset(&self, centre_slot: u32, lag: i32) -> usize {
-        self.layout.cost_offset(centre_slot, lag)
-    }
-
-    pub(crate) fn stats_offset(&self, centre_slot: u32, lag: i32) -> usize {
-        self.layout.stats_offset(centre_slot, lag)
-    }
-
-    /// `i32` values between slices of vectors or offsets.
-    pub(crate) fn vector_stride(&self) -> u32 {
-        self.layout.vector_stride()
-    }
-
-    /// `f32` values between slices of costs.
-    pub(crate) fn cost_stride(&self) -> u32 {
-        self.layout.cost_stride()
-    }
-
-    pub(crate) fn slot(&self, frame: u64) -> u32 {
-        (frame % u64::from(self.layout.depth)) as u32
-    }
-
-    pub(crate) fn layout(&self) -> &RingLayout {
-        &self.layout
     }
 }

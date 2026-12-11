@@ -1,10 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
-
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::MotionCtx;
-use super::kernels::{mc_downscale, mc_extract_luma};
 use crate::engine::align::StorageAlign;
 
 /// The hard ceiling on a pyramid's levels.
@@ -14,10 +7,8 @@ pub const MAX_PYRAMID_LEVELS: u32 = 3;
 
 /// One frame's luma pixel count at `level`, padded to whole alignment boundaries.
 ///
-/// Slot offsets are sums of whole strides, so padding the stride keeps every offset aligned. wgpu
-/// rejects a bind-group offset that is not a multiple of its `min_storage_buffer_offset_alignment`,
-/// which an unpadded level such as 180x137 would break on every odd slot. Kernels only read a
-/// slot's leading `width * height` pixels, so the padding is never touched.
+/// Slot offsets are sums of whole strides, so padding the stride keeps every offset aligned.
+/// Kernels only read a slot's leading `width * height` pixels, so the padding is never touched.
 fn level_slot_pixels(width: u32, height: u32, level: u32, align: StorageAlign) -> usize {
     let (level_width, level_height) = level_dims(width, height, level);
     let level_pixels = (level_width as usize) * (level_height as usize);
@@ -79,152 +70,6 @@ pub fn level_dims(width: u32, height: u32, level: u32) -> (u32, u32) {
     }
 
     (level_width, level_height)
-}
-
-/// Builds every pyramid level for the slot just uploaded.
-///
-/// Level 0 is the luma plane alone, and each further level is the one before averaged 2x2 at half
-/// size.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the dispatch threads through every buffer and shape the kernel binds"
-)]
-pub(crate) fn run_pyramid_build(
-    client: &Client,
-    motion_ctx: &MotionCtx,
-    width: u32,
-    height: u32,
-    frame_count: u32,
-    slot: u32,
-    full_res: &Handle,
-    pyramid: &Handle,
-    channels: u32,
-) -> Result<(), anyhow::Error> {
-    extract_luma(
-        client,
-        full_res,
-        pyramid,
-        slot,
-        width,
-        height,
-        frame_count,
-        channels,
-        motion_ctx.align,
-    );
-
-    run_pyramid_downscale(client, motion_ctx, width, height, frame_count, slot, pyramid);
-
-    Ok(())
-}
-
-/// Builds every level past level 0 for `slot`, each the one before averaged 2x2 at half size.
-pub(crate) fn run_pyramid_downscale(
-    client: &Client,
-    motion_ctx: &MotionCtx,
-    width: u32,
-    height: u32,
-    frame_count: u32,
-    slot: u32,
-    pyramid: &Handle,
-) {
-    for level in 1..motion_ctx.pyramid_levels {
-        downscale_level(
-            client,
-            pyramid,
-            slot,
-            width,
-            height,
-            frame_count,
-            level,
-            motion_ctx.align,
-        );
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the dispatch threads through every buffer and shape the kernel binds"
-)]
-fn extract_luma(
-    client: &Client,
-    full_res: &Handle,
-    pyramid: &Handle,
-    slot: u32,
-    width: u32,
-    height: u32,
-    frame_count: u32,
-    channels: u32,
-    align: StorageAlign,
-) {
-    let block_x = 16u32;
-    let block_y = 16u32;
-    let cubes_x = width.div_ceil(block_x);
-    let cubes_y = height.div_ceil(block_y);
-    let grid = CubeCount::new_2d(cubes_x, cubes_y);
-    let dim = CubeDim::new_2d(block_x, block_y);
-    let full_len = (frame_count * height * width * channels) as usize;
-    let level0_offset = pyramid_slot_byte_offset(width, height, frame_count, 0, slot, align);
-    let level0_dst = pyramid.clone().offset_start(level0_offset);
-    let level0_len = (frame_count * height * width) as usize;
-    let full_res_handle = full_res.clone();
-
-    unsafe {
-        let full_res_arg = BufferArg::from_raw_parts(full_res_handle, full_len);
-        let level0_arg = BufferArg::from_raw_parts(level0_dst, level0_len);
-
-        mc_extract_luma::launch_unchecked(
-            client,
-            grid,
-            dim,
-            channels as usize,
-            full_res_arg,
-            level0_arg,
-            slot,
-            0u32,
-            width,
-            height,
-        );
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the dispatch threads through every buffer and shape the kernel binds"
-)]
-fn downscale_level(
-    client: &Client,
-    pyramid: &Handle,
-    slot: u32,
-    width: u32,
-    height: u32,
-    frame_count: u32,
-    level: u32,
-    align: StorageAlign,
-) {
-    let (src_w, src_h) = level_dims(width, height, level - 1);
-    let (dst_w, dst_h) = level_dims(width, height, level);
-    let block_x = 16u32;
-    let block_y = 16u32;
-    let cubes_x = dst_w.div_ceil(block_x);
-    let cubes_y = dst_h.div_ceil(block_y);
-    let grid = CubeCount::new_2d(cubes_x, cubes_y);
-    let dim = CubeDim::new_2d(block_x, block_y);
-
-    let src_offset = pyramid_slot_byte_offset(width, height, frame_count, level - 1, slot, align);
-    let src = pyramid.clone().offset_start(src_offset);
-    let dst_offset = pyramid_slot_byte_offset(width, height, frame_count, level, slot, align);
-    let dst = pyramid.clone().offset_start(dst_offset);
-    let src_len = (src_w * src_h) as usize;
-    let dst_len = (dst_w * dst_h) as usize;
-
-    unsafe {
-        let src_arg = BufferArg::from_raw_parts(src, src_len);
-        let dst_arg = BufferArg::from_raw_parts(dst, dst_len);
-
-        mc_downscale::launch_unchecked(
-            client, grid, dim, src_arg, dst_arg, 0u32, 0u32, src_w, src_h, dst_w, dst_h,
-        );
-    }
 }
 
 #[cfg(test)]

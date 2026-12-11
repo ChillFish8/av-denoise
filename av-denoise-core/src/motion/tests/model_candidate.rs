@@ -1,16 +1,7 @@
 use std::collections::HashSet;
 
 use super::frame_shifted_by;
-use super::runner::{
-    CoarseJob,
-    CoarseShape,
-    CubeclRunner,
-    FineJob,
-    FineOutput,
-    FineShape,
-    MatchRunner,
-    SearchJob,
-};
+use super::runner::{CoarseJob, CoarseShape, FineJob, FineOutput, FineShape, MatchRunner, SearchJob};
 use crate::motion::MotionCtx;
 
 /// Unwritten values after each neighbour's SAD slice.
@@ -172,12 +163,6 @@ pub(crate) fn check_a_pan_beyond_reach_takes_the_model_candidate(runner: &dyn Ma
     }
 }
 
-#[test]
-fn a_pan_beyond_reach_takes_the_model_candidate() {
-    let runner = CubeclRunner::new();
-    check_a_pan_beyond_reach_takes_the_model_candidate(&runner);
-}
-
 pub(crate) fn check_static_content_keeps_the_existing_seed(runner: &dyn MatchRunner) {
     let mut search = pan_search();
     search.write_sad = true;
@@ -191,12 +176,6 @@ pub(crate) fn check_static_content_keeps_the_existing_seed(runner: &dyn MatchRun
 
     assert_eq!(with_model.vectors, without_model.vectors);
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
-}
-
-#[test]
-fn static_content_keeps_the_existing_seed() {
-    let runner = CubeclRunner::new();
-    check_static_content_keeps_the_existing_seed(&runner);
 }
 
 /// One 16x16 block at the origin, whose seed and model positions differ from it by a uniform
@@ -237,22 +216,10 @@ pub(crate) fn check_an_identity_prediction_keeps_a_non_zero_seed(runner: &dyn Ma
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
-#[test]
-fn an_identity_prediction_keeps_a_non_zero_seed() {
-    let runner = CubeclRunner::new();
-    check_an_identity_prediction_keeps_a_non_zero_seed(&runner);
-}
-
 pub(crate) fn check_an_exact_tie_keeps_the_existing_seed(runner: &dyn MatchRunner) {
     let vector = offset_pair(runner, 0.0, 0.0);
 
     assert_eq!(vector, (0, 0));
-}
-
-#[test]
-fn an_exact_tie_keeps_the_existing_seed() {
-    let runner = CubeclRunner::new();
-    check_an_exact_tie_keeps_the_existing_seed(&runner);
 }
 
 pub(crate) fn check_a_slightly_lower_sad_takes_the_model_candidate(runner: &dyn MatchRunner) {
@@ -260,12 +227,6 @@ pub(crate) fn check_a_slightly_lower_sad_takes_the_model_candidate(runner: &dyn 
     let vector = offset_pair(runner, 0.01, 0.0097);
 
     assert_eq!(vector, (20, 0));
-}
-
-#[test]
-fn a_slightly_lower_sad_takes_the_model_candidate() {
-    let runner = CubeclRunner::new();
-    check_a_slightly_lower_sad_takes_the_model_candidate(&runner);
 }
 
 /// How far the matched content sits from its block, one past the search radius of 4.
@@ -304,24 +265,12 @@ pub(crate) fn check_a_model_inside_the_seed_window_gives_the_seed_only_result(ru
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
-#[test]
-fn a_model_inside_the_seed_window_gives_the_seed_only_result() {
-    let runner = CubeclRunner::new();
-    check_a_model_inside_the_seed_window_gives_the_seed_only_result(&runner);
-}
-
 pub(crate) fn check_a_model_one_past_the_seed_window_searches_its_own_window(runner: &dyn MatchRunner) {
     let past_reach = translation(5.0, 0.0);
 
     let with_model = match_past_reach(runner, Some(&past_reach));
 
     assert_eq!(&with_model.vectors[..2], &[PAST_REACH as i32, 0]);
-}
-
-#[test]
-fn a_model_one_past_the_seed_window_searches_its_own_window() {
-    let runner = CubeclRunner::new();
-    check_a_model_one_past_the_seed_window_searches_its_own_window(&runner);
 }
 
 /// One 16x16 block at the origin whose content sits [PAST_REACH] pixels down in the neighbour, so
@@ -357,24 +306,12 @@ pub(crate) fn check_a_model_inside_the_seed_window_on_y_gives_the_seed_only_resu
     assert_eq!(bits(&with_model.sad), bits(&without_model.sad));
 }
 
-#[test]
-fn a_model_inside_the_seed_window_on_y_gives_the_seed_only_result() {
-    let runner = CubeclRunner::new();
-    check_a_model_inside_the_seed_window_on_y_gives_the_seed_only_result(&runner);
-}
-
 pub(crate) fn check_a_model_one_past_the_seed_window_on_y_searches_its_own_window(runner: &dyn MatchRunner) {
     let past_reach = translation(0.0, 5.0);
 
     let with_model = match_past_reach_down(runner, Some(&past_reach));
 
     assert_eq!(&with_model.vectors[..2], &[0, PAST_REACH as i32]);
-}
-
-#[test]
-fn a_model_one_past_the_seed_window_on_y_searches_its_own_window() {
-    let runner = CubeclRunner::new();
-    check_a_model_one_past_the_seed_window_on_y_searches_its_own_window(&runner);
 }
 
 pub(crate) fn check_a_static_overlay_on_a_pan_keeps_its_own_seed(runner: &dyn MatchRunner) {
@@ -411,12 +348,6 @@ pub(crate) fn check_a_static_overlay_on_a_pan_keeps_its_own_seed(runner: &dyn Ma
     }
 }
 
-#[test]
-fn a_static_overlay_on_a_pan_keeps_its_own_seed() {
-    let runner = CubeclRunner::new();
-    check_a_static_overlay_on_a_pan_keeps_its_own_seed(&runner);
-}
-
 pub(crate) fn check_each_neighbour_reads_its_own_prediction(runner: &dyn MatchRunner) {
     let search = pan_search();
     let shape = search.shape;
@@ -436,12 +367,6 @@ pub(crate) fn check_each_neighbour_reads_its_own_prediction(runner: &dyn MatchRu
 
     assert_eq!(forward_vector, (20, 0));
     assert_eq!(backward_vector, (-20, 0));
-}
-
-#[test]
-fn each_neighbour_reads_its_own_prediction() {
-    let runner = CubeclRunner::new();
-    check_each_neighbour_reads_its_own_prediction(&runner);
 }
 
 /// A roll of 0.05 radians about the frame centre followed by a shift of `(10, -6)`.
@@ -529,12 +454,6 @@ pub(crate) fn check_roll_predictions_differ_per_block(runner: &dyn MatchRunner) 
     }
 }
 
-#[test]
-fn roll_predictions_differ_per_block() {
-    let runner = CubeclRunner::new();
-    check_roll_predictions_differ_per_block(&runner);
-}
-
 pub(crate) fn check_the_winning_sad_lands_in_each_neighbours_slice(runner: &dyn MatchRunner) {
     let search = producer_search(64, 16, 16, true);
     let centre = vec![0.25f32; 64 * 16];
@@ -567,12 +486,6 @@ pub(crate) fn check_the_winning_sad_lands_in_each_neighbours_slice(runner: &dyn 
             );
         }
     }
-}
-
-#[test]
-fn the_winning_sad_lands_in_each_neighbours_slice() {
-    let runner = CubeclRunner::new();
-    check_the_winning_sad_lands_in_each_neighbours_slice(&runner);
 }
 
 /// The SAD of the block at `(origin_x, 0)` against `neighbour` shifted by `(dx, dy)`, read clamped
@@ -627,12 +540,6 @@ pub(crate) fn check_the_window_mean_averages_every_offset(runner: &dyn MatchRunn
     }
 }
 
-#[test]
-fn the_window_mean_averages_every_offset() {
-    let runner = CubeclRunner::new();
-    check_the_window_mean_averages_every_offset(&runner);
-}
-
 pub(crate) fn check_the_sad_output_stays_untouched_when_off(runner: &dyn MatchRunner) {
     // The motion refine's search, the one production runs without a SAD output.
     let search = FineSearch {
@@ -671,12 +578,6 @@ pub(crate) fn check_the_sad_output_stays_untouched_when_off(runner: &dyn MatchRu
     let output = runner.fine(&job);
 
     assert!(output.sad.iter().all(|value| value.is_nan()));
-}
-
-#[test]
-fn the_sad_output_stays_untouched_when_off() {
-    let runner = CubeclRunner::new();
-    check_the_sad_output_stays_untouched_when_off(&runner);
 }
 
 /// A coarse search over the half-resolution level of a 160x64 frame.
@@ -771,12 +672,6 @@ pub(crate) fn check_the_coarse_pass_centres_on_the_model(runner: &dyn MatchRunne
     }
 }
 
-#[test]
-fn the_coarse_pass_centres_on_the_model() {
-    let runner = CubeclRunner::new();
-    check_the_coarse_pass_centres_on_the_model(&runner);
-}
-
 pub(crate) fn check_the_coarse_pass_keeps_zero_on_static_content(runner: &dyn MatchRunner) {
     let search = coarse_search();
     let centre = texture(search.level_width, search.level_height, 13);
@@ -786,12 +681,6 @@ pub(crate) fn check_the_coarse_pass_keeps_zero_on_static_content(runner: &dyn Ma
     let with_model = search.run(runner, &centre, &centre, Some(&predictions));
 
     assert_eq!(with_model, without_model);
-}
-
-#[test]
-fn the_coarse_pass_keeps_zero_on_static_content() {
-    let runner = CubeclRunner::new();
-    check_the_coarse_pass_keeps_zero_on_static_content(&runner);
 }
 
 pub(crate) fn check_a_coarse_model_at_the_window_edge_adds_no_window(runner: &dyn MatchRunner) {
@@ -816,12 +705,6 @@ pub(crate) fn check_a_coarse_model_at_the_window_edge_adds_no_window(runner: &dy
     assert_eq!(&outside[..2], &[10, 0]);
 }
 
-#[test]
-fn a_coarse_model_at_the_window_edge_adds_no_window() {
-    let runner = CubeclRunner::new();
-    check_a_coarse_model_at_the_window_edge_adds_no_window(&runner);
-}
-
 pub(crate) fn check_a_coarse_model_at_the_window_edge_on_y_adds_no_window(runner: &dyn MatchRunner) {
     let search = coarse_search();
     let centre = texture(search.level_width, search.level_height, 15);
@@ -842,12 +725,6 @@ pub(crate) fn check_a_coarse_model_at_the_window_edge_on_y_adds_no_window(runner
     );
     assert_eq!(inside, without_model);
     assert_eq!(&outside[..2], &[0, 10]);
-}
-
-#[test]
-fn a_coarse_model_at_the_window_edge_on_y_adds_no_window() {
-    let runner = CubeclRunner::new();
-    check_a_coarse_model_at_the_window_edge_on_y_adds_no_window(&runner);
 }
 
 /// Runs the camera producer's refit search over one neighbour and returns its field.
@@ -888,10 +765,4 @@ pub(crate) fn check_the_block_search_follows_a_pan_beyond_reach_with_predictions
             assert_eq!(seeded, (30, 0), "block ({col}, {row})");
         }
     }
-}
-
-#[test]
-fn the_block_search_follows_a_pan_beyond_reach_with_predictions() {
-    let runner = CubeclRunner::new();
-    check_the_block_search_follows_a_pan_beyond_reach_with_predictions(&runner);
 }

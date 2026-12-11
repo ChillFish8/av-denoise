@@ -1,16 +1,14 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::engine::planar::PlanarEngine;
-use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, PassSpec, SampleFormat};
+use crate::engine::gpu_planar::GpuPlanarEngine;
+use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, SampleFormat};
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::global::MODEL_WORDS;
 use crate::motion::global::producer::{REFIT_LEVELS, SEARCH_RADIUS};
-use crate::motion::global::{MODEL_WORDS, ModelRing, PairModelProducer};
+use crate::motion::gpu::shared::GpuModelRing;
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
-use crate::tune::EngineKernels;
-use crate::tune::gpu::read_f32;
-use crate::tune::tests::fixtures::{hashed_unit, noisy_field_over, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::testing::test_gpu_client;
+use crate::tune::GpuEngineKernels;
+use crate::tune::tests::fixtures::{hashed_unit, noisy_field_over};
 
 pub(crate) const WIDTH: u32 = 960;
 pub(crate) const HEIGHT: u32 = 540;
@@ -178,54 +176,6 @@ pub(crate) trait ProducerBackend {
     fn read_models(&self, producer: &Self::Producer) -> Vec<f32>;
 }
 
-/// The CubeCL pair model producer on one client.
-pub(crate) struct CubeclProducers {
-    /// The client every producer runs on.
-    pub(crate) client: Client,
-}
-
-impl CubeclProducers {
-    /// Producers on the test client.
-    pub(crate) fn on_test_client() -> Self {
-        let client = test_client();
-
-        Self { client }
-    }
-}
-
-impl ProducerBackend for CubeclProducers {
-    type Producer = PairModelProducer;
-
-    fn new_producer(&self) -> PairModelProducer {
-        PairModelProducer::new(&self.client, WIDTH, HEIGHT, SampleFormat::F32, RING_DEPTH)
-    }
-
-    fn push(
-        &self,
-        producer: &mut PairModelProducer,
-        samples: &[f32],
-        frame: u32,
-    ) -> Result<(), anyhow::Error> {
-        let handle = upload(&self.client, samples);
-        let plane = CubePlane::new(&handle, WIDTH, HEIGHT);
-
-        producer.push(&plane, frame)
-    }
-
-    fn reset(&self, producer: &mut PairModelProducer) {
-        producer.reset();
-    }
-
-    fn read_models(&self, producer: &PairModelProducer) -> Vec<f32> {
-        let ring = producer.ring();
-        let handle = ring.handle();
-        let words = ring.words();
-        let read = read_f32(&self.client, handle, words);
-
-        read.expect("read the model ring")
-    }
-}
-
 /// The model of the pair ending on stream frame `frame`.
 fn read_slot<B: ProducerBackend>(backend: &B, producer: &B::Producer, frame: u32) -> Fitted {
     let words = backend.read_models(producer);
@@ -234,10 +184,8 @@ fn read_slot<B: ProducerBackend>(backend: &B, producer: &B::Producer, frame: u32
     Fitted::of_slot(&words, slot)
 }
 
-fn read_ring_slot(client: &Client, ring: &ModelRing, frame: u32) -> Fitted {
-    let handle = ring.handle();
-    let len = ring.words();
-    let words = read_f32(client, handle, len).unwrap();
+fn read_ring_slot(client: &GpuClient, ring: &GpuModelRing, frame: u32) -> Fitted {
+    let words: Vec<f32> = client.read(ring.buffer()).expect("model ring reads back");
     let slot = ring.slot(frame);
 
     Fitted::of_slot(&words, slot)
@@ -359,22 +307,10 @@ pub(crate) fn check_a_synthetic_pan_is_recovered_frame_by_frame<B: ProducerBacke
     assert_pan_recovered(backend, &mut producer, 0, 8, 30.0, PAN_TOLERANCE);
 }
 
-#[test]
-fn a_synthetic_pan_is_recovered_frame_by_frame() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_synthetic_pan_is_recovered_frame_by_frame(&backend);
-}
-
 pub(crate) fn check_a_46_px_pan_is_recovered_from_frame_0<B: ProducerBackend>(backend: &B) {
     let mut producer = backend.new_producer();
 
     assert_pan_recovered(backend, &mut producer, 0, 6, 46.0, PAN_TOLERANCE);
-}
-
-#[test]
-fn a_46_px_pan_is_recovered_from_frame_0() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_46_px_pan_is_recovered_from_frame_0(&backend);
 }
 
 /// How far the camera of frame `frame` has panned, speeding up by 10 px a frame to 70 px a frame.
@@ -420,22 +356,10 @@ pub(crate) fn check_a_pair_fits_the_same_model_in_any_run<B: ProducerBackend>(ba
     }
 }
 
-#[test]
-fn a_pair_fits_the_same_model_in_any_run() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_pair_fits_the_same_model_in_any_run(&backend);
-}
-
 pub(crate) fn check_a_fractional_fast_pan_is_recovered_to_the_pixel<B: ProducerBackend>(backend: &B) {
     let mut producer = backend.new_producer();
 
     assert_pan_recovered(backend, &mut producer, 0, 6, 34.7, SUBPIXEL_TOLERANCE);
-}
-
-#[test]
-fn a_fractional_fast_pan_is_recovered_to_the_pixel() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_fractional_fast_pan_is_recovered_to_the_pixel(&backend);
 }
 
 pub(crate) fn check_a_fast_pan_after_a_reset_is_recovered<B: ProducerBackend>(backend: &B) {
@@ -452,12 +376,6 @@ pub(crate) fn check_a_fast_pan_after_a_reset_is_recovered<B: ProducerBackend>(ba
     assert_pan_recovered(backend, &mut producer, 0, 6, 30.0, PAN_TOLERANCE);
 }
 
-#[test]
-fn a_fast_pan_after_a_reset_is_recovered() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_fast_pan_after_a_reset_is_recovered(&backend);
-}
-
 pub(crate) fn check_a_cut_from_a_still_shot_into_a_fast_pan_is_recovered<B: ProducerBackend>(backend: &B) {
     let mut producer = backend.new_producer();
     let still = Similarity::identity();
@@ -466,12 +384,6 @@ pub(crate) fn check_a_cut_from_a_still_shot_into_a_fast_pan_is_recovered<B: Prod
     }
 
     assert_pan_recovered(backend, &mut producer, 3, 5, 30.0, PAN_TOLERANCE);
-}
-
-#[test]
-fn a_cut_from_a_still_shot_into_a_fast_pan_is_recovered() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_cut_from_a_still_shot_into_a_fast_pan_is_recovered(&backend);
 }
 
 pub(crate) fn check_a_synthetic_roll_is_recovered_with_one_refit<B: ProducerBackend>(backend: &B) {
@@ -490,12 +402,6 @@ pub(crate) fn check_a_synthetic_roll_is_recovered_with_one_refit<B: ProducerBack
         let label = format!("frame {frame}");
         fitted.assert_matches(step, ROLL_TOLERANCE, &label);
     }
-}
-
-#[test]
-fn a_synthetic_roll_is_recovered_with_one_refit() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_synthetic_roll_is_recovered_with_one_refit(&backend);
 }
 
 pub(crate) fn check_the_first_frame_and_after_reset_are_identity<B: ProducerBackend>(backend: &B) {
@@ -528,12 +434,6 @@ pub(crate) fn check_the_first_frame_and_after_reset_are_identity<B: ProducerBack
     push_frame(backend, &mut producer, resumed_camera, resumed);
     let fitted = read_slot(backend, &producer, resumed);
     fitted.assert_matches(step, PAN_TOLERANCE, "the frame after the restart");
-}
-
-#[test]
-fn the_first_frame_and_after_reset_are_identity() {
-    let backend = CubeclProducers::on_test_client();
-    check_the_first_frame_and_after_reset_are_identity(&backend);
 }
 
 /// The grain every scene frame carries.
@@ -624,12 +524,6 @@ pub(crate) fn check_a_moving_subject_on_a_still_camera_fits_no_motion<B: Produce
     assert_still_camera(backend, &scene, "a subject over 40% of the frame");
 }
 
-#[test]
-fn a_moving_subject_on_a_still_camera_fits_no_motion() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_moving_subject_on_a_still_camera_fits_no_motion(&backend);
-}
-
 pub(crate) fn check_a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion<B: ProducerBackend>(
     backend: &B,
 ) {
@@ -645,12 +539,6 @@ pub(crate) fn check_a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion<
     assert_still_camera(backend, &scene, "a full-width layer");
 }
 
-#[test]
-fn a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_layer_crossing_mid_frame_on_a_still_camera_fits_no_motion(&backend);
-}
-
 pub(crate) fn check_a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion<B: ProducerBackend>(
     backend: &B,
 ) {
@@ -664,12 +552,6 @@ pub(crate) fn check_a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_moti
     };
 
     assert_still_camera(backend, &scene, "a full-height strip");
-}
-
-#[test]
-fn a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_strip_moving_down_mid_frame_on_a_still_camera_fits_no_motion(&backend);
 }
 
 pub(crate) fn check_still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion<B: ProducerBackend>(
@@ -688,12 +570,6 @@ pub(crate) fn check_still_low_detail_grey_bands_around_a_moving_layer_fit_no_mot
     assert_still_camera(backend, &scene, "grey bands");
 }
 
-#[test]
-fn still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion() {
-    let backend = CubeclProducers::on_test_client();
-    check_still_low_detail_grey_bands_around_a_moving_layer_fit_no_motion(&backend);
-}
-
 pub(crate) fn check_a_letterboxed_pan_with_grainy_black_bars_is_recovered<B: ProducerBackend>(backend: &B) {
     let bar_level = 18.0 / 255.0;
     let scene = |frame: u32, x: f64, y: f64| {
@@ -707,12 +583,6 @@ pub(crate) fn check_a_letterboxed_pan_with_grainy_black_bars_is_recovered<B: Pro
     let expected = Similarity::shift(30.0, 0.0);
 
     assert_scene_pan(backend, SCENE_GRAIN, &scene, expected, "a letterboxed pan");
-}
-
-#[test]
-fn a_letterboxed_pan_with_grainy_black_bars_is_recovered() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_letterboxed_pan_with_grainy_black_bars_is_recovered(&backend);
 }
 
 /// How much a soft lamp glow centred on the frame lights each pixel on odd frames, up to 0.4.
@@ -741,12 +611,6 @@ pub(crate) fn check_a_pan_under_a_flickering_lamp_is_recovered<B: ProducerBacken
     assert_scene_pan(backend, SCENE_GRAIN, &scene, expected, "a flickering pan");
 }
 
-#[test]
-fn a_pan_under_a_flickering_lamp_is_recovered() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_pan_under_a_flickering_lamp_is_recovered(&backend);
-}
-
 /// The wall has no grain, so its flat blocks match every offset equally and settle on zero.
 pub(crate) fn check_a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered<B: ProducerBackend>(
     backend: &B,
@@ -766,12 +630,6 @@ pub(crate) fn check_a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recov
     let expected = Similarity::shift(35.0, 0.0);
 
     assert_scene_pan(backend, 0.0, &scene, expected, "a flat wall pan");
-}
-
-#[test]
-fn a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered() {
-    let backend = CubeclProducers::on_test_client();
-    check_a_fast_pan_over_a_flat_wall_with_its_own_foreground_is_recovered(&backend);
 }
 
 /// HQ nlmeans with a pinned sigma when `hq`, which follows motion, and fast nlmeans otherwise.
@@ -810,48 +668,40 @@ fn f32_geometry(width: u32, height: u32) -> Geometry {
     }
 }
 
-fn default_kernels(_pass: &PassSpec) -> EngineKernels {
-    EngineKernels::default()
+fn default_kernels(_pass: &PassSpec) -> GpuEngineKernels {
+    GpuEngineKernels::default()
 }
 
-fn models_of(client: &Client, spec: &EngineSpec) -> (PlanarEngine, Option<ModelRing>) {
-    let built = spec.build_with_models(client, default_kernels);
+fn models_of(client: &GpuClient, spec: &EngineSpec) -> (GpuPlanarEngine, Option<GpuModelRing>) {
+    let engine = GpuPlanarEngine::from_spec_with_kernels(client, spec, default_kernels, false)
+        .expect("the spec builds");
+    let models = engine.models_for_test();
 
-    built.expect("the spec builds")
+    (engine, models)
 }
 
 /// Every plane of one 4:2:0 frame, luma rendered under `camera` and flat chroma.
-fn frame_planes(client: &Client, camera: Similarity) -> Vec<Handle> {
+fn frame_planes(client: &GpuClient, camera: Similarity) -> Vec<GpuBuffer> {
     let luma = render(camera, WIDTH, HEIGHT);
     let chroma_pixels = (WIDTH / 2 * HEIGHT / 2) as usize;
     let chroma = vec![0.5f32; chroma_pixels];
-    let luma_handle = upload(client, &luma);
-    let u_handle = upload(client, &chroma);
-    let v_handle = upload(client, &chroma);
+    let luma_buffer = client.upload_read_only(&luma).expect("upload luma");
+    let u_buffer = client.upload_read_only(&chroma).expect("upload U");
+    let v_buffer = client.upload_read_only(&chroma).expect("upload V");
 
-    vec![luma_handle, u_handle, v_handle]
-}
-
-fn as_planes(handles: &[Handle]) -> Vec<CubePlane<'_>> {
-    let dims = [(WIDTH, HEIGHT), (WIDTH / 2, HEIGHT / 2), (WIDTH / 2, HEIGHT / 2)];
-
-    handles
-        .iter()
-        .zip(dims)
-        .map(|(handle, (width, height))| CubePlane::new(handle, width, height))
-        .collect()
+    vec![luma_buffer, u_buffer, v_buffer]
 }
 
 /// Pushes a 4 px pan through `engine`, priming with `context` frames, and emits what it reports.
-fn drive_pan(client: &Client, engine: &mut PlanarEngine, context: u32, frames: u32) {
+fn drive_pan(client: &GpuClient, engine: &mut GpuPlanarEngine, context: u32, frames: u32) {
     let geometry = f32_geometry(WIDTH, HEIGHT);
-    let output = geometry.empty_cube_planes(client, SampleFormat::F32);
-    let output_planes = as_planes(&output);
+    let output = geometry
+        .empty_planes(client, SampleFormat::F32)
+        .expect("allocate output planes");
 
     for frame in 0..frames {
         let camera = Similarity::shift(4.0 * frame as f64, 0.0);
-        let handles = frame_planes(client, camera);
-        let planes = as_planes(&handles);
+        let planes = frame_planes(client, camera);
         if frame < context {
             engine.push_context(&planes).unwrap();
             continue;
@@ -859,14 +709,14 @@ fn drive_pan(client: &Client, engine: &mut PlanarEngine, context: u32, frames: u
 
         let ready = engine.push(&planes).unwrap();
         for _ in 0..ready {
-            engine.emit_into(&output_planes).unwrap();
+            engine.emit_into(&output).unwrap();
         }
     }
 }
 
 #[test]
 fn a_chroma_only_engine_still_fits_on_luma() {
-    let client = test_client();
+    let client = test_gpu_client();
     let algorithm = temporal_nlmeans(true, 1);
     let spec = EngineSpec::Nlmeans {
         luma: None,
@@ -888,7 +738,7 @@ fn a_chroma_only_engine_still_fits_on_luma() {
 
 #[test]
 fn context_pushes_feed_the_producer() {
-    let client = test_client();
+    let client = test_gpu_client();
     let algorithm = temporal_nlmeans(true, 1);
     let spec = EngineSpec::Nlmeans {
         luma: Some(algorithm),
@@ -913,7 +763,7 @@ fn context_pushes_feed_the_producer() {
 
 #[test]
 fn the_producer_is_absent_when_no_pass_has_motion() {
-    let client = test_client();
+    let client = test_gpu_client();
     let geometry = f32_geometry(64, 48);
     let cases = [
         (temporal_nlmeans(false, 1), false),

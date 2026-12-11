@@ -1,4 +1,3 @@
-use crate::gpu::parity::cubecl_client;
 use crate::gpu::{GpuClient, GpuError};
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::seed::extrapolate_seeds;
@@ -6,8 +5,8 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, LEVELS};
 use crate::motion::pass::ring::RingLayout;
 use crate::motion::pass::tests::reference::VectorField;
-use crate::motion::pass::tests::run_kernels::{check_extrapolated_seeds_match_host, gpu_seeds, varied_field};
-use crate::motion::tests::gpu::{MOTION_PARITY_SIZES, gpu_align};
+use crate::motion::pass::tests::run_kernels::check_extrapolated_seeds_match_host;
+use crate::motion::tests::gpu::gpu_align;
 use crate::testing::test_gpu_client;
 
 /// The frames the ring reaches either side of a centre.
@@ -76,33 +75,6 @@ fn rust_gpu_seeds(client: &GpuClient, fields: &SeedFields<'_>, width: u32, heigh
     let seed_words: Vec<i32> = client.read(&seeds).expect("read the seeds");
 
     VectorField::from_words(grid.blocks_x, grid.blocks_y, &seed_words)
-}
-
-#[test]
-fn extrapolated_seeds_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        let fine_grid = PassGrid::for_level(width, height, &FINE);
-        let previous = varied_field(&fine_grid, 6);
-        let before = varied_field(&fine_grid, 13);
-
-        for lag in [2_i32, 3, -2, -3] {
-            let has_before = lag.unsigned_abs() > 2;
-            let before_field = has_before.then_some(&before);
-            let fields = SeedFields {
-                lag,
-                previous: &previous,
-                before: before_field,
-            };
-
-            let expected = gpu_seeds(&cubecl, &previous, before_field, width, height);
-            let got = rust_gpu_seeds(&gpu, &fields, width, height);
-
-            assert_eq!(expected, got, "{width}x{height} lag {lag}");
-        }
-    }
 }
 
 #[test]

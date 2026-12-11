@@ -1,3 +1,4 @@
+pub(crate) mod argmin;
 pub(crate) mod block_match;
 mod chroma_map;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -1,17 +1,9 @@
-use cubecl::prelude::*;
-
-use super::{MOTION_PARITY_SIZES, hashed_values, shared_align};
+use super::{MOTION_PARITY_SIZES, hashed_values};
+use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::engine::{SampleFormat, copy_words_into};
 use crate::gpu::WORD_BYTES;
-use crate::gpu::parity::{assert_bits_eq, assert_same_bits, cubecl_client, read_cubecl, read_cubecl_u32};
-use crate::motion::chroma_map::{
-    ConfidencePlanes,
-    FieldLayout,
-    Subsampling,
-    map_luma_confidence as cubecl_map_luma_confidence,
-    map_luma_fields as cubecl_map_luma_fields,
-};
+use crate::motion::MODEL_WORDS;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::context::{
     MotionCtx,
     confidence_byte_offset,
@@ -23,10 +15,8 @@ use crate::motion::gpu::producer::GpuPairModelProducer;
 use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::motion::{LumaMotionRing, MODEL_WORDS};
 use crate::nlmeans::gpu::window::aligned_slot_words;
 use crate::testing::test_gpu_client;
-use crate::tune::tests::fixtures::upload;
 
 const ALIGNMENTS: [u64; 6] = [4, 16, 32, 64, 128, 256];
 const RADIUS: u32 = 2;
@@ -34,21 +24,6 @@ const FRAME: u32 = 3;
 const SLOTS: u32 = 2 * RADIUS + 1;
 const READING_SLOTS: u32 = 4;
 const MAX_VECTOR: i32 = 12;
-
-const SUBSAMPLINGS: [Subsampling; 3] = [
-    Subsampling {
-        shift_x: 0,
-        shift_y: 0,
-    },
-    Subsampling {
-        shift_x: 1,
-        shift_y: 0,
-    },
-    Subsampling {
-        shift_x: 1,
-        shift_y: 1,
-    },
-];
 
 fn test_ring(align: StorageAlign) -> GpuLumaMotionRing {
     let gpu = test_gpu_client();
@@ -99,38 +74,6 @@ fn check_ctx_alignment(ctx: &MotionCtx, align_bytes: u64) {
         assert_eq!(mv_offset % align_bytes, 0);
         assert_eq!(conf_offset % align_bytes, 0);
         assert_eq!(pair_offset % align_bytes, 0);
-    }
-}
-
-fn assert_strided_u32_eq(
-    label: &str,
-    expected: &[u32],
-    got: &[u32],
-    fields: u32,
-    stride: u32,
-    active_words: usize,
-) {
-    for field in 0..fields {
-        let start = (field * stride) as usize;
-        let end = start + active_words;
-        let field_label = format!("{label} field {field}");
-        assert_bits_eq(&field_label, &expected[start..end], &got[start..end]);
-    }
-}
-
-fn assert_strided_f32_eq(
-    label: &str,
-    expected: &[f32],
-    got: &[f32],
-    fields: u32,
-    stride: u32,
-    active_words: usize,
-) {
-    for field in 0..fields {
-        let start = (field * stride) as usize;
-        let end = start + active_words;
-        let field_label = format!("{label} field {field}");
-        assert_same_bits(&field_label, &expected[start..end], &got[start..end]);
     }
 }
 
@@ -285,165 +228,4 @@ fn gpu_luma_motion_ring_round_trips_window_and_reading_slots() {
     let shared = ring.read_reading(FRAME).expect("reading slot tagged");
     let read_stats: Vec<u32> = gpu.read(&shared.pair_stats).expect("read reading stats");
     assert_eq!(read_stats, reading_stats);
-}
-
-#[test]
-fn gpu_luma_motion_ring_matches_cubecl_luma_to_chroma_sharing() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = shared_align(&cubecl, &gpu);
-    let neighbours = 2 * RADIUS;
-
-    for (width, height) in MOTION_PARITY_SIZES {
-        for subsampling in SUBSAMPLINGS {
-            let chroma_width = width.div_ceil(1 << subsampling.shift_x);
-            let chroma_height = height.div_ceil(1 << subsampling.shift_y);
-            let luma_grid = fine_motion_ctx(width, height, 0, align);
-            let chroma_grid = fine_motion_ctx(chroma_width, chroma_height, 0, align);
-
-            let cubecl_ring = LumaMotionRing::new(&cubecl, &chroma_grid, RADIUS, subsampling, READING_SLOTS);
-            let gpu_ring = GpuLumaMotionRing::new(&gpu, &chroma_grid, RADIUS, subsampling, READING_SLOTS)
-                .expect("gpu luma motion ring allocates");
-
-            let window_vec_len = (neighbours * luma_grid.mv_stride()) as usize;
-            let window_conf_len = (neighbours * luma_grid.conf_stride()) as usize;
-            let reading_vec_len = luma_grid.mv_stride() as usize;
-
-            let window_vectors = hashed_vectors(window_vec_len, 0x101);
-            let window_conf = hashed_values(window_conf_len, 0x202);
-            let reading_vectors = hashed_vectors(reading_vec_len, 0x303);
-            let reading_stats = hashed_stats(0x404);
-
-            let luma_layout = FieldLayout::window(&luma_grid);
-            let chroma_layout = cubecl_ring.window_layout();
-            let gpu_layout = gpu_ring.window_layout();
-            assert_eq!(gpu_layout.blocks_x, chroma_layout.blocks_x);
-            assert_eq!(gpu_layout.blocks_y, chroma_layout.blocks_y);
-            assert_eq!(gpu_layout.step, chroma_layout.step);
-            assert_eq!(gpu_layout.blksize, chroma_layout.blksize);
-            assert_eq!(gpu_layout.stride, chroma_layout.stride);
-            assert_eq!(gpu_ring.confidence_stride(), cubecl_ring.confidence_stride());
-            assert_eq!(gpu_ring.subsampling(), cubecl_ring.subsampling());
-
-            let window_vec_bytes = i32::as_bytes(&window_vectors);
-            let cubecl_win_vec = cubecl.create_from_slice(window_vec_bytes);
-            let cubecl_win_conf = upload(&cubecl, &window_conf);
-            let cubecl_dst_vec = cubecl_ring.window_slot(FRAME);
-            cubecl_map_luma_fields(
-                &cubecl,
-                &cubecl_win_vec,
-                luma_layout,
-                &cubecl_dst_vec,
-                chroma_layout,
-                subsampling,
-                neighbours,
-            );
-
-            let cubecl_dst_conf = cubecl_ring.confidence_slot(FRAME);
-            let luma_planes = ConfidencePlanes {
-                planes: &cubecl_win_conf,
-                layout: luma_layout,
-                stride: luma_grid.conf_stride(),
-            };
-            let chroma_planes = ConfidencePlanes {
-                planes: &cubecl_dst_conf,
-                layout: chroma_layout,
-                stride: cubecl_ring.confidence_stride(),
-            };
-            cubecl_map_luma_confidence(&cubecl, luma_planes, chroma_planes, subsampling, neighbours);
-
-            let reading_vec_bytes = i32::as_bytes(&reading_vectors);
-            let cubecl_read_vec = cubecl.create_from_slice(reading_vec_bytes);
-            let reading_stats_bytes = u32::as_bytes(&reading_stats);
-            let cubecl_read_stats = cubecl.create_from_slice(reading_stats_bytes);
-            let cubecl_shared = cubecl_ring.reading_slot(FRAME);
-            cubecl_map_luma_fields(
-                &cubecl,
-                &cubecl_read_vec,
-                luma_layout,
-                &cubecl_shared.motion,
-                chroma_layout,
-                subsampling,
-                1,
-            );
-            copy_words_into(
-                &cubecl,
-                &cubecl_read_stats,
-                &cubecl_shared.pair_stats,
-                PAIR_STATS_WORDS as usize,
-            );
-
-            let gpu_win_vec = gpu
-                .upload_read_only(&window_vectors)
-                .expect("upload window vectors");
-            let gpu_win_conf = gpu
-                .upload_read_only(&window_conf)
-                .expect("upload window confidence");
-            gpu_ring
-                .share_window(&gpu, &gpu_win_vec, &gpu_win_conf, &luma_grid, FRAME, neighbours)
-                .expect("gpu share_window runs");
-
-            let gpu_read_vec = gpu
-                .upload_read_only(&reading_vectors)
-                .expect("upload reading vectors");
-            let gpu_read_stats = gpu
-                .upload_read_only(&reading_stats)
-                .expect("upload reading stats");
-            gpu_ring
-                .share_reading(&gpu, &gpu_read_vec, &gpu_read_stats, &luma_grid, FRAME)
-                .expect("gpu share_reading runs");
-
-            let chroma_blocks = (chroma_grid.blocks_x * chroma_grid.blocks_y) as usize;
-            let active_vec_words = chroma_blocks * 2;
-            let label = format!(
-                "{width}x{height} shift {},{}",
-                subsampling.shift_x, subsampling.shift_y
-            );
-
-            let expected_win_handle = cubecl_ring.read_window(FRAME).expect("cubecl window present");
-            let expected_win = read_cubecl_u32(&cubecl, &expected_win_handle);
-            let got_win_buf = gpu_ring.read_window(FRAME).expect("gpu window present");
-            let got_win: Vec<u32> = gpu.read(&got_win_buf).expect("read gpu window");
-            let window_label = format!("{label} window");
-            assert_strided_u32_eq(
-                &window_label,
-                &expected_win,
-                &got_win,
-                neighbours,
-                chroma_grid.mv_stride(),
-                active_vec_words,
-            );
-
-            let expected_conf_handle = cubecl_ring.confidence_slot(FRAME);
-            let expected_conf = read_cubecl(&cubecl, expected_conf_handle);
-            let got_conf_buf = gpu_ring.confidence_slot(FRAME);
-            let got_conf: Vec<f32> = gpu.read(&got_conf_buf).expect("read gpu confidence");
-            let conf_label = format!("{label} confidence");
-            assert_strided_f32_eq(
-                &conf_label,
-                &expected_conf,
-                &got_conf,
-                neighbours,
-                chroma_grid.conf_stride(),
-                chroma_blocks,
-            );
-
-            let expected_reading = cubecl_ring.read_reading(FRAME).expect("cubecl reading present");
-            let got_reading = gpu_ring.read_reading(FRAME).expect("gpu reading present");
-
-            let expected_rmv = read_cubecl_u32(&cubecl, &expected_reading.motion);
-            let got_rmv: Vec<u32> = gpu.read(&got_reading.motion).expect("read gpu reading motion");
-            let rmv_label = format!("{label} reading motion");
-            assert_bits_eq(
-                &rmv_label,
-                &expected_rmv[..active_vec_words],
-                &got_rmv[..active_vec_words],
-            );
-
-            let expected_rstats = read_cubecl_u32(&cubecl, &expected_reading.pair_stats);
-            let got_rstats: Vec<u32> = gpu.read(&got_reading.pair_stats).expect("read gpu reading stats");
-            let rstats_label = format!("{label} reading stats");
-            assert_bits_eq(&rstats_label, &expected_rstats, &got_rstats);
-        }
-    }
 }

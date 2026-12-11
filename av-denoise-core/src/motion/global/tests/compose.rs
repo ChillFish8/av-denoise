@@ -1,16 +1,4 @@
-use cubecl::prelude::*;
-
-use crate::motion::global::{
-    AFFINE_WORDS,
-    MODEL_WORDS,
-    ModelRing,
-    NO_PAIR,
-    compose_gaps,
-    run_compose_models,
-};
-use crate::tune::gpu::read_f32;
-use crate::tune::tests::fixtures::upload;
-use crate::tune::tests::runtime::test_client;
+use crate::motion::global::{AFFINE_WORDS, MODEL_WORDS, NO_PAIR, compose_gaps};
 
 pub(super) const RING_DEPTH: u32 = 8;
 const RADIUS: usize = 2;
@@ -107,32 +95,6 @@ pub(super) struct ComposeCase<'a> {
 /// Composes one case on a backend and reads back its [AFFINE_WORDS] words per neighbour.
 pub(super) type ComposeRunner = fn(&ComposeCase) -> Vec<f32>;
 
-/// Composes `case` on CubeCL.
-fn compose_on_cubecl(case: &ComposeCase) -> Vec<f32> {
-    let client = test_client();
-    let handle = upload(&client, case.models);
-    let ring = ModelRing {
-        handle,
-        depth: RING_DEPTH,
-    };
-    let gap_bytes = u32::as_bytes(case.gaps);
-    let gaps = client.create_from_slice(gap_bytes);
-    let out_len = (case.neighbours * AFFINE_WORDS) as usize;
-    let out = client.empty(out_len * size_of::<f32>());
-
-    run_compose_models(
-        &client,
-        &ring,
-        &gaps,
-        &out,
-        case.neighbours,
-        case.past_neighbours,
-        case.max_steps,
-    );
-
-    read_f32(&client, &out, out_len).expect("composed predictions read back")
-}
-
 /// Composes every neighbour of the window `slot_frames` from `models`, centred on logical slot
 /// `centre`, with at least [RADIUS] steps per neighbour.
 fn compose(runner: ComposeRunner, models: &[f32], slot_frames: &[u32], centre: usize) -> Vec<Affine> {
@@ -188,11 +150,6 @@ pub(super) fn check_composed_forward_matches_the_product_of_pair_models(runner: 
     assert_affine_close(predictions[3], two_steps, "+2");
 }
 
-#[test]
-fn composed_forward_matches_the_product_of_pair_models() {
-    check_composed_forward_matches_the_product_of_pair_models(compose_on_cubecl);
-}
-
 pub(super) fn check_composed_past_neighbour_is_the_inverse_product(runner: ComposeRunner) {
     let pairs = window_pairs();
     let models = ring_words(&pairs);
@@ -208,11 +165,6 @@ pub(super) fn check_composed_past_neighbour_is_the_inverse_product(runner: Compo
     assert_affine_close(predictions[0], two_steps, "-2");
 }
 
-#[test]
-fn composed_past_neighbour_is_the_inverse_product() {
-    check_composed_past_neighbour_is_the_inverse_product(compose_on_cubecl);
-}
-
 pub(super) fn check_no_pair_gaps_compose_to_identity(runner: ComposeRunner) {
     let pairs = window_pairs();
     let models = ring_words(&pairs);
@@ -224,11 +176,6 @@ pub(super) fn check_no_pair_gaps_compose_to_identity(runner: ComposeRunner) {
     }
 }
 
-#[test]
-fn no_pair_gaps_compose_to_identity() {
-    check_no_pair_gaps_compose_to_identity(compose_on_cubecl);
-}
-
 pub(super) fn check_invalid_models_compose_to_identity(runner: ComposeRunner) {
     let pairs = window_pairs().map(|(frame, model, _)| (frame, model, false));
     let models = ring_words(&pairs);
@@ -238,11 +185,6 @@ pub(super) fn check_invalid_models_compose_to_identity(runner: ComposeRunner) {
         let label = format!("neighbour {neighbour}");
         assert_affine_close(prediction, IDENTITY, &label);
     }
-}
-
-#[test]
-fn invalid_models_compose_to_identity() {
-    check_invalid_models_compose_to_identity(compose_on_cubecl);
 }
 
 #[test]
@@ -308,9 +250,4 @@ pub(super) fn check_an_off_centre_window_composes_its_past_neighbours(runner: Co
 
     assert_affine_close(three_back, three_back_expected, "-3");
     assert_affine_close(one_ahead, one_ahead_expected, "+1");
-}
-
-#[test]
-fn an_off_centre_window_composes_its_past_neighbours() {
-    check_an_off_centre_window_composes_its_past_neighbours(compose_on_cubecl);
 }

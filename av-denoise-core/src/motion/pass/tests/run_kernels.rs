@@ -1,24 +1,10 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain};
-use super::levels::{gpu_guide, read_f32, read_i32, upload};
 use super::reference::{Plane, VectorField, host_unrelated_energy};
 use super::run_reference::{HostCuts, HostSteps, host_cut_flags, host_extrapolated_seeds};
+use crate::motion::pass::constants::UNRELATED_PART;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{
-    CUT_UNITS,
-    POOLED_WORDS,
-    SEED_UNITS,
-    UNRELATED_PART,
-    pass_cut_flags,
-    pass_extrapolate_seeds,
-    pass_pool_quick,
-};
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{lag_slice, window_lags};
-use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
-use crate::testing::test_client;
 
 /// The stats stride of the cut tests, wider than the pair stats so a wrong stride shows.
 pub(super) const STEP_STATS_STRIDE: u32 = 8;
@@ -53,68 +39,12 @@ pub(super) fn varied_field(grid: &PassGrid, seed: i32) -> VectorField {
     }
 }
 
-fn upload_field(client: &Client, field: &VectorField) -> Handle {
-    let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
-    let bytes = i32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
-
 /// Extrapolates level 1's seeds of a `width` by `height` frame on the GPU, from the fine field
 /// `previous` and, when given, `before`.
 pub(super) type SeedRunner = fn(&VectorField, Option<&VectorField>, u32, u32) -> VectorField;
 
 /// Writes one lag's stats words over `own` with the window's `pooled` quick stats on the GPU.
 pub(super) type PoolRunner = fn(&[f32], &[f32]) -> Vec<f32>;
-
-pub(super) fn gpu_seeds(
-    client: &Client,
-    previous: &VectorField,
-    before: Option<&VectorField>,
-    width: u32,
-    height: u32,
-) -> VectorField {
-    let level = &LEVELS[0];
-    let grid = PassGrid::for_level(width, height, level);
-    let fine_grid = PassGrid::for_level(width, height, &FINE);
-    let blocks = grid.blocks() as u32;
-    let fine_len = (fine_grid.blocks() * 2) as usize;
-    let previous_handle = upload_field(client, previous);
-    let has_before = before.is_some();
-    let before_handle = match before {
-        Some(field) => upload_field(client, field),
-        None => previous_handle.clone(),
-    };
-    let seeds = client.empty(blocks as usize * 2 * size_of::<i32>());
-    let cube_count = CubeCount::new_1d(blocks.div_ceil(SEED_UNITS));
-    let dim = CubeDim::new_1d(SEED_UNITS);
-
-    unsafe {
-        let previous_arg = BufferArg::from_raw_parts(previous_handle, fine_len);
-        let before_arg = BufferArg::from_raw_parts(before_handle, fine_len);
-        let seeds_arg = BufferArg::from_raw_parts(seeds.clone(), (blocks * 2) as usize);
-
-        pass_extrapolate_seeds::launch_unchecked(
-            client,
-            cube_count,
-            dim,
-            previous_arg,
-            before_arg,
-            seeds_arg,
-            grid.blocks_x,
-            grid.blocks_y,
-            fine_grid.blocks_x,
-            fine_grid.blocks_y,
-            level.step,
-            FINE.step,
-            has_before,
-        );
-    }
-
-    let words = read_i32(client, &seeds);
-
-    VectorField::from_words(grid.blocks_x, grid.blocks_y, &words)
-}
 
 pub(super) fn check_extrapolated_seeds_match_host(run: SeedRunner) {
     let (width, height) = (200, 136);
@@ -131,22 +61,6 @@ pub(super) fn check_extrapolated_seeds_match_host(run: SeedRunner) {
         let negative = gpu.vectors.iter().flatten().any(|word| *word < 0);
         assert!(negative, "has_before {has_before}: no seed runs negative");
     }
-}
-
-fn seeds_on_cubecl(
-    previous: &VectorField,
-    before: Option<&VectorField>,
-    width: u32,
-    height: u32,
-) -> VectorField {
-    let client = test_client();
-
-    gpu_seeds(&client, previous, before, width, height)
-}
-
-#[test]
-fn extrapolated_seeds_match_host() {
-    check_extrapolated_seeds_match_host(seeds_on_cubecl);
 }
 
 /// A synthetic window for the cut kernel, each pair's quick `(v, area)`, level-1 costs, level-1
@@ -305,72 +219,6 @@ pub(super) fn slice_cut_words(ring: &[u32], span: u32) -> Vec<u32> {
     (0..span)
         .map(|slice| ring[(slice * RING_STATS_STRIDE + CUT_WORD) as usize])
         .collect()
-}
-
-pub(super) fn gpu_cut_flags(client: &Client, case: &CutCase, params: &PassParams) -> GpuCuts {
-    let words = case.words();
-    let steps = words.steps;
-    let span = words.span;
-
-    let step_stats = upload(client, &words.stats);
-    let step_costs = upload(client, &words.costs);
-    let step_unrelated = upload(client, &words.unrelated);
-    let step_parts = upload(client, &words.parts);
-    let ring_bytes = u32::as_bytes(&words.ring);
-    let ring_stats = client.create_from_slice(ring_bytes);
-    let pooled_words = vec![f32::NAN; POOLED_WORDS as usize];
-    let pooled = upload(client, &pooled_words);
-    let level = &LEVELS[0];
-    let block_pixels = level.block * level.block;
-
-    unsafe {
-        let step_stats_arg = BufferArg::from_raw_parts(step_stats, words.stats.len());
-        let step_costs_arg = BufferArg::from_raw_parts(step_costs, words.costs.len());
-        let step_unrelated_arg = BufferArg::from_raw_parts(step_unrelated, words.unrelated.len());
-        let step_parts_arg = BufferArg::from_raw_parts(step_parts, words.parts.len());
-        let ring_stats_arg = BufferArg::from_raw_parts(ring_stats.clone(), words.ring.len());
-        let pooled_arg = BufferArg::from_raw_parts(pooled.clone(), POOLED_WORDS as usize);
-
-        pass_cut_flags::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(CUT_UNITS),
-            step_stats_arg,
-            step_costs_arg,
-            step_unrelated_arg,
-            step_parts_arg,
-            ring_stats_arg,
-            pooled_arg,
-            steps,
-            case.first_slot,
-            words.slots,
-            STEP_STATS_STRIDE,
-            words.cost_stride,
-            words.blocks,
-            case.centre_index,
-            steps + 1,
-            span,
-            RING_STATS_STRIDE,
-            params.cut_share,
-            params.cut_factor,
-            params.cut_mismatch,
-            params.cut_part_factor,
-            block_pixels,
-        );
-    }
-
-    let ring_bytes = client.read_one(ring_stats).expect("readback failed");
-    let ring_values = u32::from_bytes(&ring_bytes);
-    let slices = slice_cut_words(ring_values, span);
-    let pooled = read_f32(client, &pooled);
-
-    GpuCuts { slices, pooled }
-}
-
-fn cut_flags_on_cubecl(case: &CutCase, params: &PassParams) -> GpuCuts {
-    let client = test_client();
-
-    gpu_cut_flags(&client, case, params)
 }
 
 /// The cut word each of `span` ring slices holds, from the cuts of the window's `lags`.
@@ -622,11 +470,6 @@ pub(super) fn check_cut_flags_match_host(run: CutRunner) {
 }
 
 #[test]
-fn cut_flags_match_host() {
-    check_cut_flags_match_host(cut_flags_on_cubecl);
-}
-
-#[test]
 fn cut_cases_read_as_intended() {
     let params = PassParams::default();
     let expected: [(&[u32], bool); 10] = [
@@ -650,26 +493,6 @@ fn cut_cases_read_as_intended() {
     }
 }
 
-fn pool_quick_gpu(client: &Client, own: &[f32], pooled: &[f32]) -> Vec<f32> {
-    let stats = upload(client, own);
-    let pooled = upload(client, pooled);
-
-    unsafe {
-        let pooled_arg = BufferArg::from_raw_parts(pooled, POOLED_WORDS as usize);
-        let stats_arg = BufferArg::from_raw_parts(stats.clone(), own.len());
-
-        pass_pool_quick::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(1),
-            pooled_arg,
-            stats_arg,
-        );
-    }
-
-    read_f32(client, &stats)
-}
-
 pub(super) fn check_unpooled_lags_keep_their_own_quick_stats(run: PoolRunner) {
     let own = [3e-5f32, 4.5, 2e-5, 3.0, 0.0];
     let nothing_pooled = [1e-4f32, 2.0, 0.0];
@@ -688,22 +511,6 @@ pub(super) fn check_pooled_lags_take_the_pooled_quick_stats(run: PoolRunner) {
     assert_eq!(words, [1e-4f32, 2.0, 2e-5, 3.0, 0.0]);
 }
 
-fn pool_quick_on_cubecl(own: &[f32], pooled: &[f32]) -> Vec<f32> {
-    let client = test_client();
-
-    pool_quick_gpu(&client, own, pooled)
-}
-
-#[test]
-fn unpooled_lags_keep_their_own_quick_stats() {
-    check_unpooled_lags_keep_their_own_quick_stats(pool_quick_on_cubecl);
-}
-
-#[test]
-fn pooled_lags_take_the_pooled_quick_stats() {
-    check_pooled_lags_take_the_pooled_quick_stats(pool_quick_on_cubecl);
-}
-
 /// A frame pair's level-1 guides and the unrelated energies of one field over them.
 pub(super) struct UnrelatedRun {
     /// The centre frame's level-1 guide.
@@ -719,41 +526,6 @@ pub(super) struct UnrelatedRun {
 /// Builds the level-1 guides of a frame pair on the GPU and measures the unrelated energy of a
 /// level-1 field over them.
 pub(super) type UnrelatedRunner = fn(&Plane, &Plane, &VectorField) -> UnrelatedRun;
-
-fn unrelated_on_cubecl(centre_frame: &Plane, neighbour_frame: &Plane, field: &VectorField) -> UnrelatedRun {
-    let client = test_client();
-    let width = centre_frame.width;
-    let height = centre_frame.height;
-    let level = &LEVELS[0];
-    let centre_plane = upload(&client, &centre_frame.samples);
-    let neighbour_plane = upload(&client, &neighbour_frame.samples);
-    let (centre, centre_guide) = gpu_guide(&client, &centre_plane, width, height, level);
-    let (neighbour, neighbour_guide) = gpu_guide(&client, &neighbour_plane, width, height, level);
-
-    let grid = PassGrid::for_level(width, height, level);
-    let vectors = upload_field(&client, field);
-    let energies = client.empty(grid.blocks() as usize * size_of::<f32>());
-    let part_energies = client.empty(grid.blocks() as usize * size_of::<f32>());
-    let inputs = UnrelatedInputs {
-        vectors: &vectors,
-        centre: &centre,
-        neighbour: &neighbour,
-        width,
-        height,
-    };
-    let outputs = UnrelatedOutputs {
-        energies: &energies,
-        part_energies: &part_energies,
-    };
-    run_unrelated_energy(&client, &inputs, level, &outputs);
-
-    UnrelatedRun {
-        centre: centre_guide,
-        neighbour: neighbour_guide,
-        energies: read_f32(&client, &energies),
-        part_energies: read_f32(&client, &part_energies),
-    }
-}
 
 pub(super) fn check_unrelated_energy_matches_host(runner: UnrelatedRunner) {
     let (width, height) = (200, 136);
@@ -775,11 +547,6 @@ pub(super) fn check_unrelated_energy_matches_host(runner: UnrelatedRunner) {
     let host = host_unrelated_energy(&run.centre, &run.neighbour, &field, level);
     assert_close(&run.energies, &host.energies, "energy");
     assert_close(&run.part_energies, &host.part_energies, "part energy");
-}
-
-#[test]
-fn unrelated_energy_matches_host() {
-    check_unrelated_energy_matches_host(unrelated_on_cubecl);
 }
 
 fn assert_close(gpu: &[f32], host: &[f32], what: &str) {

@@ -1,11 +1,9 @@
-use cubecl::prelude::*;
-
 use crate::engine::align::StorageAlign;
-use crate::motion::global::{FitField, FitScratch, MAX_ROLL_TAN, MODEL_WORDS, ModelRing, run_model_fit};
-use crate::motion::{MatchTargets, MotionCtx, run_block_search};
-use crate::tune::gpu::{read_f32, zeroed_words};
-use crate::tune::tests::fixtures::{hashed_unit, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::motion::MotionCtx;
+use crate::motion::global::{MAX_ROLL_TAN, MODEL_WORDS};
+use crate::motion::gpu::block_match::{GpuMatchTargets, run_block_search};
+use crate::testing::test_gpu_client;
+use crate::tune::tests::fixtures::hashed_unit;
 
 pub(super) const WIDTH: u32 = 960;
 pub(super) const HEIGHT: u32 = 540;
@@ -313,46 +311,6 @@ fn collect_stats(ctx: &MotionCtx, stats: impl Fn(usize) -> BlockStats) -> Vec<Bl
     (0..blocks).map(stats).collect()
 }
 
-/// Fits `case` on CubeCL.
-fn fit_on_cubecl(case: &FitCase) -> Fitted {
-    let client = test_client();
-    let align = StorageAlign::from_client(&client);
-    let ctx = fit_grid(case.width, case.height, align);
-    let pair_values = pair_words(&ctx, case.field, case.other);
-    let pair_bytes = i32::as_bytes(&pair_values);
-    let pairs = client.create_from_slice(pair_bytes);
-    let sad_values = stats_words(&ctx, case.stats);
-    let sad = upload(&client, &sad_values);
-    let ring_values = ring_words(case.prior);
-    let handle = upload(&client, &ring_values);
-    let ring = ModelRing {
-        handle,
-        depth: RING_DEPTH,
-    };
-    let blocks = ctx.blocks_x * ctx.blocks_y;
-    let scratch = FitScratch::new(&client, blocks);
-    let prior_slot = case.prior.map(|_| PRIOR_SLOT);
-    let field = FitField {
-        field: &pairs,
-        sad: &sad,
-    };
-
-    run_model_fit(
-        &client,
-        &ctx,
-        case.width,
-        case.height,
-        field,
-        &scratch,
-        prior_slot,
-        &ring,
-        FIT_SLOT,
-    );
-
-    let words = read_f32(&client, ring.handle(), ring.words()).unwrap();
-    Fitted::from_ring(&words)
-}
-
 /// Fits an older-to-newer field whose blocks carry `stats(block)`, with a random field in the other
 /// direction.
 fn fit_forward_with_stats(
@@ -425,11 +383,6 @@ pub(super) fn check_recovers_a_known_roll_zoom_and_shift(runner: FitRunner) {
     fitted.assert_matches(camera);
 }
 
-#[test]
-fn recovers_a_known_roll_zoom_and_shift() {
-    check_recovers_a_known_roll_zoom_and_shift(fit_on_cubecl);
-}
-
 pub(super) fn check_rejects_an_independently_moving_block_group(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(1.5, 1.0, 5.0, 2.0);
@@ -438,11 +391,6 @@ pub(super) fn check_rejects_an_independently_moving_block_group(runner: FitRunne
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_matches(camera);
-}
-
-#[test]
-fn rejects_an_independently_moving_block_group() {
-    check_rejects_an_independently_moving_block_group(fit_on_cubecl);
 }
 
 pub(super) fn check_a_uniform_zero_field_fits_identity(runner: FitRunner) {
@@ -454,11 +402,6 @@ pub(super) fn check_a_uniform_zero_field_fits_identity(runner: FitRunner) {
     fitted.assert_identity_fallback();
 }
 
-#[test]
-fn a_uniform_zero_field_fits_identity() {
-    check_a_uniform_zero_field_fits_identity(fit_on_cubecl);
-}
-
 pub(super) fn check_a_nonsense_field_falls_back_to_identity(runner: FitRunner) {
     let ctx = check_grid();
     let field = random_field(&ctx, 5);
@@ -466,11 +409,6 @@ pub(super) fn check_a_nonsense_field_falls_back_to_identity(runner: FitRunner) {
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_identity_fallback();
-}
-
-#[test]
-fn a_nonsense_field_falls_back_to_identity() {
-    check_a_nonsense_field_falls_back_to_identity(fit_on_cubecl);
 }
 
 /// A camera pan with still rows covering the top and bottom `band_rows` block rows.
@@ -497,11 +435,6 @@ pub(super) fn check_a_static_border_band_does_not_anchor_the_fit(runner: FitRunn
     fitted.assert_matches(camera);
 }
 
-#[test]
-fn a_static_border_band_does_not_anchor_the_fit() {
-    check_a_static_border_band_does_not_anchor_the_fit(fit_on_cubecl);
-}
-
 pub(super) fn check_accepts_a_roll_inside_15_degrees(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(14.0, 1.0, 0.0, 0.0);
@@ -512,11 +445,6 @@ pub(super) fn check_accepts_a_roll_inside_15_degrees(runner: FitRunner) {
     fitted.assert_matches(camera);
 }
 
-#[test]
-fn accepts_a_roll_inside_15_degrees() {
-    check_accepts_a_roll_inside_15_degrees(fit_on_cubecl);
-}
-
 pub(super) fn check_fails_plausibility_beyond_15_degrees(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(20.0, 1.0, 0.0, 0.0);
@@ -525,11 +453,6 @@ pub(super) fn check_fails_plausibility_beyond_15_degrees(runner: FitRunner) {
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_identity_fallback();
-}
-
-#[test]
-fn fails_plausibility_beyond_15_degrees() {
-    check_fails_plausibility_beyond_15_degrees(fit_on_cubecl);
 }
 
 /// A still field with a centred group of blocks moving `(6, -2)` over about `share` of the frame.
@@ -566,11 +489,6 @@ pub(super) fn check_a_moving_subject_on_a_still_camera_falls_back_to_identity(ru
     }
 }
 
-#[test]
-fn a_moving_subject_on_a_still_camera_falls_back_to_identity() {
-    check_a_moving_subject_on_a_still_camera_falls_back_to_identity(fit_on_cubecl);
-}
-
 pub(super) fn check_a_moving_layer_under_a_still_top_falls_back_to_identity(runner: FitRunner) {
     let ctx = check_grid();
 
@@ -591,11 +509,6 @@ pub(super) fn check_a_moving_layer_under_a_still_top_falls_back_to_identity(runn
     }
 }
 
-#[test]
-fn a_moving_layer_under_a_still_top_falls_back_to_identity() {
-    check_a_moving_layer_under_a_still_top_falls_back_to_identity(fit_on_cubecl);
-}
-
 pub(super) fn check_a_moving_strip_down_one_side_falls_back_to_identity(runner: FitRunner) {
     let ctx = check_grid();
     let strip_cols = (ctx.blocks_x as f64 * 0.3).round() as u32;
@@ -611,11 +524,6 @@ pub(super) fn check_a_moving_strip_down_one_side_falls_back_to_identity(runner: 
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_identity_fallback();
-}
-
-#[test]
-fn a_moving_strip_down_one_side_falls_back_to_identity() {
-    check_a_moving_strip_down_one_side_falls_back_to_identity(fit_on_cubecl);
 }
 
 /// A camera pan with still columns covering the left and right 12% of the block columns.
@@ -640,11 +548,6 @@ pub(super) fn check_a_pillarboxed_pan_is_recovered(runner: FitRunner) {
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_matches(camera);
-}
-
-#[test]
-fn a_pillarboxed_pan_is_recovered() {
-    check_a_pillarboxed_pan_is_recovered(fit_on_cubecl);
 }
 
 /// A still field with a layer moving across the middle third of the block rows.
@@ -692,11 +595,6 @@ pub(super) fn check_still_dark_bands_with_detail_are_not_bars(runner: FitRunner)
     detailed_bands.assert_identity_fallback();
 }
 
-#[test]
-fn still_dark_bands_with_detail_are_not_bars() {
-    check_still_dark_bands_with_detail_are_not_bars(fit_on_cubecl);
-}
-
 pub(super) fn check_only_dark_flat_bands_are_bars(runner: FitRunner) {
     let ctx = check_grid();
     let (field, in_layer) = layer_between_bands(&ctx);
@@ -718,11 +616,6 @@ pub(super) fn check_only_dark_flat_bands_are_bars(runner: FitRunner) {
     );
 }
 
-#[test]
-fn only_dark_flat_bands_are_bars() {
-    check_only_dark_flat_bands_are_bars(fit_on_cubecl);
-}
-
 pub(super) fn check_fails_plausibility_beyond_15_percent_zoom(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(0.0, 1.2, 0.0, 0.0);
@@ -733,11 +626,6 @@ pub(super) fn check_fails_plausibility_beyond_15_percent_zoom(runner: FitRunner)
     fitted.assert_identity_fallback();
 }
 
-#[test]
-fn fails_plausibility_beyond_15_percent_zoom() {
-    check_fails_plausibility_beyond_15_percent_zoom(fit_on_cubecl);
-}
-
 pub(super) fn check_fails_plausibility_beyond_400_px_at_a_corner(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(0.0, 1.0, 410.0, 0.0);
@@ -746,11 +634,6 @@ pub(super) fn check_fails_plausibility_beyond_400_px_at_a_corner(runner: FitRunn
     let fitted = fit_forward(runner, &ctx, &field);
 
     fitted.assert_identity_fallback();
-}
-
-#[test]
-fn fails_plausibility_beyond_400_px_at_a_corner() {
-    check_fails_plausibility_beyond_400_px_at_a_corner(fit_on_cubecl);
 }
 
 pub(super) fn check_weights_survive_high_grain(runner: FitRunner) {
@@ -788,11 +671,6 @@ pub(super) fn check_weights_survive_high_grain(runner: FitRunner) {
     fitted.assert_matches(camera);
 }
 
-#[test]
-fn weights_survive_high_grain() {
-    check_weights_survive_high_grain(fit_on_cubecl);
-}
-
 pub(super) fn check_a_stale_prior_does_not_bias_the_fit(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(-1.0, 1.0, -3.0, 2.0);
@@ -803,11 +681,6 @@ pub(super) fn check_a_stale_prior_does_not_bias_the_fit(runner: FitRunner) {
     let fitted = fit_flat_pairs(runner, &ctx, &field, &other, Some(stale));
 
     fitted.assert_matches(camera);
-}
-
-#[test]
-fn a_stale_prior_does_not_bias_the_fit() {
-    check_a_stale_prior_does_not_bias_the_fit(fit_on_cubecl);
 }
 
 pub(super) fn check_a_valid_prior_holds_the_fit_on_the_camera(runner: FitRunner) {
@@ -835,11 +708,6 @@ pub(super) fn check_a_valid_prior_holds_the_fit_on_the_camera(runner: FitRunner)
     with_prior.assert_matches(camera);
 }
 
-#[test]
-fn a_valid_prior_holds_the_fit_on_the_camera() {
-    check_a_valid_prior_holds_the_fit_on_the_camera(fit_on_cubecl);
-}
-
 pub(super) fn check_the_fit_is_bit_identical_across_runs(runner: FitRunner) {
     let ctx = check_grid();
     let camera = Similarity::about_centre(1.5, 1.0, 5.0, 2.0);
@@ -851,11 +719,6 @@ pub(super) fn check_the_fit_is_bit_identical_across_runs(runner: FitRunner) {
     let first_bits = [first.a, first.b, first.tx, first.ty, first.valid].map(f32::to_bits);
     let second_bits = [second.a, second.b, second.tx, second.ty, second.valid].map(f32::to_bits);
     assert_eq!(first_bits, second_bits);
-}
-
-#[test]
-fn the_fit_is_bit_identical_across_runs() {
-    check_the_fit_is_bit_identical_across_runs(fit_on_cubecl);
 }
 
 /// A smooth texture with no repeat inside the search window.
@@ -897,11 +760,11 @@ pub(super) struct MatchedPair {
     pub stats: Vec<BlockStats>,
 }
 
-/// Block-matches two frames [block_matched_camera] apart on CubeCL and reads back what the fit reads.
+/// Block-matches two frames [block_matched_camera] apart on rust-gpu and reads back what the fit reads.
 pub(super) fn block_matched_pair() -> MatchedPair {
-    let client = test_client();
-    let align = StorageAlign::from_client(&client);
-    let ctx = MotionCtx::new(FIT_BLKSIZE, FIT_STEP, 8, 1, WIDTH, HEIGHT, align);
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let ctx = MotionCtx::new(FIT_BLKSIZE, FIT_STEP, 4, 1, WIDTH, HEIGHT, align);
     let identity = Similarity::about_centre(0.0, 1.0, 0.0, 0.0);
     let camera = block_matched_camera();
     let older = render_frame(identity);
@@ -909,18 +772,17 @@ pub(super) fn block_matched_pair() -> MatchedPair {
 
     let mut frames = older;
     frames.extend_from_slice(&newer);
-    let pyramid = upload(&client, &frames);
-    let neighbour_table = [1u32];
-    let neighbour_bytes = u32::as_bytes(&neighbour_table);
-    let neighbour_slots = client.create_from_slice(neighbour_bytes);
+    let pyramid = client.upload_read_only(&frames).expect("upload pyramid");
+    let neighbour_slots = client.upload_read_only(&[1u32]).expect("upload neighbour slots");
     let pair_len = 2 * ctx.pair_direction_stride() as usize;
-    let pairs = zeroed_words(&client, pair_len);
+    let zero_pairs = vec![0i32; pair_len];
+    let pairs = client.upload(&zero_pairs).expect("upload pair field");
     // The match writes both SADs. The mean sample stays bright, so no block can form a bar.
     let detailed = collect_stats(&ctx, |_| DETAILED);
     let sad_values = stats_words(&ctx, &detailed);
-    let sad = upload(&client, &sad_values);
+    let sad = client.upload(&sad_values).expect("upload SADs");
 
-    let targets = MatchTargets {
+    let targets = GpuMatchTargets {
         pyramid: &pyramid,
         frame_count: 2,
         centre_slot: 0,
@@ -931,12 +793,11 @@ pub(super) fn block_matched_pair() -> MatchedPair {
         predictions: None,
         sad: Some(&sad),
     };
-    run_block_search(&client, &ctx, WIDTH, HEIGHT, &targets);
+    run_block_search(&client, &ctx, WIDTH, HEIGHT, &targets).expect("block search runs");
 
-    let pair_bytes = client.read_one(pairs).expect("the pair field reads back");
-    let pair_values = i32::from_bytes(&pair_bytes);
-    let sad_values = read_f32(&client, &sad, sad_values.len()).expect("the SADs read back");
-    unpack_pair(&ctx, pair_values, &sad_values)
+    let pair_values: Vec<i32> = client.read(&pairs).expect("the pair field reads back");
+    let sad_values: Vec<f32> = client.read(&sad).expect("the SADs read back");
+    unpack_pair(&ctx, &pair_values, &sad_values)
 }
 
 /// The per-block field, other field and stats of a pair slot and a SAD buffer laid out on `ctx`.
@@ -980,13 +841,6 @@ pub(super) fn check_a_block_matched_roll_and_shift_follows_the_field_sign(
 
     let camera = block_matched_camera();
     fitted.assert_matches(camera);
-}
-
-#[test]
-fn a_block_matched_roll_and_shift_follows_the_field_sign() {
-    let pair = block_matched_pair();
-
-    check_a_block_matched_roll_and_shift_follows_the_field_sign(fit_on_cubecl, &pair);
 }
 
 #[test]
