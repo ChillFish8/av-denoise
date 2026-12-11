@@ -5,6 +5,7 @@ mod clear;
 mod edges;
 mod engine;
 mod global_motion;
+mod gpu;
 mod grouping;
 mod luma_motion;
 mod noise_map;

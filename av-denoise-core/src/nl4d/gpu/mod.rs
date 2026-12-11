@@ -1,4 +1,6 @@
 pub(crate) mod grain;
+#[cfg(test)]
+pub(crate) mod pass;
 pub(crate) mod persistence;
 
 use crate::gpu::{GpuError, KernelEntry};

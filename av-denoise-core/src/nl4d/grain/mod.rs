@@ -19,8 +19,12 @@ mod tests;
 
 pub use self::chunk::{GrainChunk, GrainChunks};
 pub(crate) use self::export::{GrainExport, GrainGeometry, GrainParts};
+#[cfg(test)]
+pub(crate) use self::fit::bucket_edges;
 pub use self::modes::{GrainMode, GrainRun, StaticGrain};
 pub(crate) use self::persistence::MeasuredPlanes;
+#[cfg(test)]
+pub(crate) use self::persistence::{pattern_words, persistence_history_len, persistence_partials_len};
 pub use self::report::{FrameGrain, frame_rows};
 pub use self::segment::SceneGrain;
 pub(crate) use self::snapshot::PassSources;
