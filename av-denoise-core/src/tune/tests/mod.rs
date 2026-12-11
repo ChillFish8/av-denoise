@@ -20,6 +20,12 @@ mod gpu;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu_harness;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_ledger;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_precompile;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_selector;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu_sites;
 mod group;
 mod helpers;

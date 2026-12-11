@@ -34,7 +34,13 @@ mod fidelity;
 mod frame;
 pub(crate) mod gpu;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_ledger;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu_precompile;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu_sampler;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_selector;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu_site;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -115,7 +121,13 @@ pub use self::fidelity::{
 };
 pub use self::frame::TuningFrame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_ledger::GpuTuneLedger;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_precompile::GpuPrecompile;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::gpu_sampler::TimestampSampler;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_selector::{GpuEngineKernels, GpuKernelSelector};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::gpu_site::{GpuVariantSite, compare_gpu_outputs, gpu_legal_candidates, tune_gpu_site};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

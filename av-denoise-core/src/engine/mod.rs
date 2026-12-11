@@ -2,6 +2,8 @@ pub(crate) mod align;
 mod frame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod gpu_io;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu_timing;
 mod io;
 pub(crate) mod kernels;
 mod passthrough;
