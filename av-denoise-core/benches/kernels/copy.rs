@@ -1,4 +1,4 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
 
 use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 

@@ -33,13 +33,13 @@ impl HistoryWords {
     }
 }
 
-/// The rust-gpu history and fold buffers for benchmarking window folds.
-pub struct GpuWindowFold {
+/// History and fold buffers for benchmarking window folds.
+pub struct WindowFold {
     history: ReadingHistory,
     fold: NoiseFold,
 }
 
-impl GpuWindowFold {
+impl WindowFold {
     pub fn new(
         client: &GpuClient,
         width: u32,

@@ -106,7 +106,7 @@ build-static features=static_features:
     cargo build --release -p av-denoise --features {{features}},static-bestsource
 
 # The backend comes first and defaults to vulkan, so `just bench -- --device discrete:1` and
-# `just bench metal --bench gpu_kernels` both work.
+# `just bench metal --bench kernels` both work.
 #
 # Runs the core benches on one backend.
 bench backend="vulkan" *ARGS:

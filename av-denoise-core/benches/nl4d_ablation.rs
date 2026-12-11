@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count};
 use av_denoise_core::bench_api::collab::{
+    CollabAccumulators,
+    CollabFrame,
+    CollabFusedLaunch,
     CollabVariant,
     cross_frame_accum_scale,
     dct_noise_profile,
@@ -15,9 +18,8 @@ use av_denoise_core::bench_api::collab::{
     kaiser_window,
     weight_scale,
 };
-use av_denoise_core::bench_api::collab_gpu::{CollabAccumulators, CollabFrame, CollabFusedLaunch};
-use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
+use av_denoise_core::bench_api::io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::{DerivedValues, Device, NOISE_CHANNELS};
 use clap::Parser;
 

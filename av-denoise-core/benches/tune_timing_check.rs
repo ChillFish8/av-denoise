@@ -9,9 +9,9 @@ use av_denoise_core::bench_api::collab::{
     kaiser_window,
     weight_scale,
 };
-use av_denoise_core::bench_api::gpu_io::{GpuClient, WORD_BYTES};
 use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
-use av_denoise_core::bench_api::nlmeans_gpu::{AccumBuffers, NlmGeometry, WindowRadii};
+use av_denoise_core::bench_api::io::{GpuClient, WORD_BYTES};
+use av_denoise_core::bench_api::nlmeans::{AccumBuffers, NlmGeometry, WindowRadii};
 use av_denoise_core::bench_api::tune_sites::{
     CollabInputs,
     CollabOutputs,
@@ -21,7 +21,7 @@ use av_denoise_core::bench_api::tune_sites::{
     WindowPass,
     WindowSite,
 };
-use av_denoise_core::bench_api::tune_timing::{calibrate, gpu_sampler, rewarm, sync};
+use av_denoise_core::bench_api::tune_timing::{calibrate, rewarm, sampler, sync};
 use av_denoise_core::bench_api::{DERIVED_H2_INV_NORM, DerivedValues, Device, NOISE_CHANNELS, NlmParams};
 use av_denoise_core::tune::{
     DeviceIdentity,
@@ -297,7 +297,7 @@ fn rank_with_tuner<S: VariantSite>(site: &S, allowed: &[S::Candidate], outputs: 
     let launches = calibrate(site, outputs).expect("calibration failed");
     println!("  tuner sample: {launches} launches");
 
-    let mut sampler = gpu_sampler(site, allowed, outputs, launches);
+    let mut sampler = sampler(site, allowed, outputs, launches);
     let mut samples: Vec<Samples> = vec![Samples::default(); allowed.len()];
 
     loop {

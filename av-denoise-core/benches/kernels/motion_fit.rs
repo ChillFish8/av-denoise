@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
-use av_denoise_core::bench_api::motion_fit::{ComposeRow, FitRow, GpuComposeFixture, GpuFitFixture};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::motion_fit::{ComposeFixture, ComposeRow, FitFixture, FitRow};
 
 use super::measure_or_report;
 
@@ -18,7 +18,7 @@ pub fn run_all(gpu: &GpuClient) {
 }
 
 fn fit_launch(gpu: &GpuClient, row: FitRow) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let fixture = GpuFitFixture::new(gpu)?;
+    let fixture = FitFixture::new(gpu)?;
 
     let launch = move |gpu: &GpuClient| fixture.run(gpu, row);
 
@@ -29,7 +29,7 @@ fn compose_launch(
     gpu: &GpuClient,
     row: ComposeRow,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let fixture = GpuComposeFixture::new(gpu, row)?;
+    let fixture = ComposeFixture::new(gpu, row)?;
 
     let launch = move |gpu: &GpuClient| fixture.run(gpu, row);
 

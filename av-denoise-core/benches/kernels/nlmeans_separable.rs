@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::nlmeans_gpu::{
+use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::nlmeans::{
     AccumBuffers,
     NlmGeometry,
     run_horizontal_sum,

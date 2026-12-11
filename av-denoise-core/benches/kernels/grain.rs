@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::nl4d_gpu::{
+use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::nl4d::{
     GrainBenchFields,
     GrainBenchFrame,
     GrainBenchPlane,

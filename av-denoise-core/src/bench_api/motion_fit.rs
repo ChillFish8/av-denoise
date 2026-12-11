@@ -204,8 +204,8 @@ fn prior_ring() -> Vec<f32> {
     words
 }
 
-/// The rust-gpu buffers of one benched fit, with one whole fit already run through them.
-pub struct GpuFitFixture {
+/// Buffers of one benched fit, with one whole fit already run through them.
+pub struct FitFixture {
     ctx: MotionCtx,
     pair: GpuBuffer,
     sad: GpuBuffer,
@@ -213,7 +213,7 @@ pub struct GpuFitFixture {
     ring: GpuBuffer,
 }
 
-impl GpuFitFixture {
+impl FitFixture {
     pub fn new(client: &GpuClient) -> Result<Self, GpuError> {
         let align = StorageAlign::from_gpu_client(client);
         let inputs = FitInputs::new(align);
@@ -343,14 +343,14 @@ fn compose_ring() -> Vec<f32> {
     words
 }
 
-/// The rust-gpu buffers of one benched composition.
-pub struct GpuComposeFixture {
+/// Buffers of one benched composition.
+pub struct ComposeFixture {
     ring: GpuBuffer,
     gaps: GpuBuffer,
     out: GpuBuffer,
 }
 
-impl GpuComposeFixture {
+impl ComposeFixture {
     pub fn new(client: &GpuClient, row: ComposeRow) -> Result<Self, GpuError> {
         let ring_words = compose_ring();
         let gap_table = row.gaps();

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
-use av_denoise_core::bench_api::motion_producer_gpu::BenchProducer;
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::motion_producer::BenchProducer;
 
 use super::{HEIGHT, PAN, WIDTH, grained_plane, measure_or_report};
 

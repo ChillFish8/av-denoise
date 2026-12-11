@@ -1,9 +1,7 @@
-use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
+use av_denoise_core::bench_api::grain_autocov::GrainAutocov;
+use av_denoise_core::bench_api::io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::motion_pass::PAIR_STATS_WORDS;
-use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement};
-use av_denoise_core::bench_api::noise_fold::{GpuWindowFold, HistoryWords};
-use av_denoise_core::bench_api::noise_gpu::{
+use av_denoise_core::bench_api::noise::{
     CELL_FIELDS,
     COEFF_WORDS,
     COLOUR_MEAN_FIELDS,
@@ -32,6 +30,8 @@ use av_denoise_core::bench_api::noise_gpu::{
     zero_stats_slot,
     zero_temporal_stats_on_cut,
 };
+use av_denoise_core::bench_api::noise_colour::{ColourMeasurement, ColourStage};
+use av_denoise_core::bench_api::noise_fold::{HistoryWords, WindowFold};
 use av_denoise_core::bench_api::noise_select::{
     SAMPLE_RUN_ACCEPTED,
     TAG_ACCEPTED,
@@ -40,7 +40,7 @@ use av_denoise_core::bench_api::noise_select::{
     sample_queries,
     sample_tags,
 };
-use av_denoise_core::bench_api::scene_cells::{CellStackData, GpuSceneCells};
+use av_denoise_core::bench_api::scene_cells::{CellStackData, SceneCells};
 use av_denoise_core::bench_api::{BLOCK_X, BLOCK_Y, IMMERKAER_LANES};
 
 use super::{HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
@@ -252,7 +252,7 @@ fn record_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), Gp
 }
 
 fn grain_autocov_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let autocov = GpuGrainAutocov::new(gpu)?;
+    let autocov = GrainAutocov::new(gpu)?;
 
     let launch = move |gpu: &GpuClient| autocov.queue(gpu, 0);
 
@@ -446,7 +446,7 @@ fn colour_launch(
     stage: ColourStage,
     chroma: bool,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let measurement = GpuColourMeasurement::new(gpu, WIDTH, HEIGHT, chroma)?;
+    let measurement = ColourMeasurement::new(gpu, WIDTH, HEIGHT, chroma)?;
 
     let launch = move |gpu: &GpuClient| measurement.queue_stage(gpu, stage);
 
@@ -458,7 +458,7 @@ fn window_fold_launch(
     offset_tables: Option<u32>,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let history = HistoryWords::synthetic();
-    let fold = GpuWindowFold::new(gpu, WIDTH, HEIGHT, 1, offset_tables, &history)?;
+    let fold = WindowFold::new(gpu, WIDTH, HEIGHT, 1, offset_tables, &history)?;
 
     let launch = move |gpu: &GpuClient| fold.queue(gpu);
 
@@ -515,7 +515,7 @@ fn scene_cells_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(
         vectors: vec![0_i32; total_words],
         offsets: vec![0.0_f32; total_words],
     };
-    let cells = GpuSceneCells::new(gpu, &data)?;
+    let cells = SceneCells::new(gpu, &data)?;
 
     let launch = move |gpu: &GpuClient| cells.queue(gpu);
 

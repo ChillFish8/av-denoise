@@ -1,6 +1,6 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::motion::AFFINE_WORDS;
-use av_denoise_core::bench_api::motion_match_gpu::{
+use av_denoise_core::bench_api::motion_match::{
     MatchBuffers,
     MatchEntry,
     MatchGeometry,

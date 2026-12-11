@@ -1,5 +1,5 @@
 use av_denoise_core::SampleFormat;
-use av_denoise_core::bench_api::gpu_io::{self, EgressSource, GpuBuffer, GpuClient, GpuError, IngestTarget};
+use av_denoise_core::bench_api::io::{self, EgressSource, GpuBuffer, GpuClient, GpuError, IngestTarget};
 
 use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
@@ -55,7 +55,7 @@ fn ingest_launch(
             channels,
             bias: BIAS,
         };
-        gpu_io::ingest(gpu, &planes, format, &placeholder, target)
+        io::ingest(gpu, &planes, format, &placeholder, target)
     };
 
     Ok(launch)
@@ -84,7 +84,7 @@ fn egress_launch(
             channels,
             bias: BIAS,
         };
-        gpu_io::egress(gpu, source, &planes, format, &placeholder)
+        io::egress(gpu, source, &planes, format, &placeholder)
     };
 
     Ok(launch)
@@ -99,6 +99,6 @@ fn copy_launch(
     let target = gpu.alloc(source.bytes())?;
     let words = frame_data.len();
 
-    let launch = move |gpu: &GpuClient| gpu_io::copy(gpu, &source, &target, words);
+    let launch = move |gpu: &GpuClient| io::copy(gpu, &source, &target, words);
     Ok(launch)
 }

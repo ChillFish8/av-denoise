@@ -1,6 +1,6 @@
-use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::motion_pass::{LevelSearchData, LevelSearchRow, pass_level_count};
-use av_denoise_core::bench_api::motion_pass_gpu::{BenchLevelSearch, pass_guide, run_downsample};
+use av_denoise_core::bench_api::motion_pass_kernels::{BenchLevelSearch, pass_guide, run_downsample};
 
 use super::{HEIGHT, PAN, WIDTH, grained_plane, measure_or_report};
 

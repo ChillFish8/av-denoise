@@ -1,6 +1,11 @@
 use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count};
 use av_denoise_core::bench_api::collab::{
     Centre,
+    CollabAccumulators,
+    CollabFilterLaunch,
+    CollabFrame,
+    CollabFusedLaunch,
+    CollabSearchLaunch,
     CollabVariant,
     MEMBER_WORDS,
     PATCH_SIZE,
@@ -10,15 +15,8 @@ use av_denoise_core::bench_api::collab::{
     kaiser_window,
     weight_scale,
 };
-use av_denoise_core::bench_api::collab_gpu::{
-    CollabAccumulators,
-    CollabFilterLaunch,
-    CollabFrame,
-    CollabFusedLaunch,
-    CollabSearchLaunch,
-};
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::grain_autocov::{GpuGrainAutocov, decaying_grain_table};
+use av_denoise_core::bench_api::grain_autocov::{GrainAutocov, decaying_grain_table};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::tune_sites::{FilterCandidate, SearchVariant};
 use av_denoise_core::bench_api::{DerivedValues, NOISE_CHANNELS};
 use av_denoise_core::tune::SiteCandidate;
@@ -478,7 +476,7 @@ fn pass_chain_launch(
     gpu: &GpuClient,
     split: bool,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let autocov = GpuGrainAutocov::new(gpu)?;
+    let autocov = GrainAutocov::new(gpu)?;
     let ring_data = synthetic_ring(1);
     let blocks_x = WIDTH.div_ceil(BLK_STEP);
     let blocks_y = HEIGHT.div_ceil(BLK_STEP);

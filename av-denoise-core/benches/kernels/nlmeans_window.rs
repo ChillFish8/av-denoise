@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::nlmeans_gpu::{
+use av_denoise_core::bench_api::io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::nlmeans::{
     AccumBuffers,
     ConfidenceViews,
     NlmGeometry,
@@ -98,7 +98,7 @@ fn pair_launch(
     has_reference: bool,
     with_confidence: bool,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let window = GpuPairWindow::new(gpu, channels, candidate, has_reference, with_confidence)?;
+    let window = PairWindow::new(gpu, channels, candidate, has_reference, with_confidence)?;
 
     let launch = move |gpu: &GpuClient| window.run(gpu);
 
@@ -112,14 +112,14 @@ fn single_launch(
     has_reference: bool,
     radii: WindowRadii,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let window = GpuSingleWindow::new(gpu, channels, candidate, has_reference, radii)?;
+    let window = SingleWindow::new(gpu, channels, candidate, has_reference, radii)?;
 
     let launch = move |gpu: &GpuClient| window.run(gpu);
 
     Ok(launch)
 }
 
-struct GpuSingleWindow {
+struct SingleWindow {
     geometry: NlmGeometry,
     candidate: WindowCandidate,
     radii: WindowRadii,
@@ -130,14 +130,14 @@ struct GpuSingleWindow {
     accum: AccumBuffers,
 }
 
-impl GpuSingleWindow {
+impl SingleWindow {
     fn new(
         gpu: &GpuClient,
         channels: u32,
         candidate: WindowCandidate,
         has_reference: bool,
         radii: WindowRadii,
-    ) -> Result<GpuSingleWindow, GpuError> {
+    ) -> Result<SingleWindow, GpuError> {
         let geometry = NlmGeometry {
             width: WIDTH,
             height: HEIGHT,
@@ -161,7 +161,7 @@ impl GpuSingleWindow {
         let offsets = gpu.upload(&zero_offsets)?;
         let accum = zeroed_accum(gpu, geometry)?;
 
-        Ok(GpuSingleWindow {
+        Ok(SingleWindow {
             geometry,
             candidate,
             radii,
@@ -208,17 +208,17 @@ fn zeroed_accum(gpu: &GpuClient, geometry: NlmGeometry) -> Result<AccumBuffers, 
     })
 }
 
-struct GpuPairWindow {
+struct PairWindow {
     geometry: NlmGeometry,
     candidate: WindowCandidate,
     input: GpuBuffer,
     reference: Option<GpuBuffer>,
     noise: GpuBuffer,
     accum: AccumBuffers,
-    confidence: Option<GpuBenchConfidence>,
+    confidence: Option<BenchConfidence>,
 }
 
-struct GpuBenchConfidence {
+struct BenchConfidence {
     buffer: GpuBuffer,
     block_bytes: u64,
     second_offset: u64,
@@ -226,14 +226,14 @@ struct GpuBenchConfidence {
     blocks_y: u32,
 }
 
-impl GpuPairWindow {
+impl PairWindow {
     fn new(
         gpu: &GpuClient,
         channels: u32,
         candidate: WindowCandidate,
         has_reference: bool,
         with_confidence: bool,
-    ) -> Result<GpuPairWindow, GpuError> {
+    ) -> Result<PairWindow, GpuError> {
         let geometry = NlmGeometry {
             width: WIDTH,
             height: HEIGHT,
@@ -264,7 +264,7 @@ impl GpuPairWindow {
             let slot_words = aligned_slot_words(blocks, alignment) as usize;
             let host = vec![0.8_f32; slot_words * 2];
             let buffer = gpu.upload(&host)?;
-            confidence = Some(GpuBenchConfidence {
+            confidence = Some(BenchConfidence {
                 buffer,
                 block_bytes: u64::from(blocks) * WORD_BYTES,
                 second_offset: slot_words as u64 * WORD_BYTES,
@@ -273,7 +273,7 @@ impl GpuPairWindow {
             });
         }
 
-        Ok(GpuPairWindow {
+        Ok(PairWindow {
             geometry,
             candidate,
             input,

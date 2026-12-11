@@ -1,9 +1,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use av_denoise_core::bench_api::gpu_io::GpuClient;
-use av_denoise_core::bench_api::motion_gpu::BenchPairModelProducer;
-use av_denoise_core::bench_api::motion_pass_run_gpu::BenchPassRun;
+use av_denoise_core::bench_api::io::GpuClient;
+use av_denoise_core::bench_api::motion::BenchPairModelProducer;
+use av_denoise_core::bench_api::motion_pass_run::BenchPassRun;
 use av_denoise_core::bench_api::{ChannelMode, Device, HostIo, NlmDenoiser, NlmParams};
 use av_denoise_core::{HqParams, PrefilterMode, SampleFormat};
 use clap::Parser;

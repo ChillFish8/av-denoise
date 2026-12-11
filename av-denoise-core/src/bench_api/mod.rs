@@ -4,16 +4,16 @@ pub mod grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_fit;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_match_gpu;
+pub mod motion_match;
 pub mod motion_pass;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_pass_gpu;
+pub mod motion_pass_kernels;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_pass_run_gpu;
+pub mod motion_pass_run;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_producer_gpu;
+pub mod motion_producer;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod nl4d_gpu;
+pub mod nl4d;
 pub mod noise_colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod noise_fold;
@@ -26,6 +26,8 @@ pub mod scene_cells;
 mod tests;
 
 pub mod collab {
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
     pub use crate::collab::constants::{
         Centre,
         CollabVariant,
@@ -35,25 +37,23 @@ pub mod collab {
         kaiser_window,
         weight_scale,
     };
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::collab::filter::CollabFilterLaunch;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::collab::fused::CollabFusedLaunch;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::collab::search::CollabSearchLaunch;
     pub use crate::collab::{PATCH_SIZE, geometry, grid_frames};
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod collab_gpu {
-    pub use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
-    pub use crate::collab::filter::CollabFilterLaunch;
-    pub use crate::collab::fused::CollabFusedLaunch;
-    pub use crate::collab::search::CollabSearchLaunch;
-}
-
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod gpu_io {
+pub mod io {
     pub use crate::engine::io::*;
     pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions, WORD_BYTES};
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod noise_gpu {
+pub mod noise {
     use crate::engine::align::StorageAlign;
     pub use crate::gpu::BufferRange;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
@@ -107,18 +107,52 @@ pub mod noise_gpu {
     }
 }
 
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_gpu {
+pub mod motion {
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::engine::SampleFormat;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::engine::align::StorageAlign;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::chroma_map::{ConfidencePlanes, map_luma_confidence, map_luma_fields};
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::compensate::run_compensate;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    use crate::motion::global::kernels::run_block_means;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::motion::global::kernels::{
+        high_pass_into,
+        run_box_rows,
+        run_high_pass_cols,
+        run_model_identity,
+    };
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::global::producer::PairModelProducer;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    use crate::motion::pyramid::{run_pyramid_build, run_pyramid_downscale};
+    pub use crate::motion::{AFFINE_WORDS, MAX_PYRAMID_LEVELS, MODEL_WORDS};
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    use crate::motion::{FieldLayout, MotionCtx, Subsampling, pyramid_pixels_per_frame};
+
+    pub const HIGH_PASS_RADIUS: u32 = crate::motion::HIGH_PASS_RADIUS;
+    pub const PRODUCER_BLKSIZE: u32 = crate::motion::PRODUCER_BLKSIZE;
+    pub const PRODUCER_STEP: u32 = crate::motion::PRODUCER_STEP;
+
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    const SEARCH_RADIUS: u32 = 4;
+
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    const FOUR_TWO_ZERO: Subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
 
     /// Wrapper around [PairModelProducer] for benchmark binaries.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub struct BenchPairModelProducer(PairModelProducer);
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     impl BenchPairModelProducer {
         pub fn new(
             client: &GpuClient,
@@ -139,23 +173,8 @@ pub mod motion_gpu {
             self.0.models()
         }
     }
-    use crate::motion::global::kernels::run_block_means;
-    pub use crate::motion::global::kernels::{
-        high_pass_into,
-        run_box_rows,
-        run_high_pass_cols,
-        run_model_identity,
-    };
-    use crate::motion::pyramid::{run_pyramid_build, run_pyramid_downscale};
-    use crate::motion::{FieldLayout, MotionCtx, PRODUCER_BLKSIZE, Subsampling, pyramid_pixels_per_frame};
 
-    const SEARCH_RADIUS: u32 = 4;
-
-    const FOUR_TWO_ZERO: Subsampling = Subsampling {
-        shift_x: 1,
-        shift_y: 1,
-    };
-
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     fn bench_ctx(client: &GpuClient, step: u32, levels: u32, width: u32, height: u32) -> MotionCtx {
         let align = StorageAlign::from_gpu_client(client);
 
@@ -170,11 +189,13 @@ pub mod motion_gpu {
         )
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn pyramid_words(client: &GpuClient, width: u32, height: u32, levels: u32) -> usize {
         let ctx = bench_ctx(client, PRODUCER_BLKSIZE, levels, width, height);
         pyramid_pixels_per_frame(width, height, levels, ctx.align)
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn extract_luma(
         client: &GpuClient,
         full_res: &GpuBuffer,
@@ -187,6 +208,7 @@ pub mod motion_gpu {
         run_pyramid_build(client, &ctx, width, height, 1, 0, full_res, pyramid, channels)
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn downscale(
         client: &GpuClient,
         pyramid: &GpuBuffer,
@@ -197,6 +219,7 @@ pub mod motion_gpu {
         run_pyramid_downscale(client, &ctx, width, height, 1, 0, pyramid)
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument mirrors one input of the warp launch"
@@ -215,11 +238,13 @@ pub mod motion_gpu {
         run_compensate(client, &ctx, channels, width, height, 1, 0, 0, src, dst, mv_field)
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn means_sad_words(client: &GpuClient, width: u32, height: u32, step: u32) -> usize {
         let ctx = bench_ctx(client, step, 1, width, height);
         3 * ctx.conf_stride() as usize
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn block_means(
         client: &GpuClient,
         luma: &GpuBuffer,
@@ -232,6 +257,7 @@ pub mod motion_gpu {
         run_block_means(client, &ctx, width, height, luma, sad)
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     #[derive(Debug, Clone, Copy)]
     pub struct ChromaMapGrid {
         pub width: u32,
@@ -240,6 +266,7 @@ pub mod motion_gpu {
         pub blksize: u32,
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     impl ChromaMapGrid {
         fn plane(&self, width: u32, height: u32, words: u32) -> FieldLayout {
             let blocks_x = width.div_ceil(self.step);
@@ -266,6 +293,7 @@ pub mod motion_gpu {
         }
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn map_fields_420(
         client: &GpuClient,
         grid: ChromaMapGrid,
@@ -287,6 +315,7 @@ pub mod motion_gpu {
         )
     }
 
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn map_confidence_420(
         client: &GpuClient,
         grid: ChromaMapGrid,
@@ -312,7 +341,7 @@ pub mod motion_gpu {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod nlmeans_gpu {
+pub mod nlmeans {
     pub use crate::nlmeans::bilateral::run_bilateral;
     pub use crate::nlmeans::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
     pub use crate::nlmeans::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
@@ -345,14 +374,6 @@ pub mod harness {
 }
 
 pub const MAX_GRID_1D: u32 = crate::engine::MAX_GRID_1D;
-
-pub mod motion {
-    pub use crate::motion::{AFFINE_WORDS, MAX_PYRAMID_LEVELS, MODEL_WORDS};
-
-    pub const HIGH_PASS_RADIUS: u32 = crate::motion::HIGH_PASS_RADIUS;
-    pub const PRODUCER_BLKSIZE: u32 = crate::motion::PRODUCER_BLKSIZE;
-    pub const PRODUCER_STEP: u32 = crate::motion::PRODUCER_STEP;
-}
 
 pub mod scene_fit {
     pub use crate::noise::scene::fit::{CellSample, SceneFit, fit_scene};
@@ -624,7 +645,7 @@ pub mod tune_timing {
     const MAX_LAUNCHES_PER_SAMPLE: u32 = 128;
 
     /// The tuner's sampler over `candidates`, `launches` launches per sample.
-    pub fn gpu_sampler<'a, S: VariantSite>(
+    pub fn sampler<'a, S: VariantSite>(
         site: &'a S,
         candidates: &'a [S::Candidate],
         outputs: &'a S::Outputs,

@@ -2,9 +2,7 @@
 use std::str::FromStr;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::bench_api::Device;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuApi, GpuClient, OpenOptions};
+use crate::gpu::{Device, GpuApi, GpuClient, OpenOptions};
 #[cfg(all(test, feature = "vulkan"))]
 use crate::gpu::{KernelEntry, SubgroupSizes};
 

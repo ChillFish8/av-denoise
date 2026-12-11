@@ -25,9 +25,9 @@ pub fn decaying_grain_table(level: f32) -> Vec<f32> {
     table
 }
 
-/// The rust-gpu buffers one grain autocovariance launch reads and writes.
+/// Buffers one grain autocovariance launch reads and writes.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub struct GpuGrainAutocov {
+pub struct GrainAutocov {
     history: ReadingHistory,
     derived: GpuBuffer,
     weights: GpuBuffer,
@@ -35,7 +35,7 @@ pub struct GpuGrainAutocov {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl GpuGrainAutocov {
+impl GrainAutocov {
     /// A zeroed reading history and the default derived values.
     pub fn new(client: &GpuClient) -> Result<Self, GpuError> {
         let history = ReadingHistory::new(client, BENCH_RING_RADIUS)?;

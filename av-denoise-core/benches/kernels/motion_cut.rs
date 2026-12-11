@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::motion_pass::CutFlagsWords;
-use av_denoise_core::bench_api::motion_pass_run_gpu::{BenchCutFlags, BenchPassRun};
+use av_denoise_core::bench_api::motion_pass_run::{BenchCutFlags, BenchPassRun};
 
 use super::{HEIGHT, PAN, WIDTH, grained_plane, measure_or_report};
 

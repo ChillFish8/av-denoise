@@ -21,7 +21,7 @@ mod noise;
 
 use std::time::Duration;
 
-use av_denoise_core::bench_api::gpu_io::{GpuApi, GpuClient, GpuError, OpenOptions};
+use av_denoise_core::bench_api::io::{GpuApi, GpuClient, GpuError, OpenOptions};
 use av_denoise_core::bench_api::{DerivedValues, Device, NlmParams};
 use av_denoise_core::testing;
 use clap::Parser;
@@ -184,20 +184,20 @@ fn sample_windows(
     launch: &impl Fn(&GpuClient) -> Result<(), GpuError>,
 ) -> Result<Vec<Duration>, String> {
     for _ in 0..WARMUPS {
-        time_rust_gpu(client, dispatches, launch)?;
+        time_gpu(client, dispatches, launch)?;
     }
 
     let mut times = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
-        let elapsed = time_rust_gpu(client, dispatches, launch)?;
+        let elapsed = time_gpu(client, dispatches, launch)?;
         times.push(elapsed);
     }
 
     Ok(times)
 }
 
-/// Times `dispatches` runs of `launch` in one rust-gpu profile window.
-fn time_rust_gpu(
+/// Times `dispatches` runs of `launch` in one GPU profile window.
+fn time_gpu(
     client: &GpuClient,
     dispatches: u32,
     launch: &impl Fn(&GpuClient) -> Result<(), GpuError>,
@@ -242,7 +242,7 @@ fn print_row(name: &str, times: Vec<Duration>) {
     );
 }
 
-fn rust_gpu_api(accelerator: &str) -> Option<GpuApi> {
+fn gpu_api(accelerator: &str) -> Option<GpuApi> {
     match accelerator {
         #[cfg(feature = "vulkan")]
         "vulkan" => Some(GpuApi::Vulkan),
@@ -253,7 +253,7 @@ fn rust_gpu_api(accelerator: &str) -> Option<GpuApi> {
 }
 
 #[derive(Parser, Debug)]
-#[command(about = "Rust-GPU kernel microbenchmarks")]
+#[command(about = "GPU kernel microbenchmarks")]
 struct Cli {
     /// GPU device to bind to, one of `default`, `discrete[:N]`, `integrated[:N]`, `virtual[:N]` or `cpu`.
     #[arg(long, default_value = "default")]
@@ -267,11 +267,11 @@ struct Cli {
 pub fn run() {
     let cli = Cli::parse();
 
-    println!("Rust-GPU kernels, device timestamps, {SAMPLES} samples after {WARMUPS} warmups");
+    println!("GPU kernels, device timestamps, {SAMPLES} samples after {WARMUPS} warmups");
 
     let accelerator = testing::test_accelerator();
-    let Some(api) = rust_gpu_api(accelerator) else {
-        println!("  rust-gpu has no {accelerator} backend");
+    let Some(api) = gpu_api(accelerator) else {
+        println!("  no {accelerator} backend");
         return;
     };
 

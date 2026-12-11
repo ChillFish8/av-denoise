@@ -43,9 +43,9 @@ pub enum ColourStage {
     Fit,
 }
 
-/// The rust-gpu colour measurement fixture over a 4:2:0 frame of 8-bit planes.
+/// Colour measurement fixture over a 4:2:0 frame of 8-bit planes.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub struct GpuColourMeasurement {
+pub struct ColourMeasurement {
     planes: [GpuBuffer; 3],
     blocks: ColourBlocks,
     cells: ColourCells,
@@ -60,7 +60,7 @@ pub struct GpuColourMeasurement {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl GpuColourMeasurement {
+impl ColourMeasurement {
     pub fn new(gpu: &GpuClient, width: u32, height: u32, chroma: bool) -> Result<Self, GpuError> {
         let geometry = bench_geometry(width, height);
         let (chroma_width, chroma_height) = geometry.plane_dims(1);

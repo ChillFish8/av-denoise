@@ -32,8 +32,8 @@ pub struct CellStackData {
     pub offsets: Vec<f32>,
 }
 
-/// The rust-gpu buffers of one cell stack and the ring its fields sit in.
-pub struct GpuSceneCells {
+/// Buffers of one cell stack and the ring its fields sit in.
+pub struct SceneCells {
     /// The size of every frame of the stack.
     frame: FrameGeometry,
     /// Each member's lag from the centre.
@@ -52,7 +52,7 @@ pub struct GpuSceneCells {
     out: GpuBuffer,
 }
 
-impl GpuSceneCells {
+impl SceneCells {
     /// Uploads `data`, each member's field placed at its lag in a ring of one centre slot.
     pub fn new(client: &GpuClient, data: &CellStackData) -> Result<Self, GpuError> {
         let grid = PassGrid::for_level(data.width, data.height, &FINE);

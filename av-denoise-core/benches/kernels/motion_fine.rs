@@ -1,6 +1,6 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::motion_pass::{FineData, FineRow};
-use av_denoise_core::bench_api::motion_pass_gpu::BenchFine;
+use av_denoise_core::bench_api::motion_pass_kernels::BenchFine;
 
 use super::motion_search::{GuidePair, PAN_VECTOR, guide_pair};
 use super::{PAN, grained_plane, measure_or_report};

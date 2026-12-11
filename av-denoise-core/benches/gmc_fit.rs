@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 
 use av_denoise_core::SampleFormat;
 use av_denoise_core::bench_api::Device;
-use av_denoise_core::bench_api::gpu_io::GpuClient;
-use av_denoise_core::bench_api::motion::MODEL_WORDS;
-use av_denoise_core::bench_api::motion_gpu::BenchPairModelProducer;
+use av_denoise_core::bench_api::io::GpuClient;
+use av_denoise_core::bench_api::motion::{BenchPairModelProducer, MODEL_WORDS};
 use clap::Parser;
 
 /// The model ring's depth, which only has to hold the pair just fitted.

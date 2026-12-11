@@ -1,5 +1,5 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[path = "gpu_kernels/bench.rs"]
+#[path = "kernels/bench.rs"]
 mod bench;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]

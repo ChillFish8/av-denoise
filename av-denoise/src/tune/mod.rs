@@ -10,10 +10,11 @@
 //! - [tune_planes] runs a tuning pass, and [is_tuned] says whether one is needed
 
 mod mode;
-mod store;
 
 #[cfg(test)]
 mod tests;
+
+use std::path::PathBuf;
 
 pub use av_denoise_core::tune::{
     BudgetRequest,
@@ -34,10 +35,15 @@ pub use av_denoise_core::tune::{
 #[cfg(test)]
 pub(crate) use self::mode::resolve_mode;
 pub use self::mode::{TUNE_ENV, tuning_frame_count, tuning_mode_from_env};
-pub use self::store::default_store_dir;
 use crate::backend::selected_client;
 pub use crate::backend::selected_device;
+use crate::cache::tune_store_dir;
 use crate::planar::{FrameLayout, PlanarDenoiser, PlaneOptions, Planes, plane_spec};
+
+/// The directory tuning results are stored in, `None` when caching is off.
+pub fn default_store_dir() -> Option<PathBuf> {
+    tune_store_dir()
+}
 
 /// The tuning config for `options`, with the default budget.
 ///

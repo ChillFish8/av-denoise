@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
-use av_denoise_core::bench_api::nlmeans_gpu::cast_slot_f16;
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::nlmeans::cast_slot_f16;
 
 use super::{make_synthetic_frame, measure_or_report};
 

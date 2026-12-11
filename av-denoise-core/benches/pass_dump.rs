@@ -15,7 +15,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use av_denoise_core::bench_api::Device;
-use av_denoise_core::bench_api::gpu_io::GpuClient;
+use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::motion_pass::{dump_fields, pass_ring_bytes};
 use clap::Parser;
 

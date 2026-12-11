@@ -12,7 +12,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use av_denoise_core::bench_api::Device;
-use av_denoise_core::bench_api::gpu_io::GpuClient;
+use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::scene::dump_scene;
 use clap::Parser;
 

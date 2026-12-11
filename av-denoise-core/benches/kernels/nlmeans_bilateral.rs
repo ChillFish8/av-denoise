@@ -1,5 +1,5 @@
-use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
-use av_denoise_core::bench_api::nlmeans_gpu::{NlmGeometry, run_bilateral};
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::nlmeans::{NlmGeometry, run_bilateral};
 
 use super::{BILATERAL_SIGMA_R, CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
