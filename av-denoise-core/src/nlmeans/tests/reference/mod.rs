@@ -1,4 +1,5 @@
 mod checks;
+pub(crate) mod pixel;
 
 use crate::nlmeans::gpu::NlmGeometry;
 
@@ -52,14 +53,32 @@ pub(crate) fn host_read_clamped(frames: &[f32], geometry: NlmGeometry, x: i32, y
     line
 }
 
-/// Sums the squares of the first `channels` lanes of `diff`, each fused into the running sum.
-pub(crate) fn host_line_sum_sq(diff: Line, channels: u32) -> f32 {
-    let mut sum = 0.0_f32;
-    for lane in &diff[..channels as usize] {
-        sum = lane.mul_add(*lane, sum);
+/// The channel-scaled sum of the squares of the first `channels` lanes of `diff`.
+///
+/// Luma is `d * (d * 3)` and chroma is `fma(a, a, b * b) * 1.5`, as the shader computes them.
+pub(crate) fn host_scaled_distance(diff: Line, channels: u32) -> f32 {
+    let [first, second] = diff;
+    let scale = host_channel_scale(channels);
+
+    if channels == 1 {
+        let scaled = first * scale;
+        return first.mul_add(scaled, 0.0);
     }
 
-    sum
+    let second_sq = second * second;
+    let sum = first.mul_add(first, second_sq);
+    sum * scale
+}
+
+/// The running sums a window or accumulate kernel adds into, laid out as the GPU buffers are.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HostAccum {
+    /// The weighted pixel sum, one value per channel of every pixel.
+    pub(crate) accum: Vec<f32>,
+    /// The sum of the weights, one value per pixel.
+    pub(crate) weight_sum: Vec<f32>,
+    /// The largest weight seen, one value per pixel.
+    pub(crate) max_weight: Vec<f32>,
 }
 
 /// The per-channel distance scale, 3 for luma and 1.5 for chroma.

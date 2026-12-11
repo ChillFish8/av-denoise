@@ -2,8 +2,8 @@ use super::{
     NLM_PARITY_SIZES,
     host_channel_scale,
     host_clamp_coord,
-    host_line_sum_sq,
     host_read_clamped,
+    host_scaled_distance,
     host_welsch_weight,
     noisy_ring,
 };
@@ -56,17 +56,21 @@ fn host_read_clamped_leaves_the_chroma_lane_zero_on_luma() {
     assert_eq!(host_read_clamped(&frames, geometry, 1, 1, 0), [1.0, 0.0]);
 }
 
-/// The second lane's square rounds away the first lane's square unless the add is fused.
+/// The second lane's square rounds away unless the first lane's square is fused into it.
 #[test]
-fn host_line_sum_sq_fuses_each_lane_into_the_sum() {
+fn host_scaled_distance_follows_the_shader_shape() {
     let small = 2.0_f32.powi(-12);
     let large = 1.0 + small;
     let fused = 1.0 + 2.0_f32.powi(-11) + 2.0_f32.powi(-23);
-    let unfused = large * large + small * small;
+    let plain_sum = large * large + small * small;
 
-    assert_eq!(host_line_sum_sq([small, large], 2), fused);
-    assert_ne!(fused, unfused);
-    assert_eq!(host_line_sum_sq([large, 7.0], 1), large * large);
+    let chroma = host_scaled_distance([large, small], 2);
+    let luma = host_scaled_distance([large, 7.0], 1);
+
+    assert_ne!(fused, plain_sum);
+    assert_eq!(chroma, fused * 1.5);
+    assert_ne!(chroma, plain_sum * 1.5);
+    assert_eq!(luma, large * (large * 3.0));
 }
 
 #[test]

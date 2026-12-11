@@ -2,7 +2,7 @@
 
 use core::ops::Sub;
 
-use crate::helpers::{fexp, ffma, fmax, read_unchecked, write_unchecked};
+use crate::helpers::{fadd_unfused, fexp, ffma, fmax, read_unchecked, write_unchecked};
 
 /// One pixel's channel samples. The second lane is 0 when a frame holds one channel.
 #[derive(Copy, Clone)]
@@ -263,15 +263,21 @@ pub(crate) fn read_neighbour<const CH: u32>(
     read_clamped_line::<CH>(frames, x, y, frame, width, height)
 }
 
-/// Sums the squares of the first `CH` lanes of `diff`, each fused into the running sum.
+/// The channel-scaled sum of the squares of the first `CH` lanes of `diff`.
+///
+/// Luma is `d * (d * 3)` and chroma is `fma(a, a, b * b) * 1.5`, the shapes RADV gives CubeCL.
 #[inline(always)]
-pub(crate) fn line_sum_sq<const CH: u32>(diff: Line) -> f32 {
-    let mut sum = ffma(diff.first, diff.first, 0.0);
-    if CH == 2 {
-        sum = ffma(diff.second, diff.second, sum);
+pub(crate) fn scaled_sum_sq<const CH: u32>(diff: Line) -> f32 {
+    let scale = channel_scale::<CH>();
+
+    if CH == 1 {
+        let scaled = ffma(diff.first, scale, 0.0);
+        return ffma(diff.first, scaled, 0.0);
     }
 
-    sum
+    let second_sq = ffma(diff.second, diff.second, 0.0);
+    let sum = ffma(diff.first, diff.first, second_sq);
+    ffma(sum, scale, 0.0)
 }
 
 /// The per-channel distance scale, 3 for luma and 1.5 for chroma.
@@ -301,7 +307,13 @@ pub(crate) fn welsch_weight(sum: f32, h2_inv_norm: f32, noise_offset: f32) -> f3
 
 /// Adds a pixel's forward and backward neighbours, scaled by their weights, into the running sums.
 ///
-/// Both neighbours read clamped pixels when either one lies past the frame edges.
+/// Both neighbours read clamped pixels when either one lies past the frame edges. With
+/// `add_in_turn` the weight sum adds the forward weight and then the backward weight, otherwise it
+/// adds their pair sum.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, the pair or a frame size"
+)]
 #[inline(always)]
 pub(crate) fn accumulate_pair<const CH: u32>(
     input: &[f32],
@@ -309,6 +321,7 @@ pub(crate) fn accumulate_pair<const CH: u32>(
     weight_sum: &mut [f32],
     max_weight: &mut [f32],
     pair: NeighbourPair,
+    add_in_turn: bool,
     width: u32,
     height: u32,
 ) {
@@ -343,7 +356,12 @@ pub(crate) fn accumulate_pair<const CH: u32>(
     }
 
     let current_sum = read_unchecked(weight_sum, pixel);
-    let pair_sum = pair.weight_fwd + pair.weight_bwd;
-    let new_sum = current_sum + pair_sum;
+    let new_sum = if add_in_turn {
+        let fwd_sum = fadd_unfused(current_sum, pair.weight_fwd);
+        fadd_unfused(fwd_sum, pair.weight_bwd)
+    } else {
+        let pair_sum = fadd_unfused(pair.weight_fwd, pair.weight_bwd);
+        fadd_unfused(current_sum, pair_sum)
+    };
     write_unchecked(weight_sum, pixel, new_sum);
 }

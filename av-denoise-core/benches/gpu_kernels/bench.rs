@@ -11,6 +11,7 @@ mod motion_pass;
 mod motion_producer;
 mod motion_search;
 mod motion_stats;
+mod nlmeans_pixel;
 mod noise;
 
 use std::time::Duration;
@@ -320,4 +321,5 @@ pub fn run() {
     collab::run_all(&cubecl, &gpu);
     motion_producer::run_all(&cubecl, &gpu);
     grain::run_all(&cubecl, &gpu);
+    nlmeans_pixel::run_all(&cubecl, &gpu);
 }

@@ -31,8 +31,6 @@ use kernels::compilation_cache::install_bench_compilation_cache;
 use kernels::copy::CopyBench;
 use kernels::distance::DistanceBench;
 use kernels::distance_pair::DistancePairBench;
-use kernels::distance_pair_ref::DistancePairRefBench;
-use kernels::distance_ref::DistanceRefBench;
 use kernels::egress::{EGRESS_CASES, EgressBench};
 use kernels::finish::FinishBench;
 use kernels::fused_window::{WindowBench, WindowKernel};
@@ -154,23 +152,7 @@ fn run_all(backend: &str, client: Client) {
     }
 
     for &(channels, channel_name) in CHANNELS {
-        run(DistanceRefBench {
-            client: client.clone(),
-            channels,
-            channel_name,
-        });
-    }
-
-    for &(channels, channel_name) in CHANNELS {
         run(DistancePairBench {
-            client: client.clone(),
-            channels,
-            channel_name,
-        });
-    }
-
-    for &(channels, channel_name) in CHANNELS {
-        run(DistancePairRefBench {
             client: client.clone(),
             channels,
             channel_name,

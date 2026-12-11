@@ -123,8 +123,7 @@ impl VariantSite for AccumulateSite {
         let input = bind(&self.input, self.ring_len);
         let accum = bind(&outputs.accum, outputs.accum_len);
         let weight_sum = bind(&outputs.weight_sum, outputs.pixels);
-        let weights_fwd = bind(&self.weights, outputs.pixels);
-        let weights_bwd = bind(&self.weights, outputs.pixels);
+        let weights = bind(&self.weights, outputs.pixels);
         let max_weight = bind(&outputs.max_weight, outputs.pixels);
 
         unsafe {
@@ -136,10 +135,8 @@ impl VariantSite for AccumulateSite {
                 input,
                 accum,
                 weight_sum,
-                weights_fwd,
-                weights_bwd,
+                weights,
                 max_weight,
-                self.frame,
                 self.frame,
                 self.q_x,
                 self.q_y,

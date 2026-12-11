@@ -8,8 +8,6 @@ pub mod compilation_cache;
 pub mod copy;
 pub mod distance;
 pub mod distance_pair;
-pub mod distance_pair_ref;
-pub mod distance_ref;
 pub mod egress;
 pub mod finish;
 pub mod fused_window;

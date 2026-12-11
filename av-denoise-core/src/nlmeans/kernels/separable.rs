@@ -15,7 +15,7 @@ use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET};
 /// Writes the per-pixel squared distances to the forward and backward neighbours in one pass.
 ///
 /// The backward distance is stored at the backward neighbour's position, comparing `frame_bwd` at
-/// the pixel against `frame_t` at the pixel plus `q`.
+/// the pixel against `frame_t` at the pixel plus `q`. `input` is the input or the reference ring.
 #[cube(launch_unchecked)]
 pub fn nlm_distance_pair<N: Size>(
     input: &[Vector<f32, N>],
@@ -76,13 +76,15 @@ pub fn nlm_distance_pair<N: Size>(
     dist_bwd[pixel_idx] = line_sum_sq(bwd_center - bwd_neighbor, channels) * scale;
 }
 
-/// Writes the channel-scaled squared distance between each pixel and its neighbour at `q`.
+/// Writes the channel-scaled squared distance between each pixel and its neighbour at `q`, both
+/// in slot `frame_t`.
+///
+/// `input` is the input or the reference ring.
 #[cube(launch_unchecked)]
 pub fn nlm_distance<N: Size>(
     input: &[Vector<f32, N>],
     dist: &mut [f32],
     frame_t: u32,
-    frame_q: u32,
     q_x: i32,
     q_y: i32,
     #[comptime] width: u32,
@@ -107,12 +109,12 @@ pub fn nlm_distance<N: Size>(
             input,
             neighbor_x as u32,
             neighbor_y as u32,
-            frame_q,
+            frame_t,
             width,
             height,
         )
     } else {
-        read_clamped_line(input, neighbor_x, neighbor_y, frame_q, width, height)
+        read_clamped_line(input, neighbor_x, neighbor_y, frame_t, width, height)
     };
 
     dist[(y * width + x) as usize] = line_sum_sq(center - neighbor, channels) * scale;
@@ -391,108 +393,4 @@ pub fn nlm_vweight_pair_accumulate<N: Size>(
         input, accum, weight_sum, max_weight, global_x, global_y, q_x, q_y, frame_fwd, frame_bwd, weight_fwd,
         weight_bwd, width, height,
     );
-}
-
-/// The reference-image version of `nlm_distance`, reading both pixels from `reference`.
-#[cube(launch_unchecked)]
-pub fn nlm_distance_ref<N: Size>(
-    reference: &[Vector<f32, N>],
-    dist: &mut [f32],
-    frame_t: u32,
-    frame_q: u32,
-    q_x: i32,
-    q_y: i32,
-    #[comptime] width: u32,
-    #[comptime] height: u32,
-    #[comptime] channels: u32,
-) {
-    let x = ABSOLUTE_POS_X;
-    let y = ABSOLUTE_POS_Y;
-    if x >= width || y >= height {
-        terminate!();
-    }
-
-    let scale = channel_scale(channels);
-    let center = read_line(reference, x, y, frame_t, width, height);
-
-    let neighbor_x = x as i32 + q_x;
-    let neighbor_y = y as i32 + q_y;
-    let interior =
-        neighbor_x >= 0 && neighbor_x < width as i32 && neighbor_y >= 0 && neighbor_y < height as i32;
-    let neighbor = if interior {
-        read_line(
-            reference,
-            neighbor_x as u32,
-            neighbor_y as u32,
-            frame_q,
-            width,
-            height,
-        )
-    } else {
-        read_clamped_line(reference, neighbor_x, neighbor_y, frame_q, width, height)
-    };
-
-    dist[(y * width + x) as usize] = line_sum_sq(center - neighbor, channels) * scale;
-}
-
-/// The reference-image version of `nlm_distance_pair`, reading every pixel from `reference`.
-#[cube(launch_unchecked)]
-pub fn nlm_distance_pair_ref<N: Size>(
-    reference: &[Vector<f32, N>],
-    dist_fwd: &mut [f32],
-    dist_bwd: &mut [f32],
-    frame_t: u32,
-    frame_fwd: u32,
-    frame_bwd: u32,
-    q_x: i32,
-    q_y: i32,
-    #[comptime] width: u32,
-    #[comptime] height: u32,
-    #[comptime] channels: u32,
-) {
-    let x = ABSOLUTE_POS_X;
-    let y = ABSOLUTE_POS_Y;
-    if x >= width || y >= height {
-        terminate!();
-    }
-
-    let scale = channel_scale(channels);
-
-    let fwd_center = read_line(reference, x, y, frame_t, width, height);
-    let bwd_center = read_line(reference, x, y, frame_bwd, width, height);
-
-    let neighbor_x = x as i32 + q_x;
-    let neighbor_y = y as i32 + q_y;
-    let interior =
-        neighbor_x >= 0 && neighbor_x < width as i32 && neighbor_y >= 0 && neighbor_y < height as i32;
-
-    let fwd_neighbor = if interior {
-        read_line(
-            reference,
-            neighbor_x as u32,
-            neighbor_y as u32,
-            frame_fwd,
-            width,
-            height,
-        )
-    } else {
-        read_clamped_line(reference, neighbor_x, neighbor_y, frame_fwd, width, height)
-    };
-
-    let bwd_neighbor = if interior {
-        read_line(
-            reference,
-            neighbor_x as u32,
-            neighbor_y as u32,
-            frame_t,
-            width,
-            height,
-        )
-    } else {
-        read_clamped_line(reference, neighbor_x, neighbor_y, frame_t, width, height)
-    };
-
-    let pixel_idx = (y * width + x) as usize;
-    dist_fwd[pixel_idx] = line_sum_sq(fwd_center - fwd_neighbor, channels) * scale;
-    dist_bwd[pixel_idx] = line_sum_sq(bwd_center - bwd_neighbor, channels) * scale;
 }

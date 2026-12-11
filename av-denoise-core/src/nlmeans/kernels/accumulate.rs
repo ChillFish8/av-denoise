@@ -3,21 +3,18 @@ use cubecl::terminate;
 
 use super::helpers::{accumulate_pair, clamp_coord};
 
-/// Adds the forward and backward neighbour contributions at every pixel from a weight map.
+/// Adds the forward and backward neighbour contributions at every pixel from one weight map.
 ///
-/// `weights_fwd` and `weights_bwd` may be the same buffer, as in the symmetric case at temporal
-/// offset 0. The backward weight is read at the clamped neighbour so border pixels still read a
-/// valid weight.
+/// Both neighbours come from slot `frame`. The backward weight is read at the clamped neighbour so
+/// border pixels still read a valid weight.
 #[cube(launch_unchecked)]
 pub fn nlm_accumulate<N: Size>(
     input: &[Vector<f32, N>],
     accum: &mut [Vector<f32, N>],
     weight_sum: &mut [f32],
-    weights_fwd: &[f32],
-    weights_bwd: &[f32],
+    weights: &[f32],
     max_weight: &mut [f32],
-    frame_fwd: u32,
-    frame_bwd: u32,
+    frame: u32,
     q_x: i32,
     q_y: i32,
     #[comptime] width: u32,
@@ -30,15 +27,15 @@ pub fn nlm_accumulate<N: Size>(
     }
 
     let pixel_idx = (y * width + x) as usize;
-    let weight_fwd = weights_fwd[pixel_idx];
+    let weight_fwd = weights[pixel_idx];
 
     let clamped_bwd_x = clamp_coord(x as i32 - q_x, width);
     let clamped_bwd_y = clamp_coord(y as i32 - q_y, height);
-    let weight_bwd = weights_bwd[(clamped_bwd_y * width + clamped_bwd_x) as usize];
+    let weight_bwd = weights[(clamped_bwd_y * width + clamped_bwd_x) as usize];
 
     accumulate_pair(
-        input, accum, weight_sum, max_weight, x, y, q_x, q_y, frame_fwd, frame_bwd, weight_fwd, weight_bwd,
-        width, height,
+        input, accum, weight_sum, max_weight, x, y, q_x, q_y, frame, frame, weight_fwd, weight_bwd, width,
+        height,
     );
 }
 

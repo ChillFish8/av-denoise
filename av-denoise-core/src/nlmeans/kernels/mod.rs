@@ -21,8 +21,6 @@ pub use self::memory::{gpu_cast_f16, gpu_copy, gpu_zero_buffers};
 pub use self::separable::{
     nlm_distance,
     nlm_distance_pair,
-    nlm_distance_pair_ref,
-    nlm_distance_ref,
     nlm_horizontal_sum,
     nlm_horizontal_sum_pair,
     nlm_vertical_weight,

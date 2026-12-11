@@ -9,8 +9,6 @@ use super::kernels::{
     gpu_zero_buffers,
     nlm_distance,
     nlm_distance_pair,
-    nlm_distance_pair_ref,
-    nlm_distance_ref,
     nlm_finish,
     nlm_horizontal_sum,
     nlm_horizontal_sum_pair,
@@ -69,8 +67,8 @@ impl NlmDenoiser {
         bind(&input, ctx.total_frame_data)
     }
 
-    /// The reference ring the temporal `_ref` kernels read, which is the compensated one under
-    /// motion compensation.
+    /// The reference ring the temporal kernels read when a reference is in use, which is the
+    /// compensated one under motion compensation.
     fn reference_arg_for_temporal(&self, ctx: &LaunchCtx) -> BufferArg {
         let reference = self
             .temporal_reference()
@@ -313,46 +311,30 @@ impl NlmDenoiser {
         let frame_fwd = self.phys_frame(center_t as i32 + q_k);
         let frame_bwd = self.phys_frame(center_t as i32 - q_k);
 
-        if self.use_reference {
-            unsafe {
-                nlm_distance_pair_ref::launch_unchecked(
-                    &self.client,
-                    ctx.cube_count.clone(),
-                    ctx.cube_dim,
-                    self.params.channels.count() as usize,
-                    self.reference_arg_for_temporal(ctx),
-                    self.raw_fwd_arg(ctx),
-                    self.raw_bwd_arg(ctx),
-                    frame_t,
-                    frame_fwd,
-                    frame_bwd,
-                    q_x,
-                    q_y,
-                    self.width,
-                    self.height,
-                    channels,
-                );
-            }
+        let frames = if self.use_reference {
+            self.reference_arg_for_temporal(ctx)
         } else {
-            unsafe {
-                nlm_distance_pair::launch_unchecked(
-                    &self.client,
-                    ctx.cube_count.clone(),
-                    ctx.cube_dim,
-                    self.params.channels.count() as usize,
-                    self.input_arg_for_temporal(ctx),
-                    self.raw_fwd_arg(ctx),
-                    self.raw_bwd_arg(ctx),
-                    frame_t,
-                    frame_fwd,
-                    frame_bwd,
-                    q_x,
-                    q_y,
-                    self.width,
-                    self.height,
-                    channels,
-                );
-            }
+            self.input_arg_for_temporal(ctx)
+        };
+
+        unsafe {
+            nlm_distance_pair::launch_unchecked(
+                &self.client,
+                ctx.cube_count.clone(),
+                ctx.cube_dim,
+                self.params.channels.count() as usize,
+                frames,
+                self.raw_fwd_arg(ctx),
+                self.raw_bwd_arg(ctx),
+                frame_t,
+                frame_fwd,
+                frame_bwd,
+                q_x,
+                q_y,
+                self.width,
+                self.height,
+                channels,
+            );
         }
 
         unsafe {
@@ -425,42 +407,27 @@ impl NlmDenoiser {
         let channels = self.params.channels.count();
         let frame_t = self.phys_frame(center_t as i32);
 
-        if self.use_reference {
-            unsafe {
-                nlm_distance_ref::launch_unchecked(
-                    &self.client,
-                    ctx.cube_count.clone(),
-                    ctx.cube_dim,
-                    self.params.channels.count() as usize,
-                    self.reference_arg(ctx),
-                    self.raw_fwd_arg(ctx),
-                    frame_t,
-                    frame_t,
-                    q_x,
-                    q_y,
-                    self.width,
-                    self.height,
-                    channels,
-                );
-            }
+        let frames = if self.use_reference {
+            self.reference_arg(ctx)
         } else {
-            unsafe {
-                nlm_distance::launch_unchecked(
-                    &self.client,
-                    ctx.cube_count.clone(),
-                    ctx.cube_dim,
-                    self.params.channels.count() as usize,
-                    self.input_arg(ctx),
-                    self.raw_fwd_arg(ctx),
-                    frame_t,
-                    frame_t,
-                    q_x,
-                    q_y,
-                    self.width,
-                    self.height,
-                    channels,
-                );
-            }
+            self.input_arg(ctx)
+        };
+
+        unsafe {
+            nlm_distance::launch_unchecked(
+                &self.client,
+                ctx.cube_count.clone(),
+                ctx.cube_dim,
+                self.params.channels.count() as usize,
+                frames,
+                self.raw_fwd_arg(ctx),
+                frame_t,
+                q_x,
+                q_y,
+                self.width,
+                self.height,
+                channels,
+            );
         }
 
         unsafe {

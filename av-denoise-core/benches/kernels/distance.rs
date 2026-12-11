@@ -61,7 +61,6 @@ impl Benchmark for DistanceBench {
                 BufferArg::from_raw_parts(args.input.clone(), args.frame_len),
                 BufferArg::from_raw_parts(args.dist.clone(), pixels),
                 0u32,
-                0u32,
                 Q_X,
                 Q_Y,
                 WIDTH,
