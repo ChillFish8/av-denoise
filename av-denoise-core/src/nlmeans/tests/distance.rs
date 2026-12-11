@@ -1,8 +1,8 @@
 use super::pixel::{PIXEL_OFFSETS, PixelCase, RING_SLOTS, SLOT_BWD, SLOT_FWD, SLOT_T};
 use crate::gpu::parity::assert_sum_parity;
 use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::NlmGeometry;
-use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
+use crate::nlmeans::NlmGeometry;
+use crate::nlmeans::distance::{run_distance, run_distance_pair};
 use crate::nlmeans::tests::reference::pixel::{PairDistances, host_distance, host_distance_pair};
 use crate::testing::test_gpu_client;
 

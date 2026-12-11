@@ -13,8 +13,7 @@ use crate::bench_api::HostIo;
 use crate::collab::constants::{dct_noise_profile, weight_scale};
 use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::gpu::denoiser::GpuNlmDenoiser;
+use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};
 use crate::nlmeans::{ChannelMode, HqParams};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -47,7 +46,7 @@ fn read_buffer<T: Pod>(client: &GpuClient, buffer: &GpuBuffer) -> Vec<T> {
 
 fn read_derived(denoiser: &Nl4dDenoiser) -> DerivedValues {
     let front = denoiser.front_for_test();
-    let client = front.gpu_client();
+    let client = front.client();
     let buffer = front.derived_buffer();
     let words: Vec<f32> = read_buffer(client, &buffer);
 
@@ -62,9 +61,9 @@ fn gpu_snapshot(denoiser: &Nl4dDenoiser) -> NoiseSnapshot {
 
 /// The scene reading's last frame sigma, scaled by the sigma scale and floored as the fold floors
 /// it, `None` without a scene reading.
-fn scaled_scene_sigma(front: &GpuNlmDenoiser, snapshot: &NoiseSnapshot) -> Option<f32> {
+fn scaled_scene_sigma(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> Option<f32> {
     let scene = front.scene()?;
-    let client = front.gpu_client();
+    let client = front.client();
     let buffer = scene.sigma_buffer();
     let words: Vec<f32> = read_buffer(client, buffer);
 
@@ -93,7 +92,7 @@ fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot
 
 /// The derived values the fold's formulas give for the chains of `snapshot`, with a scene
 /// reading's sigma in place of the luma chains.
-fn derived_from_chains(front: &GpuNlmDenoiser, snapshot: &NoiseSnapshot) -> DerivedValues {
+fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> DerivedValues {
     let (_, _, channel_mode) = front.frame_shape();
     let channels = channel_mode.count() as usize;
     let settings = front.noise_settings_for_test();
@@ -197,7 +196,7 @@ fn the_neighbour_table_follows_the_pass_centre() {
         .neighbour_slots_for_test()
         .expect("a temporal window has neighbours");
 
-    let client = front.gpu_client();
+    let client = front.client();
     let expected = [front.ring_slot(0), front.ring_slot(2)];
     let actual: Vec<u32> = read_words(client, table);
     assert_eq!(actual, expected);
@@ -210,7 +209,7 @@ fn a_pinned_sigma_derived_buffer_holds_the_host_values() {
     let sigma = pinned.expect("the clip pins its sigma");
     let denoiser = run_stream(params, STREAM_FRAMES);
     let front = denoiser.front_for_test();
-    let client = front.gpu_client();
+    let client = front.client();
 
     let buffer = front.derived_buffer();
     let words: Vec<f32> = read_buffer(client, &buffer);

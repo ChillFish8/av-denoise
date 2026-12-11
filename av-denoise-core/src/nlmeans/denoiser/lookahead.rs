@@ -1,6 +1,6 @@
 use anyhow::Context;
 
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use super::noise::measures_noise;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
@@ -37,7 +37,7 @@ pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
 
 /// A ring of the newest pushed frames, which the noise is read from before they enter the frame
 /// ring.
-pub(crate) struct GpuLookAhead {
+pub(crate) struct LookAhead {
     /// The held frames, one slot per frame in the frame ring's layout.
     pub(super) input: GpuBuffer,
     /// How many frames the look-ahead holds.
@@ -54,7 +54,7 @@ pub(crate) struct GpuLookAhead {
     pub(super) read: u32,
 }
 
-impl GpuLookAhead {
+impl LookAhead {
     /// The look-ahead of a front with `frame_bytes` per frame, holding `frames` frames.
     pub(super) fn new(client: &GpuClient, frame_bytes: u64, frames: u32) -> Result<Self, GpuError> {
         let total_bytes = frame_bytes * u64::from(frames);
@@ -160,7 +160,7 @@ fn slot_tables(client: &GpuClient, frames: u32) -> Result<Vec<GpuBuffer>, GpuErr
     Ok(tables)
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Pushes `planes` into the look-ahead, releasing its oldest frame first when it is full.
     pub(super) fn push_into_lookahead(
         &mut self,
@@ -280,13 +280,13 @@ impl GpuNlmDenoiser {
             .map_or(0, |lookahead| lookahead.frames as usize)
     }
 
-    pub(super) fn lookahead(&self) -> &GpuLookAhead {
+    pub(super) fn lookahead(&self) -> &LookAhead {
         self.lookahead
             .as_ref()
             .expect("a front that measures the noise has a look-ahead")
     }
 
-    pub(super) fn lookahead_mut(&mut self) -> &mut GpuLookAhead {
+    pub(super) fn lookahead_mut(&mut self) -> &mut LookAhead {
         self.lookahead
             .as_mut()
             .expect("a front that measures the noise has a look-ahead")

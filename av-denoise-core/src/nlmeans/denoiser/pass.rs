@@ -48,7 +48,7 @@ pub(crate) fn pass_window(centre: u64, reach: u64, added: u64) -> (u64, u32) {
 }
 
 /// The camera models one centre's pass reads, for a window reaching `reach` frames either side.
-pub(crate) struct GpuPassCameras {
+pub(crate) struct PassCameras {
     /// One model per lag of the window, in window order.
     pub(crate) lag_cameras: GpuBuffer,
     /// One model per adjacent pair of the window.
@@ -56,7 +56,7 @@ pub(crate) struct GpuPassCameras {
     max_steps: u32,
 }
 
-impl GpuPassCameras {
+impl PassCameras {
     /// Cameras that start as no motion, which a window without composed models keeps.
     pub(crate) fn new(client: &GpuClient, reach: u32) -> Result<Self, GpuError> {
         let max_steps = 2 * reach;
@@ -119,7 +119,7 @@ impl GpuPassCameras {
 }
 
 /// The elements of the motion pass buffers a front with a `lookahead` frame look-ahead allocates.
-pub(crate) fn gpu_motion_pass_sizes(
+pub(crate) fn motion_pass_sizes(
     client: &GpuClient,
     width: u32,
     height: u32,
@@ -178,7 +178,7 @@ pub(super) struct GpuOwnPass {
     confidence: Option<GpuBuffer>,
     /// Where each neighbour's lag sits in the pass ring, absent on a front with no neighbours.
     lag_table: Option<MirroredBuffer>,
-    cameras: GpuPassCameras,
+    cameras: PassCameras,
     /// Where the lag a noise reading follows sits in the pass ring.
     reading_table: MirroredBuffer,
     /// The block confidence of the lag a noise reading follows, which the reading never reads.
@@ -188,7 +188,7 @@ pub(super) struct GpuOwnPass {
 }
 
 /// The shared motion pass of a front, and the per-neighbour fields its window reads.
-pub(crate) struct GpuFramePass {
+pub(crate) struct FramePass {
     /// The pass, absent until the first frame and on a front that reads the luma pass's fields.
     pub(super) own: Option<GpuOwnPass>,
     /// Whether the front reads the luma pass's fields instead of running a pass.
@@ -220,7 +220,7 @@ pub(crate) struct GpuFramePass {
     pub(super) models: Option<ModelRing>,
 }
 
-impl GpuFramePass {
+impl FramePass {
     pub(super) fn new(
         client: &GpuClient,
         width: u32,
@@ -301,7 +301,7 @@ impl GpuFramePass {
             None => None,
         };
 
-        let cameras = GpuPassCameras::new(client, self.reach as u32)?;
+        let cameras = PassCameras::new(client, self.reach as u32)?;
 
         let reading_entry = [0u32; GATHER_WORDS as usize];
         let reading_entry_bytes = bytemuck::cast_slice(&reading_entry);

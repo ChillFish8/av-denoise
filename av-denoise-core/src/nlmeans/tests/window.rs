@@ -1,10 +1,10 @@
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_sum_parity};
 use crate::gpu::{GpuApi, GpuClient, GpuError};
-use crate::nlmeans::gpu::buckets::WindowBucket;
-use crate::nlmeans::gpu::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::buckets::WindowBucket;
 use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostWindow, host_window_single};
+use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{WindowCandidate, estimate_planes};

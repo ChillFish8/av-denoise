@@ -27,8 +27,7 @@ use crate::collab::geometry::ref_count;
 use crate::collab::{MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::gpu::denoiser::GpuNlmDenoiser;
+use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::DerivedValues;
@@ -566,7 +565,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
     let clip_params = static_clip_params(radius);
     let mut nlm_params = clip_params.nlm;
     nlm_params.temporal_radius = radius;
-    let mut front = GpuNlmDenoiser::new(&client, nlm_params, width, height).expect("front");
+    let mut front = NlmDenoiser::new(&client, nlm_params, width, height).expect("front");
 
     let pixels = (width * height) as usize;
     let refs = ref_count(width, height);

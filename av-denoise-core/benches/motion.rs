@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use av_denoise_core::bench_api::gpu_io::GpuClient;
 use av_denoise_core::bench_api::motion_gpu::BenchPairModelProducer;
 use av_denoise_core::bench_api::motion_pass_run_gpu::BenchPassRun;
-use av_denoise_core::bench_api::{ChannelMode, Device, GpuNlmDenoiser, HostIo, NlmParams};
+use av_denoise_core::bench_api::{ChannelMode, Device, HostIo, NlmDenoiser, NlmParams};
 use av_denoise_core::{HqParams, PrefilterMode, SampleFormat};
 use clap::Parser;
 
@@ -128,7 +128,7 @@ fn bench_eager(
     let total_frames = 1 + 2 * params.temporal_radius as usize;
     let name = format!("denoise_temporal{tag}_1080p_{channel_name}");
 
-    let mut denoiser = GpuNlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
+    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
     for _ in 0..total_frames - 1 {
         denoiser.push_frame(&frame);
     }

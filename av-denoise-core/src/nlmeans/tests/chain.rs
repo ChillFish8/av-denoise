@@ -1,7 +1,7 @@
 use crate::gpu::{GpuApi, GpuClient, WORD_BYTES};
 use crate::motion::neighbour_idx_for_k;
-use crate::nlmeans::gpu::NlmGeometry;
-use crate::nlmeans::gpu::chain::{
+use crate::nlmeans::NlmGeometry;
+use crate::nlmeans::chain::{
     ChainConfidence,
     ChainInputs,
     run_main_chain,
@@ -9,7 +9,6 @@ use crate::nlmeans::gpu::chain::{
     run_separable_chain,
     separable_offsets,
 };
-use crate::nlmeans::gpu::window::aligned_slot_words;
 use crate::nlmeans::params::{ChannelMode, HqParams, NlmParams};
 use crate::nlmeans::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode};
 use crate::nlmeans::tests::reference::pixel::{
@@ -35,6 +34,7 @@ use crate::nlmeans::tests::reference::window::{
     host_window_single,
 };
 use crate::nlmeans::tests::reference::{HostAccum, noisy_ring};
+use crate::nlmeans::window::aligned_slot_words;
 use crate::noise::{
     DERIVED_H2_INV_NORM,
     DERIVED_NOISE_OFFSET,

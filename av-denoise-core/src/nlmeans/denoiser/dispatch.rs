@@ -1,18 +1,18 @@
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, WORD_BYTES};
 use crate::motion::{confidence_byte_offset, neighbour_idx_for_k};
-use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
-use crate::nlmeans::gpu::pixel::run_finish;
-use crate::nlmeans::gpu::separable::{
+use crate::nlmeans::distance::{run_distance, run_distance_pair};
+use crate::nlmeans::pixel::run_finish;
+use crate::nlmeans::separable::{
     run_horizontal_sum,
     run_horizontal_sum_pair,
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use crate::nlmeans::gpu::window::WindowRadii;
-use crate::nlmeans::gpu::zero::zero_accumulators;
-use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
+use crate::nlmeans::window::WindowRadii;
+use crate::nlmeans::zero::zero_accumulators;
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, spatial_offset_index};
 use crate::tune::sites::{GpuAccumulateSite, GpuConfidenceBinding, GpuWindowPass, GpuWindowSite};
 
@@ -21,7 +21,7 @@ pub(in crate::nlmeans) fn pilot_h2_inv_norm(h2_inv_norm: f32, strength_scale: f3
     h2_inv_norm / (strength_scale * strength_scale)
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     pub(super) fn geometry(&self) -> NlmGeometry {
         NlmGeometry {
             width: self.width,

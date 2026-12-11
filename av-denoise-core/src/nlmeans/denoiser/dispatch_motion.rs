@@ -1,4 +1,4 @@
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::compensate::run_compensate;
@@ -6,7 +6,7 @@ use crate::motion::compensate::run_compensate;
 /// How far a front that reads luma motion searches around each mapped luma vector.
 pub(in crate::nlmeans) const MAPPED_REFINE_RADIUS: u32 = 1;
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Each neighbour's physical slot for a pass centred on `center_t`, in logical order skipping
     /// the centre.
     pub(crate) fn window_neighbour_slots(&self, center_t: u32) -> Vec<u32> {

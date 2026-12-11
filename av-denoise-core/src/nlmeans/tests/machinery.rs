@@ -91,7 +91,7 @@ fn submit_machinery_reports_ring_view_with_correct_motion_and_confidence() {
     let neighbour_idx = neighbour_idx_for_k(RADIUS, 1);
     let mv_idx = (neighbour_idx * view.mv_stride + (block_y * motion.blocks_x + block_x) * 2) as usize;
     let motion_vectors: Vec<i32> = denoiser
-        .gpu_client()
+        .client()
         .read(&view.mv_field)
         .expect("mv_field readback failed");
 
@@ -109,7 +109,7 @@ fn submit_machinery_reports_ring_view_with_correct_motion_and_confidence() {
 
     let confidence_idx = (neighbour_idx * view.conf_stride + (block_y * motion.blocks_x + block_x)) as usize;
     let confidences: Vec<f32> = denoiser
-        .gpu_client()
+        .client()
         .read(&view.confidence)
         .expect("confidence readback failed");
     let confidence = confidences[confidence_idx];
@@ -185,7 +185,7 @@ fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
     let neighbour_idx = far - 1;
     let mv_idx = (neighbour_idx * view.mv_stride + (block_y * motion.blocks_x + block_x) * 2) as usize;
     let motion_vectors: Vec<i32> = denoiser
-        .gpu_client()
+        .client()
         .read(&view.mv_field)
         .expect("mv_field readback failed");
 
@@ -232,7 +232,7 @@ fn submit_machinery_none_while_window_is_filling() {
         .expect("submit_machinery dispatch failed");
     assert!(
         result.is_none(),
-        "a partially-filled window must report None, the same as denoise_submit_gpu"
+        "a partially-filled window must report None, the same as denoise_submit"
     );
 }
 

@@ -1,13 +1,12 @@
-use super::{gpu_sums, read_gpu_sums};
+use super::helpers::{read_sums, upload_sums};
 use crate::gpu::parity::{FieldBound, assert_sum_parity, is_bit_exact};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::separable::{
+use crate::nlmeans::separable::{
     run_horizontal_sum,
     run_horizontal_sum_pair,
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::nlmeans::tests::reference::pixel::host_distance_pair;
 use crate::nlmeans::tests::reference::separable::{
     BoxShape,
@@ -19,6 +18,7 @@ use crate::nlmeans::tests::reference::separable::{
     host_vweight_pair_accumulate,
 };
 use crate::nlmeans::tests::reference::{HostAccum, NLM_PARITY_SIZES, host_welsch_weight, noisy_ring};
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::noise::tests::nlm_noise_words;
 use crate::noise::{DERIVED_H2_INV_NORM, spatial_offset_index, spatial_offset_lut_len};
 use crate::testing::test_gpu_client;
@@ -266,7 +266,7 @@ fn rust_gpu_vweight_pair(gpu: &GpuClient, launch: &PairLaunch) -> Result<HostAcc
     let hsum_bwd = gpu.upload(launch.hsum_bwd)?;
     let input = gpu.upload(launch.ring)?;
     let noise = gpu.upload(launch.noise)?;
-    let accum = gpu_sums(gpu, launch.start)?;
+    let accum = upload_sums(gpu, launch.start)?;
 
     let mut uploaded = None;
     if let Some(grid) = launch.confidence {
@@ -294,7 +294,7 @@ fn rust_gpu_vweight_pair(gpu: &GpuClient, launch: &PairLaunch) -> Result<HostAcc
         launch.offset,
     )?;
 
-    read_gpu_sums(gpu, &accum)
+    read_sums(gpu, &accum)
 }
 
 fn assert_close(actual: f32, expected: f32, what: &str) {

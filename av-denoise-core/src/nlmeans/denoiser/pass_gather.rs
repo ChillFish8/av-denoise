@@ -1,6 +1,6 @@
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use super::dispatch_motion::MAPPED_REFINE_RADIUS;
-use super::pass::GpuFramePass;
+use super::pass::FramePass;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
@@ -11,12 +11,12 @@ use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 
 /// The fields a window reads from the shared motion pass.
-pub(crate) struct GpuPassFields {
+pub(crate) struct PassFields {
     pub vectors: GpuBuffer,
     pub confidence: GpuBuffer,
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     pub(super) fn groups_on_motion_pass(&self) -> bool {
         self.frame_pass.is_some()
     }
@@ -128,7 +128,7 @@ impl GpuNlmDenoiser {
         })
     }
 
-    pub(super) fn frame_pass(&self) -> &GpuFramePass {
+    pub(super) fn frame_pass(&self) -> &FramePass {
         self.frame_pass
             .as_ref()
             .expect("only a front on the motion pass reads along it")
@@ -180,7 +180,7 @@ impl GpuNlmDenoiser {
     }
 
     /// Gathers the pass fields of the window centred on logical position `center_t`.
-    pub(crate) fn gather_pass_fields(&mut self, center_t: u32) -> Result<GpuPassFields, anyhow::Error> {
+    pub(crate) fn gather_pass_fields(&mut self, center_t: u32) -> Result<PassFields, anyhow::Error> {
         let centre_slot = self.phys_frame(center_t as i32);
         let centre_frame = self.slot_frame(centre_slot);
 
@@ -196,7 +196,7 @@ impl GpuNlmDenoiser {
                 front.refine_mapped_fields(centre_slot, &mapped)
             })?;
 
-            return Ok(GpuPassFields { vectors, confidence });
+            return Ok(PassFields { vectors, confidence });
         }
 
         let centre = self.slot_pass_frames[centre_slot as usize];
@@ -215,7 +215,7 @@ impl GpuNlmDenoiser {
             .expect("only a front on the motion pass gathers its fields");
         pass.gather(&client, centre, &neighbours)?;
 
-        let fields = GpuPassFields {
+        let fields = PassFields {
             vectors: pass.gathered_vectors().clone(),
             confidence: pass.gathered_confidence().clone(),
         };

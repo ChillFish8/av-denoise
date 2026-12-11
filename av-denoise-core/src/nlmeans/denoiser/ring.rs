@@ -1,12 +1,12 @@
 use anyhow::Context;
 
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::cast::cast_slot_f16;
+use crate::nlmeans::cast::cast_slot_f16;
 use crate::nlmeans::prefilter::PrefilterMode;
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     pub(super) fn advance_ring(&mut self) {
         let total_frames = self.params.total_frames() as usize;
         self.ring_head += 1;

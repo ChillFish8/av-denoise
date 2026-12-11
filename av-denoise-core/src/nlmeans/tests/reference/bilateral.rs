@@ -1,5 +1,5 @@
 use super::{Line, MAX_CHANNELS, host_read_clamped};
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 
 /// One bilateral launch, the frame it reads and the terms its weights use.
 #[derive(Debug, Clone, Copy)]

@@ -1,5 +1,5 @@
 use super::helpers::*;
-use crate::bench_api::{GpuNlmOutput, HostIo};
+use crate::bench_api::{HostIo, NlmOutput};
 use crate::gpu::GpuClient;
 use crate::nlmeans::*;
 use crate::noise::NOISE_CHANNELS;
@@ -44,7 +44,7 @@ fn submit_gpu_matches_submit() {
         via_gpu.push_frame(&frame);
 
         let expected = via_readback.denoise().expect("denoise failed");
-        let actual = via_gpu.denoise_submit_gpu().expect("submit_gpu failed");
+        let actual = via_gpu.denoise_submit().expect("submit_gpu failed");
 
         match (expected, actual) {
             (None, None) => {},
@@ -57,12 +57,12 @@ fn submit_gpu_matches_submit() {
                 for (i, (readback_value, gpu_value)) in pairs {
                     assert!(
                         (readback_value - gpu_value).abs() < 1e-6,
-                        "pixel {i}: denoise gave {readback_value}, denoise_submit_gpu gave {gpu_value}"
+                        "pixel {i}: denoise gave {readback_value}, denoise_submit gave {gpu_value}"
                     );
                 }
             },
             (readback, gpu) => panic!(
-                "denoise and denoise_submit_gpu disagreed on readiness: {} vs {}",
+                "denoise and denoise_submit disagreed on readiness: {} vs {}",
                 readback.is_some(),
                 gpu.is_some()
             ),
@@ -70,7 +70,7 @@ fn submit_gpu_matches_submit() {
     }
 }
 
-fn read_output(client: &GpuClient, output: GpuNlmOutput) -> Vec<f32> {
+fn read_output(client: &GpuClient, output: NlmOutput) -> Vec<f32> {
     client.read(&output.buffer).expect("gpu readback failed")
 }
 
@@ -78,7 +78,7 @@ fn assert_frames_match(expected: &[Vec<f32>], actual: &[Vec<f32>]) {
     assert_eq!(
         expected.len(),
         actual.len(),
-        "flush and flush_step_gpu produced different frame counts"
+        "flush and flush_step produced different frame counts"
     );
 
     for (frame_idx, (expected_frame, actual_frame)) in expected.iter().zip(actual.iter()).enumerate() {
@@ -92,13 +92,13 @@ fn assert_frames_match(expected: &[Vec<f32>], actual: &[Vec<f32>]) {
         for (i, (expected_value, actual_value)) in pairs {
             assert!(
                 (expected_value - actual_value).abs() < 1e-6,
-                "frame {frame_idx}, pixel {i}: flush gave {expected_value}, flush_step_gpu gave {actual_value}"
+                "frame {frame_idx}, pixel {i}: flush gave {expected_value}, flush_step gave {actual_value}"
             );
         }
     }
 }
 
-/// Drains one denoiser with `flush` and a twin by hand-driving `flush_step_gpu`, then checks the two
+/// Drains one denoiser with `flush` and a twin by hand-driving `flush_step`, then checks the two
 /// tails agree frame for frame.
 fn compare_flush_paths(radius: u32, pushes: usize) {
     let client = make_client();
@@ -116,7 +116,7 @@ fn compare_flush_paths(radius: u32, pushes: usize) {
         let _ = via_flush.denoise().expect("denoise failed");
 
         via_step.push_frame(&frame);
-        let _ = via_step.denoise_submit_gpu().expect("submit_gpu failed");
+        let _ = via_step.denoise_submit().expect("submit_gpu failed");
     }
 
     let mut expected = Vec::new();
@@ -129,15 +129,15 @@ fn compare_flush_paths(radius: u32, pushes: usize) {
     let target = via_step.flush_target();
     let mut actual = Vec::new();
     while actual.len() < target {
-        if let Some(output) = via_step.flush_step_gpu().expect("flush_step_gpu failed") {
+        if let Some(output) = via_step.flush_step().expect("flush_step failed") {
             let frame = read_output(&client, output);
             actual.push(frame);
         }
     }
 
     assert!(
-        via_step.flush_step_gpu().is_ok(),
-        "a further flush_step_gpu call past the target should still succeed"
+        via_step.flush_step().is_ok(),
+        "a further flush_step call past the target should still succeed"
     );
 
     assert_eq!(
@@ -188,11 +188,7 @@ fn flush_step_gpu_emits_the_same_count_and_frames_mixed_phase_stream() {
         }
 
         via_step.push_frame(&frame);
-        if via_step
-            .denoise_submit_gpu()
-            .expect("submit_gpu failed")
-            .is_some()
-        {
+        if via_step.denoise_submit().expect("submit_gpu failed").is_some() {
             during_pushes_step += 1;
         }
     }
@@ -230,7 +226,7 @@ fn flush_step_gpu_emits_the_same_count_and_frames_mixed_phase_stream() {
 
     let mut actual = Vec::new();
     while actual.len() < target {
-        if let Some(output) = via_step.flush_step_gpu().expect("flush_step_gpu failed") {
+        if let Some(output) = via_step.flush_step().expect("flush_step failed") {
             let frame = read_output(&client, output);
             actual.push(frame);
         }

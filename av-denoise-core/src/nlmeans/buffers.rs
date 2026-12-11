@@ -1,16 +1,3 @@
-pub(crate) mod bilateral;
-pub(crate) mod buckets;
-pub(crate) mod cast;
-pub(crate) mod chain;
-pub(crate) mod denoiser;
-pub(crate) mod distance;
-pub(crate) mod engine;
-pub(crate) mod pixel;
-pub(crate) mod separable;
-pub(crate) mod window;
-mod window_entries;
-pub(crate) mod zero;
-
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_PILOT_H2_INV_NORM};
 

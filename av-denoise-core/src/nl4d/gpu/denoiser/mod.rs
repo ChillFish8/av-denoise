@@ -23,9 +23,8 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
-use crate::nlmeans::denoiser::BufferSize;
-use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuRingView, gpu_front_buffer_sizes};
-use crate::nlmeans::gpu::zero::zero_words;
+use crate::nlmeans::denoiser::{BufferSize, NlmDenoiser, RingView, front_buffer_sizes};
+use crate::nlmeans::zero::zero_words;
 use crate::nlmeans::{ChannelMode, PrefilterMode};
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
@@ -72,7 +71,7 @@ enum StreamStart {
 /// Groups similar 8x8 patches across a motion-compensated window and denoises each group jointly
 /// on [GpuClient].
 pub struct GpuNl4dDenoiser {
-    pub(super) front: GpuNlmDenoiser,
+    pub(super) front: NlmDenoiser,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) channels: ChannelMode,
@@ -140,7 +139,7 @@ pub(crate) fn gpu_buffer_sizes(
     let mut nlm_params = params.nlm.clone();
     nlm_params.temporal_radius = params.temporal_radius;
 
-    let front = gpu_front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
+    let front = front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
     if params.grain_data {
@@ -226,7 +225,7 @@ impl GpuNl4dDenoiser {
 
         let nlm_params = params.nlm.clone();
         let front_kernels = kernels.clone();
-        let mut front = GpuNlmDenoiser::with_kernels(client, nlm_params, width, height, front_kernels)?;
+        let mut front = NlmDenoiser::with_kernels(client, nlm_params, width, height, front_kernels)?;
         if guides_only {
             front.set_guides_only();
         }
@@ -415,7 +414,7 @@ impl GpuNl4dDenoiser {
 
     /// Normalises a finished region into the next output slot and returns that slot's buffer.
     pub(crate) fn read_region(&mut self, region: CompletedRegion) -> Result<GpuBuffer, anyhow::Error> {
-        let client = self.front.gpu_client().clone();
+        let client = self.front.client().clone();
         let (buffer, output_slot) = timed(&client, self, move |denoiser| {
             denoiser.normalise_region(region.slot)
         })?;
@@ -443,7 +442,7 @@ impl GpuNl4dDenoiser {
     }
 
     pub(crate) fn gpu_client(&self) -> &GpuClient {
-        self.front.gpu_client()
+        self.front.client()
     }
 
     pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
@@ -489,7 +488,7 @@ impl GpuNl4dDenoiser {
 
     /// Runs the front end's motion and noise machinery for a pass centred on logical position
     /// `centre`.
-    fn machinery_at(&mut self, centre: u32) -> Result<GpuRingView, anyhow::Error> {
+    fn machinery_at(&mut self, centre: u32) -> Result<RingView, anyhow::Error> {
         let view = self.front.submit_machinery(centre)?;
         let view = view.expect("the ring is full whenever a pass runs");
 
@@ -618,7 +617,7 @@ impl GpuNl4dDenoiser {
         };
 
         let motion_ctx = self.front.grouping_ctx();
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let blocks = (motion_ctx.blocks_x * motion_ctx.blocks_y) as usize;
         let mv_values: Vec<i32> = client.read(&fields.mv_field)?;
         let conf_values: Vec<f32> = client.read(&fields.confidence)?;
@@ -668,7 +667,7 @@ impl GpuNl4dDenoiser {
             return Ok(Vec::new());
         };
 
-        grain.drain(self.front.gpu_client())
+        grain.drain(self.front.client())
     }
 
     #[cfg(test)]
@@ -732,7 +731,7 @@ impl GpuNl4dDenoiser {
             .as_ref()
             .expect("a pass ran before its vectors are saved");
         let next_neighbour = (centre < last_real).then_some(centre);
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
         let scene = self.front.scene();
@@ -757,7 +756,7 @@ impl GpuNl4dDenoiser {
         self.front.measure_colour(source)?;
 
         let has_fit = self.front.colour_fit().is_some();
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         if let Some(grain) = self.grain.as_mut()
             && has_fit
         {
@@ -778,7 +777,7 @@ impl GpuNl4dDenoiser {
             return Ok(());
         };
 
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let input = self.front.input_ring();
         let stream_frame = self.front.slot_frame(slot_t);
         grain.measure(
@@ -793,7 +792,7 @@ impl GpuNl4dDenoiser {
     }
 
     fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let channels = self.channels.count();
         let pixels = self.width * self.height;
         let frame_offset = region_slot * pixels;
@@ -825,7 +824,7 @@ impl GpuNl4dDenoiser {
     }
 
     #[cfg(test)]
-    pub(crate) fn front_for_test(&self) -> &GpuNlmDenoiser {
+    pub(crate) fn front_for_test(&self) -> &NlmDenoiser {
         &self.front
     }
 
@@ -847,7 +846,7 @@ impl GpuNl4dDenoiser {
     #[cfg(test)]
     pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
         match &self.luma_map {
-            GpuLumaNoiseMap::Empty(buffer) => self.front.gpu_client().read(buffer).expect("read noise map"),
+            GpuLumaNoiseMap::Empty(buffer) => self.front.client().read(buffer).expect("read noise map"),
             GpuLumaNoiseMap::Scene => panic!("denoiser reads scene map, not fallback"),
         }
     }
@@ -856,7 +855,7 @@ impl GpuNl4dDenoiser {
     pub(crate) fn group_snapshot_for_test(&self) -> Option<(Vec<u32>, u32, Vec<u32>)> {
         let members = self.members.as_ref()?;
         let fields = self.last_fields.as_ref()?;
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let words: Vec<u32> = client.read(members).expect("read members");
         let centre_frame = self.front.slot_frame(fields.centre_slot);
         let radius = self.temporal_radius as i32;

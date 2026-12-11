@@ -17,7 +17,7 @@ use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::gpu::zero::zero_words as gpu_zero_words;
+use crate::nlmeans::zero::zero_words as gpu_zero_words;
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::Fidelity;
 use crate::tune::key::{SiteKey, SiteKeyBuilder};

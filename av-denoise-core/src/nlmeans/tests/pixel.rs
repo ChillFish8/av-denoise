@@ -1,4 +1,4 @@
-use super::{gpu_sums, read_gpu_sums};
+use super::helpers::{read_sums, upload_sums};
 use crate::gpu::parity::{
     FieldBound,
     assert_field_parity,
@@ -13,8 +13,8 @@ use crate::gpu::shader_index::{
     NLM_ACCUMULATE_C2_32X16,
 };
 use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::NlmGeometry;
-use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
+use crate::nlmeans::NlmGeometry;
+use crate::nlmeans::pixel::{AccumulateShape, run_accumulate, run_finish};
 use crate::nlmeans::tests::reference::pixel::{host_accumulate, host_finish};
 use crate::nlmeans::tests::reference::{HostAccum, NLM_PARITY_SIZES, noisy_ring};
 use crate::testing::test_gpu_client;
@@ -173,7 +173,7 @@ fn rust_gpu_accumulate(
     let sums = case.sums();
     let input = client.upload_read_only(&frames)?;
     let weights = client.upload_read_only(&weight_values)?;
-    let accum = gpu_sums(client, &sums)?;
+    let accum = upload_sums(client, &sums)?;
 
     run_accumulate(
         client,
@@ -186,7 +186,7 @@ fn rust_gpu_accumulate(
         case.offset,
     )?;
 
-    read_gpu_sums(client, &accum)
+    read_sums(client, &accum)
 }
 
 fn assert_sums_same_bits(label: &str, expected: &HostAccum, got: &HostAccum) {
@@ -260,7 +260,7 @@ fn rust_gpu_finish(client: &GpuClient, case: &PixelCase) -> Result<Vec<f32>, Gpu
     let unwritten = vec![UNWRITTEN; output_len];
     let input = client.upload_read_only(&frames)?;
     let output = client.upload(&unwritten)?;
-    let accum = gpu_sums(client, &sums)?;
+    let accum = upload_sums(client, &sums)?;
 
     run_finish(
         client,
@@ -394,7 +394,7 @@ fn finish_output_slot_past_the_ring_is_refused() {
     let input = gpu.upload_read_only(&frames).expect("upload the ring");
     let frame_bytes = geometry.frame_words() * WORD_BYTES;
     let output = gpu.alloc(frame_bytes).expect("allocate the output");
-    let accum = gpu_sums(&gpu, &sums).expect("upload the sums");
+    let accum = upload_sums(&gpu, &sums).expect("upload the sums");
 
     let refused = run_finish(&gpu, geometry, &input, &output, &accum, SLOT_T, 1, WREF);
     assert!(
@@ -425,7 +425,7 @@ fn pixel_wrappers_refuse_bad_channels_and_slots() {
     let input = gpu.upload_read_only(&frames).expect("upload the ring");
     let weights = gpu.upload_read_only(&weight_values).expect("upload the weights");
     let output = gpu.upload(&frames).expect("upload the output ring");
-    let accum = gpu_sums(&gpu, &sums).expect("upload the sums");
+    let accum = upload_sums(&gpu, &sums).expect("upload the sums");
 
     for shape in [AccumulateShape::Thin32x16, AccumulateShape::Block32x8] {
         let refused = run_accumulate(

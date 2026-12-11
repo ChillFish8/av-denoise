@@ -1,6 +1,6 @@
 use anyhow::Context;
 
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use super::dispatch_motion::MAPPED_REFINE_RADIUS;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
@@ -22,7 +22,7 @@ fn reading_neighbour(frame: u32, pushed: u32) -> Option<u32> {
     frame.checked_sub(1)
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Counts stream frame `frame` as pushed into the look-ahead of a front on the motion pass,
     /// and reads every frame whose motion is ready.
     pub(super) fn push_onto_pass_lookahead(&mut self, frame: u32) -> Result<(), anyhow::Error> {

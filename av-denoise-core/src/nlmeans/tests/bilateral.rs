@@ -1,7 +1,7 @@
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_same_bits};
 use crate::gpu::{GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::NlmGeometry;
-use crate::nlmeans::gpu::bilateral::run_bilateral;
+use crate::nlmeans::NlmGeometry;
+use crate::nlmeans::bilateral::run_bilateral;
 use crate::nlmeans::prefilter::{bilateral_radius, inv_two_sigma_sq};
 use crate::nlmeans::tests::reference::bilateral::{BilateralShape, host_bilateral};
 use crate::nlmeans::tests::reference::{NLM_PARITY_SIZES, noisy_ring};

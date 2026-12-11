@@ -1,11 +1,11 @@
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 #[cfg(test)]
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::nlmeans::params::ChannelMode;
 
 /// Buffers and geometry a collaborative stage needs to read the ring.
-pub(crate) struct GpuRingView {
+pub(crate) struct RingView {
     /// The whole input ring, indexable by physical frame slot.
     pub input: GpuBuffer,
     /// The f16 search ring, when the denoiser has one.
@@ -27,9 +27,9 @@ pub(crate) struct GpuRingView {
     pub conf_stride: u32,
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
-    pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<GpuRingView>, anyhow::Error> {
+    pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
             "center_t must be a logical ring position"
@@ -54,7 +54,7 @@ impl GpuNlmDenoiser {
 
         let fields = self.gather_pass_fields(center_t)?;
         let grid = self.grouping_ctx();
-        let view = GpuRingView {
+        let view = RingView {
             input: self.input_buf.clone(),
             search_input: self.search_buf.clone(),
             mv_field: fields.vectors,
@@ -94,7 +94,7 @@ impl GpuNlmDenoiser {
         self.neighbour_slots.as_ref()
     }
 
-    pub(crate) fn gpu_client(&self) -> &GpuClient {
+    pub(crate) fn client(&self) -> &GpuClient {
         &self.client
     }
 

@@ -1,5 +1,5 @@
 use crate::gpu::GpuError;
-use crate::nlmeans::gpu::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
+use crate::nlmeans::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
 use crate::tune::sites::WindowCandidate;
 
 /// Every window bucket in the order the lookup tries them.

@@ -8,7 +8,7 @@ use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
 use crate::nl4d::gpu::grain_export::GpuLastFields;
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::gpu::denoiser::GpuRingView;
+use crate::nlmeans::denoiser::RingView;
 use crate::noise::colour_blocks::ColourGainInputs;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
@@ -45,14 +45,14 @@ fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
 
 impl GpuNl4dDenoiser {
     /// Runs the grouping, filtering, and aggregation kernels for one pass centred on `view`.
-    pub(super) fn run_pass(&mut self, view: &GpuRingView, clear: AccumClear) -> Result<(), anyhow::Error> {
+    pub(super) fn run_pass(&mut self, view: &RingView, clear: AccumClear) -> Result<(), anyhow::Error> {
         if self.guides_only {
             self.passes_run += 1;
             return Ok(());
         }
 
         let centre_slot = view.centre_slot;
-        let client = self.front.gpu_client().clone();
+        let client = self.front.client().clone();
 
         let channels = self.channels.count();
         let pixels = (self.width * self.height) as usize;
@@ -143,11 +143,11 @@ impl GpuNl4dDenoiser {
     /// pass.
     fn scatter_pass(
         &self,
-        view: &GpuRingView,
+        view: &RingView,
         cleared_slots: Range<u32>,
         pass: GpuFusedPass,
     ) -> Result<(), anyhow::Error> {
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let pixels = self.width * self.height;
         let accumulators = CollabAccumulators {
             accum: &self.accum,
@@ -163,8 +163,8 @@ impl GpuNl4dDenoiser {
     }
 
     /// Launches either `collab_fused` or split `collab_search` and `collab_filter` for one pass.
-    fn launch_collab(&self, view: &GpuRingView, pass: GpuFusedPass) -> Result<(), anyhow::Error> {
-        let client = self.front.gpu_client();
+    fn launch_collab(&self, view: &RingView, pass: GpuFusedPass) -> Result<(), anyhow::Error> {
+        let client = self.front.client();
         let refs_x = refs_along(self.width);
         let refs_y = refs_along(self.height);
         let refs = ref_count(self.width, self.height);

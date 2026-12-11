@@ -1,7 +1,7 @@
 use crate::engine::{BLOCK_1D, MAX_GRID_1D};
 use crate::gpu::{GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::zero::{zero_accumulators, zero_words};
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::zero::{zero_accumulators, zero_words};
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::testing::test_gpu_client;
 
 /// Words past one pass of the largest grid, so every thread of it loops at least once.

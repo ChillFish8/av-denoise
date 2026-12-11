@@ -72,7 +72,7 @@ fn run_nl4d(params: Nl4dParams, frames: &[Vec<f32>]) -> Nl4dDenoiser {
 }
 
 /// The temporal sample sigma the history holds for stream frame `frame`, `None` without a sample.
-fn history_sigma(front: &crate::nlmeans::gpu::denoiser::GpuNlmDenoiser, frame: u32) -> Option<f32> {
+fn history_sigma(front: &crate::nlmeans::denoiser::NlmDenoiser, frame: u32) -> Option<f32> {
     let noise = front.measured_noise().expect("the noise is measured");
     let (reading, _) = noise.read_history_frame(frame);
 
@@ -263,7 +263,7 @@ fn scene_pass_sigmas(frames: &[Vec<f32>]) -> Vec<f32> {
     for frame in frames {
         denoiser.push_frame(frame);
 
-        let output = denoiser.denoise_submit_gpu().expect("denoise failed");
+        let output = denoiser.denoise_submit().expect("denoise failed");
         if output.is_some() {
             sample(&denoiser);
         }
@@ -272,7 +272,7 @@ fn scene_pass_sigmas(frames: &[Vec<f32>]) -> Vec<f32> {
     let mut flushed = 0;
     let target = denoiser.flush_target();
     while flushed < target {
-        let step = denoiser.flush_step_gpu().expect("flush step failed");
+        let step = denoiser.flush_step().expect("flush step failed");
         if step.is_none() {
             continue;
         }

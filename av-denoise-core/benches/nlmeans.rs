@@ -11,7 +11,7 @@ use av_denoise_core::bench_api::nlmeans_gpu::{
     run_bilateral,
     run_finish,
 };
-use av_denoise_core::bench_api::{ChannelMode, Device, GpuNlmDenoiser, HostIo, NlmParams};
+use av_denoise_core::bench_api::{ChannelMode, Device, HostIo, NlmDenoiser, NlmParams};
 use clap::Parser;
 
 const WIDTH: u32 = 1920;
@@ -230,7 +230,7 @@ fn bench_denoise_spatial(
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channel_count);
     let name = format!("denoise_spatial{tag}_1080p_{channel_name}");
 
-    let mut denoiser = GpuNlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
+    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
     client.sync().expect("sync");
 
     run_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
@@ -254,7 +254,7 @@ fn bench_denoise_temporal(
     let total_frames = 1 + 2 * params.temporal_radius as usize;
     let name = format!("denoise_temporal{tag}_1080p_{channel_name}");
 
-    let mut denoiser = GpuNlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
+    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
     for _ in 0..total_frames - 1 {
         denoiser.push_frame(&frame);
     }

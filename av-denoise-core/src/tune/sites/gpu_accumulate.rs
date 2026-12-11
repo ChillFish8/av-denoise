@@ -1,8 +1,8 @@
 use super::{AccumulateCandidate, NLM_ACCUMULATE};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry};
-use crate::nlmeans::gpu::pixel::{AccumulateShape, accumulate_entry, run_accumulate};
-use crate::nlmeans::gpu::zero::zero_accumulators;
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::pixel::{AccumulateShape, accumulate_entry, run_accumulate};
+use crate::nlmeans::zero::zero_accumulators;
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::tune::key::SiteKey;
 use crate::tune::site::{LaunchShape, VariantSite as GpuVariantSite};
 

@@ -28,9 +28,9 @@ pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{RingLayout, pass_reach, window_lags};
 use crate::nl4d::params::Nl4dParams;
-use crate::nlmeans::denoiser::{lookahead_depth_for, pass_window, ring_depth};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::gpu::denoiser::pass::GpuPassCameras;
+use crate::nlmeans::denoiser::pass::PassCameras;
+use crate::nlmeans::denoiser::{lookahead_depth_for, pass_window, ring_depth};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::noise::state::resolve_cube_threads;
 
@@ -196,7 +196,7 @@ pub fn pass_fields(
     let params = PassParams::default();
     let cube_threads = resolve_cube_threads(client);
     let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params, cube_threads)?;
-    let cameras = GpuPassCameras::new(client, reach)?;
+    let cameras = PassCameras::new(client, reach)?;
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let blocks = grid.blocks() as usize;

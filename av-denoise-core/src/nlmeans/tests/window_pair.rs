@@ -1,9 +1,9 @@
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii, aligned_slot_words};
-use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostConfidence, HostWindowPair, host_window_pair};
+use crate::nlmeans::window::{WindowLaunch, WindowRadii, aligned_slot_words};
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::SiteCandidate;

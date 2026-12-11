@@ -1,5 +1,5 @@
 use super::{HostAccum, host_clamp_coord, host_read_clamped, host_welsch_weight};
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET};
 
 /// A plane of one value per pixel and the patch radius its box sums span.

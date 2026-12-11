@@ -1,6 +1,6 @@
 use super::lookahead::{lookahead_depth_for, lookahead_frames};
 use super::noise::{measured_noise_shape, runs_motion_pass};
-use super::pass::gpu_motion_pass_sizes;
+use super::pass::motion_pass_sizes;
 pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
@@ -18,8 +18,8 @@ use crate::noise::{
 /// Bytes in one element of every buffer sized here, which all hold `f32`, `i32` or `u32`.
 const ELEMENT_BYTES: u64 = 4;
 
-/// The geometry-sized buffers of a [GpuNlmDenoiser](super::GpuNlmDenoiser) beyond its frame rings.
-pub(crate) struct GpuFrontSizes {
+/// The geometry-sized buffers of a [NlmDenoiser](super::NlmDenoiser) beyond its frame rings.
+pub(crate) struct FrontSizes {
     pub buffers: Vec<BufferSize>,
 }
 
@@ -46,15 +46,15 @@ fn pyramid_ring(width: u32, height: u32, levels: u32, align: StorageAlign, slots
     times(per_frame, slots)
 }
 
-/// The element count of every buffer [GpuNlmDenoiser::new](super::GpuNlmDenoiser::new) sizes from
+/// The element count of every buffer [NlmDenoiser::new](super::NlmDenoiser::new) sizes from
 /// the frame, other than the frame rings.
-pub(crate) fn gpu_front_buffer_sizes(
+pub(crate) fn front_buffer_sizes(
     client: &GpuClient,
     params: &NlmParams,
     width: u32,
     height: u32,
     reads_luma_motion: bool,
-) -> GpuFrontSizes {
+) -> FrontSizes {
     let align = StorageAlign::from_gpu_client(client);
     let channels = params.channels.count();
     let total_frames = u64::from(params.total_frames());
@@ -94,7 +94,7 @@ pub(crate) fn gpu_front_buffer_sizes(
     }
 
     if !runs_motion_pass(params) {
-        return GpuFrontSizes { buffers };
+        return FrontSizes { buffers };
     }
 
     if reads_luma_motion {
@@ -109,10 +109,10 @@ pub(crate) fn gpu_front_buffer_sizes(
 
     let radius = params.temporal_radius;
     let lookahead = lookahead_depth_for(params) as u32;
-    let pass_buffers = gpu_motion_pass_sizes(client, width, height, radius, lookahead, reads_luma_motion);
+    let pass_buffers = motion_pass_sizes(client, width, height, radius, lookahead, reads_luma_motion);
     buffers.extend(pass_buffers);
 
-    GpuFrontSizes { buffers }
+    FrontSizes { buffers }
 }
 
 /// Rejects the first buffer that would hold more than `u32::MAX` elements, naming it.

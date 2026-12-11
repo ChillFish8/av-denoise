@@ -1,5 +1,5 @@
 use super::{MAX_CHANNELS, host_read_clamped, host_scaled_distance, host_welsch_weight};
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 
 /// The frames, table and settings of one single window.
 #[derive(Clone, Copy)]

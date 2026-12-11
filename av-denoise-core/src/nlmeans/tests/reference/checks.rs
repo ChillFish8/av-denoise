@@ -7,7 +7,7 @@ use super::{
     host_welsch_weight,
     noisy_ring,
 };
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 use crate::tune::SiteCandidate;
 use crate::tune::sites::WindowCandidate;
 

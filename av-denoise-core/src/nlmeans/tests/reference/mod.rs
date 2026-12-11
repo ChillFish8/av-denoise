@@ -4,7 +4,7 @@ pub(crate) mod pixel;
 pub(crate) mod separable;
 pub(crate) mod window;
 
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 
 /// Width and height of each nlmeans parity case.
 ///

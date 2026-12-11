@@ -185,7 +185,7 @@ fn the_history_keeps_each_frame_reading_until_it_folds() {
     }
 
     // The first output's pass folds the window holding all three frames.
-    while denoiser.flush_step_gpu().unwrap().is_none() {}
+    while denoiser.flush_step().unwrap().is_none() {}
 
     let noise = denoiser.measured_noise().expect("the noise is measured");
     let recorded = noise.stream_frame_count();

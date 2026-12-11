@@ -8,21 +8,44 @@
 //! - motion compensation and prefilters
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu;
-pub(crate) mod params;
-pub(crate) mod prefilter;
-
+pub(crate) mod bilateral;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod buckets;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod buffers;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod cast;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod chain;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod denoiser;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod distance;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod engine;
 mod options;
+pub(crate) mod params;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod pixel;
+pub(crate) mod prefilter;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod separable;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod window;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod window_entries;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod zero;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::gpu::denoiser;
+pub(crate) use self::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::gpu::denoiser::GpuNlmDenoiser as NlmDenoiser;
+pub(crate) use self::denoiser::NlmDenoiser;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::gpu::engine::GpuNlmeans as Nlmeans;
+pub(crate) use self::engine::Nlmeans;
 pub(crate) use self::options::resolve_params;
 pub use self::options::{
     DenoisingMode,

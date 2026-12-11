@@ -598,7 +598,7 @@ fn copies_at_either_end_record_nothing() {
     let target = denoiser.flush_target();
     let mut emitted = 0;
     while emitted < target {
-        let step = denoiser.flush_step_gpu().expect("the flush step failed");
+        let step = denoiser.flush_step().expect("the flush step failed");
         emitted += usize::from(step.is_some());
     }
 

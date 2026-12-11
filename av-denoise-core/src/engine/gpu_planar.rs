@@ -37,7 +37,7 @@ use crate::motion::{
 use crate::nl4d::gpu::engine::GpuNl4d;
 use crate::nl4d::grain::{GrainChunk, GrainChunks};
 use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
-use crate::nlmeans::gpu::engine::GpuNlmeans;
+use crate::nlmeans::engine::Nlmeans;
 use crate::nlmeans::{ChannelMode, resolve_params};
 use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::{ColourBlocks, ColourSource};
@@ -74,7 +74,7 @@ impl PlaneGroup {
 
 /// One pass of a [GpuPlanarEngine], cleaning either luma or chroma.
 pub(crate) enum GpuFramePass {
-    Nlmeans(Box<GpuNlmeans>),
+    Nlmeans(Box<Nlmeans>),
     Nl4d(Box<GpuNl4d>),
 }
 
@@ -1038,7 +1038,7 @@ pub(crate) fn build_gpu_pass(
 ) -> Result<GpuFramePass, Error> {
     match *pass {
         PassSpec::Nlmeans { algorithm, geometry } => {
-            let engine = GpuNlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
+            let engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
             Ok(GpuFramePass::Nlmeans(Box::new(engine)))
         },
         PassSpec::Nl4d { options, geometry } => {

@@ -1,8 +1,9 @@
 use crate::engine::SampleFormat;
 pub(super) use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
-use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-use crate::nlmeans::ChannelMode;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::nlmeans::tests::reference::HostAccum;
+use crate::nlmeans::{AccumBuffers, ChannelMode};
 #[cfg(feature = "vulkan")]
 use crate::nlmeans::{DenoisingMode, NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
 use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
@@ -369,4 +370,30 @@ pub(crate) fn raw_reading_sigma(
     let sample = aggregate_temporal_noise_stats(&records, channels, width, height);
 
     sample.map(|sample| sample.sigma)
+}
+
+/// Uploads `sums` into writable GPU accumulators.
+pub(crate) fn upload_sums(client: &GpuClient, sums: &HostAccum) -> Result<AccumBuffers, GpuError> {
+    let accum = client.upload(&sums.accum)?;
+    let weight_sum = client.upload(&sums.weight_sum)?;
+    let max_weight = client.upload(&sums.max_weight)?;
+
+    Ok(AccumBuffers {
+        accum,
+        weight_sum,
+        max_weight,
+    })
+}
+
+/// Reads the GPU accumulators back into host sums.
+pub(crate) fn read_sums(client: &GpuClient, sums: &AccumBuffers) -> Result<HostAccum, GpuError> {
+    let accum = client.read(&sums.accum)?;
+    let weight_sum = client.read(&sums.weight_sum)?;
+    let max_weight = client.read(&sums.max_weight)?;
+
+    Ok(HostAccum {
+        accum,
+        weight_sum,
+        max_weight,
+    })
 }

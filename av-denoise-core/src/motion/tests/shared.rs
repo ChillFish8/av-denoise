@@ -15,7 +15,7 @@ use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::motion::shared::{ModelRing, SharedMotion};
-use crate::nlmeans::gpu::window::aligned_slot_words;
+use crate::nlmeans::window::aligned_slot_words;
 use crate::testing::test_gpu_client;
 
 const ALIGNMENTS: [u64; 6] = [4, 16, 32, 64, 128, 256];

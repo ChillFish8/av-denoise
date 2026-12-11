@@ -1,4 +1,4 @@
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use super::dispatch::pilot_h2_inv_norm;
 use super::lookahead::lookahead_frames;
 use crate::collab::constants::weight_scale_with_g_max;
@@ -74,13 +74,13 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
     }
 }
 
-impl DeviceTimed for GpuNlmDenoiser {
+impl DeviceTimed for NlmDenoiser {
     fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.device_timer
     }
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Device time this denoiser has spent.
     pub(crate) fn timing(&mut self) -> EngineTiming {
         let (device_time, device_samples) = self.device_timer.settle();
@@ -128,7 +128,7 @@ impl GpuNlmDenoiser {
     }
 
     #[cfg(test)]
-    fn gpu_snapshot_for_test(&self) -> NoiseSnapshot {
+    fn snapshot_for_test(&self) -> NoiseSnapshot {
         self.noise.snapshot().expect("the GPU noise state reads back")
     }
 
@@ -389,7 +389,7 @@ impl GpuNlmDenoiser {
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let median = snapshot.median.unwrap_or_default();
         leading_channels(median, channels)
     }
@@ -402,7 +402,7 @@ impl GpuNlmDenoiser {
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let low_unboosted = snapshot.low_unboosted.unwrap_or_default();
         leading_channels(low_unboosted, channels)
     }
@@ -415,7 +415,7 @@ impl GpuNlmDenoiser {
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let low_unboosted = snapshot.low_unboosted.unwrap_or_default();
         let temporal_only = snapshot.temporal_only.unwrap_or(low_unboosted);
         leading_channels(temporal_only, channels)

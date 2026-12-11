@@ -1,9 +1,8 @@
 use super::fixtures::{H2_INV_NORM, NOISE_OFFSET, RING_FRAMES, WindowSpec, hashed_ring, hashed_unit};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-use crate::nlmeans::ChannelMode;
-use crate::nlmeans::gpu::buckets::{WindowBucket, window_shared_words};
-use crate::nlmeans::gpu::window::WindowRadii;
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::buckets::{WindowBucket, window_shared_words};
+use crate::nlmeans::window::WindowRadii;
+use crate::nlmeans::{AccumBuffers, ChannelMode, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{

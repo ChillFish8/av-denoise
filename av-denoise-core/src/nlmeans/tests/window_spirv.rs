@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::gpu::spirv_words;
-use crate::nlmeans::gpu::buckets::{WindowBucket, window_shared_words};
-use crate::nlmeans::gpu::window::{WindowKind, window_entry};
+use crate::nlmeans::buckets::{WindowBucket, window_shared_words};
+use crate::nlmeans::window::{WindowKind, window_entry};
 use crate::tune::SiteCandidate;
 use crate::tune::sites::WindowCandidate;
 

@@ -313,15 +313,11 @@ pub mod motion_gpu {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod nlmeans_gpu {
-    pub use crate::nlmeans::gpu::bilateral::run_bilateral;
-    pub use crate::nlmeans::gpu::buckets::{
-        BilateralBucket,
-        SeparableBucket,
-        WindowBucket,
-        window_shared_words,
-    };
-    pub use crate::nlmeans::gpu::cast::cast_slot_f16;
-    pub use crate::nlmeans::gpu::chain::{
+    pub use crate::nlmeans::bilateral::run_bilateral;
+    pub use crate::nlmeans::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
+    pub use crate::nlmeans::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
+    pub use crate::nlmeans::cast::cast_slot_f16;
+    pub use crate::nlmeans::chain::{
         ChainConfidence,
         ChainInputs,
         ChainScratch,
@@ -332,17 +328,16 @@ pub mod nlmeans_gpu {
         run_separable_chain,
         run_separable_chain_into,
     };
-    pub use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
-    pub use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
-    pub use crate::nlmeans::gpu::separable::{
+    pub use crate::nlmeans::distance::{run_distance, run_distance_pair};
+    pub use crate::nlmeans::pixel::{AccumulateShape, run_accumulate, run_finish};
+    pub use crate::nlmeans::separable::{
         run_horizontal_sum,
         run_horizontal_sum_pair,
         run_vertical_weight,
         run_vweight_pair_accumulate,
     };
-    pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii, aligned_slot_words};
-    pub use crate::nlmeans::gpu::zero::{zero_accumulators, zero_words};
-    pub use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
+    pub use crate::nlmeans::window::{WindowLaunch, WindowRadii, aligned_slot_words};
+    pub use crate::nlmeans::zero::{zero_accumulators, zero_words};
 }
 
 pub mod harness {
@@ -416,7 +411,7 @@ use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 pub use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
 pub use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuNlmOutput};
+pub use crate::nlmeans::denoiser::{NlmDenoiser, NlmOutput};
 pub use crate::nlmeans::params::{ChannelMode, NlmParams};
 pub use crate::noise::DerivedValues;
 
@@ -444,23 +439,23 @@ pub trait HostIo {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl HostIo for GpuNlmDenoiser {
+impl HostIo for NlmDenoiser {
     fn push_frame(&mut self, frame: &[f32]) {
         let (width, height, channels) = self.frame_shape();
         let buffers =
-            upload_gpu_frame(self.gpu_client(), frame, width, height, channels).expect("frame upload failed");
+            upload_gpu_frame(self.client(), frame, width, height, channels).expect("frame upload failed");
 
         let pushed = self.push_planes(&buffers, SampleFormat::F32);
         pushed.expect("frame push failed");
     }
 
     fn denoise(&mut self) -> Result<Option<Vec<f32>>, anyhow::Error> {
-        let Some(output) = self.denoise_submit_gpu()? else {
+        let Some(output) = self.denoise_submit()? else {
             return Ok(None);
         };
 
         let frame = read_gpu_frame(
-            self.gpu_client(),
+            self.client(),
             self.placeholder(),
             &output.buffer,
             self.frame_shape(),
@@ -473,14 +468,14 @@ impl HostIo for GpuNlmDenoiser {
 
         for _ in 0..target {
             let output = loop {
-                let step = self.flush_step_gpu()?;
+                let step = self.flush_step()?;
                 if let Some(output) = step {
                     break output;
                 }
             };
 
             let frame = read_gpu_frame(
-                self.gpu_client(),
+                self.client(),
                 self.placeholder(),
                 &output.buffer,
                 self.frame_shape(),

@@ -8,8 +8,8 @@ use super::fixtures::{RING_FRAMES, hashed_ring};
 use super::probe::small_device_limits;
 use crate::gpu::shader_index::ZERO_WORDS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry};
-use crate::nlmeans::gpu::zero::zero_words;
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::zero::zero_words;
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{AccumulateCandidate, GpuAccumulateSite, NLM_ACCUMULATE};
 use crate::tune::{

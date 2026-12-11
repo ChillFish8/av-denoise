@@ -12,15 +12,15 @@ mod stages;
 
 #[cfg(test)]
 pub(in crate::nlmeans) use self::dispatch::pilot_h2_inv_norm;
-use self::lookahead::GpuLookAhead;
+use self::lookahead::LookAhead;
 pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
-pub(crate) use self::machinery::GpuRingView;
+pub(crate) use self::machinery::RingView;
 pub(crate) use self::noise::reads_scene;
 use self::noise::{measures_noise, noise_shape, runs_motion_pass};
-use self::pass::GpuFramePass;
+use self::pass::FramePass;
 pub(crate) use self::pass::{pass_window, ring_depth};
-use self::pass_gather::GpuPassFields;
-pub(crate) use self::sizes::{BufferSize, check_u32_indexable, gpu_front_buffer_sizes};
+use self::pass_gather::PassFields;
+pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
@@ -39,12 +39,12 @@ use crate::noise::state::NoiseState;
 use crate::tune::GpuKernelSelector;
 
 /// A denoised frame still resident on the GPU.
-pub struct GpuNlmOutput {
+pub struct NlmOutput {
     pub buffer: GpuBuffer,
 }
 
 /// The stateful rust-gpu NLMeans denoiser that owns the GPU buffers.
-pub struct GpuNlmDenoiser {
+pub struct NlmDenoiser {
     pub(in crate::nlmeans) client: GpuClient,
     pub(crate) params: NlmParams,
     pub(super) width: u32,
@@ -64,7 +64,7 @@ pub struct GpuNlmDenoiser {
     /// The frame ring, one slot per frame in the window.
     pub(in crate::nlmeans) input_buf: GpuBuffer,
     /// The pushed frames waiting to enter the frame ring, present when the noise is measured.
-    pub(in crate::nlmeans) lookahead: Option<GpuLookAhead>,
+    pub(in crate::nlmeans) lookahead: Option<LookAhead>,
     /// An f16 copy of `input_buf`, slot for slot, allocated by `enable_search_ring`.
     pub(super) search_buf: Option<GpuBuffer>,
     /// The prefiltered ring the `_ref` distance kernels read, shaped like `input_buf`.
@@ -114,9 +114,9 @@ pub struct GpuNlmDenoiser {
     /// How this front shares its motion with the other pass, when it does.
     pub(super) luma_motion: Option<RingRole>,
     /// The shared motion pass the window's motion and the scene reading come from.
-    pub(in crate::nlmeans) frame_pass: Option<GpuFramePass>,
+    pub(in crate::nlmeans) frame_pass: Option<FramePass>,
     /// The fields the last window gathered from the motion pass.
-    pub(in crate::nlmeans) window_fields: Option<GpuPassFields>,
+    pub(in crate::nlmeans) window_fields: Option<PassFields>,
     /// The scene reading that sets the luma sigma.
     pub(super) scene: Option<SceneReading>,
 
@@ -129,7 +129,7 @@ pub struct GpuNlmDenoiser {
     pub(super) guides_only: bool,
 }
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Builds a new denoiser that runs every launch site's baseline.
     pub fn new(client: &GpuClient, params: NlmParams, width: u32, height: u32) -> Result<Self, GpuError> {
         let kernels = GpuKernelSelector::baseline(client);
@@ -216,7 +216,7 @@ impl GpuNlmDenoiser {
 
         let held_frames = lookahead_frames(params.temporal_radius);
         let lookahead = if auto_noise {
-            let ring = GpuLookAhead::new(client, frame_bytes, held_frames)?;
+            let ring = LookAhead::new(client, frame_bytes, held_frames)?;
             Some(ring)
         } else {
             None
@@ -225,7 +225,7 @@ impl GpuNlmDenoiser {
         let radius = params.temporal_radius;
         let on_pass = runs_motion_pass(&params);
         let frame_pass = if on_pass {
-            let pass = GpuFramePass::new(client, width, height, radius, lookahead_depth)?;
+            let pass = FramePass::new(client, width, height, radius, lookahead_depth)?;
             Some(pass)
         } else {
             None
@@ -389,7 +389,7 @@ impl GpuNlmDenoiser {
     }
 
     /// Queues the denoise kernels for the current window without reading the result back.
-    pub fn denoise_submit_gpu(&mut self) -> Result<Option<GpuNlmOutput>, anyhow::Error> {
+    pub fn denoise_submit(&mut self) -> Result<Option<NlmOutput>, anyhow::Error> {
         let total_frames = self.params.total_frames() as usize;
         if self.frames_loaded < total_frames {
             return Ok(None);
@@ -400,7 +400,7 @@ impl GpuNlmDenoiser {
 
         self.run_denoise_kernels(slot)?;
 
-        let output = GpuNlmOutput {
+        let output = NlmOutput {
             buffer: self.outputs[slot].clone(),
         };
         Ok(Some(output))
@@ -421,12 +421,12 @@ impl GpuNlmDenoiser {
     }
 
     /// Runs one end-of-stream drain step and submits.
-    pub(crate) fn flush_step_gpu(&mut self) -> Result<Option<GpuNlmOutput>, anyhow::Error> {
+    pub(crate) fn flush_step(&mut self) -> Result<Option<NlmOutput>, anyhow::Error> {
         self.device_timer.stop_sampling();
 
         let released = self.release_held_frame()?;
         if released {
-            return self.denoise_submit_gpu();
+            return self.denoise_submit();
         }
 
         let total_frames = self.params.total_frames() as usize;
@@ -439,7 +439,7 @@ impl GpuNlmDenoiser {
         let copy_slot = (self.ring_head - 1) % total_frames;
         self.feed_end_copy(copy_slot)?;
 
-        self.denoise_submit_gpu()
+        self.denoise_submit()
     }
 
     /// Resets the stream state so the next push starts a fresh temporal stream.

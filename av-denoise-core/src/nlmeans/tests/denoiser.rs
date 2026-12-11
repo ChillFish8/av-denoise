@@ -2,8 +2,8 @@ use crate::engine::{PassGeometry, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuRingView};
-use crate::nlmeans::gpu::engine::GpuNlmeans;
+use crate::nlmeans::denoiser::{NlmDenoiser, RingView};
+use crate::nlmeans::engine::Nlmeans;
 use crate::nlmeans::{
     ChannelMode,
     DenoisingMode,
@@ -138,7 +138,7 @@ fn run_gpu_engine(
     selector: Option<GpuKernelSelector>,
 ) -> Vec<Vec<Vec<f32>>> {
     let kernels = crate::tune::GpuEngineKernels::default();
-    let mut engine = GpuNlmeans::with_kernels(client, algorithm, geometry, kernels, motion, false)
+    let mut engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, false)
         .expect("build gpu nlmeans");
     if let Some(selector) = selector {
         engine.set_selector(selector);
@@ -228,7 +228,7 @@ fn rust_gpu_engine_lifecycle_machinery_and_reset() {
     let algorithm = fast_algorithm(1, 2, 2, 5.0, PrefilterMode::None);
     let frames = synthetic_stream(64, 48, ChannelMode::Luma, 4, 0.04);
 
-    let mut engine = GpuNlmeans::new(&gpu, algorithm, geometry).expect("build gpu nlmeans");
+    let mut engine = Nlmeans::new(&gpu, algorithm, geometry).expect("build gpu nlmeans");
     engine.sample_device_time(1);
 
     let out_buf = alloc_gpu_outputs(&gpu, geometry);
@@ -264,7 +264,7 @@ fn rust_gpu_engine_lifecycle_machinery_and_reset() {
         hq: Some(HqParams::with_sigma(8.0 / 255.0)),
         ..NlmParams::default()
     };
-    let mut denoiser = GpuNlmDenoiser::new(&gpu, params, 64, 48).expect("build denoiser");
+    let mut denoiser = NlmDenoiser::new(&gpu, params, 64, 48).expect("build denoiser");
     denoiser.enable_search_ring().expect("enable search ring");
 
     let mut got_view = false;
@@ -274,7 +274,7 @@ fn rust_gpu_engine_lifecycle_machinery_and_reset() {
             .push_planes(&planes, SampleFormat::F32)
             .expect("push denoiser");
         if let Some(view) = denoiser.submit_machinery(1).expect("submit machinery") {
-            let ring_view: GpuRingView = view;
+            let ring_view: RingView = view;
             assert!(ring_view.search_input.is_some());
             assert_eq!(ring_view.neighbour_slots.len(), 2);
             assert!(ring_view.mv_field.bytes() >= WORD_BYTES);
@@ -285,6 +285,6 @@ fn rust_gpu_engine_lifecycle_machinery_and_reset() {
 
     assert!(
         got_view,
-        "submit_machinery must yield a GpuRingView once window fills"
+        "submit_machinery must yield a RingView once window fills"
     );
 }

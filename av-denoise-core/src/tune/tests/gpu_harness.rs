@@ -5,10 +5,10 @@ use tempfile::TempDir;
 use super::fixtures::{H2_INV_NORM, NOISE_OFFSET, RING_FRAMES, hashed_ring};
 use super::probe::small_device_limits;
 use crate::gpu::{GpuBuffer, GpuClient, shader_index};
-use crate::nlmeans::gpu::buckets::WindowBucket;
-use crate::nlmeans::gpu::pixel::accumulate_entry;
-use crate::nlmeans::gpu::window::{WindowKind, WindowRadii, window_entry};
-use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::buckets::WindowBucket;
+use crate::nlmeans::pixel::accumulate_entry;
+use crate::nlmeans::window::{WindowKind, WindowRadii, window_entry};
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{

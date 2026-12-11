@@ -1,10 +1,10 @@
 use super::window::estimate_planes;
 use super::{NLM_WINDOW, WindowCandidate};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
-use crate::nlmeans::gpu::buckets::{WindowBucket, window_shared_words};
-use crate::nlmeans::gpu::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
-use crate::nlmeans::gpu::zero::zero_accumulators;
-use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
+use crate::nlmeans::buckets::{WindowBucket, window_shared_words};
+use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
+use crate::nlmeans::zero::zero_accumulators;
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::tune::key::SiteKey;
 use crate::tune::site::{LaunchShape, VariantSite as GpuVariantSite};
 

@@ -1,10 +1,4 @@
-use super::denoiser::{
-    GpuNlmDenoiser,
-    GpuNlmOutput,
-    check_u32_indexable,
-    gpu_front_buffer_sizes,
-    lookahead_depth_for,
-};
+use super::denoiser::{NlmDenoiser, NlmOutput, check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
@@ -47,8 +41,8 @@ fn check_gpu_planes(
 }
 
 /// Non-local means over rust-gpu planes.
-pub(crate) struct GpuNlmeans {
-    front: GpuNlmDenoiser,
+pub(crate) struct Nlmeans {
+    front: NlmDenoiser,
     geometry: PassGeometry,
     ready: Option<GpuBuffer>,
     tail_remaining: usize,
@@ -57,7 +51,7 @@ pub(crate) struct GpuNlmeans {
     poisoned: bool,
 }
 
-impl GpuNlmeans {
+impl Nlmeans {
     /// Builds the engine using baseline kernels.
     #[cfg(test)]
     pub(crate) fn new(
@@ -91,7 +85,7 @@ impl GpuNlmeans {
         geometry.check_ring_fits(ring_slots)?;
 
         let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-        let sizes = gpu_front_buffer_sizes(
+        let sizes = front_buffer_sizes(
             client,
             &params,
             geometry.width,
@@ -102,8 +96,7 @@ impl GpuNlmeans {
         indexable.map_err(Error::InvalidGeometry)?;
 
         let selector = GpuKernelSelector::new(client, kernels);
-        let mut front =
-            GpuNlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector)?;
+        let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector)?;
         front.set_full_range(geometry.full_range);
 
         if let Some(motion) = motion {
@@ -155,9 +148,9 @@ impl GpuNlmeans {
         result.map_err(Error::Gpu)
     }
 
-    fn next_tail_frame(&mut self) -> Result<GpuNlmOutput, anyhow::Error> {
+    fn next_tail_frame(&mut self) -> Result<NlmOutput, anyhow::Error> {
         loop {
-            let step = self.front.flush_step_gpu()?;
+            let step = self.front.flush_step()?;
             if let Some(output) = step {
                 return Ok(output);
             }
@@ -177,7 +170,7 @@ impl GpuNlmeans {
             channels: channels.count(),
             bias: channels.float_bias(),
         };
-        let client = self.front.gpu_client();
+        let client = self.front.client();
         let placeholder = self.front.placeholder();
         egress(client, source, planes, self.geometry.output, placeholder)?;
 
@@ -205,7 +198,7 @@ impl GpuNlmeans {
         self.guard(pushed)?;
         self.pushed = true;
 
-        let submitted = self.front.denoise_submit_gpu();
+        let submitted = self.front.denoise_submit();
         let output = self.guard(submitted)?;
         self.ready = output.map(|output| output.buffer);
 

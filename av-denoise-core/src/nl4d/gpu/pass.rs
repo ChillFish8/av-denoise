@@ -44,7 +44,7 @@ use crate::nl4d::grain::{
     persistence_history_len,
     persistence_partials_len,
 };
-use crate::nlmeans::gpu::cast::cast_slot_f16;
+use crate::nlmeans::cast::cast_slot_f16;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, READING_AVDS_WORDS, READING_WORDS, grain_lag_weights};

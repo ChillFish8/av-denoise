@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::gpu::shader_index::{COLLAB_FMA_F16_PROBE, ZERO_WORDS};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, OpenOptions};
-use crate::nlmeans::gpu::zero::zero_words;
+use crate::nlmeans::zero::zero_words;
 use crate::testing::{test_gpu_client, test_gpu_client_with};
 use crate::tune::{
     Families,

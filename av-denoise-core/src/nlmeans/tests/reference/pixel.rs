@@ -1,5 +1,5 @@
 use super::{HostAccum, Line, host_clamp_coord, host_read_clamped, host_scaled_distance};
-use crate::nlmeans::gpu::NlmGeometry;
+use crate::nlmeans::NlmGeometry;
 
 /// The forward and backward distances of one pair launch.
 #[derive(Debug, Clone, PartialEq)]

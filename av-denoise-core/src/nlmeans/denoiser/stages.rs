@@ -1,12 +1,12 @@
 use anyhow::Context;
 
-use super::GpuNlmDenoiser;
+use super::NlmDenoiser;
 use crate::engine::timing::timed;
 use crate::motion::pyramid::run_pyramid_build;
-use crate::nlmeans::gpu::bilateral::run_bilateral;
+use crate::nlmeans::bilateral::run_bilateral;
 use crate::nlmeans::prefilter::PrefilterMode;
 
-impl GpuNlmDenoiser {
+impl NlmDenoiser {
     /// Runs every per-frame stage on the frame just written to ring `slot`, through to the ring
     /// advance.
     pub(super) fn run_post_upload_stages(&mut self, slot: usize) -> Result<(), anyhow::Error> {
