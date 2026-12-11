@@ -3,6 +3,10 @@ mod frame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod gpu_io;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu_passthrough;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod gpu_planar;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod gpu_timing;
 mod io;
 pub(crate) mod kernels;
