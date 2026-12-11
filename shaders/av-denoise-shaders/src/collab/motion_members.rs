@@ -1,7 +1,7 @@
 use super::distance::{Search, candidate_distance};
 use super::group::{clamp_top_left, pack_pos_t};
 use super::{PATCH_SIZE, UNFILLED_DISTANCE};
-use crate::helpers::{read_unchecked, unroll};
+use crate::helpers::{read_unchecked, udiv_unchecked, unroll};
 
 /// Motion field layout parameters for temporal member placement.
 #[derive(Clone, Copy)]
@@ -45,7 +45,7 @@ pub fn nearest_block(patch_start: u32, blocks: u32, blk_step: u32, blksize: u32)
     let shifted = patch_centre + blk_step / 2;
     let clamped_shift = shifted.max(block_offset);
     let block = clamped_shift - block_offset;
-    let index = block / blk_step;
+    let index = udiv_unchecked(block, blk_step);
     let last = blocks - 1;
 
     index.min(last)

@@ -180,6 +180,12 @@ const GLSL_FMIN: u32 = 37;
 /// `GLSL.std.450` instruction number for `FMax`.
 const GLSL_FMAX: u32 = 40;
 
+/// `GLSL.std.450` instruction number for `UClamp`.
+const GLSL_UCLAMP: u32 = 44;
+
+/// `GLSL.std.450` instruction number for `SClamp`.
+const GLSL_SCLAMP: u32 = 45;
+
 /// `GLSL.std.450` instruction number for `Fma`.
 const GLSL_FMA: u32 = 50;
 
@@ -299,6 +305,117 @@ fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> 
         );
     }
     result
+}
+
+/// Runs a three operand `GLSL.std.450` instruction on an integer type.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn glsl_ternary_int<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> T {
+    let mut result = T::default();
+    unsafe {
+        core::arch::asm!(
+            "%glsl = OpExtInstImport \"GLSL.std.450\"",
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%c = OpLoad _ {c}",
+            "%result = OpExtInst typeof*{result} %glsl {instruction} %a %b %c",
+            "OpStore {result} %result",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            c = in(reg) &c,
+            result = in(reg) &mut result,
+            instruction = const INSTRUCTION,
+        );
+    }
+    result
+}
+
+/// Clamps signed `value` between `low` and `high`, as `GLSL.std.450` `SClamp`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn sclamp(value: i32, low: i32, high: i32) -> i32 {
+    glsl_ternary_int::<i32, GLSL_SCLAMP>(value, low, high)
+}
+
+/// Clamps signed `value` between `low` and `high`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn sclamp(value: i32, low: i32, high: i32) -> i32 {
+    value.clamp(low, high)
+}
+
+/// Clamps unsigned `value` between `low` and `high`, as `GLSL.std.450` `UClamp`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn uclamp(value: u32, low: u32, high: u32) -> u32 {
+    glsl_ternary_int::<u32, GLSL_UCLAMP>(value, low, high)
+}
+
+/// Clamps unsigned `value` between `low` and `high`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn uclamp(value: u32, low: u32, high: u32) -> u32 {
+    value.clamp(low, high)
+}
+
+/// Divides `a` by `b` as `OpUDiv` without a zero-divisor check.
+///
+/// The caller guarantees `b != 0`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
+    let mut result = 0_u32;
+    unsafe {
+        core::arch::asm!(
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%result = OpUDiv typeof*{result} %a %b",
+            "OpStore {result} %result",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            result = in(reg) &mut result,
+        );
+    }
+    result
+}
+
+/// Divides `a` by `b` without a zero-divisor check.
+///
+/// The caller guarantees `b != 0`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
+    a / b
+}
+
+/// Computes `a % b` as `OpUMod` without a zero-divisor check.
+///
+/// The caller guarantees `b != 0`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
+    let mut result = 0_u32;
+    unsafe {
+        core::arch::asm!(
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%result = OpUMod typeof*{result} %a %b",
+            "OpStore {result} %result",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            result = in(reg) &mut result,
+        );
+    }
+    result
+}
+
+/// Computes `a % b` without a zero-divisor check.
+///
+/// The caller guarantees `b != 0`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
+    a % b
 }
 
 /// Adds to `target` at device scope with relaxed ordering and returns the old value.

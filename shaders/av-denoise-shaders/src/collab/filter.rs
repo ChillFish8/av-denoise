@@ -460,7 +460,6 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize>(
 
                 unroll!(R in 0..8 => {
                     let value = stack[(M * PATCH_SIZE + R) as usize];
-                    let tid = R * PATCH_SIZE + info.sub;
                     let write_weight = first_channel & (R == 0);
                     scatter_patch(
                         buffers.accum,
@@ -469,7 +468,8 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize>(
                         value,
                         scaled_weight,
                         target,
-                        tid,
+                        R,
+                        info.sub,
                         write_weight,
                         channel,
                         layout,

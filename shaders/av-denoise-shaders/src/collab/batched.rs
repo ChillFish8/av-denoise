@@ -4,7 +4,7 @@ use super::distance::Search;
 use super::grain_distance::centre_grain_distance;
 use super::group::pack_pos_t;
 use super::plane_ops::{group_any, scatter_sums8, shift_insert8};
-use crate::helpers::{plane_any, plane_shuffle, plane_shuffle_u32, unroll};
+use crate::helpers::{plane_any, plane_shuffle, plane_shuffle_u32, udiv_unchecked, unroll, urem_unchecked};
 
 /// Candidates scored per batch, one per lane of an 8-lane group.
 const BATCH: u32 = 8;
@@ -51,8 +51,10 @@ pub fn batched_centre_walk<
         loop {
             let first = batch * BATCH;
             let own_index = first + cursor.sub;
-            let own_x = rect.left + own_index % walk_width;
-            let own_y = rect.top + own_index / walk_width;
+            let own_col = urem_unchecked(own_index, walk_width);
+            let own_row = udiv_unchecked(own_index, walk_width);
+            let own_x = rect.left + own_col;
+            let own_y = rect.top + own_row;
             let own_live = (own_index < walk_count) & (own_x <= rect.right) & (own_y <= rect.bottom);
 
             let needed = if uniform { plane_any(own_live) } else { true };
@@ -115,11 +117,20 @@ fn score_batch<S: Search, const C: u32, const GROUPS: u32, const TILE: usize, co
     shape: SearchShape,
 ) {
     let mut partials = [0.0_f32; 8];
+    let mut cur_x = urem_unchecked(first, walk_width);
+    let mut cur_y = udiv_unchecked(first, walk_width);
 
     unroll!(K in 0..8 => {
-        let index = first + K;
-        let wanted_x = rect.left + index % walk_width;
-        let wanted_y = rect.top + index / walk_width;
+        if K != 0 {
+            cur_x += 1;
+            if cur_x == walk_width {
+                cur_x = 0;
+                cur_y += 1;
+            }
+        }
+
+        let wanted_x = rect.left + cur_x;
+        let wanted_y = rect.top + cur_y;
         let candidate_x = wanted_x.min(rect.right);
         let candidate_y = wanted_y.min(rect.bottom);
         partials[K as usize] = centre_partial::<S, C, GROUPS, TILE, TILED>(

@@ -1,6 +1,6 @@
 use core::ops::Sub;
 
-use crate::helpers::{fadd_unfused, fexp, ffma, fmax, read_unchecked, write_unchecked};
+use crate::helpers::{fadd_unfused, fexp, ffma, fmax, read_unchecked, sclamp, write_unchecked};
 
 /// One pixel's channel samples. The second lane is 0 when a frame holds one channel.
 #[derive(Copy, Clone)]
@@ -191,14 +191,10 @@ const _: () = {
 /// Clamps `value` to a position between 0 and `limit - 1`.
 #[inline(always)]
 pub(crate) fn clamp_coord(value: i32, limit: u32) -> u32 {
-    let mut result = value as u32;
-    if value < 0 {
-        result = 0;
-    } else if value >= limit as i32 {
-        result = limit - 1;
-    }
+    let high = (limit - 1) as i32;
+    let clamped = sclamp(value, 0, high);
 
-    result
+    clamped as u32
 }
 
 /// Reads the pixel at `x`, `y` of slot `frame` in an interleaved ring of `CH` channels.

@@ -2,7 +2,7 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{ACCUM_CLAMP, PATCH_AREA, PATCH_SIZE, WEIGHT_CLAMP, WEIGHT_GAIN};
+use super::{ACCUM_CLAMP, PATCH_AREA, WEIGHT_CLAMP, WEIGHT_GAIN};
 use crate::helpers::{
     atomic_add_relaxed_i32,
     clamp_fast,
@@ -65,8 +65,8 @@ pub(crate) fn to_fixed_weight(weight: f32, scale: f32) -> i32 {
 
 /// Adds this thread's pixel of one filtered patch to the accumulators.
 ///
-/// Thread `tid` owns patch pixel `tid`, row `tid / 8` and column `tid % 8`. `kaiser` holds the
-/// window's 8 taps, which scale the value and the weight alike.
+/// `row` and `col` select the pixel within the 8x8 patch. `kaiser` holds the window's 8 taps,
+/// which scale the value and the weight alike.
 ///
 /// `wsum` holds one weight per patch, at its origin. The column-0 thread adds it when
 /// `write_weight` is set.
@@ -82,13 +82,12 @@ pub(crate) fn scatter_patch(
     value: f32,
     weight: f32,
     target: ScatterTarget,
-    tid: u32,
+    row: u32,
+    col: u32,
     write_weight: bool,
     channel: u32,
     layout: AccumLayout,
 ) {
-    let row = tid / PATCH_SIZE;
-    let col = tid % PATCH_SIZE;
     let line = target.patch_y + row;
     let local_pixel = line * layout.width + target.patch_x + col;
     let region = target.frame_slot * layout.frame_pixels;
@@ -308,14 +307,16 @@ pub fn collab_scatter_probe(
         frame_pixels,
         accum_scale: params.accum_scale,
     };
-    let first_row = tid < PATCH_SIZE;
+    let row = tid >> 3;
+    let col = tid & 7;
+    let first_row = row == 0;
 
     unroll!(CHANNEL in 0..2 => {
         if CHANNEL < channels {
             let value_index = (patch * channels + CHANNEL) * PATCH_AREA + tid;
             let value = read_unchecked(values, value_index);
             let write_weight = first_row & (CHANNEL == 0);
-            scatter_patch(accum, wsum, kaiser, value, weight, target, tid, write_weight, CHANNEL, layout);
+            scatter_patch(accum, wsum, kaiser, value, weight, target, row, col, write_weight, CHANNEL, layout);
         }
     });
 }

@@ -1,3 +1,5 @@
+use crate::helpers::sclamp;
+
 /// Packs a candidate position and the neighbour it came from into one word.
 ///
 /// `x` takes bits 0..13, `y` bits 13..26 and `t` bits 26..32. `t` is 0 for a centre-frame
@@ -17,8 +19,7 @@ pub fn unpack_t(packed: u32) -> u32 {
 #[inline(always)]
 pub fn clamp_top_left(value: i32, max_pos: u32) -> u32 {
     let limit = max_pos as i32;
-    let raised = if value < 0 { 0 } else { value };
-    let clamped = if raised > limit { limit } else { raised };
+    let clamped = sclamp(value, 0, limit);
 
     clamped as u32
 }
