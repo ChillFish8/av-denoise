@@ -5,7 +5,6 @@ use cubecl::prelude::*;
 
 use super::{
     BILATERAL_SIGMA_R,
-    BILATERAL_SIGMA_S,
     BLOCK_X,
     BLOCK_Y,
     HEIGHT,
@@ -22,6 +21,8 @@ pub struct BilateralBench {
     pub client: Client,
     pub channels: u32,
     pub channel_name: &'static str,
+    /// The spatial sigma, which sets the radius.
+    pub sigma_s: f32,
 }
 
 impl Benchmark for BilateralBench {
@@ -46,7 +47,7 @@ impl Benchmark for BilateralBench {
     fn execute(&self, args: Self::Input) -> Result<(), String> {
         let pixels = (WIDTH * HEIGHT) as usize;
         let channels = self.channels as usize;
-        let radius = bilateral_radius(BILATERAL_SIGMA_S);
+        let radius = bilateral_radius(self.sigma_s);
         let cube_count = cube_count_2d();
         let cube_dim = cube_dim_2d();
 
@@ -59,7 +60,7 @@ impl Benchmark for BilateralBench {
                 BufferArg::from_raw_parts(args.input.clone(), args.frame_len),
                 BufferArg::from_raw_parts(args.output.clone(), pixels * channels),
                 0u32,
-                1.0 / (2.0 * BILATERAL_SIGMA_S * BILATERAL_SIGMA_S),
+                1.0 / (2.0 * self.sigma_s * self.sigma_s),
                 1.0 / (2.0 * BILATERAL_SIGMA_R * BILATERAL_SIGMA_R),
                 WIDTH,
                 HEIGHT,
@@ -74,7 +75,9 @@ impl Benchmark for BilateralBench {
     }
 
     fn name(&self) -> String {
-        format!("bilateral_1080p_{}", self.channel_name)
+        let radius = bilateral_radius(self.sigma_s);
+
+        format!("bilateral_1080p_{}_r{radius}", self.channel_name)
     }
 
     fn sync(&self) {

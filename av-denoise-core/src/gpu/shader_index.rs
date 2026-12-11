@@ -1128,6 +1128,286 @@ pub(crate) const NLM_ACCUMULATE_C2_32X8: KernelEntry = KernelEntry {
     source_hash: 0x0d164d35038a6bdf,
 };
 
+pub(crate) const NLM_BILATERAL_C1_R13: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r13",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r13",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r13.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r13",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r13.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xd00486135a1f1aa0,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R17: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r17",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r17",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r17.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r17",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r17.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xc77cc855cce8456b,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R2: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r2",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r2.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r2.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xe00e3a7acd8dc4bb,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R22: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r22",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r22",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r22.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r22",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r22.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xdf4a02f08fc5317c,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R4: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r4",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r4",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r4.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r4",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r4.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xbd6115cb423058b5,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R6: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r6.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xb4979c8704a691b5,
+};
+
+pub(crate) const NLM_BILATERAL_C1_R9: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c1_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c1_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r9.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x4f8c5f2ae343695c,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R13: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r13",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r13",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r13.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r13",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r13.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x8e54aa6c37ccc553,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R17: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r17",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r17",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r17.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r17",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r17.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x16f9b603ce339005,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R2: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r2",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r2.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r2.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x39dd169cd685ea16,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R22: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r22",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r22",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r22.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r22",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r22.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x45902f3553b22a44,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R4: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r4",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r4",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r4.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r4",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r4.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x33dcbe363d1075f7,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R6: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r6.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xdb90930feb1955f1,
+};
+
+pub(crate) const NLM_BILATERAL_C2_R9: KernelEntry = KernelEntry {
+    name: "nlm_bilateral_c2_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::bilateral::nlm_bilateral_c2_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r9.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 12,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x0f0ea888bd8496f2,
+};
+
 pub(crate) const NLM_CAST_F16: KernelEntry = KernelEntry {
     name: "nlm_cast_f16",
     #[cfg(feature = "vulkan")]
@@ -1505,7 +1785,7 @@ pub(crate) const NLM_VWEIGHT_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x88c37be78b8ab976,
+    source_hash: 0x8be6a4c9a0a3df16,
 };
 
 pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P12: KernelEntry = KernelEntry {
@@ -2205,7 +2485,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x14e254851a8fce46,
+    source_hash: 0x60212a9f3d032bd6,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -2505,7 +2785,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb0e5c8ace21f855f,
+    source_hash: 0x7fca6cae2f72b46f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -2705,7 +2985,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x965b64bf165b86c5,
+    source_hash: 0x9e694d5ae9a946c5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -2745,7 +3025,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5d986bab4ddd92e7,
+    source_hash: 0xc8d94a2eeb333c27,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -3005,7 +3285,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x910464ea7204d9fc,
+    source_hash: 0x7c6f35021ace9320,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -3045,7 +3325,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xca66cb45fa1b2ac7,
+    source_hash: 0x68858e43d50d3e03,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -3205,7 +3485,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbc5d5cba86ea0703,
+    source_hash: 0x21dd3e52f47ac653,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -3245,7 +3525,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x804ef3b71194998c,
+    source_hash: 0xf85c3ba8a4769d20,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -3505,7 +3785,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x33c65ff7f3eb4862,
+    source_hash: 0xbc71bd10c41e594e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -3545,7 +3825,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x150f1f12c1171d1c,
+    source_hash: 0x66b8259752447a6c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -4905,7 +5185,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2e01d015add78b3b,
+    source_hash: 0x73d0798e63b26a27,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
@@ -5085,6 +5365,20 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NLM_ACCUMULATE_C1_32X8,
     &NLM_ACCUMULATE_C2_32X16,
     &NLM_ACCUMULATE_C2_32X8,
+    &NLM_BILATERAL_C1_R13,
+    &NLM_BILATERAL_C1_R17,
+    &NLM_BILATERAL_C1_R2,
+    &NLM_BILATERAL_C1_R22,
+    &NLM_BILATERAL_C1_R4,
+    &NLM_BILATERAL_C1_R6,
+    &NLM_BILATERAL_C1_R9,
+    &NLM_BILATERAL_C2_R13,
+    &NLM_BILATERAL_C2_R17,
+    &NLM_BILATERAL_C2_R2,
+    &NLM_BILATERAL_C2_R22,
+    &NLM_BILATERAL_C2_R4,
+    &NLM_BILATERAL_C2_R6,
+    &NLM_BILATERAL_C2_R9,
     &NLM_CAST_F16,
     &NLM_DISTANCE_C1,
     &NLM_DISTANCE_C2,

@@ -11,6 +11,7 @@ mod motion_pass;
 mod motion_producer;
 mod motion_search;
 mod motion_stats;
+mod nlmeans_bilateral;
 mod nlmeans_memory;
 mod nlmeans_pixel;
 mod nlmeans_separable;
@@ -328,4 +329,5 @@ pub fn run() {
     nlmeans_window::run_all(&cubecl, &gpu);
     nlmeans_memory::run_all(&cubecl, &gpu);
     nlmeans_separable::run_all(&cubecl, &gpu);
+    nlmeans_bilateral::run_all(&cubecl, &gpu);
 }

@@ -1,3 +1,4 @@
+pub(crate) mod bilateral;
 pub(crate) mod buckets;
 pub(crate) mod cast;
 pub(crate) mod distance;

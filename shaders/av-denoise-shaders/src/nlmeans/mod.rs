@@ -1,3 +1,4 @@
+pub mod bilateral;
 pub mod cast;
 pub mod distance;
 mod helpers;

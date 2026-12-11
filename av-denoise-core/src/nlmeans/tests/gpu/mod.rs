@@ -1,3 +1,4 @@
+mod bilateral;
 mod buckets;
 mod cast;
 mod copy;

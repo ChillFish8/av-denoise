@@ -73,7 +73,14 @@ use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
 use kernels::zero::ZeroBench;
-use kernels::{BENCH_NEIGHBOURS, CHANNELS, SEPARABLE_PATCH_RADIUS, print_header, run};
+use kernels::{
+    BENCH_NEIGHBOURS,
+    BILATERAL_SIGMA_S,
+    CHANNELS,
+    SEPARABLE_PATCH_RADIUS,
+    print_header,
+    run,
+};
 
 fn run_all(backend: &str, client: Client) {
     println!();
@@ -205,6 +212,7 @@ fn run_all(backend: &str, client: Client) {
             client: client.clone(),
             channels,
             channel_name,
+            sigma_s: BILATERAL_SIGMA_S,
         });
     }
 

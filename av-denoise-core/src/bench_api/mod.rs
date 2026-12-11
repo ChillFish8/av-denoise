@@ -294,6 +294,7 @@ pub mod motion_gpu {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod nlmeans_gpu {
+    pub use crate::nlmeans::gpu::bilateral::run_bilateral;
     pub use crate::nlmeans::gpu::buckets::{
         BilateralBucket,
         SeparableBucket,

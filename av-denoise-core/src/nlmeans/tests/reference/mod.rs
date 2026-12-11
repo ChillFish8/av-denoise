@@ -1,3 +1,4 @@
+pub(crate) mod bilateral;
 mod checks;
 pub(crate) mod pixel;
 pub(crate) mod separable;
