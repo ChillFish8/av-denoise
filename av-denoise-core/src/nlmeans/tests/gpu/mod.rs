@@ -3,6 +3,7 @@ mod cast;
 mod copy;
 mod distance;
 mod pixel;
+mod separable;
 mod window;
 #[cfg(feature = "vulkan")]
 mod window_spirv;

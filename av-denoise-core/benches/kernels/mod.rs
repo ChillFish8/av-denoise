@@ -51,6 +51,8 @@ pub static FILTER: OnceLock<String> = OnceLock::new();
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const PATCH_RADIUS: u32 = 4;
+/// The smallest patch radius the separable box kernels run at.
+pub const SEPARABLE_PATCH_RADIUS: u32 = 9;
 pub const SEARCH_RADIUS: u32 = 2;
 pub const Q_X: i32 = 1;
 pub const Q_Y: i32 = 0;
@@ -96,14 +98,21 @@ pub fn h2_inv_norm() -> f32 {
 
 /// A derived buffer holding the bench strength and a noise offset of 0.
 pub fn window_noise(client: &Client) -> Handle {
+    let words = window_noise_words();
+    let bytes = f32::as_bytes(&words);
+
+    client.create_from_slice(bytes)
+}
+
+/// The words of [window_noise].
+pub fn window_noise_words() -> Vec<f32> {
     let values = DerivedValues {
         h2_inv_norm: h2_inv_norm(),
         ..DerivedValues::default()
     };
     let words = values.to_words();
-    let bytes = f32::as_bytes(&words);
 
-    client.create_from_slice(bytes)
+    words.to_vec()
 }
 
 pub fn cube_count_2d() -> CubeCount {

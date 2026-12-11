@@ -73,7 +73,7 @@ fn separable_symmetry_preserved() {
     let params = NlmParams {
         temporal_radius: 0,
         search_radius: 2,
-        patch_radius: 4,
+        patch_radius: 9,
         strength: 1.2,
         self_weight: 1.0,
         channels: ChannelMode::Luma,
@@ -94,6 +94,7 @@ fn separable_symmetry_preserved() {
     }
 
     let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    assert!(denoiser.use_separable);
     denoiser.push_frame(&frame);
 
     let result = denoiser.denoise().unwrap().unwrap();

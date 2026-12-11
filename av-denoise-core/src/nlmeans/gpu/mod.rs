@@ -2,6 +2,7 @@ pub(crate) mod buckets;
 pub(crate) mod cast;
 pub(crate) mod distance;
 pub(crate) mod pixel;
+pub(crate) mod separable;
 pub(crate) mod window;
 mod window_entries;
 pub(crate) mod zero;

@@ -90,7 +90,8 @@ pub struct NlmDenoiser {
     pub(super) outputs: [Handle; 2],
     pub(super) next_output_slot: usize,
 
-    pub use_separable: bool,
+    /// Whether the patch radius takes the separable box path.
+    pub(super) use_separable: bool,
     pub(super) use_reference: bool,
     /// Picks the candidate each tunable launch runs.
     pub(super) kernels: KernelSelector,

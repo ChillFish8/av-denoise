@@ -303,6 +303,12 @@ pub mod nlmeans_gpu {
     pub use crate::nlmeans::gpu::cast::cast_slot_f16;
     pub use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
     pub use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
+    pub use crate::nlmeans::gpu::separable::{
+        run_horizontal_sum,
+        run_horizontal_sum_pair,
+        run_vertical_weight,
+        run_vweight_pair_accumulate,
+    };
     pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii};
     pub use crate::nlmeans::gpu::zero::{zero_accumulators, zero_words};
     pub use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};

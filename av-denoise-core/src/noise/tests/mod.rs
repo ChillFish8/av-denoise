@@ -58,12 +58,19 @@ pub(crate) fn nlm_noise_buffer(
     h2_inv_norm: f32,
     noise_offset: f32,
 ) -> Handle {
-    let mut words = unread_words();
-    words[h2_field as usize] = h2_inv_norm;
-    words[DERIVED_NOISE_OFFSET as usize] = noise_offset;
+    let words = nlm_noise_words(h2_field, h2_inv_norm, noise_offset);
     let bytes = f32::as_bytes(&words);
 
     client.create_from_slice(bytes)
+}
+
+/// The words of [nlm_noise_buffer].
+pub(crate) fn nlm_noise_words(h2_field: u32, h2_inv_norm: f32, noise_offset: f32) -> Vec<f32> {
+    let mut words = unread_words();
+    words[h2_field as usize] = h2_inv_norm;
+    words[DERIVED_NOISE_OFFSET as usize] = noise_offset;
+
+    words
 }
 
 /// The values the collab filter reads from the derived buffer.

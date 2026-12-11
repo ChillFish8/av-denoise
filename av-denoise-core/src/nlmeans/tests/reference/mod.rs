@@ -1,5 +1,6 @@
 mod checks;
 pub(crate) mod pixel;
+pub(crate) mod separable;
 pub(crate) mod window;
 
 use crate::nlmeans::gpu::NlmGeometry;

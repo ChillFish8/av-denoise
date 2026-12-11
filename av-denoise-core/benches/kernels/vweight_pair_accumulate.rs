@@ -8,7 +8,6 @@ use super::{
     BLOCK_X,
     BLOCK_Y,
     HEIGHT,
-    PATCH_RADIUS,
     Q_X,
     Q_Y,
     WIDTH,
@@ -37,6 +36,8 @@ pub struct VWeightPairAccBench {
     pub client: Client,
     pub channels: u32,
     pub channel_name: &'static str,
+    /// The row sums each column sum reaches either side of its pixel.
+    pub patch_radius: u32,
 }
 
 impl Benchmark for VWeightPairAccBench {
@@ -100,7 +101,7 @@ impl Benchmark for VWeightPairAccBench {
                 BufferArg::from_raw_parts(args.noise.clone(), DERIVED_WORDS as usize),
                 WIDTH,
                 HEIGHT,
-                PATCH_RADIUS,
+                self.patch_radius,
                 BLOCK_X,
                 BLOCK_Y,
                 1u32,
@@ -113,7 +114,9 @@ impl Benchmark for VWeightPairAccBench {
     }
 
     fn name(&self) -> String {
-        format!("vweight_pair_accumulate_1080p_{}", self.channel_name)
+        let channel_name = self.channel_name;
+        let patch_radius = self.patch_radius;
+        format!("vweight_pair_accumulate_1080p_{channel_name}_p{patch_radius}")
     }
 
     fn sync(&self) {

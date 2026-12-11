@@ -9,7 +9,6 @@ use super::{
     BLOCK_X,
     BLOCK_Y,
     HEIGHT,
-    PATCH_RADIUS,
     SEARCH_RADIUS,
     WIDTH,
     block_sync,
@@ -29,6 +28,8 @@ pub struct VWeightInput {
 
 pub struct VWeightBench {
     pub client: Client,
+    /// The row sums each column sum reaches either side of its pixel.
+    pub patch_radius: u32,
 }
 
 impl Benchmark for VWeightBench {
@@ -74,7 +75,7 @@ impl Benchmark for VWeightBench {
                 0u32,
                 WIDTH,
                 HEIGHT,
-                PATCH_RADIUS,
+                self.patch_radius,
                 BLOCK_X,
                 BLOCK_Y,
             );
@@ -84,7 +85,7 @@ impl Benchmark for VWeightBench {
     }
 
     fn name(&self) -> String {
-        "vertical_weight_1080p".to_string()
+        format!("vertical_weight_1080p_p{}", self.patch_radius)
     }
 
     fn sync(&self) {

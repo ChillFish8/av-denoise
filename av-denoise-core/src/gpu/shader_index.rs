@@ -1268,6 +1268,86 @@ pub(crate) const NLM_FINISH_C2: KernelEntry = KernelEntry {
     source_hash: 0x9bded712a8cb1e36,
 };
 
+pub(crate) const NLM_HSUM_P12: KernelEntry = KernelEntry {
+    name: "nlm_hsum_p12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_hsum_p12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_hsum_p12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_hsum_p12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_hsum_p12.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x98ce248ae1ca664c,
+};
+
+pub(crate) const NLM_HSUM_P16: KernelEntry = KernelEntry {
+    name: "nlm_hsum_p16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_hsum_p16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_hsum_p16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_hsum_p16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_hsum_p16.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x28fa94e9e1b113a6,
+};
+
+pub(crate) const NLM_HSUM_PAIR_P12: KernelEntry = KernelEntry {
+    name: "nlm_hsum_pair_p12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_hsum_pair_p12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_hsum_pair_p12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_hsum_pair_p12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_hsum_pair_p12.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 0,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x5d49c6d0ff0f544e,
+};
+
+pub(crate) const NLM_HSUM_PAIR_P16: KernelEntry = KernelEntry {
+    name: "nlm_hsum_pair_p16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_hsum_pair_p16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_hsum_pair_p16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_hsum_pair_p16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_hsum_pair_p16.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 0,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x2e4470fde63e115e,
+};
+
 pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     name: "nlm_noise_partial",
     #[cfg(feature = "vulkan")]
@@ -1386,6 +1466,126 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0xb60561657b70ec5f,
+};
+
+pub(crate) const NLM_VWEIGHT_P12: KernelEntry = KernelEntry {
+    name: "nlm_vweight_p12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_p12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_p12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_p12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_p12.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 4,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x47a08217215870b0,
+};
+
+pub(crate) const NLM_VWEIGHT_P16: KernelEntry = KernelEntry {
+    name: "nlm_vweight_p16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_p16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_p16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_p16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_p16.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 4,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x88c37be78b8ab976,
+};
+
+pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P12: KernelEntry = KernelEntry {
+    name: "nlm_vweight_pair_accumulate_c1_p12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c1_p12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c1_p12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    push_bytes: 16,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xfc174060c348c6be,
+};
+
+pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P16: KernelEntry = KernelEntry {
+    name: "nlm_vweight_pair_accumulate_c1_p16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c1_p16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c1_p16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    push_bytes: 16,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xb6845903bc1188a6,
+};
+
+pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P12: KernelEntry = KernelEntry {
+    name: "nlm_vweight_pair_accumulate_c2_p12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c2_p12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c2_p12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    push_bytes: 16,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x1f2a19cc4887e9d0,
+};
+
+pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P16: KernelEntry = KernelEntry {
+    name: "nlm_vweight_pair_accumulate_c2_p16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c2_p16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c2_p16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    push_bytes: 16,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x1bbe47ab8b978044,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -1645,7 +1845,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbefbb14cfd90856d,
+    source_hash: 0x71522e80fb90df9d,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -2145,7 +2345,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x76a919670d4e3d07,
+    source_hash: 0xb000718d080e3453,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -2645,7 +2845,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd08f209ab08c407e,
+    source_hash: 0xf6f078e1c65f1fee,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -3145,7 +3345,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x38c3955e2c657796,
+    source_hash: 0x84fd739cdcd5e3ba,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -4892,12 +5092,22 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NLM_DISTANCE_PAIR_C2,
     &NLM_FINISH_C1,
     &NLM_FINISH_C2,
+    &NLM_HSUM_P12,
+    &NLM_HSUM_P16,
+    &NLM_HSUM_PAIR_P12,
+    &NLM_HSUM_PAIR_P16,
     &NLM_NOISE_PARTIAL,
     &NLM_NOISE_REDUCE,
     &NLM_TEMPORAL_NOISE_STATS_C1,
     &NLM_TEMPORAL_NOISE_STATS_C2,
     &NLM_TEMPORAL_STATS_ZERO,
     &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
+    &NLM_VWEIGHT_P12,
+    &NLM_VWEIGHT_P16,
+    &NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P12,
+    &NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P16,
+    &NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P12,
+    &NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P16,
     &NLM_WINDOW_SINGLE_C1_B32X16_P4R6,
     &NLM_WINDOW_SINGLE_C1_B32X16_P4R8,
     &NLM_WINDOW_SINGLE_C1_B32X16_P6R10,

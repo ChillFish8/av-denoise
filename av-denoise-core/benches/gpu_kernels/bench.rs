@@ -13,6 +13,7 @@ mod motion_search;
 mod motion_stats;
 mod nlmeans_memory;
 mod nlmeans_pixel;
+mod nlmeans_separable;
 mod nlmeans_window;
 mod noise;
 
@@ -326,4 +327,5 @@ pub fn run() {
     nlmeans_pixel::run_all(&cubecl, &gpu);
     nlmeans_window::run_all(&cubecl, &gpu);
     nlmeans_memory::run_all(&cubecl, &gpu);
+    nlmeans_separable::run_all(&cubecl, &gpu);
 }

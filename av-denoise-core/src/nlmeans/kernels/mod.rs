@@ -6,7 +6,7 @@ pub(crate) mod helpers;
 mod memory;
 mod separable;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use self::accumulate::{nlm_accumulate, nlm_finish};
 pub use self::bilateral::nlm_bilateral;

@@ -73,7 +73,7 @@ use kernels::temporal_stats_cut_gate::TemporalStatsCutGateBench;
 use kernels::vertical_weight::VWeightBench;
 use kernels::vweight_pair_accumulate::VWeightPairAccBench;
 use kernels::zero::ZeroBench;
-use kernels::{BENCH_NEIGHBOURS, CHANNELS, print_header, run};
+use kernels::{BENCH_NEIGHBOURS, CHANNELS, SEPARABLE_PATCH_RADIUS, print_header, run};
 
 fn run_all(backend: &str, client: Client) {
     println!();
@@ -161,12 +161,15 @@ fn run_all(backend: &str, client: Client) {
 
     run(HSumBench {
         client: client.clone(),
+        patch_radius: SEPARABLE_PATCH_RADIUS,
     });
     run(HSumPairBench {
         client: client.clone(),
+        patch_radius: SEPARABLE_PATCH_RADIUS,
     });
     run(VWeightBench {
         client: client.clone(),
+        patch_radius: SEPARABLE_PATCH_RADIUS,
     });
 
     for &(channels, channel_name) in CHANNELS {
@@ -174,6 +177,7 @@ fn run_all(backend: &str, client: Client) {
             client: client.clone(),
             channels,
             channel_name,
+            patch_radius: SEPARABLE_PATCH_RADIUS,
         });
     }
 

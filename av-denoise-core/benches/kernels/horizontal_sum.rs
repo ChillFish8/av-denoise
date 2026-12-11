@@ -3,7 +3,7 @@ use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{BLOCK_X, BLOCK_Y, HEIGHT, PATCH_RADIUS, WIDTH, block_sync, cube_count_2d, cube_dim_2d};
+use super::{BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, block_sync, cube_count_2d, cube_dim_2d};
 
 #[derive(Clone)]
 pub struct HSumInput {
@@ -13,6 +13,8 @@ pub struct HSumInput {
 
 pub struct HSumBench {
     pub client: Client,
+    /// The values each sum reaches either side of its pixel.
+    pub patch_radius: u32,
 }
 
 impl Benchmark for HSumBench {
@@ -43,7 +45,7 @@ impl Benchmark for HSumBench {
                 BufferArg::from_raw_parts(args.output.clone(), pixels),
                 WIDTH,
                 HEIGHT,
-                PATCH_RADIUS,
+                self.patch_radius,
                 BLOCK_X,
                 BLOCK_Y,
             );
@@ -53,7 +55,7 @@ impl Benchmark for HSumBench {
     }
 
     fn name(&self) -> String {
-        "horizontal_sum_1080p".to_string()
+        format!("horizontal_sum_1080p_p{}", self.patch_radius)
     }
 
     fn sync(&self) {
