@@ -18,6 +18,9 @@ use crate::noise::GRAIN_AUTOCOV_WORDS;
 use crate::noise::gpu::check_bytes;
 use crate::tune::sites::SearchVariant;
 
+/// Bytes per f16 element in the half-precision search ring.
+const HALF_BYTES: u64 = size_of::<half::f16>() as u64;
+
 /// Push constants for every `collab_search` entry.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -32,6 +35,8 @@ struct SearchPush {
 pub struct CollabSearchLaunch<'a> {
     /// Interleaved f32 frame ring, `width * height * channels` words per slot.
     pub ring: &'a GpuBuffer,
+    /// Optional f16 copy of `ring` for half-precision search, or `None` for f32 search.
+    pub search_ring: Option<&'a GpuBuffer>,
     /// Motion vectors, `mv_stride` words per neighbour.
     pub mv_field: &'a GpuBuffer,
     /// Block confidences, `conf_stride` words per neighbour.
@@ -82,10 +87,11 @@ fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
     })
 }
 
-/// Picks the `collab_search` shader entry for `channels`, `spatial_radius` and `variant`.
+/// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
 fn search_kernel(
     channels: u32,
     spatial_radius: u32,
+    search: SearchType,
     variant: SearchVariant,
 ) -> Result<&'static KernelEntry, GpuError> {
     let bucket = RadiusBucket::for_radius(spatial_radius)?;
@@ -100,7 +106,7 @@ fn search_kernel(
         kind: CollabKind::Search,
         groups: SEARCH_GROUPS,
         channels,
-        search: SearchType::F32,
+        search,
         tiled,
         bucket: entry_bucket,
     };
@@ -179,7 +185,12 @@ impl GpuClient {
         launch: &CollabSearchLaunch,
         variant: SearchVariant,
     ) -> Result<(), GpuError> {
-        let kernel = search_kernel(launch.channels, launch.spatial_radius, variant)?;
+        let search_type = if launch.search_ring.is_some() {
+            SearchType::F16
+        } else {
+            SearchType::F32
+        };
+        let kernel = search_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
         check_geometry(kernel, launch)?;
 
         let pixels = u64::from(launch.width) * u64::from(launch.height);
@@ -203,6 +214,17 @@ impl GpuClient {
         check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
         check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
         check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
+
+        let search_range = match launch.search_ring {
+            Some(buffer) => {
+                let half_frame_bytes = pixels * u64::from(launch.channels) * HALF_BYTES;
+                let search_min_bytes = u64::from(launch.centre_slot + 1) * half_frame_bytes;
+                let range = buffer.whole();
+                check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
+                Some(range)
+            },
+            None => None,
+        };
 
         let grain_range = match launch.grain_autocov {
             Some(buffer) => {
@@ -244,23 +266,49 @@ impl GpuClient {
         };
         let push_bytes = bytemuck::bytes_of(&push);
 
-        let bindings = [
-            ring_range,
-            launch.mv_field.range(0, mv_bytes),
-            launch.confidence.range(0, conf_bytes),
-            launch.neighbour_slots.range(0, slots_bytes),
-            grain_range,
-            launch.members.range(0, members_bytes),
-        ];
+        let mv_bound = launch.mv_field.range(0, mv_bytes);
+        let conf_bound = launch.confidence.range(0, conf_bytes);
+        let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
+        let members_bound = launch.members.range(0, members_bytes);
 
-        let dispatch = Launch {
-            kernel,
-            spec: &spec,
-            push: push_bytes,
-            bindings: &bindings,
-            groups: [cubes_x, refs_y, 1],
-        };
-
-        self.dispatch(&dispatch)
+        match search_range {
+            Some(search_bound) => {
+                let bindings = [
+                    ring_range,
+                    search_bound,
+                    mv_bound,
+                    conf_bound,
+                    slots_bound,
+                    grain_range,
+                    members_bound,
+                ];
+                let dispatch = Launch {
+                    kernel,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups: [cubes_x, refs_y, 1],
+                };
+                self.dispatch(&dispatch)
+            },
+            None => {
+                let bindings = [
+                    ring_range,
+                    mv_bound,
+                    conf_bound,
+                    slots_bound,
+                    grain_range,
+                    members_bound,
+                ];
+                let dispatch = Launch {
+                    kernel,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups: [cubes_x, refs_y, 1],
+                };
+                self.dispatch(&dispatch)
+            },
+        }
     }
 }

@@ -66,10 +66,24 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
 
     run_filter_rows(cubecl, gpu);
     run_search_f32(cubecl, gpu);
+    run_search_f16(cubecl, gpu);
 }
 
 /// Runs the f32 `collab_search` rows: baseline and tiled, luma and chroma, at R9 and radius 16.
 pub fn run_search_f32(cubecl: &Client, gpu: &GpuClient) {
+    run_search_rows(cubecl, gpu, false);
+}
+
+/// Runs the f16 `collab_search` rows: baseline and tiled, luma and chroma, at R9 and radius 16.
+pub fn run_search_f16(cubecl: &Client, gpu: &GpuClient) {
+    if !gpu.properties().supports_f16 {
+        return;
+    }
+
+    run_search_rows(cubecl, gpu, true);
+}
+
+fn run_search_rows(cubecl: &Client, gpu: &GpuClient, f16_search: bool) {
     let baseline = SearchVariant(CollabVariant::BASELINE);
     let tiled = SearchVariant(CollabVariant {
         centre: Centre::Tiled,
@@ -83,9 +97,9 @@ pub fn run_search_f32(cubecl: &Client, gpu: &GpuClient) {
                 channels,
                 channel_name,
                 kernel: SplitKernel::Search(variant),
-                f16_search: false,
+                f16_search,
             };
-            let launch = search_launch(gpu, channels, SPATIAL_RADIUS, variant);
+            let launch = search_launch(gpu, channels, SPATIAL_RADIUS, f16_search, variant);
             compare_or_report(cubecl, &bench, gpu, launch);
         }
 
@@ -95,9 +109,10 @@ pub fn run_search_f32(cubecl: &Client, gpu: &GpuClient) {
                 channels,
                 channel_name,
                 spatial_radius: 16,
+                f16_search,
                 variant,
             };
-            let launch = search_launch(gpu, channels, 16, variant);
+            let launch = search_launch(gpu, channels, 16, f16_search, variant);
             compare_or_report(cubecl, &bench, gpu, launch);
         }
     }
@@ -109,6 +124,7 @@ struct SearchRadiusBench {
     channels: u32,
     channel_name: &'static str,
     spatial_radius: u32,
+    f16_search: bool,
     variant: SearchVariant,
 }
 
@@ -127,14 +143,34 @@ impl SearchRadiusBench {
             split_mv: false,
             colour: false,
             pooled: false,
-            f16_search: false,
+            f16_search: self.f16_search,
             candidate: CollabVariant::BASELINE,
         }
     }
 
-    fn site(&self, input: &SearchRadiusInput) -> CollabSearchSite<f32> {
+    fn site_f32(&self, input: &SearchRadiusInput) -> CollabSearchSite<f32> {
         let fused_bench = self.fused();
         let mut fused = fused_bench.site(&input.fused);
+        fused.shape.spatial_radius = self.spatial_radius;
+        let refs = ref_count(WIDTH, HEIGHT);
+        let outputs = SearchOutputs {
+            members: input.members.clone(),
+            refs,
+        };
+
+        CollabSearchSite {
+            client: self.client.clone(),
+            inputs: fused.inputs,
+            values: fused.values,
+            shape: fused.shape,
+            outputs,
+            search: PhantomData,
+        }
+    }
+
+    fn site_f16(&self, input: &SearchRadiusInput) -> CollabSearchSite<half::f16> {
+        let fused_bench = self.fused();
+        let mut fused = fused_bench.site_f16(&input.fused);
         fused.shape.spatial_radius = self.spatial_radius;
         let refs = ref_count(WIDTH, HEIGHT);
         let outputs = SearchOutputs {
@@ -170,9 +206,15 @@ impl Benchmark for SearchRadiusBench {
     }
 
     fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let site = self.site(&args);
-        let outputs = site.real_outputs();
-        site.launch(self.variant, &outputs);
+        if self.f16_search {
+            let site = self.site_f16(&args);
+            let outputs = site.real_outputs();
+            site.launch(self.variant, &outputs);
+        } else {
+            let site = self.site_f32(&args);
+            let outputs = site.real_outputs();
+            site.launch(self.variant, &outputs);
+        }
         Ok(())
     }
 
@@ -180,7 +222,8 @@ impl Benchmark for SearchRadiusBench {
         let site = SearchVariant::SITE;
         let candidate = self.variant.name();
         let sr = self.spatial_radius;
-        format!("{site}/{candidate}/1080p_{}_r{sr}", self.channel_name)
+        let search = if self.f16_search { "_f16" } else { "" };
+        format!("{site}/{candidate}/1080p_{}{search}_r{sr}", self.channel_name)
     }
 
     fn sync(&self) {
@@ -317,6 +360,7 @@ fn search_launch(
     gpu: &GpuClient,
     channels: u32,
     spatial_radius: u32,
+    f16_search: bool,
     variant: SearchVariant,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let frame_data = make_synthetic_frame(WIDTH, HEIGHT, channels);
@@ -337,11 +381,19 @@ fn search_launch(
     let grain_data = decaying_grain_table(SIGMA);
 
     let ring = gpu.upload_read_only(&ring_data)?;
+    let search_ring = if f16_search {
+        let f16_data: Vec<half::f16> = ring_data.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let buf = gpu.upload_read_only(&f16_data)?;
+        Some(buf)
+    } else {
+        None
+    };
     let mv_field = gpu.upload_read_only(&mv_data)?;
     let confidence = gpu.upload_read_only(&conf_data)?;
     let neighbour_slots = gpu.upload_read_only(&NEIGHBOUR_SLOTS)?;
     let grain_autocov = if channels == 1 {
-        Some(gpu.upload_read_only(&grain_data)?)
+        let buf = gpu.upload_read_only(&grain_data)?;
+        Some(buf)
     } else {
         None
     };
@@ -355,6 +407,7 @@ fn search_launch(
     let launch = move |gpu: &GpuClient| {
         let params = CollabSearchLaunch {
             ring: &ring,
+            search_ring: search_ring.as_ref(),
             mv_field: &mv_field,
             confidence: &confidence,
             neighbour_slots: &neighbour_slots,

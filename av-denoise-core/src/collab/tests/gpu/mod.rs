@@ -1,6 +1,7 @@
 mod accum;
 mod aggregate;
 mod entries;
+mod f16;
 mod filter;
 mod helpers;
 mod normalise_shape;

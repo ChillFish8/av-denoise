@@ -21,7 +21,6 @@ impl TieRule {
     };
 
     /// Tolerance for f16 search parity, covering 8-term f16 row sum drift for both candidates.
-    #[expect(dead_code, reason = "used by the f16 search parity tests")]
     pub(crate) const F16: Self = Self {
         relative: 1.0 / 128.0,
         cap: 0.01,
@@ -173,14 +172,50 @@ fn check_group_swap(
 ) -> Result<(), String> {
     let exp_word = expected[MAX_K as usize];
     let got_word = got[MAX_K as usize];
-    if exp_word != got_word {
+    let exp_k = (exp_word & GROUP_SIZE_MASK) as usize;
+    let got_k = (got_word & GROUP_SIZE_MASK) as usize;
+    let exp_grid = (exp_word & GROUP_USES_GRID) != 0;
+    let got_grid = (got_word & GROUP_USES_GRID) != 0;
+
+    if exp_k != got_k {
         return Err(format!(
             "group word differs: expected {exp_word:#x}, got {got_word:#x}"
         ));
     }
 
-    let k_use = (exp_word & GROUP_SIZE_MASK) as usize;
-    let use_grid = (exp_word & GROUP_USES_GRID) != 0;
+    if exp_grid != got_grid {
+        let grid_frames = shape.grid_frames as usize;
+        let volumes = MAX_K as usize / grid_frames;
+        let (grid_side, centre_side) = if exp_grid {
+            (expected, got)
+        } else {
+            (got, expected)
+        };
+        let mut grid_anchors = Vec::with_capacity(volumes);
+        for volume in 0..volumes {
+            grid_anchors.push(grid_side[volume * grid_frames]);
+        }
+        let centre_anchors = &centre_side[..volumes];
+        if grid_anchors == centre_anchors {
+            return Err(format!(
+                "group word differs with identical anchors: expected {exp_word:#x}, got {got_word:#x}"
+            ));
+        }
+
+        return check_member_list(
+            ring,
+            &grid_anchors,
+            centre_anchors,
+            ref_xy,
+            shape.centre_slot,
+            true,
+            shape,
+            tie,
+        );
+    }
+
+    let k_use = exp_k;
+    let use_grid = exp_grid;
 
     if !use_grid {
         let exp_members = &expected[..k_use];

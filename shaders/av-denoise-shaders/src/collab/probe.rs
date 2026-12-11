@@ -18,7 +18,7 @@ use super::plane_ops::{
 use super::pooled::pooled_threshold;
 use super::transforms::{haar_reg_fwd_level, haar_reg_inv_level, safe_reciprocal};
 use super::{PATCH_AREA, PATCH_SIZE, TRANSPOSE_REGION_FLOATS, UNFILLED_DISTANCE};
-use crate::helpers::{read_unchecked, unroll, write_unchecked};
+use crate::helpers::{fma_f16, read_unchecked, unroll, write_unchecked};
 use crate::shared::dct8::{dct8_reg_fwd, dct8_reg_inv};
 use crate::shared::transpose::transpose8;
 
@@ -525,4 +525,35 @@ pub fn collab_grain_distance_probe(
     let corrected = grain_corrected_distance(distance, dx, dy, autocov, unit, zero_share);
 
     write_unchecked(output, index, corrected);
+}
+
+/// Push constants for [collab_fma_f16_probe].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FmaF16ProbeParams {
+    /// Number of input triples to evaluate.
+    pub count: u32,
+}
+
+/// Probes [fma_f16] over a table of `f16` triples.
+#[spirv(compute(threads(64)))]
+pub fn collab_fma_f16_probe(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &FmaF16ProbeParams,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] left: &[f16],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] right: &[f16],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] addend: &[f16],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f16],
+) {
+    let index = global_id.x;
+    if index >= params.count {
+        return;
+    }
+
+    let a = read_unchecked(left, index);
+    let b = read_unchecked(right, index);
+    let c = read_unchecked(addend, index);
+    let fused = fma_f16(a, b, c);
+
+    write_unchecked(output, index, fused);
 }

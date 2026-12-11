@@ -214,6 +214,7 @@ pub(super) fn run_search_rust_gpu(client: &GpuClient, case: &SearchCase, variant
 
     let launch = CollabSearchLaunch {
         ring: &ring,
+        search_ring: None,
         mv_field: &mv_field,
         confidence: &confidence,
         neighbour_slots: &neighbour_slots,
@@ -385,6 +386,7 @@ fn every_radius_bucket_edge_matches_cubecl() {
 
         let launch = CollabSearchLaunch {
             ring: &ring,
+            search_ring: None,
             mv_field: &mv_field,
             confidence: &confidence,
             neighbour_slots: &neighbour_slots,
