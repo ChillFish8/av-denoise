@@ -8,13 +8,13 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[cfg(feature = "vulkan")]
 use cubecl::device::WgpuBackend;
-use cubecl::hash::StableHasher;
 use cubecl::prelude::*;
 
 #[cfg(feature = "vulkan")]
 use self::adapter::describe_wgpu;
 #[cfg(feature = "vulkan")]
 pub use self::adapter::find_adapter;
+use super::device::fnv1a_128_hex;
 #[cfg(feature = "rocm")]
 use crate::tune::AMD_VENDOR_ID;
 use crate::tune::DeviceIdentity;
@@ -70,11 +70,11 @@ fn remembered_identity(memo_key: String, describe: impl FnOnce() -> DeviceIdenti
 pub(crate) fn fallback_identity(backend: &str, client: &Client) -> DeviceIdentity {
     let hardware = &client.properties().hardware;
     let rendered = format!("{hardware:?}");
-    let hash = StableHasher::hash_one(&rendered);
+    let hash = fnv1a_128_hex(&rendered);
 
     DeviceIdentity {
         backend: backend.to_string(),
-        adapter: format!("unknown-{hash:032x}"),
+        adapter: format!("unknown-{hash}"),
         vendor_id: 0,
         device_id: 0,
         driver: String::new(),
@@ -87,13 +87,19 @@ pub(crate) fn fallback_identity(backend: &str, client: &Client) -> DeviceIdentit
 #[cfg(feature = "metal")]
 const SYSTEM_VERSION_PLIST: &str = "/System/Library/CoreServices/SystemVersion.plist";
 
+/// The macOS `ProductVersion` read from `SystemVersion.plist`, when available.
+#[cfg(feature = "metal")]
+pub(crate) fn macos_product_version() -> Option<String> {
+    let plist = std::fs::read_to_string(SYSTEM_VERSION_PLIST).ok()?;
+    product_version(&plist)
+}
+
 /// The identity of the Metal GPU `client` runs on.
 #[cfg(feature = "metal")]
 fn describe_metal(client: &Client) -> DeviceIdentity {
     let properties = client.properties();
     let name = &properties.identity.name;
-    let plist = std::fs::read_to_string(SYSTEM_VERSION_PLIST).unwrap_or_default();
-    let os_version = product_version(&plist).unwrap_or_default();
+    let os_version = macos_product_version().unwrap_or_default();
     metal_identity(name, &os_version)
 }
 

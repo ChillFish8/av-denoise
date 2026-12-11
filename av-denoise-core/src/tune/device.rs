@@ -1,10 +1,43 @@
-use cubecl::hash::StableHasher;
 use cubecl::ir::features::TypeUsage;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::prelude::*;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuApi, GpuClient};
+
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+const FNV1A_OFFSET_HI: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_OFFSET_LO: u64 = 0x62b8_2175_6295_c58d;
+
+fn fnv1a_64(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+
+    hash
+}
+
+/// Deterministic 128-bit FNV-1a hash formatted as 32 lowercase hex characters.
+pub(crate) fn fnv1a_128_hex(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let high = fnv1a_64(FNV1A_OFFSET_HI, bytes);
+    let low = fnv1a_64(FNV1A_OFFSET_LO, bytes);
+
+    format!("{high:016x}{low:016x}")
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn gpu_client_driver(client: &GpuClient) -> String {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    if client.api() == GpuApi::Metal
+        && let Some(version) = super::identity::macos_product_version()
+    {
+        return version;
+    }
+
+    client.properties().driver_version.to_string()
+}
 
 /// Which physical device and driver a tuning result was measured on.
 ///
@@ -37,12 +70,14 @@ impl DeviceIdentity {
             GpuApi::Metal => "metal",
         };
 
+        let driver = gpu_client_driver(client);
+
         Self {
             backend: backend.to_string(),
             adapter: properties.name.clone(),
             vendor_id: properties.vendor_id,
             device_id: properties.device_id,
-            driver: properties.driver_version.to_string(),
+            driver,
             os: std::env::consts::OS.to_string(),
             compute_capability: None,
         }
@@ -57,9 +92,8 @@ impl DeviceIdentity {
             "{}|{}|{:08x}|{:08x}|{}|{}",
             self.backend, self.adapter, self.vendor_id, self.device_id, self.driver, self.os,
         );
-        let hash = StableHasher::hash_one(&rendered);
 
-        format!("{hash:032x}")
+        fnv1a_128_hex(&rendered)
     }
 }
 

@@ -18,6 +18,8 @@ pub struct TuneResult {
     pub profiles: BTreeMap<String, ProfileRanking>,
     /// Site keys whose tuning failed. They hold no ranking and run their baseline.
     pub failed: BTreeSet<SiteKey>,
+    /// Shader entry hashes recorded when each site key was tuned.
+    pub entries_hashes: BTreeMap<SiteKey, u64>,
 }
 
 /// The candidates that passed their output check at one site key.
@@ -160,24 +162,36 @@ impl TuneResult {
     /// partial ranking in `newer` never replaces a full one, and replaces an older partial one only
     /// when it timed at least as many candidates.
     pub fn merge(&mut self, newer: TuneResult) {
+        let mut newer_hashes = newer.entries_hashes;
+
         for key in newer.sites.keys() {
             self.failed.remove(key);
         }
 
         for key in &newer.failed {
             self.sites.remove(key);
+            self.entries_hashes.remove(key);
+            newer_hashes.remove(key);
         }
 
         for (key, ranking) in newer.sites {
             let older = self.sites.get(&key);
             let keeps_older = older.is_some_and(|older| keeps_over(older, &ranking));
             if keeps_older {
+                newer_hashes.remove(&key);
                 continue;
+            }
+
+            if let Some(hash) = newer_hashes.remove(&key) {
+                self.entries_hashes.insert(key.clone(), hash);
+            } else {
+                self.entries_hashes.remove(&key);
             }
 
             self.sites.insert(key, ranking);
         }
 
+        self.entries_hashes.extend(newer_hashes);
         self.failed.extend(newer.failed);
         self.profiles.extend(newer.profiles);
     }
@@ -204,6 +218,9 @@ impl TuneResult {
             let site = key.site();
             ranking.candidates.iter().all(|record| known(site, &record.name))
         });
+
+        let sites = &self.sites;
+        self.entries_hashes.retain(|key, _| sites.contains_key(key));
 
         before - self.sites.len()
     }

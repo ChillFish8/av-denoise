@@ -1,6 +1,6 @@
 use crate::tune::DeviceIdentity;
 
-const EXPECTED_HASH: &str = "d89f107b8c7a6b5a17831feeb32045a3";
+const EXPECTED_HASH: &str = "3cf27fbd04fd5466972f940cbb830d8e";
 
 #[test]
 fn a_known_identity_keeps_its_hash() {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::tune::store::{FORMAT_VERSION, remember, resolve};
 use crate::tune::{
     CandidateRecord,
@@ -590,4 +592,191 @@ fn a_version_five_store_is_ignored() {
     let loaded = store.load(&device);
 
     assert_eq!(loaded, TuneResult::default());
+}
+
+#[test]
+fn a_version_six_store_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let result = sample_result();
+    let path = store.save(&device, &result).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let current = format!("\"format_version\": {FORMAT_VERSION}");
+    let version_six = text.replace(&current, "\"format_version\": 6");
+    std::fs::write(&path, version_six).unwrap();
+
+    let loaded = store.load(&device);
+
+    assert_eq!(loaded, TuneResult::default());
+}
+
+#[test]
+fn entries_hashes_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let mut result = sample_result();
+    let key = result.sites.keys().next().unwrap().clone();
+    result.entries_hashes.insert(key, 0xdead_beef_cafe_babe);
+
+    store.save(&device, &result).expect("the save succeeds");
+    let loaded = store.load(&device);
+
+    assert_eq!(loaded, result);
+}
+
+fn two_site_result() -> (TuneResult, SiteKey, SiteKey) {
+    let mut result = TuneResult::default();
+    let luma_key = SiteKey::builder("nlm_window", 1920, 1080).param("pr", 2).build();
+    let chroma_key = SiteKey::builder("nlm_window", 960, 540).param("pr", 2).build();
+
+    let make_ranking = |label: &str| SiteRanking {
+        candidates: vec![
+            CandidateRecord {
+                name: "32x16".to_string(),
+                fidelity: FidelityClass::Exact,
+                baseline: false,
+                median_ns: 800,
+                samples: 40,
+            },
+            CandidateRecord {
+                name: "32x8".to_string(),
+                fidelity: FidelityClass::Exact,
+                baseline: true,
+                median_ns: 1000,
+                samples: 40,
+            },
+        ],
+        partial: false,
+        progress: CompileProgress::default(),
+        identity: label.to_string(),
+        search: None,
+    };
+
+    result.sites.insert(luma_key.clone(), make_ranking("luma"));
+    result.sites.insert(chroma_key.clone(), make_ranking("chroma"));
+    result
+        .entries_hashes
+        .insert(luma_key.clone(), 0x1111_2222_3333_4444);
+    result
+        .entries_hashes
+        .insert(chroma_key.clone(), 0x5555_6666_7777_8888);
+
+    let luma_profile = ProfileRanking {
+        complete: true,
+        profiles: vec![ProfileRecord {
+            profile: PipelineProfile::Baseline,
+            median_frame_ns: 30_000_000,
+            blocks: 3,
+        }],
+        sites: vec![luma_key.clone()],
+    };
+    let chroma_profile = ProfileRanking {
+        complete: true,
+        profiles: vec![ProfileRecord {
+            profile: PipelineProfile::Baseline,
+            median_frame_ns: 15_000_000,
+            blocks: 3,
+        }],
+        sites: vec![chroma_key.clone()],
+    };
+
+    result.profiles.insert("luma".to_string(), luma_profile);
+    result.profiles.insert("chroma".to_string(), chroma_profile);
+
+    (result, luma_key, chroma_key)
+}
+
+#[test]
+fn load_for_hashes_drops_only_mismatched_sites_and_marks_dependent_profiles_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let (result, luma_key, chroma_key) = two_site_result();
+    store.save(&device, &result).expect("the save succeeds");
+
+    let mut current_hashes = BTreeMap::new();
+    current_hashes.insert(luma_key.clone(), 0x9999_aaaa_bbbb_cccc);
+    current_hashes.insert(chroma_key.clone(), 0x5555_6666_7777_8888);
+
+    let loaded = store.load_for_hashes(&device, &current_hashes);
+
+    assert!(!loaded.sites.contains_key(&luma_key));
+    assert!(!loaded.entries_hashes.contains_key(&luma_key));
+    assert!(loaded.sites.contains_key(&chroma_key));
+    assert_eq!(
+        loaded.entries_hashes.get(&chroma_key),
+        Some(&0x5555_6666_7777_8888)
+    );
+    assert!(!loaded.profiles["luma"].complete);
+    assert!(loaded.profiles["chroma"].complete);
+    assert!(!loaded.is_complete(&["luma".to_string()]));
+    assert!(loaded.is_complete(&["chroma".to_string()]));
+}
+
+#[test]
+fn load_for_hashes_drops_site_missing_stored_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let (mut result, luma_key, chroma_key) = two_site_result();
+    result.entries_hashes.remove(&luma_key);
+    store.save(&device, &result).expect("the save succeeds");
+
+    let mut current_hashes = BTreeMap::new();
+    current_hashes.insert(luma_key.clone(), 0x1111_2222_3333_4444);
+
+    let loaded = store.load_for_hashes(&device, &current_hashes);
+
+    assert!(!loaded.sites.contains_key(&luma_key));
+    assert!(loaded.sites.contains_key(&chroma_key));
+    assert!(!loaded.profiles["luma"].complete);
+    assert!(loaded.profiles["chroma"].complete);
+}
+
+#[test]
+fn merge_updates_and_preserves_entries_hashes() {
+    let (mut base, luma_key, chroma_key) = two_site_result();
+
+    let mut newer = TuneResult::default();
+    let updated_luma = base.sites[&luma_key].clone();
+    newer.sites.insert(luma_key.clone(), updated_luma);
+    newer
+        .entries_hashes
+        .insert(luma_key.clone(), 0xaaaa_bbbb_cccc_dddd);
+
+    let mut partial_chroma = base.sites[&chroma_key].clone();
+    partial_chroma.partial = true;
+    newer.sites.insert(chroma_key.clone(), partial_chroma);
+    newer
+        .entries_hashes
+        .insert(chroma_key.clone(), 0x0000_0000_0000_0001);
+
+    base.merge(newer);
+
+    assert_eq!(base.entries_hashes.get(&luma_key), Some(&0xaaaa_bbbb_cccc_dddd));
+    assert_eq!(base.entries_hashes.get(&chroma_key), Some(&0x5555_6666_7777_8888));
+
+    let mut failed = TuneResult::default();
+    failed.failed.insert(luma_key.clone());
+    base.merge(failed);
+
+    assert!(!base.entries_hashes.contains_key(&luma_key));
+}
+
+#[test]
+fn retain_known_with_drops_entries_hashes_for_dropped_sites() {
+    let (mut result, luma_key, chroma_key) = two_site_result();
+    let removed_key = luma_key.clone();
+    result.sites.get_mut(&removed_key).unwrap().candidates[0].name = "unknown_candidate".to_string();
+
+    let dropped = result.retain_known_with(|_, candidate| candidate != "unknown_candidate");
+
+    assert_eq!(dropped, 1);
+    assert!(!result.entries_hashes.contains_key(&luma_key));
+    assert_eq!(
+        result.entries_hashes.get(&chroma_key),
+        Some(&0x5555_6666_7777_8888)
+    );
 }

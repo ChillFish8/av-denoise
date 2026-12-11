@@ -1,4 +1,5 @@
 use super::runtime::test_client;
+use crate::tune::device::fnv1a_128_hex;
 use crate::tune::{DeviceIdentity, DeviceLimits};
 
 fn r9700_identity() -> DeviceIdentity {
@@ -20,7 +21,23 @@ fn the_identity_hash_is_stable() {
     let identity = r9700_identity();
     let hash = identity.identity_hash();
 
-    assert_eq!(hash, "81afbc01fae15a6c47ceddbcb0036d0a");
+    assert_eq!(hash, "96c2b5558615b66a5d3ed6b7c36ba052");
+}
+
+#[test]
+fn fnv1a_128_hex_is_deterministic_and_32_lowercase_hex_chars() {
+    let first = fnv1a_128_hex("vulkan|adapter");
+    let second = fnv1a_128_hex("vulkan|adapter");
+    let other = fnv1a_128_hex("metal|adapter");
+
+    assert_eq!(first, second);
+    assert_ne!(first, other);
+    assert_eq!(first.len(), 32);
+    assert!(
+        first
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+    );
 }
 
 #[test]
@@ -28,14 +45,27 @@ fn every_identity_field_changes_the_hash() {
     let base = r9700_identity();
     let base_hash = base.identity_hash();
 
+    let mut other_backend = base.clone();
+    other_backend.backend = "metal".to_string();
+    let mut other_adapter = base.clone();
+    other_adapter.adapter = "Other Adapter".to_string();
+    let mut other_vendor = base.clone();
+    other_vendor.vendor_id = 0x10de;
+    let mut other_device = base.clone();
+    other_device.device_id = 0x7550;
     let mut other_driver = base.clone();
     other_driver.driver = "radv Mesa 25.3.0".to_string();
     let mut other_os = base.clone();
     other_os.os = "windows".to_string();
-    let mut other_device = base.clone();
-    other_device.device_id = 0x7550;
 
-    for changed in [other_driver, other_os, other_device] {
+    for changed in [
+        other_backend,
+        other_adapter,
+        other_vendor,
+        other_device,
+        other_driver,
+        other_os,
+    ] {
         let changed_hash = changed.identity_hash();
         assert_ne!(changed_hash, base_hash, "{changed:?}");
     }

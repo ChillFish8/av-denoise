@@ -20,7 +20,7 @@ use super::result::{
 };
 
 /// The version of the file layout below. A file of any other version is ignored.
-pub(crate) const FORMAT_VERSION: u32 = 6;
+pub(crate) const FORMAT_VERSION: u32 = 7;
 
 /// Makes each temporary file name unique within this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -55,6 +55,9 @@ struct StoredFile {
     /// The exact compile identity each key's candidates were compiled for.
     #[serde(default)]
     identities: BTreeMap<String, String>,
+    /// Shader entry hashes recorded when each site key was tuned.
+    #[serde(default)]
+    entries_hashes: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -187,6 +190,30 @@ impl TuneStore {
         result
     }
 
+    /// Loads the v7 result stored for `identity` and drops any site whose stored shader entry hash
+    /// differs from `current_hashes`.
+    ///
+    /// Any profile ranking referencing an invalidated site is marked incomplete. Unrelated sites
+    /// and profile rankings are preserved.
+    pub fn load_for_hashes(
+        &self,
+        identity: &DeviceIdentity,
+        current_hashes: &BTreeMap<SiteKey, u64>,
+    ) -> TuneResult {
+        let mut result = self.load(identity);
+        let invalidated = drop_mismatched_hashes(&mut result, current_hashes);
+
+        if !invalidated.is_empty() {
+            tracing::info!(
+                invalidated = invalidated.len(),
+                "the tuning store has stale shader hashes, dropping affected keys"
+            );
+            mark_dependent_profiles_incomplete(&mut result, &invalidated);
+        }
+
+        result
+    }
+
     /// Writes `result` for `identity`, replacing any earlier file.
     pub fn save(&self, identity: &DeviceIdentity, result: &TuneResult) -> Result<PathBuf, StoreError> {
         std::fs::create_dir_all(&self.dir).map_err(|source| StoreError::Io {
@@ -313,6 +340,11 @@ fn encode(identity: &DeviceIdentity, result: &TuneResult) -> StoredFile {
         .filter(|(_, ranking)| !ranking.identity.is_empty())
         .map(|(key, ranking)| (key.as_str().to_string(), ranking.identity.clone()))
         .collect();
+    let entries_hashes = result
+        .entries_hashes
+        .iter()
+        .map(|(key, &hash)| (key.as_str().to_string(), hash))
+        .collect();
 
     StoredFile {
         format_version: FORMAT_VERSION,
@@ -323,6 +355,7 @@ fn encode(identity: &DeviceIdentity, result: &TuneResult) -> StoredFile {
         partial,
         progress,
         identities,
+        entries_hashes,
     }
 }
 
@@ -363,6 +396,40 @@ fn decode_progress(stored: Option<&StoredProgress>) -> CompileProgress {
 fn mark_incomplete(result: &mut TuneResult) {
     for ranking in result.profiles.values_mut() {
         ranking.complete = false;
+    }
+}
+
+fn drop_mismatched_hashes(
+    result: &mut TuneResult,
+    current_hashes: &BTreeMap<SiteKey, u64>,
+) -> BTreeSet<SiteKey> {
+    let mut invalidated = BTreeSet::new();
+
+    for key in result.sites.keys() {
+        let Some(&expected_hash) = current_hashes.get(key) else {
+            continue;
+        };
+
+        let stored_hash = result.entries_hashes.get(key).copied();
+        if stored_hash != Some(expected_hash) {
+            invalidated.insert(key.clone());
+        }
+    }
+
+    for key in &invalidated {
+        result.sites.remove(key);
+        result.entries_hashes.remove(key);
+    }
+
+    invalidated
+}
+
+fn mark_dependent_profiles_incomplete(result: &mut TuneResult, invalidated: &BTreeSet<SiteKey>) {
+    for ranking in result.profiles.values_mut() {
+        let affected = ranking.sites.iter().any(|site| invalidated.contains(site));
+        if affected {
+            ranking.complete = false;
+        }
     }
 }
 
@@ -451,6 +518,17 @@ fn decode(text: &str, identity: &DeviceIdentity) -> Result<(TuneResult, usize), 
         };
 
         result.failed.insert(key);
+    }
+
+    for (key_text, hash) in stored.entries_hashes {
+        let Some(key) = SiteKey::from_stored(&key_text) else {
+            dropped += 1;
+            continue;
+        };
+
+        if result.sites.contains_key(&key) {
+            result.entries_hashes.insert(key, hash);
+        }
     }
 
     Ok((result, dropped))
