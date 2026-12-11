@@ -21,11 +21,7 @@ use super::collab::{
 use crate::collab::SEARCH_GROUPS;
 use crate::collab::constants::{Centre, CollabVariant, GROUP_LANES, MEMBER_WORDS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::gpu::filter::{CollabFilterLaunch, filter_kernel, filter_spec};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::gpu::search::{CollabSearchLaunch, search_kernel, search_spec};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::gpu::{
+use crate::collab::entries::{
     CollabEntryKey,
     CollabKind,
     RadiusBucket,
@@ -33,6 +29,10 @@ use crate::collab::gpu::{
     collab_entry_name,
     collab_entry_shared_bytes,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::filter::{CollabFilterLaunch, filter_kernel, filter_spec};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::search::{CollabSearchLaunch, search_kernel, search_spec};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

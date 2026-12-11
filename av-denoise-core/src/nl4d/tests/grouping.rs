@@ -8,8 +8,8 @@ use crate::collab::constants::{
     kaiser_window,
     weight_scale,
 };
+use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{ref_count, refs_along};
-use crate::collab::gpu::fused::CollabFusedLaunch;
 use crate::collab::{MAX_K, PATCH_AREA, STEP, grid_frames, nan_cell_map};
 use crate::gpu::WORD_BYTES;
 use crate::motion::neighbour_idx_for_k;

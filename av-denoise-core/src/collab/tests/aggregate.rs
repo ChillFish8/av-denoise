@@ -1,297 +1,700 @@
+use bytemuck::Pod;
+
+use super::aggregate_math::{
+    NormaliseCase,
+    NormaliseOutput,
+    ZeroCase,
+    ZeroOutput,
+    check_a_zero_weight_sum_returns_the_accumulator_rather_than_a_nan,
+    check_normalise_cancels_the_fixed_point_scale,
+    check_normalise_divides_one_accumulator_by_the_other,
+    check_normalise_spreads_each_origin_through_the_window,
+    check_normalise_zeroes_the_accumulator_region_and_leaves_the_weight_map,
+    check_zero_accum_clears_both_buffers,
+    check_zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp,
+};
+use super::helpers::noisy_flat_field;
 use crate::collab::PATCH_SIZE;
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{ACCUM_SCALE, WEIGHT_GAIN, kaiser_window, spread_weight_map};
-use crate::engine::MAX_GRID_1D;
+use crate::collab::geometry::{ref_pos, refs_along};
+use crate::gpu::parity::assert_bits_eq;
+use crate::gpu::shader_index::COLLAB_SCATTER_PROBE;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::testing::test_gpu_client;
 
-/// The threads of one `collab_zero_accum` workgroup.
-const ZERO_THREADS: u32 = 256;
+/// The pixels of one patch.
+const PATCH_PIXELS: usize = (PATCH_SIZE * PATCH_SIZE) as usize;
 
-/// One `collab_normalise` launch over a ring of accumulator regions.
-pub(crate) struct NormaliseCase<'a> {
-    /// Every region's accumulators, `channels` words per pixel.
-    pub(crate) accum: &'a [i32],
-    /// Every region's patch-weight map, one word per pixel.
-    pub(crate) wsum: &'a [i32],
-    /// The aggregation window's taps.
-    pub(crate) kaiser: &'a [f32; PATCH_SIZE as usize],
-    /// The frame width in pixels.
-    pub(crate) width: u32,
-    /// The frame height in pixels.
-    pub(crate) height: u32,
-    /// The channels of one pixel.
-    pub(crate) channels: u32,
-    /// The region the launch reads.
-    pub(crate) region: u32,
+/// The words of one `collab_scatter_probe` patch record, its x, y, frame slot and weight bits.
+const PROBE_PATCH_WORDS: usize = 4;
+
+fn upload<T: Pod>(client: &GpuClient, values: &[T]) -> GpuBuffer {
+    client.upload(values).expect("upload a buffer")
 }
 
-impl NormaliseCase<'_> {
-    pub(crate) fn pixels(&self) -> usize {
-        (self.width * self.height) as usize
+fn upload_read_only<T: Pod>(client: &GpuClient, values: &[T]) -> GpuBuffer {
+    client
+        .upload_read_only(values)
+        .expect("upload a read-only buffer")
+}
+
+fn alloc_words(client: &GpuClient, words: usize) -> GpuBuffer {
+    let bytes = words as u64 * WORD_BYTES;
+    client.alloc(bytes).expect("allocate a buffer")
+}
+
+fn normalise_on_rust_gpu(case: &NormaliseCase) -> NormaliseOutput {
+    let client = test_gpu_client();
+    let accum = upload(&client, case.accum);
+    let wsum = upload_read_only(&client, case.wsum);
+    let taps = case.kaiser.as_slice();
+    let kaiser = upload_read_only(&client, taps);
+    let frame = CollabFrame {
+        width: case.width,
+        height: case.height,
+        channels: case.channels,
+    };
+    let frame_len = case.pixels() * case.channels as usize;
+    let output = alloc_words(&client, frame_len);
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
+    };
+    let frame_offset = case.region * frame.pixels();
+
+    let queued = client.run_collab_normalise(&accumulators, &kaiser, &output, frame_offset, frame);
+    queued.expect("normalise queues");
+
+    let plane = client.read(&output).expect("read the plane");
+    let accum = client.read(&accum).expect("read accum");
+    let wsum = client.read(&wsum).expect("read wsum");
+
+    NormaliseOutput { plane, accum, wsum }
+}
+
+fn zero_on_rust_gpu(case: &ZeroCase) -> ZeroOutput {
+    let client = test_gpu_client();
+    let accum = upload(&client, case.accum);
+    let wsum = upload(&client, case.wsum);
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
+    };
+    let frame_offset = case.region * case.pixels;
+
+    let queued = client.run_collab_zero_accum(&accumulators, frame_offset, case.pixels, case.channels);
+    queued.expect("the zero queues");
+
+    let accum = client.read(&accum).expect("read accum");
+    let wsum = client.read(&wsum).expect("read wsum");
+
+    ZeroOutput { accum, wsum }
+}
+
+#[test]
+fn normalise_divides_one_accumulator_by_the_other_on_rust_gpu() {
+    check_normalise_divides_one_accumulator_by_the_other(normalise_on_rust_gpu);
+}
+
+#[test]
+fn normalise_cancels_the_fixed_point_scale_on_rust_gpu() {
+    check_normalise_cancels_the_fixed_point_scale(normalise_on_rust_gpu);
+}
+
+#[test]
+fn normalise_spreads_each_origin_through_the_window_on_rust_gpu() {
+    check_normalise_spreads_each_origin_through_the_window(normalise_on_rust_gpu);
+}
+
+#[test]
+fn a_zero_weight_sum_returns_the_accumulator_rather_than_a_nan_on_rust_gpu() {
+    check_a_zero_weight_sum_returns_the_accumulator_rather_than_a_nan(normalise_on_rust_gpu);
+}
+
+#[test]
+fn normalise_zeroes_the_accumulator_region_and_leaves_the_weight_map_on_rust_gpu() {
+    check_normalise_zeroes_the_accumulator_region_and_leaves_the_weight_map(normalise_on_rust_gpu);
+}
+
+#[test]
+fn zero_accum_clears_both_buffers_on_rust_gpu() {
+    check_zero_accum_clears_both_buffers(zero_on_rust_gpu);
+}
+
+#[test]
+fn zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp_on_rust_gpu() {
+    check_zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp(zero_on_rust_gpu);
+}
+
+#[test]
+fn wrappers_refuse_three_channels_and_short_buffers_on_rust_gpu() {
+    let client = test_gpu_client();
+    let accum = alloc_words(&client, 64);
+    let wsum = alloc_words(&client, 32);
+    let kaiser = alloc_words(&client, PATCH_SIZE as usize);
+    let output = alloc_words(&client, 64);
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
+    };
+    let frame = CollabFrame {
+        width: 8,
+        height: 4,
+        channels: 2,
+    };
+    let short_wsum = alloc_words(&client, 31);
+    let short_kaiser = alloc_words(&client, 7);
+    let short_output = alloc_words(&client, 63);
+    let short_accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &short_wsum,
+    };
+    let three = CollabFrame { channels: 3, ..frame };
+
+    let chroma_fits = client.run_collab_normalise(&accumulators, &kaiser, &output, 0, frame);
+    let three_channels = client.run_collab_normalise(&accumulators, &kaiser, &output, 0, three);
+    let past_the_end = client.run_collab_normalise(&accumulators, &kaiser, &output, 1, frame);
+    let wsum_short = client.run_collab_normalise(&short_accumulators, &kaiser, &output, 0, frame);
+    let kaiser_short = client.run_collab_normalise(&accumulators, &short_kaiser, &output, 0, frame);
+    let output_short = client.run_collab_normalise(&accumulators, &kaiser, &short_output, 0, frame);
+    let zero_three_channels = client.run_collab_zero_accum(&accumulators, 0, 16, 3);
+    let zero_past_the_end = client.run_collab_zero_accum(&accumulators, 1, 32, 2);
+    let zero_wsum_short = client.run_collab_zero_accum(&short_accumulators, 0, 32, 2);
+
+    assert!(chroma_fits.is_ok());
+    assert!(matches!(three_channels, Err(GpuError::ChannelCount { .. })));
+    assert!(matches!(zero_three_channels, Err(GpuError::ChannelCount { .. })));
+
+    let too_short = [
+        past_the_end,
+        wsum_short,
+        kaiser_short,
+        output_short,
+        zero_past_the_end,
+        zero_wsum_short,
+    ];
+    for (index, refused) in too_short.into_iter().enumerate() {
+        let is_mismatch = matches!(refused, Err(GpuError::LaunchMismatch { .. }));
+        assert!(is_mismatch, "short buffer case {index} was not refused");
     }
 }
 
-/// What one normalise launch leaves behind.
-pub(crate) struct NormaliseOutput {
-    /// The finished frame, `channels` words per pixel.
-    pub(crate) plane: Vec<f32>,
-    /// Every region's accumulators after the launch.
-    pub(crate) accum: Vec<i32>,
-    /// Every region's weight map after the launch.
-    pub(crate) wsum: Vec<i32>,
+/// A well-mixed hash of `index` under `seed`.
+fn hash(index: u32, seed: u32) -> u32 {
+    let mut value = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7FEB_352D);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x846C_A68B);
+    value ^ (value >> 16)
 }
 
-/// Runs one normalise launch on one backend.
-pub(crate) type NormaliseRunner = fn(&NormaliseCase) -> NormaliseOutput;
-
-/// One `collab_zero_accum` launch over a ring of accumulator regions.
-pub(crate) struct ZeroCase<'a> {
+/// The words of both accumulators over a whole ring.
+struct RingWords {
     /// Every region's accumulators, `channels` words per pixel.
-    pub(crate) accum: &'a [i32],
+    accum: Vec<i32>,
     /// Every region's patch-weight map, one word per pixel.
-    pub(crate) wsum: &'a [i32],
-    /// The pixels of one region.
-    pub(crate) pixels: u32,
-    /// The channels of one pixel.
-    pub(crate) channels: u32,
-    /// The region the launch clears.
-    pub(crate) region: u32,
+    wsum: Vec<i32>,
 }
 
-/// Both accumulators after one zero launch.
-pub(crate) struct ZeroOutput {
-    /// Every region's accumulators.
-    pub(crate) accum: Vec<i32>,
-    /// Every region's patch-weight map.
-    pub(crate) wsum: Vec<i32>,
+fn as_words(values: &[i32]) -> &[u32] {
+    bytemuck::cast_slice(values)
 }
 
-/// Runs one zero launch on one backend.
-pub(crate) type ZeroRunner = fn(&ZeroCase) -> ZeroOutput;
+/// One member patch the scatter probe adds.
+struct ProbePatch {
+    /// The patch's left column.
+    x: u32,
+    /// The patch's top row.
+    y: u32,
+    /// The ring region the patch lands in.
+    slot: u32,
+    /// The group weight the patch carries.
+    weight: f32,
+    /// The patch's 64 pixels per channel, channel by channel.
+    values: Vec<f32>,
+}
 
-fn normalise_plane(
-    run: NormaliseRunner,
-    accum: &[i32],
-    map: &[i32],
-    width: u32,
-    height: u32,
+/// The accumulator ring a probe run scatters into.
+#[derive(Clone, Copy)]
+struct ProbeRing {
+    /// The frame of every region.
+    frame: CollabFrame,
+    /// The regions of the ring.
+    slots: u32,
+}
+
+impl ProbeRing {
+    fn pixels(&self) -> usize {
+        self.frame.pixels() as usize
+    }
+
+    fn channels(&self) -> usize {
+        self.frame.channels as usize
+    }
+}
+
+/// The accumulators after a probe run, then each region's normalised frame.
+struct ProbeOutput {
+    /// Every region's accumulators after the scatter.
+    accum: Vec<i32>,
+    /// Every region's patch-weight map after the scatter.
+    wsum: Vec<i32>,
+    /// Each region's finished frame, `channels` words per pixel.
+    planes: Vec<Vec<f32>>,
+}
+
+/// Zeroes the ring, scatters `patches` through `collab_scatter_probe` and normalises each region,
+/// all on rust-gpu.
+fn scatter_on_rust_gpu(
+    ring: ProbeRing,
+    patches: &[ProbePatch],
     kaiser: &[f32; PATCH_SIZE as usize],
-) -> Vec<f32> {
-    let pixels = (width * height) as usize;
-    assert_eq!(accum.len(), pixels);
-    assert_eq!(map.len(), pixels);
-
-    let case = NormaliseCase {
-        accum,
-        wsum: map,
-        kaiser,
-        width,
-        height,
-        channels: 1,
-        region: 0,
+    accum_scale: f32,
+) -> ProbeOutput {
+    let client = test_gpu_client();
+    let pixels = ring.frame.pixels();
+    let channels = ring.frame.channels;
+    let ring_pixels = ring.pixels() * ring.slots as usize;
+    let accum_words = ring_pixels * ring.channels();
+    let plane_words = ring.pixels() * ring.channels();
+    let accum = alloc_words(&client, accum_words);
+    let wsum = alloc_words(&client, ring_pixels);
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
     };
 
-    run(&case).plane
+    for slot in 0..ring.slots {
+        let frame_offset = slot * pixels;
+        let queued = client.run_collab_zero_accum(&accumulators, frame_offset, pixels, channels);
+        queued.expect("the zero queues");
+    }
+
+    let records: Vec<u32> = patches
+        .iter()
+        .flat_map(|patch| -> [u32; PROBE_PATCH_WORDS] {
+            let weight_bits = patch.weight.to_bits();
+            [patch.x, patch.y, patch.slot, weight_bits]
+        })
+        .collect();
+    let values: Vec<f32> = patches
+        .iter()
+        .flat_map(|patch| patch.values.iter().copied())
+        .collect();
+    let records = upload_read_only(&client, &records);
+    let values = upload_read_only(&client, &values);
+    let taps = kaiser.as_slice();
+    let kaiser = upload_read_only(&client, taps);
+
+    let spec = [ring.frame.width, channels, pixels];
+    let push = [accum_scale];
+    let bindings = [
+        records.whole(),
+        values.whole(),
+        kaiser.whole(),
+        accum.whole(),
+        wsum.whole(),
+    ];
+    let launch = Launch {
+        kernel: &COLLAB_SCATTER_PROBE,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [patches.len() as u32, 1, 1],
+    };
+    client.dispatch(&launch).expect("the scatter probe queues");
+
+    let accum_after = client.read(&accum).expect("read accum");
+    let wsum_after = client.read(&wsum).expect("read wsum");
+
+    let mut planes = Vec::with_capacity(ring.slots as usize);
+    for slot in 0..ring.slots {
+        let output = alloc_words(&client, plane_words);
+        let frame_offset = slot * pixels;
+        let queued = client.run_collab_normalise(&accumulators, &kaiser, &output, frame_offset, ring.frame);
+        queued.expect("normalise queues");
+
+        let plane = client.read(&output).expect("read the plane");
+        planes.push(plane);
+    }
+
+    ProbeOutput {
+        accum: accum_after,
+        wsum: wsum_after,
+        planes,
+    }
 }
 
-fn tiled_map(width: u32, height: u32, weight: impl Fn(usize) -> i32) -> Vec<i32> {
-    let mut map = vec![0i32; (width * height) as usize];
-    let tiles_x = width.div_ceil(PATCH_SIZE) as usize;
-    for y in (0..height).step_by(PATCH_SIZE as usize) {
-        for x in (0..width).step_by(PATCH_SIZE as usize) {
-            let tile = (y / PATCH_SIZE) as usize * tiles_x + (x / PATCH_SIZE) as usize;
-            map[(y * width + x) as usize] = weight(tile);
+/// The top-left pixel of one patch.
+#[derive(Clone, Copy)]
+struct PatchOrigin {
+    /// The patch's left column.
+    x: u32,
+    /// The patch's top row.
+    y: u32,
+}
+
+/// The 64 pixels per channel of the patch at `origin` of `frame`, channel by channel.
+fn copy_patch(frame: &[f32], ring: ProbeRing, origin: PatchOrigin) -> Vec<f32> {
+    let width = ring.frame.width as usize;
+    let channels = ring.channels();
+    let mut values = Vec::with_capacity(PATCH_PIXELS * channels);
+
+    for channel in 0..channels {
+        for tid in 0..PATCH_PIXELS {
+            let row = tid / PATCH_SIZE as usize;
+            let col = tid % PATCH_SIZE as usize;
+            let pixel = (origin.y as usize + row) * width + origin.x as usize + col;
+            values.push(frame[pixel * channels + channel]);
         }
     }
-    map
+
+    values
 }
 
-fn tile_of(i: usize, width: u32) -> usize {
-    let (x, y) = ((i as u32) % width, (i as u32) / width);
-    (y / PATCH_SIZE) as usize * width.div_ceil(PATCH_SIZE) as usize + (x / PATCH_SIZE) as usize
+/// Every reference origin of the step grid.
+fn reference_origins(frame: CollabFrame) -> Vec<PatchOrigin> {
+    let refs_x = refs_along(frame.width);
+    let refs_y = refs_along(frame.height);
+    let mut origins = Vec::new();
+
+    for ref_y in 0..refs_y {
+        for ref_x in 0..refs_x {
+            let x = ref_pos(ref_x, frame.width);
+            let y = ref_pos(ref_y, frame.height);
+            origins.push(PatchOrigin { x, y });
+        }
+    }
+
+    origins
 }
 
-pub(crate) fn check_normalise_divides_one_accumulator_by_the_other(run: NormaliseRunner) {
-    let (width, height) = (21u32, 16u32);
-    let pixels = (width * height) as usize;
+/// `count` member origins per reference, each within 9 pixels of it and inside the frame.
+fn member_origins(frame: CollabFrame, count: u32, seed: u32) -> Vec<PatchOrigin> {
+    let last_x = (frame.width - PATCH_SIZE) as i64;
+    let last_y = (frame.height - PATCH_SIZE) as i64;
+    let references = reference_origins(frame);
+    let mut members = Vec::new();
 
-    // Varied fills, so a transposed index or a dropped pixel changes the answer rather than vanishing
-    // into a fixed point.
-    let accum: Vec<i32> = (0..pixels).map(|i| (i as i32 % 97) * 1000 - 4000).collect();
-    let tile_weight = |tile: usize| (tile as i32 % 13) + 1;
-    let map = tiled_map(width, height, tile_weight);
-    let kaiser = kaiser_window(0.0);
+    for (index, reference) in references.into_iter().enumerate() {
+        for member in 0..count {
+            let key = index as u32 * count + member;
+            let shift_x = (hash(key, seed) % 19) as i64 - 9;
+            let shift_y = (hash(key, seed + 1) % 19) as i64 - 9;
+            let shifted_x = reference.x as i64 + shift_x;
+            let shifted_y = reference.y as i64 + shift_y;
+            let x = shifted_x.clamp(0, last_x) as u32;
+            let y = shifted_y.clamp(0, last_y) as u32;
+            members.push(PatchOrigin { x, y });
+        }
+    }
 
-    let got = normalise_plane(run, &accum, &map, width, height, &kaiser);
+    members
+}
 
-    for i in 0..pixels {
-        // The weight counts at `WEIGHT_GAIN` times `accum`'s scale, the one factor that does not cancel.
-        let want = accum[i] as f32 * WEIGHT_GAIN / tile_weight(tile_of(i, width)) as f32;
-        // Relative, because the ratios run into the thousands and a single-precision divide is only
-        // good to about 1e-7 of the value.
+/// A weight between 1/64 and 1 in steps of 1/64, so it is exact at any power-of-two scale.
+fn dyadic_weight(key: u32, seed: u32) -> f32 {
+    let step = hash(key, seed) % 64 + 1;
+    step as f32 / 64.0
+}
+
+/// Every reference patch and `members` member patches per reference, each a copy of `frame` at its
+/// own origin, in region `slot`.
+fn copied_patches(frame: &[f32], ring: ProbeRing, members: u32, slot: u32) -> Vec<ProbePatch> {
+    let references = reference_origins(ring.frame);
+    let member_list = member_origins(ring.frame, members, slot + 7);
+    let mut patches = Vec::new();
+
+    for (key, origin) in references.into_iter().chain(member_list).enumerate() {
+        let values = copy_patch(frame, ring, origin);
+        let weight = dyadic_weight(key as u32, slot + 3);
+        patches.push(ProbePatch {
+            x: origin.x,
+            y: origin.y,
+            slot,
+            weight,
+            values,
+        });
+    }
+
+    patches
+}
+
+/// The host sum of `patches` into the accumulators, for an all-ones window.
+///
+/// Every value and weight is dyadic, so each contribution is a whole number at `accum_scale` and
+/// the sums are exact.
+fn host_accumulators(ring: ProbeRing, patches: &[ProbePatch], accum_scale: f32) -> RingWords {
+    let pixels = ring.pixels();
+    let channels = ring.channels();
+    let width = ring.frame.width as usize;
+    let mut accum = vec![0i64; pixels * channels * ring.slots as usize];
+    let mut wsum = vec![0i64; pixels * ring.slots as usize];
+
+    for patch in patches {
+        let region = patch.slot as usize * pixels;
+        let origin = region + patch.y as usize * width + patch.x as usize;
+        let weight_fixed = patch.weight as f64 * accum_scale as f64 * WEIGHT_GAIN as f64;
+        assert_eq!(weight_fixed.fract(), 0.0, "a weight is not whole in fixed point");
+        wsum[origin] += weight_fixed as i64;
+
+        for channel in 0..channels {
+            for tid in 0..PATCH_PIXELS {
+                let row = tid / PATCH_SIZE as usize;
+                let col = tid % PATCH_SIZE as usize;
+                let pixel = origin + row * width + col;
+                let value = patch.values[channel * PATCH_PIXELS + tid] as f64;
+                let fixed = value * patch.weight as f64 * accum_scale as f64;
+                assert_eq!(fixed.fract(), 0.0, "a value is not whole in fixed point");
+                accum[pixel * channels + channel] += fixed as i64;
+            }
+        }
+    }
+
+    let accum = accum.into_iter().map(|word| word as i32).collect();
+    let wsum = wsum.into_iter().map(|word| word as i32).collect();
+
+    RingWords { accum, wsum }
+}
+
+/// A frame of `channels` words per pixel, each a multiple of 1/256.
+fn dyadic_frame(frame: CollabFrame, seed: u32) -> Vec<f32> {
+    let len = frame.pixels() * frame.channels;
+    (0..len)
+        .map(|index| (hash(index, seed) % 256) as f32 / 256.0)
+        .collect()
+}
+
+/// Panics unless every pixel of `got` is within `tolerance` of `want`.
+fn assert_plane_near(label: &str, want: &[f32], got: &[f32], tolerance: f32) {
+    assert_eq!(want.len(), got.len(), "{label}: the plane lengths differ");
+
+    for (index, (&want, &got)) in want.iter().zip(got).enumerate() {
         assert!(
-            (got[i] - want).abs() <= want.abs() * 1e-6,
-            "idx={i}: want {want} got {}",
-            got[i]
+            (want - got).abs() <= tolerance,
+            "{label}: word {index} came back {got}, want {want}"
         );
     }
 }
 
-pub(crate) fn check_normalise_cancels_the_fixed_point_scale(run: NormaliseRunner) {
-    let (width, height) = (16u32, 16u32);
-    let pixels = (width * height) as usize;
-
-    let value = 0.375f32;
-    let weight = 0.25f32;
-    let covering = 7;
-
-    let accum = vec![((value * weight * ACCUM_SCALE) as i32) * covering; pixels];
-    let map = tiled_map(width, height, |_| {
-        ((weight * ACCUM_SCALE * WEIGHT_GAIN) as i32) * covering
-    });
+#[test]
+fn scatter_round_trip_on_rust_gpu() {
     let kaiser = kaiser_window(0.0);
 
-    let got = normalise_plane(run, &accum, &map, width, height, &kaiser);
+    for channels in [1u32, 2] {
+        let frame = CollabFrame {
+            width: 37,
+            height: 29,
+            channels,
+        };
+        let ring = ProbeRing { frame, slots: 2 };
+        let mut patches = Vec::new();
+        let mut frames = Vec::new();
+        for slot in 0..ring.slots {
+            let source = dyadic_frame(frame, slot + 11);
+            let slot_patches = copied_patches(&source, ring, 3, slot);
+            patches.extend(slot_patches);
+            frames.push(source);
+        }
 
-    for (i, &pixel) in got.iter().enumerate() {
-        assert!((pixel - value).abs() < 1e-4, "idx={i}: want {value} got {pixel}");
+        let output = scatter_on_rust_gpu(ring, &patches, &kaiser, ACCUM_SCALE);
+        let want = host_accumulators(ring, &patches, ACCUM_SCALE);
+
+        let label = format!("c{channels}");
+        let accum_label = format!("{label} accum");
+        let wsum_label = format!("{label} wsum");
+        let want_accum_words = as_words(&want.accum);
+        let got_accum_words = as_words(&output.accum);
+        let want_wsum_words = as_words(&want.wsum);
+        let got_wsum_words = as_words(&output.wsum);
+        assert_bits_eq(&accum_label, want_accum_words, got_accum_words);
+        assert_bits_eq(&wsum_label, want_wsum_words, got_wsum_words);
+
+        for (slot, (source, plane)) in frames.iter().zip(&output.planes).enumerate() {
+            let plane_label = format!("{label} slot {slot}");
+            assert_plane_near(&plane_label, source, plane, 1e-6);
+        }
     }
 }
 
-/// Every origin reaches the pixels up to 7 right and down of it, each through the window tap at its
-/// offset, which is what the old per-pixel weight scatter added.
-pub(crate) fn check_normalise_spreads_each_origin_through_the_window(run: NormaliseRunner) {
-    let (width, height) = (37u32, 29u32);
-    let pixels = (width * height) as usize;
+/// Mirrors the host checks of `to_fixed` and `to_fixed_weight`.
+///
+/// At a scale of 1 each value lands in `accum` as its own rounded, clamped self. The weights clamp
+/// between 0 and 1, and a weight too small for `accum` still counts in `wsum`.
+#[test]
+fn to_fixed_rounds_and_clamps_on_rust_gpu() {
+    let kaiser = kaiser_window(0.0);
+    let frame = CollabFrame {
+        width: PATCH_SIZE,
+        height: PATCH_SIZE,
+        channels: 1,
+    };
+    let ring = ProbeRing { frame, slots: 4 };
+    let table = [0.6f32, 0.4, -0.6, -0.4, 7.0, -9.0, 4.9, 1.2];
+    let table_len = table.len();
+    let values: Vec<f32> = (0..PATCH_PIXELS).map(|tid| table[tid % table_len]).collect();
+    let zeros = vec![0.0f32; PATCH_PIXELS];
+    let weights = [1.0f32, 4.0, -1.0];
+    let mut patches = Vec::new();
+    for (slot, weight) in weights.into_iter().enumerate() {
+        let patch_values = if slot == 0 { values.clone() } else { zeros.clone() };
+        patches.push(ProbePatch {
+            x: 0,
+            y: 0,
+            slot: slot as u32,
+            weight,
+            values: patch_values,
+        });
+    }
+
+    let output = scatter_on_rust_gpu(ring, &patches, &kaiser, 1.0);
+
+    let want_accum: Vec<i32> = values
+        .iter()
+        .map(|value| value.clamp(-5.0, 5.0).round() as i32)
+        .collect();
+    assert_eq!(output.accum[..PATCH_PIXELS], want_accum[..]);
+
+    let pixels = ring.pixels();
+    let origins = [0, pixels, 2 * pixels];
+    let origin_weights = origins.map(|origin| output.wsum[origin]);
+    assert_eq!(
+        origin_weights,
+        [5, 5, 0],
+        "weights 1, 4 and -1 clamp between 0 and 1"
+    );
+
+    let scale = 65_536.0f32;
+    let tiny = ProbePatch {
+        x: 0,
+        y: 0,
+        slot: 3,
+        weight: 0.3 / scale,
+        values: vec![1.0; PATCH_PIXELS],
+    };
+    let tiny_patches = [tiny];
+    let tiny_output = scatter_on_rust_gpu(ring, &tiny_patches, &kaiser, scale);
+    let tiny_start = 3 * pixels;
+
+    assert!(tiny_output.accum[tiny_start..].iter().all(|&word| word == 0));
+    assert_eq!(tiny_output.wsum[tiny_start], 2);
+}
+
+#[test]
+fn scattering_every_member_reproduces_the_input_on_rust_gpu() {
+    let frame = CollabFrame {
+        width: 48,
+        height: 40,
+        channels: 1,
+    };
+    let ring = ProbeRing { frame, slots: 1 };
+    let source = noisy_flat_field(frame.width, frame.height, 0.5, 0.05);
+    let patches = copied_patches(&source, ring, 7, 0);
     let kaiser = kaiser_window(2.0);
 
-    // Varied origin weights, compared with the unrounded host model.
-    let map: Vec<i32> = (0..pixels)
-        .map(|i| ((i * 7919) % 1000) as i32 * 1000 + 100_000)
-        .collect();
-    let accum = vec![1_000_000_000i32; pixels];
+    let output = scatter_on_rust_gpu(ring, &patches, &kaiser, ACCUM_SCALE);
 
-    let got = normalise_plane(run, &accum, &map, width, height, &kaiser);
-    let spread = spread_weight_map(&map, width, height, &kaiser);
-
-    for i in 0..pixels {
-        let want = accum[i] as f64 * WEIGHT_GAIN as f64 / spread[i];
+    for (idx, (&want, &have)) in source.iter().zip(&output.planes[0]).enumerate() {
         assert!(
-            (got[i] as f64 - want).abs() <= want.abs() * 1e-5,
-            "idx={i}: want {want} got {}",
-            got[i]
+            (want - have).abs() < 1e-4,
+            "idx={idx}: want {want} got {have}, the scatter moved a pixel"
         );
     }
 }
 
-pub(crate) fn check_a_zero_weight_sum_returns_the_accumulator_rather_than_a_nan(run: NormaliseRunner) {
-    let (width, height) = (16u32, 16u32);
-    let pixels = (width * height) as usize;
-
-    let accum = vec![1234i32; pixels];
-    let map = vec![0i32; pixels];
+/// Every patch adds its weight once, at its own origin.
+#[test]
+fn every_patch_weight_lands_at_its_origin_on_rust_gpu() {
+    let frame = CollabFrame {
+        width: 64,
+        height: 64,
+        channels: 1,
+    };
+    let ring = ProbeRing { frame, slots: 1 };
+    let source = noisy_flat_field(frame.width, frame.height, 0.5, 0.02);
+    let patches = copied_patches(&source, ring, 7, 0);
     let kaiser = kaiser_window(0.0);
 
-    let got = normalise_plane(run, &accum, &map, width, height, &kaiser);
+    let output = scatter_on_rust_gpu(ring, &patches, &kaiser, ACCUM_SCALE);
 
-    for (i, &pixel) in got.iter().enumerate() {
-        assert!(pixel.is_finite(), "idx={i}: expected a finite value, got {pixel}");
-        assert_eq!(pixel, 1234.0, "idx={i}");
+    let mut want_map = vec![0i32; ring.pixels()];
+    for patch in &patches {
+        let origin = (patch.y * frame.width + patch.x) as usize;
+        let fixed = patch.weight * ACCUM_SCALE * WEIGHT_GAIN;
+        want_map[origin] += fixed as i32;
     }
+    assert_eq!(output.wsum, want_map, "a patch's weight missed its origin");
 }
 
-/// The weight map is read by the pixels around each origin, so normalise must leave it for the
-/// caller's `collab_zero_accum` launch rather than clear it as it goes.
-pub(crate) fn check_normalise_zeroes_the_accumulator_region_and_leaves_the_weight_map(run: NormaliseRunner) {
-    let (width, height) = (21u32, 16u32);
-    let pixels = (width * height) as usize;
-    let channels = 2u32;
-    let region_len = pixels * channels as usize;
-
-    let accum_host: Vec<i32> = (0..2 * region_len as i32).map(|value| value + 1).collect();
-    let wsum_host: Vec<i32> = (0..2 * pixels as i32).map(|value| value + 7).collect();
-    let kaiser = kaiser_window(0.0);
-    let case = NormaliseCase {
-        accum: &accum_host,
-        wsum: &wsum_host,
-        kaiser: &kaiser,
-        width,
-        height,
-        channels,
-        region: 1,
-    };
-
-    let output = run(&case);
-
-    assert_eq!(
-        &output.accum[..region_len],
-        &accum_host[..region_len],
-        "the other region is untouched"
-    );
-    assert!(
-        output.accum[region_len..].iter().all(|&value| value == 0),
-        "every channel of the read region is zeroed"
-    );
-    assert_eq!(
-        output.wsum, wsum_host,
-        "normalise leaves the whole weight map as it was"
-    );
-}
-
-pub(crate) fn check_zero_accum_clears_both_buffers(run: ZeroRunner) {
-    let (width, height) = (16u32, 16u32);
-    let pixels = (width * height) as usize;
-
-    let filled_accum = vec![42i32; pixels];
-    let filled_wsum = vec![7i32; pixels];
-    let case = ZeroCase {
-        accum: &filled_accum,
-        wsum: &filled_wsum,
-        pixels: pixels as u32,
+/// A window applied to the value but not the weight would pull pixels toward zero, hardest at the
+/// patch edges. Flat content shows that exactly, since the weighted mean of one value is that value.
+#[test]
+fn the_aggregation_window_leaves_flat_content_flat_on_rust_gpu() {
+    let frame = CollabFrame {
+        width: 64,
+        height: 64,
         channels: 1,
-        region: 0,
     };
+    let ring = ProbeRing { frame, slots: 1 };
+    let level = 0.5f32;
+    let source = vec![level; ring.pixels()];
+    let patches = copied_patches(&source, ring, 7, 0);
+    let kaiser = kaiser_window(2.0);
 
-    let output = run(&case);
+    let output = scatter_on_rust_gpu(ring, &patches, &kaiser, ACCUM_SCALE);
+    let spread = spread_weight_map(&output.wsum, frame.width, frame.height, &kaiser);
 
-    let accum_cleared = output.accum.iter().all(|&value| value == 0);
-    let wsum_cleared = output.wsum.iter().all(|&value| value == 0);
-    assert!(accum_cleared);
-    assert!(wsum_cleared);
-}
-
-/// The buffer needs 65,626 workgroups of 256 threads, past the 65,535 dispatch limit, and is not a
-/// multiple of 256, so the tail both needs the grid clamp and lands mid-block.
-///
-/// A clamped one-thread-per-slot launch would stop short and leave the tail un-zeroed.
-/// `collab_zero_accum` is grid-strided, so the clamped launch still walks every slot.
-pub(crate) fn check_zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp(run: ZeroRunner) {
-    let pixels = 16_800_005usize;
-    assert!(
-        pixels as u32 > MAX_GRID_1D * ZERO_THREADS,
-        "test buffer must exceed the clamp point"
-    );
-    assert_ne!(
-        pixels as u32 % ZERO_THREADS,
-        0,
-        "test buffer must not be a multiple of the block size"
-    );
-
-    let filled_accum = vec![42i32; pixels];
-    let filled_wsum = vec![7i32; pixels];
-    let case = ZeroCase {
-        accum: &filled_accum,
-        wsum: &filled_wsum,
-        pixels: pixels as u32,
-        channels: 1,
-        region: 0,
-    };
-
-    let output = run(&case);
-
-    for i in 0..pixels {
-        assert_eq!(
-            output.accum[i], 0,
-            "accum[{i}] left un-zeroed past the clamp point"
+    for (idx, (&got, &weight)) in output.planes[0].iter().zip(&spread).enumerate() {
+        assert!(weight > 0.0, "pixel {idx} collected no weight at all");
+        assert!(
+            (got - level).abs() < 1e-3,
+            "pixel {idx} came back at {got}, not the {level} every patch carried",
         );
-        assert_eq!(output.wsum[i], 0, "wsum[{i}] left un-zeroed past the clamp point");
     }
+}
+
+/// Each member carries its reference's pixels, so a pixel blends different values and the window
+/// changes how much each counts.
+#[test]
+fn the_aggregation_window_reweights_the_blend_on_rust_gpu() {
+    let frame = CollabFrame {
+        width: 64,
+        height: 64,
+        channels: 1,
+    };
+    let ring = ProbeRing { frame, slots: 1 };
+    let source = noisy_flat_field(frame.width, frame.height, 0.5, 0.05);
+    let references = reference_origins(frame);
+    let members = member_origins(frame, 3, 5);
+    let mut patches = Vec::new();
+    for (key, member) in members.into_iter().enumerate() {
+        let reference = references[key / 3];
+        let values = copy_patch(&source, ring, reference);
+        let weight = dyadic_weight(key as u32, 9);
+        patches.push(ProbePatch {
+            x: member.x,
+            y: member.y,
+            slot: 0,
+            weight,
+            values,
+        });
+    }
+
+    let uniform_window = kaiser_window(0.0);
+    let tapered_window = kaiser_window(2.0);
+    let uniform = scatter_on_rust_gpu(ring, &patches, &uniform_window, ACCUM_SCALE);
+    let windowed = scatter_on_rust_gpu(ring, &patches, &tapered_window, ACCUM_SCALE);
+
+    let moved = uniform.planes[0]
+        .iter()
+        .zip(&windowed.planes[0])
+        .filter(|(uniform_value, windowed_value)| (*uniform_value - *windowed_value).abs() > 1e-4)
+        .count();
+    assert!(
+        moved > ring.pixels() / 100,
+        "expected the taper to move a real share of the plane, only {moved} of {} pixels moved",
+        ring.pixels(),
+    );
 }

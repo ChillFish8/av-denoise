@@ -40,10 +40,10 @@ pub mod collab {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod collab_gpu {
-    pub use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-    pub use crate::collab::gpu::filter::CollabFilterLaunch;
-    pub use crate::collab::gpu::fused::CollabFusedLaunch;
-    pub use crate::collab::gpu::search::CollabSearchLaunch;
+    pub use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
+    pub use crate::collab::filter::CollabFilterLaunch;
+    pub use crate::collab::fused::CollabFusedLaunch;
+    pub use crate::collab::search::CollabSearchLaunch;
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]

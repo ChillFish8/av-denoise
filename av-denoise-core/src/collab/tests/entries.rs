@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::COLLAB_PARITY_SIZES;
 use crate::collab::PATCH_SIZE;
-use crate::collab::gpu::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use crate::collab::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
 use crate::gpu::GpuError;
 
 /// The spatial radius every collab stream runs unless the user picks another.

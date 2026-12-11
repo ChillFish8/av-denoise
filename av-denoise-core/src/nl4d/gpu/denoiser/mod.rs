@@ -5,6 +5,7 @@ mod collab_pass;
 use super::grain_export::{GpuGrainExport, GpuLastFields};
 use super::grain_snapshot::GpuPassSources;
 use crate::collab::PATCH_SIZE;
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
     MEMBER_WORDS,
     RECIPROCAL_FLOOR,
@@ -13,7 +14,6 @@ use crate::collab::constants::{
     kaiser_window,
 };
 use crate::collab::geometry::{cell_map_len, ref_count};
-use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};

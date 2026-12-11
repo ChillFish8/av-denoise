@@ -4,7 +4,7 @@ use half::f16;
 use super::search::SearchCase;
 use crate::collab::constants::{Centre, CollabVariant, MEMBER_WORDS, unpack_pos_host, unpack_t_host};
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
-use crate::collab::gpu::search::CollabSearchLaunch;
+use crate::collab::search::CollabSearchLaunch;
 use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, OpenOptions, WORD_BYTES, shader_index};
 use crate::testing::{test_gpu_client, test_gpu_client_with};

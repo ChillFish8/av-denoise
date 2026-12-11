@@ -13,6 +13,7 @@ use super::helpers::{
     textured_base,
 };
 use crate::bench_api::HostIo;
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
     ACCUM_SCALE,
     CollabVariant,
@@ -21,9 +22,8 @@ use crate::collab::constants::{
     kaiser_window,
     weight_scale,
 };
+use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::ref_count;
-use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-use crate::collab::gpu::fused::CollabFusedLaunch;
 use crate::collab::{MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};

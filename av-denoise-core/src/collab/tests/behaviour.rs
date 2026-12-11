@@ -1,3 +1,4 @@
+use super::helpers::{make_unique_frame, noisy_flat_field};
 use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::constants::{
     Centre,
@@ -10,10 +11,9 @@ use crate::collab::constants::{
     kaiser_window,
     weight_scale,
 };
+use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count};
-use crate::collab::gpu::fused::CollabFusedLaunch;
 use crate::collab::grid_frames;
-use crate::collab::tests::helpers::{make_unique_frame, noisy_flat_field};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nlmeans::ChannelMode;

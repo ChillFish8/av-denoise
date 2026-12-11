@@ -16,13 +16,13 @@ use super::persistence::{
     GpuProjectFrame,
     run_grain_persistence,
 };
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{CollabVariant, MEMBER_WORDS};
+use crate::collab::filter::CollabFilterLaunch;
+use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::ref_count;
-use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-use crate::collab::gpu::filter::CollabFilterLaunch;
-use crate::collab::gpu::fused::CollabFusedLaunch;
-use crate::collab::gpu::search::CollabSearchLaunch;
 use crate::collab::grid_frames;
+use crate::collab::search::CollabSearchLaunch;
 use crate::gpu::tests::stream::StreamTwin;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::nl4d::grain::consts::{

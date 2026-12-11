@@ -2,11 +2,8 @@ use std::sync::LazyLock;
 
 use super::COLLAB_FUSED;
 use crate::collab::constants::{Centre, CollabVariant, GROUP_LANES, Walk};
-use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::gpu::fused::{CollabFusedLaunch, fused_kernel, fused_spec};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::gpu::{
+use crate::collab::entries::{
     CollabEntryKey,
     CollabKind,
     RadiusBucket,
@@ -14,6 +11,9 @@ use crate::collab::gpu::{
     collab_entry_name,
     collab_entry_shared_bytes,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::fused::{CollabFusedLaunch, fused_kernel, fused_spec};
+use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

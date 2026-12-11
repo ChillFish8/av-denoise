@@ -1,6 +1,8 @@
 use std::f32::consts::LN_2;
 
+use super::helpers::noisy_flat_field;
 use crate::bench_api::grain_autocov::decaying_grain_table;
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
     ACCUM_SCALE,
     Centre,
@@ -13,12 +15,10 @@ use crate::collab::constants::{
     kaiser_window,
     weight_scale,
 };
+use crate::collab::filter::CollabFilterLaunch;
+use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count};
-use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-use crate::collab::gpu::filter::CollabFilterLaunch;
-use crate::collab::gpu::fused::CollabFusedLaunch;
-use crate::collab::gpu::search::CollabSearchLaunch;
-use crate::collab::tests::helpers::noisy_flat_field;
+use crate::collab::search::CollabSearchLaunch;
 use crate::collab::{PATCH_SIZE, grid_frames};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuError, WORD_BYTES};

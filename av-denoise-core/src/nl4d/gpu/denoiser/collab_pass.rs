@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use super::{AccumClear, GpuNl4dDenoiser, accumulator_lens};
+use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
-use crate::collab::gpu::aggregate::CollabAccumulators;
 use crate::collab::grid_frames;
 use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;

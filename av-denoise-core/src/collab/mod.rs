@@ -1,7 +1,15 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod aggregate;
 pub mod constants;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod entries;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod filter;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod fused;
 pub mod geometry;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu;
+pub(crate) mod search;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;

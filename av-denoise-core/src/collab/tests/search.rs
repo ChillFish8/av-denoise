@@ -10,7 +10,7 @@ use crate::collab::constants::{
     unpack_t_host,
 };
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
-use crate::collab::gpu::search::CollabSearchLaunch;
+use crate::collab::search::CollabSearchLaunch;
 use crate::collab::{MAX_K, STEP, grid_frames};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::noise::GRAIN_AUTOCOV_WORDS;

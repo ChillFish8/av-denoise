@@ -1,9 +1,9 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
-use crate::collab::constants::{Centre, MEMBER_WORDS, Walk};
-use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
-use crate::collab::{PATCH_SIZE, SEARCH_GROUPS};
+use super::PATCH_SIZE;
+use super::constants::{Centre, CollabVariant, Walk};
+use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use crate::gpu::{
     GpuBuffer,
     GpuClient,
@@ -14,25 +14,35 @@ use crate::gpu::{
     check_channels,
     shader_index,
 };
-use crate::noise::GRAIN_AUTOCOV_WORDS;
 use crate::noise::gpu::check_bytes;
-use crate::tune::sites::SearchVariant;
+use crate::noise::gpu::colour_fit::colour_table_spec;
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 
 /// Bytes per f16 element in the half-precision search ring.
 const HALF_BYTES: u64 = size_of::<half::f16>() as u64;
 
-/// Push constants for every `collab_search` entry.
+/// Push constants for every `collab_fused` entry.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct SearchPush {
+struct FusedPush {
     /// Ring slot holding the centre frame.
     centre_slot: u32,
     /// Minimum motion-block confidence for temporal members.
     c_min: f32,
+    /// Hard threshold in standard deviations.
+    lambda_ht: f32,
+    /// Fixed-point scale of `accum`.
+    accum_scale: f32,
+    /// Factor from a normalised sample to the 8-bit colour table scale.
+    colour_scale: f32,
+    /// Non-zero when chroma colour gains apply.
+    colour_on: u32,
+    /// Pooled threshold scale relative to `lambda_ht`.
+    pool_ratio: f32,
 }
 
-/// Geometry, parameters and buffers for one `collab_search` launch.
-pub struct CollabSearchLaunch<'a> {
+/// Geometry, parameters and buffers for one `collab_fused` launch.
+pub struct CollabFusedLaunch<'a> {
     /// Interleaved f32 frame ring, `width * height * channels` words per slot.
     pub ring: &'a GpuBuffer,
     /// Optional f16 copy of `ring` for half-precision search, or `None` for f32 search.
@@ -43,14 +53,40 @@ pub struct CollabSearchLaunch<'a> {
     pub confidence: &'a GpuBuffer,
     /// Ring slot index of each temporal neighbour, `2 * radius` words.
     pub neighbour_slots: &'a GpuBuffer,
+    /// Derived noise buffer.
+    pub noise: &'a GpuBuffer,
+    /// One log gain table per chroma channel, when chroma colour gains are bound.
+    pub colour_gains: Option<&'a GpuBuffer>,
+    /// Centre frame's block means, when chroma colour gains are bound.
+    pub colour_means: Option<&'a GpuBuffer>,
+    /// Luma noise level of each 8x8 cell, when luma reads a cell map.
+    pub noise_map: Option<&'a GpuBuffer>,
+    /// Eight DCT noise profile values.
+    pub dct_profile: &'a GpuBuffer,
+    /// [PATCH_SIZE] aggregation window taps.
+    pub kaiser: &'a GpuBuffer,
     /// Luma grain autocovariance table, or `None` when grain matching is off.
     pub grain_autocov: Option<&'a GpuBuffer>,
-    /// Output member buffer, `ref_count(width, height) * MEMBER_WORDS` words.
-    pub members: &'a GpuBuffer,
+    /// Every region's fixed-point weighted values, `channels` words per pixel.
+    pub accum: &'a GpuBuffer,
+    /// Every region's patch-weight map, one word per pixel.
+    pub wsum: &'a GpuBuffer,
+    /// One inverse-variance group weight per reference patch.
+    pub group_weight: &'a GpuBuffer,
     /// Ring slot holding the centre frame.
     pub centre_slot: u32,
     /// Minimum motion-block confidence for temporal members.
     pub c_min: f32,
+    /// Hard threshold in standard deviations.
+    pub lambda_ht: f32,
+    /// Fixed-point scale of `accum`.
+    pub accum_scale: f32,
+    /// Factor from a normalised sample to the 8-bit colour table scale.
+    pub colour_scale: f32,
+    /// Whether chroma thresholds scale by the colour gains.
+    pub colour_on: bool,
+    /// Pooled threshold scale relative to `lambda_ht`.
+    pub pool_ratio: f32,
     /// Temporal radius in frames.
     pub radius: u32,
     /// Frames per temporal volume, 2 or 4.
@@ -75,6 +111,8 @@ pub struct CollabSearchLaunch<'a> {
     pub channels: u32,
     /// Centre search half-width in pixels, between 1 and 16.
     pub spatial_radius: u32,
+    /// Whether the filter runs the pooled threshold.
+    pub pooled: bool,
 }
 
 /// Resolves `name` to its generated shader entry, or returns a missing-variant error.
@@ -82,20 +120,20 @@ fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
     let found = shader_index::ALL.iter().copied().find(|entry| entry.name == name);
 
     found.ok_or_else(|| GpuError::MissingVariant {
-        name: "collab_search",
+        name: "collab_fused",
         variant: name.to_string(),
     })
 }
 
-/// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
-pub(crate) fn search_kernel(
+/// Picks the `collab_fused` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
+pub(crate) fn fused_kernel(
     channels: u32,
     spatial_radius: u32,
     search: SearchType,
-    variant: SearchVariant,
+    variant: CollabVariant,
 ) -> Result<&'static KernelEntry, GpuError> {
     let bucket = RadiusBucket::for_radius(spatial_radius)?;
-    let tiled = variant.0.centre == Centre::Tiled;
+    let tiled = variant.centre == Centre::Tiled;
     let entry_bucket = if tiled | (channels == 1) {
         Some(bucket)
     } else {
@@ -103,8 +141,8 @@ pub(crate) fn search_kernel(
     };
 
     let key = CollabEntryKey {
-        kind: CollabKind::Search,
-        groups: SEARCH_GROUPS,
+        kind: CollabKind::Fused,
+        groups: variant.groups,
         channels,
         search,
         tiled,
@@ -137,12 +175,13 @@ fn spec_values(kernel: &KernelEntry, values: &[u32]) -> Vec<u32> {
     kernel.spec_ids.iter().map(|id| values[*id as usize]).collect()
 }
 
-/// Builds the surviving specialisation constants for a `collab_search` dispatch.
-pub(crate) fn search_spec(
+/// Builds the surviving specialisation constants for a `collab_fused` dispatch.
+pub(crate) fn fused_spec(
     kernel: &KernelEntry,
     shape: &crate::tune::sites::CollabShape,
-    variant: SearchVariant,
+    variant: CollabVariant,
 ) -> Vec<u32> {
+    let colour_spec = colour_table_spec();
     let all_spec = [
         shape.radius,
         shape.grid_frames,
@@ -156,17 +195,24 @@ pub(crate) fn search_spec(
         shape.height,
         shape.refs_x,
         shape.spatial_radius,
-        walk_code(variant.0.walk),
-        centre_code(variant.0.centre),
-        u32::from(variant.0.batched),
+        walk_code(variant.walk),
+        centre_code(variant.centre),
+        u32::from(variant.batched),
         u32::from(shape.grain_matching),
+        u32::from(shape.pooled),
+        colour_spec[0],
+        colour_spec[1],
+        colour_spec[2],
+        colour_spec[3],
+        colour_spec[4],
+        colour_spec[5],
     ];
 
     spec_values(kernel, &all_spec)
 }
 
 /// Checks geometry preconditions before checking buffer lengths.
-fn check_geometry(kernel: &KernelEntry, launch: &CollabSearchLaunch) -> Result<(), GpuError> {
+fn check_geometry(kernel: &KernelEntry, launch: &CollabFusedLaunch) -> Result<(), GpuError> {
     check_channels(kernel, launch.channels)?;
 
     if (launch.width < PATCH_SIZE) | (launch.height < PATCH_SIZE) {
@@ -207,46 +253,63 @@ fn check_geometry(kernel: &KernelEntry, launch: &CollabSearchLaunch) -> Result<(
 }
 
 impl GpuClient {
-    /// Queues `collab_search` for `variant`, writing each reference's members and group word.
-    pub fn run_collab_search(
+    /// Queues `collab_fused` for `variant`, searching, filtering and scattering every group in one
+    /// dispatch.
+    pub fn run_collab_fused(
         &self,
-        launch: &CollabSearchLaunch,
-        variant: SearchVariant,
+        launch: &CollabFusedLaunch,
+        variant: CollabVariant,
     ) -> Result<(), GpuError> {
         let search_type = if launch.search_ring.is_some() {
             SearchType::F16
         } else {
             SearchType::F32
         };
-        let kernel = search_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
+        let kernel = fused_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
         check_geometry(kernel, launch)?;
 
         let pixels = u64::from(launch.width) * u64::from(launch.height);
-        let frame_bytes = pixels * u64::from(launch.channels) * WORD_BYTES;
-        let ring_min_bytes = u64::from(launch.centre_slot + 1) * frame_bytes;
+        let min_slots = u64::from(launch.centre_slot) + 1;
+        let channels = u64::from(launch.channels);
+        let frame_bytes = pixels * channels * WORD_BYTES;
+        let min_ring_bytes = min_slots * frame_bytes;
+        let min_wsum_bytes = min_slots * pixels * WORD_BYTES;
         let neighbours = u64::from(launch.radius) * 2;
         let mv_bytes = neighbours * u64::from(launch.mv_stride) * WORD_BYTES;
         let conf_bytes = neighbours * u64::from(launch.conf_stride) * WORD_BYTES;
         let slots_bytes = neighbours * WORD_BYTES;
+        let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+        let profile_bytes = 8 * WORD_BYTES;
+        let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
         let refs = ref_count(launch.width, launch.height) as u64;
-        let members_bytes = refs * u64::from(MEMBER_WORDS) * WORD_BYTES;
+        let weight_bytes = refs * WORD_BYTES;
 
         let ring_range = launch.ring.whole();
         let mv_range = launch.mv_field.whole();
         let conf_range = launch.confidence.whole();
         let slots_range = launch.neighbour_slots.whole();
-        let members_range = launch.members.whole();
+        let noise_range = launch.noise.whole();
+        let profile_range = launch.dct_profile.whole();
+        let kaiser_range = launch.kaiser.whole();
+        let accum_range = launch.accum.whole();
+        let wsum_range = launch.wsum.whole();
+        let weight_range = launch.group_weight.whole();
 
-        check_bytes(kernel.name, "ring bytes", ring_min_bytes, ring_range)?;
+        check_bytes(kernel.name, "ring bytes", min_ring_bytes, ring_range)?;
         check_bytes(kernel.name, "mv_field bytes", mv_bytes, mv_range)?;
         check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
         check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
-        check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
+        check_bytes(kernel.name, "noise bytes", noise_bytes, noise_range)?;
+        check_bytes(kernel.name, "dct_profile bytes", profile_bytes, profile_range)?;
+        check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
+        check_bytes(kernel.name, "accum bytes", min_ring_bytes, accum_range)?;
+        check_bytes(kernel.name, "wsum bytes", min_wsum_bytes, wsum_range)?;
+        check_bytes(kernel.name, "group_weight bytes", weight_bytes, weight_range)?;
 
         let search_range = match launch.search_ring {
             Some(buffer) => {
-                let half_frame_bytes = pixels * u64::from(launch.channels) * HALF_BYTES;
-                let search_min_bytes = u64::from(launch.centre_slot + 1) * half_frame_bytes;
+                let half_frame_bytes = pixels * channels * HALF_BYTES;
+                let search_min_bytes = min_slots * half_frame_bytes;
                 let range = buffer.whole();
                 check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
                 Some(range)
@@ -254,6 +317,19 @@ impl GpuClient {
             None => None,
         };
 
+        let dummy = self.dummy_buffer();
+        let colour_gains_range = match launch.colour_gains {
+            Some(buffer) => buffer.whole(),
+            None => dummy.whole(),
+        };
+        let colour_means_range = match launch.colour_means {
+            Some(buffer) => buffer.whole(),
+            None => dummy.whole(),
+        };
+        let noise_map_range = match launch.noise_map {
+            Some(buffer) => buffer.whole(),
+            None => dummy.whole(),
+        };
         let grain_range = match launch.grain_autocov {
             Some(buffer) => {
                 let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
@@ -261,12 +337,13 @@ impl GpuClient {
                 check_bytes(kernel.name, "grain_autocov bytes", grain_bytes, range)?;
                 buffer.range(0, grain_bytes)
             },
-            None => self.dummy_buffer().whole(),
+            None => dummy.whole(),
         };
 
         let refs_x = refs_along(launch.width);
         let refs_y = refs_along(launch.height);
-        let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+        let cubes_x = fused_cubes_x(launch.width, variant.groups);
+        let colour_spec = colour_table_spec();
 
         let all_spec = [
             launch.radius,
@@ -281,23 +358,38 @@ impl GpuClient {
             launch.height,
             refs_x,
             launch.spatial_radius,
-            walk_code(variant.0.walk),
-            centre_code(variant.0.centre),
-            u32::from(variant.0.batched),
+            walk_code(variant.walk),
+            centre_code(variant.centre),
+            u32::from(variant.batched),
             u32::from(launch.grain_autocov.is_some()),
+            u32::from(launch.pooled),
+            colour_spec[0],
+            colour_spec[1],
+            colour_spec[2],
+            colour_spec[3],
+            colour_spec[4],
+            colour_spec[5],
         ];
         let spec = spec_values(kernel, &all_spec);
 
-        let push = SearchPush {
+        let push = FusedPush {
             centre_slot: launch.centre_slot,
             c_min: launch.c_min,
+            lambda_ht: launch.lambda_ht,
+            accum_scale: launch.accum_scale,
+            colour_scale: launch.colour_scale,
+            colour_on: u32::from(launch.colour_on),
+            pool_ratio: launch.pool_ratio,
         };
         let push_bytes = bytemuck::bytes_of(&push);
 
         let mv_bound = launch.mv_field.range(0, mv_bytes);
         let conf_bound = launch.confidence.range(0, conf_bytes);
         let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
-        let members_bound = launch.members.range(0, members_bytes);
+        let noise_bound = launch.noise.range(0, noise_bytes);
+        let profile_bound = launch.dct_profile.range(0, profile_bytes);
+        let kaiser_bound = launch.kaiser.range(0, kaiser_bytes);
+        let weight_bound = launch.group_weight.range(0, weight_bytes);
 
         match search_range {
             Some(search_bound) => {
@@ -307,8 +399,16 @@ impl GpuClient {
                     mv_bound,
                     conf_bound,
                     slots_bound,
+                    noise_bound,
+                    colour_gains_range,
+                    colour_means_range,
+                    noise_map_range,
+                    profile_bound,
+                    kaiser_bound,
                     grain_range,
-                    members_bound,
+                    accum_range,
+                    wsum_range,
+                    weight_bound,
                 ];
                 let dispatch = Launch {
                     kernel,
@@ -325,8 +425,16 @@ impl GpuClient {
                     mv_bound,
                     conf_bound,
                     slots_bound,
+                    noise_bound,
+                    colour_gains_range,
+                    colour_means_range,
+                    noise_map_range,
+                    profile_bound,
+                    kaiser_bound,
                     grain_range,
-                    members_bound,
+                    accum_range,
+                    wsum_range,
+                    weight_bound,
                 ];
                 let dispatch = Launch {
                     kernel,
