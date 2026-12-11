@@ -108,7 +108,7 @@ const COMPILED_APIS: &[GpuApi] = &[
 ///
 /// The default is Metal when it is compiled in, which only happens on Apple targets, and Vulkan
 /// otherwise.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum GpuApi {
     #[cfg(feature = "vulkan")]
     Vulkan,
@@ -194,6 +194,16 @@ pub(super) enum Backend {
 pub struct GpuBuffer {
     id: u64,
     memory: Arc<BufferMemory>,
+}
+
+impl std::fmt::Debug for GpuBuffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GpuBuffer")
+            .field("id", &self.id)
+            .field("bytes", &self.bytes())
+            .finish()
+    }
 }
 
 enum BufferMemory {
@@ -584,6 +594,7 @@ impl GpuClient {
     }
 
     /// Pipelines this client has built, one per kernel and set of spec values.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by pipeline cache tests"))]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
@@ -670,6 +681,7 @@ impl GpuBuffer {
     }
 
     /// Whether another clone of this buffer is alive.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by arena tests"))]
     pub(crate) fn is_shared(&self) -> bool {
         Arc::strong_count(&self.memory) > 1
     }

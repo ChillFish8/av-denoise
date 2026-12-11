@@ -5,7 +5,7 @@ use super::kernels::{assert_close, bytes_per_sample, codes, egress_frame, encode
 use crate::engine::gpu_io::{self, GpuEgressSource, GpuIngestTarget};
 use crate::engine::{
     BLOCK_1D,
-    DevicePlane,
+    CubePlane,
     EgressSource,
     IngestTarget,
     MAX_GRID_1D,
@@ -132,9 +132,9 @@ fn assert_ingest_parity(label: &str, sizes: &[(u32, u32)], channels: u32, format
         let ring_words = vec![SENTINEL; frame_len * 2];
 
         let cubecl_handles: Vec<Handle> = planes.iter().map(|words| upload_cubecl(&cubecl, words)).collect();
-        let cubecl_planes: Vec<DevicePlane<'_>> = cubecl_handles
+        let cubecl_planes: Vec<CubePlane<'_>> = cubecl_handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, width, height))
+            .map(|handle| CubePlane::new(handle, width, height))
             .collect();
         let cubecl_ring = upload_cubecl(&cubecl, &ring_words);
         let cubecl_placeholder = cubecl.empty(4);
@@ -194,9 +194,9 @@ fn assert_egress_parity(label: &str, sizes: &[(u32, u32)], channels: u32, format
         let cubecl_outputs: Vec<Handle> = (0..channels)
             .map(|_| upload_cubecl(&cubecl, &sentinel_plane))
             .collect();
-        let cubecl_planes: Vec<DevicePlane<'_>> = cubecl_outputs
+        let cubecl_planes: Vec<CubePlane<'_>> = cubecl_outputs
             .iter()
-            .map(|handle| DevicePlane::new(handle, width, height))
+            .map(|handle| CubePlane::new(handle, width, height))
             .collect();
         let cubecl_placeholder = cubecl.empty(4);
         let cubecl_source = EgressSource {

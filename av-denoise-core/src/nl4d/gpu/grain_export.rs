@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "used by rust-gpu collaborative denoiser")]
-
 use super::grain::{
     GpuGrainFrame,
     GpuPassFields,
@@ -54,6 +52,7 @@ const CHUNK_AUTOCOV_LEN: usize = CHUNK_FRAMES as usize * GROUPED_AUTOCOV_LEN;
 pub(super) struct GpuLastFields {
     /// Ring slot of the pass's centre frame.
     #[cfg(test)]
+    #[expect(dead_code, reason = "retained for snapshot inspection")]
     pub centre_slot: u32,
     pub mv_field: GpuBuffer,
     pub confidence: GpuBuffer,

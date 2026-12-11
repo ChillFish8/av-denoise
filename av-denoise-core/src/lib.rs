@@ -10,7 +10,6 @@ mod collab;
 mod engine;
 mod error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "no engine dispatches these kernels yet")]
 mod gpu;
 mod kernel_cache;
 #[cfg(test)]
@@ -42,6 +41,18 @@ pub use self::engine::{
     WindowSpan,
 };
 pub use self::error::Error;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu::{
+    BufferRange,
+    Device,
+    DeviceProperties,
+    EnumeratedDevice,
+    GpuApi,
+    GpuBuffer,
+    GpuClient,
+    GpuError,
+    OpenOptions,
+};
 pub use self::kernel_cache::prepare_kernel_cache;
 pub use self::nl4d::Nl4dOptions;
 pub use self::nl4d::grain::{

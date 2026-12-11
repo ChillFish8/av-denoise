@@ -99,11 +99,11 @@ pub fn is_tuned(options: &PlaneOptions, layout: FrameLayout) -> bool {
     }
 
     let opened = selected_client(&options.accelerators, &options.device);
-    let Ok((device, client)) = opened else {
+    let Ok(client) = opened else {
         return true;
     };
 
     let spec = plane_spec(options, layout);
     let specs = [spec];
-    av_denoise_core::tune::is_tuned(&device, &client, &specs, &config)
+    av_denoise_core::tune::is_tuned(&client, &specs, &config)
 }

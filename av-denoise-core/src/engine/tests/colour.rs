@@ -5,11 +5,10 @@ use crate::engine::planar::PlanarEngine;
 use crate::engine::{
     ChromaLayout,
     ChromaSiting,
-    DevicePlane,
-    Engine,
+    CubePlane,
+    CubePlaneSource,
     EngineSpec,
     Geometry,
-    PlaneSource,
     SampleFormat,
 };
 use crate::motion::pass::ring::pass_reach;
@@ -125,7 +124,7 @@ fn upload(client: &Client, planes: &Planes) -> Vec<Handle> {
         .collect()
 }
 
-fn as_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+fn as_planes(handles: &[Handle]) -> Vec<CubePlane<'_>> {
     let dims = [
         (WIDTH, HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
@@ -134,7 +133,7 @@ fn as_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
     handles
         .iter()
         .zip(dims)
-        .map(|(handle, (width, height))| DevicePlane::new(handle, width, height))
+        .map(|(handle, (width, height))| CubePlane::new(handle, width, height))
         .collect()
 }
 
@@ -177,7 +176,7 @@ struct Source<'a> {
     planes: &'a Planes,
 }
 
-impl PlaneSource for Source<'_> {
+impl CubePlaneSource for Source<'_> {
     fn upload(&mut self, planes: std::ops::Range<usize>) -> Vec<Handle> {
         self.planes[planes]
             .iter()

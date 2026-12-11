@@ -341,10 +341,6 @@ pub fn run_grain_reduce_partials(
 
 /// Queues the measure of one plane of `frame` into slot `frame_plane` of the chunk, then the add of
 /// its partials into the slot's records.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no engine dispatches the grain export yet")
-)]
 pub(crate) fn run_grain_measure_plan(
     client: &GpuClient,
     geometry: &GrainGeometry,

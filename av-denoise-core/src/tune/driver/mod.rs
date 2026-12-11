@@ -4,22 +4,21 @@ pub(super) mod profiles;
 
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
-
 use self::keep::{keep_result, summarise};
 use self::pass::{PassInputs, run_pass};
 use super::config::{TuningConfig, TuningMode};
 use super::device::DeviceIdentity;
 use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
-use super::identity::describe;
-use super::ledger::{TuneLedger, TunePhase};
+use super::gpu_ledger::GpuTuneLedger;
+use super::ledger::TunePhase;
 use super::lock::{TuneLock, TuneLockOutcome};
 use super::profile_key::spec_profile_keys;
 use super::search::SearchMode;
 use super::setup::{KernelSetup, device_priority};
 use super::store::{reload, resolve};
 use crate::engine::EngineSpec;
+use crate::gpu::GpuClient;
 
 /// What a tuning pass asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,8 +110,7 @@ impl TuneReport {
 /// any other mode tunes. A frame that does not match `specs` skips the pass, with the mismatch as the
 /// reason. Each pass of an engine is tuned at its own plane size, and keeps its own stored profile.
 pub fn tune_frames(
-    device: &cubecl::Device,
-    client: &Client,
+    client: &GpuClient,
     specs: &[EngineSpec],
     frames: &[TuningFrame],
     config: &TuningConfig,
@@ -130,12 +128,12 @@ pub fn tune_frames(
         return TuneReport::skipped_since(reason, started);
     }
 
-    let ledger = TuneLedger::new(config.deterministic);
+    let ledger = GpuTuneLedger::new(config.deterministic);
     let setup = KernelSetup {
         ledger: Some(ledger),
         profile_override: None,
     };
-    let built = EngineSet::build(device, client, specs, config, &setup);
+    let built = EngineSet::build(client, specs, config, &setup);
     let mut set = match built {
         Ok(set) => set,
         Err(error) => {
@@ -150,17 +148,12 @@ pub fn tune_frames(
 /// Whether the store already holds a complete result for every engine `specs` describe.
 ///
 /// Answers `true` when there is nothing to tune, because tuning is not [TuningMode::Auto].
-pub fn is_tuned(
-    device: &cubecl::Device,
-    client: &Client,
-    specs: &[EngineSpec],
-    config: &TuningConfig,
-) -> bool {
+pub fn is_tuned(client: &GpuClient, specs: &[EngineSpec], config: &TuningConfig) -> bool {
     if config.mode != TuningMode::Auto {
         return true;
     }
 
-    let identity = describe(device, client);
+    let identity = DeviceIdentity::from_gpu_client(client);
 
     is_tuned_on(&identity, specs, config)
 }
@@ -210,7 +203,6 @@ pub(crate) fn tune_set(
     let deterministic = ledger.deterministic();
     let stored_plan = stored.kernel_plan(deterministic);
     ledger.seed(&stored_plan);
-    ledger.seed_compiled(&stored);
 
     if matches!(lock, TuneLockOutcome::TimedOut) {
         return TuneReport::skipped_since("another process is still tuning", started);

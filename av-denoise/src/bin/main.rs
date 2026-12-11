@@ -1,11 +1,8 @@
 //! The `av-denoise` command line tool.
 
 mod cli;
-#[cfg(feature = "cuda")]
-mod libdevice;
 mod pipeline;
 mod progress;
-mod warm_start;
 mod y4m_format;
 
 use avtbx_bestsource::IndexCache;
@@ -40,13 +37,6 @@ fn run_input(
 }
 
 fn main() -> anyhow::Result<()> {
-    // SAFETY: still single-threaded, no other thread can race the env mutation.
-    unsafe { av_denoise::raise_codegen_stack_limit() };
-
-    // SAFETY: still single-threaded, no other thread can race the env mutation.
-    #[cfg(feature = "cuda")]
-    let libdevice_outcome = unsafe { self::libdevice::point_cuda_path_at_bundle() };
-
     let args = Args::parse();
 
     if let Command::Tune(tune) = &args.command
@@ -56,12 +46,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     if std::env::var("RUST_LOG").is_err() {
-        // `list-devices` prints only a table, so it runs quieter than a denoising run. The GPU
-        // libraries log their own start-up at info level, so a denoising run keeps them to
-        // warnings. A target matches by prefix, so `wgpu` also covers `wgpu_core` and `wgpu_hal`.
         let default_filter = match args.command {
             Command::ListDevices => "warn",
-            _ => "info,cubecl=warn,wgpu=warn,naga=warn,pliron=warn",
+            _ => "info,wgpu_hal=warn,naga=warn",
         };
 
         // SAFETY: still single-threaded, no other thread can race the env mutation.
@@ -75,42 +62,20 @@ fn main() -> anyhow::Result<()> {
         .with_writer(log_writer)
         .init();
 
-    #[cfg(feature = "cuda")]
-    if let Err(error) = libdevice_outcome {
-        tracing::debug!(%error, "cannot install the bundled libdevice");
-    }
-
-    // Listing devices compiles no kernels, so it skips the kernel cache.
     if matches!(args.command, Command::ListDevices) {
         let table = run_list_devices(&args.accelerators);
         print!("{table}");
         return Ok(());
     }
 
-    // Generate shell completions.
     if let Command::Completions { shell } = &args.command {
         let mut cmd = Args::command();
         clap_complete::generate(*shell, &mut cmd, "av-denoise", &mut std::io::stdout());
         return Ok(());
     }
 
-    // Synthesizing reads only the grain data file and opens no device.
     if let Command::Synthesize(synthesize) = &args.command {
         return run_synthesize(synthesize);
-    }
-
-    // The first CubeCL client locks the global config, so the cache must be installed before
-    // any denoiser is created.
-    match av_denoise::install_compilation_cache() {
-        Ok(Some(path)) => tracing::info!(?path, "caching compiled kernels"),
-        Ok(None) => tracing::info!(
-            "kernel caching is off, every run recompiles. Unset {} to turn it back on.",
-            av_denoise::CACHE_ENV,
-        ),
-        Err(error) => {
-            let error = anyhow::Error::new(error).context("unable to install the kernel cache");
-            return Err(error);
-        },
     }
 
     run_command(&args)

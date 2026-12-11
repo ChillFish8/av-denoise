@@ -1,6 +1,6 @@
 # av-denoise-core
 
-GPU denoising engines that read and write CubeCL plane handles.
+GPU denoising engines over Vulkan and Metal.
 
 An `Engine` cleans whole frames of planes, built from an `EngineSpec` that names the algorithm, the options for
 each plane group and the frame `Geometry`. Push one frame of planes at a time. Each push returns how many
@@ -13,22 +13,20 @@ the next push. At the end of a stream, `Engine::finish` returns the tail count.
 use av_denoise_core::{
     ChromaLayout,
     ChromaSiting,
+    Device,
     DevicePlane,
     Engine,
     EngineSpec,
     Geometry,
+    GpuClient,
     Nl4dOptions,
     SampleFormat,
     TuningConfig,
     build_engine,
 };
-use cubecl::wgpu::{WgpuBackend, WgpuDevice, WgpuDeviceKind};
 
 # fn main() -> Result<(), av_denoise_core::Error> {
-let any_backend = WgpuDevice::new(WgpuDeviceKind::DefaultDevice);
-let wgpu_device = any_backend.on(WgpuBackend::Vulkan);
-let device = cubecl::Device::from(wgpu_device);
-let client = device.client();
+let client = GpuClient::open(Device::Default)?;
 let geometry = Geometry {
     width: 1920,
     height: 1080,
@@ -43,10 +41,11 @@ let spec = EngineSpec::Nl4d {
     chroma: None,
     geometry,
 };
-let mut engine = build_engine(&device, &client, spec, &TuningConfig::default())?;
+let mut engine = build_engine(&client, spec, &TuningConfig::default())?;
 
-let input = client.empty(1920 * 1080 * 2);
-let output = client.empty(1920 * 1080 * 2);
+let bytes = 1920 * 1080 * 2;
+let input = client.alloc(bytes)?;
+let output = client.alloc(bytes)?;
 let input_planes = [DevicePlane::new(&input, 1920, 1080)];
 let output_planes = [DevicePlane::new(&output, 1920, 1080)];
 

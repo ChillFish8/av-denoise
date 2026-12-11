@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "used by rust-gpu collaborative denoiser")]
-
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::nl4d::grain::consts::CHUNK_FRAMES;
 use crate::nl4d::grain::snapshot::colour_frame_len;

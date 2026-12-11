@@ -23,8 +23,9 @@ use crate::tune::consts::{HARD_SITE_CAP, SITE_CAP, TUNE_EXHAUSTIVE};
 use crate::tune::device::DeviceIdentity;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::frame::TuningFrame;
+use crate::tune::gpu_ledger::GpuTuneLedger;
 use crate::tune::key::SiteKey;
-use crate::tune::ledger::{CensusEntry, TuneLedger, TunePhase};
+use crate::tune::ledger::{CensusEntry, TunePhase};
 use crate::tune::result::TuneResult;
 use crate::tune::search::SearchMode;
 
@@ -62,7 +63,7 @@ impl<'a> FrameCycle<'a> {
 /// What every step of one pass reads.
 pub(super) struct PassInputs<'a> {
     pub(super) identity: &'a DeviceIdentity,
-    pub(super) ledger: &'a Arc<TuneLedger>,
+    pub(super) ledger: &'a Arc<GpuTuneLedger>,
     pub(super) frames: &'a [TuningFrame],
     pub(super) stored: &'a TuneResult,
     pub(super) config: &'a TuningConfig,
@@ -121,7 +122,7 @@ pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<P
         SearchMode::Families => budget.total,
         SearchMode::Exhaustive => Duration::MAX,
     };
-    inputs.ledger.begin_compile_pass(compile_ceiling);
+    inputs.ledger.begin_prebuild_pass(compile_ceiling);
 
     let census = take_census(set, inputs.ledger, &mut cycle)?;
     let census_measured = check_census(&census);
@@ -245,7 +246,7 @@ pub(crate) fn warm_up_overruns(request: BudgetRequest, spent: Duration) -> bool 
 /// Times every launch of one frame and returns each key's cost.
 pub(super) fn take_census(
     set: &mut EngineSet,
-    ledger: &TuneLedger,
+    ledger: &GpuTuneLedger,
     cycle: &mut FrameCycle<'_>,
 ) -> Result<BTreeMap<SiteKey, CensusEntry>, anyhow::Error> {
     ledger.set_phase(TunePhase::Census);
@@ -309,7 +310,7 @@ pub(super) fn known_keys(inputs: &PassInputs<'_>) -> TuneResult {
 /// A frame that fails ends tuning, keeping the keys ranked before it.
 pub(crate) fn tune_keys(
     set: &mut EngineSet,
-    ledger: &TuneLedger,
+    ledger: &GpuTuneLedger,
     cycle: &mut FrameCycle<'_>,
     order: &[KeyValue],
     budget: &Budget,
@@ -327,7 +328,7 @@ pub(crate) fn tune_keys(
             break;
         }
 
-        if ledger.compile_left().is_zero() {
+        if ledger.prebuild_left().is_zero() {
             let skipped = key_names(&order[position..]);
             tracing::info!(
                 ?skipped,
@@ -368,9 +369,9 @@ fn key_names(values: &[KeyValue]) -> Vec<String> {
 }
 
 /// The budget spent since `started`, leaving out the time spent compiling candidates.
-pub(super) fn budget_spent(ledger: &TuneLedger, started: Instant) -> Duration {
+pub(super) fn budget_spent(ledger: &GpuTuneLedger, started: Instant) -> Duration {
     let elapsed = started.elapsed();
-    let compile = ledger.compile_time();
+    let compile = ledger.prebuild_time();
 
     timing_spent(elapsed, compile)
 }
@@ -382,7 +383,7 @@ pub(super) fn budget_spent(ledger: &TuneLedger, started: Instant) -> Duration {
 /// frames never reach.
 fn drive_until_settled(
     set: &mut EngineSet,
-    ledger: &TuneLedger,
+    ledger: &GpuTuneLedger,
     cycle: &mut FrameCycle<'_>,
     frame_limit: usize,
     wait_limit: Duration,

@@ -11,7 +11,7 @@ pub(crate) mod gpu_timing;
 mod io;
 pub(crate) mod kernels;
 mod passthrough;
-mod planar;
+pub(crate) mod planar;
 mod plane;
 mod spec;
 pub(crate) mod timing;
@@ -26,11 +26,12 @@ use cubecl::server::Handle;
 pub use self::frame::{ChromaLayout, ChromaSiting, Geometry};
 pub(crate) use self::io::{EgressSource, IngestTarget, copy_words_into, egress, ingest};
 pub(crate) use self::plane::PassGeometry;
-pub use self::plane::{DevicePlane, SampleFormat};
+pub use self::plane::{CubePlane, DevicePlane, SampleFormat};
 pub use self::spec::EngineSpec;
 pub(crate) use self::spec::PassSpec;
 pub use self::timing::EngineTiming;
 use crate::error::Error;
+use crate::gpu::GpuBuffer;
 use crate::nl4d::grain::{GrainChunk, GrainChunks};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::noise::colour::ColourCells;
@@ -69,52 +70,25 @@ impl WindowSpan {
     }
 }
 
-/// A stateful denoiser that reads and writes GPU planes.
-///
-/// Push frames in order with [PassEngine::push]. It returns how many frames are ready, and every ready frame
-/// must be written out with [PassEngine::emit_into] before the next push. At the end of a stream call
-/// [PassEngine::finish] and emit the frames it reports. The next push then starts a new stream.
-///
-/// Any GPU error leaves the engine refusing calls with [Error::NeedsReset] until [PassEngine::reset].
-pub(crate) trait PassEngine: Send {
-    /// Ingests one frame and returns how many frames are ready to emit.
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error>;
-
-    /// Ingests one frame as context only, producing no output from this call.
-    ///
-    /// A stream that starts with this picks up mid-clip instead of at a scene start. Context frames
-    /// still fill the window, so a later push or [PassEngine::finish] may emit them, and `finish` alone
-    /// reports at most [PassEngine::max_held_frames] of them. It returns [Error::ContextAfterPush] once the
-    /// stream has had a real push.
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error>;
-
-    /// Writes the oldest ready frame into `planes`.
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error>;
-
-    /// Ends the stream and returns how many tail frames are ready to emit.
+/// A stateful CubeCL denoiser kept as a bridge for internal CubeCL passes.
+#[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
+pub(crate) trait CubePassEngine: Send {
+    fn push(&mut self, planes: &[CubePlane<'_>]) -> Result<usize, Error>;
+    fn push_context(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error>;
+    fn emit_into(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error>;
     fn finish(&mut self) -> Result<usize, Error>;
-
-    /// Abandons the current stream, keeping every allocation.
     fn reset(&mut self);
-
     fn window_span(&self) -> WindowSpan;
-
-    /// The most frames the engine holds before it emits one.
     fn max_held_frames(&self) -> usize;
 
-    /// Reads back the film grain measured since the last call, in frame order.
     fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {
         Ok(Vec::new())
     }
 
-    /// Device time spent so far.
-    ///
-    /// Device time is only gathered after [PassEngine::sample_device_time] turns it on.
     fn timing(&mut self) -> EngineTiming {
         EngineTiming::default()
     }
 
-    /// Samples the device time of one frame in every `every`, or of none at 0.
     fn sample_device_time(&mut self, _every: u32) {}
 }
 
@@ -127,46 +101,46 @@ pub struct PassTimings {
     pub chroma: Option<EngineTiming>,
 }
 
-/// A [PassEngine] that names the stream frame behind each frame it emits.
-pub(crate) trait FramePass: PassEngine {
-    /// The stream frame the next push or context push takes.
+/// A [CubePassEngine] that names the stream frame behind each frame it emits.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+)]
+pub(crate) trait CubeFramePass: CubePassEngine {
     fn next_frame(&self) -> u32;
-
-    /// The stream frame the last [PassEngine::emit_into] wrote out.
     fn emitted_frame(&self) -> Option<u32>;
-
-    /// Whether the pass only shares its motion, so its emits write nothing out.
     fn guides_only(&self) -> bool;
-
-    /// Hands the pass the block means `source` holds, before the first push.
-    ///
-    /// They give a scene reading its cell colours and pool the grain into colour cells. A pass
-    /// that reads neither ignores them.
     fn measure_colour(&mut self, _source: ColourSource) {}
 
-    /// The colour cells the pass pools, `None` for a pass that pools none.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     fn colour_cells_for_test(&self) -> Option<&ColourCells> {
         None
     }
 
-    /// The log gain tables the pass fits, `None` for a pass that pools no colour cells.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     fn colour_gains_for_test(&self) -> Option<&Handle> {
         None
     }
 
-    /// The clip limits of the pass's scene reading, `None` for a pass that reads no scene.
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         None
     }
 }
 
+/// Uploads a frame's CubeCL planes, kept as a bridge for CubeCL parity tests.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+)]
+pub(crate) trait CubePlaneSource {
+    fn upload(&mut self, planes: Range<usize>) -> Vec<Handle>;
+}
+
 /// Uploads a frame's planes when an [Engine] asks for them.
 pub trait PlaneSource {
-    /// Uploads the planes at indices `planes`, luma first, and returns their handles in order.
-    fn upload(&mut self, planes: Range<usize>) -> Vec<Handle>;
+    /// Uploads the planes at indices `planes`, luma first, and returns their buffers in order.
+    fn upload(&mut self, planes: Range<usize>) -> Result<Vec<GpuBuffer>, Error>;
 }
 
 /// A stateful denoiser that reads and writes every plane of a frame on the GPU.

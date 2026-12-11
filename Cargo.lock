@@ -383,8 +383,6 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossbeam-channel",
- "cubecl",
- "cubecl-environment",
  "etcetera",
  "indicatif",
  "mimalloc",
@@ -399,7 +397,6 @@ dependencies = [
  "tracing-indicatif",
  "tracing-subscriber",
  "v_frame",
- "wgpu",
  "y4m",
 ]
 

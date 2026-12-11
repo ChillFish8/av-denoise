@@ -192,6 +192,10 @@ impl LumaMotionRing {
 
 /// The part a pass plays in a [LumaMotionRing].
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+)]
 pub(crate) enum RingRole {
     /// The luma pass, which maps its window and reading fields into the ring.
     Writer(LumaMotionRing),

@@ -31,8 +31,7 @@ fn flush_worker_errors_when_coordinator_has_disconnected() {
     let (output_tx, output_rx) = crossbeam_channel::unbounded::<OutputMsg>();
     drop(output_rx);
 
-    let mut warm_up = None;
-    let err = flush_worker(&mut denoiser, &mut warm_up, &mut pending, &output_tx)
+    let err = flush_worker(&mut denoiser, &mut pending, &output_tx)
         .expect_err("expected the coordinator disconnect to surface as an error");
 
     assert!(

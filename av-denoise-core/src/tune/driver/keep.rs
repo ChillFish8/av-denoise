@@ -5,8 +5,8 @@ use super::pass::{PassInputs, PassSummary};
 use super::profiles::ProfilePhase;
 use super::{TuneOutcome, TuneReport};
 use crate::tune::device::DeviceIdentity;
+use crate::tune::gpu_ledger::GpuTuneLedger;
 use crate::tune::key::SiteKey;
-use crate::tune::ledger::TuneLedger;
 use crate::tune::plan::PipelineProfile;
 use crate::tune::priority::PriorityTable;
 use crate::tune::report::format_report;
@@ -16,7 +16,7 @@ use crate::tune::store::{TuneStore, remember};
 /// The printed summary of an exhaustive pass, from the rankings it recorded and its profile timings.
 pub(super) fn summarise(
     identity: &DeviceIdentity,
-    ledger: &TuneLedger,
+    ledger: &GpuTuneLedger,
     summary: &PassSummary,
     table: &PriorityTable,
 ) -> String {
@@ -47,7 +47,7 @@ pub(super) fn keep_result(
 
     let mut merged = stored.clone();
     let ranked = ledger.result();
-    let compile = ledger.compile_time();
+    let compile = ledger.prebuild_time();
     let tuned_keys = ranked.sites.values().filter(|ranking| !ranking.partial).count();
     let ranked_keys: Vec<SiteKey> = ranked.sites.keys().cloned().collect();
     merged.merge(ranked);

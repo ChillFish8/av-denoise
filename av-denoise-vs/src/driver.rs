@@ -10,7 +10,6 @@ use av_denoise::{
     PlaneOptions,
     Planes,
     ReseedWindow,
-    WarmUp,
     push_needs_retry,
 };
 
@@ -22,25 +21,8 @@ struct State {
     denoiser: PlanarDenoiser,
     planner: StreamPlanner,
     buffer: OutputBuffer<Planes>,
-    /// The cold-cache queue place this driver holds until its first frame is rendered.
-    ///
-    /// CubeCL compiles a kernel on its first dispatch rather than when the denoiser is built, so the
-    /// place is held across the first frame. A process that builds the driver and never pulls a frame
-    /// keeps the place until it exits, making other workers wait out the queue's limit before compiling
-    /// for themselves, which is rare enough to accept.
-    warm_up: Option<WarmUp>,
     /// Set when this configuration has no stored tuning result, so the first request tunes.
     tuning_pending: bool,
-}
-
-impl State {
-    /// Gives up this driver's place in the cold-cache queue once a frame has compiled and cached every
-    /// kernel it needs.
-    fn finish_warm_up(&mut self) {
-        if let Some(warm_up) = self.warm_up.take() {
-            warm_up.finish();
-        }
-    }
 }
 
 /// The shape of the clip a [StreamDriver] renders.
@@ -66,9 +48,7 @@ pub struct StreamDriver {
 
 impl StreamDriver {
     /// Builds the denoiser `options` describe for a clip of `shape`.
-    ///
-    /// `warm_up` is the cold-cache queue place the caller holds, given up after the first frame.
-    pub fn new(options: &PlaneOptions, shape: ClipShape, warm_up: Option<WarmUp>) -> Result<Self, Error> {
+    pub fn new(options: &PlaneOptions, shape: ClipShape) -> Result<Self, Error> {
         let settled_tuning = options.tuning.after_tuning();
         let settled_options = PlaneOptions {
             tuning: settled_tuning,
@@ -101,7 +81,6 @@ impl StreamDriver {
             denoiser,
             planner,
             buffer: OutputBuffer::new(),
-            warm_up,
             tuning_pending,
         };
 
@@ -180,7 +159,6 @@ impl StreamDriver {
 
         let capacity = self.geometry.buffer_capacity();
         state.buffer.evict_to(capacity);
-        state.finish_warm_up();
 
         Ok(denoised)
     }

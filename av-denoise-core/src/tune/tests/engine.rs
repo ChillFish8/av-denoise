@@ -4,7 +4,7 @@ use cubecl::server::Handle;
 use super::fixtures::{hashed_unit, upload};
 use super::runtime::test_client;
 use crate::Nl4dOptions;
-use crate::engine::{DevicePlane, PassEngine, PassGeometry, SampleFormat};
+use crate::engine::{CubePassEngine, CubePlane, PassGeometry, SampleFormat};
 use crate::nl4d::Nl4d;
 use crate::nlmeans::{ChannelMode, DenoisingMode, NlmTuning, Nlmeans, NlmeansAlgorithm, NlmeansOptions};
 use crate::tune::gpu::read_f32;
@@ -35,7 +35,7 @@ pub(crate) fn noisy_frames(width: u32, height: u32, planes: usize, count: usize)
 
 fn emit_frame(
     client: &Client,
-    engine: &mut dyn PassEngine,
+    engine: &mut dyn CubePassEngine,
     width: u32,
     height: u32,
     planes: usize,
@@ -44,9 +44,9 @@ fn emit_frame(
     let handles: Vec<Handle> = (0..planes)
         .map(|_| client.empty(pixels * size_of::<f32>()))
         .collect();
-    let device_planes: Vec<DevicePlane<'_>> = handles
+    let device_planes: Vec<CubePlane<'_>> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect();
     engine.emit_into(&device_planes)?;
 
@@ -62,7 +62,7 @@ fn emit_frame(
 /// Pushes `frames` through `engine` as f32 planes and returns every frame it emits, planes flattened.
 pub(crate) fn run_engine(
     client: &Client,
-    engine: &mut dyn PassEngine,
+    engine: &mut dyn CubePassEngine,
     width: u32,
     height: u32,
     frames: &[Vec<Vec<f32>>],
@@ -72,9 +72,9 @@ pub(crate) fn run_engine(
 
     for frame in frames {
         let handles: Vec<Handle> = frame.iter().map(|plane| upload(client, plane)).collect();
-        let device_planes: Vec<DevicePlane<'_>> = handles
+        let device_planes: Vec<CubePlane<'_>> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, width, height))
+            .map(|handle| CubePlane::new(handle, width, height))
             .collect();
         let ready = engine.push(&device_planes)?;
 

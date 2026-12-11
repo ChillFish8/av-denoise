@@ -496,7 +496,8 @@ use cubecl::bytes::Bytes;
 use cubecl::prelude::*;
 use cubecl::server::{Handle, ServerError};
 
-use crate::engine::{DevicePlane, EgressSource, SampleFormat, egress};
+pub use crate::engine::CubePlane;
+use crate::engine::{EgressSource, SampleFormat, egress};
 pub use crate::nl4d::denoiser::Nl4dDenoiser;
 pub use crate::nl4d::params::Nl4dParams;
 pub use crate::nl4d::snapshot::MotionSnapshot;
@@ -679,10 +680,10 @@ fn upload_frame(
     handles
 }
 
-fn device_planes(handles: &[Handle], width: u32, height: u32) -> Vec<DevicePlane<'_>> {
+fn device_planes(handles: &[Handle], width: u32, height: u32) -> Vec<CubePlane<'_>> {
     handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect()
 }
 

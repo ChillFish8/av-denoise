@@ -80,7 +80,7 @@ fn build_rows(reported: &[BackendDevices]) -> Vec<(String, Vec<String>)> {
         record(Device::Default, backend.accelerator);
 
         for device in &backend.devices {
-            record(device.clone(), backend.accelerator);
+            record(*device, backend.accelerator);
         }
     }
 

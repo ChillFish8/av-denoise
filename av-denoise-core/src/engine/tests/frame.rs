@@ -38,29 +38,26 @@ fn a_u16_depth_outside_9_to_16_is_rejected() {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod with_handles {
-    use cubecl::prelude::*;
-    use cubecl::server::Handle;
-
     use super::geometry;
     use crate::engine::{ChromaLayout, DevicePlane, SampleFormat};
     use crate::error::Error;
+    use crate::gpu::{GpuBuffer, GpuClient};
 
-    fn client() -> Client {
-        crate::tests::compilation_cache::install_test_compilation_cache();
-        crate::testing::test_client()
+    fn client() -> GpuClient {
+        crate::testing::test_gpu_client()
     }
 
-    fn handles(client: &Client, dims: &[(u32, u32)]) -> Vec<Handle> {
+    fn handles(client: &GpuClient, dims: &[(u32, u32)]) -> Vec<GpuBuffer> {
         dims.iter()
             .map(|&(width, height)| {
                 let pixels = u64::from(width * height);
                 let bytes = SampleFormat::U8.plane_bytes(pixels);
-                client.empty(bytes as usize)
+                client.alloc(bytes).expect("allocate test plane")
             })
             .collect()
     }
 
-    fn planes<'a>(handles: &'a [Handle], dims: &[(u32, u32)]) -> Vec<DevicePlane<'a>> {
+    fn planes<'a>(handles: &'a [GpuBuffer], dims: &[(u32, u32)]) -> Vec<DevicePlane<'a>> {
         handles
             .iter()
             .zip(dims)
@@ -136,7 +133,7 @@ mod with_handles {
         let client = client();
         let geometry = geometry(ChromaLayout::Yuv444);
         let full = handles(&client, &[(13, 11), (13, 11)]);
-        let short = client.empty(4);
+        let short = client.alloc(4).expect("allocate short plane");
 
         let planes = [
             DevicePlane::new(&full[0], 13, 11),

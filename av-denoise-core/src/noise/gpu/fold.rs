@@ -100,28 +100,16 @@ impl GpuNoiseFold {
     }
 
     /// The derived values, as the derived buffer lays them out.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the values back")
-    )]
     pub fn derived(&self) -> &GpuBuffer {
         &self.derived
     }
 
     /// The spatial offset table, `None` without tables.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the table back")
-    )]
     pub fn spatial_offsets(&self) -> Option<&GpuBuffer> {
         self.tables.as_ref().map(|tables| &tables.spatial)
     }
 
     /// The pilot offset table, `None` without tables.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the table back")
-    )]
     pub fn pilot_offsets(&self) -> Option<&GpuBuffer> {
         self.tables.as_ref().map(|tables| &tables.pilot)
     }

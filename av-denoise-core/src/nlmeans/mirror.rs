@@ -71,7 +71,6 @@ impl MirroredBuffer {
 /// and uploads nothing. Changed bytes upload into a fresh buffer of the same size, and kernels
 /// already queued keep reading the old one.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine uses this yet"))]
 pub(crate) struct GpuMirroredBuffer {
     buffer: GpuBuffer,
     contents: Vec<u8>,
@@ -80,7 +79,6 @@ pub(crate) struct GpuMirroredBuffer {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine uses this yet"))]
 impl GpuMirroredBuffer {
     pub(crate) fn new(client: &GpuClient, bytes: &[u8]) -> Result<Self, GpuError> {
         let buffer = client.upload(bytes)?;

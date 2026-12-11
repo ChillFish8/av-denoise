@@ -6,7 +6,7 @@ use super::noise_stream::GpuNoiseStream;
 use super::spectrum::assert_band_rms_follows_cells;
 use super::{cubecl_client, read_cubecl};
 use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, Geometry, SampleFormat};
 use crate::gpu::parity::FieldBound;
 use crate::gpu::tests::stream::{FieldKind, FieldLayout, FrameRing, RingSlot, StreamTwin, run_twins};
 use crate::motion::pass::kernels::STATS_CUT;
@@ -244,9 +244,9 @@ impl NoiseSteps for CubeclNoiseStream {
             .map(|plane| self.client.create_from_slice(plane))
             .collect();
         let geometry = self.geometry;
-        let device_planes: Vec<DevicePlane<'_>> = handles
+        let device_planes: Vec<CubePlane<'_>> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+            .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
             .collect();
         self.blocks.queue(&device_planes, frame);
 

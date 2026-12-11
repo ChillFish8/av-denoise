@@ -6,7 +6,7 @@ use super::NlmDenoiser;
 use super::noise::measures_noise;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::timed;
-use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
+use crate::engine::{CubePlane, IngestTarget, SampleFormat, ingest};
 use crate::motion::pass::ring::pass_reach;
 use crate::motion::{self, MotionCtx, run_pyramid_build};
 use crate::nlmeans::params::NlmParams;
@@ -164,7 +164,7 @@ impl NlmDenoiser {
     /// Pushes `planes` into the look-ahead, releasing its oldest frame first when it is full.
     pub(super) fn push_into_lookahead(
         &mut self,
-        planes: &[DevicePlane<'_>],
+        planes: &[CubePlane<'_>],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();

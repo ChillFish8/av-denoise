@@ -6,7 +6,6 @@ use crate::motion::MODEL_WORDS;
 
 /// A device ring of camera models, one per adjacent frame pair, on rust-gpu.
 #[derive(Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 pub(crate) struct GpuModelRing {
     pub(crate) buffer: GpuBuffer,
     pub(crate) depth: u32,
@@ -58,7 +57,6 @@ impl GpuModelRing {
 
 /// The camera models a pass searches from, in luma pixels, and its part in the luma motion ring.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 pub(crate) struct GpuSharedMotion {
     pub(crate) ring: GpuModelRing,
     /// How the pass shares its motion with the other pass, when both compensate motion.

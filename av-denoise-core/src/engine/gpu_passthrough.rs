@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "used by rust-gpu planar engine"))]
-
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
 /// Source planes of recent frames kept on the device for an uncleaned plane group.

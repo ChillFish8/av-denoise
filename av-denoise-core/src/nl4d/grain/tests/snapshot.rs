@@ -9,10 +9,10 @@ use crate::bench_api::HostIo;
 use crate::engine::{
     ChromaLayout,
     ChromaSiting,
-    DevicePlane,
-    FramePass,
+    CubeFramePass,
+    CubePassEngine,
+    CubePlane,
     Geometry,
-    PassEngine,
     PassGeometry,
     SampleFormat,
 };
@@ -158,9 +158,9 @@ impl ColourRun {
         let chroma_width = WIDTH / 2;
         let chroma_height = HEIGHT / 2;
         let planes = [
-            DevicePlane::new(&handles[0], WIDTH, HEIGHT),
-            DevicePlane::new(&handles[1], chroma_width, chroma_height),
-            DevicePlane::new(&handles[2], chroma_width, chroma_height),
+            CubePlane::new(&handles[0], WIDTH, HEIGHT),
+            CubePlane::new(&handles[1], chroma_width, chroma_height),
+            CubePlane::new(&handles[2], chroma_width, chroma_height),
         ];
         self.blocks.queue(&planes, frame);
 
@@ -196,7 +196,7 @@ impl ColourRun {
                 .collect();
             let planes: Vec<_> = outputs
                 .iter()
-                .map(|output| DevicePlane::new(output, width, height))
+                .map(|output| CubePlane::new(output, width, height))
                 .collect();
             self.engine.emit_into(&planes).expect("emit");
         }

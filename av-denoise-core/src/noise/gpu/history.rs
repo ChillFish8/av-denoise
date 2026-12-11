@@ -136,10 +136,6 @@ pub fn record_reading(
     client.dispatch(&launch)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into rust-gpu engines in Wave 2")
-)]
 impl GpuNoiseState {
     /// Queues the copy of ring slot `slot`'s reading and Immerkær abs sums into the history slot
     /// of stream frame `frame`, in one launch.

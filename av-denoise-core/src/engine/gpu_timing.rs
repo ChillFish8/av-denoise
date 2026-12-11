@@ -37,10 +37,6 @@ impl Drop for ProfileGuard {
 /// timestamp queries samples nothing and never substitutes host wall-clock time. Nothing is
 /// sampled while an attached tuning ledger is out of its idle phase or while an outer profile
 /// span is already active on this thread.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by rust-gpu engine passes and tests")
-)]
 pub(crate) struct GpuDeviceTimer {
     /// One frame in this many is sampled. Zero samples none.
     every: u32,
@@ -157,10 +153,6 @@ impl GpuDeviceTimer {
 }
 
 /// Code that keeps a [GpuDeviceTimer] for the frames it runs.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by rust-gpu engine passes and tests")
-)]
 pub(crate) trait GpuDeviceTimed {
     fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer;
 }
@@ -169,10 +161,6 @@ pub(crate) trait GpuDeviceTimed {
 ///
 /// Returns untimed when the device lacks timestamp queries, when a profile span is already active
 /// on this thread, or when starting the timestamp span fails.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by rust-gpu engine passes and tests")
-)]
 pub(crate) fn gpu_timed<T, O>(client: &GpuClient, target: &mut T, work: impl FnOnce(&mut T) -> O) -> O
 where
     T: GpuDeviceTimed,

@@ -117,7 +117,7 @@ fn a_host_keeps_what_core_needs_to_rebuild_its_engine() {
         ..TuningConfig::default()
     };
 
-    let rebuilt = build_engine(denoiser.selected(), denoiser.client(), spec, &config);
+    let rebuilt = build_engine(denoiser.client(), spec, &config);
     let rebuilt = rebuilt.expect("core rebuilds the engine");
 
     assert_eq!(spec.geometry().width, 16);

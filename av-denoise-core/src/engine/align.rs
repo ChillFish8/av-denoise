@@ -25,7 +25,6 @@ impl StorageAlign {
 
     /// The alignment `client`'s device requires for ranged storage bindings.
     #[cfg(any(feature = "vulkan", feature = "metal"))]
-    #[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
     pub(crate) fn from_gpu_client(client: &GpuClient) -> Self {
         let alignment = client.properties().storage_offset_alignment;
         Self::new(alignment)

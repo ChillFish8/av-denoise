@@ -1,10 +1,11 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use av_denoise_core::SampleFormat;
+use av_denoise_core::bench_api::CubePlane;
 use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::motion::PairModelProducer;
 use av_denoise_core::bench_api::motion_producer_gpu::BenchProducer;
-use av_denoise_core::{DevicePlane, SampleFormat};
 use cubecl::benchmark::Benchmark;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -61,7 +62,7 @@ impl ProducerFixture {
     /// Queues the push of the current stream frame.
     fn push(&mut self) -> Result<(), String> {
         let index = self.frame as usize % self.frames.len();
-        let plane = DevicePlane::new(&self.frames[index], WIDTH, HEIGHT);
+        let plane = CubePlane::new(&self.frames[index], WIDTH, HEIGHT);
         let pushed = self.producer.push(&plane, self.frame);
 
         pushed.map_err(|error| error.to_string())

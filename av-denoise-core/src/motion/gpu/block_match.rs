@@ -371,7 +371,6 @@ pub(crate) fn run_block_search(
 ///
 /// It searches `refine_radius` around the seed at full resolution and writes the corrected vector
 /// back.
-#[cfg_attr(not(test), expect(dead_code, reason = "only the tests run the refine"))]
 pub(crate) fn run_seeded_refine(
     client: &GpuClient,
     ctx: &MotionCtx,

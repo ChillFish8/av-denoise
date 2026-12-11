@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned};
-use av_denoise::{PlaneOptions, TuningMode, install_compilation_cache_at};
+use av_denoise::{CACHE_ENV, PlaneOptions, TuningMode};
 use avtbx_bestsource::IndexCache;
 
 use super::{
@@ -63,23 +63,14 @@ fn clip_file(dir: &Path, frames: usize) -> InputSource {
     InputSource::File(path)
 }
 
-/// Counts the tuning results saved under the kernel cache at `cache_root`.
+/// Counts the tuning results saved under the cache at `cache_root`.
 fn stored_results(cache_root: &Path) -> usize {
-    let mut count = 0;
-    let hash_dirs = std::fs::read_dir(cache_root).expect("the cache root is readable");
+    let tune_dir = cache_root.join("tune");
+    let Ok(entries) = std::fs::read_dir(&tune_dir) else {
+        return 0;
+    };
 
-    for hash_dir in hash_dirs {
-        let hash_dir = hash_dir.expect("the cache entry is readable");
-        let tune_dir = hash_dir.path().join("tune");
-        let Ok(entries) = std::fs::read_dir(&tune_dir) else {
-            continue;
-        };
-
-        let results = entries.filter_map(Result::ok).filter(is_json).count();
-        count += results;
-    }
-
-    count
+    entries.filter_map(Result::ok).filter(is_json).count()
 }
 
 fn is_json(entry: &std::fs::DirEntry) -> bool {
@@ -123,7 +114,8 @@ fn no_set_budget_keeps_the_fallback() {
 #[test]
 fn a_three_frame_pipe_tunes_on_the_unknown_length_budget_and_round_trips() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(3);
 
     let tuned = run_clip(clip.clone(), TuningMode::Auto, None);
@@ -143,6 +135,8 @@ fn a_three_frame_pipe_tunes_on_the_unknown_length_budget_and_round_trips() {
 /// The tuning frames are re-fed ahead of the rest of a longer clip, in order.
 #[test]
 fn a_run_without_a_store_tunes_and_writes_the_untuned_frames() {
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, "off") };
     let clip = multi_scene_clip(30);
 
     let tuned = run_clip(clip.clone(), TuningMode::Auto, Some(30.0));
@@ -152,8 +146,8 @@ fn a_run_without_a_store_tunes_and_writes_the_untuned_frames() {
     let tuned_now = is_tuned(&options, layout);
 
     assert!(
-        av_denoise::compilation_cache_dir().is_none(),
-        "this test runs without a kernel cache"
+        av_denoise::tune_store_dir().is_none(),
+        "this test runs without a tuning store"
     );
     assert!(tuned_now, "the workers' process remembers the tuned result");
     assert_eq!(frame_count(&tuned), 30);
@@ -163,7 +157,8 @@ fn a_run_without_a_store_tunes_and_writes_the_untuned_frames() {
 #[test]
 fn cached_tuning_stores_nothing_and_writes_the_untuned_frames() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(30);
 
     let cached = run_clip(clip.clone(), TuningMode::Cached, None);
@@ -226,7 +221,8 @@ fn tuning_an_input_without_frames_is_an_error() {
 #[test]
 fn a_decode_error_among_the_first_frames_is_kept_in_order_and_skips_tuning() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(4);
     let reader = y4m_reader(clip);
     let mut opened = open_y4m(reader).expect("the clip opens");

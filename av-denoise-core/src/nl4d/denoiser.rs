@@ -16,7 +16,7 @@ use crate::collab::kernels::transforms::{RECIPROCAL_FLOOR, dct_noise_profile};
 use crate::collab::{PATCH_SIZE, nan_cell_map, needs_warp_uniform_search, supports_f16_search};
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
-use crate::engine::{DevicePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
+use crate::engine::{CubePlane, EngineTiming, MAX_GRID_1D, SampleFormat};
 use crate::motion::SharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes};
@@ -458,7 +458,7 @@ impl Nl4dDenoiser {
 
     pub(crate) fn push_planes(
         &mut self,
-        planes: &[DevicePlane<'_>],
+        planes: &[CubePlane<'_>],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
         self.front.push_planes(planes, format)

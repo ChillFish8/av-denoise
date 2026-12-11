@@ -1,10 +1,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::tune::driver::pass::{FrameCycle, tune_keys};
@@ -16,21 +14,21 @@ use crate::tune::setup::{KernelSetup, device_priority};
 use crate::tune::{
     Budget,
     BudgetRequest,
+    DeviceIdentity,
     DeviceLimits,
     DeviceProfile,
+    GpuTuneLedger,
     KeyValue,
     MIN_SAMPLES,
     PROFILE_MIN_BLOCKS,
     PipelineProfile,
     SearchMode,
     SiteKey,
-    TuneLedger,
     TuneStore,
     TuningConfig,
     TuningFrame,
     TuningMode,
     choose_profile,
-    describe,
     profile_wins,
     tuning_frame_count,
 };
@@ -126,7 +124,7 @@ fn plane_bytes(plane: usize, frame: u32, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Frame `frame` for `specs`, uploaded to `client`, one list of every frame plane per engine.
-fn frame_planes(client: &Client, specs: &[EngineSpec], frame: u32) -> Vec<Vec<Handle>> {
+fn frame_planes(client: &GpuClient, specs: &[EngineSpec], frame: u32) -> Vec<Vec<GpuBuffer>> {
     let mut planes = Vec::with_capacity(specs.len());
 
     for spec in specs {
@@ -135,7 +133,7 @@ fn frame_planes(client: &Client, specs: &[EngineSpec], frame: u32) -> Vec<Vec<Ha
             .map(|plane| {
                 let (width, height) = geometry.plane_dims(plane);
                 let bytes = plane_bytes(plane, frame, width, height);
-                client.create_from_slice(&bytes)
+                client.upload(&bytes).expect("upload plane")
             })
             .collect();
         planes.push(handles);
@@ -145,7 +143,7 @@ fn frame_planes(client: &Client, specs: &[EngineSpec], frame: u32) -> Vec<Vec<Ha
 }
 
 /// `count` frames for `specs`, uploaded to `client`.
-fn frames(client: &Client, specs: &[EngineSpec], count: usize) -> Vec<TuningFrame> {
+fn frames(client: &GpuClient, specs: &[EngineSpec], count: usize) -> Vec<TuningFrame> {
     let mut frames = Vec::with_capacity(count);
 
     for frame in 0..count as u32 {
@@ -181,16 +179,16 @@ fn request() -> TuneRequest {
     }
 }
 
-fn device_profile(device: &cubecl::Device, client: &Client) -> DeviceProfile {
-    let identity = describe(device, client);
-    let limits = DeviceLimits::from_client(client);
+fn device_profile(client: &GpuClient) -> DeviceProfile {
+    let identity = DeviceIdentity::from_gpu_client(client);
+    let limits = DeviceLimits::from_gpu_client(client);
 
     DeviceProfile { identity, limits }
 }
 
-/// How many launch sites the store at `store` holds for `device`.
-fn stored_site_count(device: &cubecl::Device, client: &Client, store: &Path) -> usize {
-    let identity = describe(device, client);
+/// How many launch sites the store at `store` holds for `client`.
+fn stored_site_count(client: &GpuClient, store: &Path) -> usize {
+    let identity = DeviceIdentity::from_gpu_client(client);
     let stored = TuneStore::at(store).load(&identity);
 
     stored.sites.len()
@@ -203,52 +201,42 @@ fn tune(
     config: &TuningConfig,
     request: &TuneRequest,
 ) -> TuneReport {
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let clip = frames(&client, specs, frame_count);
 
-    tune_frames(&device, &client, specs, &clip, config, request)
+    tune_frames(&client, specs, &clip, config, request)
 }
 
 fn build_set(
-    device: &cubecl::Device,
-    client: &Client,
+    client: &GpuClient,
     specs: &[EngineSpec],
     config: &TuningConfig,
     setup: &KernelSetup,
 ) -> EngineSet {
-    EngineSet::build(device, client, specs, config, setup).expect("the set builds")
+    EngineSet::build(client, specs, config, setup).expect("the set builds")
 }
 
-fn tuning_set(
-    device: &cubecl::Device,
-    client: &Client,
-    specs: &[EngineSpec],
-    config: &TuningConfig,
-) -> EngineSet {
-    let ledger = TuneLedger::new(config.deterministic);
+fn tuning_set(client: &GpuClient, specs: &[EngineSpec], config: &TuningConfig) -> EngineSet {
+    let ledger = GpuTuneLedger::new(config.deterministic);
     let setup = KernelSetup {
         ledger: Some(ledger),
         profile_override: None,
     };
 
-    build_set(device, client, specs, config, &setup)
+    build_set(client, specs, config, &setup)
 }
 
-fn read_planes(client: &Client, handles: &[Handle]) -> FramePlanes {
+fn read_planes(client: &GpuClient, handles: &[GpuBuffer]) -> FramePlanes {
     handles
         .iter()
-        .map(|handle| {
-            let read = client.read_one(handle.clone()).expect("the plane reads");
-            read.to_vec()
-        })
+        .map(|handle| client.read::<u8>(handle).expect("the plane reads"))
         .collect()
 }
 
 /// Emits `count` frames from engine `index` of `set` and reads each back.
 fn emit_frames(
     set: &mut EngineSet,
-    client: &Client,
+    client: &GpuClient,
     spec: &EngineSpec,
     index: usize,
     count: usize,
@@ -257,7 +245,9 @@ fn emit_frames(
     let mut emitted = Vec::with_capacity(count);
 
     for _ in 0..count {
-        let handles = geometry.empty_planes(client, geometry.output);
+        let handles = geometry
+            .empty_planes(client, geometry.output)
+            .expect("allocate output planes");
         let planes = geometry.device_planes(0, &handles);
 
         let engine = &mut set.engines_mut()[index];
@@ -273,7 +263,7 @@ fn emit_frames(
 /// Pushes `clip` through every engine of `set` and returns each engine's frames, in order.
 fn denoise_clip(
     set: &mut EngineSet,
-    client: &Client,
+    client: &GpuClient,
     specs: &[EngineSpec],
     clip: &[TuningFrame],
 ) -> Vec<Vec<FramePlanes>> {
@@ -304,19 +294,18 @@ fn tune_frames_saves_a_complete_result_then_reports_already_tuned() {
     let store = tempfile::tempdir().unwrap();
     let budget = BudgetRequest::Seconds(600.0);
     let config = auto_config(store.path(), budget);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = [luma_nlmeans_spec(256, 256)];
     let frame_count = tuning_frame_count(&specs);
     let clip = frames(&client, &specs, frame_count);
 
-    let first = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let first = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert!(first.saved, "{first:?}");
-    assert!(is_tuned(&device, &client, &specs, &config));
+    assert!(is_tuned(&client, &specs, &config));
 
-    let second = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let second = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(second.outcome, TuneOutcome::AlreadyTuned, "{second:?}");
 }
@@ -353,18 +342,17 @@ fn no_frames_skips_tuning() {
 #[test]
 fn without_a_store_a_result_lasts_for_the_process() {
     let config = no_store_config();
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
 
-    let first = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let first = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert!(!first.saved, "{first:?}");
-    assert!(is_tuned(&device, &client, &specs, &config));
+    assert!(is_tuned(&client, &specs, &config));
 
-    let second = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let second = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(second.outcome, TuneOutcome::AlreadyTuned, "{second:?}");
 }
@@ -372,20 +360,19 @@ fn without_a_store_a_result_lasts_for_the_process() {
 #[test]
 fn without_a_store_a_second_group_keeps_the_first_groups_result() {
     let config = no_store_config();
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let first_specs = nlmeans_specs();
     let second_specs = [luma_nlmeans_spec(256, 256)];
     let first_clip = frames(&client, &first_specs, 12);
     let second_clip = frames(&client, &second_specs, 12);
 
-    let first = tune_frames(&device, &client, &first_specs, &first_clip, &config, &request());
-    let second = tune_frames(&device, &client, &second_specs, &second_clip, &config, &request());
+    let first = tune_frames(&client, &first_specs, &first_clip, &config, &request());
+    let second = tune_frames(&client, &second_specs, &second_clip, &config, &request());
 
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert_eq!(second.outcome, TuneOutcome::Tuned, "{second:?}");
-    assert!(is_tuned(&device, &client, &first_specs, &config));
-    assert!(is_tuned(&device, &client, &second_specs, &config));
+    assert!(is_tuned(&client, &first_specs, &config));
+    assert!(is_tuned(&client, &second_specs, &config));
 }
 
 #[test]
@@ -394,37 +381,35 @@ fn an_unwritable_store_still_remembers_the_result() {
     let store = dir.path().join("not-a-directory");
     std::fs::write(&store, b"a file").unwrap();
     let config = auto_config(&store, BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
 
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let report = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
     assert!(!report.saved, "{report:?}");
-    assert!(is_tuned(&device, &client, &specs, &config));
+    assert!(is_tuned(&client, &specs, &config));
 }
 
 #[test]
 fn a_full_pass_tunes_and_saves_and_a_second_finds_it_done() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
 
-    assert!(!is_tuned(&device, &client, &specs, &config));
+    assert!(!is_tuned(&client, &specs, &config));
 
-    let first = tune_frames(&device, &client, &specs, &clip, &config, &request());
-    let second = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let first = tune_frames(&client, &specs, &clip, &config, &request());
+    let second = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert!(first.tuned_keys >= 1, "{first:?}");
     assert_eq!(
         first.tuned_keys,
-        stored_site_count(&device, &client, store.path()),
+        stored_site_count(&client, store.path()),
         "{first:?}"
     );
     assert!(first.saved);
@@ -433,7 +418,7 @@ fn a_full_pass_tunes_and_saves_and_a_second_finds_it_done() {
     assert!(first.compile > Duration::ZERO, "{first:?}");
     assert!(first.compile < first.elapsed, "{first:?}");
     assert_eq!(second.compile, Duration::ZERO);
-    assert!(is_tuned(&device, &client, &specs, &config));
+    assert!(is_tuned(&client, &specs, &config));
 
     let entries = std::fs::read_dir(store.path()).unwrap();
     let files: Vec<_> = entries
@@ -469,16 +454,15 @@ fn forcing_tunes_again() {
 fn the_default_budget_tunes_a_short_clip_once() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::default());
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
 
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let report = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
     assert!(report.saved);
-    assert!(is_tuned(&device, &client, &specs, &config));
+    assert!(is_tuned(&client, &specs, &config));
 }
 
 /// The first pass compiles the kernels, so the second pass is mostly warm-up.
@@ -505,14 +489,13 @@ fn a_tiny_budget_ends_the_warm_up_early() {
 fn a_frame_with_a_short_handle_is_skipped() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let mut planes = frame_planes(&client, &specs, 0);
-    planes[0][0] = client.create_from_slice(&[0u8; 16]);
+    planes[0][0] = client.upload(&[0u8; 16]).expect("upload short plane");
     let clip = vec![TuningFrame::new(planes)];
 
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let report = tune_frames(&client, &specs, &clip, &config, &request());
 
     let TuneOutcome::Skipped(reason) = &report.outcome else {
         panic!("a short handle never tunes, got {report:?}");
@@ -525,14 +508,13 @@ fn a_frame_with_a_short_handle_is_skipped() {
 fn a_frame_for_too_few_engines_is_skipped() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let mut planes = frame_planes(&client, &specs, 0);
     planes.pop();
     let clip = vec![TuningFrame::new(planes)];
 
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let report = tune_frames(&client, &specs, &clip, &config, &request());
 
     let TuneOutcome::Skipped(reason) = &report.outcome else {
         panic!("a frame missing an engine never tunes, got {report:?}");
@@ -544,12 +526,11 @@ fn a_frame_for_too_few_engines_is_skipped() {
 fn a_set_without_a_ledger_is_skipped() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 4);
     let setup = KernelSetup::default();
-    let mut set = build_set(&device, &client, &specs, &config, &setup);
+    let mut set = build_set(&client, &specs, &config, &setup);
 
     let report = tune_set(&mut set, &clip, &config, &request());
 
@@ -560,13 +541,12 @@ fn a_set_without_a_ledger_is_skipped() {
 fn a_spent_compile_ceiling_stops_before_the_next_key() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 2);
-    let mut set = tuning_set(&device, &client, &specs, &config);
+    let mut set = tuning_set(&client, &specs, &config);
     let mut cycle = FrameCycle::new(&clip);
-    let ledger = TuneLedger::new(false);
+    let ledger = GpuTuneLedger::new(false);
     let budget = Budget {
         total: Duration::from_secs(600),
         full: true,
@@ -577,7 +557,7 @@ fn a_spent_compile_ceiling_stops_before_the_next_key() {
         candidates: 2,
     }];
 
-    ledger.begin_compile_pass(Duration::ZERO);
+    ledger.begin_prebuild_pass(Duration::ZERO);
     let tuned = tune_keys(&mut set, &ledger, &mut cycle, &order, &budget, Instant::now());
 
     assert!(tuned.frame_error.is_none());
@@ -589,11 +569,10 @@ fn a_spent_compile_ceiling_stops_before_the_next_key() {
 fn a_tuned_set_matches_a_fresh_one_built_from_its_result() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
-    let mut set = tuning_set(&device, &client, &specs, &config);
+    let mut set = tuning_set(&client, &specs, &config);
 
     let report = tune_set(&mut set, &clip, &config, &request());
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
@@ -603,7 +582,7 @@ fn a_tuned_set_matches_a_fresh_one_built_from_its_result() {
         ..config.clone()
     };
     let setup = KernelSetup::default();
-    let mut fresh = build_set(&device, &client, &specs, &cached_config, &setup);
+    let mut fresh = build_set(&client, &specs, &cached_config, &setup);
     let tuned_output = denoise_clip(&mut set, &client, &specs, &clip);
     let fresh_output = denoise_clip(&mut fresh, &client, &specs, &clip);
 
@@ -622,16 +601,15 @@ fn a_tuned_set_matches_a_fresh_one_built_from_its_result() {
 fn a_tuned_grain_data_set_drains_only_the_real_streams_grain() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let nl4d = Nl4dOptions {
         grain_data: true,
         ..Nl4dOptions::default()
     };
     let specs = nl4d_specs(nl4d);
     let clip = frames(&client, &specs, 13);
-    let mut set = tuning_set(&device, &client, &specs, &config);
-    let mut fresh = tuning_set(&device, &client, &specs, &config);
+    let mut set = tuning_set(&client, &specs, &config);
+    let mut fresh = tuning_set(&client, &specs, &config);
 
     tune_set(&mut set, &clip, &config, &request());
     denoise_clip(&mut set, &client, &specs, &clip);
@@ -662,23 +640,22 @@ fn an_nl4d_pass_records_a_ranking_for_every_plane() {
     let store = tempfile::tempdir().unwrap();
     let budget = BudgetRequest::Seconds(COLD_NL4D_SECONDS);
     let config = auto_config(store.path(), budget);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nl4d_specs(Nl4dOptions::default());
     let clip = frames(&client, &specs, 13);
 
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let report = tune_frames(&client, &specs, &clip, &config, &request());
 
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
     assert_eq!(report.partial_keys, 0, "{report:?}");
     assert_eq!(
         report.tuned_keys,
-        stored_site_count(&device, &client, store.path()),
+        stored_site_count(&client, store.path()),
         "{report:?}"
     );
-    assert!(is_tuned(&device, &client, &specs, &config), "{report:?}");
+    assert!(is_tuned(&client, &specs, &config), "{report:?}");
 
-    let profile = device_profile(&device, &client);
+    let profile = device_profile(&client);
     let stored = TuneStore::at(store.path()).load(&profile.identity);
     let table = device_priority(&profile);
     let alternatives = alternative_profiles_for(true, &profile, table);
@@ -729,16 +706,15 @@ fn an_nl4d_pass_records_a_ranking_for_every_plane() {
 fn a_report_run_overwrites_a_stored_key() {
     let store_dir = tempfile::tempdir().unwrap();
     let config = auto_config(store_dir.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
 
-    let first = tune_frames(&device, &client, &specs, &clip, &config, &request());
+    let first = tune_frames(&client, &specs, &clip, &config, &request());
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert!(first.summary.is_none(), "{first:?}");
 
-    let identity = describe(&device, &client);
+    let identity = DeviceIdentity::from_gpu_client(&client);
     let store = TuneStore::at(store_dir.path());
     let mut stored = store.load(&identity);
     let (key, ranking) = stored
@@ -758,7 +734,7 @@ fn a_report_run_overwrites_a_stored_key() {
         force: true,
         mode: SearchMode::Exhaustive,
     };
-    let report = tune_frames(&device, &client, &specs, &clip, &config, &report_request);
+    let report = tune_frames(&client, &specs, &clip, &config, &report_request);
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
 
     let reloaded = store.load(&identity);

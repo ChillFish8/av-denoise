@@ -265,7 +265,7 @@ impl Nl4dArgs {
 
         let planes = PlaneOptions {
             accelerators: globals.accelerators.clone(),
-            device: globals.device.clone(),
+            device: globals.device,
             intent,
             mode,
             algorithm: Algorithm::Nl4d(nl4d_options),

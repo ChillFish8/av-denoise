@@ -1,25 +1,23 @@
 use std::sync::Arc;
 
-use cubecl::prelude::*;
-
 use super::config::{TuningConfig, TuningMode};
-use super::device::{DeviceLimits, DeviceProfile};
-use super::identity::describe;
-use super::ledger::TuneLedger;
+use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
+use super::gpu_ledger::GpuTuneLedger;
+use super::gpu_selector::GpuEngineKernels;
 use super::legality::{DeviceClass, Legality};
 use super::plan::PipelineProfile;
 use super::priority::{PriorityTable, priority_for};
 use super::profile_key::profile_key;
-use super::selector::EngineKernels;
 use super::store::resolve;
 use crate::engine::{Engine, EngineSpec};
 use crate::error::Error;
+use crate::gpu::GpuClient;
 
 /// How the engines of one group are wired for tuning.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KernelSetup {
     /// Shared tuning state, present when the engines may tune in place.
-    pub ledger: Option<Arc<TuneLedger>>,
+    pub ledger: Option<Arc<GpuTuneLedger>>,
     /// A profile to build whatever the store says, used to compare profiles.
     pub profile_override: Option<PipelineProfile>,
 }
@@ -34,15 +32,15 @@ pub(crate) fn engine_kernels(
     config: &TuningConfig,
     profile_key: &str,
     device: &DeviceProfile,
-) -> EngineKernels {
+) -> GpuEngineKernels {
     let legality = Legality::for_device(device);
     let priority = device_priority(device);
 
     if config.mode == TuningMode::Off {
-        return EngineKernels {
+        return GpuEngineKernels {
             legality,
             priority,
-            ..EngineKernels::default()
+            ..GpuEngineKernels::default()
         };
     }
 
@@ -56,7 +54,7 @@ pub(crate) fn engine_kernels(
         ledger.seed(&plan);
     }
 
-    EngineKernels {
+    GpuEngineKernels {
         plan,
         profile,
         ledger,
@@ -73,16 +71,14 @@ pub(crate) fn device_priority(device: &DeviceProfile) -> &'static PriorityTable 
 
 /// Builds `spec` on `client` from the store's picks, with no tuning ledger.
 ///
-/// `device` is the device `client` runs on, and names the stored result to read. Each pass reads
-/// the profile stored under its own profile key. With [TuningMode::Off] every launch site runs its
-/// baseline under the device's legality rules.
+/// Each pass reads the profile stored under its own profile key. With [TuningMode::Off] every
+/// launch site runs its baseline under the device's legality rules.
 pub fn build_engine(
-    device: &cubecl::Device,
-    client: &Client,
+    client: &GpuClient,
     spec: EngineSpec,
     config: &TuningConfig,
 ) -> Result<Box<dyn Engine>, Error> {
-    let profile = device_profile(device, client);
+    let profile = device_profile(client);
     let setup = KernelSetup::default();
 
     spec.build(client, |pass| {
@@ -91,9 +87,9 @@ pub fn build_engine(
     })
 }
 
-fn device_profile(device: &cubecl::Device, client: &Client) -> DeviceProfile {
-    let identity = describe(device, client);
-    let limits = DeviceLimits::from_client(client);
+pub(crate) fn device_profile(client: &GpuClient) -> DeviceProfile {
+    let identity = DeviceIdentity::from_gpu_client(client);
+    let limits = DeviceLimits::from_gpu_client(client);
 
     DeviceProfile { identity, limits }
 }

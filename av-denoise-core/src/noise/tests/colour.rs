@@ -5,7 +5,7 @@ use cubecl::server::Handle;
 
 use super::records::{BlockSpec, frame_records, hashed_unit};
 use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, EngineSpec, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::{
@@ -625,9 +625,9 @@ pub(crate) fn measured_means(geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<
         })
         .collect();
     let planes = [
-        DevicePlane::new(&handles[0], geometry.width, geometry.height),
-        DevicePlane::new(&handles[1], chroma_width, chroma_height),
-        DevicePlane::new(&handles[2], chroma_width, chroma_height),
+        CubePlane::new(&handles[0], geometry.width, geometry.height),
+        CubePlane::new(&handles[1], chroma_width, chroma_height),
+        CubePlane::new(&handles[2], chroma_width, chroma_height),
     ];
     blocks.queue(&planes, 0);
 
@@ -832,9 +832,9 @@ fn queue_flat_means(client: &Client, blocks: &ColourBlocks, geometry: Geometry, 
             client.create_from_slice(&plane)
         })
         .collect();
-    let planes: Vec<DevicePlane<'_>> = handles
+    let planes: Vec<CubePlane<'_>> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+        .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
         .collect();
 
     blocks.queue(&planes, frame);

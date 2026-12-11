@@ -14,7 +14,6 @@ use crate::motion::pass::ring::PAIR_STATS_WORDS;
 /// the motion its noise reading follows. Each slot carries a frame tag so a read never returns
 /// another frame's fields.
 #[derive(Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 pub(crate) struct GpuLumaMotionRing {
     fields: Arc<[GpuBuffer]>,
     confidence: Arc<[GpuBuffer]>,
@@ -27,7 +26,6 @@ pub(crate) struct GpuLumaMotionRing {
 }
 
 /// One reading slot of a [GpuLumaMotionRing].
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 pub(crate) struct GpuSharedReading {
     /// The frame's reading motion, mapped onto the chroma grid.
     pub(crate) motion: GpuBuffer,
@@ -51,7 +49,6 @@ impl fmt::Debug for GpuLumaMotionRing {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 impl GpuLumaMotionRing {
     /// A ring on the chroma motion pass `grid` over a window `temporal_radius` either side, with
     /// `reading_slots` reading slots.
@@ -233,15 +230,18 @@ impl GpuLumaMotionRing {
     }
 
     /// `f32` values between two neighbours' confidence planes.
+    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
     pub(crate) fn confidence_stride(&self) -> u32 {
         self.confidence_stride
     }
 
     /// The chroma pass's window field layout the window slots hold.
+    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
     pub(crate) fn window_layout(&self) -> FieldLayout {
         self.window
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "queried by ring tests"))]
     pub(crate) fn subsampling(&self) -> Subsampling {
         self.subsampling
     }
@@ -280,7 +280,6 @@ fn alloc_slots(client: &GpuClient, count: u32, bytes: u64) -> Result<Arc<[GpuBuf
 
 /// The part a pass plays in a [GpuLumaMotionRing].
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
 pub(crate) enum GpuRingRole {
     /// The luma pass, which maps its window and reading fields into the ring.
     Writer(GpuLumaMotionRing),

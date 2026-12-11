@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, Geometry, SampleFormat};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::noise::colour::{
@@ -162,9 +162,9 @@ impl ColourMeasurement {
         let geometry = self.geometry;
         let (chroma_width, chroma_height) = geometry.plane_dims(1);
         let planes = [
-            DevicePlane::new(&self.planes[0], geometry.width, geometry.height),
-            DevicePlane::new(&self.planes[1], chroma_width, chroma_height),
-            DevicePlane::new(&self.planes[2], chroma_width, chroma_height),
+            CubePlane::new(&self.planes[0], geometry.width, geometry.height),
+            CubePlane::new(&self.planes[1], chroma_width, chroma_height),
+            CubePlane::new(&self.planes[2], chroma_width, chroma_height),
         ];
 
         self.blocks.queue(&planes, 0);

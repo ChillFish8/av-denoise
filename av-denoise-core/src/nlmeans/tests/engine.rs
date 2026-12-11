@@ -11,7 +11,7 @@ use super::helpers::{
     upload_planes,
 };
 use crate::bench_api::HostIo;
-use crate::engine::{DevicePlane, PassEngine, PassGeometry, SampleFormat};
+use crate::engine::{CubePassEngine, CubePlane, PassGeometry, SampleFormat};
 use crate::error::Error;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::{
@@ -92,7 +92,7 @@ fn emit(engine: &mut Nlmeans, client: &Client, channel_count: usize) -> Vec<f32>
     let outputs: Vec<Handle> = (0..channel_count).map(|_| client.empty(pixels * 4)).collect();
     let planes: Vec<_> = outputs
         .iter()
-        .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
         .collect();
 
     engine.emit_into(&planes).expect("emit");
@@ -121,7 +121,7 @@ fn push_frame(engine: &mut Nlmeans, client: &Client, frame: &[f32], channel_coun
     let handles = upload_planes(client, &centred, channel_count);
     let planes: Vec<_> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
         .collect();
 
     engine.push(&planes).expect("push")
@@ -129,7 +129,7 @@ fn push_frame(engine: &mut Nlmeans, client: &Client, frame: &[f32], channel_coun
 
 fn try_push_context(engine: &mut Nlmeans, client: &Client, frame: &[f32]) -> Result<(), Error> {
     let handles = upload_planes(client, frame, 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
 
     engine.push_context(&planes)
 }
@@ -373,7 +373,7 @@ fn push_before_emitting_returns_outputs_pending_and_keeps_the_frame() {
     assert_eq!(ready, frame_count);
 
     let handles = upload_planes(&client, &frames[0], 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
     let second = engine.push(&planes);
     assert!(matches!(second, Err(Error::OutputsPending)));
 
@@ -417,7 +417,7 @@ fn push_while_a_tail_is_owed_returns_outputs_pending() {
     let (mut engine, _tail) = engine_owing_a_tail(&client);
     let frame = frames(1, 1);
     let handles = upload_planes(&client, &frame[0], 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
 
     let pushed = engine.push(&planes);
     assert!(matches!(pushed, Err(Error::OutputsPending)));
@@ -433,7 +433,7 @@ fn emit_after_the_last_tail_frame_returns_nothing_to_emit() {
     }
 
     let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
     let emitted = engine.emit_into(&planes);
     assert!(matches!(emitted, Err(Error::NothingToEmit)));
 }
@@ -443,7 +443,7 @@ fn misuse_errors_do_not_poison() {
     let client = make_client();
     let mut engine = build_engine(&client, 0, ChannelMode::Luma);
     let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
 
     let nothing = engine.emit_into(&planes);
     assert!(matches!(nothing, Err(Error::NothingToEmit)));
@@ -490,7 +490,7 @@ fn a_gpu_failure_poisons_until_reset() {
     let frame_count = lookahead(0) + 1;
     let frames = frames(frame_count, 1);
     let handles = upload_planes(&client, &frames[0], 1);
-    let input = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let input = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
     let pushed = engine.push(&input);
     assert!(matches!(pushed, Err(Error::NeedsReset)));
 
@@ -522,7 +522,7 @@ fn drive_u8(engine: &mut Nlmeans, client: &Client, inputs: &[Handle]) -> Vec<Vec
     let mut outputs = Vec::new();
 
     for input in inputs {
-        let planes = [DevicePlane::new(input, WIDTH, HEIGHT)];
+        let planes = [CubePlane::new(input, WIDTH, HEIGHT)];
         let ready = engine.push(&planes).expect("push");
         emit_u8(engine, client, ready, pixels, &mut outputs);
     }
@@ -542,7 +542,7 @@ fn emit_u8(
 ) {
     for _ in 0..frame_count {
         let output = client.empty(pixels);
-        let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+        let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
         engine.emit_into(&planes).expect("emit");
 
         let bytes = client.read_one(output).expect("read");

@@ -121,6 +121,10 @@ pub(crate) fn msl_source(entry: &KernelEntry, spec: &[u32]) -> Result<String, Gp
 }
 
 /// Prepends one `#define AVD_SPEC_<id> <value>u` line per spec id to `source`.
+#[cfg_attr(
+    not(any(test, feature = "metal")),
+    expect(dead_code, reason = "used by Metal shader compilation and tests")
+)]
 pub(crate) fn prefix_spec_defines(
     name: &'static str,
     source: &str,

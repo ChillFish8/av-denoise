@@ -6,6 +6,7 @@ use crate::gpu::{GpuError, Placement};
 
 /// How the host uses a new buffer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by memory placement tests"))]
 pub(crate) enum Intent {
     HostWrite,
     HostRead,

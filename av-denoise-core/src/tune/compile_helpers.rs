@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
+
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};

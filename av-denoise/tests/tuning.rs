@@ -14,6 +14,7 @@ use av_denoise::tune::{
 };
 use av_denoise::{
     Algorithm,
+    CACHE_ENV,
     ChannelIntent,
     ChromaSiting,
     DenoisingMode,
@@ -25,7 +26,6 @@ use av_denoise::{
     Planes,
     Subsampling,
     TuningMode,
-    install_compilation_cache_at,
     push_needs_retry,
 };
 
@@ -144,7 +144,8 @@ fn settled_count(result: &TuneResult) -> usize {
 #[test]
 fn short_tunes_store_results_until_a_later_run_loads_them() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let plane_options = options(algorithm, TuningMode::Auto, false);
@@ -209,7 +210,8 @@ fn short_tunes_store_results_until_a_later_run_loads_them() {
 #[test]
 fn deterministic_output_equals_baseline_output() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let frame_layout = layout();
@@ -234,7 +236,8 @@ fn deterministic_output_equals_baseline_output() {
 #[test]
 fn tuning_off_output_is_unchanged_by_a_stored_result() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let frame_layout = layout();
     let clip = frames(13);
@@ -259,7 +262,8 @@ fn tuning_off_output_is_unchanged_by_a_stored_result() {
 #[test]
 fn a_tuned_planar_denoiser_matches_a_fresh_cached_one() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let frame_layout = layout();
@@ -288,7 +292,8 @@ fn a_tuned_planar_denoiser_matches_a_fresh_cached_one() {
 #[test]
 fn a_rebuilt_planar_denoiser_reads_the_result_it_just_tuned() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let plane_options = options(Algorithm::default(), TuningMode::Auto, true);
     let frame_layout = layout();

@@ -6,12 +6,12 @@ use super::denoiser::{GpuOutput, NlmDenoiser, check_u32_indexable, front_buffer_
 use super::options::{NlmeansAlgorithm, resolve_params};
 use super::params::validate_dimensions;
 use crate::engine::{
-    DevicePlane,
+    CubeFramePass,
+    CubePassEngine,
+    CubePlane,
     EdgePadding,
     EgressSource,
     EngineTiming,
-    FramePass,
-    PassEngine,
     PassGeometry,
     WindowSpan,
     egress,
@@ -163,7 +163,7 @@ impl Nlmeans {
     }
 
     /// Writes `frame` into `planes`, unless the engine only guides.
-    fn write_out(&self, frame: &Handle, planes: &[DevicePlane<'_>]) {
+    fn write_out(&self, frame: &Handle, planes: &[CubePlane<'_>]) {
         if self.front.guides_only() {
             return;
         }
@@ -202,11 +202,11 @@ impl Nlmeans {
     }
 }
 
-impl PassEngine for Nlmeans {
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+impl CubePassEngine for Nlmeans {
+    fn push(&mut self, planes: &[CubePlane<'_>]) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
 
         let pushed = self.front.push_planes(planes, self.geometry.input);
         self.guard(pushed)?;
@@ -221,19 +221,19 @@ impl PassEngine for Nlmeans {
         Ok(usize::from(has_ready))
     }
 
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    fn push_context(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
         self.check_no_push_yet()?;
 
         let pushed = self.front.push_planes(planes, self.geometry.input);
         self.guard(pushed)
     }
 
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    fn emit_into(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.output)?;
+        self.geometry.check_cube_planes(planes, self.geometry.output)?;
 
         // The window has not moved since the frame was denoised, so its centre is still that frame.
         if let Some(frame) = self.ready.take() {
@@ -306,7 +306,7 @@ impl PassEngine for Nlmeans {
     }
 }
 
-impl FramePass for Nlmeans {
+impl CubeFramePass for Nlmeans {
     fn next_frame(&self) -> u32 {
         self.front.stream_frames()
     }

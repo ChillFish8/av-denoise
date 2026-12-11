@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 
 use super::{assert_same_bits, cubecl_client, device_align, read_cubecl};
 use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, Geometry, SampleFormat};
 use crate::gpu::GpuApi;
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::motion::pass::constants::STATS_CUT;
@@ -201,9 +201,9 @@ fn gpu_noise_state_luma_stream_matches_cubecl() {
         let cube_cb = cube.create_from_slice(f32::as_bytes(&cb_data));
         let cube_cr = cube.create_from_slice(f32::as_bytes(&cr_data));
         let cube_planes = [
-            DevicePlane::new(&cube_y, WIDTH, HEIGHT),
-            DevicePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
-            DevicePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
+            CubePlane::new(&cube_y, WIDTH, HEIGHT),
+            CubePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
+            CubePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
         ];
         cube_blocks.queue(&cube_planes, frame);
 
@@ -380,9 +380,9 @@ fn gpu_noise_state_chroma_colour_gains_match_cubecl() {
         let cube_cb = cube.create_from_slice(f32::as_bytes(&cb_data));
         let cube_cr = cube.create_from_slice(f32::as_bytes(&cr_data));
         let cube_planes = [
-            DevicePlane::new(&cube_y, WIDTH, HEIGHT),
-            DevicePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
-            DevicePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
+            CubePlane::new(&cube_y, WIDTH, HEIGHT),
+            CubePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
+            CubePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
         ];
         cube_blocks.queue(&cube_planes, frame);
 

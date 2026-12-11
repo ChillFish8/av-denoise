@@ -1,31 +1,29 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::engine::{DevicePlane, EngineSpec, copy_words_into};
+use crate::engine::{DevicePlane, EngineSpec};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 
 /// One frame on the GPU, as each engine of a group reads it.
 #[derive(Debug, Clone)]
 pub struct TuningFrame {
-    planes: Vec<Vec<Handle>>,
+    planes: Vec<Vec<GpuBuffer>>,
 }
 
 impl TuningFrame {
-    /// A frame whose handles the caller has uploaded, one list per engine in group order.
+    /// A frame whose buffers the caller has uploaded, one list per engine in group order.
     ///
-    /// Each list holds every plane of the frame its engine reads, luma first, and each handle holds
+    /// Each list holds every plane of the frame its engine reads, luma first, and each buffer holds
     /// at least that plane's input bytes. [tune_frames](crate::tune::tune_frames) skips a frame set
     /// that breaks this.
-    pub fn new(planes: Vec<Vec<Handle>>) -> Self {
+    pub fn new(planes: Vec<Vec<GpuBuffer>>) -> Self {
         Self { planes }
     }
 
-    /// Copies `planes` on the device into new handles, one list of planes per engine in `specs`.
+    /// Copies `planes` on the device into new buffers, one list of planes per engine in `specs`.
     ///
-    /// Each handle holds its plane's input bytes, rounded up to whole words. A list that does not
+    /// Each buffer holds its plane's input bytes, rounded up to whole words. A list that does not
     /// match its engine's planes is a [Error::PlaneMismatch].
     pub fn copy_from(
-        client: &Client,
+        client: &GpuClient,
         specs: &[EngineSpec],
         planes: &[&[DevicePlane<'_>]],
     ) -> Result<Self, Error> {
@@ -38,16 +36,14 @@ impl TuningFrame {
             let input = geometry.input;
             geometry.check_planes(engine_planes, input)?;
 
-            let handles: Vec<Handle> = engine_planes
-                .iter()
-                .enumerate()
-                .map(|(index, plane)| {
-                    let bytes = geometry.plane_bytes(index, input);
-                    copy_plane(client, plane, bytes)
-                })
-                .collect();
+            let mut buffers = Vec::with_capacity(engine_planes.len());
+            for (index, plane) in engine_planes.iter().enumerate() {
+                let bytes = geometry.plane_bytes(index, input) as u64;
+                let buffer = copy_plane(client, plane, bytes)?;
+                buffers.push(buffer);
+            }
 
-            copied.push(handles);
+            copied.push(buffers);
         }
 
         Ok(Self::new(copied))
@@ -60,7 +56,7 @@ impl TuningFrame {
     }
 }
 
-/// Checks every frame holds the planes each engine of `specs` reads, with handles large enough.
+/// Checks every frame holds the planes each engine of `specs` reads, with buffers large enough.
 pub(crate) fn check_frames(specs: &[EngineSpec], frames: &[TuningFrame]) -> Result<(), Error> {
     for frame in frames {
         let expected = specs.len();
@@ -92,10 +88,11 @@ pub(crate) fn check_engine_count(specs: &[EngineSpec], planes: &[&[DevicePlane<'
     Err(Error::PlaneMismatch(message))
 }
 
-fn copy_plane(client: &Client, plane: &DevicePlane<'_>, bytes: usize) -> Handle {
-    let words = bytes / 4;
-    let destination = client.empty(bytes);
-    copy_words_into(client, plane.handle(), &destination, words);
+fn copy_plane(client: &GpuClient, plane: &DevicePlane<'_>, bytes: u64) -> Result<GpuBuffer, Error> {
+    let destination = client.alloc(bytes)?;
+    let source = plane.buffer().range(0, bytes);
+    let target = destination.range(0, bytes);
+    client.copy_range(source, target)?;
 
-    destination
+    Ok(destination)
 }

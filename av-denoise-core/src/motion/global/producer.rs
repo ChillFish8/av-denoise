@@ -13,7 +13,7 @@ use super::{
     run_model_fit,
 };
 use crate::engine::align::StorageAlign;
-use crate::engine::{BufferSize, DevicePlane, IngestTarget, SampleFormat, ingest};
+use crate::engine::{BufferSize, CubePlane, IngestTarget, SampleFormat, ingest};
 use crate::motion::kernels::{mc_block_means, mc_box_rows, mc_high_pass_cols, mc_model_identity};
 use crate::motion::pyramid::{pyramid_pixels_per_frame, pyramid_slot_byte_offset, run_pyramid_downscale};
 use crate::motion::{MAX_PYRAMID_LEVELS, MatchTargets, MotionCtx, RingRole, run_block_search};
@@ -264,7 +264,7 @@ impl PairModelProducer {
     ///
     /// `luma` is the frame's luma plane in the input sample format. A frame that does not follow
     /// the last one pushed starts a new run and writes identity.
-    pub fn push(&mut self, luma: &DevicePlane<'_>, frame: u32) -> Result<(), anyhow::Error> {
+    pub fn push(&mut self, luma: &CubePlane<'_>, frame: u32) -> Result<(), anyhow::Error> {
         let newer_slot = frame % PYRAMID_SLOTS;
         self.build_pyramid(luma, newer_slot);
 
@@ -292,7 +292,7 @@ impl PairModelProducer {
 
     /// Normalises `luma`, measures its block means, and writes it high-passed into pyramid slot
     /// `slot` with its coarser levels.
-    fn build_pyramid(&self, luma: &DevicePlane<'_>, slot: u32) {
+    fn build_pyramid(&self, luma: &CubePlane<'_>, slot: u32) {
         let pixels = self.width * self.height;
         let target = IngestTarget {
             ring: &self.luma,

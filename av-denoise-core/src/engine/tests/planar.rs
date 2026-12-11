@@ -3,12 +3,17 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
+use crate::engine::gpu_planar::{
+    GpuFramePass,
+    build_colour_blocks,
+    build_gpu_pass,
+    build_luma_motion_ring,
+    build_pair_model_producer,
+};
 use crate::engine::planar::{GRAY_WARNING, stream_warning};
 use crate::engine::{
     ChromaLayout,
@@ -17,21 +22,23 @@ use crate::engine::{
     EdgePadding,
     Engine,
     EngineSpec,
-    FramePass,
     Geometry,
     PassSpec,
     PlaneSource,
     SampleFormat,
 };
 use crate::error::Error;
-use crate::motion::{PairModelProducer, SharedMotion};
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::gpu::producer::GpuPairModelProducer;
+use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
 use crate::nlmeans::tests::models::{PanShape, pan_clip};
 use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
-use crate::noise::colour::{ColourBlocks, ColourGrid};
-use crate::tune::EngineKernels;
+use crate::noise::colour::ColourGrid;
+use crate::noise::gpu::colour_blocks::GpuColourBlocks;
+use crate::tune::GpuEngineKernels;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -43,9 +50,8 @@ const RESEED_FRAMES: usize = 30;
 
 type Planes = Vec<Vec<u8>>;
 
-fn client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+fn client() -> GpuClient {
+    crate::testing::test_gpu_client()
 }
 
 fn geometry(chroma: ChromaLayout) -> Geometry {
@@ -154,22 +160,23 @@ fn motion_and_chroma_only_specs(geometry: Geometry) -> Vec<EngineSpec> {
     both.into_iter().chain(chroma_only).collect()
 }
 
-fn default_kernels(_pass: &PassSpec) -> EngineKernels {
-    EngineKernels::default()
+fn default_kernels(_pass: &PassSpec) -> GpuEngineKernels {
+    GpuEngineKernels::default()
 }
 
-fn build(client: &Client, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error> {
+fn build(client: &GpuClient, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error> {
     spec.build(client, default_kernels)
 }
 
 /// A pass engine that reads the camera models a producer fits from the clip's luma, and the block
 /// colour of the clip's frames, as the passes of a merged engine do.
 struct SeededPass {
-    pass: Box<dyn FramePass>,
-    producer: Option<PairModelProducer>,
-    colour: Option<ColourBlocks>,
+    client: GpuClient,
+    pass: GpuFramePass,
+    producer: Option<GpuPairModelProducer>,
+    colour: Option<GpuColourBlocks>,
     /// The clip's planes, by stream frame.
-    planes: Vec<Vec<Handle>>,
+    planes: Vec<Vec<GpuBuffer>>,
 }
 
 impl SeededPass {
@@ -177,38 +184,36 @@ impl SeededPass {
     fn fit(&mut self) -> Result<(), Error> {
         let frame = self.pass.next_frame();
         let handles = &self.planes[frame as usize];
-        let dims = plane_dims(handles.len(), true);
-        let planes = as_planes(handles, &dims);
 
         if let Some(colour) = self.colour.as_ref() {
-            colour.queue(&planes, frame);
+            let trio = [&handles[0], &handles[1], &handles[2]];
+            colour.queue(trio, frame)?;
         }
 
         let Some(producer) = self.producer.as_mut() else {
             return Ok(());
         };
 
-        producer.push(&planes[0], frame).map_err(Error::Gpu)
+        producer.push(&self.client, &handles[0], frame)?;
+        Ok(())
     }
 }
 
 /// The pass of `spec` cleaning luma when `luma`, otherwise chroma, fed the models of `clip`.
-fn seeded_pass(client: &Client, spec: &EngineSpec, luma: bool, clip: &[Planes]) -> SeededPass {
+fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes]) -> SeededPass {
     let (luma_pass, chroma_pass) = spec.passes();
     let pass = if luma { luma_pass } else { chroma_pass };
     let pass = pass.expect("the spec has this pass");
 
-    let producer = spec.pair_model_producer(client).expect("the producer builds");
-    let motion = producer.as_ref().map(|producer| SharedMotion {
-        ring: producer.ring().clone(),
-        luma_motion: None,
+    let (producer, ring) = build_pair_model_producer(client, spec).expect("the producer builds");
+    let motion = ring.map(|ring| {
+        let (luma_motion, _) = GpuSharedMotion::pair(ring, None);
+        luma_motion
     });
-    let kernels = EngineKernels::default();
-    let mut pass = pass
-        .build_pass(client, kernels, motion, false)
-        .expect("build pass");
+    let kernels = GpuEngineKernels::default();
+    let mut pass = build_gpu_pass(client, &pass, kernels, motion, false).expect("build pass");
 
-    let colour = spec.colour_blocks(client);
+    let colour = build_colour_blocks(client, spec).expect("colour blocks");
     if let Some(blocks) = colour.as_ref() {
         let grid = if luma {
             ColourGrid::Luma
@@ -216,12 +221,13 @@ fn seeded_pass(client: &Client, spec: &EngineSpec, luma: bool, clip: &[Planes]) 
             ColourGrid::Chroma
         };
         let source = blocks.source(grid);
-        pass.measure_colour(source);
+        pass.measure_colour(source).expect("measure colour");
     }
 
     let planes = clip.iter().map(|frame| upload(client, frame)).collect();
 
     SeededPass {
+        client: client.clone(),
         pass,
         producer,
         colour,
@@ -340,16 +346,19 @@ impl Stream for Box<dyn Engine> {
 impl Stream for SeededPass {
     fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
         self.fit()?;
-        self.pass.push(planes)
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        self.pass.push(&buffers)
     }
 
     fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
         self.fit()?;
-        self.pass.push_context(planes)
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        self.pass.push_context(&buffers)
     }
 
     fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
-        self.pass.emit_into(planes)
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        self.pass.emit_into(&buffers)
     }
 
     fn finish(&mut self) -> Result<usize, Error> {
@@ -368,14 +377,14 @@ fn plane_dims(count: usize, luma_first: bool) -> Vec<(u32, u32)> {
     }
 }
 
-fn upload(client: &Client, frame: &Planes) -> Vec<Handle> {
+fn upload(client: &GpuClient, frame: &Planes) -> Vec<GpuBuffer> {
     frame
         .iter()
-        .map(|plane| client.create_from_slice(plane))
+        .map(|plane| client.upload(plane).expect("upload plane"))
         .collect()
 }
 
-fn as_planes<'a>(handles: &'a [Handle], dims: &[(u32, u32)]) -> Vec<DevicePlane<'a>> {
+fn as_planes<'a>(handles: &'a [GpuBuffer], dims: &[(u32, u32)]) -> Vec<DevicePlane<'a>> {
     handles
         .iter()
         .zip(dims)
@@ -385,18 +394,18 @@ fn as_planes<'a>(handles: &'a [Handle], dims: &[(u32, u32)]) -> Vec<DevicePlane<
 
 fn emit(
     stream: &mut impl Stream,
-    client: &Client,
+    client: &GpuClient,
     dims: &[(u32, u32)],
     ready: usize,
     outputs: &mut Vec<Planes>,
 ) {
     for _ in 0..ready {
-        let handles: Vec<Handle> = dims
+        let handles: Vec<GpuBuffer> = dims
             .iter()
             .map(|&(width, height)| {
                 let pixels = u64::from(width * height);
                 let bytes = SampleFormat::U8.plane_bytes(pixels);
-                client.empty(bytes as usize)
+                client.alloc(bytes).expect("allocate output plane")
             })
             .collect();
         let planes = as_planes(&handles, dims);
@@ -404,10 +413,7 @@ fn emit(
 
         let frame = handles
             .iter()
-            .map(|handle| {
-                let bytes = client.read_one(handle.clone()).expect("read plane");
-                bytes.to_vec()
-            })
+            .map(|handle| client.read::<u8>(handle).expect("read plane"))
             .collect();
         outputs.push(frame);
     }
@@ -416,7 +422,7 @@ fn emit(
 /// Feeds the first `context` frames as context and the rest as pushes, then the tail.
 fn drive(
     stream: &mut impl Stream,
-    client: &Client,
+    client: &GpuClient,
     frames: &[Planes],
     context: usize,
     luma_first: bool,
@@ -450,7 +456,10 @@ fn luma_output_is_unchanged_with_the_ring() {
     let geometry = geometry(ChromaLayout::Yuv420);
 
     for spec in specs(geometry, true, true) {
-        assert!(spec.luma_motion_ring(&client).is_some(), "{spec:?}");
+        assert!(
+            build_luma_motion_ring(&client, &spec).expect("ring").is_some(),
+            "{spec:?}"
+        );
 
         let mut luma_engine = seeded_pass(&client, &spec, true, &clip);
         let luma_frames = luma_of(&clip);
@@ -496,7 +505,10 @@ fn chroma_only_without_motion_matches_its_pass_engine() {
     let clip = clip();
     let geometry = geometry(ChromaLayout::Yuv420);
     let spec = fast_spec(geometry, false, true);
-    assert!(spec.luma_motion_ring(&client).is_none(), "{spec:?}");
+    assert!(
+        build_luma_motion_ring(&client, &spec).expect("ring").is_none(),
+        "{spec:?}"
+    );
 
     let mut chroma_engine = seeded_pass(&client, &spec, false, &clip);
     let chroma_frames = chroma_of(&clip);
@@ -568,7 +580,7 @@ fn chroma_only_passes_luma_through_unchanged() {
 ///
 /// A shifted-edge engine takes the frames behind the target as context and pushes the rest. A
 /// repeated-edge engine takes every frame but the last as context.
-fn reseed_at(engine: &mut Box<dyn Engine>, client: &Client, clip: &[Planes], target: usize) -> Planes {
+fn reseed_at(engine: &mut Box<dyn Engine>, client: &GpuClient, clip: &[Planes], target: usize) -> Planes {
     let span = engine.window_span();
     let first = target - span.behind;
     let window = &clip[first..first + span.frame_count()];
@@ -686,21 +698,53 @@ fn greyscale_builds_no_ring() {
     let nlmeans_without_motion = fast_spec(yuv, true, true);
     let nlmeans_chroma = without_luma(nlmeans_both);
 
-    assert!(nl4d_gray.luma_motion_ring(&client).is_none());
-    assert!(nl4d_luma.luma_motion_ring(&client).is_none());
-    assert!(nlmeans_without_motion.luma_motion_ring(&client).is_none());
-    assert!(nlmeans_chroma_without_motion.luma_motion_ring(&client).is_none());
-    assert!(nl4d_both.luma_motion_ring(&client).is_some());
-    assert!(nlmeans_both.luma_motion_ring(&client).is_some());
-    assert!(nl4d_chroma.luma_motion_ring(&client).is_some());
-    assert!(nlmeans_chroma.luma_motion_ring(&client).is_some());
+    assert!(
+        build_luma_motion_ring(&client, &nl4d_gray)
+            .expect("ring")
+            .is_none()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nl4d_luma)
+            .expect("ring")
+            .is_none()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nlmeans_without_motion)
+            .expect("ring")
+            .is_none()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nlmeans_chroma_without_motion)
+            .expect("ring")
+            .is_none()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nl4d_both)
+            .expect("ring")
+            .is_some()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nlmeans_both)
+            .expect("ring")
+            .is_some()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nl4d_chroma)
+            .expect("ring")
+            .is_some()
+    );
+    assert!(
+        build_luma_motion_ring(&client, &nlmeans_chroma)
+            .expect("ring")
+            .is_some()
+    );
 }
 
 /// Checks a merged engine cleaning one plane group matches its pass engine there, and that the
 /// other group comes out as the source of the same frame.
 ///
 /// It runs a context-led stream and then a scene-start stream on the same engines.
-fn assert_passes_through(client: &Client, spec: &EngineSpec, clean_luma: bool) {
+fn assert_passes_through(client: &GpuClient, spec: &EngineSpec, clean_luma: bool) {
     let clip = clip();
     let (cleaned_frames, luma_first) = if clean_luma {
         (luma_of(&clip), true)
@@ -842,8 +886,8 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
 
     let (_, chroma_pass) = spec.passes();
     let chroma_pass = chroma_pass.expect("the spec cleans chroma");
-    let kernels = EngineKernels::default();
-    let pass_result = chroma_pass.build(&client, kernels);
+    let kernels = GpuEngineKernels::default();
+    let pass_result = build_gpu_pass(&client, &chroma_pass, kernels, None, false);
     let Err(Error::InvalidGeometry(expected)) = pass_result else {
         panic!("the chroma pass engine accepted a 7 sample wide plane");
     };
@@ -857,19 +901,22 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
 
 /// One frame's planes, uploaded on request, remembering which planes each request asked for.
 struct RecordingSource<'a> {
-    client: &'a Client,
+    client: &'a GpuClient,
     frame: &'a Planes,
     requests: Vec<Range<usize>>,
 }
 
 impl PlaneSource for RecordingSource<'_> {
-    fn upload(&mut self, planes: Range<usize>) -> Vec<Handle> {
+    fn upload(&mut self, planes: Range<usize>) -> Result<Vec<GpuBuffer>, Error> {
         self.requests.push(planes.clone());
 
-        self.frame[planes]
-            .iter()
-            .map(|plane| self.client.create_from_slice(plane))
-            .collect()
+        let mut uploaded = Vec::with_capacity(planes.len());
+        for plane in &self.frame[planes] {
+            let buffer = self.client.upload(plane)?;
+            uploaded.push(buffer);
+        }
+
+        Ok(uploaded)
     }
 }
 
@@ -877,7 +924,7 @@ impl PlaneSource for RecordingSource<'_> {
 /// frame's upload requests.
 fn drive_from(
     engine: &mut Box<dyn Engine>,
-    client: &Client,
+    client: &GpuClient,
     frames: &[Planes],
 ) -> (Vec<Planes>, Vec<Vec<Range<usize>>>) {
     let dims = plane_dims(frames[0].len(), true);

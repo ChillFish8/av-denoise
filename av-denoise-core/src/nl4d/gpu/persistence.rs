@@ -44,10 +44,6 @@ pub(crate) struct GpuPersistPlan {
 }
 
 /// One channel's persistence buffers.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no engine dispatches the grain export yet")
-)]
 pub(crate) struct GpuPersistChannel<'a> {
     /// How the channel is measured.
     pub plan: GpuPersistPlan,
@@ -68,10 +64,6 @@ pub(crate) struct GpuProjectFrame<'a> {
 }
 
 /// Where one frame's persistence sums go.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no engine dispatches the grain export yet")
-)]
 pub(crate) struct GpuPersistTarget<'a> {
     /// The chunk's frame records.
     pub frame_record: BufferRange<'a>,
@@ -240,10 +232,6 @@ pub fn run_grain_persist_reduce(
 
 /// Queues the channel's projection of `frame`, then each of its lags whose earlier frame is in
 /// this stream.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no engine dispatches the grain export yet")
-)]
 pub(crate) fn run_grain_persistence(
     client: &GpuClient,
     geometry: &GrainGeometry,

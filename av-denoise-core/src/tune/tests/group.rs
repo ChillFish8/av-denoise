@@ -1,10 +1,8 @@
 use std::path::Path;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::tune::{
@@ -25,7 +23,7 @@ const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 
 /// One frame's planes, one list per engine.
-type FrameHandles = Vec<Vec<Handle>>;
+type FrameHandles = Vec<Vec<GpuBuffer>>;
 
 /// The read-back planes of one emitted frame, every engine's planes in group order.
 type FrameBytes = Vec<Vec<u8>>;
@@ -109,75 +107,76 @@ fn plane_bytes(frame: u32) -> Vec<u8> {
         .collect()
 }
 
-fn upload_frame(client: &Client, specs: &[EngineSpec], frame: u32) -> FrameHandles {
+fn upload_frame(client: &GpuClient, specs: &[EngineSpec], frame: u32) -> FrameHandles {
     let bytes = plane_bytes(frame);
 
     specs
         .iter()
         .map(|spec| {
             let planes = spec.geometry().chroma.plane_count();
-            (0..planes).map(|_| client.create_from_slice(&bytes)).collect()
+            (0..planes)
+                .map(|_| client.upload(&bytes).expect("upload plane"))
+                .collect()
         })
         .collect()
 }
 
-fn upload_clip(client: &Client, specs: &[EngineSpec], count: usize) -> Vec<FrameHandles> {
+fn upload_clip(client: &GpuClient, specs: &[EngineSpec], count: usize) -> Vec<FrameHandles> {
     (0..count as u32)
         .map(|frame| upload_frame(client, specs, frame))
         .collect()
 }
 
-fn device_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+fn device_planes(handles: &[GpuBuffer]) -> Vec<DevicePlane<'_>> {
     handles
         .iter()
         .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
         .collect()
 }
 
-fn engine_planes(frame: &[Vec<Handle>]) -> Vec<Vec<DevicePlane<'_>>> {
+fn engine_planes(frame: &[Vec<GpuBuffer>]) -> Vec<Vec<DevicePlane<'_>>> {
     frame.iter().map(|handles| device_planes(handles)).collect()
 }
 
-fn push(group: &mut TunedGroup, frame: &[Vec<Handle>]) -> Result<usize, Error> {
+fn push(group: &mut TunedGroup, frame: &[Vec<GpuBuffer>]) -> Result<usize, Error> {
     let lists = engine_planes(frame);
     let planes: Vec<&[DevicePlane<'_>]> = lists.iter().map(Vec::as_slice).collect();
 
     group.push(&planes)
 }
 
-fn push_context(group: &mut TunedGroup, frame: &[Vec<Handle>]) -> Result<(), Error> {
+fn push_context(group: &mut TunedGroup, frame: &[Vec<GpuBuffer>]) -> Result<(), Error> {
     let lists = engine_planes(frame);
     let planes: Vec<&[DevicePlane<'_>]> = lists.iter().map(Vec::as_slice).collect();
 
     group.push_context(&planes)
 }
 
-fn output_handles(client: &Client, specs: &[EngineSpec]) -> FrameHandles {
+fn output_handles(client: &GpuClient, specs: &[EngineSpec]) -> FrameHandles {
     let pixels = u64::from(WIDTH * HEIGHT);
-    let bytes = geometry().output.plane_bytes(pixels) as usize;
+    let bytes = geometry().output.plane_bytes(pixels);
 
     specs
         .iter()
         .map(|spec| {
             let planes = spec.geometry().chroma.plane_count();
-            (0..planes).map(|_| client.empty(bytes)).collect()
+            (0..planes)
+                .map(|_| client.alloc(bytes).expect("allocate output plane"))
+                .collect()
         })
         .collect()
 }
 
-fn read_frame(client: &Client, frame: &FrameHandles) -> FrameBytes {
+fn read_frame(client: &GpuClient, frame: &FrameHandles) -> FrameBytes {
     frame
         .iter()
         .flatten()
-        .map(|handle| {
-            let read = client.read_one(handle.clone()).expect("the plane reads");
-            read.to_vec()
-        })
+        .map(|handle| client.read::<u8>(handle).expect("the plane reads"))
         .collect()
 }
 
 /// Emits `count` frames from `group` and reads each back.
-fn emit(group: &mut TunedGroup, client: &Client, specs: &[EngineSpec], count: usize) -> Vec<FrameBytes> {
+fn emit(group: &mut TunedGroup, client: &GpuClient, specs: &[EngineSpec], count: usize) -> Vec<FrameBytes> {
     let mut emitted = Vec::with_capacity(count);
 
     for _ in 0..count {
@@ -194,7 +193,7 @@ fn emit(group: &mut TunedGroup, client: &Client, specs: &[EngineSpec], count: us
 }
 
 /// Emits `count` frames from a lone luma `engine` and reads each back.
-fn emit_engine(engine: &mut dyn Engine, client: &Client, count: usize) -> Vec<FrameBytes> {
+fn emit_engine(engine: &mut dyn Engine, client: &GpuClient, count: usize) -> Vec<FrameBytes> {
     let luma_only = spatial();
     let mut emitted = Vec::with_capacity(count);
 
@@ -211,17 +210,12 @@ fn emit_engine(engine: &mut dyn Engine, client: &Client, count: usize) -> Vec<Fr
 }
 
 /// Every frame a lone `spec` engine running its baselines gives for `clip`, tail included.
-fn baseline_output(
-    device: &cubecl::Device,
-    client: &Client,
-    spec: EngineSpec,
-    clip: &[FrameHandles],
-) -> Vec<FrameBytes> {
+fn baseline_output(client: &GpuClient, spec: EngineSpec, clip: &[FrameHandles]) -> Vec<FrameBytes> {
     let off = TuningConfig {
         mode: TuningMode::Off,
         ..TuningConfig::default()
     };
-    let mut baseline = build_engine(device, client, spec, &off).expect("the baseline builds");
+    let mut baseline = build_engine(client, spec, &off).expect("the baseline builds");
     let mut output = Vec::new();
 
     for frame in clip {
@@ -247,7 +241,7 @@ fn assert_frames_match(emitted: &[FrameBytes], expected: &[FrameBytes]) {
     }
 }
 
-fn assert_nothing_to_emit(group: &mut TunedGroup, client: &Client, specs: &[EngineSpec]) {
+fn assert_nothing_to_emit(group: &mut TunedGroup, client: &GpuClient, specs: &[EngineSpec]) {
     let handles = output_handles(client, specs);
     let lists = engine_planes(&handles);
     let planes: Vec<&[DevicePlane<'_>]> = lists.iter().map(Vec::as_slice).collect();
@@ -260,8 +254,7 @@ fn assert_nothing_to_emit(group: &mut TunedGroup, client: &Client, specs: &[Engi
 fn a_complete_store_builds_settled_with_no_buffering() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
@@ -271,10 +264,10 @@ fn a_complete_store_builds_settled_with_no_buffering() {
         mode: SearchMode::Families,
     };
 
-    let report = tune_frames(&device, &client, &specs, &tuning_frames, &config, &request);
+    let report = tune_frames(&client, &specs, &tuning_frames, &config, &request);
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
 
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
     let ready = push(&mut group, &clip[0]).expect("the push succeeds");
 
     assert_eq!(ready, 1);
@@ -285,12 +278,11 @@ fn a_complete_store_builds_settled_with_no_buffering() {
 fn an_empty_store_buffers_until_the_tuning_frame_count() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
 
     for frame in &clip[..frame_count - 1] {
         let ready = push(&mut group, frame).expect("the push succeeds");
@@ -312,12 +304,11 @@ fn an_empty_store_buffers_until_the_tuning_frame_count() {
 fn deterministic_group_output_matches_a_baseline_engine_bit_for_bit() {
     let store = tempfile::tempdir().unwrap();
     let config = deterministic_config(store.path());
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = temporal();
     let frame_count = tuning_frame_count(&specs) + 3;
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
     let mut group_output = Vec::new();
 
     for frame in &clip {
@@ -333,7 +324,7 @@ fn deterministic_group_output_matches_a_baseline_engine_bit_for_bit() {
     let report = group.tune_report().expect("the group tuned");
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
 
-    let expected = baseline_output(&device, &client, specs[0], &clip);
+    let expected = baseline_output(&client, specs[0], &clip);
     assert_eq!(expected.len(), frame_count);
     assert_frames_match(&group_output, &expected);
 }
@@ -342,11 +333,10 @@ fn deterministic_group_output_matches_a_baseline_engine_bit_for_bit() {
 fn finishing_before_the_count_tunes_and_emits_every_frame_once() {
     let store = tempfile::tempdir().unwrap();
     let config = deterministic_config(store.path());
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = temporal();
     let clip = upload_clip(&client, &specs, 3);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
 
     for frame in &clip {
         let ready = push(&mut group, frame).expect("the push succeeds");
@@ -361,7 +351,7 @@ fn finishing_before_the_count_tunes_and_emits_every_frame_once() {
     let emitted = emit(&mut group, &client, &specs, ready);
     assert_nothing_to_emit(&mut group, &client, &specs);
 
-    let expected = baseline_output(&device, &client, specs[0], &clip);
+    let expected = baseline_output(&client, specs[0], &clip);
     assert_eq!(expected.len(), 3);
     assert_frames_match(&emitted, &expected);
 }
@@ -370,12 +360,11 @@ fn finishing_before_the_count_tunes_and_emits_every_frame_once() {
 fn finishing_an_empty_stream_keeps_buffering() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
 
     let tail = group.finish().expect("the group finishes");
 
@@ -398,12 +387,11 @@ fn finishing_an_empty_stream_keeps_buffering() {
 fn reset_while_replaying_restarts_the_stream_cleanly() {
     let store = tempfile::tempdir().unwrap();
     let config = deterministic_config(store.path());
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = temporal();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
     let mut ready = 0;
 
     for frame in &clip {
@@ -427,7 +415,7 @@ fn reset_while_replaying_restarts_the_stream_cleanly() {
     emitted.extend(frames);
     assert_nothing_to_emit(&mut group, &client, &specs);
 
-    let expected = baseline_output(&device, &client, specs[0], &clip);
+    let expected = baseline_output(&client, specs[0], &clip);
     assert_eq!(expected.len(), frame_count);
     assert_frames_match(&emitted, &expected);
 }
@@ -440,12 +428,11 @@ fn context_frames_while_buffering_produce_no_output() {
         mode: TuningMode::Off,
         ..TuningConfig::default()
     };
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = nl4d();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
 
     push(&mut group, &clip[0]).expect("the push succeeds");
     let late_context = push_context(&mut group, &clip[1]);
@@ -471,7 +458,7 @@ fn context_frames_while_buffering_produce_no_output() {
     let emitted = emit(&mut group, &client, &specs, tail);
     group_emitted += emitted.len();
 
-    let mut settled = build_engine(&device, &client, specs[0], &off).expect("the engine builds");
+    let mut settled = build_engine(&client, specs[0], &off).expect("the engine builds");
     let mut settled_emitted = 0;
     for frame in &clip[..2] {
         let planes = device_planes(&frame[0]);
@@ -504,12 +491,11 @@ fn context_frames_while_buffering_produce_no_output() {
 fn reset_while_buffering_starts_over() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
 
     for frame in &clip[..2] {
         let ready = push(&mut group, frame).expect("the push succeeds");
@@ -532,12 +518,11 @@ fn an_unwritable_store_still_streams() {
     let store = dir.path().join("not-a-directory");
     std::fs::write(&store, b"a file").unwrap();
     let config = auto_config(&store, BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut group = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut group = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
     let mut ready = 0;
 
     for frame in &clip {
@@ -557,13 +542,11 @@ fn an_unwritable_store_still_streams() {
 fn a_second_group_reuses_the_first_groups_result() {
     let store = tempfile::tempdir().unwrap();
     let config = auto_config(store.path(), BudgetRequest::Full);
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
     let clip = upload_clip(&client, &specs, frame_count);
-    let mut first =
-        TunedGroup::new(&device, &client, specs.clone(), config.clone()).expect("the group builds");
+    let mut first = TunedGroup::new(&client, specs.clone(), config.clone()).expect("the group builds");
     let mut ready = 0;
 
     for frame in &clip {
@@ -575,7 +558,7 @@ fn a_second_group_reuses_the_first_groups_result() {
     let report = first.tune_report().expect("the first group tuned");
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
 
-    let mut second = TunedGroup::new(&device, &client, specs.clone(), config).expect("the group builds");
+    let mut second = TunedGroup::new(&client, specs.clone(), config).expect("the group builds");
     let ready = push(&mut second, &clip[0]).expect("the push succeeds");
 
     assert_eq!(ready, 1);
@@ -603,19 +586,19 @@ fn yuv_spec() -> EngineSpec {
     }
 }
 
-fn upload_yuv_frame(client: &Client, frame: u32) -> Vec<Handle> {
+fn upload_yuv_frame(client: &GpuClient, frame: u32) -> Vec<GpuBuffer> {
     let bytes = plane_bytes(frame);
 
     YUV_DIMS
         .iter()
         .map(|(width, height)| {
             let pixels = (width * height) as usize;
-            client.create_from_slice(&bytes[..pixels])
+            client.upload(&bytes[..pixels]).expect("upload plane")
         })
         .collect()
 }
 
-fn yuv_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+fn yuv_planes(handles: &[GpuBuffer]) -> Vec<DevicePlane<'_>> {
     handles
         .iter()
         .zip(YUV_DIMS)
@@ -623,20 +606,20 @@ fn yuv_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
         .collect()
 }
 
-fn yuv_output_handles(client: &Client) -> Vec<Handle> {
+fn yuv_output_handles(client: &GpuClient) -> Vec<GpuBuffer> {
     YUV_DIMS
         .iter()
         .map(|(width, height)| {
             let pixels = u64::from(width * height);
-            let bytes = SampleFormat::U8.plane_bytes(pixels) as usize;
-            client.empty(bytes)
+            let bytes = SampleFormat::U8.plane_bytes(pixels);
+            client.alloc(bytes).expect("allocate output plane")
         })
         .collect()
 }
 
 /// Emits `count` frames through `emit` into fresh 4:2:0 planes and reads each back.
 fn emit_yuv(
-    client: &Client,
+    client: &GpuClient,
     count: usize,
     mut emit: impl FnMut(&[DevicePlane<'_>]) -> Result<(), Error>,
 ) -> Vec<FrameBytes> {
@@ -663,16 +646,15 @@ fn a_tuned_yuv_group_matches_a_baseline_engine_on_every_plane() {
         mode: TuningMode::Off,
         ..TuningConfig::default()
     };
-    let device = crate::testing::test_device();
-    let client = device.client();
+    let client = crate::testing::test_gpu_client();
     let spec = yuv_spec();
     let specs = vec![spec];
     let frame_count = tuning_frame_count(&specs) + 2;
-    let clip: Vec<Vec<Handle>> = (0..frame_count as u32)
+    let clip: Vec<Vec<GpuBuffer>> = (0..frame_count as u32)
         .map(|frame| upload_yuv_frame(&client, frame))
         .collect();
-    let mut group = TunedGroup::new(&device, &client, specs, config).expect("the group builds");
-    let mut baseline = build_engine(&device, &client, spec, &off).expect("the baseline builds");
+    let mut group = TunedGroup::new(&client, specs, config).expect("the group builds");
+    let mut baseline = build_engine(&client, spec, &off).expect("the baseline builds");
     let mut group_output = Vec::new();
     let mut baseline_output = Vec::new();
 

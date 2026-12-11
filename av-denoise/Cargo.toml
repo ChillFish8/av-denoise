@@ -9,11 +9,10 @@ repository.workspace = true
 readme = "README.md"
 description = "Fast, best in class video denoising for all providing NLMeans, NLMeans-HQ and NL4D algorithms."
 categories = ["multimedia::video"]
-keywords = ["cubecl", "denoise", "gpu"]
+keywords = ["denoise", "gpu", "vulkan", "metal"]
 exclude = [
     "scripts/",
     ".idea/",
-    "cubecl.toml",
     ".github/",
     "Justfile"
 ]
@@ -32,7 +31,6 @@ required-features = ["binary"]
 av-denoise-core.workspace = true
 anyhow.workspace = true
 bon = "3"
-cubecl.workspace = true
 etcetera = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,9 +38,6 @@ thiserror.workspace = true
 tracing.workspace = true
 strum.workspace = true
 strum_macros.workspace = true
-
-# Own-device placement and the CUDA adapter listing.
-wgpu = { version = "30", optional = true }
 
 # Scene detection and y4m pipe decoding
 av-scenechange = { version = "0.23", optional = true }
@@ -71,14 +66,10 @@ arrow-schema.workspace = true
 clap = { version = "4", features = ["derive"] }
 parquet.workspace = true
 tempfile = "3"
-cubecl-environment = { workspace = true }
-wgpu = "30"
 
 [features]
-vulkan = ["av-denoise-core/vulkan", "cubecl/vulkan", "dep:wgpu"]
-metal = ["av-denoise-core/metal", "cubecl/metal"]
-cuda = ["av-denoise-core/cuda", "cubecl/cuda"]
-rocm = ["av-denoise-core/rocm", "cubecl/hip"]
+vulkan = ["av-denoise-core/vulkan"]
+metal = ["av-denoise-core/metal"]
 # Reading and writing `.avds` grain data files.
 avds = ["av-denoise-core/avds"]
 binary = [

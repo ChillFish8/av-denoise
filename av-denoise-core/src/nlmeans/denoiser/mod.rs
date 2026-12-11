@@ -24,7 +24,7 @@ use super::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
 use super::prefilter::PrefilterMode;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::DeviceTimer;
-use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
+use crate::engine::{CubePlane, IngestTarget, SampleFormat, ingest};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
 use crate::motion::{MotionCtx, RingRole};
@@ -367,7 +367,7 @@ impl NlmDenoiser {
     /// ring.
     pub(crate) fn push_planes(
         &mut self,
-        planes: &[DevicePlane<'_>],
+        planes: &[CubePlane<'_>],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
         self.device_timer.begin_frame();

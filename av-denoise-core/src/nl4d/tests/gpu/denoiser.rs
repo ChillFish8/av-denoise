@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::engine::{DevicePlane, PassEngine, PassGeometry, SampleFormat};
+use crate::engine::{CubePassEngine, CubePlane, PassGeometry, SampleFormat};
 use crate::gpu::parity::{cubecl_client, read_cubecl};
 use crate::gpu::{Device, GpuBuffer, GpuClient, OpenOptions};
 use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
@@ -153,25 +153,25 @@ fn run_cubecl_nl4d(
 
     for frame in context_frames {
         let handles = upload_cubecl_planes(client, frame);
-        let planes: Vec<DevicePlane<'_>> = handles
+        let planes: Vec<CubePlane<'_>> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+            .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
             .collect();
         engine.push_context(&planes).expect("cubecl push_context");
     }
 
     for frame in frames {
         let handles = upload_cubecl_planes(client, frame);
-        let planes: Vec<DevicePlane<'_>> = handles
+        let planes: Vec<CubePlane<'_>> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+            .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
             .collect();
         let ready = engine.push(&planes).expect("cubecl push");
         for _ in 0..ready {
             let out_handles: Vec<_> = (0..plane_count).map(|_| client.empty(plane_bytes)).collect();
-            let out_planes: Vec<DevicePlane<'_>> = out_handles
+            let out_planes: Vec<CubePlane<'_>> = out_handles
                 .iter()
-                .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+                .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
                 .collect();
             engine.emit_into(&out_planes).expect("cubecl emit");
             let read: Vec<Vec<f32>> = out_handles
@@ -185,9 +185,9 @@ fn run_cubecl_nl4d(
     let tail = engine.finish().expect("cubecl finish");
     for _ in 0..tail {
         let out_handles: Vec<_> = (0..plane_count).map(|_| client.empty(plane_bytes)).collect();
-        let out_planes: Vec<DevicePlane<'_>> = out_handles
+        let out_planes: Vec<CubePlane<'_>> = out_handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, geometry.width, geometry.height))
+            .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
             .collect();
         engine.emit_into(&out_planes).expect("cubecl tail emit");
         let read: Vec<Vec<f32>> = out_handles
@@ -566,27 +566,27 @@ fn nl4d_luma_chroma_shared_motion_parity() {
 
     for (y_frame, uv_frame) in luma_frames.iter().zip(&chroma_frames) {
         let cy_h = upload_cubecl_planes(&cube, y_frame);
-        let cy_p = [DevicePlane::new(&cy_h[0], luma_width, luma_height)];
+        let cy_p = [CubePlane::new(&cy_h[0], luma_width, luma_height)];
         let cy_ready = cube_y.push(&cy_p).expect("cubecl y push");
         for _ in 0..cy_ready {
             let out = cube.empty(y_bytes);
-            let out_p = [DevicePlane::new(&out, luma_width, luma_height)];
+            let out_p = [CubePlane::new(&out, luma_width, luma_height)];
             cube_y.emit_into(&out_p).expect("cubecl y emit");
             exp_y.push(vec![read_cubecl(&cube, out)]);
         }
 
         let cuv_h = upload_cubecl_planes(&cube, uv_frame);
         let cuv_p = [
-            DevicePlane::new(&cuv_h[0], chroma_width, chroma_height),
-            DevicePlane::new(&cuv_h[1], chroma_width, chroma_height),
+            CubePlane::new(&cuv_h[0], chroma_width, chroma_height),
+            CubePlane::new(&cuv_h[1], chroma_width, chroma_height),
         ];
         let cuv_ready = cube_uv.push(&cuv_p).expect("cubecl uv push");
         for _ in 0..cuv_ready {
             let out_u = cube.empty(uv_bytes);
             let out_v = cube.empty(uv_bytes);
             let out_p = [
-                DevicePlane::new(&out_u, chroma_width, chroma_height),
-                DevicePlane::new(&out_v, chroma_width, chroma_height),
+                CubePlane::new(&out_u, chroma_width, chroma_height),
+                CubePlane::new(&out_v, chroma_width, chroma_height),
             ];
             cube_uv.emit_into(&out_p).expect("cubecl uv emit");
             exp_uv.push(vec![read_cubecl(&cube, out_u), read_cubecl(&cube, out_v)]);
@@ -617,15 +617,15 @@ fn nl4d_luma_chroma_shared_motion_parity() {
     assert_eq!(cy_tail, cuv_tail);
     for _ in 0..cy_tail {
         let out = cube.empty(y_bytes);
-        let out_p = [DevicePlane::new(&out, luma_width, luma_height)];
+        let out_p = [CubePlane::new(&out, luma_width, luma_height)];
         cube_y.emit_into(&out_p).expect("cubecl y tail emit");
         exp_y.push(vec![read_cubecl(&cube, out)]);
 
         let out_u = cube.empty(uv_bytes);
         let out_v = cube.empty(uv_bytes);
         let out_p = [
-            DevicePlane::new(&out_u, chroma_width, chroma_height),
-            DevicePlane::new(&out_v, chroma_width, chroma_height),
+            CubePlane::new(&out_u, chroma_width, chroma_height),
+            CubePlane::new(&out_v, chroma_width, chroma_height),
         ];
         cube_uv.emit_into(&out_p).expect("cubecl uv tail emit");
         exp_uv.push(vec![read_cubecl(&cube, out_u), read_cubecl(&cube, out_v)]);

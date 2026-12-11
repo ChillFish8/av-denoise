@@ -8,12 +8,12 @@ use super::grain::GrainChunk;
 use super::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::collab::PATCH_SIZE;
 use crate::engine::{
-    DevicePlane,
+    CubeFramePass,
+    CubePassEngine,
+    CubePlane,
     EdgePadding,
     EgressSource,
     EngineTiming,
-    FramePass,
-    PassEngine,
     PassGeometry,
     WindowSpan,
     egress,
@@ -197,7 +197,7 @@ impl Nl4d {
         Ok(())
     }
 
-    fn write_out(&self, frame: &Handle, planes: &[DevicePlane<'_>]) {
+    fn write_out(&self, frame: &Handle, planes: &[CubePlane<'_>]) {
         let channels = self.geometry.channels;
         // The constructor bounds the ring to `u32` elements, so one plane always fits.
         let pixels = self.geometry.pixels() as u32;
@@ -265,11 +265,11 @@ impl Nl4d {
     }
 }
 
-impl PassEngine for Nl4d {
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+impl CubePassEngine for Nl4d {
+    fn push(&mut self, planes: &[CubePlane<'_>]) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
 
         let pushed = self.inner.push_planes(planes, self.geometry.input);
         self.guard(pushed)?;
@@ -287,10 +287,10 @@ impl PassEngine for Nl4d {
         Ok(self.pending.len())
     }
 
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    fn push_context(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
         self.check_no_push_yet()?;
 
         if self.pushes == 0 {
@@ -305,9 +305,9 @@ impl PassEngine for Nl4d {
         Ok(())
     }
 
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    fn emit_into(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.output)?;
+        self.geometry.check_cube_planes(planes, self.geometry.output)?;
 
         if self.pending.is_empty() && self.tail_remaining > 0 {
             let queued = self.queue_tail_regions();
@@ -393,7 +393,7 @@ impl PassEngine for Nl4d {
     }
 }
 
-impl FramePass for Nl4d {
+impl CubeFramePass for Nl4d {
     fn next_frame(&self) -> u32 {
         self.inner.front.stream_frames()
     }

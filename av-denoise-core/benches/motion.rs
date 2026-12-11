@@ -19,6 +19,7 @@ use av_denoise_core::bench_api::motion_pass::{
 };
 use av_denoise_core::bench_api::{
     ChannelMode,
+    CubePlane,
     Device,
     HostIo,
     NlmDenoiser,
@@ -26,7 +27,7 @@ use av_denoise_core::bench_api::{
     start_read,
     wait_read,
 };
-use av_denoise_core::{DevicePlane, HqParams, PrefilterMode, SampleFormat, testing};
+use av_denoise_core::{HqParams, PrefilterMode, SampleFormat, testing};
 use clap::Parser;
 use cubecl::prelude::*;
 use kernels::mc_block_match_coarse::BlockMatchCoarseBench;
@@ -257,7 +258,7 @@ fn bench_pair_model_producer(client: &Client, backend: &str) -> BenchResult {
         ITERS_PIPELINE,
         || {
             let handle = &handles[frame as usize % handles.len()];
-            let plane = DevicePlane::new(handle, WIDTH, HEIGHT);
+            let plane = CubePlane::new(handle, WIDTH, HEIGHT);
             producer.push(&plane, frame).unwrap();
             frame += 1;
         },

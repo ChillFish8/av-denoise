@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+)]
+
 use std::fmt::Debug;
 use std::ops::Range;
 
@@ -7,13 +12,12 @@ use cubecl::server::Handle;
 use super::passthrough::PassthroughRing;
 use super::{
     ChromaLayout,
-    DevicePlane,
-    Engine,
+    CubeFramePass,
+    CubePlane,
+    CubePlaneSource,
     EngineTiming,
-    FramePass,
     Geometry,
     PassTimings,
-    PlaneSource,
     WindowSpan,
 };
 use crate::error::Error;
@@ -51,16 +55,16 @@ impl PlaneGroup {
     }
 }
 
-/// A frame's planes uploaded from a [PlaneSource] one group at a time, as the passes ask for them.
+/// A frame's planes uploaded from a [CubePlaneSource] one group at a time, as the passes ask for them.
 struct StagedFrame<'s> {
-    source: &'s mut dyn PlaneSource,
+    source: &'s mut dyn CubePlaneSource,
     geometry: Geometry,
     luma: Option<Vec<Handle>>,
     chroma: Option<Vec<Handle>>,
 }
 
 impl<'s> StagedFrame<'s> {
-    fn new(source: &'s mut dyn PlaneSource, geometry: Geometry) -> Self {
+    fn new(source: &'s mut dyn CubePlaneSource, geometry: Geometry) -> Self {
         Self {
             source,
             geometry,
@@ -84,9 +88,10 @@ impl<'s> StagedFrame<'s> {
                 return Err(Error::PlaneMismatch(message));
             }
 
-            let planes = self.geometry.device_planes(indices.start, &uploaded);
+            let planes = self.geometry.cube_planes(indices.start, &uploaded);
             let input = self.geometry.input;
-            self.geometry.check_plane_sizes(&planes, indices.start, input)?;
+            self.geometry
+                .check_cube_plane_sizes(&planes, indices.start, input)?;
 
             *slot = Some(uploaded);
         }
@@ -110,8 +115,8 @@ impl<'s> StagedFrame<'s> {
 pub(crate) struct PlanarEngine {
     geometry: Geometry,
     /// The pass that cleans luma, or the guide pass of a chroma only run.
-    luma: Option<Box<dyn FramePass>>,
-    chroma: Option<Box<dyn FramePass>>,
+    luma: Option<Box<dyn CubeFramePass>>,
+    chroma: Option<Box<dyn CubeFramePass>>,
     producer: Option<PairModelProducer>,
     /// Emptied only by [Engine::reset], since the luma pass restarts its stream before the chroma
     /// pass runs its last pass of the old one.
@@ -138,8 +143,8 @@ impl PlanarEngine {
     pub(crate) fn new(
         client: &Client,
         geometry: Geometry,
-        luma: Option<Box<dyn FramePass>>,
-        chroma: Option<Box<dyn FramePass>>,
+        luma: Option<Box<dyn CubeFramePass>>,
+        chroma: Option<Box<dyn CubeFramePass>>,
         producer: Option<PairModelProducer>,
         luma_motion: Option<LumaMotionRing>,
         colour: Option<ColourBlocks>,
@@ -193,7 +198,7 @@ impl PlanarEngine {
 
     /// Measures stream frame `frame`'s block means from its `planes`, when the passes pool colour
     /// cells.
-    fn measure_colour(&self, planes: &[DevicePlane<'_>], frame: u32) {
+    fn measure_colour(&self, planes: &[CubePlane<'_>], frame: u32) {
         let Some(colour) = self.colour.as_ref() else {
             return;
         };
@@ -212,7 +217,7 @@ impl PlanarEngine {
         let chroma = staged.handles(PlaneGroup::Chroma)?;
         handles.extend_from_slice(chroma);
 
-        let planes = self.geometry.device_planes(0, &handles);
+        let planes = self.geometry.cube_planes(0, &handles);
         self.measure_colour(&planes, frame);
 
         Ok(())
@@ -263,7 +268,7 @@ impl PlanarEngine {
     /// Fits stream frame `frame`'s camera model from its luma plane, when the engine fits models.
     ///
     /// A failure poisons the engine, since the ring may hold a partly written model.
-    fn fit_pair_model(&mut self, luma: &DevicePlane<'_>, frame: u32) -> Result<(), Error> {
+    fn fit_pair_model(&mut self, luma: &CubePlane<'_>, frame: u32) -> Result<(), Error> {
         let Some(producer) = self.producer.as_mut() else {
             return Ok(());
         };
@@ -278,7 +283,7 @@ impl PlanarEngine {
     }
 
     /// The first present pass, luma before chroma.
-    fn lead(&self) -> &dyn FramePass {
+    fn lead(&self) -> &dyn CubeFramePass {
         let luma = self.luma.as_deref();
         let chroma = self.chroma.as_deref();
         let pass = luma.or(chroma);
@@ -301,7 +306,7 @@ impl PlanarEngine {
     }
 
     /// The planes of the group no pass cleans.
-    fn uncleaned<'p, 'a>(&self, planes: &'p [DevicePlane<'a>]) -> &'p [DevicePlane<'a>] {
+    fn uncleaned<'p, 'a>(&self, planes: &'p [CubePlane<'a>]) -> &'p [CubePlane<'a>] {
         let group = self.uncleaned_group();
         let indices = group.indices(self.geometry.chroma);
         &planes[indices]
@@ -334,7 +339,7 @@ impl PlanarEngine {
     fn forward<T, F>(&mut self, mut call: F) -> Result<T, Error>
     where
         T: PartialEq + Debug,
-        F: FnMut(&mut dyn FramePass, PlaneGroup) -> Result<T, Error>,
+        F: FnMut(&mut dyn CubeFramePass, PlaneGroup) -> Result<T, Error>,
     {
         let passes = [
             (self.luma.as_deref_mut(), PlaneGroup::Luma),
@@ -381,10 +386,10 @@ impl PlanarEngine {
     }
 
     /// Runs `call` on each pass with its own slice of `planes`.
-    fn forward_planes<T, F>(&mut self, planes: &[DevicePlane<'_>], mut call: F) -> Result<T, Error>
+    fn forward_planes<T, F>(&mut self, planes: &[CubePlane<'_>], mut call: F) -> Result<T, Error>
     where
         T: PartialEq + Debug,
-        F: FnMut(&mut dyn FramePass, &[DevicePlane<'_>]) -> Result<T, Error>,
+        F: FnMut(&mut dyn CubeFramePass, &[CubePlane<'_>]) -> Result<T, Error>,
     {
         let layout = self.geometry.chroma;
 
@@ -395,7 +400,7 @@ impl PlanarEngine {
     }
 
     /// Copies the uncleaned planes of stream frame `frame` into the ring.
-    fn store_uncleaned(&self, frame: u32, planes: &[DevicePlane<'_>]) {
+    fn store_uncleaned(&self, frame: u32, planes: &[CubePlane<'_>]) {
         let Some(ring) = self.passthrough.as_ref() else {
             return;
         };
@@ -413,17 +418,17 @@ impl PlanarEngine {
         let group = self.uncleaned_group();
         let first = group.indices(self.geometry.chroma).start;
         let handles = staged.handles(group)?;
-        let planes = self.geometry.device_planes(first, handles);
+        let planes = self.geometry.cube_planes(first, handles);
         ring.store(frame, &planes);
 
         Ok(())
     }
 }
 
-impl Engine for PlanarEngine {
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+impl PlanarEngine {
+    pub(crate) fn push(&mut self, planes: &[CubePlane<'_>]) -> Result<usize, Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
         self.start_stream();
 
         let frame = self.lead().next_frame();
@@ -436,7 +441,7 @@ impl Engine for PlanarEngine {
         Ok(ready)
     }
 
-    fn push_from(&mut self, source: &mut dyn PlaneSource) -> Result<usize, Error> {
+    pub(crate) fn push_from(&mut self, source: &mut dyn CubePlaneSource) -> Result<usize, Error> {
         self.check_usable()?;
         self.start_stream();
 
@@ -445,7 +450,7 @@ impl Engine for PlanarEngine {
         let mut staged = StagedFrame::new(source, geometry);
         if self.producer.is_some() {
             let handles = staged.handles(PlaneGroup::Luma)?;
-            let planes = geometry.device_planes(0, handles);
+            let planes = geometry.cube_planes(0, handles);
             self.fit_pair_model(&planes[0], frame)?;
         }
 
@@ -454,7 +459,7 @@ impl Engine for PlanarEngine {
         let ready = self.forward(|pass, group| {
             let first = group.indices(geometry.chroma).start;
             let handles = staged.handles(group)?;
-            let planes = geometry.device_planes(first, handles);
+            let planes = geometry.cube_planes(first, handles);
             pass.push(&planes)
         })?;
 
@@ -466,9 +471,9 @@ impl Engine for PlanarEngine {
         Ok(ready)
     }
 
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn push_context(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        self.geometry.check_cube_planes(planes, self.geometry.input)?;
         self.start_stream();
 
         let frame = self.lead().next_frame();
@@ -481,9 +486,9 @@ impl Engine for PlanarEngine {
         Ok(())
     }
 
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn emit_into(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.output)?;
+        self.geometry.check_cube_planes(planes, self.geometry.output)?;
 
         self.forward_planes(planes, |pass, pass_planes| pass.emit_into(pass_planes))?;
 
@@ -507,14 +512,14 @@ impl Engine for PlanarEngine {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<usize, Error> {
+    pub(crate) fn finish(&mut self) -> Result<usize, Error> {
         self.check_usable()?;
         self.stream_started = false;
 
         self.forward(|pass, _| pass.finish())
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         let passes = [self.luma.as_deref_mut(), self.chroma.as_deref_mut()];
         for pass in passes.into_iter().flatten() {
             pass.reset();
@@ -536,15 +541,16 @@ impl Engine for PlanarEngine {
         self.poisoned = false;
     }
 
-    fn window_span(&self) -> WindowSpan {
+    pub(crate) fn window_span(&self) -> WindowSpan {
         self.lead().window_span()
     }
 
-    fn max_held_frames(&self) -> usize {
+    #[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
+    pub(crate) fn max_held_frames(&self) -> usize {
         self.lead().max_held_frames()
     }
 
-    fn drain_grain_chunks(&mut self) -> Result<GrainChunks, Error> {
+    pub(crate) fn drain_grain_chunks(&mut self) -> Result<GrainChunks, Error> {
         self.check_usable()?;
 
         let mut drained = GrainChunks::default();
@@ -561,7 +567,8 @@ impl Engine for PlanarEngine {
         Ok(drained)
     }
 
-    fn timing(&mut self) -> PassTimings {
+    #[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
+    pub(crate) fn timing(&mut self) -> PassTimings {
         let cleans_luma = self.cleans_luma();
         let luma = self.luma.as_deref_mut().map(|pass| pass.timing());
         let chroma = self.chroma.as_deref_mut().map(|pass| pass.timing());
@@ -579,7 +586,8 @@ impl Engine for PlanarEngine {
         PassTimings { luma: None, chroma }
     }
 
-    fn sample_device_time(&mut self, every: u32) {
+    #[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
+    pub(crate) fn sample_device_time(&mut self, every: u32) {
         let passes = [self.luma.as_deref_mut(), self.chroma.as_deref_mut()];
         for pass in passes.into_iter().flatten() {
             pass.sample_device_time(every);

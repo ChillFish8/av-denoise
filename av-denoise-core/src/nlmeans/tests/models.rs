@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::helpers::{correlated_noisy_frame, noisy_field_over};
-use crate::engine::{DevicePlane, SampleFormat};
+use crate::engine::{CubePlane, SampleFormat};
 use crate::motion::{PairModelProducer, SharedMotion};
 use crate::tune::tests::fixtures::upload;
 
@@ -48,7 +48,7 @@ impl ModelFitter {
     /// Fits the model of the pair ending at the next stream frame, whose luma plane is `luma`.
     pub(crate) fn fit(&mut self, luma: &[f32]) {
         let handle = upload(&self.client, luma);
-        let plane = DevicePlane::new(&handle, self.width, self.height);
+        let plane = CubePlane::new(&handle, self.width, self.height);
         let frame = self.next_frame;
 
         self.producer.push(&plane, frame).expect("the pair model fits");

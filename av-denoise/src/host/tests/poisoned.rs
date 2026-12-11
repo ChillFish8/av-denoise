@@ -1,63 +1,35 @@
-use av_denoise_core::testing::test_client;
-use cubecl::CompilationError;
-use cubecl::prelude::*;
-use cubecl::server::{LaunchError, ServerError};
+use av_denoise_core::{ChromaLayout, DenoisingMode};
 
-#[cube(launch_unchecked)]
-fn failing_expansion(output: &mut [f32]) {
-    if comptime!(true) {
-        panic!("expansion fails on purpose");
-    }
-
-    output[0] = 1.0;
-}
-
-#[cube(launch_unchecked)]
-fn copy_first(input: &[f32], output: &mut [f32]) {
-    output[0] = input[0];
-}
+use crate::host::{ChannelIntent, DenoiserError, DenoiserOptions, HostDenoiser};
 
 #[test]
-fn a_failed_kernel_poisons_what_reads_it() {
-    let client = test_client();
-    let intermediate = client.empty(size_of::<f32>());
-    let output = client.empty(size_of::<f32>());
+fn a_poisoned_denoiser_refuses_work_until_reset() {
+    let accelerators = [crate::testing::test_accelerator()];
+    let device = crate::testing::test_device();
+    let options = DenoiserOptions::builder()
+        .intent(ChannelIntent::Luma)
+        .chroma(ChromaLayout::Gray)
+        .mode(DenoisingMode::Spacial)
+        .build();
+    let mut denoiser =
+        HostDenoiser::create(&accelerators, &device, 32, 32, options).expect("denoiser builds");
+    let frame = vec![128u8; 32 * 32];
 
-    // SAFETY: every buffer holds one `f32`, which is all the kernels touch.
-    unsafe {
-        failing_expansion::launch_unchecked(
-            &client,
-            CubeCount::new_single(),
-            CubeDim::new_1d(1),
-            BufferArg::from_raw_parts(intermediate.clone(), 1),
-        );
-        copy_first::launch_unchecked(
-            &client,
-            CubeCount::new_single(),
-            CubeDim::new_1d(1),
-            BufferArg::from_raw_parts(intermediate, 1),
-            BufferArg::from_raw_parts(output.clone(), 1),
-        );
-    }
+    denoiser.poison_for_test();
 
-    let read = client.read_one(output);
-    let error = read.expect_err("readback of a dependent buffer succeeded");
-    let ServerError::Several { errors, .. } = error else {
-        panic!("expected a Several error, got {error:?}");
-    };
-    assert_eq!(errors.len(), 1, "expected one failure, got {errors:?}");
+    let pushed = denoiser.push(&[&frame]);
+    assert!(matches!(pushed, Err(DenoiserError::Poisoned)));
 
-    let first = errors.into_iter().next().expect("one failure");
-    let ServerError::Unwritten { root, chain, .. } = first else {
-        panic!("expected an Unwritten error, got {first:?}");
-    };
+    let received = denoiser.recv();
+    assert!(matches!(received, Err(DenoiserError::Poisoned)));
 
-    let from_expansion = matches!(
-        *root,
-        ServerError::Launch(LaunchError::CompilationError(
-            CompilationError::ExpansionPanicked { .. }
-        ))
-    );
-    assert!(from_expansion, "the root was not the expansion panic: {root:?}");
-    assert!(!chain.is_empty(), "the skip chain is empty");
+    denoiser.reset_stream();
+
+    denoiser.push(&[&frame]).expect("push succeeds after reset");
+    let output = denoiser
+        .recv()
+        .expect("recv succeeds after reset")
+        .expect("spatial frame is ready");
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].len(), 32 * 32);
 }

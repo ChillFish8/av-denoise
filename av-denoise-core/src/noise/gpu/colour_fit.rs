@@ -127,37 +127,16 @@ impl GpuColourFit {
     }
 
     /// Each plane's log gain table, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the CubeCL noise path reads the fit, so only the tests run it"
-        )
-    )]
     pub fn gains(&self) -> &GpuBuffer {
         &self.gains
     }
 
     /// Each plane's log grain table, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the CubeCL noise path reads the fit, so only the tests run it"
-        )
-    )]
     pub fn table(&self) -> &GpuBuffer {
         &self.table
     }
 
     /// Each plane's fit header, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the CubeCL noise path reads the fit, so only the tests run it"
-        )
-    )]
     pub fn fit_planes(&self) -> &GpuBuffer {
         &self.fit_planes
     }

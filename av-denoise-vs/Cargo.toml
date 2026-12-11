@@ -19,6 +19,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [features]
 vulkan = ["av-denoise/vulkan"]
 metal = ["av-denoise/metal"]
-cuda = ["av-denoise/cuda"]
-rocm = ["av-denoise/rocm"]
 default = ["vulkan"]

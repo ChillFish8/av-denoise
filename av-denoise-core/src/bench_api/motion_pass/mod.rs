@@ -18,7 +18,7 @@ pub use self::search::{
     PassSearchLevel,
 };
 use crate::engine::align::StorageAlign;
-use crate::engine::{DevicePlane, SampleFormat};
+use crate::engine::{CubePlane, SampleFormat};
 use crate::motion::PairModelProducer;
 use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
@@ -697,7 +697,7 @@ pub fn pass_fields(
             let samples = &frames[next_frame as usize];
             let bytes = f32::as_bytes(samples);
             let plane = client.create_from_slice(bytes);
-            let luma = DevicePlane::new(&plane, width, height);
+            let luma = CubePlane::new(&plane, width, height);
             producer.push(&luma, next_frame as u32)?;
             pass.add_frame(client, next_frame, &plane);
             next_frame += 1;

@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::scene::cells::clip_limits;
@@ -61,7 +61,7 @@ fn limits_after_first_push(spec: EngineSpec) -> (f32, f32) {
     let samples = vec![512u16; (WIDTH * HEIGHT) as usize];
     let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
     let handle = client.create_from_slice(&bytes);
-    let planes = [DevicePlane::new(&handle, WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handle, WIDTH, HEIGHT)];
     engine.push(&planes).expect("push");
 
     engine

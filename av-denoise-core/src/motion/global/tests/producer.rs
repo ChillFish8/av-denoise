@@ -1,16 +1,8 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use crate::engine::{
-    ChromaLayout,
-    ChromaSiting,
-    DevicePlane,
-    Engine,
-    EngineSpec,
-    Geometry,
-    PassSpec,
-    SampleFormat,
-};
+use crate::engine::planar::PlanarEngine;
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, PassSpec, SampleFormat};
 use crate::motion::global::producer::{REFIT_LEVELS, SEARCH_RADIUS};
 use crate::motion::global::{MODEL_WORDS, ModelRing, PairModelProducer};
 use crate::nl4d::Nl4dOptions;
@@ -215,7 +207,7 @@ impl ProducerBackend for CubeclProducers {
         frame: u32,
     ) -> Result<(), anyhow::Error> {
         let handle = upload(&self.client, samples);
-        let plane = DevicePlane::new(&handle, WIDTH, HEIGHT);
+        let plane = CubePlane::new(&handle, WIDTH, HEIGHT);
 
         producer.push(&plane, frame)
     }
@@ -822,7 +814,7 @@ fn default_kernels(_pass: &PassSpec) -> EngineKernels {
     EngineKernels::default()
 }
 
-fn models_of(client: &Client, spec: &EngineSpec) -> (Box<dyn Engine>, Option<ModelRing>) {
+fn models_of(client: &Client, spec: &EngineSpec) -> (PlanarEngine, Option<ModelRing>) {
     let built = spec.build_with_models(client, default_kernels);
 
     built.expect("the spec builds")
@@ -840,20 +832,20 @@ fn frame_planes(client: &Client, camera: Similarity) -> Vec<Handle> {
     vec![luma_handle, u_handle, v_handle]
 }
 
-fn as_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+fn as_planes(handles: &[Handle]) -> Vec<CubePlane<'_>> {
     let dims = [(WIDTH, HEIGHT), (WIDTH / 2, HEIGHT / 2), (WIDTH / 2, HEIGHT / 2)];
 
     handles
         .iter()
         .zip(dims)
-        .map(|(handle, (width, height))| DevicePlane::new(handle, width, height))
+        .map(|(handle, (width, height))| CubePlane::new(handle, width, height))
         .collect()
 }
 
 /// Pushes a 4 px pan through `engine`, priming with `context` frames, and emits what it reports.
-fn drive_pan(client: &Client, engine: &mut Box<dyn Engine>, context: u32, frames: u32) {
+fn drive_pan(client: &Client, engine: &mut PlanarEngine, context: u32, frames: u32) {
     let geometry = f32_geometry(WIDTH, HEIGHT);
-    let output = geometry.empty_planes(client, SampleFormat::F32);
+    let output = geometry.empty_cube_planes(client, SampleFormat::F32);
     let output_planes = as_planes(&output);
 
     for frame in 0..frames {

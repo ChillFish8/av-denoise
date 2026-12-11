@@ -1,7 +1,12 @@
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+)]
+
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::{DevicePlane, copy_words_into};
+use super::{CubePlane, copy_words_into};
 
 /// The source planes of recent frames, kept on the device for a plane group no pass cleans.
 ///
@@ -40,7 +45,7 @@ impl PassthroughRing {
     }
 
     /// Queues a copy of `planes` into the slot of stream frame `frame`.
-    pub(crate) fn store(&self, frame: u32, planes: &[DevicePlane<'_>]) {
+    pub(crate) fn store(&self, frame: u32, planes: &[CubePlane<'_>]) {
         let slot = self.slot(frame);
 
         for (plane, stored) in planes.iter().zip(slot) {
@@ -49,7 +54,7 @@ impl PassthroughRing {
     }
 
     /// Queues a copy of stream frame `frame` into `planes`.
-    pub(crate) fn load(&self, frame: u32, planes: &[DevicePlane<'_>]) {
+    pub(crate) fn load(&self, frame: u32, planes: &[CubePlane<'_>]) {
         let slot = self.slot(frame);
 
         for (stored, plane) in slot.iter().zip(planes) {

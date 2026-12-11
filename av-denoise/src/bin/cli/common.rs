@@ -95,7 +95,7 @@ pub struct CommonArgs {
     #[arg(long)]
     pub timing_report: bool,
 
-    /// Runs every worker on one shared wgpu device instead of one each.
+    /// Runs every worker on one shared GPU device instead of one each.
     ///
     /// Only matters on Vulkan with two or more workers, where separate
     /// devices stop the workers waiting on each other's queued work.

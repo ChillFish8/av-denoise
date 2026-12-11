@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use wgpu::{Adapter, Backends, Instance, InstanceDescriptor};
+use av_denoise_core::{Device, GpuClient};
 
 pub type Entries = BTreeMap<(String, String), String>;
 
@@ -30,17 +30,14 @@ pub fn path() -> PathBuf {
     PathBuf::from(manifest_dir).join("tests/fixtures/parity.txt")
 }
 
-/// Names and drivers of every Vulkan adapter, sorted and joined with `; `.
+/// Name, vendor, device, and driver version of the default GPU.
 pub fn adapter_fingerprint() -> String {
-    let mut descriptor = InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = Backends::VULKAN;
-    let instance = Instance::new(descriptor);
-    let enumeration = instance.enumerate_adapters(Backends::VULKAN);
-    let adapters = cubecl::future::block_on(enumeration);
-
-    let mut described: Vec<String> = adapters.iter().map(describe).collect();
-    described.sort();
-    described.join("; ")
+    let client = GpuClient::open(Device::Default).expect("open default GPU");
+    let properties = client.properties();
+    format!(
+        "{}|{:04x}:{:04x}|{}",
+        properties.name, properties.vendor_id, properties.device_id, properties.driver_version
+    )
 }
 
 /// Panics when the recorded adapters differ from this machine's.
@@ -97,9 +94,4 @@ pub fn write(entries: &Entries) {
 
     let fixture_path = path();
     std::fs::write(fixture_path, text).expect("write parity fixture");
-}
-
-fn describe(adapter: &Adapter) -> String {
-    let info = adapter.get_info();
-    format!("{}|{}|{}", info.name, info.driver, info.driver_info)
 }

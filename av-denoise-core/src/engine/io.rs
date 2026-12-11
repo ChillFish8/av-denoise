@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use super::kernels::{copy_words, egress_f32, egress_words, ingest_f32, ingest_words};
-use super::{BLOCK_1D, DevicePlane, MAX_GRID_1D, SampleFormat};
+use super::{BLOCK_1D, CubePlane, MAX_GRID_1D, SampleFormat};
 
 /// Where an ingest writes, as a slot of an interleaved ring.
 pub(crate) struct IngestTarget<'a> {
@@ -16,7 +16,7 @@ pub(crate) struct IngestTarget<'a> {
 }
 
 /// The handle bound for plane `index`, falling back to `placeholder` for planes the kernel never reads.
-fn plane_or<'a>(planes: &[DevicePlane<'a>], index: usize, placeholder: &'a Handle) -> &'a Handle {
+fn plane_or<'a>(planes: &[CubePlane<'a>], index: usize, placeholder: &'a Handle) -> &'a Handle {
     match planes.get(index) {
         Some(plane) => plane.handle(),
         None => placeholder,
@@ -34,7 +34,7 @@ fn grid(pixels: u32) -> (CubeCount, u32) {
 /// The caller has validated `planes` against the engine's geometry.
 pub(crate) fn ingest(
     client: &Client,
-    planes: &[DevicePlane<'_>],
+    planes: &[CubePlane<'_>],
     format: SampleFormat,
     placeholder: &Handle,
     target: IngestTarget<'_>,
@@ -104,7 +104,7 @@ pub(crate) struct EgressSource<'a> {
 pub(crate) fn egress(
     client: &Client,
     source: EgressSource<'_>,
-    planes: &[DevicePlane<'_>],
+    planes: &[CubePlane<'_>],
     format: SampleFormat,
     placeholder: &Handle,
 ) {

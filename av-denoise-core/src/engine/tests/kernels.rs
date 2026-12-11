@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::engine::{DevicePlane, EgressSource, IngestTarget, SampleFormat, egress, ingest};
+use crate::engine::{CubePlane, EgressSource, IngestTarget, SampleFormat, egress, ingest};
 
 fn client() -> Client {
     crate::tests::compilation_cache::install_test_compilation_cache();
@@ -66,7 +66,7 @@ fn run_ingest(width: u32, height: u32, channels: u32, format: SampleFormat) -> (
         .collect();
     let planes: Vec<_> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect();
 
     // Two slots, writing into the second, so the offset is exercised.
@@ -207,7 +207,7 @@ fn run_f32_ingest(channel_values: &[Vec<f32>], width: u32, height: u32, bias: f3
         .collect();
     let planes: Vec<_> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect();
     let ring_values = vec![-1.0f32; pixels * 2];
     let ring_bytes = f32::as_bytes(&ring_values);
@@ -301,7 +301,7 @@ fn run_egress(frame: &[f32], width: u32, height: u32, channels: u32, format: Sam
         .collect();
     let planes: Vec<_> = outputs
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect();
     let placeholder = client.empty(4);
     let source = EgressSource {
@@ -419,7 +419,7 @@ fn run_f32_egress(frame: &[f32], width: u32, height: u32, channels: u32, bias: f
     let outputs: Vec<_> = (0..channels).map(|_| client.empty(pixels * 4)).collect();
     let planes: Vec<_> = outputs
         .iter()
-        .map(|handle| DevicePlane::new(handle, width, height))
+        .map(|handle| CubePlane::new(handle, width, height))
         .collect();
     let placeholder = client.empty(4);
     let source = EgressSource {

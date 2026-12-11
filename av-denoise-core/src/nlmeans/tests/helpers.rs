@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 pub(super) use crate::engine::align::StorageAlign;
-use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
+use crate::engine::{CubePlane, IngestTarget, SampleFormat, ingest};
 use crate::nlmeans::ChannelMode;
 #[cfg(feature = "vulkan")]
 use crate::nlmeans::{DenoisingMode, NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
@@ -276,7 +276,7 @@ pub(crate) fn read_interleaved(client: &Client, planes: &[Handle]) -> Vec<f32> {
 pub(crate) fn normalise_with_ingest(client: &Client, codes: &[u8], width: u32, height: u32) -> Vec<f32> {
     let pixels = width * height;
     let input = client.create_from_slice(codes);
-    let planes = [DevicePlane::new(&input, width, height)];
+    let planes = [CubePlane::new(&input, width, height)];
     let placeholder = client.create_from_slice(&[0u8; 4]);
     let scratch = client.empty(pixels as usize * 4);
     let target = IngestTarget {

@@ -5,7 +5,7 @@ use cubecl::server::Handle;
 
 use super::helpers::noisy_frames;
 use crate::bench_api::HostIo;
-use crate::engine::{DevicePlane, EdgePadding, PassEngine, PassGeometry, SampleFormat};
+use crate::engine::{CubePassEngine, CubePlane, EdgePadding, PassGeometry, SampleFormat};
 use crate::error::Error;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
@@ -56,7 +56,7 @@ fn emit(engine: &mut Nl4d, client: &Client, channel_count: usize) -> Vec<f32> {
     let outputs: Vec<Handle> = (0..channel_count).map(|_| client.empty(pixels * 4)).collect();
     let planes: Vec<_> = outputs
         .iter()
-        .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
         .collect();
 
     engine.emit_into(&planes).expect("emit");
@@ -73,7 +73,7 @@ fn push_frame(engine: &mut Nl4d, client: &Client, frame: &[f32], channel_count: 
     let handles = upload_planes(client, &centred, channel_count);
     let planes: Vec<_> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
         .collect();
 
     engine.push(&planes).expect("push")
@@ -84,7 +84,7 @@ fn push_context_frame(engine: &mut Nl4d, client: &Client, frame: &[f32], channel
     let handles = upload_planes(client, &centred, channel_count);
     let planes: Vec<_> = handles
         .iter()
-        .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
         .collect();
 
     engine.push_context(&planes).expect("push_context");
@@ -92,7 +92,7 @@ fn push_context_frame(engine: &mut Nl4d, client: &Client, frame: &[f32], channel
 
 fn try_push_context(engine: &mut Nl4d, client: &Client, frame: &[f32]) -> Result<(), Error> {
     let handles = upload_planes(client, frame, 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
 
     engine.push_context(&planes)
 }
@@ -138,7 +138,7 @@ fn drive_u8(engine: &mut Nl4d, client: &Client, inputs: &[Handle]) -> Vec<Vec<u8
     let mut outputs = Vec::new();
 
     for input in inputs {
-        let planes = [DevicePlane::new(input, WIDTH, HEIGHT)];
+        let planes = [CubePlane::new(input, WIDTH, HEIGHT)];
         let ready = engine.push(&planes).expect("push");
         emit_u8(engine, client, ready, pixels, &mut outputs);
     }
@@ -159,7 +159,7 @@ fn emit_u8(
 ) {
     for _ in 0..frame_count {
         let output = client.empty(pixels);
-        let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+        let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
         engine.emit_into(&planes).expect("emit");
 
         let bytes = client.read_one(output).expect("read");
@@ -192,7 +192,7 @@ fn run_engine(options: Nl4dOptions, channels: ChannelMode, frames: &[Vec<f32>], 
     finish_and_emit(&mut engine, &client, channel_count, &mut outputs);
 
     // Drained through the trait object, the way the host layer reaches it.
-    let dyn_engine: &mut dyn PassEngine = &mut engine;
+    let dyn_engine: &mut dyn CubePassEngine = &mut engine;
     let grain = dyn_engine.drain_grain_chunks().expect("grain");
 
     Run {
@@ -409,7 +409,7 @@ fn push_before_emitting_returns_outputs_pending_and_keeps_the_frame() {
     let (mut engine, _ready, pushed) = engine_with_a_ready_frame(&client, &frames);
 
     let handles = upload_planes(&client, &frames[pushed], 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
     let refused = engine.push(&planes);
     assert!(matches!(refused, Err(Error::OutputsPending)));
 
@@ -450,7 +450,7 @@ fn push_while_a_tail_is_owed_returns_outputs_pending() {
     let (mut engine, _tail) = engine_owing_a_tail(&client);
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 1);
     let handles = upload_planes(&client, &frames[0], 1);
-    let planes = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
 
     let pushed = engine.push(&planes);
     assert!(matches!(pushed, Err(Error::OutputsPending)));
@@ -475,7 +475,7 @@ fn emit_after_the_last_tail_frame_returns_nothing_to_emit() {
     }
 
     let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
     let emitted = engine.emit_into(&planes);
     assert!(matches!(emitted, Err(Error::NothingToEmit)));
 }
@@ -486,7 +486,7 @@ fn misuse_errors_do_not_poison() {
     let client = make_client();
     let mut engine = build_engine(&client, 1, ChannelMode::Luma);
     let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
 
     let nothing = engine.emit_into(&planes);
     assert!(matches!(nothing, Err(Error::NothingToEmit)));
@@ -541,7 +541,7 @@ fn a_gpu_failure_poisons_until_reset() {
 
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 1);
     let handles = upload_planes(&client, &frames[0], 1);
-    let input = [DevicePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let input = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
     let pushed = engine.push(&input);
     assert!(matches!(pushed, Err(Error::NeedsReset)));
 
@@ -626,7 +626,7 @@ fn drive_planes(
     for handles in inputs {
         let planes: Vec<_> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+            .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
             .collect();
         let ready = engine.push(&planes).expect("push");
         emit_planes(engine, client, ready, format, &mut outputs);
@@ -653,7 +653,7 @@ fn emit_planes(
         let handles: Vec<Handle> = (0..2).map(|_| client.empty(plane_bytes)).collect();
         let planes: Vec<_> = handles
             .iter()
-            .map(|handle| DevicePlane::new(handle, WIDTH, HEIGHT))
+            .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
             .collect();
         engine.emit_into(&planes).expect("emit");
 

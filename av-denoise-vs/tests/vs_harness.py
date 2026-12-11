@@ -20,14 +20,8 @@ import time
 import numpy as np
 import vapoursynth as vs
 
-# CubeCL autotune picks a kernel variant based on whether a compiled
-# kernel cache exists, and a different variant can shift output by plus
-# or minus one. `the_plugin_matches_the_cli_on_the_same_clip` compares
-# bytes exactly, so this has to be off before anything denoises, in
-# both this process (which runs `avd.NL4D` in-process) and the `cargo
-# run` subprocess it launches for the CLI side. Set unconditionally,
-# before `core.std.LoadPlugin` runs in `main`, since CubeCL locks its
-# global config the moment the first denoiser is created.
+# Keep cache disabled so the plugin and CLI subprocesses both run untuned
+# baselines and produce identical bytes for exact comparisons.
 os.environ["AV_DENOISE_CACHE"] = "off"
 
 core = vs.core

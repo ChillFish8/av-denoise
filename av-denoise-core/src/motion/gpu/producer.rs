@@ -122,7 +122,6 @@ impl GpuPairModelProducer {
     }
 
     /// The model ring, [MODEL_WORDS] words per slot.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read the ring back"))]
     pub(crate) fn models(&self) -> &GpuBuffer {
         &self.models
     }
@@ -152,7 +151,6 @@ impl GpuPairModelProducer {
     }
 
     /// Starts over, so the next frame pushed writes identity.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests start a new clip"))]
     pub(crate) fn reset(&mut self) {
         self.run = None;
     }

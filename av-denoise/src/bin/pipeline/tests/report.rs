@@ -2,7 +2,7 @@
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
-#[cfg(any(feature = "vulkan", feature = "cuda", feature = "rocm"))]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use av_denoise::accelerate::Accelerator;
 use av_denoise::{PlanarTiming, PlaneTiming};
 
@@ -76,7 +76,7 @@ fn a_plane_without_device_time_reports_not_available() {
     assert!(luma_line.contains("n/a"), "{report}");
 }
 
-#[cfg(any(feature = "vulkan", feature = "cuda", feature = "rocm"))]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 fn two_workers_on(accelerator: Option<Accelerator>) -> RunSummary {
     let mut measured = summary(Some(1000));
     measured.workers[0].accelerator = accelerator;
@@ -131,15 +131,10 @@ fn workers_on_a_shared_queue_share_one_busy_figure() {
     assert!(report.contains("25.0%"), "chroma busy over one queue: {report}");
 }
 
-#[cfg(any(feature = "cuda", feature = "rocm"))]
+#[cfg(feature = "metal")]
 #[test]
 fn workers_on_separate_streams_report_the_mean_busy_share() {
-    #[cfg(feature = "rocm")]
-    let accelerator = Accelerator::Rocm;
-    #[cfg(not(feature = "rocm"))]
-    let accelerator = Accelerator::Cuda;
-
-    let measured = two_workers_on(Some(accelerator));
+    let measured = two_workers_on(Some(Accelerator::Metal));
     let report = format_report(&measured);
 
     assert!(report.contains("50.0%"), "luma busy per stream: {report}");

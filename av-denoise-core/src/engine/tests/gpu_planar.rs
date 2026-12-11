@@ -14,15 +14,7 @@ use crate::nl4d::grain::{GrainChunk, GrainChunks};
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{NLM_WINDOW, SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
-use crate::tune::{
-    EngineKernels,
-    Fidelity,
-    GpuEngineKernels,
-    KernelPlan,
-    PlaneDiff,
-    SiteCandidate,
-    diff_plane,
-};
+use crate::tune::{Fidelity, GpuEngineKernels, KernelPlan, PlaneDiff, SiteCandidate, diff_plane};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -260,24 +252,24 @@ fn run_cubecl_planar(
 ) -> PlanarRun {
     let geometry = spec.geometry();
     let mut engine = spec
-        .build_quiet(client, |_| EngineKernels::default())
+        .build_planar_for_test(client)
         .expect("build cubecl planar engine");
     let mut frames = Vec::new();
     let mut grain = GrainChunks::default();
 
     for frame in context {
         let handles = upload_cubecl_frame(client, frame);
-        let planes = geometry.device_planes(0, &handles);
+        let planes = geometry.cube_planes(0, &handles);
         engine.push_context(&planes).expect("cubecl push_context");
     }
 
     for frame in main {
         let handles = upload_cubecl_frame(client, frame);
-        let planes = geometry.device_planes(0, &handles);
+        let planes = geometry.cube_planes(0, &handles);
         let ready = engine.push(&planes).expect("cubecl push");
         for _ in 0..ready {
-            let outputs = geometry.empty_planes(client, geometry.output);
-            let out_planes = geometry.device_planes(0, &outputs);
+            let outputs = geometry.empty_cube_planes(client, geometry.output);
+            let out_planes = geometry.cube_planes(0, &outputs);
             engine.emit_into(&out_planes).expect("cubecl emit_into");
             frames.push(read_cubecl_frame(client, &outputs));
         }
@@ -289,8 +281,8 @@ fn run_cubecl_planar(
 
     let tail = engine.finish().expect("cubecl finish");
     for _ in 0..tail {
-        let outputs = geometry.empty_planes(client, geometry.output);
-        let out_planes = geometry.device_planes(0, &outputs);
+        let outputs = geometry.empty_cube_planes(client, geometry.output);
+        let out_planes = geometry.cube_planes(0, &outputs);
         engine.emit_into(&out_planes).expect("cubecl tail emit_into");
         frames.push(read_cubecl_frame(client, &outputs));
     }

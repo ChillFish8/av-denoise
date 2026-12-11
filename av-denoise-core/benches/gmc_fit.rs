@@ -12,9 +12,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use av_denoise_core::bench_api::Device;
 use av_denoise_core::bench_api::motion::{MODEL_WORDS, PairModelProducer};
-use av_denoise_core::{DevicePlane, SampleFormat, testing};
+use av_denoise_core::bench_api::{CubePlane, Device};
+use av_denoise_core::{SampleFormat, testing};
 use clap::Parser;
 use cubecl::prelude::*;
 
@@ -103,7 +103,7 @@ fn main() {
     while let Some(luma) = reader.next_luma() {
         let bytes = f32::as_bytes(&luma);
         let handle = client.create_from_slice(bytes);
-        let plane = DevicePlane::new(&handle, width, height);
+        let plane = CubePlane::new(&handle, width, height);
         producer.push(&plane, frame).expect("the producer push succeeds");
 
         if frame > 0 {

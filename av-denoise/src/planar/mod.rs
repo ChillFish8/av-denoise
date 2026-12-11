@@ -7,8 +7,15 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use av_denoise_core::tune::{TuningConfig, TuningFrame, tune_frames};
-use av_denoise_core::{ChromaLayout, ChromaSiting, DenoisingMode, EngineSpec, GrainChunks, WindowSpan};
-use cubecl::prelude::Client;
+use av_denoise_core::{
+    ChromaLayout,
+    ChromaSiting,
+    DenoisingMode,
+    EngineSpec,
+    GpuClient,
+    GrainChunks,
+    WindowSpan,
+};
 
 pub use self::reseed::ReseedWindow;
 use crate::backend::accelerate::Accelerator;
@@ -244,8 +251,7 @@ type WirePush = fn(&mut HostDenoiser, &[&[u8]]) -> Result<(), DenoiserError>;
 
 /// The device, engine and uploaded frames one tuning pass runs on.
 struct TuningPass {
-    device: cubecl::Device,
-    client: Client,
+    client: GpuClient,
     spec: EngineSpec,
     frames: Vec<TuningFrame>,
 }
@@ -254,21 +260,15 @@ impl TuningPass {
     fn run(&self, config: &TuningConfig, request: &TuneRequest) -> TuneReport {
         let specs = [self.spec];
 
-        tune_frames(&self.device, &self.client, &specs, &self.frames, config, request)
+        tune_frames(&self.client, &specs, &self.frames, config, request)
     }
 
-    /// Frees the uploaded frames, then returns the pool pages the pass grew to the driver.
-    ///
-    /// The pass sizes its pages to its largest buffers and they stay reserved after the buffers are
-    /// gone, so without a cleanup the run that follows starts with the pass's whole peak still held.
-    /// On a 4K source that is about 3.7 GB, more than a 4 GB card can spare for the run.
     fn release(self) {
         let Self { client, frames, .. } = self;
         drop(frames);
 
-        let cleaned = client.memory_cleanup();
-        if let Err(error) = cleaned {
-            tracing::warn!(?error, "the tuning pass's memory cleanup failed");
+        if let Err(error) = client.sync() {
+            tracing::warn!(?error, "the tuning pass's device sync failed");
         }
     }
 }
@@ -297,7 +297,7 @@ impl PlanarDenoiser {
         Self::create_placed(options, layout, &placement)
     }
 
-    /// [Self::create] on a wgpu device of its own when the denoiser runs on Vulkan.
+    /// [Self::create] on a dedicated GPU device when the denoiser runs on Vulkan.
     ///
     /// The device sits on the adapter `options.device` selects and has its own queue, so this
     /// denoiser's readbacks never wait behind another denoiser's work. It loads the same tuning
@@ -448,13 +448,14 @@ impl PlanarDenoiser {
                 return Err(format!("{error:#}"));
             }
 
-            let handles = host.upload_frame(&[&planes.y, &planes.u, &planes.v]);
-            let frame = TuningFrame::new(vec![handles]);
+            let buffers = host
+                .upload_frame(&[&planes.y, &planes.u, &planes.v])
+                .map_err(|error| format!("{error:#}"))?;
+            let frame = TuningFrame::new(vec![buffers]);
             uploaded.push(frame);
         }
 
         Ok(TuningPass {
-            device: host.selected().clone(),
             client: host.client().clone(),
             spec: host.spec(),
             frames: uploaded,

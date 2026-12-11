@@ -51,7 +51,7 @@ pub struct RunSettings {
     pub tune_budget: Option<f64>,
     /// Whether the workers sample device time for the timing report.
     pub timing_report: bool,
-    /// Whether every worker shares one wgpu device instead of opening its own.
+    /// Whether every worker shares one GPU device instead of opening its own.
     pub shared_device: bool,
 }
 

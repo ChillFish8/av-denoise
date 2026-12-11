@@ -140,7 +140,7 @@ impl NlmeansHqArgs {
         let options = NlmeansHqOptions { nlm, hq };
         let planes = PlaneOptions {
             accelerators: globals.accelerators.clone(),
-            device: globals.device.clone(),
+            device: globals.device,
             intent,
             mode,
             algorithm: av_denoise::Algorithm::NlmeansHq(options),

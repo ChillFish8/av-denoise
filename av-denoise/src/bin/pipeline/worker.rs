@@ -2,12 +2,11 @@ use std::collections::VecDeque;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use av_denoise::{FrameLayout, PlanarDenoiser, PlaneOptions, Planes, SceneGrain, WarmUp, push_needs_retry};
+use av_denoise::{FrameLayout, PlanarDenoiser, PlaneOptions, Planes, SceneGrain, push_needs_retry};
 
 use super::coordinator::OutputMsg;
 use super::report::{DEVICE_SAMPLE_EVERY, WorkerTiming};
 use super::stage::SceneJob;
-use crate::warm_start::{create_denoiser, finish_warm_up};
 
 pub type WorkerJoin = thread::JoinHandle<Result<WorkerTiming, anyhow::Error>>;
 
@@ -16,7 +15,7 @@ pub type WorkerJoin = thread::JoinHandle<Result<WorkerTiming, anyhow::Error>>;
 pub struct WorkerSettings {
     /// Whether each worker samples its denoiser's device time.
     pub device_timing: bool,
-    /// Whether each worker builds its denoiser on a wgpu device of its own.
+    /// Whether each worker builds its denoiser on a GPU device of its own.
     pub own_device: bool,
 }
 
@@ -105,9 +104,6 @@ pub fn run_worker(
 
     let mut denoiser_slot: Option<PlanarDenoiser> = None;
 
-    // Held until the denoiser's first output frame proves its kernels are compiled and cached.
-    let mut warm_up: Option<WarmUp> = None;
-
     loop {
         let waiting = Instant::now();
         let next = jobs.recv();
@@ -117,17 +113,19 @@ pub fn run_worker(
             break;
         };
 
-        // Built on the first claimed scene, so a worker that never claims one never compiles.
         if denoiser_slot.is_none() {
             let building = Instant::now();
-            let (mut denoiser, place) = create_denoiser(&opts, layout, settings.own_device)?;
+            let mut denoiser = if settings.own_device {
+                PlanarDenoiser::create_on_own_device(&opts, layout)?
+            } else {
+                PlanarDenoiser::create(&opts, layout)?
+            };
             if settings.device_timing {
                 denoiser.sample_device_time(DEVICE_SAMPLE_EVERY);
             }
 
             setup += building.elapsed();
             denoiser_slot = Some(denoiser);
-            warm_up = place;
         }
 
         let denoiser = denoiser_slot
@@ -147,7 +145,6 @@ pub fn run_worker(
             first_frame.get_or_insert(frame.global_idx);
             push_with_drain(
                 denoiser,
-                &mut warm_up,
                 &mut pending,
                 frame.global_idx,
                 &frame.planes,
@@ -157,7 +154,7 @@ pub fn run_worker(
 
         // The denoiser is reused across scenes, so flushing here stops a temporal window
         // spanning two of them.
-        flush_worker(denoiser, &mut warm_up, &mut pending, &output_tx)?;
+        flush_worker(denoiser, &mut pending, &output_tx)?;
 
         let drained = denoiser.drain_grain_chunks()?;
         let measured = !drained.luma.is_empty() || !drained.chroma.is_empty();
@@ -194,7 +191,6 @@ pub fn run_worker(
 /// Pushes one frame, emitting the oldest pending output and retrying when the queue is full.
 pub fn push_with_drain(
     denoiser: &mut PlanarDenoiser,
-    warm_up: &mut Option<WarmUp>,
     pending: &mut VecDeque<u64>,
     global_idx: u64,
     planes: &Planes,
@@ -210,7 +206,6 @@ pub fn push_with_drain(
                 .pop_front()
                 .expect("pending has at least one entry on QueueFull recv");
             send_output(output_tx, oldest_idx, denoised)?;
-            finish_warm_up(warm_up);
         }
 
         denoiser.push(planes)?;
@@ -232,7 +227,6 @@ pub fn send_output(
 /// Flushes the denoiser, emitting every remaining frame against its pending index.
 pub fn flush_worker(
     denoiser: &mut PlanarDenoiser,
-    warm_up: &mut Option<WarmUp>,
     pending: &mut VecDeque<u64>,
     output_tx: &crossbeam_channel::Sender<OutputMsg>,
 ) -> Result<(), anyhow::Error> {
@@ -250,9 +244,7 @@ pub fn flush_worker(
             };
             let did_send = output_tx.send(message).is_ok();
 
-            if did_send {
-                finish_warm_up(warm_up);
-            } else {
+            if !did_send {
                 disconnected = true;
             }
         } else {

@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "wired into public Engine surface in Wave 3")]
-
 use std::fmt::Debug;
 use std::ops::Range;
 
@@ -9,12 +7,15 @@ use super::planar::stream_warning;
 use super::{
     BufferSize,
     ChromaLayout,
+    DevicePlane,
+    Engine,
     EngineSpec,
     EngineTiming,
     Geometry,
     PassGeometry,
     PassSpec,
     PassTimings,
+    PlaneSource,
     SampleFormat,
     WindowSpan,
 };
@@ -47,11 +48,8 @@ const MODEL_RING_MARGIN: u32 = 2;
 const PRODUCER_PYRAMID_SLOTS: u32 = 2;
 const PRODUCER_SEARCH_RADIUS: u32 = 4;
 
-/// Uploads a frame's GPU planes when a [GpuPlanarEngine] asks for them.
-pub(crate) trait GpuPlaneSource {
-    /// Uploads the planes at indices `planes`, luma first, and returns their buffers in order.
-    fn upload(&mut self, planes: Range<usize>) -> Result<Vec<GpuBuffer>, Error>;
-}
+#[cfg(test)]
+pub(crate) use super::PlaneSource as GpuPlaneSource;
 
 #[derive(Debug, Clone, Copy)]
 enum PlaneGroup {
@@ -75,28 +73,28 @@ pub(crate) enum GpuFramePass {
 }
 
 impl GpuFramePass {
-    fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
+    pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => engine.push(planes),
             GpuFramePass::Nl4d(engine) => engine.push(planes),
         }
     }
 
-    fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
+    pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => engine.context(planes),
             GpuFramePass::Nl4d(engine) => engine.push_context(planes),
         }
     }
 
-    fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
+    pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => engine.emit_into(planes),
             GpuFramePass::Nl4d(engine) => engine.emit_into(planes),
         }
     }
 
-    fn finish(&mut self) -> Result<usize, Error> {
+    pub(crate) fn finish(&mut self) -> Result<usize, Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => engine.flush(),
             GpuFramePass::Nl4d(engine) => engine.finish(),
@@ -145,7 +143,7 @@ impl GpuFramePass {
         }
     }
 
-    fn next_frame(&self) -> u32 {
+    pub(crate) fn next_frame(&self) -> u32 {
         match self {
             GpuFramePass::Nlmeans(engine) => engine.next_frame(),
             GpuFramePass::Nl4d(engine) => engine.next_frame(),
@@ -166,7 +164,7 @@ impl GpuFramePass {
         }
     }
 
-    fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), Error> {
+    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => {
                 engine.measure_colour(source);
@@ -206,16 +204,16 @@ fn check_gpu_plane_sizes(
     Ok(())
 }
 
-/// A frame's planes uploaded from a [GpuPlaneSource] one group at a time.
+/// A frame's planes uploaded from a [PlaneSource] one group at a time.
 struct StagedGpuFrame<'s> {
-    source: &'s mut dyn GpuPlaneSource,
+    source: &'s mut dyn PlaneSource,
     geometry: Geometry,
     luma: Option<Vec<GpuBuffer>>,
     chroma: Option<Vec<GpuBuffer>>,
 }
 
 impl<'s> StagedGpuFrame<'s> {
-    fn new(source: &'s mut dyn GpuPlaneSource, geometry: Geometry) -> Self {
+    fn new(source: &'s mut dyn PlaneSource, geometry: Geometry) -> Self {
         Self {
             source,
             geometry,
@@ -269,6 +267,7 @@ pub(crate) struct GpuPlanarEngine {
 
 impl GpuPlanarEngine {
     /// Builds the engine from `spec` using baseline kernels for every pass.
+    #[cfg(test)]
     pub(crate) fn from_spec(client: &GpuClient, spec: &EngineSpec) -> Result<Self, Error> {
         Self::from_spec_with_kernels(client, spec, |_| GpuEngineKernels::default(), true)
     }
@@ -587,7 +586,7 @@ impl GpuPlanarEngine {
         Ok(ready)
     }
 
-    pub(crate) fn push_from(&mut self, source: &mut dyn GpuPlaneSource) -> Result<usize, Error> {
+    pub(crate) fn push_from(&mut self, source: &mut dyn PlaneSource) -> Result<usize, Error> {
         self.check_usable()?;
         self.start_stream();
 
@@ -739,6 +738,61 @@ impl GpuPlanarEngine {
     }
 }
 
+impl Engine for GpuPlanarEngine {
+    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+        self.check_usable()?;
+        self.geometry.check_planes(planes, self.geometry.input)?;
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        GpuPlanarEngine::push(self, &buffers)
+    }
+
+    fn push_from(&mut self, source: &mut dyn PlaneSource) -> Result<usize, Error> {
+        GpuPlanarEngine::push_from(self, source)
+    }
+
+    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+        self.check_usable()?;
+        self.geometry.check_planes(planes, self.geometry.input)?;
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        GpuPlanarEngine::push_context(self, &buffers)
+    }
+
+    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+        self.check_usable()?;
+        self.geometry.check_planes(planes, self.geometry.output)?;
+        let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
+        GpuPlanarEngine::emit_into(self, &buffers)
+    }
+
+    fn finish(&mut self) -> Result<usize, Error> {
+        GpuPlanarEngine::finish(self)
+    }
+
+    fn reset(&mut self) {
+        GpuPlanarEngine::reset(self)
+    }
+
+    fn window_span(&self) -> WindowSpan {
+        GpuPlanarEngine::window_span(self)
+    }
+
+    fn max_held_frames(&self) -> usize {
+        GpuPlanarEngine::max_held_frames(self)
+    }
+
+    fn drain_grain_chunks(&mut self) -> Result<GrainChunks, Error> {
+        GpuPlanarEngine::drain_grain_chunks(self)
+    }
+
+    fn timing(&mut self) -> PassTimings {
+        GpuPlanarEngine::timing(self)
+    }
+
+    fn sample_device_time(&mut self, every: u32) {
+        GpuPlanarEngine::sample_device_time(self, every)
+    }
+}
+
 fn luma_geometry_for(spec: &EngineSpec) -> PassGeometry {
     let geometry = spec.geometry();
 
@@ -840,7 +894,7 @@ fn gpu_producer_buffer_sizes(
     ]
 }
 
-fn build_pair_model_producer(
+pub(crate) fn build_pair_model_producer(
     client: &GpuClient,
     spec: &EngineSpec,
 ) -> Result<(Option<GpuPairModelProducer>, Option<GpuModelRing>), Error> {
@@ -866,7 +920,10 @@ fn build_pair_model_producer(
     Ok((Some(producer), Some(ring)))
 }
 
-fn build_luma_motion_ring(client: &GpuClient, spec: &EngineSpec) -> Result<Option<GpuLumaMotionRing>, Error> {
+pub(crate) fn build_luma_motion_ring(
+    client: &GpuClient,
+    spec: &EngineSpec,
+) -> Result<Option<GpuLumaMotionRing>, Error> {
     let (_, chroma) = spec.passes();
     let Some(chroma_pass) = chroma else {
         return Ok(None);
@@ -894,7 +951,10 @@ fn build_luma_motion_ring(client: &GpuClient, spec: &EngineSpec) -> Result<Optio
     Ok(Some(ring))
 }
 
-fn build_colour_blocks(client: &GpuClient, spec: &EngineSpec) -> Result<Option<GpuColourBlocks>, Error> {
+pub(crate) fn build_colour_blocks(
+    client: &GpuClient,
+    spec: &EngineSpec,
+) -> Result<Option<GpuColourBlocks>, Error> {
     let passes = spec.pass_specs();
     let pools = passes.iter().any(pass_measures_colour);
     if !pools {
@@ -909,7 +969,7 @@ fn build_colour_blocks(client: &GpuClient, spec: &EngineSpec) -> Result<Option<G
     Ok(blocks)
 }
 
-fn build_gpu_pass(
+pub(crate) fn build_gpu_pass(
     client: &GpuClient,
     pass: &PassSpec,
     kernels: GpuEngineKernels,

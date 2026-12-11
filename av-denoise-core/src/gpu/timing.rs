@@ -42,6 +42,10 @@ impl GpuClient {
 /// A stamp of zero or `u64::MAX` was never written, as Metal writes `u64::MAX` for a sample it
 /// could not take. An end before its start is also rejected. Each tick lasts `period`
 /// nanoseconds.
+#[cfg_attr(
+    not(any(test, feature = "metal")),
+    expect(dead_code, reason = "used by Metal timing and tests")
+)]
 pub(crate) fn checked_elapsed(start: u64, end: u64, period: f32) -> Option<Duration> {
     let unwritten = |stamp: u64| stamp == 0 || stamp == u64::MAX;
     if unwritten(start) || unwritten(end) || end < start {

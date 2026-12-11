@@ -18,7 +18,7 @@ use super::kernels::{
 };
 use super::state::NoiseState;
 use super::temporal::temporal_stats_blocks;
-use crate::engine::{ChromaLayout, DevicePlane, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, CubePlane, Geometry, SampleFormat};
 use crate::tune::gpu::{bind, zeroed_words};
 
 /// The threads of one cube of the per-block, per-word and per-cell colour launches.
@@ -220,7 +220,7 @@ impl ColourBlocks {
     }
 
     /// Queues the measure of stream frame `frame`'s block means from its `planes`, luma first.
-    pub(crate) fn queue(&self, planes: &[DevicePlane<'_>], frame: u32) {
+    pub(crate) fn queue(&self, planes: &[CubePlane<'_>], frame: u32) {
         let index = self.slot_index(frame);
         let [luma_means, chroma_means] = &self.slots[index];
         let geometry = self.geometry;

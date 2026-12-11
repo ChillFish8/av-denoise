@@ -139,6 +139,10 @@ mod vulkan_helpers {
     ///
     /// Every device is requested before any helper is registered, so a failure partway leaves no
     /// helper behind. CubeCL never unregisters a client, so the helpers live until the process ends.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
+    )]
     pub fn vulkan_compile_helpers(
         instance: &wgpu::Instance,
         adapter: &wgpu::Adapter,

@@ -1,16 +1,8 @@
 use cubecl::prelude::*;
 
 use crate::bench_api::HostIo;
-use crate::engine::{
-    ChromaLayout,
-    ChromaSiting,
-    DevicePlane,
-    Engine,
-    EngineSpec,
-    Geometry,
-    PassSpec,
-    SampleFormat,
-};
+use crate::engine::planar::PlanarEngine;
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
@@ -27,7 +19,6 @@ use crate::nlmeans::tests::models::{
     stays_inside,
 };
 use crate::nlmeans::*;
-use crate::tune::EngineKernels;
 use crate::tune::gpu::{read_f32, read_i32};
 use crate::tune::tests::fixtures::upload;
 
@@ -202,18 +193,14 @@ fn gray_geometry() -> Geometry {
     }
 }
 
-fn default_kernels(_pass: &PassSpec) -> EngineKernels {
-    EngineKernels::default()
-}
-
 /// Pushes every frame's luma through `engine` and returns what it puts out, the tail included
 /// when `finish`.
-fn drive(client: &Client, engine: &mut Box<dyn Engine>, frames: &[PanFrame], finish: bool) -> Vec<Vec<f32>> {
+fn drive(client: &Client, engine: &mut PlanarEngine, frames: &[PanFrame], finish: bool) -> Vec<Vec<f32>> {
     let pixels = (WIDTH * HEIGHT) as usize;
     let output = client.empty(pixels * size_of::<f32>());
-    let output_planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
+    let output_planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
     let mut outputs = Vec::new();
-    let mut emit = |engine: &mut Box<dyn Engine>| {
+    let mut emit = |engine: &mut PlanarEngine| {
         engine.emit_into(&output_planes).expect("emit failed");
         let frame = read_f32(client, &output, pixels).expect("output reads back");
         outputs.push(frame);
@@ -221,7 +208,7 @@ fn drive(client: &Client, engine: &mut Box<dyn Engine>, frames: &[PanFrame], fin
 
     for frame in frames {
         let handle = upload(client, &frame.luma);
-        let planes = [DevicePlane::new(&handle, WIDTH, HEIGHT)];
+        let planes = [CubePlane::new(&handle, WIDTH, HEIGHT)];
         let ready = engine.push(&planes).expect("push failed");
         for _ in 0..ready {
             emit(engine);
@@ -266,12 +253,12 @@ fn models_do_not_leak_across_reset() {
     let after = pan_clip(after_shape, FRAMES, 15);
 
     for spec in [nlmeans, nl4d] {
-        let mut reset_engine = spec.build(&client, default_kernels).expect("the spec builds");
+        let mut reset_engine = spec.build_planar_for_test(&client).expect("the spec builds");
         drive(&client, &mut reset_engine, &before, false);
         reset_engine.reset();
         let after_reset = drive(&client, &mut reset_engine, &after, true);
 
-        let mut fresh_engine = spec.build(&client, default_kernels).expect("the spec builds");
+        let mut fresh_engine = spec.build_planar_for_test(&client).expect("the spec builds");
         let fresh = drive(&client, &mut fresh_engine, &after, true);
 
         assert_eq!(after_reset.len(), FRAMES, "{spec:?}: every frame comes out");

@@ -261,11 +261,6 @@ fn reject_unused_plane_params(raw: &RawParams, intent: ChannelIntent) -> Result<
 }
 
 /// Validates `raw` and builds the denoiser's [PlaneOptions].
-///
-/// Parameters the algorithm never reads are rejected first, so `search_radius` on nl4d fails as a
-/// mismatch rather than tripping the stack check. A `search_radius` above 4 is then rejected when
-/// `RUST_MIN_STACK` is unset or too small, since cubecl's kernel codegen overflows the default 2 MiB
-/// stack and aborts the process at that radius.
 pub fn plane_options_from(
     raw: &RawParams,
     algorithm_kind: AlgorithmKind,
@@ -291,15 +286,6 @@ pub fn plane_options_from(
 
     reject_mismatched_params(raw, algorithm_kind)?;
     reject_unused_plane_params(raw, intent)?;
-
-    if let Some(radius) = raw.search_radius
-        && radius > 4
-        && !av_denoise::codegen_stack_is_sufficient()
-    {
-        anyhow::bail!(
-            "search_radius {radius} needs a raised stack, but RUST_MIN_STACK is not set. Values above 4 overflow the default 2 MiB stack during kernel codegen"
-        );
-    }
 
     let device = match &raw.device {
         None => Device::default(),

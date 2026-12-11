@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 use crate::engine::planar::PlanarEngine;
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::noise::colour::COLOUR_CELLS;
 use crate::tune::gpu::read_f32;
@@ -109,11 +109,11 @@ const PLANE_DIMS: [(u32, u32); 3] = [
     (CHROMA_WIDTH, CHROMA_HEIGHT),
 ];
 
-fn as_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+fn as_planes(handles: &[Handle]) -> Vec<CubePlane<'_>> {
     handles
         .iter()
         .zip(PLANE_DIMS)
-        .map(|(handle, (width, height))| DevicePlane::new(handle, width, height))
+        .map(|(handle, (width, height))| CubePlane::new(handle, width, height))
         .collect()
 }
 

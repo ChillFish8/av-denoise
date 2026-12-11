@@ -1,6 +1,6 @@
 use anyhow::{Error, Result, anyhow, bail};
 use av_denoise::tune::tuning_mode_from_env;
-use av_denoise::{FrameLayout, Planes, WarmUp};
+use av_denoise::{FrameLayout, Planes};
 use vapoursynth::core::CoreRef;
 use vapoursynth::plugins::{Filter, FrameContext};
 use vapoursynth::prelude::{API, FrameRef, FrameRefMut, Node, Property};
@@ -43,14 +43,6 @@ impl<'core> Denoise<'core> {
         init_logging();
         pin_plugin_library();
 
-        // cubecl spawns its codegen thread when the denoiser below is created, so the stack limit is
-        // raised first. `export_vapoursynth_plugin!` owns the plugin's entry point, so there is no
-        // earlier hook of ours to do it in.
-        // SAFETY: best-effort mutation at the earliest hook this plugin gets. The host may already
-        // have other threads touching the environment, so this cannot guarantee exclusive access, but
-        // the alternative is a hard abort during codegen.
-        unsafe { av_denoise::raise_codegen_stack_limit() };
-
         let info = source.info();
 
         let (width, height) = match info.resolution {
@@ -75,20 +67,13 @@ impl<'core> Denoise<'core> {
         let mut plane_options = plane_options_from(raw, algorithm_kind)?;
         plane_options.tuning = tuning_mode_from_env(plane_options.tuning);
 
-        // Av1an runs one of these per chunk, so without a cache every chunk pays the ten seconds it
-        // takes to compile the kernels. The queue keeps the first wave of chunks from all paying it at
-        // once.
-        av_denoise::install_compilation_cache_once();
-        let cache_key = av_denoise::kernel_key(&plane_options, layout);
-        let warm_up = WarmUp::begin(cache_key);
-
         let core_info = core.info();
         let shape = ClipShape {
             layout,
             frames: info.num_frames,
             threads: core_info.num_threads,
         };
-        let driver = StreamDriver::new(&plane_options, shape, warm_up)?;
+        let driver = StreamDriver::new(&plane_options, shape)?;
 
         Ok(Self {
             source,

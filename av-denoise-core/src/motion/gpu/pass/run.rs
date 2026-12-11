@@ -50,10 +50,6 @@ impl GpuWindowFrames<'_> {
 
 /// The window a ring slot's centre was last run over.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the tests ask which lags the ring holds")
-)]
 struct CentreWindow {
     /// The centre frame.
     centre: u64,
@@ -427,13 +423,11 @@ impl GpuMotionPass {
     }
 
     /// The ring's buffers and layout.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read the ring back"))]
     pub(crate) fn ring(&self) -> PassRingBuffers<'_> {
         self.ring.buffers()
     }
 
     /// The ring slot of centre `frame`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read the ring back"))]
     pub(crate) fn ring_slot(&self, frame: u64) -> u32 {
         self.ring.slot(frame)
     }
@@ -441,7 +435,6 @@ impl GpuMotionPass {
     /// Whether the ring holds the lag from `centre` to `neighbour`.
     ///
     /// It does when the centre's last pass ran over a window holding `neighbour`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read the ring back"))]
     pub(crate) fn holds_lag(&self, centre: u64, neighbour: u64) -> bool {
         let slot = self.ring.slot(centre);
         let Some(window) = self.windows[slot as usize] else {
@@ -465,7 +458,6 @@ impl GpuMotionPass {
     }
 
     /// Forgets every frame and pair the pass holds, so frame indices may name new pictures.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests run a new clip"))]
     pub(crate) fn reset(&mut self) {
         for slot in &mut self.guides.slots {
             slot.frame = None;
