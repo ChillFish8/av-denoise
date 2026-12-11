@@ -100,6 +100,7 @@ impl PassCameras {
     /// `centre`.
     ///
     /// Both gap tables upload before the first dispatch, since an upload ends a device span.
+    #[expect(dead_code, reason = "legacy CubeCL removed in Wave 4")]
     pub(crate) fn compose(&self, client: &Client, models: &ModelRing, centre: u64, first: u64, frames: u32) {
         let lag_frames: Vec<u32> = (first..first + u64::from(frames))
             .map(|frame| frame as u32)

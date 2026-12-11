@@ -12,16 +12,16 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use av_denoise_core::bench_api::motion::{MODEL_WORDS, PairModelProducer};
-use av_denoise_core::bench_api::{CubePlane, Device};
-use av_denoise_core::{SampleFormat, testing};
+use av_denoise_core::SampleFormat;
+use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::gpu_io::GpuClient;
+use av_denoise_core::bench_api::motion::MODEL_WORDS;
+use av_denoise_core::bench_api::motion_gpu::BenchPairModelProducer;
 use clap::Parser;
-use cubecl::prelude::*;
 
 /// The model ring's depth, which only has to hold the pair just fitted.
 const RING_DEPTH: u32 = 4;
 
-/// Reads 8-bit luma planes as normalised samples, one frame per call.
 struct LumaReader {
     decoder: y4m::Decoder<BufReader<File>>,
 }
@@ -59,7 +59,6 @@ impl LumaReader {
     }
 }
 
-/// Formats one ring slot's model as `valid a -b tx b a ty`.
 fn model_line(words: &[f32]) -> String {
     let [a, b, tx, ty, valid] = words else {
         panic!("a model holds {MODEL_WORDS} words");
@@ -88,31 +87,27 @@ struct Cli {
 fn main() {
     let cli = Cli::parse();
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    eprintln!("device: {device:?}");
-    let client = device.client();
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    eprintln!("device: {}", client.properties().name);
 
     let mut reader = LumaReader::open(&cli.input);
     let (width, height) = reader.dims();
-    let mut producer = PairModelProducer::new(&client, width, height, SampleFormat::F32, RING_DEPTH);
+    let mut producer = BenchPairModelProducer::new(&client, width, height, SampleFormat::F32, RING_DEPTH)
+        .expect("producer construction");
 
     println!("{width} {height}");
 
     let mut frame = 0u32;
     while let Some(luma) = reader.next_luma() {
-        let bytes = f32::as_bytes(&luma);
-        let handle = client.create_from_slice(bytes);
-        let plane = CubePlane::new(&handle, width, height);
-        producer.push(&plane, frame).expect("the producer push succeeds");
+        let plane = client.upload(&luma).expect("luma upload");
+        producer
+            .push(&client, &plane, frame)
+            .expect("the producer push succeeds");
 
         if frame > 0 {
-            let ring = producer.ring();
-            let ring_bytes = client
-                .read_one(ring.handle().clone())
-                .expect("the ring reads back");
-            let ring_words = f32::from_bytes(&ring_bytes);
-            let start = (ring.slot(frame) * MODEL_WORDS) as usize;
+            let ring_words: Vec<f32> = client.read(producer.models()).expect("the ring reads back");
+            let slot = frame % RING_DEPTH;
+            let start = (slot * MODEL_WORDS) as usize;
             let end = start + MODEL_WORDS as usize;
             let line = model_line(&ring_words[start..end]);
             println!("{} {line}", frame - 1);

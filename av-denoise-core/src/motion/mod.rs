@@ -39,24 +39,18 @@ pub use self::global::{
     FIT_STAGE_WEIGH,
     FIT_STATE_WORDS,
     FIT_THREADS,
-    FitScratch,
-    MAX_ROLL_TAN,
     MODEL_WORDS,
     ModelRing,
-    NO_PAIR,
     PairModelProducer,
     compose_gaps,
     run_compose_models,
 };
 pub(crate) use self::global::{
-    FitField,
-    FitLaunch,
     HIGH_PASS_RADIUS,
     PRODUCER_BLKSIZE,
     PRODUCER_STEP,
     SharedMotion,
     producer_buffer_sizes,
-    run_model_fit,
 };
 pub(crate) use self::luma_ring::{LumaMotionRing, RingRole};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;

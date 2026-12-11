@@ -7,14 +7,8 @@ use av_denoise_core::bench_api::nlmeans_gpu::{
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use cubecl::prelude::*;
 
-use super::compare_or_report;
-use crate::kernels::horizontal_sum::HSumBench;
-use crate::kernels::horizontal_sum_pair::HSumPairBench;
-use crate::kernels::vertical_weight::VWeightBench;
-use crate::kernels::vweight_pair_accumulate::VWeightPairAccBench;
-use crate::kernels::{
+use super::{
     CHANNELS,
     HEIGHT,
     Q_X,
@@ -22,47 +16,31 @@ use crate::kernels::{
     SEARCH_RADIUS,
     WIDTH,
     make_synthetic_frame,
+    measure_or_report,
     window_noise_words,
 };
 
-/// The patch radii every separable kernel has a row at, the smallest and largest it runs.
 const PATCH_RADII: [u32; 2] = [9, 16];
-
-/// The value of every row sum and distance the rows read.
 const PLANE_VALUE: f32 = 0.5;
 
-pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
+pub fn run_all(gpu: &GpuClient) {
     for patch_radius in PATCH_RADII {
-        let bench = HSumBench {
-            client: cubecl.clone(),
-            patch_radius,
-        };
+        let name = format!("nlm_hsum_p{patch_radius}_1080p");
         let launch = horizontal_launch(gpu, patch_radius);
-        compare_or_report(cubecl, &bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
 
-        let bench = HSumPairBench {
-            client: cubecl.clone(),
-            patch_radius,
-        };
+        let name = format!("nlm_hsum_pair_p{patch_radius}_1080p");
         let launch = horizontal_pair_launch(gpu, patch_radius);
-        compare_or_report(cubecl, &bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
 
-        let bench = VWeightBench {
-            client: cubecl.clone(),
-            patch_radius,
-        };
+        let name = format!("nlm_vweight_p{patch_radius}_1080p");
         let launch = vertical_launch(gpu, patch_radius);
-        compare_or_report(cubecl, &bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
 
         for &(channels, channel_name) in CHANNELS {
-            let bench = VWeightPairAccBench {
-                client: cubecl.clone(),
-                channels,
-                channel_name,
-                patch_radius,
-            };
+            let name = format!("nlm_vweight_pair_acc_p{patch_radius}_1080p_{channel_name}");
             let launch = vertical_pair_launch(gpu, patch_radius, channels);
-            compare_or_report(cubecl, &bench, gpu, launch);
+            measure_or_report(&name, gpu, launch);
         }
     }
 }
@@ -85,7 +63,6 @@ fn constant_plane() -> Vec<f32> {
     vec![PLANE_VALUE; pixels]
 }
 
-/// The rust-gpu launch of one horizontal sum row.
 fn horizontal_launch(
     gpu: &GpuClient,
     patch_radius: u32,
@@ -100,7 +77,6 @@ fn horizontal_launch(
     Ok(launch)
 }
 
-/// The rust-gpu launch of one paired horizontal sum row.
 fn horizontal_pair_launch(
     gpu: &GpuClient,
     patch_radius: u32,
@@ -127,7 +103,6 @@ fn horizontal_pair_launch(
     Ok(launch)
 }
 
-/// The rust-gpu launch of one vertical weight row, reading entry 0 of a table of zeros.
 fn vertical_launch(
     gpu: &GpuClient,
     patch_radius: u32,
@@ -150,7 +125,6 @@ fn vertical_launch(
     Ok(launch)
 }
 
-/// The rust-gpu launch of one paired vertical weight row, with confidence off.
 fn vertical_pair_launch(
     gpu: &GpuClient,
     patch_radius: u32,

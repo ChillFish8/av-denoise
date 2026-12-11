@@ -1,12 +1,6 @@
-use av_denoise_core::bench_api::MAX_GRID_1D;
 use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
-use av_denoise_core::bench_api::kernels::gpu_copy;
-use cubecl::benchmark::Benchmark;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 
-use super::compare_or_report;
-use crate::kernels::{BLOCK_1D, CHANNELS, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
+use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
 /// Slots in the benched frame ring.
 const RING_SLOTS: u32 = 3;
@@ -17,14 +11,11 @@ const SOURCE_SLOT: u32 = 2;
 /// The slot each copy writes.
 const TARGET_SLOT: u32 = 0;
 
-pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
+pub fn run_all(gpu: &GpuClient) {
     for &(channels, _) in CHANNELS {
-        let bench = SlotCopyBench {
-            client: cubecl.clone(),
-            channels,
-        };
+        let name = format!("copy_range/slot_1080p_c{channels}");
         let launch = slot_copy_launch(gpu, channels);
-        compare_or_report(cubecl, &bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
     }
 }
 
@@ -58,61 +49,4 @@ fn slot_copy_launch(
     };
 
     Ok(launch)
-}
-
-/// One CubeCL `gpu_copy` of slot [SOURCE_SLOT] into slot [TARGET_SLOT] of one ring, on the
-/// production grid.
-struct SlotCopyBench {
-    /// The CubeCL client the copy runs on.
-    client: Client,
-    /// The number of interleaved channels, 1 for luma or 2 for chroma.
-    channels: u32,
-}
-
-impl Benchmark for SlotCopyBench {
-    type Input = Handle;
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        let values = ring_values(self.channels);
-        let bytes = f32::as_bytes(&values);
-
-        self.client.create_from_slice(bytes)
-    }
-
-    fn execute(&self, ring: Self::Input) -> Result<(), String> {
-        let length = frame_len(self.channels);
-        let ring_len = (length * RING_SLOTS) as usize;
-        let grid = length.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
-        let total_threads = grid * BLOCK_1D;
-        let cube_count = CubeCount::new_1d(grid);
-        let cube_dim = CubeDim::new_1d(BLOCK_1D);
-
-        unsafe {
-            let source_arg = BufferArg::from_raw_parts(ring.clone(), ring_len);
-            let target_arg = BufferArg::from_raw_parts(ring, ring_len);
-
-            gpu_copy::launch_unchecked(
-                &self.client,
-                cube_count,
-                cube_dim,
-                source_arg,
-                target_arg,
-                SOURCE_SLOT * length,
-                TARGET_SLOT * length,
-                length,
-                total_threads,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        format!("copy_range/slot_1080p_c{}", self.channels)
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
 }

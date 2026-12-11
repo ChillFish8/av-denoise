@@ -155,10 +155,12 @@ pub(crate) struct StatsMotion<'a> {
 }
 
 /// A motion field of one zero vector, which reads a pair of frames as held still.
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
 pub(crate) struct StillField {
     field: Handle,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
 impl StillField {
     const VECTOR: [i32; 2] = [0, 0];
 

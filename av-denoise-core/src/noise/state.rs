@@ -157,6 +157,7 @@ pub(super) struct SpectrumScratch {
 
 impl NoiseState {
     /// A state for `shape` whose derived buffer holds `initial` until the first fold.
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn new(
         client: &Client,
         shape: NoiseShape,

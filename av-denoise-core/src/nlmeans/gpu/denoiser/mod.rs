@@ -8,7 +8,7 @@ mod dispatch_motion;
 mod lookahead;
 mod machinery;
 mod noise;
-mod pass;
+pub(crate) mod pass;
 mod pass_gather;
 mod pass_lookahead;
 mod ring;

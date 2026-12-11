@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into rust-gpu engines in Wave 2")
-)]
-
 use std::sync::Once;
 use std::thread::JoinHandle;
 

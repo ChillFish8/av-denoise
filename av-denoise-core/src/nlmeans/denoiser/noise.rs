@@ -332,6 +332,7 @@ impl NlmDenoiser {
         self.scene.as_ref()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.scene.as_mut()
     }

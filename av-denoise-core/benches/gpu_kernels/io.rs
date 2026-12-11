@@ -1,6 +1,4 @@
 use av_denoise_core::SampleFormat;
-use av_denoise_core::bench_api::MAX_GRID_1D;
-use av_denoise_core::bench_api::engine_kernels::copy_words;
 use av_denoise_core::bench_api::gpu_io::{
     self,
     GpuBuffer,
@@ -9,90 +7,38 @@ use av_denoise_core::bench_api::gpu_io::{
     GpuError,
     GpuIngestTarget,
 };
-use cubecl::benchmark::Benchmark;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 
-use super::{compare, print_setup_error};
-use crate::kernels::egress::{EGRESS_CASES, EgressBench, EgressFormat};
-use crate::kernels::ingest::{INGEST_CASES, IngestBench, IngestFormat};
-use crate::kernels::{BLOCK_1D, CHANNELS, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
+use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
-/// The bias the f32 benches add or subtract, as `bench_kernels` uses.
+/// The bias the f32 benches add or subtract.
 const BIAS: f32 = 0.5;
 
-pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
-    for (width, height, channels, channel_name, format) in INGEST_CASES {
-        let bench = IngestBench {
-            client: cubecl.clone(),
-            width,
-            height,
-            channels,
-            channel_name,
-            format,
-        };
-        let name = bench.name();
-        let sample_format = ingest_sample_format(format);
+const IO_CASES: [(u32, u32, u32, &str, &str, SampleFormat); 3] = [
+    (1920, 1080, 1, "luma", "u8", SampleFormat::U8),
+    (960, 540, 2, "chroma", "u16_10", SampleFormat::U16 { depth: 10 }),
+    (1920, 1080, 1, "luma", "f32", SampleFormat::F32),
+];
 
+pub fn run_all(gpu: &GpuClient) {
+    for (width, height, channels, channel_name, format_name, sample_format) in IO_CASES {
+        let name = format!("ingest_{format_name}_{width}x{height}_{channel_name}");
         let launch = ingest_launch(gpu, width * height, channels, sample_format);
-        match launch {
-            Ok(launch) => compare(&name, cubecl, &bench, gpu, launch),
-            Err(error) => print_setup_error(&name, error),
-        }
+        measure_or_report(&name, gpu, launch);
     }
 
-    for (width, height, channels, channel_name, format) in EGRESS_CASES {
-        let bench = EgressBench {
-            client: cubecl.clone(),
-            width,
-            height,
-            channels,
-            channel_name,
-            format,
-        };
-        let name = bench.name();
-        let sample_format = egress_sample_format(format);
-
+    for (width, height, channels, channel_name, format_name, sample_format) in IO_CASES {
+        let name = format!("egress_{format_name}_{width}x{height}_{channel_name}");
         let launch = egress_launch(gpu, width, height, channels, sample_format);
-        match launch {
-            Ok(launch) => compare(&name, cubecl, &bench, gpu, launch),
-            Err(error) => print_setup_error(&name, error),
-        }
+        measure_or_report(&name, gpu, launch);
     }
 
     for &(channels, channel_name) in CHANNELS {
-        let bench = CopyWordsBench {
-            client: cubecl.clone(),
-            channels,
-            channel_name,
-        };
-        let name = bench.name();
-
+        let name = format!("copy_words_1080p_{channel_name}");
         let launch = copy_launch(gpu, channels);
-        match launch {
-            Ok(launch) => compare(&name, cubecl, &bench, gpu, launch),
-            Err(error) => print_setup_error(&name, error),
-        }
+        measure_or_report(&name, gpu, launch);
     }
 }
 
-fn ingest_sample_format(format: IngestFormat) -> SampleFormat {
-    match format {
-        IngestFormat::U8 => SampleFormat::U8,
-        IngestFormat::U16Ten => SampleFormat::U16 { depth: 10 },
-        IngestFormat::F32 => SampleFormat::F32,
-    }
-}
-
-fn egress_sample_format(format: EgressFormat) -> SampleFormat {
-    match format {
-        EgressFormat::U8 => SampleFormat::U8,
-        EgressFormat::U16Ten => SampleFormat::U16 { depth: 10 },
-        EgressFormat::F32 => SampleFormat::F32,
-    }
-}
-
-/// A `gpu_io::ingest` launch on planes filled as `IngestBench` fills them.
 fn ingest_launch(
     gpu: &GpuClient,
     pixels: u32,
@@ -122,7 +68,6 @@ fn ingest_launch(
     Ok(launch)
 }
 
-/// A `gpu_io::egress` launch on the frame `EgressBench` writes out.
 fn egress_launch(
     gpu: &GpuClient,
     width: u32,
@@ -152,7 +97,6 @@ fn egress_launch(
     Ok(launch)
 }
 
-/// A `gpu_io::copy` launch over a 1080p frame of `channels` channels.
 fn copy_launch(
     gpu: &GpuClient,
     channels: u32,
@@ -164,66 +108,4 @@ fn copy_launch(
 
     let launch = move |gpu: &GpuClient| gpu_io::copy(gpu, &source, &target, words);
     Ok(launch)
-}
-
-#[derive(Clone)]
-pub struct CopyWordsInput {
-    source: Handle,
-    target: Handle,
-}
-
-/// The CubeCL `copy_words` over a 1080p frame, launched as the engine launches it.
-pub struct CopyWordsBench {
-    client: Client,
-    channels: u32,
-    channel_name: &'static str,
-}
-
-impl CopyWordsBench {
-    fn words(&self) -> u32 {
-        WIDTH * HEIGHT * self.channels
-    }
-}
-
-impl Benchmark for CopyWordsBench {
-    type Input = CopyWordsInput;
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        let frame = make_synthetic_frame(WIDTH, HEIGHT, self.channels);
-        let frame_bytes = f32::as_bytes(&frame);
-        let source = self.client.create_from_slice(frame_bytes);
-        let target = self.client.empty(frame_bytes.len());
-
-        CopyWordsInput { source, target }
-    }
-
-    fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let words = self.words();
-        let groups = words.div_ceil(BLOCK_1D).clamp(1, MAX_GRID_1D);
-        let total_threads = groups * BLOCK_1D;
-        let len = words as usize;
-
-        unsafe {
-            copy_words::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(groups),
-                CubeDim::new_1d(BLOCK_1D),
-                BufferArg::from_raw_parts(args.source, len),
-                BufferArg::from_raw_parts(args.target, len),
-                words,
-                total_threads,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        format!("copy_words_1080p_{}", self.channel_name)
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
 }

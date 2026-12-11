@@ -194,7 +194,6 @@ pub use self::search::{
     search_candidates,
 };
 pub(crate) use self::selector::{EngineKernels, KernelSelector};
-pub(crate) use self::session::{calibrate, rewarm};
 pub use self::setup::build_engine;
 pub use self::site::{FitError, LaunchShape, SiteCandidate, VariantSite, fit_candidates, legal_candidates};
 #[cfg_attr(

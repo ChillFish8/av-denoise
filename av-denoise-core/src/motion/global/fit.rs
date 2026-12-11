@@ -69,6 +69,7 @@ pub struct FitScratch {
     blocks: u32,
 }
 
+#[expect(dead_code, reason = "legacy CubeCL removed in Wave 4")]
 impl FitScratch {
     /// Scratch for a block grid of `blocks` blocks.
     pub fn new(client: &Client, blocks: u32) -> Self {

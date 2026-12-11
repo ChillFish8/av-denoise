@@ -17,7 +17,7 @@ pub(crate) use self::noise::reads_scene;
 use self::noise::{measures_noise, noise_shape, runs_motion_pass};
 use self::pass::FramePass;
 pub(in crate::nlmeans) use self::pass::PassFields;
-pub(crate) use self::pass::{PassCameras, motion_pass_sizes, pass_window, ring_depth};
+pub(crate) use self::pass::{motion_pass_sizes, pass_window, ring_depth};
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
 use super::mirror::MirroredBuffer;
 use super::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};

@@ -9,11 +9,10 @@
 
 use std::path::PathBuf;
 
+use av_denoise_core::bench_api::gpu_io::GpuClient;
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
-use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
-use av_denoise_core::testing;
+use av_denoise_core::bench_api::{Device, GpuNl4dDenoiser, HostIo, Nl4dParams};
 use clap::Parser;
-use cubecl::prelude::*;
 
 /// Grain levels on the 8-bit scale.
 const GRAIN: [f32; 3] = [2.0, 6.0, 12.0];
@@ -23,7 +22,6 @@ struct NamedStill {
     still: Still,
 }
 
-/// One configuration under test.
 struct Arm {
     name: &'static str,
     params: fn() -> Nl4dParams,
@@ -50,9 +48,9 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
     })
 }
 
-fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
+fn run_clip(client: &GpuClient, params: Nl4dParams, clip: &Clip) -> Score {
     let mut denoiser =
-        Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
+        GpuNl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
         denoiser.push_frame(frame);
         let _ = denoiser.denoise().expect("denoise failed");
@@ -60,6 +58,7 @@ fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
 
     let snapshot = denoiser
         .motion_snapshot()
+        .expect("snapshot readback failed")
         .expect("a pass ran once the window filled");
 
     score(clip, &snapshot, 0)
@@ -82,7 +81,7 @@ fn print_kind(label: &str, kind: &KindScore) {
     );
 }
 
-fn run_all(client: &Client, stills: &[NamedStill]) {
+fn run_all(client: &GpuClient, stills: &[NamedStill]) {
     for arm in arms() {
         println!();
         println!("=== arm: {} ===", arm.name);
@@ -140,9 +139,7 @@ fn main() {
             .collect()
     };
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    println!("device: {device:?}");
-    let client = device.client();
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    println!("device: {}", client.properties().name);
     run_all(&client, &stills);
 }

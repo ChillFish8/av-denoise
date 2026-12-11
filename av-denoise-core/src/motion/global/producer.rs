@@ -227,6 +227,7 @@ impl PairModelProducer {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub fn ring(&self) -> &ModelRing {
         &self.ring
     }

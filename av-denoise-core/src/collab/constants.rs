@@ -197,6 +197,7 @@ pub fn dct_noise_profile(rho: f32) -> [f32; 8] {
 ///
 /// A cross-frame ring uses [cross_frame_accum_scale] instead. Either scale cancels in
 /// `collab_normalise`, which divides one accumulator by the other.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
 pub const ACCUM_SCALE: f32 = 524_288.0;
 
 /// The headroom `cross_frame_accum_scale` leaves under `i32::MAX`, matching the two-fold margin

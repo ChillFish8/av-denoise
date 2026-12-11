@@ -1,22 +1,18 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use av_denoise_core::bench_api::kernels::{nlm_accumulate, nlm_bilateral, nlm_finish};
-use av_denoise_core::bench_api::prefilter::bilateral_radius;
-use av_denoise_core::bench_api::{
-    BLOCK_X,
-    BLOCK_Y,
-    ChannelMode,
-    Device,
-    HostIo,
-    NlmDenoiser,
-    NlmParams,
-    start_read,
-    wait_read,
+use av_denoise_core::PrefilterMode;
+use av_denoise_core::bench_api::gpu_io::{GpuClient, WORD_BYTES};
+use av_denoise_core::bench_api::nlmeans_gpu::{
+    AccumBuffers,
+    AccumulateShape,
+    NlmGeometry,
+    run_accumulate,
+    run_bilateral,
+    run_finish,
 };
-use av_denoise_core::{PrefilterMode, testing};
+use av_denoise_core::bench_api::{ChannelMode, Device, GpuNlmDenoiser, HostIo, NlmParams};
 use clap::Parser;
-use cubecl::prelude::*;
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -55,7 +51,8 @@ fn make_synthetic_frame(width: u32, height: u32, channels: u32) -> Vec<f32> {
                     .wrapping_mul(2654435761)
                     .wrapping_add(seed.wrapping_mul(340573321));
                 let noise = (hash as f32 / u32::MAX as f32 - 0.5) * 0.1;
-                data.push((base + noise).clamp(0.0, 1.0));
+                let sample = (base + noise).clamp(0.0, 1.0);
+                data.push(sample);
             }
         }
     }
@@ -86,23 +83,21 @@ impl BenchResult {
 fn run_bench(
     name: &str,
     backend: &str,
-    client: &Client,
+    client: &GpuClient,
     warmup: usize,
     iterations: usize,
     mut step: impl FnMut(),
 ) -> BenchResult {
     for _ in 0..warmup {
         step();
-        let sync = client.sync();
-        futures::executor::block_on(sync).unwrap();
+        client.sync().expect("sync failed");
     }
 
     let mut times = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let start = Instant::now();
         step();
-        let sync = client.sync();
-        futures::executor::block_on(sync).unwrap();
+        client.sync().expect("sync failed");
         let elapsed = start.elapsed();
         times.push(elapsed);
     }
@@ -111,7 +106,6 @@ fn run_bench(
     let min = times.iter().min().unwrap();
     let max = times.iter().max().unwrap();
     let mean = total / iterations as u32;
-
     let fps = iterations as f64 / total.as_secs_f64();
 
     BenchResult {
@@ -125,133 +119,88 @@ fn run_bench(
     }
 }
 
-fn div_ceil(value: u32, divisor: u32) -> u32 {
-    value.div_ceil(divisor)
-}
-
-fn bench_accumulate(client: &Client, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
+fn bench_accumulate(client: &GpuClient, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
+    let geometry = NlmGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+        channels,
+    };
     let pixels = (WIDTH * HEIGHT) as usize;
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
-    let frame_bytes = f32::as_bytes(&frame);
-    let input = client.create_from_slice(frame_bytes);
-
+    let input = client.upload(&frame).expect("upload input");
     let weights_data = vec![0.5f32; pixels];
-    let weights_bytes = f32::as_bytes(&weights_data);
-    let weights = client.create_from_slice(weights_bytes);
-
-    let accum = client.empty(pixels * channels as usize * size_of::<f32>());
-    let weight_sum = client.empty(pixels * size_of::<f32>());
-    let max_weight = client.empty(pixels * size_of::<f32>());
-
-    let grid_x = div_ceil(WIDTH, BLOCK_X);
-    let grid_y = div_ceil(HEIGHT, BLOCK_Y);
-    let cube_count = CubeCount::new_2d(grid_x, grid_y);
-    let cube_dim = CubeDim::new_2d(BLOCK_X, BLOCK_Y);
-
+    let weights = client.upload(&weights_data).expect("upload weights");
+    let sums = AccumBuffers::alloc(client, geometry).expect("alloc sums");
     let name = format!("accumulate_1080p_{channel_name}");
 
-    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || unsafe {
-        nlm_accumulate::launch_unchecked(
+    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || {
+        run_accumulate(
             client,
-            cube_count.clone(),
-            cube_dim,
-            channels as usize,
-            BufferArg::from_raw_parts(input.clone(), frame.len()),
-            BufferArg::from_raw_parts(accum.clone(), pixels * channels as usize),
-            BufferArg::from_raw_parts(weight_sum.clone(), pixels),
-            BufferArg::from_raw_parts(weights.clone(), pixels),
-            BufferArg::from_raw_parts(max_weight.clone(), pixels),
-            0u32,
-            1i32,
-            0i32,
-            WIDTH,
-            HEIGHT,
-        );
+            AccumulateShape::Block32x8,
+            geometry,
+            &input,
+            &weights,
+            &sums,
+            0,
+            (1, 0),
+        )
+        .expect("accumulate failed");
     })
 }
 
-fn bench_finish(client: &Client, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
+fn bench_finish(client: &GpuClient, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
+    let geometry = NlmGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+        channels,
+    };
     let pixels = (WIDTH * HEIGHT) as usize;
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
-    let frame_bytes = f32::as_bytes(&frame);
-    let input = client.create_from_slice(frame_bytes);
-
-    let accum_data = vec![0.25f32; pixels * channels as usize];
-    let accum_bytes = f32::as_bytes(&accum_data);
-    let accum = client.create_from_slice(accum_bytes);
-
-    let weight_sum_data = vec![1.0f32; pixels];
-    let weight_sum_bytes = f32::as_bytes(&weight_sum_data);
-    let weight_sum = client.create_from_slice(weight_sum_bytes);
-
-    let max_weight_data = vec![0.8f32; pixels];
-    let max_weight_bytes = f32::as_bytes(&max_weight_data);
-    let max_weight = client.create_from_slice(max_weight_bytes);
-
-    let output = client.empty(pixels * channels as usize * size_of::<f32>());
-
-    let grid_x = div_ceil(WIDTH, BLOCK_X);
-    let grid_y = div_ceil(HEIGHT, BLOCK_Y);
-    let cube_count = CubeCount::new_2d(grid_x, grid_y);
-    let cube_dim = CubeDim::new_2d(BLOCK_X, BLOCK_Y);
-
+    let input = client.upload(&frame).expect("upload input");
+    let accum = client
+        .upload(&vec![0.25f32; pixels * channels as usize])
+        .expect("upload accum");
+    let weight_sum = client.upload(&vec![1.0f32; pixels]).expect("upload wsum");
+    let max_weight = client.upload(&vec![0.8f32; pixels]).expect("upload wmax");
+    let sums = AccumBuffers {
+        accum,
+        weight_sum,
+        max_weight,
+    };
+    let output = client
+        .alloc(u64::from(WIDTH * HEIGHT * channels) * WORD_BYTES)
+        .expect("alloc output");
     let name = format!("finish_1080p_{channel_name}");
 
-    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || unsafe {
-        nlm_finish::launch_unchecked(
-            client,
-            cube_count.clone(),
-            cube_dim,
-            channels as usize,
-            BufferArg::from_raw_parts(input.clone(), frame.len()),
-            BufferArg::from_raw_parts(output.clone(), pixels * channels as usize),
-            BufferArg::from_raw_parts(accum.clone(), pixels * channels as usize),
-            BufferArg::from_raw_parts(weight_sum.clone(), pixels),
-            BufferArg::from_raw_parts(max_weight.clone(), pixels),
-            0u32,
-            0u32,
-            1.0f32,
-            WIDTH,
-            HEIGHT,
-            channels,
-        );
+    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || {
+        run_finish(client, geometry, &input, &output, &sums, 0, 0, 1.0).expect("finish failed");
     })
 }
 
-fn bench_bilateral(client: &Client, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
-    let pixels = (WIDTH * HEIGHT) as usize;
+fn bench_bilateral(client: &GpuClient, backend: &str, channels: u32, channel_name: &str) -> BenchResult {
+    let geometry = NlmGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+        channels,
+    };
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
-    let frame_bytes = f32::as_bytes(&frame);
-    let input = client.create_from_slice(frame_bytes);
-    let output = client.empty(pixels * channels as usize * size_of::<f32>());
-
-    let radius = bilateral_radius(BILATERAL_SIGMA_S);
-
-    let grid_x = div_ceil(WIDTH, BLOCK_X);
-    let grid_y = div_ceil(HEIGHT, BLOCK_Y);
-    let cube_count = CubeCount::new_2d(grid_x, grid_y);
-    let cube_dim = CubeDim::new_2d(BLOCK_X, BLOCK_Y);
-
+    let input = client.upload(&frame).expect("upload input");
+    let output = client
+        .alloc(u64::from(WIDTH * HEIGHT * channels) * WORD_BYTES)
+        .expect("alloc output");
     let name = format!("bilateral_1080p_{channel_name}");
 
-    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || unsafe {
-        nlm_bilateral::launch_unchecked(
+    run_bench(&name, backend, client, WARMUP_KERNEL, ITERS_KERNEL, || {
+        run_bilateral(
             client,
-            cube_count.clone(),
-            cube_dim,
-            channels as usize,
-            BufferArg::from_raw_parts(input.clone(), frame.len()),
-            BufferArg::from_raw_parts(output.clone(), pixels * channels as usize),
-            0u32,
-            1.0 / (2.0 * BILATERAL_SIGMA_S * BILATERAL_SIGMA_S),
-            1.0 / (2.0 * BILATERAL_SIGMA_R * BILATERAL_SIGMA_R),
-            WIDTH,
-            HEIGHT,
-            channels,
-            radius,
-            BLOCK_X,
-            BLOCK_Y,
-        );
+            geometry,
+            &input,
+            &output,
+            0,
+            BILATERAL_SIGMA_S,
+            BILATERAL_SIGMA_R,
+        )
+        .expect("bilateral failed");
     })
 }
 
@@ -268,13 +217,8 @@ fn denoise_params(channels: ChannelMode, temporal_radius: u32, prefilter: Prefil
     }
 }
 
-/// The steady-state spatial streaming cost.
-///
-/// Every iteration pushes a fresh frame, the real per-frame upload and optional prefilter cost, then
-/// calls the synchronous `denoise()` which waits for the readback. This is the cost a caller pays
-/// when pushing and waiting in lockstep.
 fn bench_denoise_spatial(
-    client: &Client,
+    client: &GpuClient,
     backend: &str,
     channels: ChannelMode,
     channel_name: &str,
@@ -286,9 +230,8 @@ fn bench_denoise_spatial(
     let frame = make_synthetic_frame(WIDTH, HEIGHT, channel_count);
     let name = format!("denoise_spatial{tag}_1080p_{channel_name}");
 
-    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT);
-    let sync = client.sync();
-    futures::executor::block_on(sync).unwrap();
+    let mut denoiser = GpuNlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
+    client.sync().expect("sync");
 
     run_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
         denoiser.push_frame(&frame);
@@ -297,12 +240,8 @@ fn bench_denoise_spatial(
     })
 }
 
-/// The steady-state temporal streaming cost.
-///
-/// The window is pre-filled outside the timer because that is a one-off cost in real use. Every
-/// measured iteration then pushes one fresh frame and waits for that frame's denoise.
 fn bench_denoise_temporal(
-    client: &Client,
+    client: &GpuClient,
     backend: &str,
     channels: ChannelMode,
     channel_name: &str,
@@ -315,13 +254,12 @@ fn bench_denoise_temporal(
     let total_frames = 1 + 2 * params.temporal_radius as usize;
     let name = format!("denoise_temporal{tag}_1080p_{channel_name}");
 
-    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT);
+    let mut denoiser = GpuNlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("denoiser init");
     for _ in 0..total_frames - 1 {
         denoiser.push_frame(&frame);
     }
 
-    let sync = client.sync();
-    futures::executor::block_on(sync).unwrap();
+    client.sync().expect("sync");
 
     run_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
         denoiser.push_frame(&frame);
@@ -330,59 +268,7 @@ fn bench_denoise_temporal(
     })
 }
 
-/// The pipelined temporal streaming cost.
-///
-/// Each iteration pushes a fresh frame, submits its denoise kernels without waiting, then blocks on
-/// the previous frame's readback. With double-buffered output handles, frame N+1's kernels run on
-/// the GPU while frame N's host readback is still in flight.
-fn bench_denoise_temporal_pipelined(
-    client: &Client,
-    backend: &str,
-    channels: ChannelMode,
-    channel_name: &str,
-    prefilter: PrefilterMode,
-    tag: &str,
-) -> BenchResult {
-    let channel_count = channels.count();
-    let params = denoise_params(channels, 1, prefilter);
-    let frame = make_synthetic_frame(WIDTH, HEIGHT, channel_count);
-    let total_frames = 1 + 2 * params.temporal_radius as usize;
-    let name = format!("denoise_temporal_pipelined{tag}_1080p_{channel_name}");
-
-    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT);
-    for _ in 0..total_frames - 1 {
-        denoiser.push_frame(&frame);
-    }
-
-    let sync = client.sync();
-    futures::executor::block_on(sync).unwrap();
-
-    // Prime the pipeline with one outstanding readback so every measured iteration has previous
-    // work to wait on.
-    denoiser.push_frame(&frame);
-    let first = denoiser.denoise_submit_gpu().unwrap().unwrap();
-    let first_read = start_read(client, first.handle);
-    let mut in_flight = Some(first_read);
-
-    let result = run_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
-        denoiser.push_frame(&frame);
-        let next = denoiser.denoise_submit_gpu().unwrap().unwrap();
-        let next_read = start_read(client, next.handle);
-
-        let previous = in_flight.take().unwrap();
-        let output = wait_read(previous);
-        black_box(&output);
-        in_flight = Some(next_read);
-    });
-
-    if let Some(read) = in_flight.take() {
-        let _ = wait_read(read);
-    }
-
-    result
-}
-
-fn run_all_benches(backend: &str, client: Client) {
+fn run_all_benches(backend: &str, client: &GpuClient) {
     println!("--- {backend} ---");
     println!();
 
@@ -392,31 +278,29 @@ fn run_all_benches(backend: &str, client: Client) {
     ];
 
     for &(channels, channel_name, _) in &channel_modes {
-        let result = bench_accumulate(&client, backend, channels, channel_name);
+        let result = bench_accumulate(client, backend, channels, channel_name);
         result.print();
     }
 
     println!();
 
     for &(channels, channel_name, _) in &channel_modes {
-        let result = bench_finish(&client, backend, channels, channel_name);
+        let result = bench_finish(client, backend, channels, channel_name);
         result.print();
     }
 
     println!();
 
     for &(channels, channel_name, _) in &channel_modes {
-        let result = bench_bilateral(&client, backend, channels, channel_name);
+        let result = bench_bilateral(client, backend, channels, channel_name);
         result.print();
     }
 
     println!();
 
-    // Group each channel mode's baseline and rclip variants together so before/after comparisons
-    // land on adjacent rows.
     for &(_, channel_name, mode) in &channel_modes {
         for &(prefilter, tag) in DENOISE_VARIANTS {
-            let result = bench_denoise_spatial(&client, backend, mode, channel_name, prefilter, tag);
+            let result = bench_denoise_spatial(client, backend, mode, channel_name, prefilter, tag);
             result.print();
         }
     }
@@ -425,21 +309,14 @@ fn run_all_benches(backend: &str, client: Client) {
 
     for &(_, channel_name, mode) in &channel_modes {
         for &(prefilter, tag) in DENOISE_VARIANTS {
-            let eager = bench_denoise_temporal(&client, backend, mode, channel_name, prefilter, tag);
+            let eager = bench_denoise_temporal(client, backend, mode, channel_name, prefilter, tag);
             eager.print();
-
-            let pipelined =
-                bench_denoise_temporal_pipelined(&client, backend, mode, channel_name, prefilter, tag);
-            pipelined.print();
         }
     }
 
     println!();
 }
 
-/// Bench-harness CLI.
-///
-/// `cargo bench --bench nlmeans -- --device discrete:1` selects the second discrete GPU.
 #[derive(clap::Parser, Debug)]
 #[command(about = "NLMeans benchmarks", long_about = None)]
 struct Cli {
@@ -459,11 +336,10 @@ fn main() {
     println!("  kernel:   warmup={WARMUP_KERNEL}, timed={ITERS_KERNEL}");
     println!("  pipeline: warmup={WARMUP_PIPELINE}, timed={ITERS_PIPELINE}");
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    println!("  device:   {device:?}");
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    let backend = format!("{:?}", client.api());
+    println!("  device:   {}", client.properties().name);
     println!();
 
-    let client = device.client();
-    run_all_benches(accelerator, client);
+    run_all_benches(&backend, &client);
 }

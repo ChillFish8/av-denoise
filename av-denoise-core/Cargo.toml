@@ -80,10 +80,6 @@ name = "nlmeans"
 harness = false
 
 [[bench]]
-name = "bench_kernels"
-harness = false
-
-[[bench]]
 name = "gpu_kernels"
 harness = false
 

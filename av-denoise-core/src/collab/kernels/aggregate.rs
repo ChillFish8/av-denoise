@@ -4,14 +4,13 @@ use cubecl::prelude::*;
 use crate::collab::STEP;
 pub use crate::collab::constants::{
     ACCUM_CLAMP,
-    ACCUM_SCALE,
     WEIGHT_CLAMP,
     WEIGHT_GAIN,
     cross_frame_accum_scale,
     kaiser_window,
-    weight_scale,
-    weight_scale_with_g_max,
 };
+#[cfg(test)]
+pub use crate::collab::constants::{ACCUM_SCALE, weight_scale, weight_scale_with_g_max};
 #[cfg(test)]
 use crate::collab::constants::{CROSS_FRAME_SAFETY_FACTOR, bessel_i0};
 use crate::collab::{MAX_K, PATCH_AREA, PATCH_SIZE};

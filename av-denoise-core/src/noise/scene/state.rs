@@ -162,6 +162,7 @@ fn warn_unreadable_window() {
 }
 
 /// What one fit gave, kept when tracing.
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
 pub(crate) struct FitTrace {
     pub centre: u64,
     /// The frame sigma, normalised so 1 is 255 codes.
@@ -302,11 +303,13 @@ impl SceneReading {
     }
 
     /// Keeps a [SceneTrace] of every fit and cut flag from now on.
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn start_trace(&mut self) {
         self.trace = Some(SceneTrace::default());
     }
 
     /// What was traced since [Self::start_trace], emptying the trace.
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn take_trace(&mut self) -> SceneTrace {
         let trace = self.trace.as_mut().map(std::mem::take);
         trace.unwrap_or_default()

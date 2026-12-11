@@ -4,7 +4,6 @@ mod chroma_map;
 pub(crate) mod gpu;
 mod luma_ring;
 pub(crate) mod model_candidate;
-mod paths;
 pub(crate) mod runner;
 pub(crate) mod seeding;
 

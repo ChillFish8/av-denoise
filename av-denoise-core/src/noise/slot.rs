@@ -152,6 +152,7 @@ impl NoiseState {
 
     /// Queues the stats of the frame in `slot` of `input` against the frame in `previous`, with no
     /// motion between the two.
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn queue_still_stats(
         &self,
         input: &Handle,

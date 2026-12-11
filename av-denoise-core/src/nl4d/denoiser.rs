@@ -740,6 +740,7 @@ impl Nl4dDenoiser {
     }
 
     /// The front's scene reading, `None` unless the front reads the luma sigma from the scene.
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.front.scene_mut()
     }

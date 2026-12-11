@@ -17,7 +17,7 @@ pub mod nl4d_gpu;
 pub mod noise_colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod noise_fold;
-pub mod noise_reading;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod scene;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod scene_cells;
@@ -26,7 +26,16 @@ pub mod scene_cells;
 mod tests;
 
 pub mod collab {
-    pub use crate::collab::*;
+    pub use crate::collab::constants::{
+        Centre,
+        CollabVariant,
+        MEMBER_WORDS,
+        cross_frame_accum_scale,
+        dct_noise_profile,
+        kaiser_window,
+        weight_scale,
+    };
+    pub use crate::collab::{PATCH_SIZE, geometry, grid_frames};
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -35,10 +44,6 @@ pub mod collab_gpu {
     pub use crate::collab::gpu::filter::CollabFilterLaunch;
     pub use crate::collab::gpu::fused::CollabFusedLaunch;
     pub use crate::collab::gpu::search::CollabSearchLaunch;
-}
-
-pub mod engine_kernels {
-    pub use crate::engine::kernels::*;
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -52,6 +57,7 @@ pub mod noise_gpu {
     use crate::engine::align::StorageAlign;
     pub use crate::gpu::BufferRange;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+    pub const COLOUR_MEAN_FIELDS: u32 = crate::noise::colour::COLOUR_MEAN_FIELDS;
     pub use crate::noise::gpu::FrameGeometry;
     pub use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
     pub use crate::noise::gpu::select::GpuSelectBatch;
@@ -71,6 +77,8 @@ pub mod noise_gpu {
     pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
     pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
     use crate::noise::gpu::temporal_ring::zero_temporal_stats_slot;
+    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
+    pub use crate::noise::scene::constants::COEFF_WORDS;
     pub use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
 
     /// The `f32` words of one ring slot's reading.
@@ -81,6 +89,11 @@ pub mod noise_gpu {
         crate::noise::history_capacity(temporal_radius)
     }
 
+    /// How many words one block's temporal-stats record holds.
+    pub const fn temporal_stats_record_len(channels: u32) -> u32 {
+        crate::noise::temporal_stats_record_len(channels)
+    }
+
     /// Queues zeros over ring slot `slot` of `stats`, with slots padded to the device's alignment.
     pub fn zero_stats_slot(
         client: &GpuClient,
@@ -89,18 +102,43 @@ pub mod noise_gpu {
         channels: u32,
         slot: u32,
     ) -> Result<(), GpuError> {
-        let alignment = client.properties().storage_offset_alignment;
-        let align = StorageAlign::new(alignment);
+        let align = StorageAlign::from_gpu_client(client);
         zero_temporal_stats_slot(client, stats, frame, channels, slot, align)
     }
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_gpu {
+    use crate::engine::SampleFormat;
     use crate::engine::align::StorageAlign;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
     use crate::motion::gpu::chroma_map::{GpuConfidencePlanes, map_luma_confidence, map_luma_fields};
     use crate::motion::gpu::compensate::run_compensate;
+    use crate::motion::gpu::producer::GpuPairModelProducer;
+
+    /// Wrapper around [GpuPairModelProducer] for benchmark binaries.
+    pub struct BenchPairModelProducer(GpuPairModelProducer);
+
+    impl BenchPairModelProducer {
+        pub fn new(
+            client: &GpuClient,
+            width: u32,
+            height: u32,
+            input: SampleFormat,
+            depth: u32,
+        ) -> Result<Self, GpuError> {
+            let producer = GpuPairModelProducer::new(client, width, height, input, depth)?;
+            Ok(Self(producer))
+        }
+
+        pub fn push(&mut self, client: &GpuClient, luma: &GpuBuffer, frame: u32) -> Result<(), GpuError> {
+            self.0.push(client, luma, frame)
+        }
+
+        pub fn models(&self) -> &GpuBuffer {
+            self.0.models()
+        }
+    }
     use crate::motion::gpu::producer_kernels::run_block_means;
     pub use crate::motion::gpu::producer_kernels::{
         high_pass_into,
@@ -111,20 +149,15 @@ pub mod motion_gpu {
     use crate::motion::gpu::pyramid::{run_pyramid_build, run_pyramid_downscale};
     use crate::motion::{FieldLayout, MotionCtx, PRODUCER_BLKSIZE, Subsampling, pyramid_pixels_per_frame};
 
-    /// The search radius of every benched motion grid, which no benched kernel reads.
     const SEARCH_RADIUS: u32 = 4;
 
-    /// The subsampling of a 4:2:0 frame.
     const FOUR_TWO_ZERO: Subsampling = Subsampling {
         shift_x: 1,
         shift_y: 1,
     };
 
-    /// A `width` by `height` block grid every `step` pixels with `levels` pyramid levels, laid out
-    /// on `client`'s storage alignment.
     fn bench_ctx(client: &GpuClient, step: u32, levels: u32, width: u32, height: u32) -> MotionCtx {
-        let alignment = client.properties().storage_offset_alignment;
-        let align = StorageAlign::new(alignment);
+        let align = StorageAlign::from_gpu_client(client);
 
         MotionCtx::new(
             PRODUCER_BLKSIZE,
@@ -137,13 +170,11 @@ pub mod motion_gpu {
         )
     }
 
-    /// The `f32` words of a one-frame pyramid of `levels` levels on `client`.
     pub fn pyramid_words(client: &GpuClient, width: u32, height: u32, levels: u32) -> usize {
         let ctx = bench_ctx(client, PRODUCER_BLKSIZE, levels, width, height);
         pyramid_pixels_per_frame(width, height, levels, ctx.align)
     }
 
-    /// Queues lane 0 of the one-frame ring `full_res` into the one-level, one-frame `pyramid`.
     pub fn extract_luma(
         client: &GpuClient,
         full_res: &GpuBuffer,
@@ -156,7 +187,6 @@ pub mod motion_gpu {
         run_pyramid_build(client, &ctx, width, height, 1, 0, full_res, pyramid, channels)
     }
 
-    /// Queues level 1 of the two-level, one-frame `pyramid` from its level 0.
     pub fn downscale(
         client: &GpuClient,
         pyramid: &GpuBuffer,
@@ -167,11 +197,9 @@ pub mod motion_gpu {
         run_pyramid_downscale(client, &ctx, width, height, 1, 0, pyramid)
     }
 
-    /// Queues the warp of the one-frame ring `src` into `dst` by the block vectors of `mv_field`,
-    /// one per `step` pixels.
     #[expect(
         clippy::too_many_arguments,
-        reason = "each argument mirrors one input of the CubeCL launch"
+        reason = "each argument mirrors one input of the warp launch"
     )]
     pub fn warp(
         client: &GpuClient,
@@ -187,13 +215,11 @@ pub mod motion_gpu {
         run_compensate(client, &ctx, channels, width, height, 1, 0, 0, src, dst, mv_field)
     }
 
-    /// The `f32` words of a `sad` buffer whose third stride holds the means of a `step` grid.
     pub fn means_sad_words(client: &GpuClient, width: u32, height: u32, step: u32) -> usize {
         let ctx = bench_ctx(client, step, 1, width, height);
         3 * ctx.conf_stride() as usize
     }
 
-    /// Queues the 16x16 block means of `luma` every `step` pixels into the third stride of `sad`.
     pub fn block_means(
         client: &GpuClient,
         luma: &GpuBuffer,
@@ -206,21 +232,15 @@ pub mod motion_gpu {
         run_block_means(client, &ctx, width, height, luma, sad)
     }
 
-    /// The luma block grid of a frame the chroma map benches read.
     #[derive(Debug, Clone, Copy)]
     pub struct ChromaMapGrid {
-        /// The frame width in pixels.
         pub width: u32,
-        /// The frame height in pixels.
         pub height: u32,
-        /// Pixels between neighbouring blocks, on both planes.
         pub step: u32,
-        /// The block size in pixels, on both planes.
         pub blksize: u32,
     }
 
     impl ChromaMapGrid {
-        /// The block grid of a `width` by `height` plane, `words` words per block.
         fn plane(&self, width: u32, height: u32, words: u32) -> FieldLayout {
             let blocks_x = width.div_ceil(self.step);
             let blocks_y = height.div_ceil(self.step);
@@ -234,12 +254,10 @@ pub mod motion_gpu {
             }
         }
 
-        /// The luma grid, `words` words per block.
         fn luma(&self, words: u32) -> FieldLayout {
             self.plane(self.width, self.height, words)
         }
 
-        /// The 4:2:0 chroma grid, `words` words per block.
         fn chroma(&self, words: u32) -> FieldLayout {
             let chroma_width = self.width.div_ceil(2);
             let chroma_height = self.height.div_ceil(2);
@@ -248,7 +266,6 @@ pub mod motion_gpu {
         }
     }
 
-    /// Queues the 4:2:0 chroma map of `fields` tightly packed luma motion fields of `grid`.
     pub fn map_fields_420(
         client: &GpuClient,
         grid: ChromaMapGrid,
@@ -270,7 +287,6 @@ pub mod motion_gpu {
         )
     }
 
-    /// Queues the 4:2:0 chroma map of `fields` tightly packed luma confidence planes of `grid`.
     pub fn map_confidence_420(
         client: &GpuClient,
         grid: ChromaMapGrid,
@@ -333,111 +349,21 @@ pub mod harness {
     pub use crate::nl4d::harness::*;
 }
 
-pub mod kernels {
-    pub use crate::nlmeans::kernels::*;
-
-    pub mod motion {
-        pub use crate::motion::kernels::*;
-    }
-}
-
 pub const MAX_GRID_1D: u32 = crate::engine::MAX_GRID_1D;
 
 pub mod motion {
-    pub use crate::motion::*;
+    pub use crate::motion::{AFFINE_WORDS, MAX_PYRAMID_LEVELS, MODEL_WORDS};
 
-    /// The pixels either side the producer's high-pass box reaches.
     pub const HIGH_PASS_RADIUS: u32 = crate::motion::HIGH_PASS_RADIUS;
-
-    /// The side of each block the producer matches and averages.
     pub const PRODUCER_BLKSIZE: u32 = crate::motion::PRODUCER_BLKSIZE;
-
-    /// The pixels between neighbouring producer blocks.
     pub const PRODUCER_STEP: u32 = crate::motion::PRODUCER_STEP;
-}
-
-pub mod nl4d_kernels {
-    pub use crate::nl4d::kernels::*;
-}
-
-pub mod pass_kernels {
-    pub use crate::motion::pass::guide::GUIDE_UNITS;
-    pub use crate::motion::pass::kernels::{
-        CLEAR_UNITS,
-        GATHER_WORDS,
-        POOLED_WORDS,
-        SEARCH_UNITS,
-        SEED_UNITS,
-        pass_clear_lag,
-        pass_extrapolate_seeds,
-        pass_frame_plane,
-        pass_gather_lags,
-        pass_guide_cols,
-        pass_guide_rows,
-        pass_pool_quick,
-        pass_quick_search,
-        pass_residual_stats,
-        pass_stats_finish,
-        pass_stats_scope,
-    };
-
-    /// The words of one lag's pair stats.
-    pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
-
-    /// The words of one camera model.
-    pub const AFFINE_WORDS: usize = crate::motion::AFFINE_WORDS as usize;
-
-    /// The side of one quick estimate block, which touches its neighbours without overlap.
-    pub const QUICK_BLOCK: u32 = crate::motion::pass::stats::QUICK_LEVEL.block;
-
-    /// How far the quick estimate searches either side of the camera's motion.
-    pub const QUICK_RADIUS: u32 = crate::motion::pass::stats::QUICK_LEVEL.radius;
-
-    /// The side of one grain area block, which touches its neighbours without overlap.
-    pub const AREA_BLOCK: u32 = crate::motion::pass::stats::AREA_LEVEL.block;
-
-    /// The side of the guide square one coarse guide sample averages.
-    pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
-}
-
-pub mod scene_kernels {
-    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
-    pub use crate::noise::scene::kernels::{
-        CELL_UNITS,
-        COEFF_BETA,
-        COEFF_HUE,
-        COEFF_LUMA,
-        COEFF_SATURATION,
-        COEFF_WORDS,
-        COLOUR_UNITS,
-        MEMBER_WORDS,
-        PREDICT_UNITS,
-        STACK_MEMBERS,
-        scene_cell_colour,
-        scene_cell_readings,
-        scene_map_predict,
-    };
-
-    /// The values each block of colour means holds.
-    pub const COLOUR_MEAN_FIELDS: u32 = crate::noise::colour::COLOUR_MEAN_FIELDS;
 }
 
 pub mod scene_fit {
     pub use crate::noise::scene::fit::{CellSample, SceneFit, fit_scene};
 
-    /// The most frames one scene window holds.
     pub const NOISE_WINDOW_LEN: u32 = crate::noise::NOISE_WINDOW_LEN;
-    /// The most cells one frame gives a scene window.
     pub const FRAME_SAMPLE_CELLS: usize = crate::noise::scene::window::FRAME_SAMPLE_CELLS;
-}
-
-pub mod noise_kernels {
-    pub use crate::noise::kernels::*;
-
-    /// How many words one block's temporal-stats record holds.
-    pub const fn temporal_stats_record_len(channels: u32) -> u32 {
-        crate::noise::temporal_stats_record_len(channels)
-    }
 }
 
 pub mod noise_select {
@@ -453,28 +379,21 @@ pub mod noise_select {
         pass_rows,
         query_table,
         read_pass,
-        resolve_cube_threads,
         state_len,
         tag_table,
     };
 
-    /// The sample batch's run of channel 0's accepted flag lanes.
     pub const SAMPLE_RUN_ACCEPTED: u32 = crate::noise::SAMPLE_RUN_ACCEPTED;
-
-    /// The sample batch tag of the blocks channel 0 accepts.
     pub const TAG_ACCEPTED: u32 = crate::noise::TAG_ACCEPTED;
 
-    /// The sample batch's lanes for each block.
     pub const fn sample_lanes_per_block(channels: u32) -> u32 {
         crate::noise::sample_lanes_per_block(channels)
     }
 
-    /// The sample batch's tags.
     pub const fn sample_tags(channels: u32) -> u32 {
         crate::noise::sample_tags(channels)
     }
 
-    /// The sample batch's queries.
     pub fn sample_queries(channels: u32) -> Vec<SelectQuery> {
         crate::noise::sample_queries(channels)
     }
@@ -488,20 +407,24 @@ pub mod tune_sites {
     pub use crate::tune::sites::*;
 }
 
-use std::future::Future;
-use std::pin::Pin;
-
 use anyhow::Context;
-use cubecl::bytes::Bytes;
 use cubecl::prelude::*;
-use cubecl::server::{Handle, ServerError};
+use cubecl::server::Handle;
 
 pub use crate::engine::CubePlane;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::engine::gpu_io::{GpuEgressSource, egress as gpu_egress};
 use crate::engine::{EgressSource, SampleFormat, egress};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 pub use crate::nl4d::denoiser::Nl4dDenoiser;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
 pub use crate::nl4d::params::Nl4dParams;
 pub use crate::nl4d::snapshot::MotionSnapshot;
 pub use crate::nlmeans::denoiser::{GpuOutput, NlmDenoiser};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuNlmOutput};
 pub use crate::nlmeans::params::{ChannelMode, NlmParams};
 pub use crate::noise::DerivedValues;
 
@@ -516,31 +439,9 @@ pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
 pub const DERIVED_PILOT_H2_INV_NORM: u32 = crate::noise::DERIVED_PILOT_H2_INV_NORM;
 pub const GRAIN_AUTOCOV_WORDS: u32 = crate::noise::GRAIN_AUTOCOV_WORDS;
 
-/// A readback in flight, resolving to one buffer per handle read.
-pub type ReadFuture = Pin<Box<dyn Future<Output = Result<Vec<Bytes>, ServerError>> + Send>>;
-
-/// Starts reading `handle` back. Nothing is read until the future is first polled.
-pub fn start_read(client: &Client, handle: Handle) -> ReadFuture {
-    let client = client.clone();
-    let future = async move { client.read_async(vec![handle]).await };
-
-    Box::pin(future)
-}
-
-/// Blocks on a readback and copies the frame out as f32.
-pub fn wait_read(read: ReadFuture) -> Vec<f32> {
-    let buffers = cubecl::future::block_on(read).expect("readback failed");
-    let samples = f32::from_bytes(&buffers[0]);
-
-    samples.to_vec()
-}
-
 /// Pushes interleaved host frames and reads denoised frames back as interleaved f32.
 pub trait HostIo {
     /// Uploads one frame of `width * height * channels` values and pushes it.
-    ///
-    /// Frames follow the [SampleFormat::F32](crate::SampleFormat::F32) convention, so chroma is
-    /// centred going in and comes back centred.
     fn push_frame(&mut self, frame: &[f32]);
 
     /// Denoises the next frame, or returns `None` while the window is still filling.
@@ -548,6 +449,175 @@ pub trait HostIo {
 
     /// Hands every frame the stream still holds to `sink`, then starts a fresh stream.
     fn flush(&mut self, sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error>;
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl HostIo for GpuNlmDenoiser {
+    fn push_frame(&mut self, frame: &[f32]) {
+        let (width, height, channels) = self.frame_shape();
+        let buffers =
+            upload_gpu_frame(self.gpu_client(), frame, width, height, channels).expect("frame upload failed");
+
+        let pushed = self.push_planes(&buffers, SampleFormat::F32);
+        pushed.expect("frame push failed");
+    }
+
+    fn denoise(&mut self) -> Result<Option<Vec<f32>>, anyhow::Error> {
+        let Some(output) = self.denoise_submit_gpu()? else {
+            return Ok(None);
+        };
+
+        let frame = read_gpu_frame(
+            self.gpu_client(),
+            self.placeholder(),
+            &output.buffer,
+            self.frame_shape(),
+        )?;
+        Ok(Some(frame))
+    }
+
+    fn flush(&mut self, mut sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error> {
+        let target = self.flush_target();
+
+        for _ in 0..target {
+            let output = loop {
+                let step = self.flush_step_gpu()?;
+                if let Some(output) = step {
+                    break output;
+                }
+            };
+
+            let frame = read_gpu_frame(
+                self.gpu_client(),
+                self.placeholder(),
+                &output.buffer,
+                self.frame_shape(),
+            )?;
+            sink(&frame);
+        }
+
+        self.reset_stream_state();
+
+        Ok(())
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl HostIo for GpuNl4dDenoiser {
+    fn push_frame(&mut self, frame: &[f32]) {
+        let (width, height, channels) = self.frame_shape();
+        let buffers =
+            upload_gpu_frame(self.gpu_client(), frame, width, height, channels).expect("frame upload failed");
+
+        let pushed = self.push_planes(&buffers, SampleFormat::F32);
+        pushed.expect("frame push failed");
+    }
+
+    fn denoise(&mut self) -> Result<Option<Vec<f32>>, anyhow::Error> {
+        let Some(region) = self.submit_passes()? else {
+            return Ok(None);
+        };
+
+        let buffer = self.read_region(region)?;
+        let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+        Ok(Some(frame))
+    }
+
+    fn flush(&mut self, mut sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error> {
+        while let Some(region) = self.drain_lookahead()? {
+            let buffer = self.read_region(region)?;
+            let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+            sink(&frame);
+        }
+
+        let regions = self.finish_passes()?;
+
+        for region in regions {
+            let buffer = self.read_region(region)?;
+            let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+            sink(&frame);
+        }
+
+        self.reset_stream();
+
+        Ok(())
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn upload_gpu_frame(
+    client: &GpuClient,
+    frame: &[f32],
+    width: u32,
+    height: u32,
+    channels: ChannelMode,
+) -> Result<Vec<GpuBuffer>, anyhow::Error> {
+    let channel_count = channels.count() as usize;
+    let expected = width as usize * height as usize * channel_count;
+
+    assert_eq!(
+        frame.len(),
+        expected,
+        "frame size mismatch: expected {expected}, got {}",
+        frame.len()
+    );
+
+    let mut buffers = Vec::with_capacity(channel_count);
+
+    for channel in 0..channel_count {
+        let samples: Vec<f32> = frame
+            .iter()
+            .skip(channel)
+            .step_by(channel_count)
+            .copied()
+            .collect();
+        let buffer = client.upload(&samples)?;
+        buffers.push(buffer);
+    }
+
+    Ok(buffers)
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn read_gpu_frame(
+    client: &GpuClient,
+    placeholder: &GpuBuffer,
+    frame: &GpuBuffer,
+    shape: (u32, u32, ChannelMode),
+) -> Result<Vec<f32>, anyhow::Error> {
+    let (width, height, channels) = shape;
+    let pixels = width * height;
+    let channel_count = channels.count() as usize;
+    let plane_bytes = u64::from(pixels) * WORD_BYTES;
+
+    let mut buffers = Vec::with_capacity(channel_count);
+    for _ in 0..channel_count {
+        let buffer = client.alloc(plane_bytes)?;
+        buffers.push(buffer);
+    }
+
+    let source = GpuEgressSource {
+        frame,
+        pixels,
+        channels: channels.count(),
+        bias: channels.float_bias(),
+    };
+    gpu_egress(client, source, &buffers, SampleFormat::F32, placeholder)?;
+
+    let mut plane_samples = Vec::with_capacity(channel_count);
+    for buffer in &buffers {
+        let samples: Vec<f32> = client.read(buffer)?;
+        plane_samples.push(samples);
+    }
+
+    let mut interleaved = Vec::with_capacity(pixels as usize * channel_count);
+    for pixel in 0..pixels as usize {
+        for samples in &plane_samples {
+            interleaved.push(samples[pixel]);
+        }
+    }
+
+    Ok(interleaved)
 }
 
 impl HostIo for NlmDenoiser {
@@ -645,7 +715,6 @@ impl Nl4dDenoiser {
     }
 }
 
-/// Splits an interleaved frame into one uploaded f32 plane per channel.
 fn upload_frame(
     client: &Client,
     frame: &[f32],
@@ -687,7 +756,6 @@ fn device_planes(handles: &[Handle], width: u32, height: u32) -> Vec<CubePlane<'
         .collect()
 }
 
-/// Egresses an internal interleaved frame into f32 planes and reads them back interleaved.
 fn read_frame(
     client: &Client,
     placeholder: &Handle,
@@ -732,34 +800,68 @@ fn read_frame(
 pub use crate::gpu::Device;
 
 /// The tuner's own timing path, for checking its rankings against other methods.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod tune_timing {
-    use cubecl::prelude::*;
+    use std::time::{Duration, Instant};
 
-    use crate::tune::gpu::{self, GpuSampler};
-    use crate::tune::{self, Sampler, VariantSite};
+    use crate::gpu::{GpuClient, GpuError};
+    use crate::tune::{GpuVariantSite, Sampler, TimestampSampler, median};
+
+    const REWARM: Duration = Duration::from_millis(500);
+    const REWARM_BATCH: u32 = 8;
+    const CALIBRATION_SAMPLES: usize = 5;
+    const SAMPLE_TARGET: Duration = Duration::from_millis(5);
+    const MAX_LAUNCHES_PER_SAMPLE: u32 = 128;
 
     /// The tuner's sampler over `candidates`, `launches` launches per sample.
-    pub fn gpu_sampler<'a, S: VariantSite>(
+    pub fn gpu_sampler<'a, S: GpuVariantSite>(
         site: &'a S,
         candidates: &'a [S::Candidate],
         outputs: &'a S::Outputs,
         launches: u32,
     ) -> impl Sampler + 'a {
-        GpuSampler::new(site, candidates, outputs, launches)
+        TimestampSampler::new(site, candidates, outputs, launches)
     }
 
     /// Waits for every launch queued on `client`.
-    pub fn sync(client: &Client) -> Result<(), anyhow::Error> {
-        gpu::sync(client)
+    pub fn sync(client: &GpuClient) -> Result<(), GpuError> {
+        client.sync()
     }
 
     /// Runs the baseline for the tuner's re-warm time.
-    pub fn rewarm<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<(), anyhow::Error> {
-        tune::rewarm(site, outputs)
+    pub fn rewarm<S: GpuVariantSite>(site: &S, outputs: &S::Outputs) -> Result<(), GpuError> {
+        let client = site.client();
+        let baseline = site.baseline();
+        let started = Instant::now();
+
+        while started.elapsed() < REWARM {
+            for _ in 0..REWARM_BATCH {
+                site.launch(baseline, outputs)?;
+            }
+
+            client.sync()?;
+        }
+
+        Ok(())
     }
 
     /// The launches per sample the tuner would pick for `site`.
-    pub fn calibrate<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<u32, anyhow::Error> {
-        tune::calibrate(site, outputs)
+    pub fn calibrate<S: GpuVariantSite>(site: &S, outputs: &S::Outputs) -> Result<u32, GpuError> {
+        let client = site.client();
+        let baseline = site.baseline();
+        let mut singles = Vec::with_capacity(CALIBRATION_SAMPLES);
+
+        for _ in 0..CALIBRATION_SAMPLES {
+            let (_, elapsed) = client.profile(|_| site.launch(baseline, outputs))?;
+            singles.push(elapsed);
+        }
+
+        let single_median = median(&singles);
+        let single = single_median.max(Duration::from_nanos(1));
+        let needed = SAMPLE_TARGET.as_secs_f64() / single.as_secs_f64();
+        let launches = needed.ceil() as u32;
+        let clamped = launches.clamp(1, MAX_LAUNCHES_PER_SAMPLE);
+
+        Ok(clamped)
     }
 }

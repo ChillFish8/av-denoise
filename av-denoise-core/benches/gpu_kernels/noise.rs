@@ -1,8 +1,12 @@
 use av_denoise_core::bench_api::gpu_io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::grain_autocov::GpuGrainAutocov;
+use av_denoise_core::bench_api::motion_pass::PAIR_STATS_WORDS;
 use av_denoise_core::bench_api::noise_colour::{ColourStage, GpuColourMeasurement};
 use av_denoise_core::bench_api::noise_fold::{GpuWindowFold, HistoryWords};
 use av_denoise_core::bench_api::noise_gpu::{
+    CELL_FIELDS,
+    COEFF_WORDS,
+    COLOUR_MEAN_FIELDS,
     FrameGeometry,
     GpuReadingHistory,
     GpuReadingScratch,
@@ -11,7 +15,6 @@ use av_denoise_core::bench_api::noise_gpu::{
     READING_WORDS,
     ReadingViews,
     StatsSlots,
-    history_capacity,
     partials_words,
     queue_block_accept,
     queue_block_derive,
@@ -25,239 +28,141 @@ use av_denoise_core::bench_api::noise_gpu::{
     run_temporal_noise_stats,
     spectrum_batch,
     spectrum_cells_bytes,
+    temporal_stats_record_len,
     zero_stats_slot,
     zero_temporal_stats_on_cut,
 };
-use av_denoise_core::bench_api::noise_kernels::{
-    nlm_temporal_stats_zero,
-    nlm_temporal_stats_zero_on_cut,
-    noise_record,
+use av_denoise_core::bench_api::noise_select::{
+    SAMPLE_RUN_ACCEPTED,
+    TAG_ACCEPTED,
+    order_key_host,
+    sample_lanes_per_block,
+    sample_queries,
+    sample_tags,
 };
-use av_denoise_core::bench_api::noise_reading::ReadingStage;
-use av_denoise_core::bench_api::noise_select::resolve_cube_threads;
 use av_denoise_core::bench_api::scene_cells::{CellStackData, GpuSceneCells};
-use av_denoise_core::bench_api::{IMMERKAER_LANES, MAX_GRID_1D};
-use cubecl::benchmark::Benchmark;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_denoise_core::bench_api::{BLOCK_X, BLOCK_Y, IMMERKAER_LANES};
 
-use super::compare_or_report;
-use crate::kernels::grain_autocov::GrainAutocovBench;
-use crate::kernels::noise_gpu::{
-    ColourBench,
-    FOLD_CHANNELS,
-    FoldBench,
-    FoldStage,
-    ReadingBench,
-    SelectBench,
-    SelectStage,
-    luma_sample,
-};
-use crate::kernels::noise_partial::NoisePartialBench;
-use crate::kernels::noise_spectrum::NoiseSpectrumBench;
-use crate::kernels::scene_cells::{LAGS, SceneCellsBench, stack_offsets, stack_plane, stack_vectors};
-use crate::kernels::scene_map::{
-    SceneColourBench,
-    ScenePredictBench,
-    cell_count,
-    full_coefficients,
-    synthetic_means,
-    synthetic_reading_codes,
-};
-use crate::kernels::temporal_noise_stats::{
-    MOTION_STEP,
-    TemporalNoiseStatsBench,
-    motion_blocks,
-    motion_vectors,
-    stats_len,
-    stats_ring,
-};
-use crate::kernels::temporal_stats_cut_gate::{
-    CUT_WORD,
-    PAIR_STATS_WORDS,
-    TemporalStatsCutGateBench,
-    TemporalStatsCutGateInput,
-    records_len,
-};
-use crate::kernels::{BLOCK_1D, BLOCK_X, BLOCK_Y, HEIGHT, WIDTH, block_sync, make_synthetic_frame};
+use super::{HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
-/// The channel count of the chroma frame `NoisePartialBench` measures.
 const CHROMA_CHANNELS: u32 = 2;
-
-/// The select histogram passes with a row each.
 const BENCHED_SELECT_PASSES: [u32; 2] = [0, 1];
-
-/// The frames of the ring `NoiseSpectrumBench` reads.
 const SPECTRUM_RING_FRAMES: u32 = 2;
-
-/// The ring slot `NoiseSpectrumBench` transforms.
 const SPECTRUM_SLOT: u32 = 1;
-
-/// The frames of the ring `ReadingBench` reads.
 const READING_RING_FRAMES: u32 = 2;
-
-/// The ring slot `ReadingBench` reads, against slot 0.
 const READING_SLOT: u32 = 1;
-
-/// The reading launches with a row each.
-const BENCHED_READING_STAGES: [ReadingStage; 3] = [
-    ReadingStage::BlockDerive,
-    ReadingStage::BlockAccept,
-    ReadingStage::SampleFinish,
-];
-
-/// The colour cell launches with a row each, and whether each row is the chroma pass.
-///
-/// The block means read all three planes, so they have one row.
-const BENCHED_COLOUR_ROWS: [(ColourStage, bool); 9] = [
-    (ColourStage::Means, false),
-    (ColourStage::Pool, false),
-    (ColourStage::Pool, true),
-    (ColourStage::Window, false),
-    (ColourStage::Window, true),
-    (ColourStage::Levels, false),
-    (ColourStage::Levels, true),
-    (ColourStage::Fit, false),
-    (ColourStage::Fit, true),
-];
-
-/// The window fold launches with a row each.
-const BENCHED_FOLD_STAGES: [FoldStage; 2] = [FoldStage::Window, FoldStage::WindowWithTables];
-
-/// The temporal radius of the history `RecordBench` records into.
 const RECORD_RADIUS: u32 = 2;
-
-/// The frames of the ring `RecordBench` copies from.
 const RECORD_RING_FRAMES: u32 = 2;
-
-/// The ring slot `RecordBench` copies.
 const RECORD_SLOT: u32 = 1;
-
-/// The stream frame whose history slot `RecordBench` fills.
 const RECORD_FRAME: u32 = 3;
+const TEMPORAL_BLOCK: u32 = 16;
+const MOTION_STEP: u32 = 8;
+const MOTION_VECTOR: [i32; 2] = [3, -2];
+const CUT_WORD: u32 = 4;
+const CELL_SIZE: u32 = 8;
+const FINE_STEP: u32 = 4;
+const LAGS: [i32; 4] = [-2, -1, 1, 2];
 
-/// The 1080p frame every scene row reads.
 const FRAME: FrameGeometry = FrameGeometry {
     width: WIDTH,
     height: HEIGHT,
 };
 
-pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
-    let partial_bench = NoisePartialBench {
-        client: cubecl.clone(),
-    };
-    let launch = noise_estimate_launch(gpu);
-    compare_or_report(cubecl, &partial_bench, gpu, launch);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadingStage {
+    BlockDerive,
+    BlockAccept,
+    SampleFinish,
+}
 
-    for chroma in [false, true] {
-        let stats_bench = TemporalNoiseStatsBench {
-            client: cubecl.clone(),
-            chroma,
-        };
-        let channels = stats_bench.channels();
+const BENCHED_READING_STAGES: [(ReadingStage, &str); 3] = [
+    (ReadingStage::BlockDerive, "block_derive"),
+    (ReadingStage::BlockAccept, "block_accept"),
+    (ReadingStage::SampleFinish, "sample_finish"),
+];
+
+const BENCHED_COLOUR_ROWS: [(ColourStage, bool, &str); 9] = [
+    (ColourStage::Means, false, "noise_colour_means"),
+    (ColourStage::Pool, false, "noise_colour_pool_luma"),
+    (ColourStage::Pool, true, "noise_colour_pool_chroma"),
+    (ColourStage::Window, false, "noise_colour_window_luma"),
+    (ColourStage::Window, true, "noise_colour_window_chroma"),
+    (ColourStage::Levels, false, "noise_colour_levels_luma"),
+    (ColourStage::Levels, true, "noise_colour_levels_chroma"),
+    (ColourStage::Fit, false, "noise_colour_fit_luma"),
+    (ColourStage::Fit, true, "noise_colour_fit_chroma"),
+];
+
+pub fn run_all(gpu: &GpuClient) {
+    let launch = noise_estimate_launch(gpu);
+    measure_or_report("noise_partial_1080p_chroma", gpu, launch);
+
+    for (chroma, label) in [(false, "luma"), (true, "chroma")] {
+        let channels = if chroma { 2 } else { 1 };
+        let name = format!("temporal_noise_stats_1080p_{label}");
         let launch = temporal_stats_launch(gpu, channels);
-        compare_or_report(cubecl, &stats_bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
     }
 
-    let cut_gate_bench = CutGateBench {
-        client: cubecl.clone(),
-    };
     let launch = cut_gate_launch(gpu);
-    compare_or_report(cubecl, &cut_gate_bench, gpu, launch);
+    measure_or_report("temporal_stats_zero_on_cut_1080p_luma", gpu, launch);
 
-    let stats_zero_bench = StatsZeroBench {
-        client: cubecl.clone(),
-    };
     let launch = stats_zero_launch(gpu);
-    compare_or_report(cubecl, &stats_zero_bench, gpu, launch);
+    measure_or_report("temporal_stats_zero_1080p_luma", gpu, launch);
 
-    let record_bench = RecordBench {
-        client: cubecl.clone(),
-    };
     let launch = record_launch(gpu);
-    compare_or_report(cubecl, &record_bench, gpu, launch);
+    measure_or_report("noise_record", gpu, launch);
 
-    let grain_bench = GrainAutocovBench {
-        client: cubecl.clone(),
-    };
     let launch = grain_autocov_launch(gpu);
-    compare_or_report(cubecl, &grain_bench, gpu, launch);
+    measure_or_report("grain_autocov", gpu, launch);
 
-    let colour_bench = SceneColourBench {
-        client: cubecl.clone(),
-    };
     let launch = cell_colour_launch(gpu);
-    compare_or_report(cubecl, &colour_bench, gpu, launch);
+    measure_or_report("scene_cell_colour_1080p", gpu, launch);
 
-    let predict_bench = ScenePredictBench {
-        client: cubecl.clone(),
-    };
     let launch = map_predict_launch(gpu);
-    compare_or_report(cubecl, &predict_bench, gpu, launch);
+    measure_or_report("scene_map_predict_1080p", gpu, launch);
 
-    let cells_bench = SceneCellsBench {
-        client: cubecl.clone(),
-    };
     let launch = scene_cells_launch(gpu);
-    compare_or_report(cubecl, &cells_bench, gpu, launch);
+    measure_or_report("scene_cell_readings_1080p", gpu, launch);
 
     for pass in BENCHED_SELECT_PASSES {
-        let select_bench = SelectBench {
-            client: cubecl.clone(),
-            stage: SelectStage::Pass(pass),
-        };
+        let name = format!("noise_select_pass{pass}_1080p_luma");
         let launch = select_pass_launch(gpu, pass);
-        compare_or_report(cubecl, &select_bench, gpu, launch);
+        measure_or_report(&name, gpu, launch);
     }
 
-    let spectrum_bench = NoiseSpectrumBench {
-        client: cubecl.clone(),
-    };
-    let threads = resolve_cube_threads(cubecl);
+    let threads = gpu.properties().max_workgroup_size[0].min(256);
     let launch = spectrum_launch(gpu, threads);
-    compare_or_report(cubecl, &spectrum_bench, gpu, launch);
+    measure_or_report("noise_spectrum_1080p_luma", gpu, launch);
 
-    for stage in BENCHED_READING_STAGES {
-        for chroma in [false, true] {
-            let reading_bench = ReadingBench {
-                client: cubecl.clone(),
-                stage,
-                chroma,
-            };
-            let launch = reading_launch(gpu, &reading_bench, threads);
-            compare_or_report(cubecl, &reading_bench, gpu, launch);
+    for (stage, stage_name) in BENCHED_READING_STAGES {
+        for (chroma, label) in [(false, "luma"), (true, "chroma")] {
+            let name = format!("noise_reading_{stage_name}_1080p_{label}");
+            let launch = reading_launch(gpu, stage, chroma, threads);
+            measure_or_report(&name, gpu, launch);
         }
     }
 
-    for (stage, chroma) in BENCHED_COLOUR_ROWS {
-        let colour_bench = ColourBench {
-            client: cubecl.clone(),
-            stage,
-            chroma,
-        };
+    for (stage, chroma, name) in BENCHED_COLOUR_ROWS {
         let launch = colour_launch(gpu, stage, chroma);
-        compare_or_report(cubecl, &colour_bench, gpu, launch);
+        measure_or_report(name, gpu, launch);
     }
 
-    for stage in BENCHED_FOLD_STAGES {
-        let fold_bench = FoldBench {
-            client: cubecl.clone(),
-            stage,
-        };
-        let launch = window_fold_launch(gpu, &fold_bench);
-        compare_or_report(cubecl, &fold_bench, gpu, launch);
+    for (offset_tables, name) in [
+        (None, "noise_window_fold_1080p_luma"),
+        (Some(2), "noise_window_fold_tables_1080p_luma"),
+    ] {
+        let launch = window_fold_launch(gpu, offset_tables);
+        measure_or_report(name, gpu, launch);
     }
 }
 
-/// A `run_noise_estimate` launch on the 1080p chroma frame `NoisePartialBench` reads.
 fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let frame_data = make_synthetic_frame(WIDTH, HEIGHT, CHROMA_CHANNELS);
     let input = gpu.upload(&frame_data)?;
     let cubes = WIDTH.div_ceil(BLOCK_X) * HEIGHT.div_ceil(BLOCK_Y);
-    let partials_bytes = u64::from(cubes * IMMERKAER_LANES) * WORD_BYTES;
-    let partials = gpu.alloc(partials_bytes)?;
-    let results_bytes = u64::from(IMMERKAER_LANES) * WORD_BYTES;
-    let results = gpu.alloc(results_bytes)?;
+    let partials = gpu.alloc(u64::from(cubes * IMMERKAER_LANES) * WORD_BYTES)?;
+    let results = gpu.alloc(u64::from(IMMERKAER_LANES) * WORD_BYTES)?;
 
     let launch = move |gpu: &GpuClient| {
         run_noise_estimate(
@@ -274,20 +179,26 @@ fn noise_estimate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Resul
     Ok(launch)
 }
 
-/// A compensated `run_temporal_noise_stats` launch on the ring and field `TemporalNoiseStatsBench`
-/// reads.
 fn temporal_stats_launch(
     gpu: &GpuClient,
     channels: u32,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let ring = stats_ring(channels);
+    let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
+    let mut ring = frame.clone();
+    ring.extend_from_slice(&frame);
     let input = gpu.upload(&ring)?;
-    let vectors = motion_vectors();
+
+    let blocks_x = WIDTH.div_ceil(MOTION_STEP);
+    let blocks_y = HEIGHT.div_ceil(MOTION_STEP);
+    let vectors = MOTION_VECTOR.repeat((blocks_x * blocks_y) as usize);
     let mv_field = gpu.upload(&vectors)?;
-    let stats_bytes = stats_len(channels) as u64 * WORD_BYTES;
+
+    let stat_blocks_x = WIDTH.div_ceil(TEMPORAL_BLOCK);
+    let stat_blocks_y = HEIGHT.div_ceil(TEMPORAL_BLOCK);
+    let record_len = temporal_stats_record_len(channels);
+    let stats_bytes = u64::from(stat_blocks_x * stat_blocks_y * record_len) * WORD_BYTES;
     let stats = gpu.alloc(stats_bytes)?;
 
-    let (blocks_x, blocks_y) = motion_blocks();
     let field = MotionFieldShape {
         offset: 0,
         step: MOTION_STEP,
@@ -304,71 +215,15 @@ fn temporal_stats_launch(
     Ok(launch)
 }
 
-/// The cut gate over the records `TemporalStatsCutGateBench` zeroes, with the production grid.
-///
-/// Production caps the grid at [MAX_GRID_1D], so the slot takes a single pass as it does on
-/// rust-gpu.
-struct CutGateBench {
-    /// The CubeCL client the cut gate runs on.
-    client: Client,
+fn luma_records_len() -> u32 {
+    let blocks_x = WIDTH.div_ceil(TEMPORAL_BLOCK);
+    let blocks_y = HEIGHT.div_ceil(TEMPORAL_BLOCK);
+    blocks_x * blocks_y * temporal_stats_record_len(1)
 }
 
-impl CutGateBench {
-    fn inner(&self) -> TemporalStatsCutGateBench {
-        TemporalStatsCutGateBench {
-            client: self.client.clone(),
-        }
-    }
-}
-
-impl Benchmark for CutGateBench {
-    type Input = TemporalStatsCutGateInput;
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        let inner = self.inner();
-        inner.prepare()
-    }
-
-    fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let records_len = records_len();
-        let grid = records_len.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
-        let total_threads = grid * BLOCK_1D;
-
-        unsafe {
-            let records = BufferArg::from_raw_parts(args.records.clone(), records_len as usize);
-            let pair_stats = BufferArg::from_raw_parts(args.pair_stats.clone(), PAIR_STATS_WORDS as usize);
-
-            nlm_temporal_stats_zero_on_cut::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(BLOCK_1D),
-                records,
-                pair_stats,
-                CUT_WORD,
-                records_len,
-                total_threads,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        "temporal_stats_zero_on_cut_1080p_luma".to_string()
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
-}
-
-/// A `zero_temporal_stats_on_cut` launch over the records `CutGateBench` zeroes, with a cut.
 fn cut_gate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let records_words = records_len();
-    let records_bytes = u64::from(records_words) * WORD_BYTES;
-    let records = gpu.alloc(records_bytes)?;
-    let mut pair_stats = [0_u32; PAIR_STATS_WORDS as usize];
+    let records = gpu.alloc(u64::from(luma_records_len()) * WORD_BYTES)?;
+    let mut pair_stats = [0_u32; PAIR_STATS_WORDS];
     pair_stats[CUT_WORD as usize] = 1;
     let flags = gpu.upload(&pair_stats)?;
 
@@ -377,152 +232,17 @@ fn cut_gate_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), 
     Ok(launch)
 }
 
-/// The zeroing of one 1080p luma stats slot, with the production grid.
-struct StatsZeroBench {
-    /// The CubeCL client the zeroing runs on.
-    client: Client,
-}
-
-impl Benchmark for StatsZeroBench {
-    type Input = Handle;
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        let records_words = records_len() as usize;
-        self.client.empty(records_words * size_of::<f32>())
-    }
-
-    fn execute(&self, records: Self::Input) -> Result<(), String> {
-        let records_len = records_len();
-        let grid = records_len.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
-        let total_threads = grid * BLOCK_1D;
-
-        unsafe {
-            let records = BufferArg::from_raw_parts(records, records_len as usize);
-
-            nlm_temporal_stats_zero::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(BLOCK_1D),
-                records,
-                records_len,
-                total_threads,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        "temporal_stats_zero_1080p_luma".to_string()
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
-}
-
-/// A `zero_temporal_stats_slot` launch over the slot `StatsZeroBench` zeroes.
 fn stats_zero_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let records_words = records_len();
-    let records_bytes = u64::from(records_words) * WORD_BYTES;
-    let records = gpu.alloc(records_bytes)?;
+    let records = gpu.alloc(u64::from(luma_records_len()) * WORD_BYTES)?;
 
     let launch = move |gpu: &GpuClient| zero_stats_slot(gpu, &records, FRAME, 1, 0);
 
     Ok(launch)
 }
 
-/// The buffers one reading record reads and writes.
-#[derive(Clone)]
-struct RecordInput {
-    /// The ring's reading records.
-    readings: Handle,
-    /// The ring's Immerkær results rows.
-    results: Handle,
-    /// The history's reading records.
-    records: Handle,
-    /// The history's Immerkær results rows.
-    history_results: Handle,
-}
-
-/// The copy of one ring slot's reading into the reading history.
-struct RecordBench {
-    /// The CubeCL client the copy runs on.
-    client: Client,
-}
-
-impl Benchmark for RecordBench {
-    type Input = RecordInput;
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        let capacity = history_capacity(RECORD_RADIUS);
-        let readings_words = (RECORD_RING_FRAMES * READING_WORDS) as usize;
-        let results_words = (RECORD_RING_FRAMES * IMMERKAER_LANES) as usize;
-        let records_words = (capacity * READING_WORDS) as usize;
-        let history_results_words = (capacity * IMMERKAER_LANES) as usize;
-        let word = size_of::<f32>();
-
-        let readings = self.client.empty(readings_words * word);
-        let results = self.client.empty(results_words * word);
-        let records = self.client.empty(records_words * word);
-        let history_results = self.client.empty(history_results_words * word);
-
-        RecordInput {
-            readings,
-            results,
-            records,
-            history_results,
-        }
-    }
-
-    fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let capacity = history_capacity(RECORD_RADIUS);
-        let history_slot = RECORD_FRAME % capacity;
-        let grid = READING_WORDS.div_ceil(BLOCK_1D).clamp(1, MAX_GRID_1D);
-        let readings_len = (RECORD_RING_FRAMES * READING_WORDS) as usize;
-        let results_len = (RECORD_RING_FRAMES * IMMERKAER_LANES) as usize;
-        let records_len = (capacity * READING_WORDS) as usize;
-        let history_results_len = (capacity * IMMERKAER_LANES) as usize;
-
-        unsafe {
-            let readings = BufferArg::from_raw_parts(args.readings, readings_len);
-            let results = BufferArg::from_raw_parts(args.results, results_len);
-            let records = BufferArg::from_raw_parts(args.records, records_len);
-            let history_results = BufferArg::from_raw_parts(args.history_results, history_results_len);
-
-            noise_record::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(BLOCK_1D),
-                readings,
-                results,
-                records,
-                history_results,
-                RECORD_SLOT,
-                history_slot,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        "noise_record".to_string()
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
-}
-
-/// A `record_reading` launch over the ring and history `RecordBench` copies between.
 fn record_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let readings_bytes = u64::from(RECORD_RING_FRAMES * READING_WORDS) * WORD_BYTES;
-    let readings = gpu.alloc(readings_bytes)?;
-    let results_bytes = u64::from(RECORD_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES;
-    let results = gpu.alloc(results_bytes)?;
+    let readings = gpu.alloc(u64::from(RECORD_RING_FRAMES * READING_WORDS) * WORD_BYTES)?;
+    let results = gpu.alloc(u64::from(RECORD_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES)?;
     let history = GpuReadingHistory::new(gpu, RECORD_RADIUS)?;
 
     let launch =
@@ -531,7 +251,6 @@ fn record_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), Gp
     Ok(launch)
 }
 
-/// A grain autocovariance launch on the buffers `GrainAutocovBench` reads.
 fn grain_autocov_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let autocov = GpuGrainAutocov::new(gpu)?;
 
@@ -540,16 +259,29 @@ fn grain_autocov_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result
     Ok(launch)
 }
 
-/// One pass of the select histogram on the luma sample batch `SelectBench` reads.
-///
-/// The passes before `pass` run once first, so the timed pass reads the rows it reads in production.
 fn select_pass_launch(
     gpu: &GpuClient,
     pass: u32,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let data = luma_sample();
-    let min_counts = data.min_counts();
-    let batch = GpuSelectBatch::from_elements(gpu, &data.keys, &data.tags, &min_counts, &data.queries)?;
+    let blocks_x = WIDTH.div_ceil(TEMPORAL_BLOCK);
+    let blocks_y = HEIGHT.div_ceil(TEMPORAL_BLOCK);
+    let blocks = (blocks_x * blocks_y) as usize;
+    let lanes = sample_lanes_per_block(1) as usize;
+    let elements = blocks * lanes;
+    let mut keys = Vec::with_capacity(elements);
+    let mut tags = vec![0_u32; elements];
+
+    for (index, tag) in tags.iter_mut().enumerate() {
+        let value = (index % 1024) as f32 / 1024.0;
+        keys.push(order_key_host(value));
+        if index % lanes == SAMPLE_RUN_ACCEPTED as usize {
+            *tag = TAG_ACCEPTED;
+        }
+    }
+
+    let queries = sample_queries(1);
+    let min_counts = vec![1_u32; sample_tags(1) as usize];
+    let batch = GpuSelectBatch::from_elements(gpu, &keys, &tags, &min_counts, &queries)?;
 
     for earlier in 0..pass {
         batch.queue_pass(gpu, earlier)?;
@@ -560,8 +292,6 @@ fn select_pass_launch(
     Ok(launch)
 }
 
-/// A `queue_spectrum` launch on the ring slot `NoiseSpectrumBench` transforms, with the finish on
-/// `threads` threads as CubeCL resolves it.
 fn spectrum_launch(
     gpu: &GpuClient,
     threads: u32,
@@ -569,10 +299,8 @@ fn spectrum_launch(
     let frame = make_synthetic_frame(WIDTH, HEIGHT, 1);
     let ring_frames = frame.repeat(SPECTRUM_RING_FRAMES as usize);
     let input = gpu.upload(&ring_frames)?;
-    let cells_bytes = spectrum_cells_bytes(FRAME);
-    let cells = gpu.alloc(cells_bytes)?;
-    let readings_bytes = u64::from(SPECTRUM_RING_FRAMES * READING_WORDS) * WORD_BYTES;
-    let readings = gpu.alloc(readings_bytes)?;
+    let cells = gpu.alloc(spectrum_cells_bytes(FRAME))?;
+    let readings = gpu.alloc(u64::from(SPECTRUM_RING_FRAMES * READING_WORDS) * WORD_BYTES)?;
     let batch = spectrum_batch(gpu, FRAME)?;
 
     let launch = move |gpu: &GpuClient| {
@@ -592,34 +320,29 @@ fn spectrum_launch(
     Ok(launch)
 }
 
-/// The stats ring and reading scratch of one `ReadingBench` plane.
 struct ReadingRig {
-    /// The batches and block scratch the reading is built in.
     scratch: GpuReadingScratch,
-    /// Slot 1's Immerkær partials.
     partials: GpuBuffer,
-    /// Slot 1's temporal stats records.
     records: GpuBuffer,
-    /// One reading per ring slot.
     readings: GpuBuffer,
 }
 
 impl ReadingRig {
-    /// Measures slot 1 of `bench`'s ring against slot 0, as `NoiseReading` does.
-    fn new(gpu: &GpuClient, bench: &ReadingBench) -> Result<Self, GpuError> {
-        let (width, height, channels) = bench.plane();
+    fn new(gpu: &GpuClient, chroma: bool) -> Result<Self, GpuError> {
+        let (width, height, channels) = if chroma {
+            (WIDTH / 2, HEIGHT / 2, 2)
+        } else {
+            (WIDTH, HEIGHT, 1)
+        };
         let geometry = FrameGeometry { width, height };
-        let ring_samples = bench.ring_samples();
+        let frame = make_synthetic_frame(width, height, channels);
+        let ring_samples = frame.repeat(READING_RING_FRAMES as usize);
         let input = gpu.upload(&ring_samples)?;
 
-        let partials_bytes = partials_words(geometry) as u64 * WORD_BYTES;
-        let partials = gpu.alloc(partials_bytes)?;
-        let results_bytes = u64::from(READING_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES;
-        let results = gpu.alloc(results_bytes)?;
-        let records_bytes = records_words(geometry, channels) as u64 * WORD_BYTES;
-        let records = gpu.alloc(records_bytes)?;
-        let readings_bytes = u64::from(READING_RING_FRAMES * READING_WORDS) * WORD_BYTES;
-        let readings = gpu.alloc(readings_bytes)?;
+        let partials = gpu.alloc(partials_words(geometry) as u64 * WORD_BYTES)?;
+        let results = gpu.alloc(u64::from(READING_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES)?;
+        let records = gpu.alloc(records_words(geometry, channels) as u64 * WORD_BYTES)?;
+        let readings = gpu.alloc(u64::from(READING_RING_FRAMES * READING_WORDS) * WORD_BYTES)?;
         let still_vector = [0_i32; 2];
         let still_field = gpu.upload(&still_vector)?;
 
@@ -666,7 +389,6 @@ impl ReadingRig {
         }
     }
 
-    /// Queues the launches of the reading that run before `stage`.
     fn queue_before(&self, gpu: &GpuClient, stage: ReadingStage) -> Result<(), GpuError> {
         if stage == ReadingStage::BlockDerive {
             return Ok(());
@@ -688,7 +410,6 @@ impl ReadingRig {
         Ok(())
     }
 
-    /// Queues the launch of `stage`, with the finish on `threads` threads.
     fn queue_stage(&self, gpu: &GpuClient, stage: ReadingStage, threads: u32) -> Result<u32, GpuError> {
         let views = self.views();
 
@@ -703,17 +424,13 @@ impl ReadingRig {
     }
 }
 
-/// The launch of `bench.stage` on the stats `bench` reads, with the finish on `threads` threads
-/// as CubeCL resolves it.
-///
-/// The stats and the launches before the timed one run once first.
 fn reading_launch(
     gpu: &GpuClient,
-    bench: &ReadingBench,
+    stage: ReadingStage,
+    chroma: bool,
     threads: u32,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let stage = bench.stage;
-    let rig = ReadingRig::new(gpu, bench)?;
+    let rig = ReadingRig::new(gpu, chroma)?;
     rig.queue_before(gpu, stage)?;
 
     let launch = move |gpu: &GpuClient| {
@@ -724,11 +441,6 @@ fn reading_launch(
     Ok(launch)
 }
 
-/// The launches of `stage` on the frame and stats `ColourBench` measures, for the chroma pass with
-/// `chroma`.
-///
-/// The block means, a full window of pooled frames and its sums run once first, as they do for
-/// `ColourBench`.
 fn colour_launch(
     gpu: &GpuClient,
     stage: ColourStage,
@@ -741,26 +453,34 @@ fn colour_launch(
     Ok(launch)
 }
 
-/// A window fold over the full window of recorded readings `bench` folds.
-///
-/// The CubeCL reading, its recorded window and one fold run once first, and the rust-gpu history
-/// holds the words that left in the CubeCL history.
 fn window_fold_launch(
     gpu: &GpuClient,
-    bench: &FoldBench,
+    offset_tables: Option<u32>,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let reading = bench.prepare();
-    let history = HistoryWords::read(&bench.client, &reading).expect("the history reads back");
-    let fold = GpuWindowFold::new(gpu, &reading, &history, WIDTH, HEIGHT, FOLD_CHANNELS)?;
+    let history = HistoryWords::synthetic();
+    let fold = GpuWindowFold::new(gpu, WIDTH, HEIGHT, 1, offset_tables, &history)?;
 
     let launch = move |gpu: &GpuClient| fold.queue(gpu);
 
     Ok(launch)
 }
 
-/// A `run_cell_colour` launch on the 1080p means and readings `SceneColourBench` reads.
+fn cell_count() -> u32 {
+    WIDTH.div_ceil(CELL_SIZE) * HEIGHT.div_ceil(CELL_SIZE)
+}
+
+fn synthetic_reading_codes() -> Vec<f32> {
+    let cell_columns = cell_count() * CELL_FIELDS;
+    let values = make_synthetic_frame(cell_columns, 1, 1);
+
+    values.iter().map(|value| value * 255.0).collect()
+}
+
 fn cell_colour_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let means_values = synthetic_means();
+    let blocks_x = WIDTH.div_ceil(TEMPORAL_BLOCK);
+    let blocks_y = HEIGHT.div_ceil(TEMPORAL_BLOCK);
+    let means_len = (blocks_x * blocks_y * COLOUR_MEAN_FIELDS) as usize;
+    let means_values = vec![128.0_f32; means_len];
     let means = gpu.upload(&means_values)?;
     let reading_codes = synthetic_reading_codes();
     let readings = gpu.upload(&reading_codes)?;
@@ -770,30 +490,30 @@ fn cell_colour_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(
     Ok(launch)
 }
 
-/// A `run_map_predict` launch on the 1080p readings and fit `ScenePredictBench` reads.
 fn map_predict_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let reading_codes = synthetic_reading_codes();
     let readings = gpu.upload(&reading_codes)?;
-    let coefficient_values = full_coefficients();
+    let coefficient_values = vec![0.1_f32; COEFF_WORDS as usize];
     let coefficients = gpu.upload(&coefficient_values)?;
-    let cells = cell_count();
-    let map_bytes = u64::from(cells) * WORD_BYTES;
-    let map = gpu.alloc(map_bytes)?;
+    let map = gpu.alloc(u64::from(cell_count()) * WORD_BYTES)?;
 
     let launch = move |gpu: &GpuClient| run_map_predict(gpu, &readings, &coefficients, &map, FRAME);
 
     Ok(launch)
 }
 
-/// A cell reading launch on the 1080p stack `SceneCellsBench` reads.
 fn scene_cells_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let blocks_x = WIDTH.div_ceil(FINE_STEP);
+    let blocks_y = HEIGHT.div_ceil(FINE_STEP);
+    let member_words = (blocks_x * blocks_y * 2) as usize;
+    let total_words = LAGS.len() * member_words;
     let data = CellStackData {
         width: WIDTH,
         height: HEIGHT,
-        plane: stack_plane(),
+        plane: make_synthetic_frame(WIDTH, HEIGHT, 1),
         lags: LAGS.to_vec(),
-        vectors: stack_vectors(),
-        offsets: stack_offsets(),
+        vectors: vec![0_i32; total_words],
+        offsets: vec![0.0_f32; total_words],
     };
     let cells = GpuSceneCells::new(gpu, &data)?;
 
