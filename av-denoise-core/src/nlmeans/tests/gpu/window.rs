@@ -673,7 +673,8 @@ fn single_window_entries_run_on_their_candidate_block() {
                     let (block_x, block_y) = candidate.block();
                     let bindings = match kind {
                         WindowKind::Single => 6,
-                        WindowKind::SingleRef => 7,
+                        WindowKind::SingleRef | WindowKind::Pair => 7,
+                        WindowKind::PairRef => 8,
                     };
 
                     assert_eq!(entry.workgroup, [block_x, block_y, 1], "{}", entry.name);

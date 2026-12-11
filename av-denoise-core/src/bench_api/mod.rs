@@ -311,7 +311,7 @@ pub mod nlmeans_gpu {
         run_vertical_weight,
         run_vweight_pair_accumulate,
     };
-    pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii};
+    pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii, aligned_slot_words};
     pub use crate::nlmeans::gpu::zero::{zero_accumulators, zero_words};
     pub use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
 }

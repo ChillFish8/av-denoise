@@ -6,6 +6,7 @@ mod distance;
 mod pixel;
 mod separable;
 mod window;
+mod window_pair;
 #[cfg(feature = "vulkan")]
 mod window_spirv;
 mod zero;

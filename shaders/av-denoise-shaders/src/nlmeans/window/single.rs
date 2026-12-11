@@ -28,22 +28,26 @@ pub struct SingleWindowParams {
 
 /// The pixel one thread weighs and its place in the workgroup.
 #[derive(Copy, Clone)]
-struct WindowPixel {
+pub(super) struct WindowPixel {
     /// The column in the workgroup's block.
-    local_x: u32,
+    pub local_x: u32,
     /// The row in the workgroup's block.
-    local_y: u32,
+    pub local_y: u32,
     /// The column in the frame.
-    global_x: u32,
+    pub global_x: u32,
     /// The row in the frame.
-    global_y: u32,
+    pub global_y: u32,
     /// Whether the pixel lies inside the frame.
-    in_image: bool,
+    pub in_image: bool,
 }
 
 impl WindowPixel {
     #[inline(always)]
-    fn new<const BX: u32, const BY: u32>(group: UVec3, local: UVec3, size: FrameSize) -> WindowPixel {
+    pub(super) fn new<const BX: u32, const BY: u32>(
+        group: UVec3,
+        local: UVec3,
+        size: FrameSize,
+    ) -> WindowPixel {
         let global_x = group.x * BX + local.x;
         let global_y = group.y * BY + local.y;
         let in_image = (global_x < size.width) & (global_y < size.height);
@@ -59,7 +63,7 @@ impl WindowPixel {
 
     /// The pixel's distance tile element.
     #[inline(always)]
-    fn tile_index(&self, layout: TileLayout) -> u32 {
+    pub(super) fn tile_index(&self, layout: TileLayout) -> u32 {
         let own_x = self.local_x + layout.patch_radius;
         let own_y = self.local_y + layout.patch_radius;
 
@@ -68,7 +72,7 @@ impl WindowPixel {
 
     /// The pixel's expanded tile element.
     #[inline(always)]
-    fn centre_index(&self, layout: TileLayout) -> u32 {
+    pub(super) fn centre_index(&self, layout: TileLayout) -> u32 {
         let own_x = self.local_x + layout.patch_radius;
         let own_y = self.local_y + layout.patch_radius;
 
@@ -78,7 +82,7 @@ impl WindowPixel {
 
 /// The running sums of one pixel's weighted neighbours.
 #[derive(Copy, Clone)]
-struct WindowSums {
+pub(super) struct WindowSums {
     /// The weighted neighbour sum, one lane per channel.
     accum: Line,
     /// The sum of the weights.
@@ -89,7 +93,7 @@ struct WindowSums {
 
 impl WindowSums {
     #[inline(always)]
-    fn zero() -> WindowSums {
+    pub(super) fn zero() -> WindowSums {
         let accum = Line {
             first: 0.0,
             second: 0.0,
@@ -104,7 +108,7 @@ impl WindowSums {
 
     /// Adds `neighbour` at `weight`, each lane fused into its running sum.
     #[inline(always)]
-    fn add<const CH: u32>(&mut self, neighbour: Line, weight: f32) {
+    pub(super) fn add<const CH: u32>(&mut self, neighbour: Line, weight: f32) {
         self.accum.first = ffma(neighbour.first, weight, self.accum.first);
         if CH == 2 {
             self.accum.second = ffma(neighbour.second, weight, self.accum.second);
@@ -114,9 +118,31 @@ impl WindowSums {
         self.max_weight = fmax(self.max_weight, weight);
     }
 
+    /// Adds a forward and backward neighbour pair at their weights, fusing each lane in order.
+    #[inline(always)]
+    pub(super) fn add_pair<const CH: u32>(
+        &mut self,
+        forward: Line,
+        weight_fwd: f32,
+        backward: Line,
+        weight_bwd: f32,
+    ) {
+        let after_fwd = ffma(forward.first, weight_fwd, self.accum.first);
+        self.accum.first = ffma(backward.first, weight_bwd, after_fwd);
+        if CH == 2 {
+            let after_fwd_second = ffma(forward.second, weight_fwd, self.accum.second);
+            self.accum.second = ffma(backward.second, weight_bwd, after_fwd_second);
+        }
+
+        let pair_weight = weight_fwd + weight_bwd;
+        self.weight_sum += pair_weight;
+        let pair_max = fmax(weight_fwd, weight_bwd);
+        self.max_weight = fmax(self.max_weight, pair_max);
+    }
+
     /// Adds the sums into the pixel's words of `accum`, `weight_sum` and `max_weight`.
     #[inline(always)]
-    fn store<const CH: u32>(
+    pub(super) fn store<const CH: u32>(
         &self,
         accum: &mut [f32],
         weight_sum: &mut [f32],
@@ -146,7 +172,7 @@ impl WindowSums {
 
 /// The scaled squared distance between two pixels.
 #[inline(always)]
-fn distance<const CH: u32>(centre: Line, neighbour: Line) -> f32 {
+pub(super) fn distance<const CH: u32>(centre: Line, neighbour: Line) -> f32 {
     let diff = centre - neighbour;
 
     scaled_sum_sq::<CH>(diff)
@@ -154,7 +180,7 @@ fn distance<const CH: u32>(centre: Line, neighbour: Line) -> f32 {
 
 /// Fails to compile unless the workgroup arrays hold the bucket's largest tiles.
 #[inline(always)]
-fn check_array_sizes<
+pub(super) fn check_array_sizes<
     const CH: u32,
     const BX: u32,
     const BY: u32,

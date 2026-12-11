@@ -61,16 +61,24 @@ fn workgroup_words(module: &[u32]) -> u32 {
 /// A direct entry never reads its one-word row sum array, so the compiler drops it from the module.
 #[test]
 fn window_shared_words_match_the_shader() {
-    for kind in [WindowKind::Single, WindowKind::SingleRef] {
+    let kinds = [
+        (WindowKind::Single, false),
+        (WindowKind::SingleRef, false),
+        (WindowKind::Pair, true),
+        (WindowKind::PairRef, true),
+    ];
+
+    for (kind, pair) in kinds {
+        let row_sum_arrays = if pair { 2 } else { 1 };
         for channels in [1, 2] {
             for &candidate in WindowCandidate::ALL {
                 for &bucket in WindowBucket::ALL {
                     let entry = window_entry(kind, channels, candidate, bucket);
                     let module = spirv_words(entry).expect("the module unpacks");
                     let declared = workgroup_words(&module);
-                    let dropped = u32::from(!candidate.separable());
+                    let dropped = row_sum_arrays * u32::from(!candidate.separable());
 
-                    let words = window_shared_words(bucket, candidate, channels, false);
+                    let words = window_shared_words(bucket, candidate, channels, pair);
                     assert_eq!(declared + dropped, words, "{}", entry.name);
                 }
             }

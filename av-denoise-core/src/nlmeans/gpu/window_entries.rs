@@ -157,3 +157,155 @@ pub(super) const SINGLE_REF_C2: WindowEntries = [
         &index::NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16,
     ],
 ];
+
+pub(super) const PAIR_C1: WindowEntries = [
+    [
+        &index::NLM_WINDOW_PAIR_C1_B32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_C1_B32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_C1_B32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_C1_B32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_C1_B32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C1_B32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C1_B32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C1_B32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C1_B32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C1_B32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C1_S32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_C1_S32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_C1_S32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_C1_S32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_C1_S32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C1_S32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C1_S32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C1_S32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C1_S32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C1_S32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C1_S16X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C1_S16X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C1_S16X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C1_S16X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C1_S16X16_P8R16,
+    ],
+];
+
+pub(super) const PAIR_C2: WindowEntries = [
+    [
+        &index::NLM_WINDOW_PAIR_C2_B32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_C2_B32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_C2_B32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_C2_B32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_C2_B32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C2_B32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C2_B32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C2_B32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C2_B32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C2_B32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C2_S32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_C2_S32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_C2_S32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_C2_S32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_C2_S32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C2_S32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C2_S32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C2_S32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C2_S32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C2_S32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_C2_S16X16_P4R6,
+        &index::NLM_WINDOW_PAIR_C2_S16X16_P4R8,
+        &index::NLM_WINDOW_PAIR_C2_S16X16_P6R10,
+        &index::NLM_WINDOW_PAIR_C2_S16X16_P8R12,
+        &index::NLM_WINDOW_PAIR_C2_S16X16_P8R16,
+    ],
+];
+
+pub(super) const PAIR_REF_C1: WindowEntries = [
+    [
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16,
+    ],
+];
+
+pub(super) const PAIR_REF_C2: WindowEntries = [
+    [
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16,
+    ],
+    [
+        &index::NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6,
+        &index::NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8,
+        &index::NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10,
+        &index::NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12,
+        &index::NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16,
+    ],
+];

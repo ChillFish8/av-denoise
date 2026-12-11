@@ -1,10 +1,27 @@
 use super::buckets::WindowBucket;
-use super::window_entries::{SINGLE_C1, SINGLE_C2, SINGLE_REF_C1, SINGLE_REF_C2, WindowEntries};
-use super::{AccumBuffers, NlmGeometry};
+use super::window_entries::{
+    PAIR_C1,
+    PAIR_C2,
+    PAIR_REF_C1,
+    PAIR_REF_C2,
+    SINGLE_C1,
+    SINGLE_C2,
+    SINGLE_REF_C1,
+    SINGLE_REF_C2,
+    WindowEntries,
+};
+use super::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::gpu::check_frame_slot;
 use crate::noise::DERIVED_WORDS;
 use crate::tune::sites::WindowCandidate;
+
+/// Rounds `words` up so the next slot's byte offset meets `alignment_bytes`.
+pub fn aligned_slot_words(words: u32, alignment_bytes: u64) -> u32 {
+    let words_per_boundary = alignment_bytes.div_ceil(WORD_BYTES).max(1) as u32;
+
+    words.next_multiple_of(words_per_boundary)
+}
 
 /// Which window kernel an entry runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +30,12 @@ pub enum WindowKind {
     Single,
     /// The frame weighed against itself, with distances from a reference ring.
     SingleRef,
+    /// A symmetric neighbour pair weighed against the centre frame, with distances from the input
+    /// ring.
+    Pair,
+    /// A symmetric neighbour pair weighed against the centre frame, with distances from a
+    /// reference ring.
+    PairRef,
 }
 
 /// The window entry of `kind` for `channels`, `candidate` and `bucket`.
@@ -35,8 +58,12 @@ fn entry_table(kind: WindowKind, channels: u32) -> &'static WindowEntries {
     match (kind, channels) {
         (WindowKind::Single, 1) => &SINGLE_C1,
         (WindowKind::SingleRef, 1) => &SINGLE_REF_C1,
+        (WindowKind::Pair, 1) => &PAIR_C1,
+        (WindowKind::PairRef, 1) => &PAIR_REF_C1,
         (WindowKind::Single, _) => &SINGLE_C2,
         (WindowKind::SingleRef, _) => &SINGLE_REF_C2,
+        (WindowKind::Pair, _) => &PAIR_C2,
+        (WindowKind::PairRef, _) => &PAIR_REF_C2,
     }
 }
 
@@ -153,18 +180,99 @@ impl WindowLaunch<'_> {
         client.dispatch(&launch)
     }
 
+    /// Queues a symmetric neighbour pair over the whole search window into `accum`.
+    ///
+    /// `frames` holds `(frame_fwd, frame_bwd)`. When `confidence` is `None`, both confidence
+    /// bindings take the client's dummy buffer and confidence weighting is disabled.
+    pub fn pair(
+        &self,
+        client: &GpuClient,
+        frames: (u32, u32),
+        confidence: Option<ConfidenceViews<'_>>,
+        accum: &AccumBuffers,
+    ) -> Result<(), GpuError> {
+        let (frame_fwd, frame_bwd) = frames;
+        let channels = self.geometry.channels;
+        let patch_radius = self.radii.patch_radius;
+        let search_radius = self.radii.search_radius;
+        let bucket = WindowBucket::for_radii(patch_radius, search_radius)?;
+        let kind = match self.reference {
+            Some(_) => WindowKind::PairRef,
+            None => WindowKind::Pair,
+        };
+        let entry = window_entry(kind, channels, self.candidate, bucket);
+        check_channels(entry, channels)?;
+        self.check_ring_slot(entry, self.frame_t)?;
+        self.check_ring_slot(entry, frame_fwd)?;
+        self.check_ring_slot(entry, frame_bwd)?;
+        check_h2_field(entry, self.h2_field)?;
+
+        let frame_bytes = self.geometry.frame_words() * WORD_BYTES;
+        let pixel_bytes = self.geometry.pixels() * WORD_BYTES;
+        let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+        let dummy = client.dummy_buffer().whole();
+        let (conf_fwd, conf_bwd, use_confidence, step, blocks_x, blocks_y) = match confidence {
+            Some(views) => (
+                views.forward,
+                views.backward,
+                1_u32,
+                views.step,
+                views.blocks_x,
+                views.blocks_y,
+            ),
+            None => (dummy, dummy, 0_u32, 1_u32, 1_u32, 1_u32),
+        };
+
+        let mut bindings = vec![self.input.whole()];
+        if let Some(reference) = self.reference {
+            bindings.push(reference.whole());
+        }
+        bindings.push(accum.accum.range(0, frame_bytes));
+        bindings.push(accum.weight_sum.range(0, pixel_bytes));
+        bindings.push(accum.max_weight.range(0, pixel_bytes));
+        bindings.push(conf_fwd);
+        bindings.push(conf_bwd);
+        bindings.push(self.noise.range(0, noise_bytes));
+
+        let spec = [
+            self.geometry.width,
+            self.geometry.height,
+            patch_radius,
+            search_radius,
+            use_confidence,
+            step,
+            blocks_x,
+            blocks_y,
+        ];
+        let push = [self.frame_t, frame_fwd, frame_bwd, self.h2_field];
+        let launch = Launch {
+            kernel: entry,
+            spec: &spec,
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: self.groups(),
+        };
+
+        client.dispatch(&launch)
+    }
+
     /// Fails unless `frame_t` is a whole frame of `input` and of `reference` when it is set.
     fn check_rings(&self, entry: &KernelEntry) -> Result<(), GpuError> {
+        self.check_ring_slot(entry, self.frame_t)
+    }
+
+    /// Fails unless `slot` is a whole frame of `input` and of `reference` when it is set.
+    fn check_ring_slot(&self, entry: &KernelEntry, slot: u32) -> Result<(), GpuError> {
         let frame_bytes = self.geometry.frame_words() * WORD_BYTES;
         let input_frames = self.input.bytes() / frame_bytes;
-        check_frame_slot(entry, self.frame_t, input_frames as u32)?;
+        check_frame_slot(entry, slot, input_frames as u32)?;
 
         let Some(reference) = self.reference else {
             return Ok(());
         };
 
         let reference_frames = reference.bytes() / frame_bytes;
-        check_frame_slot(entry, self.frame_t, reference_frames as u32)
+        check_frame_slot(entry, slot, reference_frames as u32)
     }
 
     /// The workgroups that cover the frame, one per block of the candidate's shape.
