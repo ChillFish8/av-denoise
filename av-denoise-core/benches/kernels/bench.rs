@@ -19,6 +19,7 @@ mod nlmeans_separable;
 mod nlmeans_window;
 mod noise;
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use av_denoise_core::bench_api::io::{GpuApi, GpuClient, GpuError, OpenOptions};
@@ -149,8 +150,34 @@ pub fn grained_plane(shift: usize, seed: u32) -> Vec<f32> {
     data
 }
 
+thread_local! {
+    static ROW_FILTER: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn set_row_filter(filter: Option<String>) {
+    ROW_FILTER.with(|cell| {
+        *cell.borrow_mut() = filter;
+    });
+}
+
+fn row_matches(name: &str) -> bool {
+    ROW_FILTER.with(|cell| {
+        let filter = cell.borrow();
+        let Some(needle) = filter.as_deref() else {
+            return true;
+        };
+
+        let lower = name.to_ascii_lowercase();
+        lower.contains(needle)
+    })
+}
+
 /// Times `launch` on `gpu` at every count in [DISPATCHES].
 pub fn measure(name: &str, gpu: &GpuClient, launch: impl Fn(&GpuClient) -> Result<(), GpuError>) {
+    if !row_matches(name) {
+        return;
+    }
+
     for dispatches in DISPATCHES {
         let row = format!("{name} x{dispatches}");
         let sampled = sample_windows(gpu, dispatches, &launch);
@@ -172,6 +199,10 @@ pub fn measure_or_report(
     gpu: &GpuClient,
     launch: Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError>,
 ) {
+    if !row_matches(name) {
+        return;
+    }
+
     match launch {
         Ok(launch) => measure(name, gpu, launch),
         Err(error) => print_setup_error(name, error),
@@ -259,9 +290,64 @@ struct Cli {
     #[arg(long, default_value = "default")]
     device: Device,
 
+    /// Case-insensitive substring filter for suite or row names.
+    #[arg(long)]
+    filter: Option<String>,
+
     /// Swallowed, since cargo passes this when invoking the bench binary.
     #[arg(long, hide = true)]
     bench: bool,
+}
+
+type SuiteFn = fn(&GpuClient);
+
+const SUITES: &[(&str, SuiteFn)] = &[
+    ("io", io::run_all),
+    ("noise", noise::run_all),
+    ("motion", motion::run_all),
+    ("motion_match", motion_match::run_all),
+    ("motion_pass", motion_pass::run_all),
+    ("motion_stats", motion_stats::run_all),
+    ("motion_search", motion_search::run_all),
+    ("motion_fine", motion_fine::run_all),
+    ("motion_cut", motion_cut::run_all),
+    ("copy", copy::run_all),
+    ("motion_fit", motion_fit::run_all),
+    ("collab", collab::run_all),
+    ("motion_producer", motion_producer::run_all),
+    ("grain", grain::run_all),
+    ("nlmeans_pixel", nlmeans_pixel::run_all),
+    ("nlmeans_window", nlmeans_window::run_all),
+    ("nlmeans_memory", nlmeans_memory::run_all),
+    ("nlmeans_separable", nlmeans_separable::run_all),
+    ("nlmeans_bilateral", nlmeans_bilateral::run_all),
+    ("nlmeans_chain", nlmeans_chain::run_all),
+];
+
+fn run_suites(gpu: &GpuClient, filter: Option<&str>) {
+    let Some(pattern) = filter else {
+        for &(_, run_suite) in SUITES {
+            run_suite(gpu);
+        }
+        return;
+    };
+
+    let needle = pattern.to_ascii_lowercase();
+    let any_suite = SUITES.iter().any(|&(name, _)| name.contains(&needle));
+    if any_suite {
+        for &(name, run_suite) in SUITES {
+            if name.contains(&needle) {
+                run_suite(gpu);
+            }
+        }
+        return;
+    }
+
+    set_row_filter(Some(needle));
+    for &(_, run_suite) in SUITES {
+        run_suite(gpu);
+    }
+    set_row_filter(None);
 }
 
 pub fn run() {
@@ -286,24 +372,6 @@ pub fn run() {
     println!();
     print_header();
 
-    io::run_all(&gpu);
-    noise::run_all(&gpu);
-    motion::run_all(&gpu);
-    motion_match::run_all(&gpu);
-    motion_pass::run_all(&gpu);
-    motion_stats::run_all(&gpu);
-    motion_search::run_all(&gpu);
-    motion_fine::run_all(&gpu);
-    motion_cut::run_all(&gpu);
-    copy::run_all(&gpu);
-    motion_fit::run_all(&gpu);
-    collab::run_all(&gpu);
-    motion_producer::run_all(&gpu);
-    grain::run_all(&gpu);
-    nlmeans_pixel::run_all(&gpu);
-    nlmeans_window::run_all(&gpu);
-    nlmeans_memory::run_all(&gpu);
-    nlmeans_separable::run_all(&gpu);
-    nlmeans_bilateral::run_all(&gpu);
-    nlmeans_chain::run_all(&gpu);
+    let filter = cli.filter.as_deref();
+    run_suites(&gpu, filter);
 }
