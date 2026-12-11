@@ -1,5 +1,6 @@
 #![cfg_attr(target_arch = "spirv", no_std)]
 #![cfg_attr(target_arch = "spirv", feature(asm_experimental_arch))]
+#![cfg_attr(not(feature = "all"), allow(dead_code, unused_imports, unused_macros))]
 #![feature(f16)]
 #![feature(macro_metavar_expr_concat)]
 
@@ -7,12 +8,28 @@ mod helpers;
 mod shared;
 mod sized;
 
+#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
 pub mod collab;
+#[cfg(feature = "core")]
 pub mod engine;
+#[cfg(feature = "core")]
 pub mod motion;
+#[cfg(feature = "core")]
 pub mod nl4d;
+#[cfg(any(
+    feature = "core",
+    feature = "nlmeans-window-single",
+    feature = "nlmeans-window-pair"
+))]
 pub mod nlmeans;
+#[cfg(any(
+    feature = "core",
+    feature = "nlmeans-window-pair",
+    feature = "collab-fused-f32",
+    feature = "collab-fused-f16"
+))]
 pub mod noise;
+#[cfg(feature = "core")]
 pub mod tests;
 
 /// The subgroup size each listed entry point requires, by entry name.

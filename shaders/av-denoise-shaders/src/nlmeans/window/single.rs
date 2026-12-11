@@ -521,6 +521,7 @@ pub(crate) fn nlm_window_single_ref<
     }
 }
 
+#[cfg(feature = "nlmeans-window-single")]
 window_entries!(
     nlm_window_single SingleWindowParams,
     (
@@ -533,6 +534,7 @@ window_entries!(
     )
 );
 
+#[cfg(feature = "nlmeans-window-single")]
 window_entries!(
     nlm_window_single_ref SingleWindowParams,
     (

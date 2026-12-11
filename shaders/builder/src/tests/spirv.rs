@@ -1,5 +1,5 @@
 use super::msl::{GAP_PROBE, assemble};
-use crate::spirv::{reflect, short_names, strip_unused_f16};
+use crate::spirv::{merge_batches, reflect, short_names, strip_unused_f16};
 
 /// The capability and extension lines a module built with f16 support starts with.
 const F16_DECLARATIONS: &str = "OpCapability Shader
@@ -91,4 +91,56 @@ fn reflect_rejects_shared_binding_numbers() {
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains("share a binding number"), "{error}");
+}
+
+#[test]
+fn merge_batches_sorts_entries_deterministically() {
+    let merged = merge_batches([
+        (
+            "nlmeans-window-pair",
+            vec![("nlmeans::window::pair::b".to_string(), 2u32)],
+        ),
+        (
+            "core",
+            vec![
+                ("noise::stats::z".to_string(), 3u32),
+                ("collab::aggregate::a".to_string(), 1u32),
+            ],
+        ),
+    ])
+    .unwrap();
+
+    let keys: Vec<&str> = merged.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "collab::aggregate::a",
+            "nlmeans::window::pair::b",
+            "noise::stats::z",
+        ]
+    );
+}
+
+#[test]
+fn merge_batches_rejects_duplicate_entry_across_slices() {
+    let result = merge_batches([
+        ("core", vec![("engine::io::copy_words".to_string(), 1u32)]),
+        (
+            "nlmeans-window-single",
+            vec![("engine::io::copy_words".to_string(), 2u32)],
+        ),
+    ]);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("engine::io::copy_words"), "{error}");
+    assert!(error.contains("core"), "{error}");
+    assert!(error.contains("nlmeans-window-single"), "{error}");
+}
+
+#[test]
+fn merge_batches_rejects_empty_slice() {
+    let result = merge_batches::<u32>([("empty-slice", vec![])]);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("empty-slice"), "{error}");
 }

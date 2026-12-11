@@ -1,13 +1,24 @@
+#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
 pub mod colour;
+#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
 pub mod colour_fit;
+#[cfg(feature = "core")]
 pub mod grain_autocov;
+#[cfg(feature = "core")]
 pub mod history;
+#[cfg(feature = "core")]
 pub mod ring;
+#[cfg(feature = "core")]
 pub mod sample;
+#[cfg(feature = "core")]
 pub mod scene;
+#[cfg(feature = "core")]
 pub mod select;
+#[cfg(feature = "core")]
 pub mod spectrum;
+#[cfg(feature = "core")]
 pub mod stats;
+#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
 pub mod window;
 
 /// The pair stats word that is non-zero for a frame pair across a scene cut.

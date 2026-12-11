@@ -2545,7 +2545,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x73e797001aebd6a7,
+    source_hash: 0xc9e8fa4d88ae19a1,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -2565,7 +2565,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1c6eb823bb1905a6,
+    source_hash: 0xcc04a46e5b97e8fa,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -2585,7 +2585,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb5b79cccdc8c4d91,
+    source_hash: 0x4fc0b77f4681c917,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -2605,7 +2605,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9f02d6a7f102109a,
+    source_hash: 0x96e1c2a4928d70f4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -2625,7 +2625,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd375c5fc2f8d4522,
+    source_hash: 0x321001c0046c4af4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -2645,7 +2645,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf8070558b47f930c,
+    source_hash: 0x7662e0d85c845163,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -2665,7 +2665,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7ad7228e0a905e9f,
+    source_hash: 0x1b24a07400d359b2,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -2685,7 +2685,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc4532f8956c82cc1,
+    source_hash: 0x4d873e618dc1ceff,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -2705,7 +2705,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x495a59ab3183fea0,
+    source_hash: 0xd6cb1fa8ffa0af1f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -2725,7 +2725,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x27d12b609f3f5ad1,
+    source_hash: 0x8f39261273abe408,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -2745,7 +2745,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x05aa3cf7131d6ba1,
+    source_hash: 0xbf18f8d51ef3732c,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -2765,7 +2765,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7ecbc78ed0c85458,
+    source_hash: 0x64c36d542701e49d,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -2785,7 +2785,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x63b0d6954bd2cdfc,
+    source_hash: 0x79ea0874365b80db,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -2805,7 +2805,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x42ca6a60fc6dccf2,
+    source_hash: 0x0471398ec4647927,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -2825,7 +2825,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3168ad83b9d5d4f7,
+    source_hash: 0x19d610647f0745e7,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -2845,7 +2845,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3bb3224c530bcaca,
+    source_hash: 0x5751cfd52dfefc99,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -2865,7 +2865,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x10292bfb4be27325,
+    source_hash: 0x761a00f6c436959a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -2885,7 +2885,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6ff02aaa19136f72,
+    source_hash: 0x9462fbf90747448f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -2905,7 +2905,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x53a09e04d5655569,
+    source_hash: 0xe373c3313a759ad4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -2925,7 +2925,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x92b7a1d843eb77f9,
+    source_hash: 0x02cae144450014d4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -2945,7 +2945,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd8d0f73cd836da29,
+    source_hash: 0x3cd364b35b736d39,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -2965,7 +2965,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9340041f9ae430f9,
+    source_hash: 0x69cff9fbe3d0bb4f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -2985,7 +2985,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x36424c3ec5f17d49,
+    source_hash: 0xb48c86e1d7d1e09b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -3005,7 +3005,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7f404dfd04970e64,
+    source_hash: 0x4c2c9a918972f030,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -3025,7 +3025,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xab929568fcc94a91,
+    source_hash: 0x608f9e0b14ffcacb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -3045,7 +3045,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7b37032e7e71e059,
+    source_hash: 0xda1116a454fda2f6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -3065,7 +3065,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xac1a4784c18302c0,
+    source_hash: 0x089526e89708f60f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -3085,7 +3085,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe1741d590a07a388,
+    source_hash: 0x6aa9d84f75087a87,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -3105,7 +3105,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x94a428e0ec4946f0,
+    source_hash: 0xf96861d05d2129f4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -3125,7 +3125,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7e11ff53cdea7f0b,
+    source_hash: 0x550a39475c2d9aaf,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -3145,7 +3145,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x15c296c65d9f1856,
+    source_hash: 0x68ed00974fea99f1,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -3165,7 +3165,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x42bf440f6dc2821d,
+    source_hash: 0xce427bf0a70112fb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -3185,7 +3185,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x16aa2678b2a2f8a6,
+    source_hash: 0x1dfcb4f0644cb0db,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -3205,7 +3205,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf768bc374a2229ec,
+    source_hash: 0x9f439c59ab28b245,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -3225,7 +3225,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbaa3a23eb5d811ae,
+    source_hash: 0x659cf53717759077,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -3245,7 +3245,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb23fb2734eb74ec2,
+    source_hash: 0x704c2a4c3e0139ae,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -3265,7 +3265,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbe89d1b24a2a9d61,
+    source_hash: 0xfcf7a678590e4d16,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -3285,7 +3285,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5641b7c18d5b0c51,
+    source_hash: 0x2e150e8e31c33d18,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -3305,7 +3305,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x36e99100f1bcab59,
+    source_hash: 0x7c0a17f966ab8c48,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -3325,7 +3325,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf07fba4097319567,
+    source_hash: 0x8f9f658cc7e37966,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -3345,7 +3345,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x543817bc9f5eeaa7,
+    source_hash: 0x2fe8caba1ead90fb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -3365,7 +3365,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xec27b66df5762bc6,
+    source_hash: 0xcbf83480240045aa,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -3385,7 +3385,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb2a9aa92286dcbea,
+    source_hash: 0x0ad46b7cc19b52ce,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -3405,7 +3405,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8ea6541605fd8ed4,
+    source_hash: 0x4106560d8e68e1f8,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -3425,7 +3425,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3ab36383cb1d4ac3,
+    source_hash: 0xf50b20f7c6d64d33,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -3445,7 +3445,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0841b39e365e2fdf,
+    source_hash: 0xd5c9311814f16671,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -3465,7 +3465,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7a8dafb9ecece640,
+    source_hash: 0x6f493b07bf2eef81,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -3485,7 +3485,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbd8277a79b2e4ef0,
+    source_hash: 0xd5731f0e1304b6be,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -3505,7 +3505,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0a2c1e80814e9727,
+    source_hash: 0xc9b0ab848697c3b7,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -3525,7 +3525,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1d16382142d7c715,
+    source_hash: 0x1ec93d4a47a51aa5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -3545,7 +3545,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa67d2ae08353626e,
+    source_hash: 0xbf82803983538d95,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -3565,7 +3565,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa1da3820f9f58389,
+    source_hash: 0xd6fcc8b16af9d0bc,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -3585,7 +3585,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8b7f912d4ae9ca3a,
+    source_hash: 0xd8831da250510159,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -3605,7 +3605,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xce414be711526dad,
+    source_hash: 0x8ff822d3ecf2b836,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -3625,7 +3625,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc220ec8a22b9c46d,
+    source_hash: 0x67157eb876a08c7e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -3645,7 +3645,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4195cfe3211470ec,
+    source_hash: 0x4b586a228ff2dbdb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -3665,7 +3665,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfb08a1f14cbce9e3,
+    source_hash: 0x4a6fff5e1573235e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -3685,7 +3685,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8d67bd4abbac3551,
+    source_hash: 0xd5c6888e660ba1b7,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -3705,7 +3705,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe83e0631aef7c360,
+    source_hash: 0xccff839ef19707ee,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -3725,7 +3725,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xce08142fb7909c41,
+    source_hash: 0x52c0df1de3b3e251,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -3745,7 +3745,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4a361ee292515ee1,
+    source_hash: 0x3c407e12d3fe8988,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -3765,7 +3765,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3bf2d944d5844ca7,
+    source_hash: 0x8e52c857b36dd5b9,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -3785,7 +3785,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5a13bdd8c48ddf24,
+    source_hash: 0x3eb05d0ace786c4f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -3805,7 +3805,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x171528fe95e37620,
+    source_hash: 0x10e6682178b2b593,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -3825,7 +3825,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x33b125358f711db1,
+    source_hash: 0x77c3ff937c5e054b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -3845,7 +3845,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6addedb3eef697aa,
+    source_hash: 0x8935a92cd96042c1,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -3865,7 +3865,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x01d9f4d5d945246f,
+    source_hash: 0xff91a09f5f80fc7c,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -3885,7 +3885,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc114d0c561993f1b,
+    source_hash: 0x21bdc1becfdfa7c5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -3905,7 +3905,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xeeaeca67f4840334,
+    source_hash: 0xf1f50c4bec9bac98,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -3925,7 +3925,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x966f32b0afba91ac,
+    source_hash: 0xca3909be157d0500,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -3945,7 +3945,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1636e23b3775b5ca,
+    source_hash: 0xd32448898bc72a4a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -3965,7 +3965,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x569b2dbc44e53036,
+    source_hash: 0x7142e85f46b100aa,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -3985,7 +3985,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf44f80fc2d71b520,
+    source_hash: 0xf7ecff872e7cfbc3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -4005,7 +4005,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0a372c1602ebb614,
+    source_hash: 0x8f1ec7df58d83706,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -4025,7 +4025,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2ad10dd0c6b98639,
+    source_hash: 0x15266b36683b5ae5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -4045,7 +4045,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4ccd5656d5d8652b,
+    source_hash: 0x9410fec31b83d88d,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -4065,7 +4065,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x83fa7ec20841603e,
+    source_hash: 0x1aac85adeb845d70,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -4085,7 +4085,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x36c8ee5c67f06356,
+    source_hash: 0x5f705e8649aa0acc,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -4105,7 +4105,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc72b913829a7b614,
+    source_hash: 0xdb626fa4ed32fbcb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -4125,7 +4125,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2746bf5085c8d65f,
+    source_hash: 0x11e12596d11580dc,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -4145,7 +4145,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf7a62ab27fffd5e4,
+    source_hash: 0xcc1192d70a122825,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -4165,7 +4165,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x407f268f8df9ee27,
+    source_hash: 0xfc32f88819411f8f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -4185,7 +4185,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb0df74dbcfb382dc,
+    source_hash: 0x022b931fbc0f32d3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -4205,7 +4205,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdd3eb67d7712596e,
+    source_hash: 0x4a18706d45d4fc55,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -4225,7 +4225,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1b715769687bd8ac,
+    source_hash: 0xd2c55b73debe332f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -4245,7 +4245,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7af73a7cc448ce08,
+    source_hash: 0xc575a732706450f5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -4265,7 +4265,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0c731794aa7c6feb,
+    source_hash: 0xec8b3b18baf4117d,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -4285,7 +4285,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x797f66dc55bbe6b7,
+    source_hash: 0xc003126eb099a7bf,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -4305,7 +4305,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x757c97b5497179cc,
+    source_hash: 0x3d75213199bacdc3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -4325,7 +4325,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8dcfc3f8854215fa,
+    source_hash: 0x0bb0591bef5e9f01,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -4345,7 +4345,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xca77557bc9b1cd4c,
+    source_hash: 0x0cb28506fdef9c3b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -4365,7 +4365,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa01b16fd1711aea5,
+    source_hash: 0x1ed51c0f3a4c4566,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -4385,7 +4385,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x687fa226d8f3802d,
+    source_hash: 0x4c4ab8774c24c1e2,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -4405,7 +4405,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6b2067655bf79c09,
+    source_hash: 0xcd212fa0b61ebf50,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -4425,7 +4425,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc2d53f6d5784a126,
+    source_hash: 0x67bc4b31e1d0b347,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -4445,7 +4445,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4e23319cb4eb03cc,
+    source_hash: 0xd726e0f4d2028893,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -4465,7 +4465,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x51f779778a991883,
+    source_hash: 0x94d8e9b61e7f64e3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -4485,7 +4485,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x265548520ebced68,
+    source_hash: 0xc1d3bcc200e1a34a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -4505,7 +4505,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe66b0e91a24547b7,
+    source_hash: 0x65f5f373f5c952c3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -4525,7 +4525,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xee20a5ee6b78ea69,
+    source_hash: 0x79da0d8b32cb1875,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -4545,7 +4545,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa461ac17b1f68efc,
+    source_hash: 0x34c8c1e7b29854f7,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -4565,7 +4565,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5de56912b7765e3d,
+    source_hash: 0x1a02d00196cf95c3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -4585,7 +4585,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x80e04dc95fd3e5c9,
+    source_hash: 0x957746237c354802,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -4605,7 +4605,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x80673bdbe084de2b,
+    source_hash: 0x746591eaef9cb599,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -4625,7 +4625,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa561075516263eab,
+    source_hash: 0xf93086c2118a0eb9,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -4645,7 +4645,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb511c5e52ffa54d9,
+    source_hash: 0x7724756fef7db8f9,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -4665,7 +4665,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x026b7651b01867e7,
+    source_hash: 0xe6e9249c14636236,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -4685,7 +4685,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4cc785f32ee8f67c,
+    source_hash: 0x2821ece8425ad0f7,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -4705,7 +4705,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2245bbea920cb031,
+    source_hash: 0xa3f17d4d94867dc8,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -4725,7 +4725,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6cca0ae807911a9b,
+    source_hash: 0x8cb9b2aa22280d77,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -4745,7 +4745,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6f2b0994223903f4,
+    source_hash: 0xf55f538fa5c4fb67,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -4765,7 +4765,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf15dfc2d9c06d6d0,
+    source_hash: 0x351e057d575751f4,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -4785,7 +4785,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x20a70ec51a637609,
+    source_hash: 0x56c2d767eb63004b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -4805,7 +4805,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbf35ffabe40a3b12,
+    source_hash: 0xef33fad201fe8966,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -4825,7 +4825,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc422b2b79dc2aa63,
+    source_hash: 0x6778cc3ba2404fff,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -4845,7 +4845,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd497eaead01c30f0,
+    source_hash: 0xe13d1f9c025dc8ff,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -4865,7 +4865,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3a8d69aed58fdef5,
+    source_hash: 0xe3f1bf24d9d2aee3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -4885,7 +4885,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb6b4dc56e776bcc9,
+    source_hash: 0x02e60ef1a1a71e82,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -4905,7 +4905,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0973643fe92e2198,
+    source_hash: 0x0a2432426868ea88,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -4925,7 +4925,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x96e169e080f08940,
+    source_hash: 0xf141990904ae8968,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -4945,7 +4945,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x37d7998813310df0,
+    source_hash: 0xb69f9b639d117af1,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -4965,7 +4965,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa4a1528ae0077d0e,
+    source_hash: 0x0765aa147cef593c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -4985,7 +4985,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x521343c92faae615,
+    source_hash: 0x5b1f39003a10a61b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -5005,7 +5005,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf8476751f7ebd4a2,
+    source_hash: 0x0277f88d5a79a337,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -5025,7 +5025,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x77c11e2136b38d60,
+    source_hash: 0x00998198915c982c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -5045,7 +5045,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1e586b0eaa3ce429,
+    source_hash: 0x5c28835e63f1d6e3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -5065,7 +5065,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8b980d42c98e44ec,
+    source_hash: 0xe6fb367bfaf45182,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -5085,7 +5085,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9c64eea0dce93ce8,
+    source_hash: 0x8d046aa9250b452e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -5105,7 +5105,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x07bfc448590db382,
+    source_hash: 0x9aed7177679b2569,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -5125,7 +5125,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc0bd188ebf07ef59,
+    source_hash: 0xc1ca1c8694fed466,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -5145,7 +5145,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xde4c6d348271e8aa,
+    source_hash: 0xbf8e205fc3b27688,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -5165,7 +5165,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x88a3764e8ddb223d,
+    source_hash: 0x188f438178627a88,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -5185,7 +5185,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xddf663ee3f4016d8,
+    source_hash: 0xb6132336144e73e0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -5205,7 +5205,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3fe4c319561a9ae7,
+    source_hash: 0xff74a3ae09f344b0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -5225,7 +5225,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x42f4521bdc4cb57d,
+    source_hash: 0x6f6ab9382b1269a6,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -5245,7 +5245,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x02e016901b8e5ff2,
+    source_hash: 0x826a70b49c98ccdb,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -5265,7 +5265,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfe2fdae8f45decd5,
+    source_hash: 0x61860ea0c525eecf,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -5285,7 +5285,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb114ff1fb47ce62f,
+    source_hash: 0xcabe6ffc8cda0aa5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -5305,7 +5305,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf4253c740ee7fef6,
+    source_hash: 0x3f53843e7e277816,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -5325,7 +5325,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd41f6c81e8bcd480,
+    source_hash: 0xc000cdfe0fba6fd4,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -5345,7 +5345,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfb8834aee6a94266,
+    source_hash: 0x2b226b99d96ee8d6,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -5365,7 +5365,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x37aebc13d65f65af,
+    source_hash: 0xc5f205d5da0f0733,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -5385,7 +5385,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x18bd9e65680d8b9e,
+    source_hash: 0xc790a162468f8de3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -5405,7 +5405,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1f4f9f30b3b34761,
+    source_hash: 0x32feea1d3ad91d21,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -5425,7 +5425,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6b6524ab835c7e5e,
+    source_hash: 0xf5487a2b1383935a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -5445,7 +5445,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xaf68ececbfa5bddb,
+    source_hash: 0x38eb519fbc063f34,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -5465,7 +5465,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xefbe04b997851ee0,
+    source_hash: 0x1ada3e5c97245f10,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -5485,7 +5485,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x05382a4384d8ce3e,
+    source_hash: 0x325e58ff410bcbdc,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -5505,7 +5505,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb3f4dfffa329a8d0,
+    source_hash: 0xea5d96c0d5b6abec,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -5525,7 +5525,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xeff186e36507300e,
+    source_hash: 0x0ddb8bbf766be3ae,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -5545,7 +5545,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xacbe63661429d511,
+    source_hash: 0x04ac28624c57169c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -5565,7 +5565,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdeddbf9c42e9bce9,
+    source_hash: 0x3f12e16f1e9a2960,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -5585,7 +5585,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe5f5840902c51f78,
+    source_hash: 0x8a8bb8cc43a4ca6d,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -5605,7 +5605,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf50cb3647712141f,
+    source_hash: 0x99393114fead5062,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -5625,7 +5625,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x25f81d6489f2b997,
+    source_hash: 0x37cf2181f990bc02,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -5645,7 +5645,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9f61af5b063f2bc5,
+    source_hash: 0xf54fe8decd14f42f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -5665,7 +5665,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x53529aedce3aaaa6,
+    source_hash: 0xfcea84191940be30,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -5685,7 +5685,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xeb5f179d83580a67,
+    source_hash: 0x9364c47fe5454c01,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -5705,7 +5705,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe062fb23410037f4,
+    source_hash: 0xfffc245a96930fd2,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -5725,7 +5725,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfc4a48a46171d4cb,
+    source_hash: 0x507e589dd6ada301,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -5745,7 +5745,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb49e3333acca499a,
+    source_hash: 0x640e27f6d0e6197c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -5765,7 +5765,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb393d5821186c45b,
+    source_hash: 0x50c116a68b19f787,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -5785,7 +5785,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4051d5237f3281ee,
+    source_hash: 0xb3b82f1824b640b8,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -5805,7 +5805,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb14ae8293aff6490,
+    source_hash: 0x5b1c4319b23916ed,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -5825,7 +5825,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd30241c06e334009,
+    source_hash: 0xad06d8ae709d80a4,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -5845,7 +5845,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc202570871dc020b,
+    source_hash: 0x66ddfa1736118d7f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -5865,7 +5865,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1d0a29f925fcb9db,
+    source_hash: 0x485a647066d1fa3b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -5885,7 +5885,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xcbb5b43f9fb530ac,
+    source_hash: 0x3b8348dd76f1e516,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -5905,7 +5905,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x56ab0b6b752a880b,
+    source_hash: 0xb253ba8b2264bb10,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -5925,7 +5925,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xecf9d1ee225fca13,
+    source_hash: 0x9da2abeff43794a0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -5945,7 +5945,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x39486acecd3f9c20,
+    source_hash: 0xd7ace4da1582adbf,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -5965,7 +5965,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd8eb5ea672c2335b,
+    source_hash: 0x610c4435140e82de,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -5985,7 +5985,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1ebaa784d4292d43,
+    source_hash: 0x064c71d683551931,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -6005,7 +6005,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x56308ee9e1783ab7,
+    source_hash: 0xdcd0929454c3a4c5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -6025,7 +6025,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2ec560328f89cd80,
+    source_hash: 0x695d5cb94fa53f1e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -6045,7 +6045,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4765e8470b77039b,
+    source_hash: 0xc40fde19acc1ac6c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -6065,7 +6065,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x89a850a05cddde4a,
+    source_hash: 0x44968cd3c3bd9d41,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -6085,7 +6085,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x276596ac2b00b4da,
+    source_hash: 0xcadf5916b441ad25,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -6105,7 +6105,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1e1fc0c4855d0e4d,
+    source_hash: 0x5247b348314e1482,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -6125,7 +6125,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x614d3be36e7dad96,
+    source_hash: 0x3c9a4bc6d8e42651,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -6145,7 +6145,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8cfb2b709a214d13,
+    source_hash: 0x91a7e38e3fdfed37,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -6165,7 +6165,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1a317634b7952614,
+    source_hash: 0x1ea0799965035028,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -6185,7 +6185,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x85e86bb614a80d0c,
+    source_hash: 0x34e89392151bb358,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -6205,7 +6205,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf22755013307d5d6,
+    source_hash: 0xbc6dfb92e8f8d8c0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -6225,7 +6225,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe994d6fa2ec3b148,
+    source_hash: 0xb314b235059ab7c2,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -6245,7 +6245,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4a81ea827760e9dc,
+    source_hash: 0x8bb356b9d4a7f76f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -6265,7 +6265,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5f9a1e32ee537ac4,
+    source_hash: 0x9dde355b8f25a973,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -6285,7 +6285,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc1217945c93666a2,
+    source_hash: 0x513e892a36a40de5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -6305,7 +6305,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7b9da231c52739d7,
+    source_hash: 0xce383eaec558ec93,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -6325,7 +6325,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x029a15ebdff5e221,
+    source_hash: 0x12e9058715e5c6f1,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -6345,7 +6345,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfd0dfee6799b7d29,
+    source_hash: 0x0287db36edf0ea38,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -6365,7 +6365,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf5cb7a049c4789d8,
+    source_hash: 0xc18cadd3deec3579,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -6385,7 +6385,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe0a771ee191c9baa,
+    source_hash: 0xfb85f085969825b5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -6405,7 +6405,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc8a3e0fdfbf4a865,
+    source_hash: 0x51800692fdb7caff,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -6425,7 +6425,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xed566061a18a2dd6,
+    source_hash: 0xfa37291d6e0f227c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -6445,7 +6445,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5f79fe9b3c51bdda,
+    source_hash: 0xe940fa26c72bbd3d,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -6465,7 +6465,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3021f63ea0e63b1d,
+    source_hash: 0x02b5746ba965a8b2,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -6485,7 +6485,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x80c3b994c6eb4fa4,
+    source_hash: 0x7716bcd7687c934e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -6505,7 +6505,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdc91529fe0cbe241,
+    source_hash: 0xcdf15a52b4a1f643,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -6525,7 +6525,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x38a2d31d4046c7e7,
+    source_hash: 0xc6ebfba2fc48229d,
 };
 
 pub(crate) const NLM_ZERO_ACCUMULATORS: KernelEntry = KernelEntry {

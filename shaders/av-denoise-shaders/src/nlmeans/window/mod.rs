@@ -1,4 +1,5 @@
 mod fill;
+#[cfg(feature = "nlmeans-window-pair")]
 pub mod pair;
 pub mod single;
 mod sums;

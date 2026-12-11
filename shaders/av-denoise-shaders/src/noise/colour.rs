@@ -4,6 +4,7 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
+#[cfg(feature = "core")]
 use super::sample::{STATIC_GATE, record_len, residual_sigma};
 use super::{COLOUR_MEAN_FIELDS, NOISE_BLOCK};
 use crate::helpers::{
@@ -339,6 +340,7 @@ pub struct ColourMeansParams {
 /// the 8-bit scale, codes times `eight_bit_scale`, with chroma centred on 0. Float chroma is
 /// already centred, so `chroma_bias` lifts it back to the code scale first. The sums reduce in a
 /// fixed order, so the means are the same on every run.
+#[cfg(feature = "core")]
 #[spirv(compute(threads(64)))]
 #[expect(
     clippy::too_many_arguments,
@@ -527,6 +529,7 @@ pub struct ColourAccumulateParams {
 /// channel `c`'s plane record past every channel's cells.
 ///
 /// `sqrt_2` and `tau` come from the host as `f32` bits, so their divides stay divides.
+#[cfg(feature = "core")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -626,6 +629,7 @@ pub struct ColourClearParams {
 }
 
 /// Zeroes the `words` words of one frame's cell sums, which start at word `slot_base` of `cells`.
+#[cfg(feature = "core")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_clear(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -658,6 +662,7 @@ pub struct ColourWindowParams {
 /// `i` takes word `i`. Fixed-point words decode back to their own units, so the window holds counts,
 /// log grain and colour on the 8-bit scale. Frames add from the oldest to the newest, so the same
 /// frames give the same sums whatever the stream read before them.
+#[cfg(feature = "core")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_window(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -712,6 +717,7 @@ pub fn noise_colour_window(
 /// mean log grain of the kept blocks, taken from the exact sum less the dropped blocks. Otherwise it
 /// is the median of the kept blocks' log grain, interpolated within its bin. Each cell writes its
 /// kept count, then its level, which is 0 when it keeps nothing.
+#[cfg(feature = "core")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_levels(
     #[spirv(global_invocation_id)] global_id: UVec3,

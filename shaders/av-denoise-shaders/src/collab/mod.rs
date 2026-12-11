@@ -11,10 +11,13 @@ pub mod group;
 pub mod motion_members;
 pub mod plane_ops;
 pub mod pooled;
+#[cfg(feature = "core")]
 pub mod probe;
 pub mod search;
 pub mod sliding;
+#[cfg(feature = "core")]
 pub mod split_filter;
+#[cfg(feature = "core")]
 pub mod split_search;
 pub mod tile;
 pub mod transforms;

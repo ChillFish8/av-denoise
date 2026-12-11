@@ -72,34 +72,94 @@ pub struct CompiledEntry {
     pub needs_f16: bool,
 }
 
-/// Compiles the shader crate into one SPIR-V module per entry point.
+/// Cargo feature slices compiled in separate `rustc_codegen_spirv` invocations.
+///
+/// Building every entry point in one invocation monomorphizes and links all kernels in a single
+/// compiler process, which spikes host RAM. Each slice must emit a disjoint, non-empty set of
+/// entry points.
+pub const SHADER_SLICES: &[&str] = &["core", "nlmeans-window-single", "nlmeans-window-pair"];
+
+/// Compiles the shader crate in feature batches into one SPIR-V module per entry point.
 pub fn build(shader_crate: &Path) -> anyhow::Result<Vec<CompiledEntry>> {
+    build_slices(shader_crate, SHADER_SLICES)
+}
+
+/// Compiles each Cargo feature slice in its own `SpirvBuilder` invocation and merges the outputs.
+pub fn build_slices(shader_crate: &Path, slices: &[&str]) -> anyhow::Result<Vec<CompiledEntry>> {
+    let mut batches = Vec::with_capacity(slices.len());
+    for slice in slices {
+        let modules = build_slice(shader_crate, slice)?;
+        batches.push((*slice, modules));
+    }
+
+    let modules = merge_batches(batches)?;
+    compile_entries(modules)
+}
+
+/// Compiles one Cargo feature slice of `shader_crate` and reads its emitted SPIR-V modules.
+fn build_slice(shader_crate: &Path, slice: &str) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     let mut builder = SpirvBuilder::new(shader_crate, "spirv-unknown-vulkan1.3")
         .release(true)
         .multimodule(true)
-        .spirv_metadata(SpirvMetadata::None);
+        .spirv_metadata(SpirvMetadata::None)
+        .shader_crate_default_features(false)
+        .shader_crate_features([slice.to_string()]);
     for capability in CAPABILITIES {
         builder = builder.capability(*capability);
     }
 
     let result = builder
         .build()
-        .context("rust-gpu failed to build the shader crate")?;
+        .with_context(|| format!("rust-gpu failed to build shader slice `{slice}`"))?;
     let modules = result.module.unwrap_multi();
 
+    let mut outputs = Vec::with_capacity(modules.len());
+    for (entry, path) in modules {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        outputs.push((entry.clone(), bytes));
+    }
+
+    Ok(outputs)
+}
+
+/// Merges per-slice entry points in deterministic entry-name order, rejecting empty or overlapping
+/// slices.
+pub fn merge_batches<'a, T>(
+    batches: impl IntoIterator<Item = (&'a str, Vec<(String, T)>)>,
+) -> anyhow::Result<BTreeMap<String, T>> {
+    let mut seen_slice: BTreeMap<String, &'a str> = BTreeMap::new();
+    let mut merged: BTreeMap<String, T> = BTreeMap::new();
+
+    for (slice, items) in batches {
+        if items.is_empty() {
+            bail!("shader slice `{slice}` produced no entry points");
+        }
+
+        for (entry, value) in items {
+            if let Some(previous) = seen_slice.insert(entry.clone(), slice) {
+                bail!("entry point `{entry}` was emitted by both `{previous}` and `{slice}`");
+            }
+            merged.insert(entry, value);
+        }
+    }
+
+    Ok(merged)
+}
+
+/// Strips unused f16 declarations and reflects the dispatch layout of every merged module.
+fn compile_entries(modules: BTreeMap<String, Vec<u8>>) -> anyhow::Result<Vec<CompiledEntry>> {
     let entry_names: Vec<&str> = modules.keys().map(String::as_str).collect();
     let names = short_names(&entry_names)?;
 
     let mut entries = Vec::with_capacity(modules.len());
-    for ((entry, path), name) in modules.iter().zip(names) {
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    for ((entry, bytes), name) in modules.into_iter().zip(names) {
         let linked = words_from_bytes(&bytes)?;
         let stripped = strip_unused_f16(&linked).with_context(|| format!("stripping {entry}"))?;
         let layout = reflect(&stripped.words).with_context(|| format!("reflecting {entry}"))?;
 
         entries.push(CompiledEntry {
             name,
-            entry: entry.clone(),
+            entry,
             layout,
             words: stripped.words,
             needs_f16: stripped.needs_f16,

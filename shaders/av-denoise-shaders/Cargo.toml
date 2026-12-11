@@ -7,6 +7,21 @@ publish.workspace = true
 [lib]
 crate-type = ["dylib", "lib"]
 
+[features]
+default = ["all"]
+all = [
+    "core",
+    "nlmeans-window-single",
+    "nlmeans-window-pair",
+    "collab-fused-f32",
+    "collab-fused-f16",
+]
+core = []
+nlmeans-window-single = []
+nlmeans-window-pair = []
+collab-fused-f32 = []
+collab-fused-f16 = []
+
 [dependencies]
 seq-macro = "0.3.6"
 spirv-std.workspace = true
