@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::GpuClient;
 
@@ -14,16 +12,6 @@ use crate::gpu::GpuClient;
 pub(crate) struct StorageAlign(u64);
 
 impl StorageAlign {
-    /// The alignment `client`'s runtime requires.
-    ///
-    /// cubecl aligns every allocation to the same value, so a slot offset that is a multiple of it
-    /// always lands on a boundary the backend accepts.
-    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-    pub(crate) fn from_client(client: &Client) -> Self {
-        let alignment = client.properties().memory.alignment;
-        Self::new(alignment)
-    }
-
     /// The alignment `client`'s device requires for ranged storage bindings.
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub(crate) fn from_gpu_client(client: &GpuClient) -> Self {

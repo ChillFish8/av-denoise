@@ -3,7 +3,6 @@ use std::ops::Range;
 
 use super::align::StorageAlign;
 use super::gpu_passthrough::GpuPassthroughRing;
-use super::planar::stream_warning;
 use super::{
     BufferSize,
     ChromaLayout,
@@ -47,6 +46,13 @@ use crate::tune::GpuEngineKernels;
 const MODEL_RING_MARGIN: u32 = 2;
 const PRODUCER_PYRAMID_SLOTS: u32 = 2;
 const PRODUCER_SEARCH_RADIUS: u32 = 4;
+
+pub(crate) const GRAY_WARNING: &str = "the source has no colour planes, so denoising may be less effective";
+
+pub(crate) fn stream_warning(geometry: &Geometry) -> Option<&'static str> {
+    let gray = geometry.chroma == ChromaLayout::Gray;
+    gray.then_some(GRAY_WARNING)
+}
 
 #[cfg(test)]
 pub(crate) use super::PlaneSource as GpuPlaneSource;
@@ -187,6 +193,14 @@ impl GpuFramePass {
         match self {
             GpuFramePass::Nlmeans(_) => None,
             GpuFramePass::Nl4d(engine) => engine.colour_gains_for_test(),
+        }
+    }
+
+    #[cfg(test)]
+    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        match self {
+            GpuFramePass::Nlmeans(engine) => engine.scene_limits_for_test(),
+            GpuFramePass::Nl4d(engine) => engine.scene_limits_for_test(),
         }
     }
 }
@@ -461,6 +475,12 @@ impl GpuPlanarEngine {
         let chroma = self.chroma.as_ref();
 
         [luma, chroma].map(|pass| pass.and_then(GpuFramePass::colour_gains_for_test))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let luma = self.luma.as_ref()?;
+        luma.scene_limits_for_test()
     }
 
     fn fit_pair_model(&mut self, luma: &GpuBuffer, frame: u32) -> Result<(), Error> {

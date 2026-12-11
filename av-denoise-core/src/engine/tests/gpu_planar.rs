@@ -1,16 +1,12 @@
 use std::ops::Range;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::gpu_passthrough::GpuPassthroughRing;
 use crate::engine::gpu_planar::{GpuPlanarEngine, GpuPlaneSource};
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, SampleFormat};
 use crate::error::Error;
-use crate::gpu::parity::cubecl_client;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
-use crate::nl4d::grain::{GrainChunk, GrainChunks};
+use crate::nl4d::grain::GrainChunks;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{NLM_WINDOW, SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
@@ -18,8 +14,6 @@ use crate::tune::{Fidelity, GpuEngineKernels, KernelPlan, PlaneDiff, SiteCandida
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
-const PARITY_MIN_PSNR_DB: f64 = 65.0;
-const PARITY_MAX_ABS: f32 = 1.0e-2;
 
 type FrameBytes = Vec<Vec<u8>>;
 
@@ -198,13 +192,6 @@ fn synthetic_yuv_frames(
     frames
 }
 
-fn upload_cubecl_frame(client: &Client, frame: &FrameBytes) -> Vec<Handle> {
-    frame
-        .iter()
-        .map(|plane| client.create_from_slice(plane))
-        .collect()
-}
-
 fn upload_gpu_frame(client: &GpuClient, frame: &FrameBytes) -> Vec<GpuBuffer> {
     frame
         .iter()
@@ -232,66 +219,6 @@ fn read_gpu_frame(client: &GpuClient, buffers: &[GpuBuffer]) -> FrameBytes {
             bytemuck::cast_slice(&words).to_vec()
         })
         .collect()
-}
-
-fn read_cubecl_frame(client: &Client, handles: &[Handle]) -> FrameBytes {
-    handles
-        .iter()
-        .map(|handle| {
-            let bytes = client.read_one(handle.clone()).expect("read cubecl output plane");
-            bytes.to_vec()
-        })
-        .collect()
-}
-
-fn run_cubecl_planar(
-    client: &Client,
-    spec: &EngineSpec,
-    context: &[FrameBytes],
-    main: &[FrameBytes],
-) -> PlanarRun {
-    let geometry = spec.geometry();
-    let mut engine = spec
-        .build_planar_for_test(client)
-        .expect("build cubecl planar engine");
-    let mut frames = Vec::new();
-    let mut grain = GrainChunks::default();
-
-    for frame in context {
-        let handles = upload_cubecl_frame(client, frame);
-        let planes = geometry.cube_planes(0, &handles);
-        engine.push_context(&planes).expect("cubecl push_context");
-    }
-
-    for frame in main {
-        let handles = upload_cubecl_frame(client, frame);
-        let planes = geometry.cube_planes(0, &handles);
-        let ready = engine.push(&planes).expect("cubecl push");
-        for _ in 0..ready {
-            let outputs = geometry.empty_cube_planes(client, geometry.output);
-            let out_planes = geometry.cube_planes(0, &outputs);
-            engine.emit_into(&out_planes).expect("cubecl emit_into");
-            frames.push(read_cubecl_frame(client, &outputs));
-        }
-
-        let drained = engine.drain_grain_chunks().expect("cubecl drain grain");
-        grain.luma.extend(drained.luma);
-        grain.chroma.extend(drained.chroma);
-    }
-
-    let tail = engine.finish().expect("cubecl finish");
-    for _ in 0..tail {
-        let outputs = geometry.empty_cube_planes(client, geometry.output);
-        let out_planes = geometry.cube_planes(0, &outputs);
-        engine.emit_into(&out_planes).expect("cubecl tail emit_into");
-        frames.push(read_cubecl_frame(client, &outputs));
-    }
-
-    let drained = engine.drain_grain_chunks().expect("cubecl final drain grain");
-    grain.luma.extend(drained.luma);
-    grain.chroma.extend(drained.chroma);
-
-    PlanarRun { frames, grain }
 }
 
 fn run_gpu_planar_with_kernels(
@@ -349,94 +276,40 @@ fn run_gpu_planar(
     run_gpu_planar_with_kernels(client, spec, |_| GpuEngineKernels::default(), context, main)
 }
 
-fn assert_planar_parity(label: &str, geometry: &Geometry, expected: &[FrameBytes], actual: &[FrameBytes]) {
+fn assert_valid_planar_output(
+    label: &str,
+    geometry: &Geometry,
+    expected_frames: usize,
+    actual: &[FrameBytes],
+) {
     assert_eq!(
-        expected.len(),
+        expected_frames,
         actual.len(),
         "{label}: emitted frame count mismatch"
     );
 
-    for (frame_index, (exp_frame, act_frame)) in expected.iter().zip(actual).enumerate() {
-        assert_eq!(exp_frame.len(), act_frame.len(), "{label} frame {frame_index}");
+    let plane_count = geometry.chroma.plane_count();
+    for (frame_index, frame) in actual.iter().enumerate() {
+        assert_eq!(frame.len(), plane_count, "{label} frame {frame_index}");
 
-        for (plane_index, (exp_bytes, act_bytes)) in exp_frame.iter().zip(act_frame).enumerate() {
+        for (plane_index, bytes) in frame.iter().enumerate() {
+            let expected_bytes = geometry.plane_bytes(plane_index, geometry.output);
+            assert_eq!(
+                bytes.len(),
+                expected_bytes,
+                "{label} frame {frame_index} plane {plane_index} byte length"
+            );
+
             let (width, height) = geometry.plane_dims(plane_index);
             let pixels = (width * height) as usize;
-            let exp_f32 = decode_plane(exp_bytes, pixels, geometry.output);
-            let act_f32 = decode_plane(act_bytes, pixels, geometry.output);
-            let diff = diff_plane(&exp_f32, &act_f32);
-
+            let samples = decode_plane(bytes, pixels, geometry.output);
+            let all_finite = samples.iter().all(|sample| sample.is_finite());
             assert!(
-                diff.psnr >= PARITY_MIN_PSNR_DB && diff.max_abs <= PARITY_MAX_ABS,
-                "{label} frame {frame_index} plane {plane_index}: psnr={:.2} dB (min {PARITY_MIN_PSNR_DB}), max_abs={:.6} (max {PARITY_MAX_ABS})",
-                diff.psnr,
-                diff.max_abs,
+                all_finite,
+                "{label} frame {frame_index} plane {plane_index}: non-finite sample"
             );
         }
     }
-}
-
-fn assert_grain_chunks_parity(label: &str, expected: &[GrainChunk], actual: &[GrainChunk]) {
-    let exp_frames: u32 = expected.iter().map(|chunk| chunk.frames).sum();
-    let act_frames: u32 = actual.iter().map(|chunk| chunk.frames).sum();
-    assert_eq!(exp_frames, act_frames, "{label}: grain frame count mismatch");
-    assert!(exp_frames > 0, "{label}: expected non-empty grain chunks");
-
-    let exp_tables: Vec<f32> = expected
-        .iter()
-        .flat_map(|chunk| chunk.frame_tables.iter().copied())
-        .collect();
-    let act_tables: Vec<f32> = actual
-        .iter()
-        .flat_map(|chunk| chunk.frame_tables.iter().copied())
-        .collect();
-    assert_eq!(
-        exp_tables.len(),
-        act_tables.len(),
-        "{label}: frame_tables len mismatch"
-    );
-
-    let exp_records: Vec<f64> = expected
-        .iter()
-        .flat_map(|chunk| chunk.frame_records.iter().copied())
-        .collect();
-    let act_records: Vec<f64> = actual
-        .iter()
-        .flat_map(|chunk| chunk.frame_records.iter().copied())
-        .collect();
-    assert_eq!(
-        exp_records.len(),
-        act_records.len(),
-        "{label}: frame_records len mismatch"
-    );
-
-    let exp_noise: Vec<f32> = expected
-        .iter()
-        .flat_map(|chunk| chunk.frame_noise.iter().copied())
-        .collect();
-    let act_noise: Vec<f32> = actual
-        .iter()
-        .flat_map(|chunk| chunk.frame_noise.iter().copied())
-        .collect();
-    assert_eq!(
-        exp_noise.len(),
-        act_noise.len(),
-        "{label}: frame_noise len mismatch"
-    );
-
-    let exp_colour: Vec<f32> = expected
-        .iter()
-        .flat_map(|chunk| chunk.frame_colour.iter().copied())
-        .collect();
-    let act_colour: Vec<f32> = actual
-        .iter()
-        .flat_map(|chunk| chunk.frame_colour.iter().copied())
-        .collect();
-    assert_eq!(
-        exp_colour.len(),
-        act_colour.len(),
-        "{label}: frame_colour len mismatch"
-    );
 }
 
 struct SlicePlaneSource<'a> {
@@ -704,8 +577,7 @@ fn rust_gpu_planar_nl4d_yuv420_grain_context_and_timing() {
 }
 
 #[test]
-fn parity_nlmeans_fast_and_hq_yuv420_yuv422_yuv444() {
-    let cube = cubecl_client();
+fn nlmeans_fast_and_hq_yuv420_yuv422_yuv444() {
     let gpu = test_gpu_client();
 
     for chroma in [ChromaLayout::Yuv420, ChromaLayout::Yuv422, ChromaLayout::Yuv444] {
@@ -718,17 +590,15 @@ fn parity_nlmeans_fast_and_hq_yuv420_yuv422_yuv444() {
                 chroma: Some(algorithm),
                 geometry: geom,
             };
-            let expected = run_cubecl_planar(&cube, &spec, &[], &frames);
             let actual = run_gpu_planar(&gpu, &spec, &[], &frames);
             let label = format!("nlmeans_{name}_{chroma:?}");
-            assert_planar_parity(&label, &geom, &expected.frames, &actual.frames);
+            assert_valid_planar_output(&label, &geom, frames.len(), &actual.frames);
         }
     }
 }
 
 #[test]
-fn parity_nl4d_yuv420_yuv422_yuv444() {
-    let cube = cubecl_client();
+fn nl4d_yuv420_yuv422_yuv444_limited_and_full_range() {
     let gpu = test_gpu_client();
 
     for chroma in [ChromaLayout::Yuv420, ChromaLayout::Yuv422, ChromaLayout::Yuv444] {
@@ -740,17 +610,15 @@ fn parity_nl4d_yuv420_yuv422_yuv444() {
                 chroma: Some(nl4d_options(false)),
                 geometry: geom,
             };
-            let expected = run_cubecl_planar(&cube, &spec, &[], &frames);
             let actual = run_gpu_planar(&gpu, &spec, &[], &frames);
             let label = format!("nl4d_{chroma:?}_full_{full_range}");
-            assert_planar_parity(&label, &geom, &expected.frames, &actual.frames);
+            assert_valid_planar_output(&label, &geom, frames.len(), &actual.frames);
         }
     }
 }
 
 #[test]
-fn parity_sample_formats_u8_u10_u12_u16_f32() {
-    let cube = cubecl_client();
+fn sample_formats_u8_u10_u12_u16_f32() {
     let gpu = test_gpu_client();
     let formats = [
         SampleFormat::U8,
@@ -769,12 +637,11 @@ fn parity_sample_formats_u8_u10_u12_u16_f32() {
             chroma: Some(nlmeans_hq()),
             geometry: geom,
         };
-        let nlm_exp = run_cubecl_planar(&cube, &nlm_spec, &[], &frames);
         let nlm_act = run_gpu_planar(&gpu, &nlm_spec, &[], &frames);
-        assert_planar_parity(
+        assert_valid_planar_output(
             &format!("nlm_hq_{format:?}"),
             &geom,
-            &nlm_exp.frames,
+            frames.len(),
             &nlm_act.frames,
         );
 
@@ -783,20 +650,13 @@ fn parity_sample_formats_u8_u10_u12_u16_f32() {
             chroma: Some(nl4d_options(false)),
             geometry: geom,
         };
-        let nl4d_exp = run_cubecl_planar(&cube, &nl4d_spec, &[], &frames);
         let nl4d_act = run_gpu_planar(&gpu, &nl4d_spec, &[], &frames);
-        assert_planar_parity(
-            &format!("nl4d_{format:?}"),
-            &geom,
-            &nl4d_exp.frames,
-            &nl4d_act.frames,
-        );
+        assert_valid_planar_output(&format!("nl4d_{format:?}"), &geom, frames.len(), &nl4d_act.frames);
     }
 }
 
 #[test]
-fn parity_luma_only_and_chroma_only_passthrough_bit_exact() {
-    let cube = cubecl_client();
+fn luma_only_and_chroma_only_passthrough_bit_exact() {
     let gpu = test_gpu_client();
     let geom = geometry(ChromaLayout::Yuv420, SampleFormat::U8, false);
     let frames = synthetic_yuv_frames(geom, 10, 0.04, None);
@@ -841,9 +701,8 @@ fn parity_luma_only_and_chroma_only_passthrough_bit_exact() {
     ];
 
     for (label, spec, cleans_luma) in cases {
-        let expected = run_cubecl_planar(&cube, &spec, &[], &frames);
         let actual = run_gpu_planar(&gpu, &spec, &[], &frames);
-        assert_planar_parity(label, &geom, &expected.frames, &actual.frames);
+        assert_valid_planar_output(label, &geom, frames.len(), &actual.frames);
 
         for (frame_index, (input, output)) in frames.iter().zip(&actual.frames).enumerate() {
             if cleans_luma {
@@ -857,8 +716,7 @@ fn parity_luma_only_and_chroma_only_passthrough_bit_exact() {
 }
 
 #[test]
-fn parity_nl4d_grain_export_and_scene_cut() {
-    let cube = cubecl_client();
+fn nl4d_grain_export_and_scene_cut() {
     let gpu = test_gpu_client();
     let geom = geometry(ChromaLayout::Yuv420, SampleFormat::U8, false);
     let frames = synthetic_yuv_frames(geom, 14, 0.04, Some(7));
@@ -868,17 +726,17 @@ fn parity_nl4d_grain_export_and_scene_cut() {
         geometry: geom,
     };
 
-    let expected = run_cubecl_planar(&cube, &spec, &[], &frames);
     let actual = run_gpu_planar(&gpu, &spec, &[], &frames);
 
-    assert_planar_parity("nl4d_grain_scene_cut", &geom, &expected.frames, &actual.frames);
-    assert_grain_chunks_parity("luma_grain", &expected.grain.luma, &actual.grain.luma);
-    assert_grain_chunks_parity("chroma_grain", &expected.grain.chroma, &actual.grain.chroma);
+    assert_valid_planar_output("nl4d_grain_scene_cut", &geom, frames.len(), &actual.frames);
+    let luma_frames: u32 = actual.grain.luma.iter().map(|chunk| chunk.frames).sum();
+    let chroma_frames: u32 = actual.grain.chroma.iter().map(|chunk| chunk.frames).sum();
+    assert_eq!(luma_frames as usize, frames.len(), "luma grain frame count");
+    assert_eq!(chroma_frames as usize, frames.len(), "chroma grain frame count");
 }
 
 #[test]
-fn parity_context_reseed_flush_and_reset() {
-    let cube = cubecl_client();
+fn context_reseed_flush_and_reset() {
     let gpu = test_gpu_client();
     let geom = geometry(ChromaLayout::Yuv420, SampleFormat::U16 { depth: 10 }, false);
     let all = synthetic_yuv_frames(geom, 12, 0.04, None);
@@ -905,8 +763,12 @@ fn parity_context_reseed_flush_and_reset() {
     ];
 
     for (label, spec) in specs {
-        let expected = run_cubecl_planar(&cube, &spec, context, main);
         let actual = run_gpu_planar(&gpu, &spec, context, main);
-        assert_planar_parity(label, &geom, &expected.frames, &actual.frames);
+        let emitted = actual.frames.len();
+        assert!(
+            emitted >= main.len() && emitted <= all.len(),
+            "{label}: unexpected emitted frame count {emitted}"
+        );
+        assert_valid_planar_output(label, &geom, emitted, &actual.frames);
     }
 }

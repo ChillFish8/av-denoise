@@ -1,7 +1,3 @@
-#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-
-use cubecl::server::Handle;
-
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
 use crate::nlmeans::ChannelMode;
@@ -77,37 +73,6 @@ impl<'a> DevicePlane<'a> {
 
     pub fn buffer(&self) -> &'a GpuBuffer {
         self.buffer
-    }
-
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-}
-
-/// One plane of samples on a CubeCL device, kept as a bridge for internal CubeCL passes.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy)]
-pub struct CubePlane<'a> {
-    handle: &'a Handle,
-    width: u32,
-    height: u32,
-}
-
-impl<'a> CubePlane<'a> {
-    pub fn new(handle: &'a Handle, width: u32, height: u32) -> Self {
-        Self {
-            handle,
-            width,
-            height,
-        }
-    }
-
-    pub fn handle(&self) -> &'a Handle {
-        self.handle
     }
 
     pub fn width(&self) -> u32 {
@@ -195,41 +160,6 @@ impl PassGeometry {
             let available = plane.buffer.bytes();
             if available < needed {
                 let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
-                return Err(Error::PlaneMismatch(message));
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Checks plane count, dimensions, and that every CubeCL handle covers its whole words.
-    pub(crate) fn check_cube_planes(
-        &self,
-        planes: &[CubePlane<'_>],
-        format: SampleFormat,
-    ) -> Result<(), Error> {
-        let expected = self.channels.count() as usize;
-        if planes.len() != expected {
-            let message = format!("expected {expected} planes, got {}", planes.len());
-            return Err(Error::PlaneMismatch(message));
-        }
-
-        let pixels = self.pixels();
-        let needed = format.plane_bytes(pixels);
-
-        for (index, plane) in planes.iter().enumerate() {
-            let matches_size = plane.width == self.width && plane.height == self.height;
-            if !matches_size {
-                let message = format!(
-                    "plane {index} is {}x{}, expected {}x{}",
-                    plane.width, plane.height, self.width, self.height
-                );
-                return Err(Error::PlaneMismatch(message));
-            }
-
-            let available = plane.handle.size_in_used();
-            if available < needed {
-                let message = format!("plane {index} handle holds {available} bytes, needs {needed}");
                 return Err(Error::PlaneMismatch(message));
             }
         }

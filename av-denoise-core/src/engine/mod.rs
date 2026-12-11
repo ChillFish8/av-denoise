@@ -8,32 +8,23 @@ pub(crate) mod gpu_passthrough;
 pub(crate) mod gpu_planar;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod gpu_timing;
-mod io;
-pub(crate) mod kernels;
-mod passthrough;
-pub(crate) mod planar;
 mod plane;
 mod spec;
-pub(crate) mod timing;
 
 #[cfg(test)]
 mod tests;
 
 use std::ops::Range;
-
-use cubecl::server::Handle;
+use std::time::Duration;
 
 pub use self::frame::{ChromaLayout, ChromaSiting, Geometry};
-#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
-pub(crate) use self::io::{EgressSource, IngestTarget, copy_words_into, egress, ingest};
 pub(crate) use self::plane::PassGeometry;
-pub use self::plane::{CubePlane, DevicePlane, SampleFormat};
+pub use self::plane::{DevicePlane, SampleFormat};
 pub use self::spec::EngineSpec;
 pub(crate) use self::spec::PassSpec;
-pub use self::timing::EngineTiming;
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
-use crate::nl4d::grain::{GrainChunk, GrainChunks};
+use crate::nl4d::grain::GrainChunks;
 
 /// Largest 1D grid a dispatch may ask for, set by the WebGPU and Vulkan limits.
 pub(crate) const MAX_GRID_1D: u32 = 65535;
@@ -68,26 +59,13 @@ impl WindowSpan {
     }
 }
 
-/// A stateful CubeCL denoiser kept as a bridge for internal CubeCL passes.
-#[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
-pub(crate) trait CubePassEngine: Send {
-    fn push(&mut self, planes: &[CubePlane<'_>]) -> Result<usize, Error>;
-    fn push_context(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error>;
-    fn emit_into(&mut self, planes: &[CubePlane<'_>]) -> Result<(), Error>;
-    fn finish(&mut self) -> Result<usize, Error>;
-    fn reset(&mut self);
-    fn window_span(&self) -> WindowSpan;
-    fn max_held_frames(&self) -> usize;
-
-    fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {
-        Ok(Vec::new())
-    }
-
-    fn timing(&mut self) -> EngineTiming {
-        EngineTiming::default()
-    }
-
-    fn sample_device_time(&mut self, _every: u32) {}
+/// Device time one engine has spent since it was built.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EngineTiming {
+    /// Device time summed over the sampled frames.
+    pub device_time: Duration,
+    /// How many frames had their device time sampled.
+    pub device_samples: u64,
 }
 
 /// The device time of each pass of an [Engine], `None` for a plane group it does not clean.
@@ -97,28 +75,6 @@ pub(crate) trait CubePassEngine: Send {
 pub struct PassTimings {
     pub luma: Option<EngineTiming>,
     pub chroma: Option<EngineTiming>,
-}
-
-/// A [CubePassEngine] that names the stream frame behind each frame it emits.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-)]
-pub(crate) trait CubeFramePass: CubePassEngine {
-    fn next_frame(&self) -> u32;
-    fn emitted_frame(&self) -> Option<u32>;
-    fn guides_only(&self) -> bool;
-
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
-        None
-    }
-}
-
-/// Uploads a frame's CubeCL planes, kept as a bridge for CubeCL parity tests.
-#[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
-pub(crate) trait CubePlaneSource {
-    fn upload(&mut self, planes: Range<usize>) -> Vec<Handle>;
 }
 
 /// Uploads a frame's planes when an [Engine] asks for them.

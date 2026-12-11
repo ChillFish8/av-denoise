@@ -315,6 +315,12 @@ impl GpuNlmeans {
         self.guard(Err(anyhow::anyhow!("injected gpu failure")))
     }
 
+    #[cfg(test)]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let scene = self.front.scene()?;
+        Some(scene.limits())
+    }
+
     pub(crate) fn measure_colour(&mut self, source: GpuColourSource) {
         self.front.read_scene_colour(source);
     }

@@ -8,13 +8,14 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
 use crate::engine::gpu_planar::{
+    GRAY_WARNING,
     GpuFramePass,
     build_colour_blocks,
     build_gpu_pass,
     build_luma_motion_ring,
     build_pair_model_producer,
+    stream_warning,
 };
-use crate::engine::planar::{GRAY_WARNING, stream_warning};
 use crate::engine::{
     ChromaLayout,
     ChromaSiting,

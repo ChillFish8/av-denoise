@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::timing::EngineTiming;
+use super::EngineTiming;
 use crate::gpu::{GpuClient, GpuError};
 use crate::tune::{GpuTuneLedger, TunePhase};
 

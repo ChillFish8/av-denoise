@@ -1,6 +1,4 @@
-use cubecl::server::Handle;
-
-use super::{CubePlane, DevicePlane, SampleFormat};
+use super::{DevicePlane, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
@@ -140,33 +138,6 @@ impl Geometry {
             .collect()
     }
 
-    /// New CubeCL handles for every plane of one frame in `format`, kept as a 1-wave bridge.
-    #[cfg(test)]
-    pub(crate) fn empty_cube_planes(
-        &self,
-        client: &cubecl::prelude::Client,
-        format: SampleFormat,
-    ) -> Vec<Handle> {
-        (0..self.chroma.plane_count())
-            .map(|index| {
-                let bytes = self.plane_bytes(index, format);
-                client.empty(bytes)
-            })
-            .collect()
-    }
-
-    /// `handles` as CubeCL planes `first` onwards, each at its own size.
-    pub(crate) fn cube_planes<'a>(&self, first: usize, handles: &'a [Handle]) -> Vec<CubePlane<'a>> {
-        handles
-            .iter()
-            .enumerate()
-            .map(|(offset, handle)| {
-                let (width, height) = self.plane_dims(first + offset);
-                CubePlane::new(handle, width, height)
-            })
-            .collect()
-    }
-
     /// Checks there is one plane per frame plane, each at its own size and covering its whole words.
     pub fn check_planes(&self, planes: &[DevicePlane<'_>], format: SampleFormat) -> Result<(), Error> {
         let expected = self.chroma.plane_count();
@@ -202,52 +173,6 @@ impl Geometry {
             let available = plane.buffer().bytes();
             if available < needed {
                 let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
-                return Err(Error::PlaneMismatch(message));
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Checks there is one CubeCL plane per frame plane, each at its own size and covering its whole words.
-    pub(crate) fn check_cube_planes(
-        &self,
-        planes: &[CubePlane<'_>],
-        format: SampleFormat,
-    ) -> Result<(), Error> {
-        let expected = self.chroma.plane_count();
-        if planes.len() != expected {
-            let message = format!("expected {expected} planes, got {}", planes.len());
-            return Err(Error::PlaneMismatch(message));
-        }
-
-        self.check_cube_plane_sizes(planes, 0, format)
-    }
-
-    /// Checks each of `planes`, taken as CubeCL planes `first` onwards, is at its size and covers its whole words.
-    pub(crate) fn check_cube_plane_sizes(
-        &self,
-        planes: &[CubePlane<'_>],
-        first: usize,
-        format: SampleFormat,
-    ) -> Result<(), Error> {
-        for (offset, plane) in planes.iter().enumerate() {
-            let index = first + offset;
-            let (width, height) = self.plane_dims(index);
-            let matches_size = plane.width() == width && plane.height() == height;
-            if !matches_size {
-                let message = format!(
-                    "plane {index} is {}x{}, expected {width}x{height}",
-                    plane.width(),
-                    plane.height(),
-                );
-                return Err(Error::PlaneMismatch(message));
-            }
-
-            let needed = self.plane_bytes(index, format) as u64;
-            let available = plane.handle().size_in_used();
-            if available < needed {
-                let message = format!("plane {index} handle holds {available} bytes, needs {needed}");
                 return Err(Error::PlaneMismatch(message));
             }
         }

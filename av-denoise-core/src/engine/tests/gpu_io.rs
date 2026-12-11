@@ -1,25 +1,9 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::kernels::{assert_close, bytes_per_sample, codes, egress_frame, encode, quantise_planes};
+use crate::engine::SampleFormat;
 use crate::engine::gpu_io::{self, GpuEgressSource, GpuIngestTarget};
-use crate::engine::{
-    BLOCK_1D,
-    CubePlane,
-    EgressSource,
-    IngestTarget,
-    MAX_GRID_1D,
-    SampleFormat,
-    copy_words_into,
-    egress,
-    ingest,
-};
 use crate::gpu::parity::{
     METAL_CODE_TOLERANCE,
     METAL_F32_TOLERANCE,
     assert_bits_eq,
-    assert_code_parity,
-    assert_f32_parity,
     assert_within,
     is_bit_exact,
 };
@@ -31,33 +15,8 @@ const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 /// Fills every word a kernel must leave alone, so a stray write shows up as a mismatch.
 const SENTINEL: u32 = 0xDEAD_BEEF;
 
-/// Width and height of each parity case. The last one is past the grid cap, so ingest and copy run
-/// the stride loop while egress stays single-pass.
-const PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (4100, 4100)];
-
-/// Samples every egress sees, including values below 0, above 1 and NaN.
-const SPECIAL_SAMPLES: [f32; 12] = [
-    -0.5,
-    0.0,
-    -0.0,
-    1.0,
-    1.5,
-    f32::NAN,
-    f32::INFINITY,
-    f32::NEG_INFINITY,
-    1.0e-40,
-    -1.0e-40,
-    0.999_999_9,
-    0.501_960_8,
-];
-
-/// How often the special samples repeat, prime so they land on every lane of a packed word.
-const SPECIAL_PERIOD: usize = 997;
-
-fn cubecl_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
-}
+/// Width and height of each copy case. The last one is past the grid cap, so copy runs the stride loop.
+const COPY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (4100, 4100)];
 
 fn hashed_words(count: usize, seed: u32) -> Vec<u32> {
     (0..count as u32)
@@ -65,274 +24,117 @@ fn hashed_words(count: usize, seed: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Samples mostly between -0.1 and 1.1, with [SPECIAL_SAMPLES] repeating through them.
-///
-/// The special samples are left out on APIs that are not bit-exact, as fast math leaves NaN, inf
-/// and subnormal results undefined.
-fn mixed_samples(api: GpuApi, count: usize, seed: u32) -> Vec<f32> {
-    let hashes = hashed_words(count, seed);
-    let specials: &[f32] = if is_bit_exact(api) { &SPECIAL_SAMPLES } else { &[] };
+/// Sample codes where the first three pixels are always 0, `max` and `max - 1`.
+fn codes(pixels: usize, channel: u16, max: u16) -> Vec<u16> {
+    let modulus = max as u32 + 1;
+    let mut codes: Vec<u16> = (0..pixels)
+        .map(|pixel| ((pixel as u32 * 37 + channel as u32 * 11) % modulus) as u16)
+        .collect();
 
-    hashes
-        .iter()
-        .enumerate()
-        .map(|(index, hash)| {
-            let slot = index % SPECIAL_PERIOD;
-            match specials.get(slot) {
-                Some(&special) => special,
-                None => *hash as f32 / u32::MAX as f32 * 1.2 - 0.1,
-            }
-        })
-        .collect()
+    let extremes = [0, max, max - 1];
+    for (code, extreme) in codes.iter_mut().zip(extremes) {
+        *code = extreme;
+    }
+
+    codes
 }
 
-fn f32_bits(values: &[f32]) -> Vec<u32> {
-    values.iter().map(|value| value.to_bits()).collect()
+fn encode(codes: &[u16], format: SampleFormat) -> Vec<u8> {
+    let mut bytes: Vec<u8> = match format {
+        SampleFormat::U8 => codes.iter().map(|&code| code as u8).collect(),
+        SampleFormat::U16 { .. } => codes.iter().flat_map(|code| code.to_le_bytes()).collect(),
+        SampleFormat::F32 => unreachable!("encode is only for word formats"),
+    };
+    let padded = bytes.len().div_ceil(4) * 4;
+    bytes.resize(padded, 0);
+
+    bytes
 }
 
-fn upload_cubecl(client: &Client, words: &[u32]) -> Handle {
-    let bytes = u32::as_bytes(words);
-    client.create_from_slice(bytes)
-}
+/// The GPU divide is not correctly rounded, so a sample can differ from the host by a few units in
+/// the last place.
+fn assert_close(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
 
-fn read_cubecl(client: &Client, handle: Handle) -> Vec<u32> {
-    let bytes = client.read_one(handle).expect("read cubecl buffer");
-    u32::from_bytes(&bytes).to_vec()
-}
-
-/// The words of each input plane, hashed codes for word formats and [mixed_samples] for f32.
-fn ingest_planes(api: GpuApi, pixels: usize, channels: u32, format: SampleFormat) -> Vec<Vec<u32>> {
-    (0..channels)
-        .map(|channel| match format {
-            SampleFormat::F32 => {
-                let samples = mixed_samples(api, pixels, channel);
-                f32_bits(&samples)
-            },
-            SampleFormat::U8 | SampleFormat::U16 { .. } => {
-                let samples_per_word = format.samples_per_word() as usize;
-                let words = pixels.div_ceil(samples_per_word);
-                hashed_words(words, channel)
-            },
-        })
-        .collect()
-}
-
-/// Runs the CubeCL and rust-gpu ingest on the same planes and compares the rings.
-///
-/// The ring holds two slots and both backends write into the second, so the offset is covered.
-fn assert_ingest_parity(label: &str, sizes: &[(u32, u32)], channels: u32, format: SampleFormat, bias: f32) {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for &(width, height) in sizes {
-        let pixels = (width * height) as usize;
-        let frame_len = pixels * channels as usize;
-        let planes = ingest_planes(api, pixels, channels, format);
-        let ring_words = vec![SENTINEL; frame_len * 2];
-
-        let cubecl_handles: Vec<Handle> = planes.iter().map(|words| upload_cubecl(&cubecl, words)).collect();
-        let cubecl_planes: Vec<CubePlane<'_>> = cubecl_handles
-            .iter()
-            .map(|handle| CubePlane::new(handle, width, height))
-            .collect();
-        let cubecl_ring = upload_cubecl(&cubecl, &ring_words);
-        let cubecl_placeholder = cubecl.empty(4);
-        let cubecl_target = IngestTarget {
-            ring: &cubecl_ring,
-            ring_len: frame_len * 2,
-            offset: frame_len as u32,
-            pixels: pixels as u32,
-            channels,
-            bias,
-        };
-        ingest(
-            &cubecl,
-            &cubecl_planes,
-            format,
-            &cubecl_placeholder,
-            cubecl_target,
+    for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+        let tolerance = expected.abs() * f32::EPSILON * 4.0;
+        let difference = (actual - expected).abs();
+        assert!(
+            difference <= tolerance,
+            "sample {index}: got {actual}, expected {expected}"
         );
-        let expected = read_cubecl(&cubecl, cubecl_ring);
-
-        let gpu_planes: Vec<GpuBuffer> = planes
-            .iter()
-            .map(|words| gpu.upload_read_only(words).unwrap())
-            .collect();
-        let gpu_ring = gpu.upload(&ring_words).unwrap();
-        let gpu_placeholder = gpu.alloc(4).unwrap();
-        let gpu_target = GpuIngestTarget {
-            ring: &gpu_ring,
-            offset: frame_len as u32,
-            pixels: pixels as u32,
-            channels,
-            bias,
-        };
-        gpu_io::ingest(&gpu, &gpu_planes, format, &gpu_placeholder, gpu_target).unwrap();
-        let got = gpu.read::<u32>(&gpu_ring).unwrap();
-
-        let case = format!("{label} {width}x{height}");
-        assert_f32_parity(api, &case, &expected, &got);
     }
 }
 
-/// Runs the CubeCL and rust-gpu egress on the same frame and compares each plane.
-fn assert_egress_parity(label: &str, sizes: &[(u32, u32)], channels: u32, format: SampleFormat, bias: f32) {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
+/// An interleaved frame whose first pixels hit below zero, zero, one, above one and the top two codes.
+fn egress_frame(pixels: usize, channels: u32, format: SampleFormat) -> Vec<f32> {
+    let max = format.max_value();
+    let extremes = [
+        -0.5,
+        0.0,
+        1.0,
+        1.5,
+        (max - 0.4) / max,
+        (max - 1.0) / max,
+        (max - 0.6) / max,
+    ];
 
-    for &(width, height) in sizes {
-        let pixels = (width * height) as usize;
-        let frame_len = pixels * channels as usize;
-        let frame = mixed_samples(api, frame_len, 7);
-        let frame_words = f32_bits(&frame);
-        let plane_words = (format.plane_bytes(pixels as u64) / 4) as usize;
-        let sentinel_plane = vec![SENTINEL; plane_words];
-
-        let cubecl_frame = upload_cubecl(&cubecl, &frame_words);
-        let cubecl_outputs: Vec<Handle> = (0..channels)
-            .map(|_| upload_cubecl(&cubecl, &sentinel_plane))
-            .collect();
-        let cubecl_planes: Vec<CubePlane<'_>> = cubecl_outputs
-            .iter()
-            .map(|handle| CubePlane::new(handle, width, height))
-            .collect();
-        let cubecl_placeholder = cubecl.empty(4);
-        let cubecl_source = EgressSource {
-            frame: &cubecl_frame,
-            pixels: pixels as u32,
-            channels,
-            bias,
-        };
-        egress(
-            &cubecl,
-            cubecl_source,
-            &cubecl_planes,
-            format,
-            &cubecl_placeholder,
-        );
-
-        let gpu_frame = gpu.upload(&frame_words).unwrap();
-        let gpu_outputs: Vec<GpuBuffer> = (0..channels)
-            .map(|_| gpu.upload(&sentinel_plane).unwrap())
-            .collect();
-        let gpu_placeholder = gpu.alloc(4).unwrap();
-        let gpu_source = GpuEgressSource {
-            frame: &gpu_frame,
-            pixels: pixels as u32,
-            channels,
-            bias,
-        };
-        gpu_io::egress(&gpu, gpu_source, &gpu_outputs, format, &gpu_placeholder).unwrap();
-
-        let outputs = cubecl_outputs.into_iter().zip(&gpu_outputs).enumerate();
-        for (channel, (cubecl_output, gpu_output)) in outputs {
-            let expected = read_cubecl(&cubecl, cubecl_output);
-            let got = gpu.read::<u32>(gpu_output).unwrap();
-
-            let case = format!("{label} {width}x{height} plane {channel}");
-            match format {
-                SampleFormat::F32 => assert_f32_parity(api, &case, &expected, &got),
-                SampleFormat::U8 | SampleFormat::U16 { .. } => {
-                    let bits = 32 / format.samples_per_word();
-                    assert_code_parity(api, &case, &expected, &got, bits);
-                },
-            }
+    let mut frame = vec![0.0f32; pixels * channels as usize];
+    for pixel in 0..pixels {
+        for lane in 0..channels as usize {
+            let index = pixel * channels as usize + lane;
+            let value = if pixel < extremes.len() {
+                extremes[(pixel + lane) % extremes.len()]
+            } else {
+                ((index * 7919) % 1000) as f32 / 900.0 - 0.05
+            };
+            frame[index] = value;
         }
     }
+
+    frame
+}
+
+fn bytes_per_sample(format: SampleFormat) -> usize {
+    match format {
+        SampleFormat::U8 => 1,
+        _ => 2,
+    }
+}
+
+/// The host quantisation, a clamp then a round half up.
+fn quantise_planes(frame: &[f32], channels: u32, format: SampleFormat) -> Vec<Vec<u8>> {
+    let pixels = frame.len() / channels as usize;
+    let max = format.max_value();
+
+    (0..channels as usize)
+        .map(|channel| {
+            let mut plane = Vec::new();
+            for pixel in 0..pixels {
+                let value = frame[pixel * channels as usize + channel].clamp(0.0, 1.0);
+                let code = (value * max + 0.5) as u32;
+                match format {
+                    SampleFormat::U8 => plane.push(code as u8),
+                    _ => plane.extend_from_slice(&(code as u16).to_le_bytes()),
+                }
+            }
+
+            plane
+        })
+        .collect()
 }
 
 #[test]
-fn ingest_u8_luma_matches_cubecl() {
-    assert_ingest_parity("ingest u8 luma", &PARITY_SIZES, 1, SampleFormat::U8, 0.0);
-}
-
-#[test]
-fn ingest_u8_of_a_single_pixel_matches_cubecl() {
-    assert_ingest_parity("ingest u8 single pixel", &[(1, 1)], 2, SampleFormat::U8, 0.0);
-}
-
-#[test]
-fn ingest_u16_depth_10_chroma_matches_cubecl() {
-    let format = SampleFormat::U16 { depth: 10 };
-    assert_ingest_parity("ingest u16 depth 10", &PARITY_SIZES, 2, format, 0.0);
-}
-
-#[test]
-fn ingest_u16_depth_16_matches_cubecl() {
-    let format = SampleFormat::U16 { depth: 16 };
-    assert_ingest_parity("ingest u16 depth 16", &PARITY_SIZES, 1, format, 0.0);
-}
-
-#[test]
-fn ingest_f32_with_bias_matches_cubecl() {
-    assert_ingest_parity("ingest f32", &PARITY_SIZES, 2, SampleFormat::F32, 0.5);
-}
-
-#[test]
-fn egress_u8_matches_cubecl() {
-    assert_egress_parity("egress u8", &PARITY_SIZES, 1, SampleFormat::U8, 0.0);
-}
-
-#[test]
-fn egress_u8_of_a_single_pixel_matches_cubecl() {
-    assert_egress_parity("egress u8 single pixel", &[(1, 1)], 2, SampleFormat::U8, 0.0);
-}
-
-#[test]
-fn egress_u8_past_the_word_grid_matches_cubecl() {
-    // Four pixels share a word, so this is the smallest square with more words than the grid covers.
-    let past_the_word_grid = (8192, 8192);
-    let words = (past_the_word_grid.0 * past_the_word_grid.1).div_ceil(4);
-    assert!(words > MAX_GRID_1D * BLOCK_1D);
-
-    assert_egress_parity("egress u8", &[past_the_word_grid], 1, SampleFormat::U8, 0.0);
-}
-
-#[test]
-fn egress_u16_depth_10_matches_cubecl() {
-    let format = SampleFormat::U16 { depth: 10 };
-    assert_egress_parity("egress u16 depth 10", &PARITY_SIZES, 2, format, 0.0);
-}
-
-#[test]
-fn egress_u16_depth_10_past_the_word_grid_matches_cubecl() {
-    // Two pixels share a word, so this is the smallest square with more words than the grid covers.
-    let past_the_word_grid = (5793, 5793);
-    let words = (past_the_word_grid.0 * past_the_word_grid.1).div_ceil(2);
-    assert!(words > MAX_GRID_1D * BLOCK_1D);
-
-    let format = SampleFormat::U16 { depth: 10 };
-    assert_egress_parity("egress u16 depth 10 luma", &[past_the_word_grid], 1, format, 0.0);
-    assert_egress_parity(
-        "egress u16 depth 10 chroma",
-        &[past_the_word_grid],
-        2,
-        format,
-        0.0,
-    );
-}
-
-#[test]
-fn egress_f32_with_bias_matches_cubecl() {
-    assert_egress_parity("egress f32", &PARITY_SIZES, 2, SampleFormat::F32, 0.5);
-}
-
-#[test]
-fn copy_words_matches_cubecl() {
-    let cubecl = cubecl_client();
+fn copy_words_matches_the_host_oracle() {
     let gpu = test_gpu_client();
 
-    for (width, height) in PARITY_SIZES {
+    for (width, height) in COPY_SIZES {
         let words = (width * height) as usize;
         let source_words = hashed_words(words, 3);
         let target_words = vec![SENTINEL; words + 7];
 
-        let cubecl_source = upload_cubecl(&cubecl, &source_words);
-        let cubecl_target = upload_cubecl(&cubecl, &target_words);
-        copy_words_into(&cubecl, &cubecl_source, &cubecl_target, words);
-        let expected = read_cubecl(&cubecl, cubecl_target);
+        let mut expected = source_words.clone();
+        expected.extend_from_slice(&[SENTINEL; 7]);
 
         let gpu_source = gpu.upload(&source_words).unwrap();
         let gpu_target = gpu.upload(&target_words).unwrap();

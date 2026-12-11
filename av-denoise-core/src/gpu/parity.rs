@@ -13,6 +13,7 @@ pub(crate) const METAL_CODE_TOLERANCE: f32 = 1.0;
 const METAL_SUM_TOLERANCE: f32 = 1.0e-5;
 
 /// Opens the CubeCL client on the test device, with the shared test compilation cache.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn cubecl_client() -> Client {
     crate::tests::compilation_cache::install_test_compilation_cache();
     crate::testing::test_client()
@@ -42,6 +43,7 @@ pub(crate) fn is_bit_exact(api: GpuApi) -> bool {
 }
 
 /// Compares f32 words bit for bit on Vulkan and within [METAL_F32_TOLERANCE] on Metal.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn assert_f32_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32]) {
     if is_bit_exact(api) {
         assert_bits_eq(label, expected, got);
@@ -55,6 +57,7 @@ pub(crate) fn assert_f32_parity(api: GpuApi, label: &str, expected: &[u32], got:
 
 /// Compares words of packed `bits`-bit codes bit for bit on Vulkan and within
 /// [METAL_CODE_TOLERANCE] per code on Metal.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn assert_code_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32], bits: u32) {
     if is_bit_exact(api) {
         assert_bits_eq(label, expected, got);
@@ -67,6 +70,7 @@ pub(crate) fn assert_code_parity(api: GpuApi, label: &str, expected: &[u32], got
 }
 
 /// Every `bits`-bit code of `words`, lowest bits first, as f32.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 fn unpack_codes(words: &[u32], bits: u32) -> Vec<f32> {
     let mask = ((1_u64 << bits) - 1) as u32;
     let mut codes = Vec::with_capacity(words.len() * (32 / bits) as usize);

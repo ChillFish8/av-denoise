@@ -434,4 +434,10 @@ impl GpuNl4d {
         let failure = Err(anyhow::anyhow!("synthetic gpu failure"));
         self.guard(failure)
     }
+
+    #[cfg(test)]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+        let scene = self.inner.front.scene()?;
+        Some(scene.limits())
+    }
 }

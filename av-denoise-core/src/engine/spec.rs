@@ -1,16 +1,10 @@
-use cubecl::prelude::*;
-
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use super::CubePassEngine;
 use super::gpu_planar::GpuPlanarEngine;
-#[cfg(test)]
-use super::planar::PlanarEngine;
-use super::{ChromaLayout, CubeFramePass, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
+use super::{ChromaLayout, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
 use crate::error::Error;
 use crate::gpu::GpuClient;
 use crate::nl4d::{Nl4d, Nl4dOptions};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
-use crate::tune::{EngineKernels, GpuEngineKernels};
+use crate::tune::GpuEngineKernels;
 
 /// Which engine to build, and for what planes.
 #[derive(Debug, Clone, Copy)]
@@ -68,39 +62,6 @@ impl PassSpec {
         };
 
         compensates.then_some(radius)
-    }
-
-    /// Builds the CubeCL pass on `client`, picking each launch site's candidate from `kernels`.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    #[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
-    pub(crate) fn build(
-        &self,
-        client: &Client,
-        kernels: EngineKernels,
-    ) -> Result<Box<dyn CubePassEngine>, Error> {
-        let engine: Box<dyn CubePassEngine> = self.build_pass(client, kernels, false)?;
-        Ok(engine)
-    }
-
-    /// Builds the CubeCL engine as a [CubeFramePass] that names the frame behind each emit.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-    )]
-    pub(crate) fn build_pass(
-        &self,
-        _client: &Client,
-        _kernels: EngineKernels,
-        _guides_only: bool,
-    ) -> Result<Box<dyn CubeFramePass>, Error> {
-        match *self {
-            PassSpec::Nlmeans { .. } => {
-                unreachable!("CubeCL nlmeans was removed; use GpuPlanarEngine")
-            },
-            PassSpec::Nl4d { .. } => {
-                unreachable!("CubeCL nl4d was removed; use GpuPlanarEngine")
-            },
-        }
     }
 
     /// This pass's settings at another plane's `geometry`.
@@ -340,43 +301,5 @@ impl EngineSpec {
     ) -> Result<Box<dyn Engine>, Error> {
         let engine = GpuPlanarEngine::from_spec_with_kernels(client, self, kernels, false)?;
         Ok(Box::new(engine))
-    }
-
-    /// CubeCL planar engine for parity tests, kept as a 1-wave bridge.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn build_planar_for_test(&self, client: &Client) -> Result<PlanarEngine, Error> {
-        self.build_planar_engine(client, |_| EngineKernels::default(), false)
-    }
-
-    #[cfg(test)]
-    fn build_planar_engine(
-        &self,
-        client: &Client,
-        mut kernels: impl FnMut(&PassSpec) -> EngineKernels,
-        warns: bool,
-    ) -> Result<PlanarEngine, Error> {
-        self.validate()?;
-
-        let geometry = self.geometry();
-        let (luma, chroma) = self.passes();
-        let guide = self.guide_pass();
-        let guides_only = guide.is_some();
-        let luma_pass = luma
-            .or(guide)
-            .map(|pass| {
-                let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, guides_only)
-            })
-            .transpose()?;
-        let chroma_pass = chroma
-            .map(|pass| {
-                let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, false)
-            })
-            .transpose()?;
-
-        let engine = PlanarEngine::new(client, geometry, luma_pass, chroma_pass, warns);
-
-        Ok(engine)
     }
 }
