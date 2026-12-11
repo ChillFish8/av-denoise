@@ -1,8 +1,5 @@
-use super::check_index;
-use crate::gpu::shader_index::{GRAIN_PERSIST, GRAIN_PERSIST_REDUCE, GRAIN_PROJECT};
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
-use crate::nl4d::grain::GrainGeometry;
-use crate::nl4d::grain::consts::{
+use super::GrainGeometry;
+use super::consts::{
     CELL,
     HISTORY_ENTRY_LEN,
     HISTORY_FRAMES,
@@ -12,6 +9,9 @@ use crate::nl4d::grain::consts::{
     PROJECTIONS,
     REDUCE_THREADS,
 };
+use super::kernels::check_index;
+use crate::gpu::shader_index::{GRAIN_PERSIST, GRAIN_PERSIST_REDUCE, GRAIN_PROJECT};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
 use crate::noise::check_bytes;
 
 /// The pattern words the project kernel reads, two per projection.
@@ -32,7 +32,7 @@ const _: () = assert!(
 
 /// How one channel's persistence is measured.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GpuPersistPlan {
+pub(crate) struct PersistPlan {
     /// The channel read from each pixel.
     pub channel: u32,
     /// How many lags the channel measures, from lag 1.
@@ -44,9 +44,9 @@ pub(crate) struct GpuPersistPlan {
 }
 
 /// One channel's persistence buffers.
-pub(crate) struct GpuPersistChannel<'a> {
+pub(crate) struct PersistChannel<'a> {
     /// How the channel is measured.
-    pub plan: GpuPersistPlan,
+    pub plan: PersistPlan,
     /// Each cell's projections and flat flag for the last [HISTORY_FRAMES] completed frames.
     pub history: &'a GpuBuffer,
     /// Each lag's persistence sums per block of cells, before they add into a frame record.
@@ -54,7 +54,7 @@ pub(crate) struct GpuPersistChannel<'a> {
 }
 
 /// One completed frame's source and denoised output.
-pub(crate) struct GpuProjectFrame<'a> {
+pub(crate) struct ProjectFrame<'a> {
     /// The noisy ring, `geometry.channels` interleaved samples per pixel.
     pub input: &'a GpuBuffer,
     /// The frame's denoised output.
@@ -64,7 +64,7 @@ pub(crate) struct GpuProjectFrame<'a> {
 }
 
 /// Where one frame's persistence sums go.
-pub(crate) struct GpuPersistTarget<'a> {
+pub(crate) struct PersistTarget<'a> {
     /// The chunk's frame records.
     pub frame_record: BufferRange<'a>,
     /// The record's first value for this frame.
@@ -86,8 +86,8 @@ pub fn persist_blocks(width: u32, height: u32) -> u32 {
 pub(crate) fn run_grain_project(
     client: &GpuClient,
     geometry: &GrainGeometry,
-    frame: &GpuProjectFrame,
-    plan: &GpuPersistPlan,
+    frame: &ProjectFrame,
+    plan: &PersistPlan,
     patterns: &GpuBuffer,
     history: &GpuBuffer,
     history_slot: u32,
@@ -235,10 +235,10 @@ pub fn run_grain_persist_reduce(
 pub(crate) fn run_grain_persistence(
     client: &GpuClient,
     geometry: &GrainGeometry,
-    frame: &GpuProjectFrame,
-    channel: &GpuPersistChannel,
+    frame: &ProjectFrame,
+    channel: &PersistChannel,
     patterns: &GpuBuffer,
-    target: &GpuPersistTarget,
+    target: &PersistTarget,
 ) -> Result<(), GpuError> {
     let plan = &channel.plan;
     let history_slot = target.history_slot;

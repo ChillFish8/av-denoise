@@ -312,6 +312,7 @@ impl NlmDenoiser {
     }
 
     /// Replaces the kernel selector used for tunable dispatches.
+    #[cfg(test)]
     pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
         let ledger = selector.ledger().cloned();
         self.device_timer.set_ledger(ledger);

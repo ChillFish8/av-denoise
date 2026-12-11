@@ -1,22 +1,4 @@
-use super::grain::{
-    GpuGrainFrame,
-    GpuPassFields,
-    GpuSavedVectors,
-    GpuTableBuffers,
-    GpuTablePlan,
-    run_grain_measure_plan,
-    run_grain_save_vectors,
-};
-use super::grain_snapshot::{GpuPassSources, GpuSnapshotChunk, GpuSnapshotMeasure};
-use super::persistence::{
-    GpuPersistChannel,
-    GpuPersistPlan,
-    GpuPersistTarget,
-    persist_blocks,
-    run_grain_persistence,
-};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nl4d::grain::consts::{
+use super::consts::{
     CELL,
     CHROMA_LAGS,
     CHROMA_PLANES,
@@ -35,7 +17,26 @@ use crate::nl4d::grain::consts::{
     STD_MAX,
     STD_MIN,
 };
-use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use super::kernels::{
+    GrainFrame,
+    PassFields,
+    SavedVectors,
+    TableBuffers,
+    TablePlan,
+    run_grain_measure_plan,
+    run_grain_save_vectors,
+};
+use super::persistence::{
+    PersistChannel,
+    PersistPlan,
+    PersistTarget,
+    ProjectFrame,
+    persist_blocks,
+    run_grain_persistence,
+};
+use super::snapshot::{GpuSnapshotChunk, GpuSnapshotMeasure, PassSources};
+use super::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour_blocks::ColourSource;
 
@@ -49,7 +50,7 @@ const CHUNK_HIST_LEN: usize = CHUNK_FRAMES as usize * FRAME_HIST_LEN;
 const CHUNK_AUTOCOV_LEN: usize = CHUNK_FRAMES as usize * GROUPED_AUTOCOV_LEN;
 
 /// The device buffers one pass handed the collaborative kernel, kept for grain and snapshot reads.
-pub(crate) struct GpuLastFields {
+pub(crate) struct LastFields {
     /// Ring slot of the pass's centre frame.
     #[cfg(test)]
     pub centre_slot: u32,
@@ -134,10 +135,10 @@ fn geometry_means_blocks_x(geometry: &GrainGeometry) -> u32 {
     geometry.width.div_ceil(TEMPORAL_NOISE_BLOCK)
 }
 
-fn table_plans_for(planes: MeasuredPlanes, geometry: &GrainGeometry) -> Vec<GpuTablePlan> {
+fn table_plans_for(planes: MeasuredPlanes, geometry: &GrainGeometry) -> Vec<TablePlan> {
     match planes {
         MeasuredPlanes::Luma => {
-            let luma = GpuTablePlan {
+            let luma = TablePlan {
                 channel: 0,
                 luma_band: true,
                 means_blocks_x: 0,
@@ -146,7 +147,7 @@ fn table_plans_for(planes: MeasuredPlanes, geometry: &GrainGeometry) -> Vec<GpuT
         },
         MeasuredPlanes::Chroma => {
             let means_blocks_x = geometry_means_blocks_x(geometry);
-            let plans = (0..CHROMA_PLANES).map(|plane| GpuTablePlan {
+            let plans = (0..CHROMA_PLANES).map(|plane| TablePlan {
                 channel: plane as u32,
                 luma_band: false,
                 means_blocks_x,
@@ -156,10 +157,10 @@ fn table_plans_for(planes: MeasuredPlanes, geometry: &GrainGeometry) -> Vec<GpuT
     }
 }
 
-fn persist_plans_for(planes: MeasuredPlanes) -> Vec<GpuPersistPlan> {
+fn persist_plans_for(planes: MeasuredPlanes) -> Vec<PersistPlan> {
     match planes {
         MeasuredPlanes::Luma => {
-            let luma = GpuPersistPlan {
+            let luma = PersistPlan {
                 channel: 0,
                 lags: PERSISTENCE_LAGS as u32,
                 luma_band: true,
@@ -168,7 +169,7 @@ fn persist_plans_for(planes: MeasuredPlanes) -> Vec<GpuPersistPlan> {
             vec![luma]
         },
         MeasuredPlanes::Chroma => {
-            let plans = (0..CHROMA_PLANES).map(|plane| GpuPersistPlan {
+            let plans = (0..CHROMA_PLANES).map(|plane| PersistPlan {
                 channel: plane as u32,
                 lags: CHROMA_LAGS as u32,
                 luma_band: false,
@@ -182,7 +183,7 @@ fn persist_plans_for(planes: MeasuredPlanes) -> Vec<GpuPersistPlan> {
 /// The grain table measurement state on the GPU.
 struct GpuTableMeasure {
     /// One plan per measured plane, in table order.
-    plans: Vec<GpuTablePlan>,
+    plans: Vec<TablePlan>,
     /// Each frame's vectors to the next frame, keyed by physical ring slot.
     saved_mv: GpuBuffer,
     /// Confidence of each saved vector, keyed by physical ring slot.
@@ -233,7 +234,7 @@ impl GpuTableMeasure {
         &mut self,
         client: &GpuClient,
         geometry: &GrainGeometry,
-        fields: &GpuLastFields,
+        fields: &LastFields,
         centre_slot: u32,
         next_neighbour: Option<u32>,
     ) -> Result<(), GpuError> {
@@ -242,14 +243,14 @@ impl GpuTableMeasure {
             return Ok(());
         };
 
-        let pass_fields = GpuPassFields {
+        let pass_fields = PassFields {
             mv_field: &fields.mv_field,
             confidence: &fields.confidence,
             mv_stride: fields.mv_stride,
             conf_stride: fields.conf_stride,
             neighbours: fields.neighbours,
         };
-        let saved = GpuSavedVectors {
+        let saved = SavedVectors {
             saved_mv: &self.saved_mv,
             saved_conf: &self.saved_conf,
         };
@@ -281,7 +282,7 @@ impl GpuTableMeasure {
         let luma_means = source.and_then(|source| source.held(frame.stream_frame));
         let output = &frame.outputs[frame.output_slot];
 
-        let grain_frame = GpuGrainFrame {
+        let grain_frame = GrainFrame {
             input: frame.input,
             output,
             frame_slot,
@@ -289,8 +290,8 @@ impl GpuTableMeasure {
             has_source,
             luma_means: luma_means.as_ref(),
         };
-        let buffers = GpuTableBuffers {
-            saved: GpuSavedVectors {
+        let buffers = TableBuffers {
+            saved: SavedVectors {
                 saved_mv: &self.saved_mv,
                 saved_conf: &self.saved_conf,
             },
@@ -329,14 +330,14 @@ impl GpuTableMeasure {
 }
 
 /// One channel's persistence buffers.
-struct GpuPersistChannelState {
-    plan: GpuPersistPlan,
+struct PersistChannelState {
+    plan: PersistPlan,
     history: GpuBuffer,
     partials: GpuBuffer,
 }
 
-impl GpuPersistChannelState {
-    fn new(client: &GpuClient, geometry: &GrainGeometry, plan: GpuPersistPlan) -> Result<Self, GpuError> {
+impl PersistChannelState {
+    fn new(client: &GpuClient, geometry: &GrainGeometry, plan: PersistPlan) -> Result<Self, GpuError> {
         let cells = geometry_cells(geometry);
         let history_words = (cells * u64::from(HISTORY_FRAMES) * HISTORY_ENTRY_LEN as u64).max(1);
         let blocks = u64::from(persist_blocks(geometry.width, geometry.height));
@@ -356,7 +357,7 @@ impl GpuPersistChannelState {
 /// The grain persistence measurement state on the GPU.
 struct GpuPersistenceMeasure {
     patterns: GpuBuffer,
-    channels: Vec<GpuPersistChannelState>,
+    channels: Vec<PersistChannelState>,
     frame_record_len: usize,
     frames_in_stream: u32,
 }
@@ -369,7 +370,7 @@ impl GpuPersistenceMeasure {
 
         let mut channels = Vec::with_capacity(plans.len());
         for plan in plans {
-            let state = GpuPersistChannelState::new(client, geometry, plan)?;
+            let state = PersistChannelState::new(client, geometry, plan)?;
             channels.push(state);
         }
 
@@ -398,13 +399,13 @@ impl GpuPersistenceMeasure {
         chunk_frames: u32,
     ) -> Result<(), GpuError> {
         let output = &frame.outputs[frame.output_slot];
-        let project_frame = super::persistence::GpuProjectFrame {
+        let project_frame = ProjectFrame {
             input: frame.input,
             output,
             frame_slot: frame.frame_slot,
         };
         let record_offset = chunk_frames * self.frame_record_len as u32;
-        let target = GpuPersistTarget {
+        let target = PersistTarget {
             frame_record: frame_record.whole(),
             record_offset,
             history_slot: self.frames_in_stream % HISTORY_FRAMES,
@@ -412,7 +413,7 @@ impl GpuPersistenceMeasure {
         };
 
         for channel_state in &self.channels {
-            let channel = GpuPersistChannel {
+            let channel = PersistChannel {
                 plan: channel_state.plan,
                 history: &channel_state.history,
                 partials: &channel_state.partials,
@@ -442,7 +443,7 @@ impl GpuPersistenceMeasure {
 }
 
 /// The rust-gpu grain measurement state of one collaborative denoiser.
-pub(crate) struct GpuGrainExport {
+pub(crate) struct GrainExport {
     geometry: GrainGeometry,
     table: GpuTableMeasure,
     persistence: GpuPersistenceMeasure,
@@ -451,7 +452,7 @@ pub(crate) struct GpuGrainExport {
     chunk_open: bool,
 }
 
-impl GpuGrainExport {
+impl GrainExport {
     pub(crate) fn new(
         client: &GpuClient,
         geometry: GrainGeometry,
@@ -485,7 +486,7 @@ impl GpuGrainExport {
     pub(crate) fn keep_snapshots(
         &self,
         client: &GpuClient,
-        sources: &GpuPassSources<'_>,
+        sources: &PassSources<'_>,
         centre_slot: u32,
     ) -> Result<(), GpuError> {
         self.snapshots.keep(client, sources, centre_slot)
@@ -495,7 +496,7 @@ impl GpuGrainExport {
     pub(crate) fn save_vectors(
         &mut self,
         client: &GpuClient,
-        fields: &GpuLastFields,
+        fields: &LastFields,
         centre_slot: u32,
         next_neighbour: Option<u32>,
     ) -> Result<(), GpuError> {

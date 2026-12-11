@@ -1,6 +1,6 @@
 use super::helpers::{GpuModelFitter, make_client};
 use crate::bench_api::HostIo;
-use crate::nl4d::gpu::denoiser::CompletedRegion;
+use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::models::{
@@ -77,7 +77,7 @@ fn run_tail(denoiser: &mut Nl4dDenoiser, outputs: &mut Vec<Vec<f32>>) {
 
 fn read_region(denoiser: &mut Nl4dDenoiser, region: CompletedRegion) -> Vec<f32> {
     let buffer = denoiser.read_region(region).expect("read region");
-    let client = denoiser.gpu_client();
+    let client = denoiser.client();
 
     client.read(&buffer).expect("the region reads back")
 }

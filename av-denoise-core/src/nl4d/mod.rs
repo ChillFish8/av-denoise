@@ -8,7 +8,9 @@
 //! - per-frame film grain measurements for a grain data file and AV1 grain tables
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu;
+pub(crate) mod denoiser;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod engine;
 pub mod grain;
 pub(crate) mod harness;
 mod options;
@@ -18,9 +20,9 @@ pub(crate) mod params;
 pub(crate) mod tests;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::gpu::denoiser::GpuNl4dDenoiser as Nl4dDenoiser;
+pub(crate) use self::denoiser::Nl4dDenoiser;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::gpu::engine::GpuNl4d as Nl4d;
+pub(crate) use self::engine::Nl4d;
 pub use self::options::Nl4dOptions;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::options::nl4d_default_lambda_ht;

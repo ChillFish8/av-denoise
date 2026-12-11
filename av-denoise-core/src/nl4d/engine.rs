@@ -1,16 +1,14 @@
-#![expect(dead_code, reason = "used by rust-gpu planar engine")]
-
 use std::collections::VecDeque;
 
-use super::denoiser::{CompletedRegion, GpuNl4dDenoiser, gpu_buffer_sizes};
+use super::denoiser::{CompletedRegion, Nl4dDenoiser, buffer_sizes};
+use super::grain::GrainChunk;
+use super::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::shared::SharedMotion;
-use crate::nl4d::grain::GrainChunk;
-use crate::nl4d::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for, reads_scene};
 #[cfg(test)]
@@ -52,8 +50,8 @@ fn check_gpu_planes(
 }
 
 /// Four-dimensional collaborative denoising over rust-gpu planes.
-pub(crate) struct GpuNl4d {
-    inner: GpuNl4dDenoiser,
+pub(crate) struct Nl4d {
+    inner: Nl4dDenoiser,
     client: GpuClient,
     geometry: PassGeometry,
     temporal_radius: u32,
@@ -70,8 +68,9 @@ pub(crate) struct GpuNl4d {
     poisoned: bool,
 }
 
-impl GpuNl4d {
+impl Nl4d {
     /// Builds the engine using baseline kernels.
+    #[cfg(test)]
     pub(crate) fn new(
         client: &GpuClient,
         options: Nl4dOptions,
@@ -113,7 +112,7 @@ impl GpuNl4d {
         geometry.check_ring_fits(ring_slots)?;
 
         let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-        let sizes = gpu_buffer_sizes(
+        let sizes = buffer_sizes(
             client,
             &params,
             geometry.width,
@@ -124,7 +123,7 @@ impl GpuNl4d {
         indexable.map_err(Error::InvalidGeometry)?;
 
         let selector = GpuKernelSelector::new(client, kernels);
-        let mut inner = GpuNl4dDenoiser::with_kernels(
+        let mut inner = Nl4dDenoiser::with_kernels(
             client,
             params,
             geometry.width,
@@ -240,10 +239,6 @@ impl GpuNl4d {
         let pools = lookahead > 0 && options.temporal_radius >= 1 && colour_read;
 
         pools || reads_scene(&front_params)
-    }
-
-    pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
-        self.inner.set_selector(selector);
     }
 
     pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
@@ -397,7 +392,7 @@ impl GpuNl4d {
     }
 
     #[cfg(test)]
-    pub(crate) fn inner_for_test(&self) -> &GpuNl4dDenoiser {
+    pub(crate) fn inner_for_test(&self) -> &Nl4dDenoiser {
         &self.inner
     }
 

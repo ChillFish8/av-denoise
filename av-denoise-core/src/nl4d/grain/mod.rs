@@ -1,13 +1,21 @@
 mod chroma;
 mod chunk;
 pub(crate) mod consts;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod export;
 mod fit;
 mod gaussian;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod kernels;
 mod modes;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod persistence;
 mod repeat;
 mod report;
 mod seeds;
 mod segment;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod snapshot;
 mod table;
 mod template;
 

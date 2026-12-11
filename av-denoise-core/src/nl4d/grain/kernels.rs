@@ -1,8 +1,5 @@
-use super::{check_at_least, check_index};
-use crate::gpu::shader_index::{GRAIN_MEASURE, GRAIN_REDUCE_PARTIALS, GRAIN_SAVE_VECTORS};
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
-use crate::nl4d::grain::GrainGeometry;
-use crate::nl4d::grain::consts::{
+use super::GrainGeometry;
+use super::consts::{
     AUTOCOV_LEN,
     CELL,
     GROUPED_AUTOCOV_LEN,
@@ -11,6 +8,8 @@ use crate::nl4d::grain::consts::{
     REDUCE_THREADS,
     STD_BUCKETS,
 };
+use crate::gpu::shader_index::{GRAIN_MEASURE, GRAIN_REDUCE_PARTIALS, GRAIN_SAVE_VECTORS};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::{TEMPORAL_NOISE_BLOCK, check_bytes};
 
@@ -51,8 +50,41 @@ const _: () = assert!(
     "grain_reduce_partials reduces one lane on the kernel's threads"
 );
 
+/// Fails with a `what` mismatch of `kernel` unless `index` is below `count`.
+pub(super) fn check_index(
+    kernel: &KernelEntry,
+    what: &'static str,
+    index: u32,
+    count: u32,
+) -> Result<(), GpuError> {
+    if index < count {
+        return Ok(());
+    }
+
+    Err(GpuError::LaunchMismatch {
+        name: kernel.name,
+        what,
+        expected: index as usize + 1,
+        got: count as usize,
+    })
+}
+
+/// Fails with a `what` mismatch of `kernel` unless `value` is at least `least`.
+fn check_at_least(kernel: &KernelEntry, what: &'static str, value: u32, least: u32) -> Result<(), GpuError> {
+    if value >= least {
+        return Ok(());
+    }
+
+    Err(GpuError::LaunchMismatch {
+        name: kernel.name,
+        what,
+        expected: least as usize,
+        got: value as usize,
+    })
+}
+
 /// One pass's motion fields, each neighbour's slice `mv_stride` and `conf_stride` words apart.
-pub(crate) struct GpuPassFields<'a> {
+pub(crate) struct PassFields<'a> {
     /// Every neighbour's vectors, two `i32` words per block.
     pub mv_field: &'a GpuBuffer,
     /// Every neighbour's confidence, one word per block.
@@ -66,7 +98,7 @@ pub(crate) struct GpuPassFields<'a> {
 }
 
 /// The saved vectors ring, one entry per ring frame.
-pub(crate) struct GpuSavedVectors<'a> {
+pub(crate) struct SavedVectors<'a> {
     /// Each entry's vectors, two `i32` words per block.
     pub saved_mv: &'a GpuBuffer,
     /// Each entry's confidence, one word per block.
@@ -78,8 +110,8 @@ pub(crate) struct GpuSavedVectors<'a> {
 pub(crate) fn run_grain_save_vectors(
     client: &GpuClient,
     geometry: &GrainGeometry,
-    fields: &GpuPassFields,
-    saved: &GpuSavedVectors,
+    fields: &PassFields,
+    saved: &SavedVectors,
     centre_slot: u32,
     neighbour: u32,
 ) -> Result<(), GpuError> {
@@ -150,7 +182,7 @@ pub(crate) fn run_grain_save_vectors(
 }
 
 /// One completed frame's buffers and ring positions.
-pub(crate) struct GpuGrainFrame<'a> {
+pub(crate) struct GrainFrame<'a> {
     /// The noisy ring, `geometry.channels` interleaved samples per pixel.
     pub input: &'a GpuBuffer,
     /// The frame's denoised output.
@@ -167,7 +199,7 @@ pub(crate) struct GpuGrainFrame<'a> {
 
 /// How one plane's table is measured.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GpuTablePlan {
+pub(crate) struct TablePlan {
     /// The channel read from each pixel.
     pub channel: u32,
     /// Whether a cell must sit inside the luma band to count.
@@ -177,9 +209,9 @@ pub(crate) struct GpuTablePlan {
 }
 
 /// The buffers a table measure reads and writes besides the frame's own.
-pub(crate) struct GpuTableBuffers<'a> {
+pub(crate) struct TableBuffers<'a> {
     /// The saved vectors ring the source grain follows.
-    pub saved: GpuSavedVectors<'a>,
+    pub saved: SavedVectors<'a>,
     /// The std bucket edges.
     pub edges: &'a GpuBuffer,
     /// Each cell's partial, refilled by every measure.
@@ -195,9 +227,9 @@ pub(crate) struct GpuTableBuffers<'a> {
 pub(crate) fn run_grain_measure(
     client: &GpuClient,
     geometry: &GrainGeometry,
-    frame: &GpuGrainFrame,
-    plan: &GpuTablePlan,
-    buffers: &GpuTableBuffers,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &TableBuffers,
     hist_offset: u32,
 ) -> Result<(), GpuError> {
     let kernel = &GRAIN_MEASURE;
@@ -343,9 +375,9 @@ pub fn run_grain_reduce_partials(
 pub(crate) fn run_grain_measure_plan(
     client: &GpuClient,
     geometry: &GrainGeometry,
-    frame: &GpuGrainFrame,
-    plan: &GpuTablePlan,
-    buffers: &GpuTableBuffers,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &TableBuffers,
     frame_plane: u32,
 ) -> Result<(), GpuError> {
     let hist_offset = frame_plane * FRAME_HIST_LEN;

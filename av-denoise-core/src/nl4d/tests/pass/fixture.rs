@@ -1,8 +1,8 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
+use super::twin::{PassConfig, PassFrameInputs, PushStep};
 use crate::collab::constants::{cross_frame_accum_scale, dct_noise_profile, kaiser_window};
-use crate::nl4d::gpu::pass::{PassConfig, PassFrameInputs, PushStep};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::{

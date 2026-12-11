@@ -1,14 +1,18 @@
 mod cases;
 mod chroma;
+#[cfg(feature = "vulkan")]
+mod divisors;
 mod export;
 mod fine_noise;
 mod fit;
+mod kernel_checks;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu;
 mod kernels;
 mod mirror;
 mod modes;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod persistence;
+mod persistence_checks;
 mod repeat;
 mod report;
 mod runs;

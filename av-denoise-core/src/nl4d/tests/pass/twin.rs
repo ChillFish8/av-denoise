@@ -1,21 +1,6 @@
 use std::sync::Arc;
 
-use super::grain::{
-    GpuGrainFrame,
-    GpuPassFields,
-    GpuSavedVectors,
-    GpuTableBuffers,
-    GpuTablePlan,
-    run_grain_measure_plan,
-    run_grain_save_vectors,
-};
-use super::persistence::{
-    GpuPersistChannel,
-    GpuPersistPlan,
-    GpuPersistTarget,
-    GpuProjectFrame,
-    run_grain_persistence,
-};
+use super::grain::{GrainState, PassGrainInputs, PassReadback, pack_readback};
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{CollabVariant, MEMBER_WORDS};
 use crate::collab::filter::CollabFilterLaunch;
@@ -25,40 +10,20 @@ use crate::collab::grid_frames;
 use crate::collab::search::CollabSearchLaunch;
 use crate::gpu::tests::stream::StreamTwin;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nl4d::grain::consts::{
-    CELL,
-    CHROMA_LAGS,
-    CHROMA_PLANES,
-    GROUPED_AUTOCOV_LEN,
-    HIST_LEN,
-    HISTORY_FRAMES,
-    LAG_RECORD_LEN,
-    PARTIAL_LEN,
-    PERSISTENCE_LAGS,
-};
-use crate::nl4d::grain::{
-    GrainGeometry,
-    MeasuredPlanes,
-    bucket_edges,
-    pattern_words,
-    persistence_history_len,
-    persistence_partials_len,
-};
+use crate::nl4d::grain::consts::CHROMA_PLANES;
+use crate::nl4d::grain::{GrainGeometry, MeasuredPlanes};
 use crate::nlmeans::cast::cast_slot_f16;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
-use crate::noise::{GRAIN_AUTOCOV_WORDS, READING_AVDS_WORDS, READING_WORDS, grain_lag_weights};
+use crate::noise::{GRAIN_AUTOCOV_WORDS, grain_lag_weights};
 use crate::tune::sites::SearchVariant;
-
-/// Counts in one plane's histograms of one frame, source grain and then one-frame grain.
-pub(crate) const FRAME_HIST_LEN: usize = 2 * HIST_LEN;
 
 /// Bytes of one f16 element in the half-precision search ring.
 const HALF_BYTES: u64 = size_of::<half::f16>() as u64;
 
 /// How a pass chain stream opens when its first window fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StreamStart {
+pub(super) enum StreamStart {
     /// Opens a fresh scene and runs the head passes before the first middle pass.
     SceneStart,
     /// Picks up mid-clip and skips the head passes.
@@ -67,7 +32,7 @@ pub(crate) enum StreamStart {
 
 /// Which accumulator regions a pass zeroes before scattering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PassClear {
+pub(super) enum PassClear {
     /// Zeroes every region in the ring.
     WholeRing,
     /// Zeroes the newest region unless normalise already left it empty.
@@ -78,7 +43,7 @@ pub(crate) enum PassClear {
 
 /// Static geometry and parameters shared by both sides of the pass chain twin.
 #[derive(Clone)]
-pub(crate) struct PassConfig {
+pub(super) struct PassConfig {
     /// Frame width in pixels.
     pub width: u32,
     /// Frame height in pixels.
@@ -127,37 +92,37 @@ pub(crate) struct PassConfig {
 
 impl PassConfig {
     /// Total frames held in the ring.
-    pub(crate) fn total_frames(&self) -> u32 {
+    pub(super) fn total_frames(&self) -> u32 {
         1 + 2 * self.temporal_radius
     }
 
     /// Pixels in one frame.
-    pub(crate) fn pixels(&self) -> u32 {
+    pub(super) fn pixels(&self) -> u32 {
         self.width * self.height
     }
 
     /// Interleaved samples in one frame.
-    pub(crate) fn frame_len(&self) -> usize {
+    pub(super) fn frame_len(&self) -> usize {
         (self.pixels() * self.channels) as usize
     }
 
     /// Interleaved samples across the whole ring.
-    pub(crate) fn ring_len(&self) -> usize {
+    pub(super) fn ring_len(&self) -> usize {
         self.frame_len() * self.total_frames() as usize
     }
 
     /// Temporal neighbours per pass.
-    pub(crate) fn neighbours(&self) -> u32 {
+    pub(super) fn neighbours(&self) -> u32 {
         2 * self.temporal_radius
     }
 
     /// Frames per temporal volume in a grid group.
-    pub(crate) fn grid_frames(&self) -> u32 {
+    pub(super) fn grid_frames(&self) -> u32 {
         grid_frames(self.temporal_radius)
     }
 
     /// Measured grain planes matching this channel mode.
-    pub(crate) fn measured_planes(&self) -> MeasuredPlanes {
+    pub(super) fn measured_planes(&self) -> MeasuredPlanes {
         if self.channels == 1 {
             MeasuredPlanes::Luma
         } else {
@@ -166,12 +131,12 @@ impl PassConfig {
     }
 
     /// Plane count measured by grain export.
-    pub(crate) fn measured_plane_count(&self) -> usize {
+    pub(super) fn measured_plane_count(&self) -> usize {
         if self.channels == 1 { 1 } else { CHROMA_PLANES }
     }
 
     /// Geometry passed to the grain export kernels.
-    pub(crate) fn grain_geometry(&self) -> GrainGeometry {
+    pub(super) fn grain_geometry(&self) -> GrainGeometry {
         GrainGeometry {
             width: self.width,
             height: self.height,
@@ -186,7 +151,7 @@ impl PassConfig {
 
 /// Host words uploaded identically to both backends for one pass launch.
 #[derive(Clone)]
-pub(crate) struct PassFrameInputs {
+pub(super) struct PassFrameInputs {
     /// Ring slot holding the centre frame.
     pub centre_slot: u32,
     /// Stream frame index of the centre frame.
@@ -207,148 +172,16 @@ pub(crate) struct PassFrameInputs {
 
 /// Pre-recorded front inputs for one push of a stream.
 #[derive(Clone)]
-pub(crate) struct PushStep {
+pub(super) struct PushStep {
     /// Head passes for `centre in 0..radius` when a scene opens on this push.
     pub head_passes: Vec<PassFrameInputs>,
     /// The middle pass centred on `radius`, present once the ring is full.
     pub middle_pass: Option<PassFrameInputs>,
 }
 
-/// Typed readback from one push of either pass twin.
-pub(crate) struct PassReadback {
-    /// Normalised output plane when a region completed on this push.
-    pub output: Option<Vec<f32>>,
-    /// Saved motion vectors across the ring.
-    pub saved_mv: Vec<i32>,
-    /// Saved motion confidences across the ring.
-    pub saved_conf: Vec<f32>,
-    /// Grain histograms for the completed frame, across every measured plane.
-    pub grain_hist: Option<Vec<i32>>,
-    /// Grain grouped autocovariance for the completed frame, across every measured plane.
-    pub grain_autocov: Option<Vec<f32>>,
-    /// Grain persistence record for the completed frame.
-    pub grain_persist: Option<Vec<f32>>,
-    /// Noise reading snapshot copied for the completed frame.
-    pub noise_snapshot: Option<Vec<f32>>,
-}
-
-/// One channel's rust-gpu persistence buffers.
-struct GpuPersistChannelBufs {
-    /// Channel persistence plan.
-    plan: GpuPersistPlan,
-    /// Projection and flat-flag history ring.
-    history: GpuBuffer,
-    /// Per-block lag partials.
-    partials: GpuBuffer,
-}
-
-/// Rust-gpu grain export buffers held by [GpuCollabPass].
-struct GpuGrainState {
-    /// Saved motion vectors per ring slot.
-    saved_mv: GpuBuffer,
-    /// Saved motion confidences per ring slot.
-    saved_conf: GpuBuffer,
-    /// Whether each ring slot holds saved vectors to a real next frame.
-    saved_valid: Vec<bool>,
-    /// Std bucket edges for `grain_measure`.
-    edges: GpuBuffer,
-    /// Per-cell partials refilled by every `grain_measure`.
-    partials: GpuBuffer,
-    /// Single-frame histogram readback buffer across all measured planes.
-    hist: GpuBuffer,
-    /// Single-frame grouped autocovariance readback buffer across all measured planes.
-    autocov: GpuBuffer,
-    /// Projection pattern words for `grain_project`.
-    patterns: GpuBuffer,
-    /// Per-channel persistence buffers.
-    persist_channels: Vec<GpuPersistChannelBufs>,
-    /// Single-frame persistence record readback buffer.
-    frame_record: GpuBuffer,
-    /// Staged noise snapshots per ring slot.
-    snapshot_staging: GpuBuffer,
-    /// Single-frame noise snapshot readback buffer.
-    snapshot_chunk: GpuBuffer,
-    /// Completed frames measured in this stream.
-    frames_measured: u32,
-    /// Next persistence history slot to write.
-    history_slot: u32,
-}
-
-impl GpuGrainState {
-    fn new(client: &GpuClient, config: &PassConfig) -> Result<Self, GpuError> {
-        let geometry = config.grain_geometry();
-        let blocks = (geometry.blocks_x * geometry.blocks_y) as usize;
-        let ring_frames = geometry.ring_frames as usize;
-        let planes = config.measured_plane_count();
-
-        let saved_mv_zeros = vec![0i32; ring_frames * blocks * 2];
-        let saved_conf_zeros = vec![0.0f32; ring_frames * blocks];
-        let saved_mv = client.upload(&saved_mv_zeros)?;
-        let saved_conf = client.upload(&saved_conf_zeros)?;
-
-        let edges_host = bucket_edges();
-        let edges = client.upload_read_only(&edges_host)?;
-        let cells = ((config.width / CELL) * (config.height / CELL)) as usize;
-        let partials_len = (cells * PARTIAL_LEN).max(1);
-        let partials = client.alloc(partials_len as u64 * WORD_BYTES)?;
-        let hist_zeros = vec![0i32; planes * FRAME_HIST_LEN];
-        let autocov_zeros = vec![0.0f32; planes * GROUPED_AUTOCOV_LEN];
-        let hist = client.upload(&hist_zeros)?;
-        let autocov = client.upload(&autocov_zeros)?;
-
-        let pattern_host = pattern_words();
-        let patterns = client.upload_read_only(&pattern_host)?;
-        let plans = persist_plans(config.measured_planes());
-        let mut persist_channels = Vec::with_capacity(plans.len());
-        for plan in plans {
-            let hist_words = persistence_history_len(config.width, config.height).max(1);
-            let part_words = persistence_partials_len(config.width, config.height, plan.lags as usize).max(1);
-            let history = client.alloc(hist_words * WORD_BYTES)?;
-            let partials = client.alloc(part_words * WORD_BYTES)?;
-            persist_channels.push(GpuPersistChannelBufs {
-                plan,
-                history,
-                partials,
-            });
-        }
-
-        let record_len = config.measured_planes().frame_record_len();
-        let record_zeros = vec![0.0f32; record_len];
-        let frame_record = client.upload(&record_zeros)?;
-
-        let staging_zeros = vec![0.0f32; ring_frames * READING_AVDS_WORDS as usize];
-        let chunk_zeros = vec![0.0f32; READING_AVDS_WORDS as usize];
-        let snapshot_staging = client.upload(&staging_zeros)?;
-        let snapshot_chunk = client.upload(&chunk_zeros)?;
-
-        Ok(Self {
-            saved_mv,
-            saved_conf,
-            saved_valid: vec![false; ring_frames],
-            edges,
-            partials,
-            hist,
-            autocov,
-            patterns,
-            persist_channels,
-            frame_record,
-            snapshot_staging,
-            snapshot_chunk,
-            frames_measured: 0,
-            history_slot: 0,
-        })
-    }
-
-    fn reset_stream(&mut self) {
-        self.saved_valid.fill(false);
-        self.frames_measured = 0;
-        self.history_slot = 0;
-    }
-}
-
-/// Rust-gpu twin of the nl4d pass chain, driving every kernel in production order.
-pub(crate) struct GpuCollabPass {
-    /// Rust-gpu client.
+/// Twin of the nl4d pass chain, driving every kernel in production order.
+pub(super) struct CollabPass {
+    /// GPU client.
     client: GpuClient,
     /// Static pass configuration.
     config: PassConfig,
@@ -379,7 +212,7 @@ pub(crate) struct GpuCollabPass {
     /// Grain autocovariance table written per luma pass.
     grain_table: GpuBuffer,
     /// Grain export buffers when `grain_data` is enabled.
-    grain: Option<GpuGrainState>,
+    grain: Option<GrainState>,
     /// Next ring write position.
     ring_head: usize,
     /// Frames currently loaded in the ring for this stream.
@@ -398,9 +231,9 @@ pub(crate) struct GpuCollabPass {
     region_clears: u64,
 }
 
-impl GpuCollabPass {
+impl CollabPass {
     /// Allocates every buffer for the pass chain twin on `client`.
-    pub(crate) fn new(
+    pub(super) fn new(
         client: GpuClient,
         config: PassConfig,
         schedule: Arc<Vec<PushStep>>,
@@ -445,7 +278,7 @@ impl GpuCollabPass {
         let grain_table = client.upload(&table_zeros)?;
 
         let grain = if config.grain_data {
-            let state = GpuGrainState::new(&client, &config)?;
+            let state = GrainState::new(&client, &config)?;
             Some(state)
         } else {
             None
@@ -480,14 +313,14 @@ impl GpuCollabPass {
     }
 
     /// Marks the current stream as a continuation before its first pass runs.
-    pub(crate) fn mark_continuation(&mut self) {
+    pub(super) fn mark_continuation(&mut self) {
         if self.passes_run == 0 {
             self.stream_start = StreamStart::Continuation;
         }
     }
 
     /// Fills both accumulator rings with `sentinel` to test stream-start zeroing.
-    pub(crate) fn fill_accum_sentinel(&self, sentinel: i32) -> Result<(), GpuError> {
+    pub(super) fn fill_accum_sentinel(&self, sentinel: i32) -> Result<(), GpuError> {
         let accum_len = self.config.ring_len();
         let wsum_len = self.config.pixels() as usize * self.config.total_frames() as usize;
         let accum_fill = vec![sentinel; accum_len];
@@ -500,7 +333,7 @@ impl GpuCollabPass {
     }
 
     /// Zeroes every ring region of `accum` and `wsum`, matching stream start.
-    pub(crate) fn zero_whole_ring(&mut self) -> Result<(), GpuError> {
+    pub(super) fn zero_whole_ring(&mut self) -> Result<(), GpuError> {
         let pixels = self.config.pixels();
         let channels = self.config.channels;
         let total_frames = self.config.total_frames();
@@ -521,7 +354,7 @@ impl GpuCollabPass {
     }
 
     /// Reads both accumulator rings back for verification.
-    pub(crate) fn read_accum_and_wsum(&self) -> Result<(Vec<i32>, Vec<i32>), GpuError> {
+    pub(super) fn read_accum_and_wsum(&self) -> Result<(Vec<i32>, Vec<i32>), GpuError> {
         let accum = self.client.read(&self.accum)?;
         let wsum = self.client.read(&self.wsum)?;
 
@@ -529,7 +362,7 @@ impl GpuCollabPass {
     }
 
     /// Reads the typed outputs produced by the last push.
-    pub(crate) fn read_pass_output(&self) -> Result<PassReadback, GpuError> {
+    fn read_pass_output(&self) -> Result<PassReadback, GpuError> {
         let output = match self.last_completed {
             Some(slot) => {
                 let plane = self.client.read(&self.outputs[slot])?;
@@ -550,34 +383,7 @@ impl GpuCollabPass {
             });
         };
 
-        let saved_mv = self.client.read(&grain.saved_mv)?;
-        let saved_conf = self.client.read(&grain.saved_conf)?;
-        if self.last_completed.is_none() {
-            return Ok(PassReadback {
-                output,
-                saved_mv,
-                saved_conf,
-                grain_hist: None,
-                grain_autocov: None,
-                grain_persist: None,
-                noise_snapshot: None,
-            });
-        }
-
-        let grain_hist = self.client.read(&grain.hist)?;
-        let grain_autocov = self.client.read(&grain.autocov)?;
-        let grain_persist = self.client.read(&grain.frame_record)?;
-        let noise_snapshot = self.client.read(&grain.snapshot_chunk)?;
-
-        Ok(PassReadback {
-            output,
-            saved_mv,
-            saved_conf,
-            grain_hist: Some(grain_hist),
-            grain_autocov: Some(grain_autocov),
-            grain_persist: Some(grain_persist),
-            noise_snapshot: Some(noise_snapshot),
-        })
+        grain.read_output(&self.client, output, self.last_completed.is_some())
     }
 
     /// Uploads `frame` into the next ring slot and casts it to f16 when enabled.
@@ -655,7 +461,17 @@ impl GpuCollabPass {
         )?;
 
         self.passes_run += 1;
-        self.keep_pass_grain(inputs, &mv_buf, &conf_buf, &history, next_neighbour)?;
+        if let Some(grain) = self.grain.as_mut() {
+            let grain_inputs = PassGrainInputs {
+                centre_slot: inputs.centre_slot,
+                centre_frame: inputs.centre_frame,
+                mv_buf: &mv_buf,
+                conf_buf: &conf_buf,
+                history: &history,
+                next_neighbour,
+            };
+            grain.keep_pass_grain(&self.client, &self.config, &grain_inputs)?;
+        }
 
         Ok(())
     }
@@ -808,50 +624,6 @@ impl GpuCollabPass {
         self.client.run_collab_fused(&fused, CollabVariant::BASELINE)
     }
 
-    /// Saves the pass's vectors to the next frame and copies its noise snapshot into staging.
-    fn keep_pass_grain(
-        &mut self,
-        inputs: &PassFrameInputs,
-        mv_buf: &GpuBuffer,
-        conf_buf: &GpuBuffer,
-        history: &ReadingHistory,
-        next_neighbour: Option<u32>,
-    ) -> Result<(), GpuError> {
-        let Some(grain) = self.grain.as_mut() else {
-            return Ok(());
-        };
-
-        let centre_slot = inputs.centre_slot;
-        if let Some(neighbour) = next_neighbour {
-            let geometry = self.config.grain_geometry();
-            let fields = GpuPassFields {
-                mv_field: mv_buf,
-                confidence: conf_buf,
-                mv_stride: self.config.mv_stride,
-                conf_stride: self.config.conf_stride,
-                neighbours: self.config.neighbours(),
-            };
-            let saved = GpuSavedVectors {
-                saved_mv: &grain.saved_mv,
-                saved_conf: &grain.saved_conf,
-            };
-            run_grain_save_vectors(&self.client, &geometry, &fields, &saved, centre_slot, neighbour)?;
-            grain.saved_valid[centre_slot as usize] = true;
-        } else {
-            grain.saved_valid[centre_slot as usize] = false;
-        }
-
-        let words = u64::from(READING_AVDS_WORDS);
-        let copy_bytes = words * WORD_BYTES;
-        let history_slot = history.slot_of(inputs.centre_frame);
-        let src_offset = u64::from(history_slot * READING_WORDS) * WORD_BYTES;
-        let dst_offset = u64::from(centre_slot * READING_AVDS_WORDS) * WORD_BYTES;
-        let source = history.records().range(src_offset, copy_bytes);
-        let target = grain.snapshot_staging.range(dst_offset, copy_bytes);
-
-        self.client.copy_range(source, target)
-    }
-
     /// Normalises `region_slot`, zeroes it, and runs grain measure and persistence when enabled.
     fn finish_region(&mut self, region_slot: u32, next_slot: u32) -> Result<(), GpuError> {
         let pixels = self.config.pixels();
@@ -881,110 +653,22 @@ impl GpuCollabPass {
         self.zeroed_regions[region_slot as usize] = true;
         self.last_completed = Some(output_slot);
 
-        self.measure_grain(region_slot, next_slot, output_slot)
-    }
-
-    /// Runs `grain_measure`, `grain_reduce_partials`, `grain_project`, `grain_persist`,
-    /// `grain_persist_reduce` and the noise snapshot copy for the completed region.
-    fn measure_grain(
-        &mut self,
-        region_slot: u32,
-        next_slot: u32,
-        output_slot: usize,
-    ) -> Result<(), GpuError> {
-        let Some(grain) = self.grain.as_mut() else {
-            return Ok(());
-        };
-
-        let geometry = self.config.grain_geometry();
-        let planes = self.config.measured_plane_count();
-        let record_len = self.config.measured_planes().frame_record_len();
-
-        let hist_zeros = vec![0i32; planes * FRAME_HIST_LEN];
-        let autocov_zeros = vec![0.0f32; planes * GROUPED_AUTOCOV_LEN];
-        let record_zeros = vec![0.0f32; record_len];
-        let hist_src = self.client.upload(&hist_zeros)?;
-        let autocov_src = self.client.upload(&autocov_zeros)?;
-        let record_src = self.client.upload(&record_zeros)?;
-        self.client.copy_range(hist_src.whole(), grain.hist.whole())?;
-        self.client
-            .copy_range(autocov_src.whole(), grain.autocov.whole())?;
-        self.client
-            .copy_range(record_src.whole(), grain.frame_record.whole())?;
-
-        let has_source = grain.saved_valid[region_slot as usize];
-        let next_or_own_slot = if has_source { next_slot } else { region_slot };
-        let table_plans = table_plans(self.config.measured_planes());
-        let grain_frame = GpuGrainFrame {
-            input: &self.ring,
-            output: &self.outputs[output_slot],
-            frame_slot: region_slot,
-            next_or_own_slot,
-            has_source,
-            luma_means: None,
-        };
-        let buffers = GpuTableBuffers {
-            saved: GpuSavedVectors {
-                saved_mv: &grain.saved_mv,
-                saved_conf: &grain.saved_conf,
-            },
-            edges: &grain.edges,
-            partials: &grain.partials,
-            hist: &grain.hist,
-            autocov: &grain.autocov,
-        };
-
-        for (plane_index, plan) in table_plans.iter().enumerate() {
-            run_grain_measure_plan(
+        if let Some(grain) = self.grain.as_mut() {
+            grain.measure_grain(
                 &self.client,
-                &geometry,
-                &grain_frame,
-                plan,
-                &buffers,
-                plane_index as u32,
+                &self.config,
+                &self.ring,
+                &self.outputs[output_slot],
+                region_slot,
+                next_slot,
             )?;
         }
-
-        let project_frame = GpuProjectFrame {
-            input: &self.ring,
-            output: &self.outputs[output_slot],
-            frame_slot: region_slot,
-        };
-        let target = GpuPersistTarget {
-            frame_record: grain.frame_record.whole(),
-            record_offset: 0,
-            history_slot: grain.history_slot,
-            frames_in_stream: grain.frames_measured,
-        };
-        for channel in &grain.persist_channels {
-            let persist_channel = GpuPersistChannel {
-                plan: channel.plan,
-                history: &channel.history,
-                partials: &channel.partials,
-            };
-            run_grain_persistence(
-                &self.client,
-                &geometry,
-                &project_frame,
-                &persist_channel,
-                &grain.patterns,
-                &target,
-            )?;
-        }
-
-        let copy_bytes = u64::from(READING_AVDS_WORDS) * WORD_BYTES;
-        let src_offset = u64::from(region_slot * READING_AVDS_WORDS) * WORD_BYTES;
-        let source = grain.snapshot_staging.range(src_offset, copy_bytes);
-        self.client.copy_range(source, grain.snapshot_chunk.whole())?;
-
-        grain.frames_measured += 1;
-        grain.history_slot = (grain.history_slot + 1) % HISTORY_FRAMES;
 
         Ok(())
     }
 }
 
-impl StreamTwin for GpuCollabPass {
+impl StreamTwin for CollabPass {
     fn push(&mut self, frame: &[f32]) -> Result<(), anyhow::Error> {
         self.ingest_frame(frame)?;
 
@@ -1044,112 +728,7 @@ impl StreamTwin for GpuCollabPass {
     }
 
     fn read(&self) -> Vec<u32> {
-        let readback = self.read_pass_output().expect("read the rust-gpu pass output");
+        let readback = self.read_pass_output().expect("read the pass output");
         pack_readback(&self.config, &readback)
     }
-}
-
-/// Table measurement plans matching [MeasuredPlanes].
-pub(crate) fn table_plans(planes: MeasuredPlanes) -> Vec<GpuTablePlan> {
-    match planes {
-        MeasuredPlanes::Luma => {
-            let luma = GpuTablePlan {
-                channel: 0,
-                luma_band: true,
-                means_blocks_x: 0,
-            };
-            vec![luma]
-        },
-        MeasuredPlanes::Chroma => {
-            let plans = (0..CHROMA_PLANES).map(|plane| GpuTablePlan {
-                channel: plane as u32,
-                luma_band: false,
-                means_blocks_x: 0,
-            });
-            plans.collect()
-        },
-    }
-}
-
-/// Persistence plans matching [MeasuredPlanes].
-pub(crate) fn persist_plans(planes: MeasuredPlanes) -> Vec<GpuPersistPlan> {
-    match planes {
-        MeasuredPlanes::Luma => {
-            let luma = GpuPersistPlan {
-                channel: 0,
-                lags: PERSISTENCE_LAGS as u32,
-                luma_band: true,
-                record_offset: 0,
-            };
-            vec![luma]
-        },
-        MeasuredPlanes::Chroma => {
-            let plans = (0..CHROMA_PLANES).map(|plane| GpuPersistPlan {
-                channel: plane as u32,
-                lags: CHROMA_LAGS as u32,
-                luma_band: false,
-                record_offset: (plane * CHROMA_LAGS * LAG_RECORD_LEN) as u32,
-            });
-            plans.collect()
-        },
-    }
-}
-
-/// Packs a [PassReadback] into raw words in a fixed layout for [StreamTwin::read].
-pub(crate) fn pack_readback(config: &PassConfig, readback: &PassReadback) -> Vec<u32> {
-    let frame_len = config.frame_len();
-    let planes = config.measured_plane_count();
-    let record_len = config.measured_planes().frame_record_len();
-    let mut words = Vec::new();
-
-    match readback.output.as_ref() {
-        Some(plane) => {
-            let bits = plane.iter().copied().map(f32::to_bits);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + frame_len, 0),
-    }
-
-    if !config.grain_data {
-        return words;
-    }
-
-    let mv_bits = readback.saved_mv.iter().map(|&value| value as u32);
-    words.extend(mv_bits);
-    let conf_bits = readback.saved_conf.iter().copied().map(f32::to_bits);
-    words.extend(conf_bits);
-
-    match readback.grain_hist.as_ref() {
-        Some(hist) => {
-            let bits = hist.iter().map(|&value| value as u32);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + planes * FRAME_HIST_LEN, 0),
-    }
-
-    match readback.grain_autocov.as_ref() {
-        Some(autocov) => {
-            let bits = autocov.iter().copied().map(f32::to_bits);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + planes * GROUPED_AUTOCOV_LEN, 0),
-    }
-
-    match readback.grain_persist.as_ref() {
-        Some(persist) => {
-            let bits = persist.iter().copied().map(f32::to_bits);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + record_len, 0),
-    }
-
-    match readback.noise_snapshot.as_ref() {
-        Some(snapshot) => {
-            let bits = snapshot.iter().copied().map(f32::to_bits);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + READING_AVDS_WORDS as usize, 0),
-    }
-
-    words
 }

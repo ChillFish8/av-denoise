@@ -1,17 +1,17 @@
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-pub use crate::nl4d::gpu::grain::run_grain_reduce_partials;
-use crate::nl4d::gpu::grain::{
-    GpuGrainFrame,
-    GpuPassFields,
-    GpuSavedVectors,
-    GpuTableBuffers,
-    GpuTablePlan,
+use crate::nl4d::grain::GrainGeometry;
+pub use crate::nl4d::grain::kernels::run_grain_reduce_partials;
+use crate::nl4d::grain::kernels::{
+    GrainFrame,
+    PassFields,
+    SavedVectors,
+    TableBuffers,
+    TablePlan,
     run_grain_measure,
     run_grain_save_vectors,
 };
-use crate::nl4d::gpu::persistence::{GpuPersistPlan, GpuProjectFrame, run_grain_project};
-pub use crate::nl4d::gpu::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
-use crate::nl4d::grain::GrainGeometry;
+use crate::nl4d::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
+pub use crate::nl4d::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -71,14 +71,14 @@ pub fn save_vectors(
 ) -> Result<(), GpuError> {
     let geometry = plane.geometry();
     let blocks = geometry.blocks_x * geometry.blocks_y;
-    let pass_fields = GpuPassFields {
+    let pass_fields = PassFields {
         mv_field: fields.mv_field,
         confidence: fields.confidence,
         mv_stride: blocks * 2,
         conf_stride: blocks,
         neighbours: fields.neighbours,
     };
-    let saved_vectors = GpuSavedVectors {
+    let saved_vectors = SavedVectors {
         saved_mv: saved.saved_mv,
         saved_conf: saved.saved_conf,
     };
@@ -117,7 +117,7 @@ pub fn measure(
     hist_offset: u32,
 ) -> Result<(), GpuError> {
     let geometry = plane.geometry();
-    let frame = GpuGrainFrame {
+    let frame = GrainFrame {
         input: buffers.input,
         output: buffers.output,
         frame_slot: 0,
@@ -125,13 +125,13 @@ pub fn measure(
         has_source: true,
         luma_means: buffers.luma_means,
     };
-    let table_plan = GpuTablePlan {
+    let table_plan = TablePlan {
         channel: u32::from(chroma),
         luma_band: !chroma,
         means_blocks_x,
     };
-    let table_buffers = GpuTableBuffers {
-        saved: GpuSavedVectors {
+    let table_buffers = TableBuffers {
+        saved: SavedVectors {
             saved_mv: buffers.saved.saved_mv,
             saved_conf: buffers.saved.saved_conf,
         },
@@ -171,12 +171,12 @@ pub fn project(
     history_slot: u32,
 ) -> Result<(), GpuError> {
     let geometry = plane.geometry();
-    let project_frame = GpuProjectFrame {
+    let project_frame = ProjectFrame {
         input: frame.input,
         output: frame.output,
         frame_slot: 0,
     };
-    let persist_plan = GpuPersistPlan {
+    let persist_plan = PersistPlan {
         channel: u32::from(chroma),
         lags: 0,
         luma_band: !chroma,

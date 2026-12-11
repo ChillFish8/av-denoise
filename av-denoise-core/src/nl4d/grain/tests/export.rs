@@ -19,8 +19,7 @@ use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::{ModelRing, SharedMotion};
-use crate::nl4d::gpu::denoiser::gpu_buffer_sizes as buffer_sizes;
-use crate::nl4d::gpu::grain_export::{GpuGrainExport, GpuLastFields};
+use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
 use crate::nl4d::grain::consts::{
     AUTOCOV_LEN,
@@ -35,6 +34,7 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
+use crate::nl4d::grain::export::{GrainExport, LastFields};
 use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
 use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
@@ -573,13 +573,13 @@ fn upload(client: &GpuClient, values: &[f32]) -> GpuBuffer {
 }
 
 /// Zero vectors at full confidence for every block, as one neighbour.
-fn still_fields(client: &GpuClient, blocks: u32) -> GpuLastFields {
+fn still_fields(client: &GpuClient, blocks: u32) -> LastFields {
     let vectors = vec![0i32; 2 * blocks as usize];
     let confidence = vec![1.0f32; blocks as usize];
     let mv_field = client.upload(&vectors).expect("upload vectors");
     let confidence = client.upload(&confidence).expect("upload confidence");
 
-    GpuLastFields {
+    LastFields {
         centre_slot: 0,
         mv_field,
         confidence,
@@ -627,7 +627,7 @@ fn export_frames(
     let frame_len = sources[0].len();
     let frame_count = sources.len();
     let mut ring = vec![0.0f32; frame_len * DIRECT_RING_FRAMES as usize];
-    let mut export = GpuGrainExport::new(&client, geometry, parts).expect("export");
+    let mut export = GrainExport::new(&client, geometry, parts).expect("export");
 
     for index in 0..frame_count {
         let slot = ring_slot(index);

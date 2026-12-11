@@ -408,7 +408,7 @@ use crate::engine::io::{EgressSource, egress as gpu_egress};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
+pub use crate::nl4d::denoiser::Nl4dDenoiser;
 pub use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nlmeans::denoiser::{NlmDenoiser, NlmOutput};
@@ -490,11 +490,11 @@ impl HostIo for NlmDenoiser {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl HostIo for GpuNl4dDenoiser {
+impl HostIo for Nl4dDenoiser {
     fn push_frame(&mut self, frame: &[f32]) {
         let (width, height, channels) = self.frame_shape();
         let buffers =
-            upload_gpu_frame(self.gpu_client(), frame, width, height, channels).expect("frame upload failed");
+            upload_gpu_frame(self.client(), frame, width, height, channels).expect("frame upload failed");
 
         let pushed = self.push_planes(&buffers, SampleFormat::F32);
         pushed.expect("frame push failed");
@@ -506,14 +506,14 @@ impl HostIo for GpuNl4dDenoiser {
         };
 
         let buffer = self.read_region(region)?;
-        let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+        let frame = read_gpu_frame(self.client(), self.placeholder(), &buffer, self.frame_shape())?;
         Ok(Some(frame))
     }
 
     fn flush(&mut self, mut sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error> {
         while let Some(region) = self.drain_lookahead()? {
             let buffer = self.read_region(region)?;
-            let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+            let frame = read_gpu_frame(self.client(), self.placeholder(), &buffer, self.frame_shape())?;
             sink(&frame);
         }
 
@@ -521,7 +521,7 @@ impl HostIo for GpuNl4dDenoiser {
 
         for region in regions {
             let buffer = self.read_region(region)?;
-            let frame = read_gpu_frame(self.gpu_client(), self.placeholder(), &buffer, self.frame_shape())?;
+            let frame = read_gpu_frame(self.client(), self.placeholder(), &buffer, self.frame_shape())?;
             sink(&frame);
         }
 

@@ -2,7 +2,7 @@ use crate::engine::{PassGeometry, SampleFormat};
 use crate::gpu::{Device, GpuBuffer, GpuClient, OpenOptions};
 use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
-use crate::nl4d::gpu::engine::GpuNl4d;
+use crate::nl4d::engine::Nl4d;
 use crate::nl4d::grain::GrainChunk;
 use crate::nlmeans::ChannelMode;
 use crate::testing::test_gpu_client;
@@ -101,7 +101,7 @@ fn run_gpu_nl4d(
         ..GpuEngineKernels::default()
     };
     let mut engine =
-        GpuNl4d::with_kernels(client, options, geometry, kernels, motion, false).expect("build gpu nl4d");
+        Nl4d::with_kernels(client, options, geometry, kernels, motion, false).expect("build gpu nl4d");
     let mut outputs = Vec::new();
 
     for frame in context_frames {
@@ -178,7 +178,7 @@ fn rust_gpu_only_disable_f16_falls_back_to_f32() {
             profile,
             ..GpuEngineKernels::default()
         };
-        let engine = GpuNl4d::with_kernels(&client, options, geometry, kernels, None, false)
+        let engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false)
             .expect("build gpu nl4d without f16");
         assert!(
             !engine.inner_for_test().uses_f16_search(),
@@ -227,7 +227,7 @@ fn rust_gpu_only_profiles_grain_and_guides() {
     );
     assert_eq!(split_result.frames.len(), frames.len());
 
-    let mut guides = GpuNl4d::with_kernels(
+    let mut guides = Nl4d::with_kernels(
         &client,
         base_options(1),
         geometry,

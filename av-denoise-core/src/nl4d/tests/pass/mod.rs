@@ -1,8 +1,12 @@
+mod fixture;
+mod grain;
+mod twin;
+
 use std::sync::Arc;
 
-use super::fixture::{CONTINUATION_FRAME, CUT_FRAME, PassFixture};
+use self::fixture::{CONTINUATION_FRAME, CUT_FRAME, PassFixture};
+use self::twin::CollabPass;
 use crate::gpu::tests::stream::StreamTwin;
-use crate::nl4d::gpu::pass::GpuCollabPass;
 use crate::testing::test_gpu_client;
 
 #[test]
@@ -20,7 +24,7 @@ fn collab_pass_stream_runs_on_rust_gpu() {
         let config = fixture.config_with(f16_search, split_search);
         let schedule = Arc::clone(&fixture.schedule);
         let client = test_gpu_client();
-        let mut pass = GpuCollabPass::new(client, config, schedule).expect("create pass twin");
+        let mut pass = CollabPass::new(client, config, schedule).expect("create pass twin");
 
         for (push, frame) in fixture.frames.iter().enumerate() {
             if push == CUT_FRAME {
@@ -48,7 +52,7 @@ fn stream_start_zeroes_every_region_on_rust_gpu() {
         let config = fixture.config_with(false, false);
         let schedule = Arc::clone(&fixture.schedule);
         let client = test_gpu_client();
-        let mut pass = GpuCollabPass::new(client, config, schedule).expect("create pass twin");
+        let mut pass = CollabPass::new(client, config, schedule).expect("create pass twin");
 
         pass.fill_accum_sentinel(sentinel).expect("fill sentinel");
         pass.zero_whole_ring().expect("zero whole ring");

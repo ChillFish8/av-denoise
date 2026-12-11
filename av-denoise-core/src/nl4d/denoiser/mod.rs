@@ -1,9 +1,9 @@
-#![expect(dead_code, reason = "used by rust-gpu planar engine")]
-
 mod collab_pass;
 
-use super::grain_export::{GpuGrainExport, GpuLastFields};
-use super::grain_snapshot::GpuPassSources;
+use super::grain::export::{GrainExport, LastFields};
+use super::grain::snapshot::PassSources;
+use super::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use super::params::{MotionSnapshot, Nl4dParams};
 use crate::collab::PATCH_SIZE;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
@@ -21,8 +21,6 @@ use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
-use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
-use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 use crate::nlmeans::denoiser::{BufferSize, NlmDenoiser, RingView, front_buffer_sizes};
 use crate::nlmeans::zero::zero_words;
 use crate::nlmeans::{ChannelMode, PrefilterMode};
@@ -52,7 +50,7 @@ pub(super) enum AccumClear {
 }
 
 /// The luma noise map the filter reads.
-pub(super) enum GpuLumaNoiseMap {
+pub(super) enum LumaNoiseMap {
     /// The map the front's scene reading predicts, when the luma filter reads measured noise.
     Scene,
     /// A map with `NaN` in every cell.
@@ -70,7 +68,7 @@ enum StreamStart {
 
 /// Groups similar 8x8 patches across a motion-compensated window and denoises each group jointly
 /// on [GpuClient].
-pub struct GpuNl4dDenoiser {
+pub struct Nl4dDenoiser {
     pub(super) front: NlmDenoiser,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -105,7 +103,7 @@ pub struct GpuNl4dDenoiser {
     pub(super) grain_weights_buf: GpuBuffer,
     /// Centre frame's grain autocovariance, rewritten before each luma pass that reads it.
     pub(super) grain_table_buf: GpuBuffer,
-    pub(super) luma_map: GpuLumaNoiseMap,
+    pub(super) luma_map: LumaNoiseMap,
     /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
     pub(super) accum: GpuBuffer,
     pub(super) wsum: GpuBuffer,
@@ -120,16 +118,16 @@ pub struct GpuNl4dDenoiser {
     pub(super) passes_run: u32,
     stream_start: StreamStart,
     /// Field buffers the last pass handed the collaborative kernel.
-    pub(super) last_fields: Option<GpuLastFields>,
+    pub(super) last_fields: Option<LastFields>,
     /// Present only with grain data enabled.
-    grain: Option<GpuGrainExport>,
+    grain: Option<GrainExport>,
     /// Whether passes run only the front's motion and noise machinery and scatter nothing.
     pub(super) guides_only: bool,
 }
 
-/// The element count of every geometry-sized buffer [GpuNl4dDenoiser::new] allocates beyond its
+/// The element count of every geometry-sized buffer [Nl4dDenoiser::new] allocates beyond its
 /// frame rings.
-pub(crate) fn gpu_buffer_sizes(
+pub(crate) fn buffer_sizes(
     client: &GpuClient,
     params: &Nl4dParams,
     width: u32,
@@ -182,13 +180,13 @@ fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer
     client.upload(&cells)
 }
 
-impl DeviceTimed for GpuNl4dDenoiser {
+impl DeviceTimed for Nl4dDenoiser {
     fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.front.device_timer
     }
 }
 
-impl GpuNl4dDenoiser {
+impl Nl4dDenoiser {
     /// Builds the denoiser using baseline kernels.
     pub fn new(client: &GpuClient, params: Nl4dParams, width: u32, height: u32) -> Result<Self, Error> {
         let kernels = GpuKernelSelector::baseline(client);
@@ -292,10 +290,10 @@ impl GpuNl4dDenoiser {
         let reads_scene = front.scene().is_some();
         let luma_map = if luma_filter && reads_scene {
             front.set_scene_map();
-            GpuLumaNoiseMap::Scene
+            LumaNoiseMap::Scene
         } else {
             let empty = nan_cell_map(client, width, height)?;
-            GpuLumaNoiseMap::Empty(empty)
+            LumaNoiseMap::Empty(empty)
         };
 
         let ring_frames = 1 + 2 * params.temporal_radius;
@@ -326,7 +324,7 @@ impl GpuNl4dDenoiser {
                 step: motion_ctx.step,
                 ring_frames,
             };
-            let export = GpuGrainExport::new(client, geometry, parts)?;
+            let export = GrainExport::new(client, geometry, parts)?;
             Some(export)
         } else {
             None
@@ -441,19 +439,12 @@ impl GpuNl4dDenoiser {
         self.front.placeholder()
     }
 
-    pub(crate) fn gpu_client(&self) -> &GpuClient {
+    pub(crate) fn client(&self) -> &GpuClient {
         self.front.client()
     }
 
     pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
         (self.width, self.height, self.channels)
-    }
-
-    /// Replaces the kernel selector used for tunable dispatches.
-    pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
-        let front_selector = selector.clone();
-        self.front.set_selector(front_selector);
-        self.kernels = selector;
     }
 
     /// Device time this denoiser has spent.
@@ -688,14 +679,14 @@ impl GpuNl4dDenoiser {
     /// The map the filter binds, which the front's scene reading predicts when active.
     pub(super) fn luma_map_buffer(&self) -> GpuBuffer {
         match &self.luma_map {
-            GpuLumaNoiseMap::Scene => {
+            LumaNoiseMap::Scene => {
                 let scene = self
                     .front
                     .scene()
                     .expect("a scene map comes from the scene reading");
                 scene.map().clone()
             },
-            GpuLumaNoiseMap::Empty(empty) => empty.clone(),
+            LumaNoiseMap::Empty(empty) => empty.clone(),
         }
     }
 
@@ -735,7 +726,7 @@ impl GpuNl4dDenoiser {
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
         let scene = self.front.scene();
-        let sources = GpuPassSources {
+        let sources = PassSources {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
             colour: self.front.colour_fit(),
@@ -840,14 +831,14 @@ impl GpuNl4dDenoiser {
 
     #[cfg(test)]
     pub(crate) fn has_scene_map(&self) -> bool {
-        matches!(self.luma_map, GpuLumaNoiseMap::Scene)
+        matches!(self.luma_map, LumaNoiseMap::Scene)
     }
 
     #[cfg(test)]
     pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
         match &self.luma_map {
-            GpuLumaNoiseMap::Empty(buffer) => self.front.client().read(buffer).expect("read noise map"),
-            GpuLumaNoiseMap::Scene => panic!("denoiser reads scene map, not fallback"),
+            LumaNoiseMap::Empty(buffer) => self.front.client().read(buffer).expect("read noise map"),
+            LumaNoiseMap::Scene => panic!("denoiser reads scene map, not fallback"),
         }
     }
 

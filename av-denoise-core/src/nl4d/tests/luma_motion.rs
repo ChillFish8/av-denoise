@@ -7,7 +7,7 @@ use crate::motion::Subsampling;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::nl4d::gpu::denoiser::gpu_buffer_sizes as buffer_sizes;
+use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};

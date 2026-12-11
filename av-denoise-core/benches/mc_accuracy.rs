@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use av_denoise_core::bench_api::gpu_io::GpuClient;
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
-use av_denoise_core::bench_api::{Device, GpuNl4dDenoiser, HostIo, Nl4dParams};
+use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
 use clap::Parser;
 
 /// Grain levels on the 8-bit scale.
@@ -50,7 +50,7 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
 
 fn run_clip(client: &GpuClient, params: Nl4dParams, clip: &Clip) -> Score {
     let mut denoiser =
-        GpuNl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
+        Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
         denoiser.push_frame(frame);
         let _ = denoiser.denoise().expect("denoise failed");

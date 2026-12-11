@@ -7,7 +7,7 @@ use super::HostIo;
 use super::motion_pass::dump_fields;
 use crate::collab::geometry::CELL_SIZE;
 use crate::gpu::GpuClient;
-use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
+use crate::nl4d::denoiser::Nl4dDenoiser;
 use crate::nl4d::params::Nl4dParams;
 
 /// The bytes a `.npy` header is padded to a multiple of.
@@ -60,7 +60,7 @@ pub fn dump_scene(
     out_dir: &Path,
 ) -> Result<(), anyhow::Error> {
     let params = Nl4dParams::default();
-    let built = GpuNl4dDenoiser::new(client, params, width, height);
+    let built = Nl4dDenoiser::new(client, params, width, height);
     let mut denoiser = built.map_err(anyhow::Error::msg)?;
 
     let scene = denoiser.scene_mut().context("the luma filter reads no scene")?;

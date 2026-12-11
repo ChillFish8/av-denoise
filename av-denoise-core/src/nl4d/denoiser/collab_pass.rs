@@ -1,12 +1,12 @@
 use std::ops::Range;
 
-use super::{AccumClear, GpuNl4dDenoiser, accumulator_lens};
+use super::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::grid_frames;
 use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
-use crate::nl4d::gpu::grain_export::GpuLastFields;
+use crate::nl4d::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::denoiser::RingView;
 use crate::noise::colour_blocks::ColourGainInputs;
@@ -24,7 +24,7 @@ use crate::tune::sites::{
 };
 
 /// The per-pass buffers and values a collaborative pass reads beside the denoiser's own state.
-struct GpuFusedPass {
+struct FusedPass {
     mv_field: GpuBuffer,
     confidence: GpuBuffer,
     neighbour_slots: GpuBuffer,
@@ -43,7 +43,7 @@ fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
     channels == 1 && history.is_some()
 }
 
-impl GpuNl4dDenoiser {
+impl Nl4dDenoiser {
     /// Runs the grouping, filtering, and aggregation kernels for one pass centred on `view`.
     pub(super) fn run_pass(&mut self, view: &RingView, clear: AccumClear) -> Result<(), anyhow::Error> {
         if self.guides_only {
@@ -112,7 +112,7 @@ impl GpuNl4dDenoiser {
         let mv_field = view.mv_field.clone();
         let confidence = view.confidence.clone();
 
-        self.last_fields = Some(GpuLastFields {
+        self.last_fields = Some(LastFields {
             #[cfg(test)]
             centre_slot,
             mv_field: mv_field.clone(),
@@ -122,7 +122,7 @@ impl GpuNl4dDenoiser {
             neighbours,
         });
 
-        let pass = GpuFusedPass {
+        let pass = FusedPass {
             mv_field,
             confidence,
             neighbour_slots,
@@ -145,7 +145,7 @@ impl GpuNl4dDenoiser {
         &self,
         view: &RingView,
         cleared_slots: Range<u32>,
-        pass: GpuFusedPass,
+        pass: FusedPass,
     ) -> Result<(), anyhow::Error> {
         let client = self.front.client();
         let pixels = self.width * self.height;
@@ -163,7 +163,7 @@ impl GpuNl4dDenoiser {
     }
 
     /// Launches either `collab_fused` or split `collab_search` and `collab_filter` for one pass.
-    fn launch_collab(&self, view: &RingView, pass: GpuFusedPass) -> Result<(), anyhow::Error> {
+    fn launch_collab(&self, view: &RingView, pass: FusedPass) -> Result<(), anyhow::Error> {
         let client = self.front.client();
         let refs_x = refs_along(self.width);
         let refs_y = refs_along(self.height);

@@ -1,5 +1,5 @@
+use super::consts::CHUNK_FRAMES;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nl4d::grain::consts::CHUNK_FRAMES;
 use crate::nlmeans::zero::zero_words;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::colour_fit::ColourFit;
@@ -13,7 +13,7 @@ pub(crate) fn colour_frame_len(planes: u32) -> usize {
 }
 
 /// What one pass filtered its centre frame with.
-pub(crate) struct GpuPassSources<'a> {
+pub(crate) struct PassSources<'a> {
     /// Readings of the latest stream frames, or `None` when noise is not measured.
     pub history: Option<&'a ReadingHistory>,
     /// Stream frame the pass is centred on.
@@ -105,7 +105,7 @@ impl GpuSnapshotMeasure {
     pub(super) fn keep(
         &self,
         client: &GpuClient,
-        sources: &GpuPassSources<'_>,
+        sources: &PassSources<'_>,
         ring_slot: u32,
     ) -> Result<(), GpuError> {
         let ring_slot = ring_slot as usize;
