@@ -2,6 +2,9 @@ mod buckets;
 mod copy;
 mod distance;
 mod pixel;
+mod window;
+#[cfg(feature = "vulkan")]
+mod window_spirv;
 mod zero;
 
 use crate::gpu::{GpuClient, GpuError};

@@ -297,6 +297,7 @@ pub mod nlmeans_gpu {
     };
     pub use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
     pub use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
+    pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii};
     pub use crate::nlmeans::gpu::zero::{zero_accumulators, zero_words};
     pub use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
 }

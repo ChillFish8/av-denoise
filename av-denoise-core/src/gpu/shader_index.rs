@@ -1243,6 +1243,1906 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     source_hash: 0x6b75d1755012bfd4,
 };
 
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xbe65ee935bbc03cb,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x38698b2ba54ffd7e,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x8bfcf2bc9dd1fe6e,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd6b88528b72ff600,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xce554802200c19b0,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x70874a28243db6ee,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x034c184ccf2d1668,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf221ba917e2b5d5b,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4edefefe6622ae3e,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x1c16b2b1f92980d4,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6f49848d442e9ea3,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x49e90426c0b08693,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x07db79e16c8d59f6,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb55a71d210102ffd,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x52c66f3977c88d80,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd6ece6b2d4b0fdaf,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xcf88080a036f5286,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x330e3de9b30268ce,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x492287b99e9416e7,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xc6c744aed7e33fd7,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4d8460873a973e0b,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x5e5beeb57d654655,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x758240bccf4851ee,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf95b6f25a768c8e9,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c1_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe847da4938c7e8db,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x97d75ea06999d3f6,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x7bef2618dca97a93,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd66c01f0ca0828c7,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x17b8b360addbfc15,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x3018893196444052,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x79dc62efbc929cdd,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe6fbaea5470b0baa,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf7262e75db0514f7,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x07ff4969867d27ec,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x784dd5e6843e2cae,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6ea3c93964b132c5,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd6a75a1167ac500a,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x1aa6bd68259a4e60,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd956d5638940daad,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe494c93faf11136f,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x48e152a7594d0ca1,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x92ed0736d13dd46c,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x312b5d7d04284c15,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x18f013e67ac5c8aa,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd691946d83b75bfd,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x55b12d76692c9fc8,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf4bc41204c66acef,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x152ed2ef98d0d3ad,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xfaa72c2c7e282d6b,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_c2_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4eac5af6671c8251,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x90ec2539de983772,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xaf73612fd6a32ab6,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x06ecec1460cbc973,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x43c019c0b8f3a948,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb75644553485c540,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xfe072ea6dd91f6ce,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x156048a5198fe94d,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4ab92201a537b390,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6aec74e4076fe6ef,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x831361b1e6aa4f7c,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x154433d231b3295d,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x62bfdf921a374e28,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd58cd3b866192f25,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4acfae1b3a9e1713,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb987eaa366305f5a,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xc12c1cd2ed6ca8a0,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xa664a84bc06852dc,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf48eb61ae132be27,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x170806ca9dda4380,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe7366f2d644c95c8,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x74fac9ddcea051af,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xdb693ce331a2de88,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xfd96d4156aa4fe10,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xc465864db871e544,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c1_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf5ee7ea7985c436f,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xd2282a8cf2115f44,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x63962beb2826c3e9,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x9786ff5f64b12195,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf74c1c56d17b31c2,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xb4b09b780332aba9,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xe34b789d7808d750,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x9af008e73a15df23,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x4c03cecdc1835e9f,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x839a43307dc1a6e9,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x9be16ba36097330f,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x8bc08929f2d3b637,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x2f45863b916a1223,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x619d4f2086eeb769,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x51ef6c6b740724c4,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xa0c2bb6ba04a2e6a,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6a062b40bac28b06,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x5b41511a24368edf,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x68bcf35da8427341,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xa206acaffa10808a,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x83221b956ffb5e31,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p4r6",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r6.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p4r6",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r6.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x7cb846b1f2d36441,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p4r8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r8.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p4r8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r8.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x6f7f5e8d73b04fb6,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p6r10",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p6r10.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p6r10",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p6r10.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x8419652142bc356f,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p8r12",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r12.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p8r12",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r12.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x1ae95d5a74eabc36,
+};
+
+pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
+    name: "nlm_window_single_ref_c2_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p8r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p8r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    push_bytes: 8,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xf5aea1aba24ad77c,
+};
+
 pub(crate) const NLM_ZERO_ACCUMULATORS: KernelEntry = KernelEntry {
     name: "nlm_zero_accumulators",
     #[cfg(feature = "vulkan")]
@@ -2677,6 +4577,106 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NLM_TEMPORAL_NOISE_STATS_C2,
     &NLM_TEMPORAL_STATS_ZERO,
     &NLM_TEMPORAL_STATS_ZERO_ON_CUT,
+    &NLM_WINDOW_SINGLE_C1_B32X16_P4R6,
+    &NLM_WINDOW_SINGLE_C1_B32X16_P4R8,
+    &NLM_WINDOW_SINGLE_C1_B32X16_P6R10,
+    &NLM_WINDOW_SINGLE_C1_B32X16_P8R12,
+    &NLM_WINDOW_SINGLE_C1_B32X16_P8R16,
+    &NLM_WINDOW_SINGLE_C1_B32X8_P4R6,
+    &NLM_WINDOW_SINGLE_C1_B32X8_P4R8,
+    &NLM_WINDOW_SINGLE_C1_B32X8_P6R10,
+    &NLM_WINDOW_SINGLE_C1_B32X8_P8R12,
+    &NLM_WINDOW_SINGLE_C1_B32X8_P8R16,
+    &NLM_WINDOW_SINGLE_C1_S16X16_P4R6,
+    &NLM_WINDOW_SINGLE_C1_S16X16_P4R8,
+    &NLM_WINDOW_SINGLE_C1_S16X16_P6R10,
+    &NLM_WINDOW_SINGLE_C1_S16X16_P8R12,
+    &NLM_WINDOW_SINGLE_C1_S16X16_P8R16,
+    &NLM_WINDOW_SINGLE_C1_S32X16_P4R6,
+    &NLM_WINDOW_SINGLE_C1_S32X16_P4R8,
+    &NLM_WINDOW_SINGLE_C1_S32X16_P6R10,
+    &NLM_WINDOW_SINGLE_C1_S32X16_P8R12,
+    &NLM_WINDOW_SINGLE_C1_S32X16_P8R16,
+    &NLM_WINDOW_SINGLE_C1_S32X8_P4R6,
+    &NLM_WINDOW_SINGLE_C1_S32X8_P4R8,
+    &NLM_WINDOW_SINGLE_C1_S32X8_P6R10,
+    &NLM_WINDOW_SINGLE_C1_S32X8_P8R12,
+    &NLM_WINDOW_SINGLE_C1_S32X8_P8R16,
+    &NLM_WINDOW_SINGLE_C2_B32X16_P4R6,
+    &NLM_WINDOW_SINGLE_C2_B32X16_P4R8,
+    &NLM_WINDOW_SINGLE_C2_B32X16_P6R10,
+    &NLM_WINDOW_SINGLE_C2_B32X16_P8R12,
+    &NLM_WINDOW_SINGLE_C2_B32X16_P8R16,
+    &NLM_WINDOW_SINGLE_C2_B32X8_P4R6,
+    &NLM_WINDOW_SINGLE_C2_B32X8_P4R8,
+    &NLM_WINDOW_SINGLE_C2_B32X8_P6R10,
+    &NLM_WINDOW_SINGLE_C2_B32X8_P8R12,
+    &NLM_WINDOW_SINGLE_C2_B32X8_P8R16,
+    &NLM_WINDOW_SINGLE_C2_S16X16_P4R6,
+    &NLM_WINDOW_SINGLE_C2_S16X16_P4R8,
+    &NLM_WINDOW_SINGLE_C2_S16X16_P6R10,
+    &NLM_WINDOW_SINGLE_C2_S16X16_P8R12,
+    &NLM_WINDOW_SINGLE_C2_S16X16_P8R16,
+    &NLM_WINDOW_SINGLE_C2_S32X16_P4R6,
+    &NLM_WINDOW_SINGLE_C2_S32X16_P4R8,
+    &NLM_WINDOW_SINGLE_C2_S32X16_P6R10,
+    &NLM_WINDOW_SINGLE_C2_S32X16_P8R12,
+    &NLM_WINDOW_SINGLE_C2_S32X16_P8R16,
+    &NLM_WINDOW_SINGLE_C2_S32X8_P4R6,
+    &NLM_WINDOW_SINGLE_C2_S32X8_P4R8,
+    &NLM_WINDOW_SINGLE_C2_S32X8_P6R10,
+    &NLM_WINDOW_SINGLE_C2_S32X8_P8R12,
+    &NLM_WINDOW_SINGLE_C2_S32X8_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12,
+    &NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16,
     &NLM_ZERO_ACCUMULATORS,
     &NOISE_BLOCK_ACCEPT_C1,
     &NOISE_BLOCK_ACCEPT_C2,

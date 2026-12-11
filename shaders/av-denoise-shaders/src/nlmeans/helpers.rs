@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "no kernel uses every helper")]
-
 use core::ops::Sub;
 
 use crate::helpers::{fadd_unfused, fexp, ffma, fmax, read_unchecked, write_unchecked};

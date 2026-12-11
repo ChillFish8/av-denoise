@@ -1,6 +1,8 @@
 pub(crate) mod buckets;
 pub(crate) mod distance;
 pub(crate) mod pixel;
+pub(crate) mod window;
+mod window_entries;
 pub(crate) mod zero;
 
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
