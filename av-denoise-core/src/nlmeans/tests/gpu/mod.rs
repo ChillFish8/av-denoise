@@ -3,6 +3,7 @@ mod buckets;
 mod cast;
 mod chain;
 mod copy;
+mod denoiser;
 mod distance;
 mod pixel;
 mod separable;

@@ -1,0 +1,293 @@
+use super::GpuNlmDenoiser;
+use super::dispatch_motion::MAPPED_REFINE_RADIUS;
+use super::pass::GpuFramePass;
+use crate::engine::gpu_io::copy as copy_words_into;
+use crate::engine::gpu_timing::gpu_timed;
+use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
+use crate::motion::gpu::block_match::{GpuMatchTargets, run_seeded_refine};
+use crate::motion::gpu::luma_ring::GpuRingRole;
+use crate::motion::gpu::pass::plane::run_frame_plane;
+use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
+
+/// The fields a window reads from the shared motion pass.
+pub(crate) struct GpuPassFields {
+    pub vectors: GpuBuffer,
+    pub confidence: GpuBuffer,
+}
+
+impl GpuNlmDenoiser {
+    pub(super) fn groups_on_motion_pass(&self) -> bool {
+        self.frame_pass.is_some()
+    }
+
+    /// Whether the front reads the luma pass's fields from its ring instead of running a pass.
+    pub(super) fn reads_pass_fields(&self) -> bool {
+        self.frame_pass.as_ref().is_some_and(|pass| pass.reads_ring)
+    }
+
+    /// Composes the motion pass's camera models from `models`.
+    fn set_pass_models(&mut self, models: GpuModelRing) {
+        if let Some(pass) = self.frame_pass.as_mut() {
+            pass.models = Some(models);
+        }
+    }
+
+    /// Adds the stream frame `offset` values into `frames` to the motion pass and runs the centres
+    /// it completes.
+    pub(super) fn feed_motion_pass(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+        let Some(pass) = self.frame_pass.as_mut() else {
+            return Ok(());
+        };
+
+        if pass.reads_ring {
+            return Ok(());
+        }
+
+        let first = pass.added == 0;
+        if first && !self.shifted_edges {
+            pass.lead = pass.radius;
+        }
+
+        pass.real += 1;
+
+        let copies = if first { pass.lead + 1 } else { 1 };
+        for _ in 0..copies {
+            self.add_pass_frame(frames, offset)?;
+        }
+
+        Ok(())
+    }
+
+    /// Adds the copy in ring slot `slot` to the motion pass, as the stream's end copies its last
+    /// frame forward.
+    pub(super) fn feed_end_copy(&mut self, slot: usize) -> anyhow::Result<()> {
+        let runs_own_pass = self.frame_pass.as_ref().is_some_and(|pass| !pass.reads_ring);
+        if !runs_own_pass || self.shifted_edges {
+            return Ok(());
+        }
+
+        let channels = self.params.channels.count();
+        let frame_len = self.width * self.height * channels;
+        let offset = slot as u32 * frame_len;
+        let input_buf = self.input_buf.clone();
+
+        self.add_pass_frame(&input_buf, offset)
+    }
+
+    /// Adds one frame, at `offset` values into `frames`, to the front's own motion pass and runs
+    /// the centres it completes.
+    fn add_pass_frame(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+        let channels = self.params.channels.count();
+        if !matches!(channels, 1 | 2) {
+            anyhow::bail!("the motion pass reads frames of 1 or 2 channels, got {channels}");
+        }
+
+        let pass = self
+            .frame_pass
+            .as_mut()
+            .expect("only a front on the motion pass adds to it");
+        if pass.own.is_none() {
+            pass.start(&self.client)?;
+        }
+
+        let plane = pass.own().plane.clone();
+        let pixels = self.width * self.height;
+        run_frame_plane(&self.client, frames, &plane, offset, pixels, channels)?;
+
+        let frame = pass.added;
+        pass.own_mut().pass.add_frame(&self.client, frame, &plane)?;
+        pass.added += 1;
+
+        while let Some(centre) = self.frame_pass().ready_centre() {
+            self.run_pass_centre(centre)?;
+        }
+
+        Ok(())
+    }
+
+    /// Runs the pass of every centre up to `last` that has not run, with the frames added so far.
+    pub(super) fn run_pass_through(&mut self, last: u64) -> Result<(), anyhow::Error> {
+        while let Some(centre) = self.frame_pass().pending_centre(last) {
+            self.run_pass_centre(centre)?;
+        }
+
+        Ok(())
+    }
+
+    /// Runs the motion pass of `centre` in its own device span.
+    fn run_pass_centre(&mut self, centre: u64) -> Result<(), anyhow::Error> {
+        let client = self.client.clone();
+
+        gpu_timed(&client, self, move |front| {
+            let pass = front
+                .frame_pass
+                .as_mut()
+                .expect("only a front on the motion pass runs it");
+            pass.run_centre(&front.client, centre)
+        })
+    }
+
+    pub(super) fn frame_pass(&self) -> &GpuFramePass {
+        self.frame_pass
+            .as_ref()
+            .expect("only a front on the motion pass reads along it")
+    }
+
+    /// Composes the motion pass's camera models from `motion`, and joins its luma motion ring.
+    pub(crate) fn set_shared_motion(&mut self, motion: GpuSharedMotion) -> Result<(), GpuError> {
+        if self.mc_ctx.is_none() {
+            return Ok(());
+        }
+
+        if motion.reads_luma_motion() {
+            self.read_luma_pass()?;
+        } else {
+            let models = motion.ring.clone();
+            self.set_pass_models(models);
+        }
+
+        self.luma_motion = motion.luma_motion;
+
+        Ok(())
+    }
+
+    /// Reads the luma pass's fields from its ring instead of running a pass, and builds the
+    /// single-level pyramids the refine of those fields matches on.
+    fn read_luma_pass(&mut self) -> Result<(), GpuError> {
+        if let Some(pass) = self.frame_pass.as_mut() {
+            pass.reads_ring = true;
+            pass.own = None;
+        }
+
+        let align = self.mapped_refine_ctx().align;
+        let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, align) as u64;
+        let frames = u64::from(self.params.total_frames());
+        let pyramid_bytes = pyramid_pixels * frames * WORD_BYTES;
+
+        let input_pyramid = self.client.alloc(pyramid_bytes)?;
+        self.pyramid_input = Some(input_pyramid);
+        if self.reference_buf.is_some() {
+            let reference_pyramid = self.client.alloc(pyramid_bytes)?;
+            self.pyramid_reference = Some(reference_pyramid);
+        }
+
+        if let Some(lookahead) = self.lookahead.as_mut() {
+            lookahead.keep_one_pyramid_level(&self.client, self.width, self.height, align)?;
+        }
+
+        Ok(())
+    }
+
+    /// Gathers the pass fields of the window centred on logical position `center_t`.
+    pub(crate) fn gather_pass_fields(&mut self, center_t: u32) -> Result<GpuPassFields, anyhow::Error> {
+        let centre_slot = self.phys_frame(center_t as i32);
+        let centre_frame = self.slot_frame(centre_slot);
+
+        let reads_ring = self.reads_pass_fields();
+        if let (true, Some(GpuRingRole::Reader(ring))) = (reads_ring, self.luma_motion.as_ref()) {
+            let Some(mapped) = ring.read_window(centre_frame) else {
+                anyhow::bail!("the luma pass has not shared the motion of stream frame {centre_frame}");
+            };
+
+            let confidence = ring.confidence_slot(centre_frame);
+            let client = self.client.clone();
+            let vectors = gpu_timed(&client, self, move |front| {
+                front.refine_mapped_fields(centre_slot, &mapped)
+            })?;
+
+            return Ok(GpuPassFields { vectors, confidence });
+        }
+
+        let centre = self.slot_pass_frames[centre_slot as usize];
+        let neighbours: Vec<u64> = self
+            .window_neighbour_slots(center_t)
+            .into_iter()
+            .map(|slot| self.slot_pass_frames[slot as usize])
+            .collect();
+
+        self.run_pass_through(centre)?;
+
+        let client = self.client.clone();
+        let pass = self
+            .frame_pass
+            .as_mut()
+            .expect("only a front on the motion pass gathers its fields");
+        pass.gather(&client, centre, &neighbours)?;
+
+        let fields = GpuPassFields {
+            vectors: pass.gathered_vectors().clone(),
+            confidence: pass.gathered_confidence().clone(),
+        };
+
+        if let Some(GpuRingRole::Writer(ring)) = self.luma_motion.as_ref() {
+            let count = neighbours.len() as u32;
+            ring.share_window(
+                &client,
+                &fields.vectors,
+                &fields.confidence,
+                &pass.grid,
+                centre_frame,
+                count,
+            )?;
+        }
+
+        Ok(fields)
+    }
+
+    /// Refines the luma pass's `mapped` fields by one sample around each vector on the front's
+    /// own frames, and returns the refined fields.
+    fn refine_mapped_fields(&self, centre_slot: u32, mapped: &GpuBuffer) -> Result<GpuBuffer, anyhow::Error> {
+        let pass = self
+            .frame_pass
+            .as_ref()
+            .expect("only a front on the motion pass reads its fields");
+        let refine_ctx = self.mapped_refine_ctx();
+
+        let frame_count = self.params.total_frames();
+        let neighbours = frame_count - 1;
+        let mv_len = neighbours as usize * refine_ctx.mv_stride() as usize;
+        let vectors = pass.gathered_vectors();
+        copy_words_into(&self.client, mapped, vectors, mv_len)?;
+
+        let neighbour_slots = self.neighbour_slots_buffer();
+        let targets = GpuMatchTargets {
+            pyramid: self.window_pyramid(),
+            frame_count,
+            centre_slot,
+            neighbour_slots: &neighbour_slots,
+            neighbours,
+            mv_field: vectors,
+            mv_len,
+            predictions: None,
+            sad: None,
+        };
+
+        run_seeded_refine(
+            &self.client,
+            &refine_ctx,
+            self.width,
+            self.height,
+            &targets,
+            MAPPED_REFINE_RADIUS,
+        )?;
+
+        Ok(vectors.clone())
+    }
+
+    /// The motion pass's fine block grid the window's motion fields use.
+    pub(crate) fn grouping_ctx(&self) -> &MotionCtx {
+        let pass = self
+            .frame_pass
+            .as_ref()
+            .expect("only a front on the motion pass has a block grid");
+
+        &pass.grid
+    }
+
+    pub(super) fn reset_motion_pass(&mut self) {
+        if let Some(pass) = self.frame_pass.as_mut() {
+            pass.reset();
+        }
+    }
+}
