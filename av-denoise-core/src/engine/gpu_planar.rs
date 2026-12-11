@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::ops::Range;
 
 use super::align::StorageAlign;
-use super::gpu_passthrough::GpuPassthroughRing;
+use super::passthrough::PassthroughRing;
 use super::{
     BufferSize,
     ChromaLayout,
@@ -278,7 +278,7 @@ impl<'s> StagedGpuFrame<'s> {
 
 /// Rust-gpu engine over every plane of a frame, running a luma pass, a chroma pass, or both.
 ///
-/// Uncleaned plane groups pass through a [GpuPassthroughRing] word for word. With a
+/// Uncleaned plane groups pass through a [PassthroughRing] word for word. With a
 /// [GpuPairModelProducer], each frame's luma plane is fitted into a camera model before the
 /// passes see it. With a [GpuLumaMotionRing], the chroma pass refines luma's motion.
 pub(crate) struct GpuPlanarEngine {
@@ -289,7 +289,7 @@ pub(crate) struct GpuPlanarEngine {
     producer: Option<GpuPairModelProducer>,
     luma_motion: Option<GpuLumaMotionRing>,
     colour: Option<GpuColourBlocks>,
-    passthrough: Option<GpuPassthroughRing>,
+    passthrough: Option<PassthroughRing>,
     warning: Option<&'static str>,
     stream_started: bool,
     poisoned: bool,
@@ -442,14 +442,14 @@ impl GpuPlanarEngine {
         self.measure_colour(&buffers, frame)
     }
 
-    fn passthrough_ring(&self, client: &GpuClient) -> Result<GpuPassthroughRing, Error> {
+    fn passthrough_ring(&self, client: &GpuClient) -> Result<PassthroughRing, Error> {
         let slots = self.lead().max_held_frames() + 1;
         let (index, planes) = if self.cleans_luma() { (1, 2) } else { (0, 1) };
         let (width, height) = self.geometry.plane_dims(index);
         let pixels = u64::from(width) * u64::from(height);
         let bytes = self.geometry.input.plane_bytes(pixels);
 
-        let ring = GpuPassthroughRing::new(client, slots, planes, bytes)?;
+        let ring = PassthroughRing::new(client, slots, planes, bytes)?;
         Ok(ring)
     }
 

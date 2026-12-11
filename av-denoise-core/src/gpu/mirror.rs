@@ -1,21 +1,18 @@
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use super::{GpuBuffer, GpuClient, GpuError};
 
 /// A small GPU buffer the host rewrites only when its contents change.
 ///
 /// The host keeps the bytes it last wrote. An update with the same bytes keeps the current buffer
 /// and uploads nothing. Changed bytes upload into a fresh buffer of the same size, and kernels
 /// already queued keep reading the old one.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) struct GpuMirroredBuffer {
+pub(crate) struct MirroredBuffer {
     buffer: GpuBuffer,
     contents: Vec<u8>,
     #[cfg(test)]
     uploads: u64,
 }
 
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-impl GpuMirroredBuffer {
+impl MirroredBuffer {
     pub(crate) fn new(client: &GpuClient, bytes: &[u8]) -> Result<Self, GpuError> {
         let buffer = client.upload(bytes)?;
         let contents = bytes.to_vec();

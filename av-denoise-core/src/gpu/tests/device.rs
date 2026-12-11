@@ -3,8 +3,7 @@ use std::fs;
 use crate::engine::align::StorageAlign;
 use crate::gpu::client::GpuBuffer;
 use crate::gpu::shader_index::COPY_WORDS;
-use crate::gpu::{Device, GpuApi, GpuClient, GpuError, OpenOptions};
-use crate::nlmeans::mirror::GpuMirroredBuffer;
+use crate::gpu::{Device, GpuApi, GpuClient, GpuError, MirroredBuffer, OpenOptions};
 use crate::testing::{test_gpu_client, test_gpu_client_with};
 
 #[test]
@@ -155,7 +154,7 @@ fn gpu_mirrored_buffer_skips_duplicate_uploads_and_updates_on_change() {
     let first_bytes: &[u8] = bytemuck::cast_slice(&first);
     let second_bytes: &[u8] = bytemuck::cast_slice(&second);
 
-    let mut mirror = GpuMirroredBuffer::new(&client, first_bytes).unwrap();
+    let mut mirror = MirroredBuffer::new(&client, first_bytes).unwrap();
     let initial_id = mirror.buffer().id();
     assert_eq!(mirror.uploads(), 1);
 
@@ -182,7 +181,7 @@ fn gpu_mirrored_buffer_refuses_size_change() {
     let four = [0.0f32; 4];
     let three_bytes: &[u8] = bytemuck::cast_slice(&three);
     let four_bytes: &[u8] = bytemuck::cast_slice(&four);
-    let mut mirror = GpuMirroredBuffer::new(&client, three_bytes).unwrap();
+    let mut mirror = MirroredBuffer::new(&client, three_bytes).unwrap();
 
     let _ = mirror.update(&client, four_bytes);
 }

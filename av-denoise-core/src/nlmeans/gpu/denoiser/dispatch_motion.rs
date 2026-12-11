@@ -1,5 +1,5 @@
 use super::GpuNlmDenoiser;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::compensate::run_compensate;
 
@@ -66,12 +66,12 @@ impl GpuNlmDenoiser {
 
         let client = self.client.clone();
 
-        gpu_timed(&client, self, move |front| front.copy_centre_through(center_t))?;
+        timed(&client, self, move |front| front.copy_centre_through(center_t))?;
 
         self.gather_window_fields(center_t)?;
 
         let offsets = self.neighbour_offsets(center_t);
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.warp_neighbours(center_t, &offsets)
         })
     }

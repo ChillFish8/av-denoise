@@ -8,6 +8,8 @@ mod error;
 mod launch;
 #[cfg(feature = "metal")]
 mod metal;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod mirror;
 #[cfg(test)]
 pub(crate) mod parity;
 pub(crate) mod shader_index;
@@ -30,6 +32,8 @@ pub use self::error::GpuError;
 pub(crate) use self::launch::{BoundRange, CopyRegion, Launch, check_channels};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::launch::{BufferRange, WORD_BYTES};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::mirror::MirroredBuffer;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::shaders::KernelEntry;
 #[cfg(all(test, feature = "vulkan"))]

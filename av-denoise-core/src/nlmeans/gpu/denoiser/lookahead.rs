@@ -4,8 +4,8 @@ use super::GpuNlmDenoiser;
 use super::noise::measures_noise;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::engine::gpu_io::{GpuIngestTarget, ingest};
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::io::{IngestTarget, ingest};
+use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pyramid::run_pyramid_build;
 use crate::motion::pass::ring::pass_reach;
@@ -184,7 +184,7 @@ impl GpuNlmDenoiser {
         let frame_len = pixels * channels;
         let offset = slot * frame_len;
         let input = self.lookahead().input.clone();
-        let target = GpuIngestTarget {
+        let target = IngestTarget {
             ring: &input,
             offset,
             pixels,
@@ -210,7 +210,7 @@ impl GpuNlmDenoiser {
         }
 
         let client = self.client.clone();
-        gpu_timed(&client, self, move |front| front.read_lookahead_noise(frame))?;
+        timed(&client, self, move |front| front.read_lookahead_noise(frame))?;
 
         self.lookahead_mut().pushed += 1;
         self.lookahead_mut().read += 1;
@@ -257,7 +257,7 @@ impl GpuNlmDenoiser {
         let input_buf = self.input_buf.clone();
         let client = self.client.clone();
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.copy_frame_into_slot(&input_buf, slot, &source, source_slot)?;
             front.mirror_search_slot(slot)
         })?;

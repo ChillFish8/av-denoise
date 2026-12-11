@@ -9,7 +9,6 @@
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod gpu;
-pub(crate) mod mirror;
 pub(crate) mod params;
 pub(crate) mod prefilter;
 

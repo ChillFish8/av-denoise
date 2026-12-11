@@ -1,8 +1,8 @@
 use super::GpuNlmDenoiser;
 use super::dispatch_motion::MAPPED_REFINE_RADIUS;
 use super::pass::GpuFramePass;
-use crate::engine::gpu_io::copy as copy_words_into;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::io::copy as copy_words_into;
+use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
 use crate::motion::gpu::block_match::{GpuMatchTargets, run_seeded_refine};
 use crate::motion::gpu::luma_ring::GpuRingRole;
@@ -119,7 +119,7 @@ impl GpuNlmDenoiser {
     fn run_pass_centre(&mut self, centre: u64) -> Result<(), anyhow::Error> {
         let client = self.client.clone();
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             let pass = front
                 .frame_pass
                 .as_mut()
@@ -192,7 +192,7 @@ impl GpuNlmDenoiser {
 
             let confidence = ring.confidence_slot(centre_frame);
             let client = self.client.clone();
-            let vectors = gpu_timed(&client, self, move |front| {
+            let vectors = timed(&client, self, move |front| {
                 front.refine_mapped_fields(centre_slot, &mapped)
             })?;
 

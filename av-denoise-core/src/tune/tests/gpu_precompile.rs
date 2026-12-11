@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::engine::gpu_timing::{GpuDeviceTimed, GpuDeviceTimer, gpu_timed};
+use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::gpu::shader_index::{COLLAB_FMA_F16_PROBE, ZERO_WORDS};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, OpenOptions};
 use crate::nlmeans::gpu::zero::zero_words;
@@ -241,18 +241,18 @@ fn zero_ceiling_skips_non_baseline_candidates() {
 }
 
 struct TimedHarness {
-    timer: GpuDeviceTimer,
+    timer: DeviceTimer,
 }
 
-impl GpuDeviceTimed for TimedHarness {
-    fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer {
+impl DeviceTimed for TimedHarness {
+    fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.timer
     }
 }
 
 #[test]
-fn gpu_device_timer_samples_every_nth_frame_and_respects_ledger_and_timestamps() {
-    let mut timer = GpuDeviceTimer::default();
+fn device_timer_samples_every_nth_frame_and_respects_ledger_and_timestamps() {
+    let mut timer = DeviceTimer::default();
     timer.set_every(3);
 
     let mut sampled = Vec::new();
@@ -295,7 +295,7 @@ fn gpu_device_timer_samples_every_nth_frame_and_respects_ledger_and_timestamps()
 fn gpu_timed_measures_work_and_prevents_nested_profile() {
     let client = test_gpu_client();
     let mut harness = TimedHarness {
-        timer: GpuDeviceTimer::for_client(&client),
+        timer: DeviceTimer::for_client(&client),
     };
     harness.timer.set_every(1);
     harness.timer.begin_frame();
@@ -303,11 +303,11 @@ fn gpu_timed_measures_work_and_prevents_nested_profile() {
     let buf = client.upload(&[42_u32; 4096]).expect("upload");
     let mut inner_ran = false;
 
-    let outer_result = gpu_timed(&client, &mut harness, |inner| {
+    let outer_result = timed(&client, &mut harness, |inner| {
         zero_words(&client, buf.whole()).expect("outer zero");
 
-        // Nested gpu_timed on the same thread must run untimed without NestedProfile error.
-        gpu_timed(&client, inner, |_| {
+        // Nested timed on the same thread must run untimed without NestedProfile error.
+        timed(&client, inner, |_| {
             inner_ran = true;
             zero_words(&client, buf.whole()).expect("inner zero");
         });

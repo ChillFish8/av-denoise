@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use crate::engine::gpu_timing::GpuDeviceTimer;
+use crate::engine::timing::DeviceTimer;
 use crate::tune::{GpuTuneLedger, TunePhase};
 
 #[test]
 fn one_frame_in_every_n_is_sampled() {
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
     timer.set_every(4);
 
     let mut sampled = Vec::new();
@@ -21,7 +21,7 @@ fn one_frame_in_every_n_is_sampled() {
 
 #[test]
 fn a_timer_left_at_zero_samples_nothing() {
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
 
     timer.begin_frame();
 
@@ -30,7 +30,7 @@ fn a_timer_left_at_zero_samples_nothing() {
 
 #[test]
 fn every_span_of_a_sampled_frame_adds_up() {
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
     timer.set_every(1);
 
     let first_length = Duration::from_millis(3);
@@ -51,7 +51,7 @@ fn every_span_of_a_sampled_frame_adds_up() {
 
 #[test]
 fn a_device_without_timestamps_samples_nothing() {
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
     timer.set_every(1);
     timer.set_has_timestamps(false);
 
@@ -67,7 +67,7 @@ fn a_device_without_timestamps_samples_nothing() {
 
 #[test]
 fn stopping_sampling_lasts_until_the_next_frame() {
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
     timer.set_every(1);
 
     timer.begin_frame();
@@ -84,7 +84,7 @@ fn stopping_sampling_lasts_until_the_next_frame() {
 #[test]
 fn a_ledger_out_of_idle_stops_sampling_within_a_frame() {
     let ledger = GpuTuneLedger::new(false);
-    let mut timer = GpuDeviceTimer::default();
+    let mut timer = DeviceTimer::default();
     timer.set_every(1);
     timer.set_ledger(Some(ledger.clone()));
 

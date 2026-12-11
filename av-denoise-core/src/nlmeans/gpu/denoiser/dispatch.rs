@@ -1,5 +1,5 @@
 use super::GpuNlmDenoiser;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, WORD_BYTES};
 use crate::motion::{confidence_byte_offset, neighbour_idx_for_k};
 use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
@@ -392,7 +392,7 @@ impl GpuNlmDenoiser {
             return self.run_separable_kernels(output_slot);
         }
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.run_windowed_kernels(output_slot)
         })
     }
@@ -422,7 +422,7 @@ impl GpuNlmDenoiser {
         let client = self.client.clone();
         let offsets = self.separable_offsets();
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.zero_accumulators()?;
             front.dispatch_separable_offsets(center_t, &offsets)?;
             front.run_finish_slot(center_t, output_slot)

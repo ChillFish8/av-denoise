@@ -1,6 +1,6 @@
 use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::motion::gpu::compose::run_compose_models;
 use crate::motion::gpu::pass::PassRingBuffers;
 use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
@@ -11,7 +11,6 @@ use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::{FINE, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
 use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
-use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::noise::gpu::state::resolve_gpu_cube_threads;
 
 /// Centre slots the pass ring keeps beyond the frames a centre waits for its grouping.
@@ -178,10 +177,10 @@ pub(super) struct GpuOwnPass {
     /// Each neighbour's block confidence, absent on a front with no neighbours.
     confidence: Option<GpuBuffer>,
     /// Where each neighbour's lag sits in the pass ring, absent on a front with no neighbours.
-    lag_table: Option<GpuMirroredBuffer>,
+    lag_table: Option<MirroredBuffer>,
     cameras: GpuPassCameras,
     /// Where the lag a noise reading follows sits in the pass ring.
-    reading_table: GpuMirroredBuffer,
+    reading_table: MirroredBuffer,
     /// The block confidence of the lag a noise reading follows, which the reading never reads.
     reading_confidence: GpuBuffer,
     /// The pair stats copied out for the active reading pair.
@@ -296,7 +295,7 @@ impl GpuFramePass {
             Some(count) => {
                 let table = vec![0u32; (count * GATHER_WORDS) as usize];
                 let table_bytes = bytemuck::cast_slice(&table);
-                let mirrored = GpuMirroredBuffer::new(client, table_bytes)?;
+                let mirrored = MirroredBuffer::new(client, table_bytes)?;
                 Some(mirrored)
             },
             None => None,
@@ -306,7 +305,7 @@ impl GpuFramePass {
 
         let reading_entry = [0u32; GATHER_WORDS as usize];
         let reading_entry_bytes = bytemuck::cast_slice(&reading_entry);
-        let reading_table = GpuMirroredBuffer::new(client, reading_entry_bytes)?;
+        let reading_table = MirroredBuffer::new(client, reading_entry_bytes)?;
         let reading_confidence_bytes = self.grid.confidence_bytes_per_neighbour();
         let reading_confidence = client.alloc(reading_confidence_bytes)?;
         let reading_pair_stats = client.alloc(PAIR_STATS_WORDS * WORD_BYTES)?;
@@ -342,7 +341,7 @@ impl GpuFramePass {
             .expect("only a front with neighbours gathers their confidence")
     }
 
-    fn lag_table(&self) -> &GpuMirroredBuffer {
+    fn lag_table(&self) -> &MirroredBuffer {
         self.own()
             .lag_table
             .as_ref()

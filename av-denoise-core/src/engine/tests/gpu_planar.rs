@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use crate::engine::gpu_passthrough::GpuPassthroughRing;
 use crate::engine::gpu_planar::{GpuPlanarEngine, GpuPlaneSource};
+use crate::engine::passthrough::PassthroughRing;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -336,7 +336,7 @@ fn rust_gpu_passthrough_ring_stores_loads_and_wraps_word_for_word() {
     let client = test_gpu_client();
     let pixels = u64::from(7u32 * 5u32);
     let bytes = SampleFormat::U8.plane_bytes(pixels);
-    let ring = GpuPassthroughRing::new(&client, 3, 2, bytes).expect("create passthrough ring");
+    let ring = PassthroughRing::new(&client, 3, 2, bytes).expect("create passthrough ring");
 
     let tagged = |frame: u32, plane: u32| -> Vec<u8> {
         (0..bytes as usize)

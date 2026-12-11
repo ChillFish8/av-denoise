@@ -28,7 +28,7 @@ impl StorageAlign {
         Self(bytes.max(1))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
+    #[cfg(test)]
     pub(crate) fn bytes(self) -> u64 {
         self.0
     }

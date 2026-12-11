@@ -1,7 +1,7 @@
 use super::GpuNlmDenoiser;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 #[cfg(test)]
-use crate::nlmeans::mirror::GpuMirroredBuffer;
+use crate::gpu::MirroredBuffer;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::nlmeans::params::ChannelMode;
 
 /// Buffers and geometry a collaborative stage needs to read the ring.
@@ -90,7 +90,7 @@ impl GpuNlmDenoiser {
     }
 
     #[cfg(test)]
-    pub(crate) fn neighbour_slots_for_test(&self) -> Option<&GpuMirroredBuffer> {
+    pub(crate) fn neighbour_slots_for_test(&self) -> Option<&MirroredBuffer> {
         self.neighbour_slots.as_ref()
     }
 

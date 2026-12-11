@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use super::denoiser::{CompletedRegion, GpuNl4dDenoiser, gpu_buffer_sizes};
 use crate::collab::PATCH_SIZE;
-use crate::engine::gpu_io::{GpuEgressSource, egress};
+use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -212,7 +212,7 @@ impl GpuNl4d {
     fn write_out(&self, frame: &GpuBuffer, planes: &[GpuBuffer]) -> Result<(), anyhow::Error> {
         let channels = self.geometry.channels;
         let pixels = self.geometry.pixels() as u32;
-        let source = GpuEgressSource {
+        let source = EgressSource {
             frame,
             pixels,
             channels: channels.count(),

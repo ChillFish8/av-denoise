@@ -48,7 +48,7 @@ pub mod collab_gpu {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod gpu_io {
-    pub use crate::engine::gpu_io::*;
+    pub use crate::engine::io::*;
     pub use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, OpenOptions, WORD_BYTES};
 }
 
@@ -409,7 +409,7 @@ pub mod tune_sites {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::engine::SampleFormat;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::engine::gpu_io::{GpuEgressSource, egress as gpu_egress};
+use crate::engine::io::{EgressSource, egress as gpu_egress};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -588,7 +588,7 @@ fn read_gpu_frame(
         buffers.push(buffer);
     }
 
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame,
         pixels,
         channels: channels.count(),

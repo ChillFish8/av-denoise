@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use super::GpuNlmDenoiser;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
 use crate::nlmeans::gpu::cast::cast_slot_f16;
 use crate::nlmeans::prefilter::PrefilterMode;
@@ -93,11 +93,11 @@ impl GpuNlmDenoiser {
         let next_slot = self.ring_head % total_frames;
         let client = self.client.clone();
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.copy_last_frame(last_slot, next_slot)
         })?;
 
-        gpu_timed(&client, self, move |front| {
+        timed(&client, self, move |front| {
             front.refresh_duplicated_slot(next_slot)
         })?;
 

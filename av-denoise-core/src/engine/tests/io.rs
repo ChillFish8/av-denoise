@@ -1,5 +1,5 @@
 use crate::engine::SampleFormat;
-use crate::engine::gpu_io::{self, GpuEgressSource, GpuIngestTarget};
+use crate::engine::io::{self, EgressSource, IngestTarget};
 use crate::gpu::parity::{
     METAL_CODE_TOLERANCE,
     METAL_F32_TOLERANCE,
@@ -138,7 +138,7 @@ fn copy_words_matches_the_host_oracle() {
 
         let gpu_source = gpu.upload(&source_words).unwrap();
         let gpu_target = gpu.upload(&target_words).unwrap();
-        gpu_io::copy(&gpu, &gpu_source, &gpu_target, words).unwrap();
+        io::copy(&gpu, &gpu_source, &gpu_target, words).unwrap();
         let got = gpu.read::<u32>(&gpu_target).unwrap();
 
         let case = format!("copy words {width}x{height}");
@@ -152,7 +152,7 @@ fn ingest_rejects_three_channels() {
     let plane = gpu.alloc(64).unwrap();
     let ring = gpu.alloc(64 * 3).unwrap();
     let placeholder = gpu.alloc(4).unwrap();
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &ring,
         offset: 0,
         pixels: 16,
@@ -161,7 +161,7 @@ fn ingest_rejects_three_channels() {
     };
 
     let planes = [plane.clone(), plane.clone(), plane];
-    let result = gpu_io::ingest(&gpu, &planes, SampleFormat::F32, &placeholder, target);
+    let result = io::ingest(&gpu, &planes, SampleFormat::F32, &placeholder, target);
 
     assert!(matches!(
         result,
@@ -177,14 +177,14 @@ fn egress_rejects_zero_channels() {
     let gpu = test_gpu_client();
     let frame = gpu.alloc(64).unwrap();
     let placeholder = gpu.alloc(4).unwrap();
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame: &frame,
         pixels: 16,
         channels: 0,
         bias: 0.0,
     };
 
-    let result = gpu_io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
+    let result = io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
 
     assert!(matches!(
         result,
@@ -200,7 +200,7 @@ fn ingest_of_an_empty_frame_still_rejects_three_channels() {
     let gpu = test_gpu_client();
     let ring = gpu.alloc(64).unwrap();
     let placeholder = gpu.alloc(4).unwrap();
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &ring,
         offset: 0,
         pixels: 0,
@@ -209,7 +209,7 @@ fn ingest_of_an_empty_frame_still_rejects_three_channels() {
     };
 
     let format = SampleFormat::U16 { depth: 10 };
-    let result = gpu_io::ingest(&gpu, &[], format, &placeholder, target);
+    let result = io::ingest(&gpu, &[], format, &placeholder, target);
 
     assert!(matches!(
         result,
@@ -225,14 +225,14 @@ fn egress_of_an_empty_frame_still_rejects_three_channels() {
     let gpu = test_gpu_client();
     let frame = gpu.alloc(64).unwrap();
     let placeholder = gpu.alloc(4).unwrap();
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame: &frame,
         pixels: 0,
         channels: 3,
         bias: 0.0,
     };
 
-    let result = gpu_io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
+    let result = io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
 
     assert!(matches!(
         result,
@@ -248,22 +248,22 @@ fn empty_frames_with_valid_channels_are_ok() {
     let gpu = test_gpu_client();
     let buffer = gpu.alloc(64).unwrap();
     let placeholder = gpu.alloc(4).unwrap();
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &buffer,
         offset: 0,
         pixels: 0,
         channels: 2,
         bias: 0.0,
     };
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame: &buffer,
         pixels: 0,
         channels: 2,
         bias: 0.0,
     };
 
-    let ingested = gpu_io::ingest(&gpu, &[], SampleFormat::U8, &placeholder, target);
-    let egressed = gpu_io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
+    let ingested = io::ingest(&gpu, &[], SampleFormat::U8, &placeholder, target);
+    let egressed = io::egress(&gpu, source, &[], SampleFormat::U8, &placeholder);
 
     assert!(ingested.is_ok(), "{ingested:?}");
     assert!(egressed.is_ok(), "{egressed:?}");
@@ -331,7 +331,7 @@ fn run_ingest_on_rust_gpu(
     let ring_values = vec![-1.0f32; frame_len * 2];
     let ring = client.upload(&ring_values).unwrap();
     let placeholder = client.alloc(4).unwrap();
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &ring,
         offset: frame_len as u32,
         pixels: pixels as u32,
@@ -339,7 +339,7 @@ fn run_ingest_on_rust_gpu(
         bias: 0.0,
     };
 
-    gpu_io::ingest(client, &planes, format, &placeholder, target).unwrap();
+    io::ingest(client, &planes, format, &placeholder, target).unwrap();
 
     let ring_values = client.read::<f32>(&ring).unwrap();
     let actual = ring_values[frame_len..].to_vec();
@@ -468,7 +468,7 @@ fn run_f32_ingest_on_rust_gpu(
     let ring_values = vec![-1.0f32; pixels * 2];
     let ring = client.upload(&ring_values).unwrap();
     let placeholder = client.alloc(4).unwrap();
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &ring,
         offset: 0,
         pixels: pixels as u32,
@@ -476,7 +476,7 @@ fn run_f32_ingest_on_rust_gpu(
         bias,
     };
 
-    gpu_io::ingest(client, &planes, SampleFormat::F32, &placeholder, target).unwrap();
+    io::ingest(client, &planes, SampleFormat::F32, &placeholder, target).unwrap();
 
     client.read::<f32>(&ring).unwrap()
 }
@@ -494,14 +494,14 @@ fn run_egress_on_rust_gpu(
     let sentinel = vec![0xAAu8; plane_bytes];
     let outputs: Vec<GpuBuffer> = (0..channels).map(|_| client.upload(&sentinel).unwrap()).collect();
     let placeholder = client.alloc(4).unwrap();
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame: &frame_buffer,
         pixels: pixels as u32,
         channels,
         bias: 0.0,
     };
 
-    gpu_io::egress(client, source, &outputs, format, &placeholder).unwrap();
+    io::egress(client, source, &outputs, format, &placeholder).unwrap();
 
     let length = pixels * bytes_per_sample(format);
     outputs
@@ -647,14 +647,14 @@ fn run_f32_egress_on_rust_gpu(
         .map(|_| client.alloc(pixels as u64 * 4).unwrap())
         .collect();
     let placeholder = client.alloc(4).unwrap();
-    let source = GpuEgressSource {
+    let source = EgressSource {
         frame: &frame_buffer,
         pixels: pixels as u32,
         channels,
         bias,
     };
 
-    gpu_io::egress(client, source, &outputs, SampleFormat::F32, &placeholder).unwrap();
+    io::egress(client, source, &outputs, SampleFormat::F32, &placeholder).unwrap();
 
     outputs
         .iter()

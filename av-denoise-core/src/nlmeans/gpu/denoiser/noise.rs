@@ -4,7 +4,7 @@ use super::lookahead::lookahead_frames;
 use crate::collab::constants::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
-use crate::engine::gpu_timing::{GpuDeviceTimed, GpuDeviceTimer};
+use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::gpu::{GpuBuffer, GpuError};
 use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
@@ -74,8 +74,8 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
     }
 }
 
-impl GpuDeviceTimed for GpuNlmDenoiser {
-    fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer {
+impl DeviceTimed for GpuNlmDenoiser {
+    fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.device_timer
     }
 }

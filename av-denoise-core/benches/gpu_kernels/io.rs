@@ -1,12 +1,5 @@
 use av_denoise_core::SampleFormat;
-use av_denoise_core::bench_api::gpu_io::{
-    self,
-    GpuBuffer,
-    GpuClient,
-    GpuEgressSource,
-    GpuError,
-    GpuIngestTarget,
-};
+use av_denoise_core::bench_api::gpu_io::{self, EgressSource, GpuBuffer, GpuClient, GpuError, IngestTarget};
 
 use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
@@ -55,7 +48,7 @@ fn ingest_launch(
     let placeholder = gpu.alloc(4)?;
 
     let launch = move |gpu: &GpuClient| {
-        let target = GpuIngestTarget {
+        let target = IngestTarget {
             ring: &ring,
             offset: 0,
             pixels,
@@ -85,7 +78,7 @@ fn egress_launch(
     let placeholder = gpu.alloc(4)?;
 
     let launch = move |gpu: &GpuClient| {
-        let source = GpuEgressSource {
+        let source = EgressSource {
             frame: &frame,
             pixels,
             channels,

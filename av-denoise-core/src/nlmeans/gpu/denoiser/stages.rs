@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use super::GpuNlmDenoiser;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::timing::timed;
 use crate::motion::gpu::pyramid::run_pyramid_build;
 use crate::nlmeans::gpu::bilateral::run_bilateral;
 use crate::nlmeans::prefilter::PrefilterMode;
@@ -17,7 +17,7 @@ impl GpuNlmDenoiser {
         self.slot_pass_frames[slot] = self.ring_pass_frame(frame);
         self.seed_noise_estimate_if_first_frame()?;
 
-        gpu_timed(&client, self, move |front| front.run_reference_stages(slot))?;
+        timed(&client, self, move |front| front.run_reference_stages(slot))?;
 
         self.advance_ring();
         self.prime_leading_edge_if_first()

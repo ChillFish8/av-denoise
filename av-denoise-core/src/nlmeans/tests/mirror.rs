@@ -1,7 +1,6 @@
 use super::helpers::{correlated_noisy_frame, interleave_planes, make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
-use crate::gpu::{GpuBuffer, GpuClient};
-use crate::nlmeans::mirror::GpuMirroredBuffer;
+use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -9,7 +8,7 @@ use crate::noise::{DerivedValues, build_spatial_offset_lut};
 
 const SIZE: u32 = 64;
 
-fn read_floats(client: &GpuClient, mirror: &GpuMirroredBuffer) -> Vec<f32> {
+fn read_floats(client: &GpuClient, mirror: &MirroredBuffer) -> Vec<f32> {
     client.read(mirror.buffer()).expect("the mirror reads back")
 }
 
@@ -18,7 +17,7 @@ fn an_unchanged_update_uploads_nothing() {
     let client = make_client();
     let values = [0.5f32, 0.25, 0.125];
     let bytes = bytemuck::cast_slice(&values);
-    let mut mirror = GpuMirroredBuffer::new(&client, bytes).expect("build mirror");
+    let mut mirror = MirroredBuffer::new(&client, bytes).expect("build mirror");
 
     mirror.update(&client, bytes).expect("update mirror");
 
@@ -34,7 +33,7 @@ fn a_changed_update_reaches_the_buffer() {
     let second = [1.0f32, 2.0, 3.0];
     let first_bytes = bytemuck::cast_slice(&first);
     let second_bytes = bytemuck::cast_slice(&second);
-    let mut mirror = GpuMirroredBuffer::new(&client, first_bytes).expect("build mirror");
+    let mut mirror = MirroredBuffer::new(&client, first_bytes).expect("build mirror");
 
     mirror.update(&client, second_bytes).expect("update mirror");
 
@@ -51,7 +50,7 @@ fn a_resized_update_is_refused() {
     let four = [0.0f32; 4];
     let three_bytes = bytemuck::cast_slice(&three);
     let four_bytes = bytemuck::cast_slice(&four);
-    let mut mirror = GpuMirroredBuffer::new(&client, three_bytes).expect("build mirror");
+    let mut mirror = MirroredBuffer::new(&client, three_bytes).expect("build mirror");
 
     let _ = mirror.update(&client, four_bytes);
 }

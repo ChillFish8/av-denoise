@@ -4,7 +4,7 @@ use super::{AccumClear, GpuNl4dDenoiser, accumulator_lens};
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::gpu::aggregate::CollabAccumulators;
 use crate::collab::grid_frames;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
 use crate::nl4d::gpu::grain_export::GpuLastFields;
 use crate::nl4d::nl4d_pool_ratio;
@@ -134,7 +134,7 @@ impl GpuNl4dDenoiser {
             grain_matching: grain_on,
         };
 
-        gpu_timed(&client, self, move |denoiser| {
+        timed(&client, self, move |denoiser| {
             denoiser.scatter_pass(view, cleared_slots, pass)
         })
     }

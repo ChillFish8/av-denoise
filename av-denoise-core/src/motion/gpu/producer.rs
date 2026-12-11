@@ -5,7 +5,7 @@ use super::producer_kernels::{high_pass_into, run_block_means, run_model_identit
 use super::pyramid::{PyramidSlot, run_pyramid_downscale};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::engine::gpu_io::{GpuIngestTarget, ingest};
+use crate::engine::io::{IngestTarget, ingest};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::global::{PYRAMID_SLOTS, ProducerRun, acquisition_ctx, refit_ctx};
 use crate::motion::pyramid::pyramid_pixels_per_frame;
@@ -170,7 +170,7 @@ impl GpuPairModelProducer {
     fn build_pyramid(&self, client: &GpuClient, luma: &GpuBuffer, slot: u32) -> Result<(), GpuError> {
         let pixels = self.width * self.height;
         let bias = ChannelMode::Luma.float_bias();
-        let target = GpuIngestTarget {
+        let target = IngestTarget {
             ring: &self.luma,
             offset: 0,
             pixels,

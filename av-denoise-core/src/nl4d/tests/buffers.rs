@@ -11,11 +11,10 @@ use super::helpers::{
 };
 use crate::bench_api::HostIo;
 use crate::collab::constants::{dct_noise_profile, weight_scale};
-use crate::gpu::{GpuBuffer, GpuClient};
+use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::gpu::denoiser::GpuNlmDenoiser;
-use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::nlmeans::{ChannelMode, HqParams};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -109,7 +108,7 @@ fn derived_from_chains(front: &GpuNlmDenoiser, snapshot: &NoiseSnapshot) -> Deri
     coefficients.derive_host(&replaced, channels, consumer)
 }
 
-fn read_words<T: Pod>(client: &GpuClient, mirror: &GpuMirroredBuffer) -> Vec<T> {
+fn read_words<T: Pod>(client: &GpuClient, mirror: &MirroredBuffer) -> Vec<T> {
     read_buffer(client, mirror.buffer())
 }
 

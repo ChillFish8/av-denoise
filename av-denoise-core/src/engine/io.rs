@@ -3,7 +3,7 @@ use crate::gpu::shader_index::{COPY_WORDS, EGRESS_F32, EGRESS_WORDS, INGEST_F32,
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// Where an ingest writes, as a slot of an interleaved ring.
-pub struct GpuIngestTarget<'a> {
+pub struct IngestTarget<'a> {
     pub ring: &'a GpuBuffer,
     pub offset: u32,
     pub pixels: u32,
@@ -13,7 +13,7 @@ pub struct GpuIngestTarget<'a> {
 }
 
 /// A finished interleaved f32 frame to write out.
-pub struct GpuEgressSource<'a> {
+pub struct EgressSource<'a> {
     pub frame: &'a GpuBuffer,
     pub pixels: u32,
     pub channels: u32,
@@ -44,7 +44,7 @@ pub fn ingest(
     planes: &[GpuBuffer],
     format: SampleFormat,
     placeholder: &GpuBuffer,
-    target: GpuIngestTarget<'_>,
+    target: IngestTarget<'_>,
 ) -> Result<(), GpuError> {
     let kernel = match format {
         SampleFormat::F32 => &INGEST_F32,
@@ -103,7 +103,7 @@ pub fn ingest(
 /// The caller has validated `planes` against the engine's geometry. An empty frame queues nothing.
 pub fn egress(
     client: &GpuClient,
-    source: GpuEgressSource<'_>,
+    source: EgressSource<'_>,
     planes: &[GpuBuffer],
     format: SampleFormat,
     placeholder: &GpuBuffer,

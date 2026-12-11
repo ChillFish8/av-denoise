@@ -1,6 +1,6 @@
 use crate::engine::SampleFormat;
 pub(super) use crate::engine::align::StorageAlign;
-use crate::engine::gpu_io::{GpuIngestTarget, ingest};
+use crate::engine::io::{IngestTarget, ingest};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nlmeans::ChannelMode;
 #[cfg(feature = "vulkan")]
@@ -269,7 +269,7 @@ pub(crate) fn normalise_with_ingest(client: &GpuClient, codes: &[u8], width: u32
     let scratch = client
         .alloc(u64::from(pixels) * WORD_BYTES)
         .expect("alloc scratch");
-    let target = GpuIngestTarget {
+    let target = IngestTarget {
         ring: &scratch,
         offset: 0,
         pixels,

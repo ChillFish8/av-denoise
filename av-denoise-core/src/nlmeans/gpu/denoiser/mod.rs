@@ -23,14 +23,13 @@ use self::pass_gather::GpuPassFields;
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, gpu_front_buffer_sizes};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::engine::gpu_io::{GpuIngestTarget, ingest};
-use crate::engine::gpu_timing::GpuDeviceTimer;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::engine::io::{IngestTarget, ingest};
+use crate::engine::timing::DeviceTimer;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::gpu::luma_ring::GpuRingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
 use crate::nlmeans::prefilter::PrefilterMode;
 use crate::noise::DerivedValues;
@@ -97,7 +96,7 @@ pub struct GpuNlmDenoiser {
     pub(super) kernels: GpuKernelSelector,
 
     /// The physical ring slot of each neighbour of the last pass, in motion-field order.
-    pub(super) neighbour_slots: Option<GpuMirroredBuffer>,
+    pub(super) neighbour_slots: Option<MirroredBuffer>,
 
     /// The noise state, which measures the noise automatically or holds fixed values.
     pub(in crate::nlmeans) noise: GpuNoiseState,
@@ -122,7 +121,7 @@ pub struct GpuNlmDenoiser {
     pub(super) scene: Option<GpuSceneReading>,
 
     /// Samples the device time of this denoiser's frames.
-    pub(crate) device_timer: GpuDeviceTimer,
+    pub(crate) device_timer: DeviceTimer,
 
     /// Whether the stream's edges run off-centre passes instead of copied padding.
     pub(super) shifted_edges: bool,
@@ -186,7 +185,7 @@ impl GpuNlmDenoiser {
         let neighbour_slots = if params.temporal_radius > 0 {
             let initial_slots = vec![0u32; 2 * params.temporal_radius as usize];
             let initial_slot_bytes = bytemuck::cast_slice(&initial_slots);
-            let table = GpuMirroredBuffer::new(client, initial_slot_bytes)?;
+            let table = MirroredBuffer::new(client, initial_slot_bytes)?;
             Some(table)
         } else {
             None
@@ -250,7 +249,7 @@ impl GpuNlmDenoiser {
             None
         };
 
-        let mut device_timer = GpuDeviceTimer::for_client(client);
+        let mut device_timer = DeviceTimer::for_client(client);
         let ledger = kernels.ledger().cloned();
         device_timer.set_ledger(ledger);
 
@@ -372,7 +371,7 @@ impl GpuNlmDenoiser {
         let channels = self.params.channels.count();
         let frame_len = pixels * channels;
         let offset = slot as u32 * frame_len;
-        let target = GpuIngestTarget {
+        let target = IngestTarget {
             ring: &self.input_buf,
             offset,
             pixels,

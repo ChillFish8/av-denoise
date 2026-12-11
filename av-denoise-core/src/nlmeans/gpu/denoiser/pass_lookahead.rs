@@ -2,8 +2,8 @@ use anyhow::Context;
 
 use super::GpuNlmDenoiser;
 use super::dispatch_motion::MAPPED_REFINE_RADIUS;
-use crate::engine::gpu_io::copy as copy_words_into;
-use crate::engine::gpu_timing::gpu_timed;
+use crate::engine::io::copy as copy_words_into;
+use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
 use crate::motion::MotionCtx;
 use crate::motion::gpu::block_match::{GpuMatchTargets, run_seeded_refine};
@@ -28,7 +28,7 @@ impl GpuNlmDenoiser {
     pub(super) fn push_onto_pass_lookahead(&mut self, frame: u32) -> Result<(), anyhow::Error> {
         if self.lookahead().has_pyramid() {
             let client = self.client.clone();
-            gpu_timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
+            timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
         }
         self.lookahead_mut().pushed += 1;
 
@@ -76,7 +76,7 @@ impl GpuNlmDenoiser {
 
             let neighbour = reading_neighbour(frame, pushed);
             let client = self.client.clone();
-            gpu_timed(&client, self, move |front| {
+            timed(&client, self, move |front| {
                 front.read_pass_frame(frame, neighbour)
             })?;
             self.lookahead_mut().read += 1;

@@ -17,10 +17,9 @@ use super::map::{coefficient_words, frame_sigma};
 use super::state::SceneShape;
 use super::window::{CellHistory, CutHistory, window_samples};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::noise::NOISE_WINDOW_RADIUS;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::colour_blocks::GpuColourSource;
@@ -125,13 +124,13 @@ pub(crate) struct GpuSceneReading {
     cuts: CutHistory,
     history_frames: usize,
     colour: Option<GpuColourSource>,
-    coefficients: Option<GpuMirroredBuffer>,
+    coefficients: Option<MirroredBuffer>,
     /// The map of the last fitted centre, one level per cell in 8-bit codes.
     map: GpuBuffer,
     /// Whether each fit predicts a map, which only a consumer of the map needs.
     writes_map: bool,
     /// The last frame sigma, normalised, in one device word.
-    sigma: GpuMirroredBuffer,
+    sigma: MirroredBuffer,
     trace: Option<GpuSceneTrace>,
     /// The fit of the next centre, started on a worker after the last fold.
     prefetched: Option<PrefetchedFit>,
@@ -175,7 +174,7 @@ impl GpuSceneReading {
         let map = gpu_nan_cell_map(client, shape.width, shape.height)?;
         let sigma_words = [0.0_f32];
         let sigma_bytes = bytemuck::cast_slice(&sigma_words);
-        let sigma = GpuMirroredBuffer::new(client, sigma_bytes)?;
+        let sigma = MirroredBuffer::new(client, sigma_bytes)?;
 
         Ok(Self {
             shape,
@@ -566,7 +565,7 @@ impl GpuSceneReading {
         let bytes = bytemuck::cast_slice(&words);
         match self.coefficients.as_mut() {
             Some(coefficients) => coefficients.update(client, bytes)?,
-            None => self.coefficients = Some(GpuMirroredBuffer::new(client, bytes)?),
+            None => self.coefficients = Some(MirroredBuffer::new(client, bytes)?),
         }
 
         let coefficients = self

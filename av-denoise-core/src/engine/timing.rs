@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(test)]
 use super::EngineTiming;
 use crate::gpu::{GpuClient, GpuError};
 use crate::tune::{GpuTuneLedger, TunePhase};
@@ -37,7 +38,7 @@ impl Drop for ProfileGuard {
 /// timestamp queries samples nothing and never substitutes host wall-clock time. Nothing is
 /// sampled while an attached tuning ledger is out of its idle phase or while an outer profile
 /// span is already active on this thread.
-pub(crate) struct GpuDeviceTimer {
+pub(crate) struct DeviceTimer {
     /// One frame in this many is sampled. Zero samples none.
     every: u32,
     /// Whether the device supports GPU timestamp queries.
@@ -51,7 +52,7 @@ pub(crate) struct GpuDeviceTimer {
     sampled_frames: u64,
 }
 
-impl Default for GpuDeviceTimer {
+impl Default for DeviceTimer {
     fn default() -> Self {
         Self {
             every: 0,
@@ -66,11 +67,7 @@ impl Default for GpuDeviceTimer {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by rust-gpu engine passes and tests")
-)]
-impl GpuDeviceTimer {
+impl DeviceTimer {
     /// Creates a timer configured with `client`'s timestamp query support.
     pub(crate) fn for_client(client: &GpuClient) -> Self {
         let has_timestamps = client.has_timestamps();
@@ -144,6 +141,7 @@ impl GpuDeviceTimer {
         (self.total, self.sampled_frames)
     }
 
+    #[cfg(test)]
     pub(crate) fn timing(&self) -> EngineTiming {
         EngineTiming {
             device_time: self.total,
@@ -152,25 +150,25 @@ impl GpuDeviceTimer {
     }
 }
 
-/// Code that keeps a [GpuDeviceTimer] for the frames it runs.
-pub(crate) trait GpuDeviceTimed {
-    fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer;
+/// Code that keeps a [DeviceTimer] for the frames it runs.
+pub(crate) trait DeviceTimed {
+    fn device_timer(&mut self) -> &mut DeviceTimer;
 }
 
 /// Runs `work` on `target`, inside a GPU timestamp span when the current frame is sampled.
 ///
 /// Returns untimed when the device lacks timestamp queries, when a profile span is already active
 /// on this thread, or when starting the timestamp span fails.
-pub(crate) fn gpu_timed<T, O>(client: &GpuClient, target: &mut T, work: impl FnOnce(&mut T) -> O) -> O
+pub(crate) fn timed<T, O>(client: &GpuClient, target: &mut T, work: impl FnOnce(&mut T) -> O) -> O
 where
-    T: GpuDeviceTimed,
+    T: DeviceTimed,
 {
     if !client.has_timestamps() {
-        target.gpu_device_timer().set_has_timestamps(false);
+        target.device_timer().set_has_timestamps(false);
         return work(target);
     }
 
-    let sampling = target.gpu_device_timer().is_sampling();
+    let sampling = target.device_timer().is_sampling();
     if !sampling {
         return work(target);
     }
@@ -194,8 +192,8 @@ where
     }
 
     match profiled {
-        Ok(((), duration)) => target.gpu_device_timer().record(duration),
-        Err(GpuError::TimestampsUnsupported) => target.gpu_device_timer().set_has_timestamps(false),
+        Ok(((), duration)) => target.device_timer().record(duration),
+        Err(GpuError::TimestampsUnsupported) => target.device_timer().set_has_timestamps(false),
         Err(GpuError::NestedProfile) => {},
         Err(error) => {
             tracing::warn!(%error, "timing a GPU frame segment failed");

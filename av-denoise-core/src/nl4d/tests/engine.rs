@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 
 use super::helpers::{make_client, noisy_frames, upload_gpu_planes};
 use crate::bench_api::HostIo;
-use crate::engine::gpu_io::{GpuIngestTarget, ingest};
+use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::{EdgePadding, PassGeometry, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
@@ -583,7 +583,7 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
         .iter()
         .map(|u8_buf| {
             let out = client.alloc(u64::from(pixels) * WORD_BYTES).expect("alloc f32");
-            let target = GpuIngestTarget {
+            let target = IngestTarget {
                 ring: &out,
                 offset: 0,
                 pixels,

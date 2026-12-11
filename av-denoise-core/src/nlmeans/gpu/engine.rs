@@ -5,7 +5,7 @@ use super::denoiser::{
     gpu_front_buffer_sizes,
     lookahead_depth_for,
 };
-use crate::engine::gpu_io::{GpuEgressSource, egress};
+use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -171,7 +171,7 @@ impl GpuNlmeans {
 
         let channels = self.geometry.channels;
         let pixels = self.geometry.pixels() as u32;
-        let source = GpuEgressSource {
+        let source = EgressSource {
             frame,
             pixels,
             channels: channels.count(),

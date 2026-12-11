@@ -1,5 +1,5 @@
 use crate::engine::SampleFormat;
-use crate::engine::gpu_passthrough::GpuPassthroughRing;
+use crate::engine::passthrough::PassthroughRing;
 use crate::gpu::{GpuBuffer, GpuClient};
 
 const WIDTH: u32 = 7;
@@ -30,7 +30,7 @@ fn upload_frame(client: &GpuClient, frame: u32) -> Vec<GpuBuffer> {
         .collect()
 }
 
-fn load_frame(client: &GpuClient, ring: &GpuPassthroughRing, frame: u32) -> Vec<Vec<u8>> {
+fn load_frame(client: &GpuClient, ring: &PassthroughRing, frame: u32) -> Vec<Vec<u8>> {
     let bytes = plane_bytes() as u64;
     let outputs: Vec<GpuBuffer> = (0..2)
         .map(|_| client.alloc(bytes).expect("allocate output plane"))
@@ -43,7 +43,7 @@ fn load_frame(client: &GpuClient, ring: &GpuPassthroughRing, frame: u32) -> Vec<
         .collect()
 }
 
-fn store_frame(client: &GpuClient, ring: &GpuPassthroughRing, frame: u32) {
+fn store_frame(client: &GpuClient, ring: &PassthroughRing, frame: u32) {
     let inputs = upload_frame(client, frame);
     ring.store(frame, &inputs).expect("store frame");
 }
@@ -52,7 +52,7 @@ fn store_frame(client: &GpuClient, ring: &GpuPassthroughRing, frame: u32) {
 fn a_stored_frame_loads_back_word_for_word() {
     let client = client();
     let bytes = plane_bytes() as u64;
-    let ring = GpuPassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
+    let ring = PassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
 
     store_frame(&client, &ring, 0);
 
@@ -65,7 +65,7 @@ fn a_stored_frame_loads_back_word_for_word() {
 fn every_held_frame_keeps_its_own_slot() {
     let client = client();
     let bytes = plane_bytes() as u64;
-    let ring = GpuPassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
+    let ring = PassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
 
     for frame in 0..3 {
         store_frame(&client, &ring, frame);
@@ -82,7 +82,7 @@ fn every_held_frame_keeps_its_own_slot() {
 fn a_frame_takes_the_slot_of_the_frame_a_ring_length_before() {
     let client = client();
     let bytes = plane_bytes() as u64;
-    let ring = GpuPassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
+    let ring = PassthroughRing::new(&client, 3, 2, bytes).expect("build ring");
 
     for frame in 0..5 {
         store_frame(&client, &ring, frame);

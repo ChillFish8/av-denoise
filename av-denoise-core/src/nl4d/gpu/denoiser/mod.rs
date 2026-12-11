@@ -15,7 +15,7 @@ use crate::collab::constants::{
 use crate::collab::geometry::{cell_map_len, ref_count};
 use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
 use crate::engine::align::StorageAlign;
-use crate::engine::gpu_timing::{GpuDeviceTimed, GpuDeviceTimer, gpu_timed};
+use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
@@ -183,8 +183,8 @@ fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer
     client.upload(&cells)
 }
 
-impl GpuDeviceTimed for GpuNl4dDenoiser {
-    fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer {
+impl DeviceTimed for GpuNl4dDenoiser {
+    fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.front.device_timer
     }
 }
@@ -416,7 +416,7 @@ impl GpuNl4dDenoiser {
     /// Normalises a finished region into the next output slot and returns that slot's buffer.
     pub(crate) fn read_region(&mut self, region: CompletedRegion) -> Result<GpuBuffer, anyhow::Error> {
         let client = self.front.gpu_client().clone();
-        let (buffer, output_slot) = gpu_timed(&client, self, move |denoiser| {
+        let (buffer, output_slot) = timed(&client, self, move |denoiser| {
             denoiser.normalise_region(region.slot)
         })?;
         self.measure_grain(region.slot, region.next, output_slot)?;

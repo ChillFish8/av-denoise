@@ -3,7 +3,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 /// Source planes of recent frames kept on the device for an uncleaned plane group.
 ///
 /// Stream frame `n` lives in slot `n % slots`.
-pub(crate) struct GpuPassthroughRing {
+pub(crate) struct PassthroughRing {
     client: GpuClient,
     slots: Vec<Vec<GpuBuffer>>,
     bytes: u64,
@@ -21,7 +21,7 @@ fn slot_planes(client: &GpuClient, planes: usize, bytes: u64) -> Result<Vec<GpuB
     Ok(buffers)
 }
 
-impl GpuPassthroughRing {
+impl PassthroughRing {
     /// Allocates a ring of `slots` frames, each holding `planes` planes of `bytes` bytes.
     pub(crate) fn new(client: &GpuClient, slots: usize, planes: usize, bytes: u64) -> Result<Self, GpuError> {
         let mut ring_slots = Vec::with_capacity(slots);
