@@ -1,21 +1,18 @@
-use cubecl::prelude::*;
-
-use super::{assert_same_bits, cubecl_client, device_align, read_cubecl};
+use super::device_align;
 use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, Geometry, SampleFormat};
-use crate::gpu::GpuApi;
-use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
+use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::noise::colour::{ColourBlocks, ColourGrid};
+use crate::noise::colour::ColourGrid;
+use crate::noise::correlation::build_spatial_offset_lut;
 use crate::noise::derived::{DERIVED_WORDS, DerivedValues};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::gpu::colour_blocks::{GpuColourBlocks, GpuColourGainInputs};
 use crate::noise::gpu::grain_autocov::launch_grain_autocov as gpu_launch_grain_autocov;
 use crate::noise::gpu::state::GpuNoiseState;
-use crate::noise::grain_autocov::{GRAIN_AUTOCOV_WORDS, grain_lag_weights, launch_grain_autocov};
+use crate::noise::grain_autocov::{GRAIN_AUTOCOV_WORDS, grain_lag_weights};
 use crate::noise::history::WindowBounds;
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::state::{NoiseShape, ReadingSettings};
 use crate::noise::tests::fold_reference::{COEFFICIENTS, CONSUMER};
 use crate::noise::tests::frames::{Plane, synthetic_frame};
 use crate::testing::test_gpu_client;
@@ -76,18 +73,10 @@ fn test_settings(frame_spectrum: bool) -> NoiseSettings {
     }
 }
 
-fn assert_snapshot_parity(api: GpuApi, label: &str, cube_snap: &[f32], gpu_snap: &[f32]) {
-    let bounds = vec![FieldBound::with_floor(5.0e-3, 1.0e-5); cube_snap.len()];
-    assert_fma_field_parity(api, label, cube_snap, gpu_snap, &bounds);
-}
-
 #[test]
-fn gpu_noise_state_fixed_and_set_fixed_match_cubecl() {
+fn gpu_noise_state_fixed_and_set_fixed() {
     let gpu = test_gpu_client();
-    let cube = cubecl_client();
-
     let gpu_shape = luma_shape(device_align(&gpu));
-    let cube_shape = luma_shape(StorageAlign::from_client(&cube));
 
     let initial = DerivedValues {
         sigma: [0.02, 0.0],
@@ -97,15 +86,14 @@ fn gpu_noise_state_fixed_and_set_fixed_match_cubecl() {
     };
     let mut gpu_state =
         GpuNoiseState::fixed(&gpu, gpu_shape, initial, Some(OFFSET_RADIUS)).expect("fixed gpu noise state");
-    let mut cube_state = NoiseState::fixed(&cube, cube_shape, initial, Some(OFFSET_RADIUS));
 
     assert!(!gpu_state.is_measured());
     assert_eq!(gpu_state.stream_frame_count(), 0);
     assert!(gpu_state.reading_history().is_none());
 
     let gpu_snap = gpu_state.snapshot().expect("gpu snapshot");
-    let cube_snap = cube_state.snapshot().expect("cube snapshot");
-    assert_eq!(gpu_snap, cube_snap);
+    assert_eq!(gpu_snap.derived, initial);
+    assert!(gpu_snap.median.is_none());
 
     let updated = DerivedValues {
         sigma: [0.05, 0.0],
@@ -114,25 +102,21 @@ fn gpu_noise_state_fixed_and_set_fixed_match_cubecl() {
         ..DerivedValues::default()
     };
     gpu_state.set_fixed(updated).expect("set_fixed gpu");
-    cube_state.set_fixed(updated);
 
     let gpu_snap = gpu_state.snapshot().expect("gpu snapshot after update");
-    let cube_snap = cube_state.snapshot().expect("cube snapshot after update");
-    assert_eq!(gpu_snap, cube_snap);
+    assert_eq!(gpu_snap.derived, updated);
 
     let gpu_spatial = gpu
         .read::<f32>(gpu_state.spatial_offsets().expect("gpu spatial"))
         .expect("read gpu spatial");
-    let cube_spatial_handle = cube_state.spatial_offsets().expect("cube spatial").clone();
-    let cube_spatial = read_cubecl(&cube, cube_spatial_handle);
-    assert_same_bits("fixed spatial offsets", &cube_spatial, &gpu_spatial);
+    let expected_spatial = build_spatial_offset_lut(OFFSET_RADIUS, 0.0, updated.noise_offset);
+    assert_eq!(gpu_spatial, expected_spatial);
 
     let gpu_pilot = gpu
         .read::<f32>(gpu_state.pilot_offsets().expect("gpu pilot"))
         .expect("read gpu pilot");
-    let cube_pilot_handle = cube_state.pilot_offsets().expect("cube pilot").clone();
-    let cube_pilot = read_cubecl(&cube, cube_pilot_handle);
-    assert_same_bits("fixed pilot offsets", &cube_pilot, &gpu_pilot);
+    let expected_pilot = build_spatial_offset_lut(OFFSET_RADIUS, 0.0, updated.input_noise_offset);
+    assert_eq!(gpu_pilot, expected_pilot);
 
     let mut new_settings = gpu_state.settings();
     new_settings.fold.offset_tables = Some(2);
@@ -141,27 +125,22 @@ fn gpu_noise_state_fixed_and_set_fixed_match_cubecl() {
 }
 
 #[test]
-fn gpu_noise_state_luma_stream_matches_cubecl() {
+fn gpu_noise_state_luma_stream() {
     let gpu = test_gpu_client();
-    let cube = cubecl_client();
 
     let gpu_shape = luma_shape(device_align(&gpu));
-    let cube_shape = luma_shape(StorageAlign::from_client(&cube));
     let settings = test_settings(true);
     let initial = DerivedValues::default();
 
     let mut gpu_state = GpuNoiseState::new(&gpu, gpu_shape, settings, initial).expect("gpu luma noise state");
-    let mut cube_state = NoiseState::new(&cube, cube_shape, settings, initial);
 
     let geometry = test_geometry();
     let gpu_blocks = GpuColourBlocks::new(&gpu, geometry, FRAMES as usize)
         .expect("gpu colour blocks")
         .expect("yuv420 allocates colour blocks");
-    let cube_blocks = ColourBlocks::new(&cube, geometry, FRAMES as usize).expect("cube colour blocks");
     gpu_state
         .measure_colour(gpu_blocks.source(ColourGrid::Luma))
         .expect("measure gpu colour");
-    cube_state.measure_colour(cube_blocks.source(ColourGrid::Luma));
 
     let luma_plane = Plane::luma(WIDTH, HEIGHT);
     let cb_plane = Plane::luma(WIDTH / 2, HEIGHT / 2);
@@ -173,8 +152,6 @@ fn gpu_noise_state_luma_stream_matches_cubecl() {
 
     let gpu_no_cut = gpu.upload_read_only(&no_cut_words).expect("upload no cut");
     let gpu_cut = gpu.upload_read_only(&cut_words).expect("upload cut");
-    let cube_no_cut = cube.create_from_slice(u32::as_bytes(&no_cut_words));
-    let cube_cut = cube.create_from_slice(u32::as_bytes(&cut_words));
 
     for frame in 0..STREAM_LEN {
         let slot = frame % FRAMES;
@@ -188,7 +165,6 @@ fn gpu_noise_state_luma_stream_matches_cubecl() {
         ring_host[start..end].copy_from_slice(&luma_data);
 
         let gpu_ring = gpu.upload_read_only(&ring_host).expect("upload gpu ring");
-        let cube_ring = cube.create_from_slice(f32::as_bytes(&ring_host));
 
         let gpu_y = gpu.upload_read_only(&luma_data).expect("upload gpu y");
         let gpu_cb = gpu.upload_read_only(&cb_data).expect("upload gpu cb");
@@ -197,74 +173,38 @@ fn gpu_noise_state_luma_stream_matches_cubecl() {
             .queue([&gpu_y, &gpu_cb, &gpu_cr], frame)
             .expect("queue gpu colour means");
 
-        let cube_y = cube.create_from_slice(f32::as_bytes(&luma_data));
-        let cube_cb = cube.create_from_slice(f32::as_bytes(&cb_data));
-        let cube_cr = cube.create_from_slice(f32::as_bytes(&cr_data));
-        let cube_planes = [
-            CubePlane::new(&cube_y, WIDTH, HEIGHT),
-            CubePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
-            CubePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
-        ];
-        cube_blocks.queue(&cube_planes, frame);
-
         if frame == 0 {
             gpu_state
                 .queue_lone_stats(&gpu_ring, slot)
                 .expect("gpu lone stats");
-            cube_state
-                .queue_lone_stats(&cube_ring, slot)
-                .expect("cube lone stats");
         } else {
             let previous = (frame - 1) % FRAMES;
             gpu_state
                 .queue_still_stats(&gpu_ring, slot, previous)
                 .expect("gpu still stats");
-            cube_state
-                .queue_still_stats(&cube_ring, slot, previous)
-                .expect("cube still stats");
 
-            let (gpu_stats, cube_stats) = if frame == CUT_FRAME {
-                (&gpu_cut, &cube_cut)
-            } else {
-                (&gpu_no_cut, &cube_no_cut)
-            };
+            let gpu_stats = if frame == CUT_FRAME { &gpu_cut } else { &gpu_no_cut };
             gpu_state
                 .queue_cut_gate(slot, gpu_stats, STATS_CUT)
                 .expect("gpu cut gate");
-            cube_state.queue_cut_gate(slot, cube_stats, STATS_CUT);
         }
 
         gpu_state.queue_reading(slot).expect("gpu reading");
-        cube_state.queue_reading(slot).expect("cube reading");
-
         gpu_state
             .queue_colour_cells(slot, frame)
             .expect("gpu colour cells");
-        cube_state
-            .queue_colour_cells(slot, frame)
-            .expect("cube colour cells");
-
         gpu_state.record_reading(slot, frame).expect("gpu record reading");
-        cube_state.record_reading(slot, frame);
     }
 
     assert_eq!(gpu_state.stream_frame_count(), STREAM_LEN);
-    assert_eq!(cube_state.stream_frame_count(), STREAM_LEN);
 
     let bounds = WindowBounds::around(STREAM_LEN - 2, STREAM_LEN - 1);
     gpu_state.queue_window_fold(bounds).expect("gpu window fold");
-    cube_state.queue_window_fold(bounds).expect("cube window fold");
 
     let gpu_snap = gpu_state.snapshot().expect("gpu snapshot");
-    let cube_snap = cube_state.snapshot().expect("cube snapshot");
-    assert_eq!(gpu_snap.median.is_some(), cube_snap.median.is_some());
-    assert_eq!(gpu_snap.rho.is_some(), cube_snap.rho.is_some());
-    assert_snapshot_parity(
-        gpu.api(),
-        "luma derived words",
-        &cube_snap.derived.to_words(),
-        &gpu_snap.derived.to_words(),
-    );
+    assert!(gpu_snap.median.is_some());
+    assert!(gpu_snap.rho.is_some());
+    assert!(gpu_snap.derived.sigma[0].is_finite() && gpu_snap.derived.sigma[0] > 0.0);
 
     let weights = grain_lag_weights();
     let gpu_weights = gpu.upload_read_only(&weights).expect("upload gpu weights");
@@ -281,69 +221,37 @@ fn gpu_noise_state_luma_stream_matches_cubecl() {
     )
     .expect("gpu grain autocov");
 
-    let cube_weights = cube.create_from_slice(f32::as_bytes(&weights));
-    let cube_table = cube.empty(GRAIN_AUTOCOV_WORDS as usize * size_of::<f32>());
-    launch_grain_autocov(
-        &cube,
-        cube_state.reading_history().expect("cube history"),
-        cube_state.derived(),
-        &cube_weights,
-        &cube_table,
-        STREAM_LEN - 2,
-    );
-
     let gpu_autocov = gpu.read::<f32>(&gpu_table).expect("read gpu autocov");
-    let cube_autocov = read_cubecl(&cube, cube_table);
-    let autocov_bounds = vec![FieldBound::with_floor(5.0e-3, 1.0e-5); cube_autocov.len()];
-    assert_fma_field_parity(
-        gpu.api(),
-        "grain autocov",
-        &cube_autocov,
-        &gpu_autocov,
-        &autocov_bounds,
-    );
+    assert_eq!(gpu_autocov.len(), GRAIN_AUTOCOV_WORDS as usize);
+    assert!(gpu_autocov[0].is_finite() && gpu_autocov[0] > 0.0);
 
     gpu_state.queue_scene_fold(bounds, 0.035).expect("gpu scene fold");
-    cube_state
-        .queue_scene_fold(bounds, 0.035)
-        .expect("cube scene fold");
     let gpu_scene_derived = gpu.read::<f32>(gpu_state.derived()).expect("gpu derived");
-    let cube_scene_derived = read_cubecl(&cube, cube_state.derived().clone());
     assert_eq!(gpu_scene_derived.len(), DERIVED_WORDS as usize);
-    assert_snapshot_parity(
-        gpu.api(),
-        "luma scene derived",
-        &cube_scene_derived,
-        &gpu_scene_derived,
-    );
+    assert!(gpu_scene_derived.iter().all(|value| value.is_finite()));
 
     gpu_state.reset_stream();
     assert_eq!(gpu_state.stream_frame_count(), 0);
 }
 
 #[test]
-fn gpu_noise_state_chroma_colour_gains_match_cubecl() {
+fn gpu_noise_state_chroma_colour_gains() {
     let gpu = test_gpu_client();
-    let cube = cubecl_client();
 
     let gpu_shape = chroma_shape(device_align(&gpu));
-    let cube_shape = chroma_shape(StorageAlign::from_client(&cube));
     let settings = test_settings(false);
     let initial = DerivedValues::default();
 
     let mut gpu_state =
         GpuNoiseState::new(&gpu, gpu_shape, settings, initial).expect("gpu chroma noise state");
-    let mut cube_state = NoiseState::new(&cube, cube_shape, settings, initial);
 
     let geometry = test_geometry();
     let gpu_blocks = GpuColourBlocks::new(&gpu, geometry, FRAMES as usize)
         .expect("gpu colour blocks")
         .expect("yuv420 allocates colour blocks");
-    let cube_blocks = ColourBlocks::new(&cube, geometry, FRAMES as usize).expect("cube colour blocks");
     gpu_state
         .measure_colour(gpu_blocks.source(ColourGrid::Chroma))
         .expect("measure gpu chroma colour");
-    cube_state.measure_colour(cube_blocks.source(ColourGrid::Chroma));
 
     let luma_plane = Plane::luma(WIDTH, HEIGHT);
     let chroma_plane = Plane::chroma(WIDTH / 2, HEIGHT / 2);
@@ -367,7 +275,6 @@ fn gpu_noise_state_chroma_colour_gains_match_cubecl() {
         ring_host[start..end].copy_from_slice(&interleaved);
 
         let gpu_ring = gpu.upload_read_only(&ring_host).expect("upload gpu chroma ring");
-        let cube_ring = cube.create_from_slice(f32::as_bytes(&ring_host));
 
         let gpu_y = gpu.upload_read_only(&luma_data).expect("upload gpu y");
         let gpu_cb = gpu.upload_read_only(&cb_data).expect("upload gpu cb");
@@ -376,68 +283,35 @@ fn gpu_noise_state_chroma_colour_gains_match_cubecl() {
             .queue([&gpu_y, &gpu_cb, &gpu_cr], frame)
             .expect("queue gpu colour means");
 
-        let cube_y = cube.create_from_slice(f32::as_bytes(&luma_data));
-        let cube_cb = cube.create_from_slice(f32::as_bytes(&cb_data));
-        let cube_cr = cube.create_from_slice(f32::as_bytes(&cr_data));
-        let cube_planes = [
-            CubePlane::new(&cube_y, WIDTH, HEIGHT),
-            CubePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
-            CubePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
-        ];
-        cube_blocks.queue(&cube_planes, frame);
-
         if frame == 0 {
             gpu_state
                 .queue_lone_stats(&gpu_ring, slot)
                 .expect("gpu lone stats");
-            cube_state
-                .queue_lone_stats(&cube_ring, slot)
-                .expect("cube lone stats");
         } else {
             let previous = (frame - 1) % FRAMES;
             gpu_state
                 .queue_still_stats(&gpu_ring, slot, previous)
                 .expect("gpu still stats");
-            cube_state
-                .queue_still_stats(&cube_ring, slot, previous)
-                .expect("cube still stats");
         }
 
         gpu_state.queue_reading(slot).expect("gpu chroma reading");
-        cube_state.queue_reading(slot).expect("cube chroma reading");
         gpu_state
             .queue_colour_cells(slot, frame)
             .expect("gpu chroma colour cells");
-        cube_state
-            .queue_colour_cells(slot, frame)
-            .expect("cube chroma colour cells");
         gpu_state
             .record_reading(slot, frame)
             .expect("gpu record chroma reading");
-        cube_state.record_reading(slot, frame);
     }
 
     let bounds = WindowBounds::around(2, 4);
     gpu_state
         .queue_window_fold(bounds)
         .expect("gpu chroma window fold");
-    cube_state
-        .queue_window_fold(bounds)
-        .expect("cube chroma window fold");
 
     let gpu_gains = gpu
         .read::<f32>(gpu_state.colour_gains().expect("gpu chroma gains"))
         .expect("read gpu chroma gains");
-    let cube_gains_handle = cube_state.colour_gains().expect("cube chroma gains").clone();
-    let cube_gains = read_cubecl(&cube, cube_gains_handle);
-    let gain_bounds = vec![FieldBound::with_floor(2.0e-5, 1.0e-5); cube_gains.len()];
-    assert_fma_field_parity(
-        gpu.api(),
-        "chroma colour gains",
-        &cube_gains,
-        &gpu_gains,
-        &gain_bounds,
-    );
+    assert!(gpu_gains.iter().all(|value| value.is_finite()));
 
     let gain_inputs = gpu_state
         .colour_gain_inputs(4)

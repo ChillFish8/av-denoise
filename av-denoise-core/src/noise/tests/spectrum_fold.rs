@@ -1,4 +1,4 @@
-use super::fold_backend::{FoldBackend, FoldMaker, FoldSetup, cubecl_fold};
+use super::fold_backend::{FoldBackend, FoldMaker, FoldSetup};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
@@ -128,11 +128,6 @@ pub(crate) fn check_a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power(
     );
 }
 
-#[test]
-fn a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power() {
-    check_a_keyframe_spike_raises_its_bands_by_the_ratio_to_the_power(cubecl_fold);
-}
-
 pub(crate) fn check_a_quiet_frame_never_lowers_a_band(make: FoldMaker) {
     let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |frame| if frame == 8 { 0.7 } else { 1.0 });
@@ -142,11 +137,6 @@ pub(crate) fn check_a_quiet_frame_never_lowers_a_band(make: FoldMaker) {
     assert!(factors.iter().all(|factor| *factor == 1.0), "{factors:?}");
 }
 
-#[test]
-fn a_quiet_frame_never_lowers_a_band() {
-    check_a_quiet_frame_never_lowers_a_band(cubecl_fold);
-}
-
 pub(crate) fn check_spectrum_off_writes_unit_factors(make: FoldMaker) {
     let mut stream = BandStream::new(make, false);
     stream.push_all(WINDOW_FRAMES, spike_at(8));
@@ -154,11 +144,6 @@ pub(crate) fn check_spectrum_off_writes_unit_factors(make: FoldMaker) {
     let factors = stream.factors(8);
 
     assert!(factors.iter().all(|factor| *factor == 1.0), "{factors:?}");
-}
-
-#[test]
-fn spectrum_off_writes_unit_factors() {
-    check_spectrum_off_writes_unit_factors(cubecl_fold);
 }
 
 pub(crate) fn check_a_stream_reset_drops_earlier_band_readings_from_the_median(make: FoldMaker) {
@@ -176,11 +161,6 @@ pub(crate) fn check_a_stream_reset_drops_earlier_band_readings_from_the_median(m
     );
 }
 
-#[test]
-fn a_stream_reset_drops_earlier_band_readings_from_the_median() {
-    check_a_stream_reset_drops_earlier_band_readings_from_the_median(cubecl_fold);
-}
-
 pub(crate) fn check_a_centre_at_the_stream_start_reads_its_own_frame(make: FoldMaker) {
     let mut stream = BandStream::new(make, true);
     stream.push_all(9, spike_at(0));
@@ -191,11 +171,6 @@ pub(crate) fn check_a_centre_at_the_stream_start_reads_its_own_frame(make: FoldM
         (factors[BAND as usize] - SPIKE_FACTOR).abs() <= FACTOR_TOLERANCE,
         "{factors:?}"
     );
-}
-
-#[test]
-fn a_centre_at_the_stream_start_reads_its_own_frame() {
-    check_a_centre_at_the_stream_start_reads_its_own_frame(cubecl_fold);
 }
 
 pub(crate) fn check_frames_without_a_band_reading_stay_out_of_the_median(make: FoldMaker) {
@@ -214,11 +189,6 @@ pub(crate) fn check_frames_without_a_band_reading_stay_out_of_the_median(make: F
     );
 }
 
-#[test]
-fn frames_without_a_band_reading_stay_out_of_the_median() {
-    check_frames_without_a_band_reading_stay_out_of_the_median(cubecl_fold);
-}
-
 pub(crate) fn check_a_centre_without_a_band_reading_gives_a_unit_factor(make: FoldMaker) {
     let mut stream = BandStream::new(make, true);
     stream.push_all(WINDOW_FRAMES, |frame| if frame == 8 { 0.0 } else { 1.0 });
@@ -226,11 +196,6 @@ pub(crate) fn check_a_centre_without_a_band_reading_gives_a_unit_factor(make: Fo
     let factors = stream.factors(8);
 
     assert!(factors.iter().all(|factor| *factor == 1.0), "{factors:?}");
-}
-
-#[test]
-fn a_centre_without_a_band_reading_gives_a_unit_factor() {
-    check_a_centre_without_a_band_reading_gives_a_unit_factor(cubecl_fold);
 }
 
 pub(crate) fn check_the_fold_carries_the_centre_frames_flat_cut(make: FoldMaker) {
@@ -246,11 +211,6 @@ pub(crate) fn check_the_fold_carries_the_centre_frames_flat_cut(make: FoldMaker)
 
         assert_eq!(derived.flat_cut, 10.0 + centre as f32, "centre {centre}");
     }
-}
-
-#[test]
-fn the_fold_carries_the_centre_frames_flat_cut() {
-    check_the_fold_carries_the_centre_frames_flat_cut(cubecl_fold);
 }
 
 #[test]

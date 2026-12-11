@@ -1,15 +1,15 @@
-use cubecl::prelude::*;
-
 use crate::collab::constants::dct8_basis;
 use crate::engine::align::StorageAlign;
+use crate::gpu::GpuClient;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::{HqParams, NlmDenoiser, NlmParams};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
+use crate::noise::gpu::state::GpuNoiseState;
 use crate::noise::reading::SPECTRUM_BANDS;
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
-use crate::tune::tests::fixtures::{seeded_unit_gaussian, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::noise::state::{NoiseShape, ReadingSettings};
+use crate::testing::test_gpu_client;
+use crate::tune::tests::fixtures::seeded_unit_gaussian;
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -58,7 +58,7 @@ pub(crate) struct SpectrumReading {
 /// Runs the spectrum chain over one single-frame luma ring and reads back its reading.
 pub(crate) type SpectrumRunner = fn(Plane, &[f32]) -> SpectrumReading;
 
-fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
+fn luma_shape(client: &GpuClient, plane: Plane) -> NoiseShape {
     NoiseShape {
         width: plane.width,
         height: plane.height,
@@ -66,11 +66,11 @@ fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
         frames: 1,
         ring_radius: 1,
         temporal: false,
-        align: StorageAlign::from_client(client),
+        align: StorageAlign::from_gpu_client(client),
     }
 }
 
-fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState {
+fn luma_state(client: &GpuClient, plane: Plane, frame_spectrum: bool) -> GpuNoiseState {
     let shape = luma_shape(client, plane);
     let reading = ReadingSettings { frame_spectrum };
     let settings = NoiseSettings {
@@ -78,13 +78,13 @@ fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState
         ..NoiseSettings::default()
     };
 
-    NoiseState::new(client, shape, settings, DerivedValues::default())
+    GpuNoiseState::new(client, shape, settings, DerivedValues::default()).expect("gpu noise state")
 }
 
 fn run_spectrum(plane: Plane, frame: &[f32]) -> SpectrumReading {
-    let client = test_client();
+    let client = test_gpu_client();
     let state = luma_state(&client, plane, true);
-    let ring = upload(&client, frame);
+    let ring = client.upload(frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
 
@@ -333,10 +333,10 @@ fn write_fine_grain_cell(frame: &mut [f32], origin: usize, cell: u32) {
 
 #[test]
 fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = test_gpu_client();
     let state = luma_state(&client, FULL_HD, false);
     let frame = noise_frame(FULL_HD, 5);
-    let ring = upload(&client, &frame);
+    let ring = client.upload(&frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
     let bands = state.read_bands(0);
@@ -375,10 +375,10 @@ pub(crate) fn check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run: Spect
 
 #[test]
 fn the_flat_cut_stays_zero_with_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = test_gpu_client();
     let state = luma_state(&client, FULL_HD, false);
     let frame = noise_frame(FULL_HD, 5);
-    let ring = upload(&client, &frame);
+    let ring = client.upload(&frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
 

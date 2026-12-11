@@ -16,9 +16,8 @@ use crate::motion::RingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::{LumaMotionRing, PairModelProducer, SharedMotion, producer_buffer_sizes};
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
+use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
-use crate::noise::colour::ColourBlocks;
 use crate::tune::{EngineKernels, GpuEngineKernels};
 
 /// Model ring slots beyond the frames a pass holds and its temporal window.
@@ -80,17 +79,6 @@ impl PassSpec {
         };
 
         compensates.then_some(radius)
-    }
-
-    /// Whether the pass reads the block means of each frame's colour.
-    fn measures_colour(&self) -> bool {
-        match self {
-            PassSpec::Nlmeans { algorithm, geometry } => {
-                let params = resolve_params(algorithm, geometry.channels);
-                reads_scene(&params)
-            },
-            PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
-        }
     }
 
     /// Builds the CubeCL pass on `client`, picking each launch site's candidate from `kernels`.
@@ -373,26 +361,6 @@ impl EngineSpec {
         Some(ring)
     }
 
-    /// The block means the passes pool their grain per colour with.
-    ///
-    /// They exist only for frames with colour planes and a pass that pools colour cells.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-    )]
-    pub(crate) fn colour_blocks(&self, client: &Client) -> Option<ColourBlocks> {
-        let passes = self.pass_specs();
-        let pools = passes.iter().any(PassSpec::measures_colour);
-        if !pools {
-            return None;
-        }
-
-        let geometry = self.geometry();
-        let held = passes.iter().map(PassSpec::max_held_frames);
-        let held_frames = held.max().unwrap_or(0);
-        ColourBlocks::new(client, geometry, held_frames)
-    }
-
     /// Builds the engine on `client`, picking each pass's launch site candidates from `kernels`.
     ///
     /// A stream of gray frames logs a warning once, as it starts.
@@ -503,7 +471,6 @@ impl EngineSpec {
             })
             .transpose()?;
 
-        let colour = self.colour_blocks(client);
         let engine = PlanarEngine::new(
             client,
             geometry,
@@ -511,7 +478,6 @@ impl EngineSpec {
             chroma_pass,
             producer,
             luma_motion_ring,
-            colour,
             warns,
         );
 

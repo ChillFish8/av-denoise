@@ -1,30 +1,16 @@
 use std::collections::BTreeSet;
 
-use cubecl::prelude::*;
-
-use super::{
-    NOISE_PARITY_SIZES,
-    assert_field_parity,
-    cubecl_client,
-    device_align,
-    read_cubecl,
-    read_cubecl_u32,
-};
-use crate::engine::align::StorageAlign;
-use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
+use super::device_align;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::noise::fold::NoiseSettings;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::select::GpuSelectBatch;
 use crate::noise::gpu::slot::{FINISH_VARIANTS, GpuReadingScratch, ReadingViews, queue_reading};
-use crate::noise::kernels::noise_sample_finish;
 use crate::noise::reading::{READING_BANDS, READING_WORDS, ReadingRecord};
-use crate::noise::select::{SelectBatch, batch_args, order_key_host};
-use crate::noise::spatial::{RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
-use crate::noise::state::{BLOCK_FIELDS, NoiseShape, NoiseState, ReadingSettings, SlotStats, block_count};
+use crate::noise::select::order_key_host;
+use crate::noise::spatial::{noise_partials_slot_stride_bytes, partials_len};
+use crate::noise::state::BLOCK_FIELDS;
 use crate::noise::temporal::{temporal_stats_slot_len, temporal_stats_slot_stride_bytes};
-use crate::noise::tests::frames::{self, ReadingHarness, ReadingStream};
-use crate::noise::tests::records::{BlockSpec, hashed_partials};
+use crate::noise::tests::records::hashed_partials;
 use crate::noise::tests::sample::channels::{
     check_a_channel_1_moving_texture_block_is_excluded_from_channel_1_only,
     check_a_channel_1_only_moved_texture_block_is_excluded_from_channel_1,
@@ -59,13 +45,11 @@ use crate::noise::tests::sample::{
     assert_reading_matches,
     assert_sample_matches,
     host_reading,
-    moved_blocks,
     moving_block,
     recorded,
     static_blocks,
 };
 use crate::testing::test_gpu_client;
-use crate::tune::gpu::bind;
 
 /// The workgroup sizes the finish runs on.
 const FINISH_THREADS: [u32; 2] = [256, 1024];
@@ -75,9 +59,6 @@ const TWIN_THREADS: u32 = 1024;
 
 /// The ring slot each parity case reads, whose views end at the end of their buffers.
 const PARITY_SLOT: u32 = 1;
-
-/// A frame of one cube and one block whose pixel, pair and cube divisors are not powers of two.
-const LONE_BLOCK_SIZE: (u32, u32) = (7, 6);
 
 /// The launches one reading queues with temporal stats.
 const TEMPORAL_LAUNCHES: u32 = 9;
@@ -194,53 +175,14 @@ fn reading_scratch(client: &GpuClient, plane: Plane, temporal: bool) -> Result<G
     GpuReadingScratch::new(client, geometry, plane.channels, temporal)
 }
 
-/// Every buffer of one select batch a reading writes.
-struct BatchOutput {
-    /// The order keys.
-    keys: Vec<u32>,
-    /// The tags.
-    tags: Vec<u32>,
-    /// The histogram counts as raw words.
-    histogram: Vec<u32>,
-    /// The slots the passes published.
-    state: Vec<u32>,
-}
-
-/// Every buffer one reading chain writes.
+/// The outputs one reading chain writes that tests inspect.
 struct ChainOutput {
-    /// The immerkaer batch.
-    immerkaer: BatchOutput,
-    /// The sample batch, with temporal stats.
-    sample: Option<BatchOutput>,
-    /// Each block's derived values, with temporal stats.
-    block_values: Vec<f32>,
+    /// The sample batch tags, with temporal stats.
+    sample_tags: Vec<u32>,
     /// Each block's flag word, with temporal stats.
     block_flags: Vec<u32>,
     /// Every slot's reading.
     readings: Vec<f32>,
-}
-
-fn read_batch(client: &GpuClient, batch: &GpuSelectBatch) -> BatchOutput {
-    let keys = client.read(batch.keys());
-    let tags = client.read(batch.tags());
-    let histogram = client.read(batch.histogram());
-    let state = client.read(batch.state());
-
-    BatchOutput {
-        keys: keys.expect("read the keys"),
-        tags: tags.expect("read the tags"),
-        histogram: histogram.expect("read the histogram"),
-        state: state.expect("read the state"),
-    }
-}
-
-fn read_cubecl_batch(client: &Client, batch: &SelectBatch) -> BatchOutput {
-    BatchOutput {
-        keys: read_cubecl_u32(client, batch.keys()),
-        tags: read_cubecl_u32(client, batch.tags()),
-        histogram: read_cubecl_u32(client, batch.histogram()),
-        state: read_cubecl_u32(client, batch.state()),
-    }
 }
 
 /// Reads `slot` of a rust-gpu ring holding `slots`, with the finish on `threads` threads.
@@ -265,245 +207,21 @@ fn rust_gpu_chain(
     };
     assert_eq!(launches, expected);
 
-    let immerkaer = read_batch(client, scratch.immerkaer());
-    let sample = scratch.sample().map(|sample| read_batch(client, sample.batch()));
-    let (block_values, block_flags) = match scratch.sample() {
+    let (sample_tags, block_flags) = match scratch.sample() {
         Some(sample) => {
-            let values = client.read(sample.block_values());
+            let tags = client.read(sample.batch().tags());
             let flags = client.read(sample.block_flags());
-            (values.expect("read the values"), flags.expect("read the flags"))
+            (tags.expect("read the tags"), flags.expect("read the flags"))
         },
         None => (Vec::new(), Vec::new()),
     };
     let readings = client.read(&ring.readings);
 
     ChainOutput {
-        immerkaer,
-        sample,
-        block_values,
+        sample_tags,
         block_flags,
         readings: readings.expect("read the readings"),
     }
-}
-
-/// The CubeCL chain of `NoiseState::queue_reading` over `slots`, with the finish on `threads`
-/// threads.
-fn cubecl_chain(
-    client: &Client,
-    plane: Plane,
-    temporal: bool,
-    slots: &[SlotInput<'_>],
-    slot: u32,
-    threads: u32,
-) -> ChainOutput {
-    let slot_stats: Vec<SlotStats<'_>> = slots
-        .iter()
-        .map(|input| SlotStats {
-            partials: input.partials,
-            results_row: [0.0; RESULTS_PER_SLOT],
-            records: input.records,
-        })
-        .collect();
-    let shape = NoiseShape {
-        width: plane.width,
-        height: plane.height,
-        channels: plane.channels,
-        frames: slots.len() as u32,
-        ring_radius: 1,
-        temporal,
-        align: StorageAlign::from_client(client),
-    };
-    let settings = ReadingSettings::default();
-    let state = NoiseState::from_slots_for_test(client, shape, settings, &slot_stats);
-
-    state.queue_block_derive(slot);
-    state.queue_immerkaer_batch();
-    state.queue_block_accept(slot);
-    state.queue_sample_batch();
-    cubecl_finish(&state, slot, threads);
-
-    let measurement = state.measurement();
-    let immerkaer = read_cubecl_batch(client, &measurement.immerkaer_batch);
-    let sample = measurement
-        .sample
-        .as_ref()
-        .map(|sample| read_cubecl_batch(client, &sample.batch));
-    let (block_values, block_flags) = match measurement.sample.as_ref() {
-        Some(sample) => {
-            let values = read_cubecl(client, sample.block_values.clone());
-            let flags = read_cubecl_u32(client, &sample.block_flags);
-            (values, flags)
-        },
-        None => (Vec::new(), Vec::new()),
-    };
-
-    ChainOutput {
-        immerkaer,
-        sample,
-        block_values,
-        block_flags,
-        readings: read_cubecl(client, measurement.readings.clone()),
-    }
-}
-
-/// `NoiseState::queue_sample_finish` with the finish on `threads` threads.
-fn cubecl_finish(state: &NoiseState, slot: u32, threads: u32) {
-    let shape = state.shape();
-    let measurement = state.measurement();
-    let immerkaer = &measurement.immerkaer_batch;
-    let sample = measurement
-        .sample
-        .as_ref()
-        .map_or(immerkaer, |sample| &sample.batch);
-    let immerkaer_args = batch_args(immerkaer);
-    let sample_args = batch_args(sample);
-    let blocks = block_count(shape) as f32;
-    let readings_len = (shape.frames * READING_WORDS) as usize;
-
-    unsafe {
-        noise_sample_finish::launch_unchecked(
-            &state.client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(threads),
-            immerkaer_args.histogram,
-            immerkaer_args.state,
-            immerkaer_args.queries,
-            immerkaer_args.tag_ranges,
-            sample_args.histogram,
-            sample_args.state,
-            sample_args.queries,
-            sample_args.tag_ranges,
-            bind(&measurement.readings, readings_len),
-            slot,
-            blocks,
-            measurement.min_accepted,
-            immerkaer.tag_count(),
-            immerkaer.query_count(),
-            shape.channels,
-            shape.temporal,
-            threads,
-        );
-    }
-}
-
-fn assert_batches_match(label: &str, expected: &BatchOutput, got: &BatchOutput) {
-    let keys_label = format!("{label} keys");
-    let tags_label = format!("{label} tags");
-    let histogram_label = format!("{label} histogram");
-    let state_label = format!("{label} state");
-    assert_bits_eq(&keys_label, &expected.keys, &got.keys);
-    assert_bits_eq(&tags_label, &expected.tags, &got.tags);
-    assert_bits_eq(&histogram_label, &expected.histogram, &got.histogram);
-    assert_bits_eq(&state_label, &expected.state, &got.state);
-}
-
-/// Compares the readings and block values with [assert_field_parity], and every integer buffer bit
-/// for bit on a bit-exact API.
-fn assert_chains_match(client: &GpuClient, label: &str, expected: &ChainOutput, got: &ChainOutput) {
-    let api = client.api();
-    let readings_label = format!("{label} readings");
-    let values_label = format!("{label} block values");
-    assert_field_parity(
-        api,
-        &values_label,
-        &expected.block_values,
-        &got.block_values,
-        BLOCK_FIELDS,
-    );
-    assert_field_parity(
-        api,
-        &readings_label,
-        &expected.readings,
-        &got.readings,
-        READING_WORDS,
-    );
-
-    if !is_bit_exact(api) {
-        return;
-    }
-
-    let flags_label = format!("{label} block flags");
-    let immerkaer_label = format!("{label} immerkaer");
-    assert_bits_eq(&flags_label, &expected.block_flags, &got.block_flags);
-    assert_batches_match(&immerkaer_label, &expected.immerkaer, &got.immerkaer);
-
-    let sample_label = format!("{label} sample");
-    match (&expected.sample, &got.sample) {
-        (Some(expected), Some(got)) => assert_batches_match(&sample_label, expected, got),
-        (None, None) => {},
-        _ => panic!("{label}: one side has a sample batch"),
-    }
-}
-
-/// Static, moved, moving and quiet blocks, so every gate and set of the reading is reached.
-fn parity_blocks(plane: Plane, seed: u32) -> Vec<BlockSpec> {
-    let mut blocks = moved_blocks(plane, seed);
-
-    for (index, block) in blocks.iter_mut().enumerate() {
-        if index % 7 == 3 {
-            *block = moving_block(3.0 / 255.0);
-        }
-
-        if index % 11 == 5 {
-            *block = BlockSpec::default();
-        }
-    }
-
-    blocks
-}
-
-#[test]
-fn reading_chain_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let client = test_gpu_client();
-    let mut covered = BTreeSet::new();
-    let sizes = NOISE_PARITY_SIZES.into_iter().chain([LONE_BLOCK_SIZE]);
-
-    for (width, height) in sizes {
-        for variant in &FINISH_VARIANTS {
-            let plane = Plane {
-                width,
-                height,
-                channels: variant.channels,
-            };
-            let temporal = variant.temporal;
-            let threads = variant.kernel.workgroup[0];
-
-            let first_partials = hashed_partials(width, height, 3);
-            let second_partials = hashed_partials(width, height, 5);
-            let first_blocks = parity_blocks(plane, 7);
-            let second_blocks = parity_blocks(plane, 9);
-            let first_records = if temporal {
-                plane.records(&first_blocks)
-            } else {
-                Vec::new()
-            };
-            let second_records = if temporal {
-                plane.records(&second_blocks)
-            } else {
-                Vec::new()
-            };
-            let slots = [
-                SlotInput {
-                    partials: &first_partials,
-                    records: &first_records,
-                },
-                SlotInput {
-                    partials: &second_partials,
-                    records: &second_records,
-                },
-            ];
-
-            let label = format!("{}, {width}x{height}", variant.kernel.name);
-            let expected = cubecl_chain(&cubecl, plane, temporal, &slots, PARITY_SLOT, threads);
-            let got = rust_gpu_chain(&client, plane, temporal, &slots, PARITY_SLOT, threads);
-
-            assert_chains_match(&client, &label, &expected, &got);
-            covered.insert(variant.kernel.name);
-        }
-    }
-
-    assert_eq!(covered.len(), FINISH_VARIANTS.len(), "every finish entry runs");
 }
 
 #[test]
@@ -533,57 +251,17 @@ fn sample_finish_variant_table_is_fully_covered() {
     }
 }
 
-#[test]
-fn synthetic_stream_readings_match_cubecl() {
-    let client = test_gpu_client();
-    let luma = frames::Plane::luma(256, 256);
-    let chroma = frames::Plane::chroma(128, 128);
-
-    for (frame_plane, seed) in [(luma, 3), (chroma, 5)] {
-        let plane = Plane {
-            width: frame_plane.width,
-            height: frame_plane.height,
-            channels: frame_plane.channels,
-        };
-        let stream = frames::synthetic_stream(frame_plane, seed);
-        let settings = NoiseSettings::default();
-        let mut harness = ReadingHarness::with_settings(frame_plane, settings);
-        let ring_frames = harness.state.shape().frames;
-
-        for (index, frame) in stream.iter().enumerate() {
-            let (expected, _) = harness.push(frame);
-            let slot = (harness.pushed - 1) % ring_frames;
-            let (partials, _, records) = harness.state.read_slot_stats(slot);
-            let slots = [SlotInput {
-                partials: &partials,
-                records: &records,
-            }];
-
-            let got = rust_gpu_chain(&client, plane, true, &slots, 0, TWIN_THREADS);
-            let reading_words = &got.readings[..READING_WORDS as usize];
-            let reading = ReadingRecord::from_words(reading_words);
-
-            let label = format!("{}x{} frame {index}", plane.width, plane.height);
-            let expected_words = expected.reading.to_words();
-            let got_words = reading.to_words();
-            assert_field_parity(client.api(), &label, &expected_words, &got_words, READING_WORDS);
-            assert_eq!(expected.block_flags, got.block_flags, "{label} block flags");
-        }
-    }
-}
-
 /// The rust-gpu [ReadingRunner](crate::noise::tests::sample::ReadingRunner) over one slot.
 fn run_reading_on_rust_gpu(plane: Plane, temporal: bool, partials: &[f32], records: &[f32]) -> ReadingOutput {
     let client = test_gpu_client();
     let slots = [SlotInput { partials, records }];
     let output = rust_gpu_chain(&client, plane, temporal, &slots, 0, TWIN_THREADS);
     let reading_words = &output.readings[..READING_WORDS as usize];
-    let sample_tags = output.sample.map(|sample| sample.tags).unwrap_or_default();
 
     ReadingOutput {
         reading: ReadingRecord::from_words(reading_words),
         block_flags: output.block_flags,
-        sample_tags,
+        sample_tags: output.sample_tags,
     }
 }
 

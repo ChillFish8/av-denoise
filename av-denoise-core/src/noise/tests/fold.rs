@@ -1,4 +1,4 @@
-use super::fold_backend::{CubeclFold, FoldBackend, FoldMaker, FoldSetup, cubecl_fold};
+use super::fold_backend::{FoldBackend, FoldMaker, FoldOutput, FoldSetup};
 use super::fold_reference::{
     COEFFICIENTS,
     CONSUMER,
@@ -10,17 +10,21 @@ use super::fold_reference::{
     state_pairs,
 };
 use super::records::{hashed_unit, ulp_gap, valid_channels};
+use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::{CORRELATION_FACTOR_TABLE, correlation_factor};
 use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};
 use crate::noise::estimator::SIGMA_FLOOR;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
+use crate::noise::gpu::state::GpuNoiseState;
 use crate::noise::history::WindowBounds;
-use crate::noise::reading::ReadingRecord;
+use crate::noise::reading::{READING_WORDS, ReadingRecord};
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale, sigma_from_abs_sum};
-use crate::noise::state::ReadingSettings;
+use crate::noise::state::{NoiseShape, ReadingSettings};
 use crate::noise::temporal::TemporalNoiseSample;
+use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -170,10 +174,84 @@ impl Stream<Box<dyn FoldBackend>> {
     }
 }
 
-impl Stream<CubeclFold> {
-    fn on_cubecl(channels: u32, settings: NoiseSettings) -> Self {
+struct GpuStateFold {
+    client: GpuClient,
+    state: GpuNoiseState,
+    ring_frames: u32,
+    ring: Vec<f32>,
+    sums: Vec<[f32; RESULTS_PER_SLOT]>,
+}
+
+impl GpuStateFold {
+    fn new(setup: FoldSetup) -> Self {
+        let client = test_gpu_client();
+        let shape = NoiseShape {
+            width: setup.width,
+            height: setup.height,
+            channels: setup.channels,
+            frames: setup.ring_frames,
+            ring_radius: setup.temporal_radius(),
+            temporal: true,
+            align: StorageAlign::from_gpu_client(&client),
+        };
+        let state = GpuNoiseState::new(&client, shape, setup.settings, setup.initial).expect("gpu state");
+        let slots = setup.ring_frames as usize;
+
+        Self {
+            client,
+            state,
+            ring_frames: setup.ring_frames,
+            ring: vec![0.0; slots * READING_WORDS as usize],
+            sums: vec![[0.0; RESULTS_PER_SLOT]; slots],
+        }
+    }
+
+    fn read_words(&self, buffer: &GpuBuffer) -> Vec<f32> {
+        self.client.read(buffer).expect("the buffer reads back")
+    }
+}
+
+impl FoldBackend for GpuStateFold {
+    fn record(&mut self, frame: u32, reading: &[f32], sums: [f32; RESULTS_PER_SLOT]) {
+        let slot = frame % self.ring_frames;
+        let start = slot as usize * READING_WORDS as usize;
+        let end = start + READING_WORDS as usize;
+        self.ring[start..end].copy_from_slice(reading);
+        self.sums[slot as usize] = sums;
+
+        self.state.set_reading_words_for_test(&self.ring, &self.sums);
+        self.state.record_reading(slot, frame).expect("record reading");
+
+        let recorded = self.state.stream_frame_count();
+        assert_eq!(recorded, frame + 1, "one recorded frame per push");
+    }
+
+    fn reset(&mut self) {
+        self.state.reset_stream();
+    }
+
+    fn fold(&mut self, bounds: WindowBounds) {
+        let queued = self.state.queue_window_fold(bounds);
+        queued.expect("the window fold queues");
+    }
+
+    fn read(&self) -> FoldOutput {
+        let snapshot = self.state.snapshot().expect("the snapshot reads back");
+        let spatial = self.state.spatial_offsets();
+        let pilot = self.state.pilot_offsets();
+
+        FoldOutput {
+            snapshot,
+            spatial: spatial.map(|buffer| self.read_words(buffer)),
+            pilot: pilot.map(|buffer| self.read_words(buffer)),
+        }
+    }
+}
+
+impl Stream<GpuStateFold> {
+    fn on_gpu(channels: u32, settings: NoiseSettings) -> Self {
         let backend_setup = setup(channels, settings);
-        let backend = CubeclFold::new(backend_setup);
+        let backend = GpuStateFold::new(backend_setup);
         Self::with_backend(backend, channels, settings)
     }
 }
@@ -272,11 +350,6 @@ pub(crate) fn check_the_fold_matches_the_host_window_over_a_stream(make: FoldMak
     }
 }
 
-#[test]
-fn the_fold_matches_the_host_window_over_a_stream() {
-    check_the_fold_matches_the_host_window_over_a_stream(cubecl_fold);
-}
-
 pub(crate) fn check_a_reset_clears_the_history(make: FoldMaker) {
     const CHANNELS: u32 = 2;
     let stream_settings = settings();
@@ -305,14 +378,9 @@ pub(crate) fn check_a_reset_clears_the_history(make: FoldMaker) {
 }
 
 #[test]
-fn a_reset_clears_the_history() {
-    check_a_reset_clears_the_history(cubecl_fold);
-}
-
-#[test]
 fn a_fold_right_after_a_reset_is_refused() {
     let stream_settings = settings();
-    let mut stream = Stream::on_cubecl(2, stream_settings);
+    let mut stream = Stream::on_gpu(2, stream_settings);
 
     for frame in 0..12 {
         let record = hashed_record(300 + frame, 2, true);
@@ -333,7 +401,7 @@ fn a_fold_right_after_a_reset_is_refused() {
 #[test]
 fn a_window_never_reaches_past_the_newest_recorded_frame() {
     let stream_settings = settings();
-    let mut stream = Stream::on_cubecl(1, stream_settings);
+    let mut stream = Stream::on_gpu(1, stream_settings);
     let record = hashed_record(5, 1, true);
     stream.push(record);
 
@@ -378,11 +446,6 @@ pub(crate) fn check_a_perturbed_frame_leaves_the_derived_values_unmoved(make: Fo
     }
 
     assert!(compared > 0);
-}
-
-#[test]
-fn a_perturbed_frame_leaves_the_derived_values_unmoved() {
-    check_a_perturbed_frame_leaves_the_derived_values_unmoved(cubecl_fold);
 }
 
 pub(crate) fn check_the_correlation_factor_matches_the_host_table(make: FoldMaker) {
@@ -432,11 +495,6 @@ pub(crate) fn check_the_correlation_factor_matches_the_host_table(make: FoldMake
     }
 }
 
-#[test]
-fn the_correlation_factor_matches_the_host_table() {
-    check_the_correlation_factor_matches_the_host_table(cubecl_fold);
-}
-
 pub(crate) fn check_sigma_scale_scales_each_reading(make: FoldMaker) {
     let mut scaled = settings();
     scaled.fold.sigma_scale = 1.5;
@@ -453,11 +511,6 @@ pub(crate) fn check_sigma_scale_scales_each_reading(make: FoldMaker) {
         .expect("the sample feeds the temporal chain");
     let expected = sample.sigma[0] * 1.5;
     assert_eq!(temporal[0], expected);
-}
-
-#[test]
-fn sigma_scale_scales_each_reading() {
-    check_sigma_scale_scales_each_reading(cubecl_fold);
 }
 
 /// The snapshot of a one-frame window of a sampled record under `settings`.
@@ -528,11 +581,6 @@ pub(crate) fn check_the_derived_values_follow_the_coefficients(make: FoldMaker) 
     }
 }
 
-#[test]
-fn the_derived_values_follow_the_coefficients() {
-    check_the_derived_values_follow_the_coefficients(cubecl_fold);
-}
-
 pub(crate) fn check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite(make: FoldMaker) {
     let stream_settings = settings();
     let mut stream = Stream::new(make, 2, stream_settings);
@@ -557,11 +605,6 @@ pub(crate) fn check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_fin
     }
 }
 
-#[test]
-fn a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite() {
-    check_a_fold_on_a_letterboxed_stream_keeps_every_derived_value_finite(cubecl_fold);
-}
-
 pub(crate) fn check_the_fold_is_byte_identical_across_runs(make: FoldMaker) {
     let stream_settings = settings();
     let first = run_stream(make, 1, stream_settings, 5);
@@ -573,14 +616,9 @@ pub(crate) fn check_the_fold_is_byte_identical_across_runs(make: FoldMaker) {
 }
 
 #[test]
-fn the_fold_is_byte_identical_across_runs() {
-    check_the_fold_is_byte_identical_across_runs(cubecl_fold);
-}
-
-#[test]
 fn set_settings_rebuilds_the_fold_settings() {
     let stream_settings = settings();
-    let mut stream = Stream::on_cubecl(1, stream_settings);
+    let mut stream = Stream::on_gpu(1, stream_settings);
     let record = hashed_record(81, 1, true);
     let sample = record.reading.sample.expect("the record has a sample");
     stream.push(record.clone());
@@ -588,7 +626,7 @@ fn set_settings_rebuilds_the_fold_settings() {
 
     let mut after = settings();
     after.fold.sigma_scale = 2.0;
-    stream.backend.state.set_settings(after);
+    stream.backend.state.set_settings(after).expect("set settings");
     stream.settings = after;
     stream.reset();
     stream.push(record);
@@ -610,12 +648,12 @@ fn set_settings_rebuilds_the_fold_settings() {
 #[test]
 fn recording_copies_a_slot_into_its_frame_slot() {
     let stream_settings = settings();
-    let mut stream = Stream::on_cubecl(2, stream_settings);
+    let mut stream = Stream::on_gpu(2, stream_settings);
     let record = hashed_record(77, 2, true);
     stream.push(record.clone());
 
     let state = &stream.backend.state;
-    state.record_reading(0, 21);
+    state.record_reading(0, 21).expect("record reading");
 
     let (reading, results) = state.read_history_frame(21);
     let recorded = state.stream_frame_count();

@@ -15,7 +15,14 @@ use super::kernels::{
 use super::params::{LEVEL3, LevelSpec};
 use super::ring::PAIR_STATS_WORDS;
 use crate::motion::AFFINE_WORDS;
-use crate::noise::select::resolve_cube_threads;
+use crate::noise::select::SELECT_CUBE_THREADS;
+
+/// Threads in a cube that resolves a quantile batch, capped at 1024.
+pub(crate) fn resolve_cube_threads(client: &Client) -> u32 {
+    let units = client.properties().hardware.max_units_per_cube;
+
+    if units >= 1024 { 1024 } else { SELECT_CUBE_THREADS }
+}
 
 /// The blocks of the quick estimate's search, touching without overlap.
 pub(crate) const QUICK_LEVEL: LevelSpec = LevelSpec {

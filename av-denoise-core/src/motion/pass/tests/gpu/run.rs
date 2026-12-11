@@ -3,6 +3,7 @@ use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::motion::gpu::pass::guide::GpuLevelGuide;
 use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
 use crate::motion::pass::params::{LevelSpec, PassParams};
+use crate::motion::pass::stats::resolve_cube_threads;
 use crate::motion::pass::tests::clip::{CameraWindow, PassBackend, RING_DEPTH, RingWords, SliceStart};
 use crate::motion::pass::tests::reference::{Affine, Plane};
 use crate::motion::pass::tests::run::{
@@ -21,7 +22,6 @@ use crate::motion::pass::tests::run::{
     check_reset_forgets_earlier_pictures,
     check_run_matches_host_pass,
 };
-use crate::noise::select::resolve_cube_threads;
 use crate::testing::test_gpu_client;
 
 /// The rust-gpu motion pass on one client.

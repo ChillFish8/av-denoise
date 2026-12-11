@@ -1,12 +1,5 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
-
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::cells::cell_fields::{LEVEL, LUMA_MAX, LUMA_MIN};
-use super::cells::cell_readings_len;
-use super::fit::SceneFit;
-use super::kernels::{
+use super::cells::cell_fields::{FIELDS, LEVEL, LUMA_MAX, LUMA_MIN};
+use super::constants::{
     COEFF_BETA,
     COEFF_FLAT,
     COEFF_FLAT_LEVEL,
@@ -14,17 +7,14 @@ use super::kernels::{
     COEFF_LUMA,
     COEFF_SATURATION,
     COEFF_WORDS,
-    PREDICT_UNITS,
-    scene_map_predict,
 };
+use super::fit::SceneFit;
 use super::window::cell_sample;
-use crate::collab::geometry::cell_map_len;
-use crate::noise::scene::cells::cell_fields::FIELDS;
 
 /// The largest 8-bit code, which turns a level in codes into a normalised sigma.
 const CODE_RANGE: f32 = 255.0;
 
-/// The coefficient buffer words of `fit`, which [scene_map_predict] reads.
+/// The coefficient buffer words of `fit`.
 pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     let mut words = [0.0f32; COEFF_WORDS as usize];
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
@@ -44,39 +34,6 @@ pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     words[beta_start..beta_end].copy_from_slice(&fit.beta);
 
     words
-}
-
-/// Predicts the map of a `width` by `height` frame from its cell `readings` into `map`.
-///
-/// `coefficients` holds [coefficient_words] of the fit. Each cell gets its predicted level as a
-/// standard deviation in 8-bit codes.
-pub(crate) fn run_map_predict(
-    client: &Client,
-    readings: &Handle,
-    coefficients: &Handle,
-    map: &Handle,
-    width: u32,
-    height: u32,
-) {
-    let cells = cell_map_len(width, height) as u32;
-    let readings_len = cell_readings_len(width, height);
-    let cubes = cells.div_ceil(PREDICT_UNITS);
-
-    unsafe {
-        let readings_arg = BufferArg::from_raw_parts(readings.clone(), readings_len);
-        let coefficients_arg = BufferArg::from_raw_parts(coefficients.clone(), COEFF_WORDS as usize);
-        let map_arg = BufferArg::from_raw_parts(map.clone(), cells as usize);
-
-        scene_map_predict::launch_unchecked(
-            client,
-            CubeCount::new_1d(cubes),
-            CubeDim::new_1d(PREDICT_UNITS),
-            readings_arg,
-            coefficients_arg,
-            map_arg,
-            cells,
-        );
-    }
 }
 
 /// The map value of one cell `reading` under `fit`, its predicted level as a standard deviation in

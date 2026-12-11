@@ -1,6 +1,6 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::noise::gpu::grain_autocov::launch_grain_autocov;
+use crate::noise::gpu::history::GpuReadingHistory;
 use crate::noise::reading::{READING_BANDS, READING_WORDS, SPECTRUM_BANDS};
 use crate::noise::spatial::RESULTS_PER_SLOT;
 use crate::noise::{
@@ -9,13 +9,10 @@ use crate::noise::{
     DERIVED_WORDS,
     GRAIN_AUTOCOV_WORDS,
     GRAIN_LAGS,
-    ReadingHistory,
     grain_lag_weights,
     history_capacity,
-    launch_grain_autocov,
 };
-use crate::tune::tests::fixtures::upload;
-use crate::tune::tests::runtime::test_client;
+use crate::testing::test_gpu_client;
 
 pub(super) const TEMPORAL_RADIUS: u32 = 2;
 const SIGMA_SCALE: f32 = 2.0;
@@ -36,9 +33,9 @@ pub(super) fn derived_words(level: f32) -> Vec<f32> {
     words
 }
 
-fn derived_buffer(client: &Client, level: f32) -> Handle {
+fn derived_buffer(client: &GpuClient, level: f32) -> GpuBuffer {
     let words = derived_words(level);
-    upload(client, &words)
+    client.upload(&words).expect("upload derived")
 }
 
 /// The history records and results where each `(slot, bands)` entry fills that slot's band words,
@@ -57,26 +54,25 @@ pub(super) fn history_words(slots: &[(u32, Bands)]) -> (Vec<f32>, Vec<f32>) {
     (records, results)
 }
 
-fn history_with(client: &Client, slots: &[(u32, Bands)]) -> ReadingHistory {
+fn history_with(client: &GpuClient, slots: &[(u32, Bands)]) -> GpuReadingHistory {
     let (records, results) = history_words(slots);
-    ReadingHistory::from_words(client, TEMPORAL_RADIUS, &records, &results)
+    GpuReadingHistory::from_words(client, TEMPORAL_RADIUS, &records, &results).expect("history")
 }
 
-fn run_table(client: &Client, history: &ReadingHistory, level: f32, frame: u32) -> Vec<f32> {
+fn run_table(client: &GpuClient, history: &GpuReadingHistory, level: f32, frame: u32) -> Vec<f32> {
     let derived = derived_buffer(client, level);
     let lag_weights = grain_lag_weights();
-    let weights = upload(client, &lag_weights);
-    let table_bytes = GRAIN_AUTOCOV_WORDS as usize * size_of::<f32>();
-    let table = client.empty(table_bytes);
+    let weights = client.upload(&lag_weights).expect("upload lag weights");
+    let table_bytes = (GRAIN_AUTOCOV_WORDS as usize * size_of::<f32>()) as u64;
+    let table = client.alloc(table_bytes).expect("alloc table");
 
-    launch_grain_autocov(client, history, &derived, &weights, &table, frame);
+    launch_grain_autocov(client, history, &derived, &weights, &table, frame).expect("launch grain autocov");
 
-    let bytes = client.read_one(table).expect("the table readback");
-    f32::from_bytes(&bytes).to_vec()
+    client.read(&table).expect("the table readback")
 }
 
 fn table_for(bands: Bands, level: f32) -> Vec<f32> {
-    let client = test_client();
+    let client = test_gpu_client();
     let history = history_with(&client, &[(0, bands)]);
 
     run_table(&client, &history, level, 0)
@@ -182,7 +178,7 @@ fn zero_bands_give_zero_table() {
 
 #[test]
 fn table_reads_the_frame_slot() {
-    let client = test_client();
+    let client = test_gpu_client();
     let capacity = history_capacity(TEMPORAL_RADIUS);
     let frame = 3;
     let other_frame = 5;

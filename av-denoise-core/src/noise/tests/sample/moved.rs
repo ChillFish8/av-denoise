@@ -7,7 +7,6 @@ use super::{
     check_plane,
     host_reading,
     moved_blocks,
-    run_reading,
 };
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::ReadingRecord;
@@ -54,11 +53,6 @@ pub(crate) fn check_gpu_sample_matches_host_reference_with_moved_blocks(run: Rea
     }
 }
 
-#[test]
-fn gpu_sample_matches_host_reference_with_moved_blocks() {
-    check_gpu_sample_matches_host_reference_with_moved_blocks(run_reading);
-}
-
 pub(crate) fn check_a_reading_with_every_sigma_left_out_has_no_sample(run: ReadingRunner) {
     let plane = Plane::luma(320, 16);
     let partials = hashed_partials(plane.width, plane.height, 97);
@@ -82,9 +76,4 @@ pub(crate) fn check_a_reading_with_every_sigma_left_out_has_no_sample(run: Readi
 
     assert_sampled(&gpu, &host, false);
     assert_eq!(gpu.accepted, 12);
-}
-
-#[test]
-fn a_reading_with_every_sigma_left_out_has_no_sample() {
-    check_a_reading_with_every_sigma_left_out_has_no_sample(run_reading);
 }

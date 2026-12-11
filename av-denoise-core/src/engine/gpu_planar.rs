@@ -173,6 +173,22 @@ impl GpuFramePass {
             GpuFramePass::Nl4d(engine) => engine.measure_colour(source),
         }
     }
+
+    #[cfg(test)]
+    fn colour_cells_for_test(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+        match self {
+            GpuFramePass::Nlmeans(_) => None,
+            GpuFramePass::Nl4d(engine) => engine.colour_cells_for_test(),
+        }
+    }
+
+    #[cfg(test)]
+    fn colour_gains_for_test(&self) -> Option<&GpuBuffer> {
+        match self {
+            GpuFramePass::Nlmeans(_) => None,
+            GpuFramePass::Nl4d(engine) => engine.colour_gains_for_test(),
+        }
+    }
 }
 
 fn check_gpu_planes(geometry: &Geometry, planes: &[GpuBuffer], format: SampleFormat) -> Result<(), Error> {
@@ -421,6 +437,22 @@ impl GpuPlanarEngine {
 
         let ring = GpuPassthroughRing::new(client, slots, planes, bytes)?;
         Ok(ring)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_cells_for_test(&self) -> [Option<&crate::noise::gpu::colour::GpuColourCells>; 2] {
+        let luma = self.luma.as_ref();
+        let chroma = self.chroma.as_ref();
+
+        [luma, chroma].map(|pass| pass.and_then(GpuFramePass::colour_cells_for_test))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_gains_for_test(&self) -> [Option<&GpuBuffer>; 2] {
+        let luma = self.luma.as_ref();
+        let chroma = self.chroma.as_ref();
+
+        [luma, chroma].map(|pass| pass.and_then(GpuFramePass::colour_gains_for_test))
     }
 
     fn fit_pair_model(&mut self, luma: &GpuBuffer, frame: u32) -> Result<(), Error> {

@@ -155,6 +155,7 @@ pub(crate) const IMMERKAER_QUERY_REFERENCE_BASE: u32 = NOISE_CHANNELS * IMMERKAE
 /// The query whose count says how many of channel 0's candidates its reference set left out.
 ///
 /// Channel `c`'s query is `BLOCK_SET_QUERIES * c` past it.
+#[cfg(test)]
 pub(crate) const IMMERKAER_QUERY_EXCLUDED_BASE: u32 =
     IMMERKAER_QUERY_REFERENCE_BASE + REFERENCE_RULES.len() as u32;
 

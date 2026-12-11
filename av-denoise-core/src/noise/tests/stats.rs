@@ -1,23 +1,21 @@
-use cubecl::prelude::*;
-
 use crate::engine::align::StorageAlign;
+use crate::noise::gpu::FrameGeometry;
+use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::stats::lower_quartile;
 use crate::noise::temporal::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
     COMPENSATION_GAIN_MAX,
-    StatsMotion,
     TEMPORAL_NOISE_BLOCK,
-    TemporalStatsCtx,
-    run_temporal_noise_stats,
     temporal_stats_blocks,
     temporal_stats_buf_bytes,
     temporal_stats_record_len,
-    temporal_stats_slot_view,
+    temporal_stats_slot_len,
+    temporal_stats_slot_stride_bytes,
     texture_lane,
 };
-use crate::tune::tests::fixtures::{hashed_ring, hashed_unit, noisy_field_over, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::testing::test_gpu_client;
+use crate::tune::tests::fixtures::{hashed_ring, hashed_unit, noisy_field_over};
 
 #[test]
 fn lower_quartile_odd_count_exact_index() {
@@ -162,59 +160,53 @@ impl DecoyField {
 /// Without a motion grid the kernel follows a field of zero vectors, which holds the frames still.
 pub(crate) type StatsRunner = fn(&StatsFrames, Option<&MotionGrid>) -> Vec<f32>;
 
-/// Runs the CubeCL stats kernel on `frames` and reads slot 1's records back.
+/// Runs the rust-gpu stats kernel on `frames` and reads slot 1's records back.
 fn run_stats(frames: &StatsFrames, motion: Option<&MotionGrid>) -> Vec<f32> {
-    let client = test_client();
+    let client = test_gpu_client();
     let frame_count = 2u32;
-    let align = StorageAlign::from_client(&client);
+    let align = StorageAlign::from_gpu_client(&client);
 
     let mut ring = frames.previous.clone();
     ring.extend_from_slice(&frames.new);
-    let input_buf = upload(&client, &ring);
+    let input_buf = client.upload(&ring).expect("upload input ring");
 
     let stats_bytes =
         temporal_stats_buf_bytes(frames.width, frames.height, frames.channels, frame_count, align);
     let stats_fill = vec![-7.0f32; stats_bytes / size_of::<f32>()];
-    let stats_buf = upload(&client, &stats_fill);
+    let stats_buf = client.upload(&stats_fill).expect("upload stats fill");
 
     let field = DecoyField::new(frames, motion);
-    let field_bytes = i32::as_bytes(&field.vectors);
-    let field_handle = client.create_from_slice(field_bytes);
-    let stats_motion = StatsMotion {
-        mv_field: &field_handle,
-        mv_len: field.vectors.len(),
-        mv_offset: field.offset,
+    let field_buf = client.upload(&field.vectors).expect("upload mv field");
+    let stats_motion = MotionFieldShape {
+        offset: field.offset,
         step: field.step,
         blocks_x: field.blocks_x,
         blocks_y: field.blocks_y,
     };
-
-    let ctx = TemporalStatsCtx {
+    let stride = temporal_stats_slot_stride_bytes(frames.width, frames.height, frames.channels, align);
+    let slot_words = temporal_stats_slot_len(frames.width, frames.height, frames.channels);
+    let slot_range = stats_buf.range(stride, (slot_words * size_of::<f32>()) as u64);
+    let geometry = FrameGeometry {
         width: frames.width,
         height: frames.height,
-        channels: frames.channels,
-        frame_count,
-        slot_new: 1,
-        slot_prev: 0,
-        input_buf: &input_buf,
-        stats_buf: &stats_buf,
-        align,
-        motion: stats_motion,
     };
-    run_temporal_noise_stats(&client, &ctx).expect("the stats queue");
+    let slots = StatsSlots { new: 1, prev: 0 };
 
-    let slot = temporal_stats_slot_view(
-        &stats_buf,
-        frames.width,
-        frames.height,
+    run_temporal_noise_stats(
+        &client,
+        &input_buf,
+        &field_buf,
+        slot_range,
+        geometry,
         frames.channels,
-        frame_count,
-        1,
-        align,
-    );
-    let bytes = client.read_one(slot).expect("the stats read back");
+        stats_motion,
+        slots,
+    )
+    .expect("the stats queue");
 
-    f32::from_bytes(&bytes).to_vec()
+    let all_records: Vec<f32> = client.read(&stats_buf).expect("the stats read back");
+    let start = stride as usize / size_of::<f32>();
+    all_records[start..start + slot_words].to_vec()
 }
 
 /// Hashed texture over a `width x height` frame, sampled at `(x + shift_x, y + shift_y)` of a

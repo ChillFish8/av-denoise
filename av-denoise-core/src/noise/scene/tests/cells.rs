@@ -1,15 +1,10 @@
-use cubecl::prelude::*;
-
 use super::reference::{HostMember, HostStack, host_cell_readings};
-use super::runner::{CENTRE_SLOT, Readings, gpu_cell_readings};
+use super::runner::Readings;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::PassRing;
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
 use crate::motion::pass::tests::reference::Plane;
 use crate::noise::scene::cells::cell_fields::{FIELDS, LEVEL, LOOKS};
-use crate::noise::scene::cells::{CellStack, MemberTables, StackMember, cell_readings_len, run_scene_cells};
-use crate::testing::test_client;
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// The side of the level tests' frames, 32 cells.
@@ -132,12 +127,6 @@ pub(super) fn check_level_reads_injected_white_grain(run: impl Fn(&HostStack) ->
     assert_eq!(looks, 5.0);
 }
 
-#[test]
-fn level_reads_injected_white_grain() {
-    let client = test_client();
-    check_level_reads_injected_white_grain(|stack| gpu_cell_readings(&client, stack));
-}
-
 pub(super) fn check_fractional_pan_keeps_the_level(run: impl Fn(&HostStack) -> Readings) {
     let shifts: Vec<(f64, f64)> = (-2..=2)
         .map(|lag| (f64::from(lag) * PAN.0, f64::from(lag) * PAN.1))
@@ -172,12 +161,6 @@ pub(super) fn check_fractional_pan_keeps_the_level(run: impl Fn(&HostStack) -> R
         relative_error(level, GRAIN_LEVEL) < 0.05,
         "median level {level} under the pan is not within 5% of {GRAIN_LEVEL}"
     );
-}
-
-#[test]
-fn fractional_pan_keeps_the_level() {
-    let client = test_client();
-    check_fractional_pan_keeps_the_level(|stack| gpu_cell_readings(&client, stack));
 }
 
 /// A still plate shown on twos, each drawing held for two frames with its own grain.
@@ -219,12 +202,6 @@ pub(super) fn check_held_frames_on_twos_read_the_true_level(run: impl Fn(&HostSt
     }
 }
 
-#[test]
-fn held_frames_on_twos_read_the_true_level() {
-    let client = test_client();
-    check_held_frames_on_twos_read_the_true_level(|stack| gpu_cell_readings(&client, stack));
-}
-
 pub(super) fn check_a_fully_held_stack_reads_nan(run: impl Fn(&HostStack) -> Readings) {
     let mut stack = still_stack(90);
     for member in &mut stack.members {
@@ -237,12 +214,6 @@ pub(super) fn check_a_fully_held_stack_reads_nan(run: impl Fn(&HostStack) -> Rea
         assert!(reading[LEVEL as usize].is_nan());
         assert_eq!(reading[LOOKS as usize], 1.0);
     }
-}
-
-#[test]
-fn a_fully_held_stack_reads_nan() {
-    let client = test_client();
-    check_a_fully_held_stack_reads_nan(|stack| gpu_cell_readings(&client, stack));
 }
 
 /// A hashed whole-pixel vector and offset per fine block.
@@ -355,12 +326,6 @@ pub(super) fn check_cells_match_host_reference(run: impl Fn(&HostStack) -> Readi
     }
 }
 
-#[test]
-fn cells_match_host_reference() {
-    let client = test_client();
-    check_cells_match_host_reference(|stack| gpu_cell_readings(&client, stack));
-}
-
 pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
     run: impl Fn(&HostStack) -> Readings,
 ) {
@@ -388,44 +353,4 @@ pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
     let gpu = run(&stack);
     let host = host_cell_readings(&stack);
     assert_readings_match(&gpu, &host, "bright plate");
-}
-
-#[test]
-fn faint_grain_on_a_bright_plate_matches_host_reference() {
-    let client = test_client();
-    check_faint_grain_on_a_bright_plate_matches_host_reference(|stack| gpu_cell_readings(&client, stack));
-}
-
-#[test]
-fn launcher_rejects_lags_the_ring_cannot_hold() {
-    let client = test_client();
-    let grid = PassGrid::for_level(BRIGHT_SIDE, BRIGHT_SIDE, &FINE);
-    let ring = PassRing::new(&client, grid, 2, 1);
-    let samples = vec![BRIGHT_LEVEL; (BRIGHT_SIDE * BRIGHT_SIDE) as usize];
-    let sample_bytes = f32::as_bytes(&samples);
-    let plane = client.create_from_slice(sample_bytes);
-    let out_len = cell_readings_len(BRIGHT_SIDE, BRIGHT_SIDE);
-    let out = client.empty(out_len * size_of::<f32>());
-
-    // Lag 5 is past the span of 4, and lags -2 and 3 share a slice of the 5 slice period.
-    let cases: [&[i32]; 2] = [&[5], &[-2, 3]];
-    for lags in cases {
-        let members: Vec<StackMember> = lags
-            .iter()
-            .map(|lag| StackMember {
-                lag: *lag,
-                plane: &plane,
-            })
-            .collect();
-        let stack = CellStack {
-            width: BRIGHT_SIDE,
-            height: BRIGHT_SIDE,
-            centre: &plane,
-            members: &members,
-        };
-
-        let mut tables = MemberTables::new(1);
-        let result = run_scene_cells(&client, &ring, CENTRE_SLOT, &stack, &mut tables, &out);
-        assert!(result.is_err(), "lags {lags:?} were accepted");
-    }
 }

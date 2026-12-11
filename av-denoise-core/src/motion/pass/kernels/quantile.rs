@@ -1,6 +1,22 @@
 use cubecl::prelude::*;
 
-use crate::noise::kernels::{key_value, order_key};
+/// The order key of `value`, an unsigned integer that sorts as the float does.
+#[cube]
+fn order_key(value: f32) -> u32 {
+    let bits = u32::reinterpret(value);
+    let negative = bits >= 0x8000_0000u32;
+
+    select(negative, bits ^ u32::MAX, bits ^ 0x8000_0000u32)
+}
+
+/// The float whose order key is `key`.
+#[cube]
+fn key_value(key: u32) -> f32 {
+    let positive = key >= 0x8000_0000u32;
+    let bits = select(positive, key ^ 0x8000_0000u32, key ^ u32::MAX);
+
+    f32::reinterpret(bits)
+}
 
 /// Bits of the key each radix pass resolves.
 const RADIX_BITS: u32 = 8;

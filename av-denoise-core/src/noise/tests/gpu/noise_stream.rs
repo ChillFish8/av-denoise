@@ -4,7 +4,6 @@ use super::device_align;
 use crate::engine::Geometry;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient};
-use crate::motion::pass::kernels::STATS_CUT;
 use crate::noise::colour::{ColourGrid, eight_bit_scale};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
@@ -23,7 +22,7 @@ use crate::noise::gpu::slot::{
 use crate::noise::gpu::spatial::run_noise_estimate;
 use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
 use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
-use crate::noise::gpu::temporal_ring::{zero_temporal_stats_on_cut, zero_temporal_stats_slot};
+use crate::noise::gpu::temporal_ring::zero_temporal_stats_slot;
 use crate::noise::gpu::{FrameGeometry, WORD_BYTES};
 use crate::noise::history::{NOISE_WINDOW_LEN, WindowBounds, history_capacity};
 use crate::noise::reading::{READING_WORDS, ReadingRecord};
@@ -61,7 +60,7 @@ struct GpuColourMeasure {
     grain_scale: f32,
 }
 
-/// A rust-gpu twin of [NoiseState](crate::noise::state::NoiseState), which measures one plane's
+/// Measures one plane's noise over a ring of frames on rust-gpu.
 /// frames over a ring of slots, records each reading and folds the window.
 ///
 /// It always keeps temporal stats. Each step queues its launches in the order the CubeCL state
@@ -166,10 +165,6 @@ impl GpuNoiseStream {
 
     pub(super) fn plane(&self) -> Plane {
         self.plane
-    }
-
-    pub(super) fn client(&self) -> &GpuClient {
-        &self.client
     }
 
     /// Pools each reading's blocks into colour cells from the next reading on, with the block
@@ -305,15 +300,6 @@ impl GpuNoiseStream {
         Ok(())
     }
 
-    /// Clears the temporal statistics of `slot` when the cut word of `pair_stats` flags the pair
-    /// they measured as straddling a scene cut.
-    pub(super) fn queue_cut_gate(&self, slot: u32, pair_stats: &GpuBuffer) -> Result<(), anyhow::Error> {
-        let records = self.records_view(slot);
-        zero_temporal_stats_on_cut(&self.client, records, pair_stats, STATS_CUT)?;
-
-        Ok(())
-    }
-
     /// Queues the reading of the stats in `slot` into the slot's reading.
     pub(super) fn queue_reading(&self, slot: u32) -> Result<(), anyhow::Error> {
         let views = ReadingViews {
@@ -432,14 +418,6 @@ impl GpuNoiseStream {
         readings[start..end].to_vec()
     }
 
-    /// The energies of every cell of the latest spectrum, on a stream that reads one.
-    pub(super) fn read_spectrum_cells(&self) -> Option<Vec<f32>> {
-        let spectrum = self.spectrum.as_ref()?;
-        let cells = self.read_words(&spectrum.cells);
-
-        Some(cells)
-    }
-
     pub(super) fn read_reading(&self, slot: u32) -> ReadingRecord {
         let words = self.read_reading_words(slot);
         ReadingRecord::from_words(&words)
@@ -487,40 +465,6 @@ impl GpuNoiseStream {
     pub(super) fn read_derived_words(&self) -> Vec<f32> {
         let derived = self.fold.derived();
         self.read_words(derived)
-    }
-
-    /// The spatial offset table, then the pilot offset table, empty without tables.
-    pub(super) fn read_offset_tables(&self) -> Vec<f32> {
-        let spatial = self.fold.spatial_offsets();
-        let pilot = self.fold.pilot_offsets();
-        let (Some(spatial), Some(pilot)) = (spatial, pilot) else {
-            return Vec::new();
-        };
-
-        let mut words = self.read_words(spatial);
-        let pilot_words = self.read_words(pilot);
-        words.extend(pilot_words);
-
-        words
-    }
-
-    /// The colour window's sums, then the fit's table, then its gains, empty without colour cells.
-    pub(super) fn read_colour_words(&self) -> Vec<f32> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Vec::new();
-        };
-
-        let window = colour.cells.window();
-        let table = colour.fit.table();
-        let gains = colour.fit.gains();
-
-        let mut words = self.read_words(window);
-        let table_words = self.read_words(table);
-        let gain_words = self.read_words(gains);
-        words.extend(table_words);
-        words.extend(gain_words);
-
-        words
     }
 
     /// Reads the stream state and the derived values back.

@@ -1,4 +1,4 @@
-use super::fold_backend::{FoldMaker, FoldSetup, cubecl_fold};
+use super::fold_backend::{FoldMaker, FoldSetup};
 use super::fold_reference::{
     COEFFICIENTS,
     CONSUMER,
@@ -216,11 +216,6 @@ pub(crate) fn check_window_fold_matches_the_host_model(make: FoldMaker) {
     }
 }
 
-#[test]
-fn window_fold_matches_the_host_model() {
-    check_window_fold_matches_the_host_model(cubecl_fold);
-}
-
 pub(crate) fn check_one_spiked_record_does_not_move_the_window(make: FoldMaker) {
     let window = 2 * NOISE_WINDOW_RADIUS + 1;
     let newest = window - 1;
@@ -235,11 +230,6 @@ pub(crate) fn check_one_spiked_record_does_not_move_the_window(make: FoldMaker) 
 
     assert_eq!(bounds.len(), window);
     assert_eq!(spiked_run.bits(), calm_run.bits());
-}
-
-#[test]
-fn one_spiked_record_does_not_move_the_window() {
-    check_one_spiked_record_does_not_move_the_window(cubecl_fold);
 }
 
 pub(crate) fn check_a_window_without_samples_falls_back_to_immerkaer(make: FoldMaker) {
@@ -264,11 +254,6 @@ pub(crate) fn check_a_window_without_samples_falls_back_to_immerkaer(make: FoldM
     assert!(words.iter().all(|word| word.is_finite()));
 }
 
-#[test]
-fn a_window_without_samples_falls_back_to_immerkaer() {
-    check_a_window_without_samples_falls_back_to_immerkaer(cubecl_fold);
-}
-
 pub(crate) fn check_a_clipped_window_uses_only_frames_inside_the_stream(make: FoldMaker) {
     let newest = history_capacity(TEMPORAL_RADIUS) - 1;
     let inside = hashed_records(newest + 1, 1, 5);
@@ -288,11 +273,6 @@ pub(crate) fn check_a_clipped_window_uses_only_frames_inside_the_stream(make: Fo
     assert_matches_host(&outside_run, &outside, bounds, case_settings, 1);
 }
 
-#[test]
-fn a_clipped_window_uses_only_frames_inside_the_stream() {
-    check_a_clipped_window_uses_only_frames_inside_the_stream(cubecl_fold);
-}
-
 pub(crate) fn check_the_window_fold_is_byte_identical_across_runs(make: FoldMaker) {
     let records = hashed_records(RECORD_COUNT, 1, 23);
     let newest = RECORD_COUNT - 1;
@@ -304,11 +284,6 @@ pub(crate) fn check_the_window_fold_is_byte_identical_across_runs(make: FoldMake
     let second = run_window(make, 1, case_settings, &records, bounds, last);
 
     assert_eq!(first.bits(), second.bits());
-}
-
-#[test]
-fn the_window_fold_is_byte_identical_across_runs() {
-    check_the_window_fold_is_byte_identical_across_runs(cubecl_fold);
 }
 
 /// Clears channel `channel`'s sample from `record`, as a reading writes a starved channel.
@@ -387,11 +362,6 @@ pub(crate) fn check_per_channel_samples_match_the_host_model(make: FoldMaker) {
     }
 }
 
-#[test]
-fn per_channel_samples_match_the_host_model() {
-    check_per_channel_samples_match_the_host_model(cubecl_fold);
-}
-
 pub(crate) fn check_a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames(make: FoldMaker) {
     let mut records: Vec<HostRecord> = (0..5).map(|frame| hashed_record(frame + 80, 2, true)).collect();
     starve_channel(&mut records[2], 1);
@@ -410,11 +380,6 @@ pub(crate) fn check_a_starved_channel_keeps_its_windowed_value_from_neighbouring
     assert_eq!(temporal, [channel_0, channel_1]);
     assert_eq!(derived.sigma, [channel_0, channel_1]);
     assert_matches_host(&run, &records, bounds, case_settings, 2);
-}
-
-#[test]
-fn a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames() {
-    check_a_starved_channel_keeps_its_windowed_value_from_neighbouring_frames(cubecl_fold);
 }
 
 pub(crate) fn check_a_channel_starved_for_the_whole_window_falls_back_alone(make: FoldMaker) {
@@ -449,11 +414,6 @@ pub(crate) fn check_a_channel_starved_for_the_whole_window_falls_back_alone(make
     assert_eq!(derived.sigma[0], fed_snapshot.derived.sigma[0]);
     assert_eq!(snapshot.rho, fed_snapshot.rho);
     assert_matches_host(&starved_run, &starved, bounds, case_settings, 2);
-}
-
-#[test]
-fn a_channel_starved_for_the_whole_window_falls_back_alone() {
-    check_a_channel_starved_for_the_whole_window_falls_back_alone(cubecl_fold);
 }
 
 /// The windowed chains and rho of `snapshot`, in the order the stream state holds them.
@@ -529,9 +489,4 @@ pub(crate) fn check_a_single_channel_window_fold_matches_today(make: FoldMaker) 
     }
 
     assert_eq!(bits, RECORDED_WINDOW_BITS);
-}
-
-#[test]
-fn a_single_channel_window_fold_matches_today() {
-    check_a_single_channel_window_fold_matches_today(cubecl_fold);
 }

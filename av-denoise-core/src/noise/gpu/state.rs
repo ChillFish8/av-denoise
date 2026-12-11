@@ -607,6 +607,14 @@ impl GpuNoiseState {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_reading_words_for_test(&mut self, readings: &[f32], sums: &[[f32; RESULTS_PER_SLOT]]) {
+        let measurement = self.measurement.as_mut().expect("noise is measured");
+        let flat_sums: Vec<f32> = sums.iter().flat_map(|row| row.iter().copied()).collect();
+        measurement.readings = self.client.upload(readings).expect("upload test readings");
+        measurement.results = self.client.upload(&flat_sums).expect("upload test results");
+    }
+
+    #[cfg(test)]
     pub(crate) fn read_history_bands(&self, frame: u32) -> Vec<f32> {
         let history = &self.measurement.as_ref().expect("noise is measured").history;
         let slot = (frame % history.capacity()) as usize;
@@ -615,6 +623,25 @@ impl GpuNoiseState {
         let end = start + crate::noise::reading::SPECTRUM_BANDS as usize;
 
         records[start..end].to_vec()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_bands(&self, slot: u32) -> Vec<f32> {
+        let measurement = self.measurement.as_ref().expect("noise is measured");
+        let words: Vec<f32> = self.client.read(&measurement.readings).expect("read readings");
+        let start = slot as usize * READING_WORDS as usize + crate::noise::reading::READING_BANDS as usize;
+        let end = start + crate::noise::reading::SPECTRUM_BANDS as usize;
+
+        words[start..end].to_vec()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_flat_cut(&self, slot: u32) -> f32 {
+        let measurement = self.measurement.as_ref().expect("noise is measured");
+        let words: Vec<f32> = self.client.read(&measurement.readings).expect("read readings");
+        let index = slot as usize * READING_WORDS as usize + crate::noise::reading::READING_FLAT_CUT as usize;
+
+        words[index]
     }
 
     #[cfg(test)]

@@ -1,4 +1,4 @@
-use super::{Plane, ReadingRunner, moved_blocks, moving_block, run_reading};
+use super::{Plane, ReadingRunner, moved_blocks, moving_block};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::READING_WORDS;
 use crate::noise::temporal::RHO_SIGMA_GATE;
@@ -46,9 +46,4 @@ pub(crate) fn check_a_single_channel_reading_matches_the_channel_0_rules_word_fo
     let bits: Vec<u32> = words.iter().map(|word| word.to_bits()).collect();
 
     assert_eq!(bits, RECORDED_LUMA_WORDS);
-}
-
-#[test]
-fn a_single_channel_reading_matches_the_channel_0_rules_word_for_word() {
-    check_a_single_channel_reading_matches_the_channel_0_rules_word_for_word(run_reading);
 }

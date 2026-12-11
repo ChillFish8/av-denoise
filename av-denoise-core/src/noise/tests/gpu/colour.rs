@@ -1,25 +1,14 @@
 use std::cell::Cell;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::noise_stream::{GpuNoiseStream, STREAM_THREADS};
-use super::{assert_field_parity, cubecl_client, read_cubecl, read_cubecl_u32};
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
-use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
-use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::noise::colour::{
     COLOUR_CELL_COUNT,
     COLOUR_CELL_WORDS,
     COLOUR_CELLS,
-    COLOUR_HISTOGRAM_LOG_MAX,
-    COLOUR_HISTOGRAM_LOG_MIN,
     COLOUR_LEVEL_FIELDS,
-    COLOUR_MEAN_FIELDS,
-    CellFrame,
-    ColourCells,
     ColourGrid,
-    queue_colour_levels as cubecl_queue_colour_levels,
 };
 use crate::noise::fold::NoiseSettings;
 use crate::noise::gpu::colour::{GpuCellFrame, GpuColourBlocks, GpuColourCells, queue_colour_levels};
@@ -38,28 +27,12 @@ use crate::noise::tests::colour::{
     check_letterbox_bars_join_no_cell,
     colour_planes,
     frame_inputs,
-    measured_means,
     noisy_ring_samples,
     pack,
-    total_count,
 };
 use crate::noise::tests::frames::Plane;
 use crate::noise::tests::records::hashed_unit;
 use crate::testing::test_gpu_client;
-
-/// Width and height of each colour parity case, the last a lone block whose sizes are not powers
-/// of two.
-const COLOUR_PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (7, 6)];
-
-/// The chroma layouts of each block means parity case.
-const PARITY_LAYOUTS: [ChromaLayout; 2] = [ChromaLayout::Yuv420, ChromaLayout::Yuv444];
-
-/// The sample formats of each block means parity case.
-const PARITY_FORMATS: [SampleFormat; 3] = [
-    SampleFormat::U8,
-    SampleFormat::U16 { depth: 10 },
-    SampleFormat::F32,
-];
 
 /// The factor from a normalised 8-bit residual to codes.
 const EIGHT_BIT: f32 = 255.0;
@@ -217,55 +190,6 @@ fn letterbox_bars_join_no_cell_on_rust_gpu() {
     check_letterbox_bars_join_no_cell(run_cells_on_rust_gpu);
 }
 
-/// The planes of a parity frame, as 8-bit codes widened to the format's depth with hashed low bits.
-fn parity_codes(geometry: Geometry) -> [Vec<u32>; 3] {
-    let (chroma_width, chroma_height) = geometry.plane_dims(1);
-    let codes = colour_planes(geometry.width, geometry.height, chroma_width, chroma_height);
-
-    let SampleFormat::U16 { depth } = geometry.input else {
-        return codes;
-    };
-
-    let shift = u32::from(depth) - 8;
-    let low_mask = (1 << shift) - 1;
-    let mut seed = 0;
-    codes.map(|plane| {
-        seed += 1;
-        plane
-            .iter()
-            .enumerate()
-            .map(|(index, &code)| {
-                let unit = hashed_unit(seed, index as u32);
-                let low_bits = (unit * 256.0) as u32 & low_mask;
-                (code << shift) | low_bits
-            })
-            .collect()
-    })
-}
-
-#[test]
-fn block_means_match_cubecl() {
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for (width, height) in COLOUR_PARITY_SIZES {
-        for chroma in PARITY_LAYOUTS {
-            for format in PARITY_FORMATS {
-                let geometry = geometry(width, height, chroma, format);
-                let codes = parity_codes(geometry);
-
-                let expected = measured_means(geometry, &codes);
-                let got = rust_gpu_means(&gpu, geometry, &codes);
-
-                for (grid, (expected, got)) in expected.iter().zip(&got).enumerate() {
-                    let label = format!("{width}x{height} {chroma:?} {format:?} grid {grid}");
-                    assert_field_parity(api, &label, expected, got, COLOUR_MEAN_FIELDS);
-                }
-            }
-        }
-    }
-}
-
 /// `count` blocks of hashed colour and grain from `seed`.
 ///
 /// About one block in six moves on channel 0 and one in six on channel 1 only, and the grain runs
@@ -303,31 +227,18 @@ fn hashed_blocks(count: usize, seed: u32) -> Vec<ColourBlock> {
 }
 
 /// `count` static blocks of one colour and grain, which all land in one cell.
-fn crowded_blocks(count: usize) -> Vec<ColourBlock> {
-    let block = ColourBlock::coloured(120.0, 25.0, 4, 2.0);
-    vec![block; count]
-}
-
 /// The blocks of a `width` by `height` plane.
 fn plane_blocks(width: u32, height: u32) -> usize {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     (blocks_x * blocks_y) as usize
 }
 
-/// Hashed ceilings for `cells` cells, some past every bin and the rest inside the histogram.
-fn hashed_ceilings(cells: u32, seed: u32) -> Vec<f32> {
-    let span = COLOUR_HISTOGRAM_LOG_MAX - COLOUR_HISTOGRAM_LOG_MIN;
+/// The blocks pooled across `cells` of `window`.
+fn total_count(window: &[f32], cells: std::ops::Range<usize>) -> f32 {
+    let words = COLOUR_CELL_WORDS as usize;
+    let count_word = COLOUR_CELL_COUNT as usize;
 
-    (0..cells)
-        .map(|cell| {
-            let unit = hashed_unit(seed, cell);
-            if unit < 0.25 {
-                return f32::MAX;
-            }
-
-            COLOUR_HISTOGRAM_LOG_MIN + span * unit
-        })
-        .collect()
+    cells.map(|cell| window[cell * words + count_word]).sum()
 }
 
 /// One plane pooled on both backends, and its pass.
@@ -340,68 +251,7 @@ struct PoolCase {
     window: (u32, u32),
 }
 
-/// The ring, window and levels of one [PoolCase] on one backend.
-struct PoolOutput {
-    /// Every ring slot's fixed-point words, as bits.
-    ring: Vec<u32>,
-    /// The window's decoded sums.
-    window: Vec<f32>,
-    /// The mean levels then the median levels, both against the same ceilings.
-    levels: [Vec<f32>; 2],
-}
-
-fn cubecl_pool(client: &Client, case: &PoolCase, ceilings: &[f32]) -> PoolOutput {
-    let shape = case.shape;
-    let capacity = history_capacity(RING_RADIUS);
-    let cells = ColourCells::new(client, shape.channels, shape.luma, capacity);
-
-    for (blocks, frame) in &case.frames {
-        let (records, means) = frame_inputs(shape.width, shape.height, shape.channels, blocks);
-        let records_bytes = f32::as_bytes(&records);
-        let records_handle = client.create_from_slice(records_bytes);
-        let means_bytes = f32::as_bytes(&means);
-        let means_handle = client.create_from_slice(means_bytes);
-        let input = CellFrame {
-            records: &records_handle,
-            records_len: records.len(),
-            means: &means_handle,
-            width: shape.width,
-            height: shape.height,
-            grain_scale: EIGHT_BIT,
-        };
-        cells.queue_frame(client, &input, *frame);
-    }
-
-    let (centre, newest) = case.window;
-    let bounds = WindowBounds::around(centre, newest);
-    cells.queue_window(client, bounds);
-
-    let cell_count = shape.channels * COLOUR_CELLS;
-    let ceilings_bytes = f32::as_bytes(ceilings);
-    let ceilings_handle = client.create_from_slice(ceilings_bytes);
-    let levels = [true, false].map(|mean_level| {
-        let levels_bytes = (cell_count * COLOUR_LEVEL_FIELDS) as usize * size_of::<f32>();
-        let levels_handle: Handle = client.empty(levels_bytes);
-        let window = cells.window();
-        cubecl_queue_colour_levels(
-            client,
-            window,
-            &ceilings_handle,
-            &levels_handle,
-            cell_count,
-            mean_level,
-        );
-        read_cubecl(client, levels_handle)
-    });
-
-    let ring = read_cubecl_u32(client, cells.frames());
-    let window_handle = cells.window().clone();
-    let window = read_cubecl(client, window_handle);
-
-    PoolOutput { ring, window, levels }
-}
-
-fn rust_gpu_pool(gpu: &GpuClient, case: &PoolCase, ceilings: &[f32]) -> PoolOutput {
+fn rust_gpu_pool(gpu: &GpuClient, case: &PoolCase) -> Vec<u32> {
     let shape = case.shape;
     let capacity = history_capacity(RING_RADIUS);
     let built = GpuColourCells::new(gpu, shape.channels, shape.luma, capacity);
@@ -427,136 +277,18 @@ fn rust_gpu_pool(gpu: &GpuClient, case: &PoolCase, ceilings: &[f32]) -> PoolOutp
     let queued = cells.queue_window(gpu, bounds);
     queued.expect("the window queues");
 
-    let cell_count = shape.channels * COLOUR_CELLS;
-    let ceilings = gpu.upload(ceilings).expect("upload the ceilings");
-    let levels = [true, false].map(|mean_level| {
-        let levels_bytes = u64::from(cell_count * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
-        let levels = gpu.alloc(levels_bytes).expect("allocate the levels");
-        let window = cells.window();
-        let queued = queue_colour_levels(gpu, window, &ceilings, &levels, cell_count, mean_level);
-        queued.expect("the levels queue");
-        gpu.read(&levels).expect("the levels read back")
-    });
-
-    let ring = gpu.read(cells.frames()).expect("the ring reads back");
-    let window = gpu.read(cells.window()).expect("the window reads back");
-
-    PoolOutput { ring, window, levels }
-}
-
-/// Pools `case` on both backends and checks the ring, window and levels match.
-///
-/// The ring holds whole cells, so it is only compared where the backends are bit-exact. Returns the
-/// rust-gpu output.
-fn check_pool_parity(
-    api: GpuApi,
-    cubecl: &Client,
-    gpu: &GpuClient,
-    case: &PoolCase,
-    label: &str,
-) -> PoolOutput {
-    let cell_count = case.shape.channels * COLOUR_CELLS;
-    let ceilings = hashed_ceilings(cell_count, 41);
-
-    let expected = cubecl_pool(cubecl, case, &ceilings);
-    let got = rust_gpu_pool(gpu, case, &ceilings);
-
-    let pooled = expected.ring.iter().any(|&word| word != 0);
-    assert!(pooled, "{label}: some block joins a cell");
-
-    if is_bit_exact(api) {
-        let ring_label = format!("{label} ring");
-        assert_bits_eq(&ring_label, &expected.ring, &got.ring);
-    }
-
-    let window_label = format!("{label} window");
-    assert_field_parity(
-        api,
-        &window_label,
-        &expected.window,
-        &got.window,
-        COLOUR_CELL_WORDS,
-    );
-
-    for (index, (expected, got)) in expected.levels.iter().zip(&got.levels).enumerate() {
-        let levels_label = format!("{label} levels {index}");
-        assert_field_parity(api, &levels_label, expected, got, COLOUR_LEVEL_FIELDS);
-    }
-
-    got
-}
-
-/// The plane shapes of every pooling parity case, luma then chroma.
-fn pool_shapes(width: u32, height: u32) -> [CellShape; 2] {
-    let luma = CellShape::new(width, height, 1, true);
-    let chroma = CellShape::new(width, height, 2, false);
-
-    [luma, chroma]
-}
-
-#[test]
-fn pooled_cells_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let capacity = history_capacity(RING_RADIUS);
-
-    for (width, height) in COLOUR_PARITY_SIZES {
-        for shape in pool_shapes(width, height) {
-            let count = plane_blocks(width, height);
-            let frames = (0..3)
-                .map(|offset| {
-                    let blocks = hashed_blocks(count, offset + 1);
-                    (blocks, capacity - 1 + offset)
-                })
-                .collect();
-            let case = PoolCase {
-                shape,
-                frames,
-                window: (capacity, capacity + 1),
-            };
-
-            let label = format!("{width}x{height} {} channels", shape.channels);
-            check_pool_parity(api, &cubecl, &gpu, &case, &label);
-        }
-    }
-}
-
-#[test]
-fn crowded_cells_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let (width, height) = COLOUR_PARITY_SIZES[0];
-    let count = plane_blocks(width, height);
-
-    for shape in pool_shapes(width, height) {
-        let blocks = crowded_blocks(count);
-        let case = PoolCase {
-            shape,
-            frames: vec![(blocks, 0)],
-            window: (0, 0),
-        };
-
-        let label = format!("crowded {} channels", shape.channels);
-        let pooled = check_pool_parity(api, &cubecl, &gpu, &case, &label);
-        let cells = COLOUR_CELLS as usize;
-        let pooled_blocks = total_count(&pooled.window, 0..cells);
-        assert_eq!(pooled_blocks, count as f32, "every block lands in one cell");
-    }
+    gpu.read(cells.frames()).expect("the ring reads back")
 }
 
 /// Fresh luma cells on `gpu` with `frames` pooled in order, read back as ring words.
 fn pooled_ring(gpu: &GpuClient, frames: &[(Vec<ColourBlock>, u32)]) -> Vec<u32> {
     let case = PoolCase {
-        shape: pool_shapes(64, 48)[0],
+        shape: CellShape::new(64, 48, 1, true),
         frames: frames.to_vec(),
         window: (0, 0),
     };
-    let ceilings = vec![f32::MAX; COLOUR_CELLS as usize];
-    let pooled = rust_gpu_pool(gpu, &case, &ceilings);
 
-    pooled.ring
+    rust_gpu_pool(gpu, &case)
 }
 
 #[test]
@@ -632,7 +364,7 @@ fn an_empty_frame_queues_its_block_means_on_rust_gpu() {
 fn a_frame_without_held_means_reads_none_on_rust_gpu() {
     let gpu = test_gpu_client();
     let frame = geometry(64, 48, ChromaLayout::Yuv444, SampleFormat::U8);
-    let codes = parity_codes(frame);
+    let codes = colour_planes(frame.width, frame.height, frame.width, frame.height);
     let built = GpuColourBlocks::new(&gpu, frame, 0).expect("the block means allocate");
     let blocks = built.expect("a colour frame has block means");
 

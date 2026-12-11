@@ -1,20 +1,18 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::fold_backend::{FoldBackend, FoldMaker, FoldOutput, FoldSetup, cubecl_fold};
+use super::fold_backend::{FoldBackend, FoldMaker, FoldOutput, FoldSetup};
 use super::fold_reference::{COEFFICIENTS, CONSUMER, relative_gap};
 use super::records::valid_channels;
 use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::noise::correlation::{build_spatial_offset_lut, spatial_offset_index};
 use crate::noise::derived::{DerivedCoefficients, DerivedValues, SPECTRUM_FACTORS};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
+use crate::noise::gpu::state::GpuNoiseState;
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::spatial::RESULTS_PER_SLOT;
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::state::{NoiseShape, ReadingSettings};
 use crate::noise::temporal::TemporalNoiseSample;
-use crate::tune::gpu::sync;
-use crate::tune::tests::runtime::test_client;
+use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -37,7 +35,7 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     flat_cut: 0.0,
 };
 
-fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
+fn shape(client: &GpuClient, width: u32, height: u32) -> NoiseShape {
     NoiseShape {
         width,
         height,
@@ -45,7 +43,7 @@ fn shape(client: &Client, width: u32, height: u32) -> NoiseShape {
         frames: FRAMES,
         ring_radius: FRAMES / 2,
         temporal: true,
-        align: StorageAlign::from_client(client),
+        align: StorageAlign::from_gpu_client(client),
     }
 }
 
@@ -141,12 +139,9 @@ fn output_tables(output: FoldOutput) -> (Vec<f32>, Vec<f32>) {
     (spatial, pilot)
 }
 
-fn read_table(client: &Client, table: Option<&Handle>) -> Vec<f32> {
-    let handle = table.expect("the state holds offset tables").clone();
-    let bytes = client.read_one(handle).expect("the table reads back");
-    let entries = f32::from_bytes(&bytes);
-
-    entries.to_vec()
+fn read_table(client: &GpuClient, table: Option<&GpuBuffer>) -> Vec<f32> {
+    let buffer = table.expect("the state holds offset tables");
+    client.read(buffer).expect("the table reads back")
 }
 
 fn bits(values: &[f32]) -> Vec<u32> {
@@ -214,11 +209,6 @@ pub(crate) fn check_the_spatial_table_matches_the_host_table(make: FoldMaker) {
     println!("largest spatial table gap {largest:e}");
 }
 
-#[test]
-fn the_spatial_table_matches_the_host_table() {
-    check_the_spatial_table_matches_the_host_table(cubecl_fold);
-}
-
 pub(crate) fn check_the_pilot_table_is_flat_with_a_zero_centre(make: FoldMaker) {
     let pilot_coefficients = DerivedCoefficients {
         main_offset: false,
@@ -247,11 +237,6 @@ pub(crate) fn check_the_pilot_table_is_flat_with_a_zero_centre(make: FoldMaker) 
     }
 }
 
-#[test]
-fn the_pilot_table_is_flat_with_a_zero_centre() {
-    check_the_pilot_table_is_flat_with_a_zero_centre(cubecl_fold);
-}
-
 pub(crate) fn check_a_zero_offset_gives_a_zero_table(make: FoldMaker) {
     let unfloored = DerivedCoefficients {
         offset_per_variance: 0.0,
@@ -275,11 +260,6 @@ pub(crate) fn check_a_zero_offset_gives_a_zero_table(make: FoldMaker) {
     }
 }
 
-#[test]
-fn a_zero_offset_gives_a_zero_table() {
-    check_a_zero_offset_gives_a_zero_table(cubecl_fold);
-}
-
 fn fixed_values(noise_offset: f32, input_noise_offset: f32) -> DerivedValues {
     DerivedValues {
         noise_offset,
@@ -290,7 +270,7 @@ fn fixed_values(noise_offset: f32, input_noise_offset: f32) -> DerivedValues {
 }
 
 /// Checks both tables of `state` bit for bit against the host tables of `derived` at a rho of 0.
-fn check_host_tables(client: &Client, state: &NoiseState, radius: u32, derived: DerivedValues) {
+fn check_host_tables(client: &GpuClient, state: &GpuNoiseState, radius: u32, derived: DerivedValues) {
     let spatial = read_table(client, state.spatial_offsets());
     let pilot = read_table(client, state.pilot_offsets());
     let expected_spatial = build_spatial_offset_lut(radius, 0.0, derived.noise_offset);
@@ -307,48 +287,45 @@ fn check_host_tables(client: &Client, state: &NoiseState, radius: u32, derived: 
 
 #[test]
 fn a_fixed_state_builds_the_host_tables() {
-    let client = test_client();
+    let client = test_gpu_client();
     let shape = shape(&client, WIDTH, HEIGHT);
 
     for radius in RADII {
         let derived = fixed_values(0.004, 0.006);
-        let state = NoiseState::fixed(&client, shape, derived, Some(radius));
+        let state = GpuNoiseState::fixed(&client, shape, derived, Some(radius)).expect("fixed state");
 
         check_host_tables(&client, &state, radius, derived);
     }
 
-    let untabled = NoiseState::fixed(&client, shape, DerivedValues::default(), None);
+    let untabled =
+        GpuNoiseState::fixed(&client, shape, DerivedValues::default(), None).expect("untabled state");
     let spatial_absent = untabled.spatial_offsets().is_none();
     let pilot_absent = untabled.pilot_offsets().is_none();
     assert!(spatial_absent, "a state without tables has no spatial table");
     assert!(pilot_absent, "a state without tables has no pilot table");
-
-    sync(&client).expect("the device syncs");
 }
 
 #[test]
 fn new_fixed_values_and_a_new_radius_rebuild_the_host_tables() {
-    let client = test_client();
+    let client = test_gpu_client();
     let shape = shape(&client, WIDTH, HEIGHT);
     let first = fixed_values(0.004, 0.006);
-    let mut state = NoiseState::fixed(&client, shape, first, Some(2));
+    let mut state = GpuNoiseState::fixed(&client, shape, first, Some(2)).expect("fixed state");
 
     let replaced = fixed_values(0.0, 0.009);
-    state.set_fixed(replaced);
+    state.set_fixed(replaced).expect("set fixed");
     check_host_tables(&client, &state, 2, replaced);
 
     let mut wider = state.settings();
     wider.fold.offset_tables = Some(8);
-    state.set_settings(wider);
+    state.set_settings(wider).expect("set wider settings");
     check_host_tables(&client, &state, 8, replaced);
 
     let mut untabled = state.settings();
     untabled.fold.offset_tables = None;
-    state.set_settings(untabled);
+    state.set_settings(untabled).expect("set untabled settings");
     let spatial_absent = state.spatial_offsets().is_none();
     let pilot_absent = state.pilot_offsets().is_none();
     assert!(spatial_absent, "dropping the radius drops the spatial table");
     assert!(pilot_absent, "dropping the radius drops the pilot table");
-
-    sync(&client).expect("the device syncs");
 }

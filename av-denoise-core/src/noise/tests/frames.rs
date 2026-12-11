@@ -1,27 +1,20 @@
 use std::collections::BTreeMap;
 
-use cubecl::prelude::*;
-
 use super::records::{hashed_unit, ulp_gap};
 use super::y4m::read_y4m;
-use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
-use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState};
+use crate::noise::state::BLOCK_ACCEPTED;
 use crate::noise::temporal::{
     TemporalNoiseSample,
     accepted_channel_indices,
     aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
-use crate::tune::gpu::sync;
-use crate::tune::tests::fixtures::upload;
-use crate::tune::tests::runtime::test_client;
 
 /// The lowest share of blocks whose decisions must match on any frame.
 const MIN_AGREEMENT: f64 = 0.999;
@@ -137,107 +130,6 @@ pub(super) trait ReadingStream {
 
 /// Opens a stream over `plane` with the noise settings given.
 pub(super) type OpenStream<'a> = &'a dyn Fn(Plane, NoiseSettings) -> Box<dyn ReadingStream>;
-
-/// A CubeCL noise state over a ring of `2 * radius + 1` slots that reads every pushed frame.
-pub(super) struct ReadingHarness {
-    pub(super) client: Client,
-    pub(super) plane: Plane,
-    pub(super) state: NoiseState,
-    /// The host copy of the input ring, uploaded whole on every push.
-    ring: Vec<f32>,
-    pub(super) pushed: u32,
-}
-
-/// Opens a [ReadingHarness].
-pub(super) fn open_cubecl(plane: Plane, settings: NoiseSettings) -> Box<dyn ReadingStream> {
-    let harness = ReadingHarness::with_settings(plane, settings);
-    Box::new(harness)
-}
-
-impl ReadingHarness {
-    pub(super) fn with_settings(plane: Plane, noise_settings: NoiseSettings) -> Self {
-        let client = test_client();
-        let frames = 2 * RADIUS + 1;
-        let shape = NoiseShape {
-            width: plane.width,
-            height: plane.height,
-            channels: plane.channels,
-            frames,
-            ring_radius: frames / 2,
-            temporal: true,
-            align: StorageAlign::from_client(&client),
-        };
-        let state = NoiseState::new(&client, shape, noise_settings, DerivedValues::default());
-        let ring = vec![0.0f32; plane.frame_len() * frames as usize];
-
-        Self {
-            client,
-            plane,
-            state,
-            ring,
-            pushed: 0,
-        }
-    }
-}
-
-impl ReadingStream for ReadingHarness {
-    fn plane(&self) -> Plane {
-        self.plane
-    }
-
-    fn queue_frame(&mut self, frame: &[f32]) -> u32 {
-        let frames = self.state.shape().frames;
-        let frame_len = self.plane.frame_len();
-        let slot = self.pushed % frames;
-        let previous = (self.pushed > 0).then_some((slot + frames - 1) % frames);
-
-        let frame_size = frame.len();
-        assert_eq!(frame_size, frame_len, "one frame's samples");
-
-        let start = slot as usize * frame_len;
-        self.ring[start..start + frame_len].copy_from_slice(frame);
-
-        let input = upload(&self.client, &self.ring);
-        let queued = match previous {
-            Some(previous) => self.state.queue_still_stats(&input, slot, previous),
-            None => self.state.queue_lone_stats(&input, slot),
-        };
-        queued.expect("the stats queue");
-        self.state.queue_reading(slot).expect("the reading queues");
-        self.pushed += 1;
-
-        slot
-    }
-
-    fn read_gpu(&self, slot: u32) -> GpuSlot {
-        let reading = self.state.read_reading(slot);
-        let block_flags = self.state.read_block_flags();
-
-        GpuSlot { reading, block_flags }
-    }
-
-    fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>) {
-        self.state.read_slot_stats(slot)
-    }
-
-    fn record_reading(&mut self, slot: u32, frame: u32) {
-        self.state.record_reading(slot, frame);
-    }
-
-    fn queue_window_fold(&mut self, bounds: WindowBounds) {
-        self.state
-            .queue_window_fold(bounds)
-            .expect("the window fold queues");
-    }
-
-    fn snapshot(&self) -> NoiseSnapshot {
-        self.state.snapshot().expect("the snapshot reads back")
-    }
-
-    fn sync(&self) {
-        sync(&self.client).expect("the device syncs");
-    }
-}
 
 /// What the host reads from one slot's `partials`, Immerkær abs `sums` and `records`.
 pub(super) fn host_slot(
@@ -556,11 +448,6 @@ pub(super) fn check_synthetic_streams(open: OpenStream<'_>) {
     }
 }
 
-#[test]
-fn synthetic_streams_agree_with_the_host_reading() {
-    check_synthetic_streams(&open_cubecl);
-}
-
 /// Checks the luma and chroma planes of the clip at `path` through streams `open` opens.
 pub(super) fn check_clip(open: OpenStream<'_>, path: &str, name: &str) {
     let clip = read_y4m(path).expect("the clip reads");
@@ -588,16 +475,6 @@ pub(super) fn check_clip(open: OpenStream<'_>, path: &str, name: &str) {
     }
 }
 
-#[test]
-fn texture_agrees_with_the_host_reading() {
-    check_clip(&open_cubecl, TEXTURE, "texture");
-}
-
-#[test]
-fn edges_agrees_with_the_host_reading() {
-    check_clip(&open_cubecl, EDGES, "edges");
-}
-
 /// Checks that two streams `open` opens read a synthetic stream to the same bits.
 pub(super) fn check_runs_are_byte_identical(open: OpenStream<'_>) {
     let plane = Plane::luma(256, 256);
@@ -620,11 +497,6 @@ pub(super) fn check_runs_are_byte_identical(open: OpenStream<'_>) {
     }
 
     first.sync();
-}
-
-#[test]
-fn the_per_slot_path_is_byte_identical_across_runs() {
-    check_runs_are_byte_identical(&open_cubecl);
 }
 
 #[test]

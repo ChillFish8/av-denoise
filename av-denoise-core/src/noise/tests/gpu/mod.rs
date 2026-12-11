@@ -12,27 +12,18 @@ mod select;
 mod spatial;
 mod spectrum;
 mod state;
-mod stream;
 mod temporal;
 
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
-pub(crate) use crate::gpu::parity::{
-    assert_field_parity,
-    assert_same_bits,
-    assert_sum_parity,
-    cubecl_client,
-    read_cubecl,
-    read_cubecl_u32,
-};
 use crate::noise::gpu::FrameGeometry;
 
-/// Width and height of each noise parity case.
+/// Width and height of each noise test case.
 pub(crate) const NOISE_PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (8, 8)];
 
 const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 
-/// One frame shape a noise parity test runs.
+/// One frame shape a noise test runs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NoiseParityCase {
     /// The frame width in pixels.

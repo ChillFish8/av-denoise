@@ -1,18 +1,14 @@
-use cubecl::prelude::*;
-
-use super::{NoiseParityCase, assert_field_parity, assert_same_bits, cubecl_client, read_cubecl};
+use super::NoiseParityCase;
 use crate::engine::align::StorageAlign;
+use crate::gpu::parity::assert_field_parity;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
 use crate::noise::IMMERKAER_LANES;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::spatial::run_noise_estimate;
 use crate::noise::spatial::{
-    NoiseCtx,
     RESULTS_PER_SLOT,
     noise_partials_slot_stride_bytes,
-    noise_partials_slot_view,
     partials_len,
-    run_noise_estimate as run_cubecl_noise_estimate,
     sigma_block_p25_from_partials,
     sigma_from_abs_sum,
 };
@@ -22,15 +18,11 @@ use crate::noise::tests::spatial::{
     EMPTY_RING_FRAMES,
     EMPTY_SLOT,
     check_an_empty_frame_zeroes_only_its_results_row,
-    empty_frame_results,
 };
 use crate::testing::test_gpu_client;
 
-/// Frames in each test ring, enough for the highest slot in [PARITY_SLOTS].
+/// Frames in each test ring.
 const RING_FRAMES: u32 = 4;
-
-/// The ring slots each parity case runs in.
-const PARITY_SLOTS: [u32; 2] = [0, 3];
 
 /// A storage alignment past the device's, so ring slots carry padding.
 const PADDED_ALIGN: u64 = 256;
@@ -138,40 +130,6 @@ fn rust_gpu_estimate(client: &GpuClient, case: NoiseParityCase, ring: &[f32], sl
     Estimate { partials, results }
 }
 
-fn cubecl_estimate(client: &Client, case: NoiseParityCase, ring: &[f32], slot: u32) -> Estimate {
-    let align = StorageAlign::from_client(client);
-    let stride_bytes = noise_partials_slot_stride_bytes(case.width, case.height, align);
-    let partials_words = (stride_bytes * u64::from(RING_FRAMES)) as usize / size_of::<f32>();
-    let partials_fill = vec![f32::NAN; partials_words];
-    let results_fill = vec![f32::NAN; RING_FRAMES as usize * RESULTS_PER_SLOT];
-
-    let ring_bytes = f32::as_bytes(ring);
-    let input = client.create_from_slice(ring_bytes);
-    let partials_bytes = f32::as_bytes(&partials_fill);
-    let partials_ring = client.create_from_slice(partials_bytes);
-    let results_bytes = f32::as_bytes(&results_fill);
-    let results = client.create_from_slice(results_bytes);
-    let partials =
-        noise_partials_slot_view(&partials_ring, case.width, case.height, RING_FRAMES, slot, align);
-
-    let ctx = NoiseCtx {
-        width: case.width,
-        height: case.height,
-        channels: case.channels,
-        frame_count: RING_FRAMES,
-        frame: slot,
-        slot,
-        input_buf: &input,
-        partials_buf: &partials,
-        results_buf: &results,
-    };
-    run_cubecl_noise_estimate(client, &ctx).expect("the estimate queues");
-
-    let partials = read_cubecl(client, partials);
-    let results = read_cubecl(client, results);
-    Estimate { partials, results }
-}
-
 /// The host reference estimate over frame 0 of `ring`.
 fn reference_estimate(case: NoiseParityCase, ring: &[f32]) -> Estimate {
     let partials = host_noise_partials(ring, case.width, case.height, case.channels);
@@ -195,40 +153,6 @@ fn checkerboard(width: u32, height: u32, amplitude: f32) -> Vec<f32> {
     }
 
     frame
-}
-
-#[test]
-fn noise_estimate_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for case in NoiseParityCase::all() {
-        let ring = case.noisy_ring(RING_FRAMES, case.channels);
-
-        for slot in PARITY_SLOTS {
-            let expected = cubecl_estimate(&cubecl, case, &ring, slot);
-            let got = rust_gpu_estimate(&gpu, case, &ring, slot);
-
-            let label = format!("{case:?} slot {slot}");
-            let partials_label = format!("{label} partials");
-            let results_label = format!("{label} results");
-            assert_field_parity(
-                api,
-                &partials_label,
-                &expected.partials,
-                &got.partials,
-                IMMERKAER_LANES,
-            );
-            assert_field_parity(
-                api,
-                &results_label,
-                &expected.results,
-                &got.results,
-                IMMERKAER_LANES,
-            );
-        }
-    }
 }
 
 #[test]
@@ -374,16 +298,6 @@ fn empty_frame_results_on_rust_gpu(client: &GpuClient) -> Vec<f32> {
 fn an_empty_frame_zeroes_only_its_results_row_on_rust_gpu() {
     let gpu = test_gpu_client();
     check_an_empty_frame_zeroes_only_its_results_row(|| empty_frame_results_on_rust_gpu(&gpu));
-}
-
-#[test]
-fn an_empty_frame_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    let expected = empty_frame_results(&cubecl);
-    let got = empty_frame_results_on_rust_gpu(&gpu);
-    assert_same_bits("empty frame results", &expected, &got);
 }
 
 /// A 64x16 luma ring of [RING_FRAMES] frames, with its partials and results set to 1.0.

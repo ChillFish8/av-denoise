@@ -1,13 +1,7 @@
 use std::f32::consts::{LN_2, PI, TAU};
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::records::{BlockSpec, frame_records, hashed_unit};
-use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, EngineSpec, Geometry, SampleFormat};
-use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
+use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::noise::colour::{
     COLOUR_BRIGHTNESS_BINS,
     COLOUR_CELL_CB_SUM,
@@ -25,19 +19,8 @@ use crate::noise::colour::{
     COLOUR_LEVEL_FIELDS,
     COLOUR_MEAN_FIELDS,
     COLOUR_SATURATION_EDGES,
-    CellFrame,
-    ColourBlocks,
-    ColourCells,
-    ColourGrid,
-    queue_colour_levels,
 };
-use crate::noise::derived::DerivedValues;
-use crate::noise::fold::NoiseSettings;
-use crate::noise::history::{WindowBounds, history_capacity};
-use crate::noise::state::{NoiseShape, NoiseState};
 use crate::noise::temporal::temporal_stats_blocks;
-use crate::tune::gpu::read_f32;
-use crate::tune::tests::runtime::test_client;
 
 /// The factor from a normalised 8-bit residual to codes.
 const EIGHT_BIT: f32 = 255.0;
@@ -183,92 +166,6 @@ pub(crate) type CellRunner = fn(CellShape) -> Box<dyn CellPool>;
 /// on one backend.
 pub(crate) type MeansRunner = fn(Geometry, &[Vec<u32>; 3]) -> [Vec<f32>; 2];
 
-/// The CubeCL [CellRunner].
-fn run_cells(shape: CellShape) -> Box<dyn CellPool> {
-    let run = CellRun::new(shape);
-    Box::new(run)
-}
-
-/// Pools frames of blocks into fresh CubeCL cells as stream frames 0 onwards and reads their
-/// window's sums back.
-struct CellRun {
-    client: Client,
-    width: u32,
-    height: u32,
-    channels: u32,
-    cells: ColourCells,
-    pooled: std::cell::Cell<u32>,
-}
-
-impl CellRun {
-    fn new(shape: CellShape) -> Self {
-        let client = test_client();
-        let capacity = history_capacity(1);
-        let cells = ColourCells::new(&client, shape.channels, shape.luma, capacity);
-
-        Self {
-            client,
-            width: shape.width,
-            height: shape.height,
-            channels: shape.channels,
-            cells,
-            pooled: std::cell::Cell::new(0),
-        }
-    }
-}
-
-impl CellPool for CellRun {
-    fn pool(&self, blocks: &[ColourBlock]) {
-        let frame = self.pooled.get();
-        self.pooled.set(frame + 1);
-
-        let (records, means) = frame_inputs(self.width, self.height, self.channels, blocks);
-        let records_bytes = f32::as_bytes(&records);
-        let means_bytes = f32::as_bytes(&means);
-        let records_handle = self.client.create_from_slice(records_bytes);
-        let means_handle = self.client.create_from_slice(means_bytes);
-
-        let input = CellFrame {
-            records: &records_handle,
-            records_len: records.len(),
-            means: &means_handle,
-            width: self.width,
-            height: self.height,
-            grain_scale: EIGHT_BIT,
-        };
-        self.cells.queue_frame(&self.client, &input, frame);
-    }
-
-    fn scene(&self) -> Vec<f32> {
-        let newest = self.pooled.get() - 1;
-        let bounds = WindowBounds::around(0, newest);
-        self.cells.queue_window(&self.client, bounds);
-
-        let words = self.cells.words();
-        let window = self.cells.window();
-        read_f32(&self.client, window, words).expect("the window's sums read back")
-    }
-
-    fn levels(&self, ceilings: &[f32], mean_level: bool) -> Vec<f32> {
-        let cells = self.channels * COLOUR_CELLS;
-        let ceilings_bytes = f32::as_bytes(ceilings);
-        let ceilings_handle = self.client.create_from_slice(ceilings_bytes);
-        let levels_len = (cells * COLOUR_LEVEL_FIELDS) as usize;
-        let levels = self.client.empty(levels_len * size_of::<f32>());
-
-        queue_colour_levels(
-            &self.client,
-            self.cells.window(),
-            &ceilings_handle,
-            &levels,
-            cells,
-            mean_level,
-        );
-
-        read_f32(&self.client, &levels, levels_len).expect("the levels read back")
-    }
-}
-
 pub(crate) fn record(scene: &[f32], record: usize) -> &[f32] {
     let words = COLOUR_CELL_WORDS as usize;
     &scene[record * words..(record + 1) * words]
@@ -343,11 +240,6 @@ pub(crate) fn check_blocks_bin_into_the_expected_cells(run: CellRunner) {
             assert_eq!(words[COLOUR_CELL_HISTOGRAM as usize + bin], 1.0, "{block:?}");
         }
     }
-}
-
-#[test]
-fn blocks_bin_into_the_expected_cells() {
-    check_blocks_bin_into_the_expected_cells(run_cells);
 }
 
 /// The blocks in brightness bin `brightness` at saturation level `level` of channel `channel`,
@@ -428,11 +320,6 @@ pub(crate) fn check_blocks_at_the_gate_and_level_edges(run: CellRunner) {
     }
 }
 
-#[test]
-fn blocks_at_the_gate_and_level_edges() {
-    check_blocks_at_the_gate_and_level_edges(run_cells);
-}
-
 pub(crate) fn check_each_chroma_channel_gates_on_its_own_residual(run: CellRunner) {
     let width = 64;
     let height = 48;
@@ -464,11 +351,6 @@ pub(crate) fn check_each_chroma_channel_gates_on_its_own_residual(run: CellRunne
     assert_eq!(total_count(&scene, cells..2 * cells), 1.0, "Cr keeps one block");
     assert_eq!(record(&scene, cb_cell)[COLOUR_CELL_COUNT as usize], 1.0);
     assert_eq!(record(&scene, cells + cr_cell)[COLOUR_CELL_COUNT as usize], 1.0);
-}
-
-#[test]
-fn each_chroma_channel_gates_on_its_own_residual() {
-    check_each_chroma_channel_gates_on_its_own_residual(run_cells);
 }
 
 pub(crate) fn check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run: CellRunner) {
@@ -516,11 +398,6 @@ pub(crate) fn check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run: 
     }
 }
 
-#[test]
-fn heavy_colour_grain_is_kept_and_motion_residual_dropped() {
-    check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run_cells);
-}
-
 pub(crate) fn check_extreme_chroma_values_index_inside_the_table(run: CellRunner) {
     let width = 64;
     let height = 64;
@@ -550,11 +427,6 @@ pub(crate) fn check_extreme_chroma_values_index_inside_the_table(run: CellRunner
             "{block:?}"
         );
     }
-}
-
-#[test]
-fn extreme_chroma_values_index_inside_the_table() {
-    check_extreme_chroma_values_index_inside_the_table(run_cells);
 }
 
 /// Packs `codes` into the word layout of `format`.
@@ -608,39 +480,6 @@ fn rectangle_mean(plane: &[u32], stride: u32, left: u32, top: u32, right: u32, b
 
     let pixels = (right - left) * (bottom - top);
     sum as f32 / pixels as f32
-}
-
-/// The CubeCL [MeansRunner].
-pub(crate) fn measured_means(geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<f32>; 2] {
-    let client = test_client();
-    let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let (chroma_width, chroma_height) = geometry.plane_dims(1);
-    let handles: Vec<Handle> = codes
-        .iter()
-        .enumerate()
-        .map(|(plane_index, plane)| {
-            let is_chroma = plane_index > 0;
-            let bytes = pack(plane, geometry.input, is_chroma);
-            client.create_from_slice(&bytes)
-        })
-        .collect();
-    let planes = [
-        CubePlane::new(&handles[0], geometry.width, geometry.height),
-        CubePlane::new(&handles[1], chroma_width, chroma_height),
-        CubePlane::new(&handles[2], chroma_width, chroma_height),
-    ];
-    blocks.queue(&planes, 0);
-
-    [ColourGrid::Luma, ColourGrid::Chroma].map(|grid| {
-        let (width, height) = match grid {
-            ColourGrid::Luma => (geometry.width, geometry.height),
-            ColourGrid::Chroma => (chroma_width, chroma_height),
-        };
-        let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
-        let len = (blocks_x * blocks_y * COLOUR_MEAN_FIELDS) as usize;
-        let means = blocks.read(grid, 0).expect("frame 0's means are held");
-        read_f32(&client, &means, len).expect("the means read back")
-    })
 }
 
 /// The 4:2:0 8-bit geometry of the high bit depth test's frame.
@@ -730,28 +569,6 @@ pub(crate) fn check_high_bit_depth_maps_to_the_same_cells(measure: MeansRunner) 
     }
 }
 
-#[test]
-fn high_bit_depth_maps_to_the_same_cells() {
-    check_high_bit_depth_maps_to_the_same_cells(measured_means);
-
-    let client = test_client();
-    let base = deep_test_geometry();
-    for depth in [10u8, 12] {
-        let shift = u32::from(depth) - 8;
-        let format = SampleFormat::U16 { depth };
-        let geometry = Geometry {
-            input: format,
-            ..base
-        };
-
-        let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-        let source = blocks.source(ColourGrid::Luma);
-        let max = ((1u32 << depth) - 1) as f32;
-        let grain = 2.5 * (1u32 << shift) as f32 / max * source.grain_scale();
-        assert_close(grain, 2.5, 1.0e-4, "the grain scale");
-    }
-}
-
 pub(crate) fn check_letterbox_bars_join_no_cell(run: CellRunner) {
     let width = 64;
     let height = 64;
@@ -782,24 +599,6 @@ pub(crate) fn check_letterbox_bars_join_no_cell(run: CellRunner) {
     assert_eq!(pooled, 8.0);
 }
 
-#[test]
-fn letterbox_bars_join_no_cell() {
-    check_letterbox_bars_join_no_cell(run_cells);
-}
-
-/// The shape of a two-frame luma noise state over a `width` by `height` plane.
-fn noise_shape(client: &Client, width: u32, height: u32) -> NoiseShape {
-    NoiseShape {
-        width,
-        height,
-        channels: 1,
-        frames: 2,
-        ring_radius: 1,
-        temporal: true,
-        align: StorageAlign::from_client(client),
-    }
-}
-
 /// Two normalised frames of flat `luma` codes, each with its own hashed noise of about 2 codes.
 pub(crate) fn noisy_ring_samples(width: u32, height: u32, luma: f32, seed: u32) -> Vec<f32> {
     let pixels = width * height;
@@ -813,248 +612,4 @@ pub(crate) fn noisy_ring_samples(width: u32, height: u32, luma: f32, seed: u32) 
     }
 
     ring
-}
-
-/// [noisy_ring_samples] on the GPU.
-fn noisy_ring(client: &Client, width: u32, height: u32, luma: f32, seed: u32) -> Handle {
-    let ring = noisy_ring_samples(width, height, luma, seed);
-    let bytes = f32::as_bytes(&ring);
-    client.create_from_slice(bytes)
-}
-
-/// Uploads flat 4:4:4 planes of `codes` and queues their block means as stream frame `frame`.
-fn queue_flat_means(client: &Client, blocks: &ColourBlocks, geometry: Geometry, codes: [u8; 3], frame: u32) {
-    let pixels = (geometry.width * geometry.height) as usize;
-    let handles: Vec<Handle> = codes
-        .iter()
-        .map(|&code| {
-            let plane = vec![code; pixels];
-            client.create_from_slice(&plane)
-        })
-        .collect();
-    let planes: Vec<CubePlane<'_>> = handles
-        .iter()
-        .map(|handle| CubePlane::new(handle, geometry.width, geometry.height))
-        .collect();
-
-    blocks.queue(&planes, frame);
-}
-
-/// A luma noise state pooling colour cells from `blocks`.
-fn colour_state(client: &Client, blocks: &ColourBlocks, width: u32, height: u32) -> NoiseState {
-    let shape = noise_shape(client, width, height);
-    let mut state = NoiseState::new(client, shape, NoiseSettings::default(), DerivedValues::default());
-    let source = blocks.source(ColourGrid::Luma);
-    state.measure_colour(source);
-
-    state
-}
-
-/// Pools one frame of flat `codes` with noise from `seed` into `state` as stream frame `frame`.
-fn pool_frame(
-    client: &Client,
-    state: &NoiseState,
-    blocks: &ColourBlocks,
-    codes: [u8; 3],
-    seed: u32,
-    frame: u32,
-) {
-    let shape = state.shape();
-    let geometry = Geometry {
-        width: shape.width,
-        height: shape.height,
-        chroma: ChromaLayout::Yuv444,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    };
-    let luma = f32::from(codes[0]);
-    let ring = noisy_ring(client, shape.width, shape.height, luma, seed);
-
-    queue_flat_means(client, blocks, geometry, codes, frame);
-    state.queue_still_stats(&ring, 1, 0).expect("the stats queue");
-    state
-        .queue_colour_cells(1, frame)
-        .expect("the frame's means are held");
-    state.record_reading(1, frame);
-}
-
-/// Folds the window around stream frame 0 of the frames `state` recorded, and reads its colour
-/// sums back.
-fn window_of(client: &Client, state: &NoiseState) -> Vec<f32> {
-    let recorded = state.stream_frame_count();
-    let bounds = WindowBounds::around(0, recorded - 1);
-    state.queue_window_fold(bounds).expect("the window folds");
-
-    let cells = state.colour_cells().expect("the state pools colour cells");
-    read_f32(client, cells.window(), cells.words()).expect("the window's sums read back")
-}
-
-#[test]
-fn a_frame_read_again_replaces_its_cells() {
-    let client = test_client();
-    let geometry = Geometry {
-        width: 64,
-        height: 48,
-        chroma: ChromaLayout::Yuv444,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    };
-    let first_read = [120, 128, 128];
-    let second_read = [70, 160, 100];
-
-    let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let state = colour_state(&client, &blocks, geometry.width, geometry.height);
-    pool_frame(&client, &state, &blocks, first_read, 11, 0);
-    pool_frame(&client, &state, &blocks, second_read, 12, 0);
-    let read_twice = window_of(&client, &state);
-
-    let fresh_blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let fresh = colour_state(&client, &fresh_blocks, geometry.width, geometry.height);
-    pool_frame(&client, &fresh, &fresh_blocks, second_read, 12, 0);
-    let expected = window_of(&client, &fresh);
-
-    assert_eq!(read_twice, expected, "the second read replaces the first");
-}
-
-#[test]
-fn a_stream_reset_windows_only_the_new_stream() {
-    let client = test_client();
-    let width = 64;
-    let height = 48;
-    let geometry = Geometry {
-        width,
-        height,
-        chroma: ChromaLayout::Yuv444,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    };
-    let scene_a = [120, 128, 128];
-    let scene_b = [70, 160, 100];
-
-    let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let state = colour_state(&client, &blocks, width, height);
-    pool_frame(&client, &state, &blocks, scene_a, 11, 0);
-    pool_frame(&client, &state, &blocks, scene_a, 12, 1);
-    let first_scene = window_of(&client, &state);
-    state.reset_stream();
-    pool_frame(&client, &state, &blocks, scene_b, 13, 0);
-    let after_reset = window_of(&client, &state);
-
-    let fresh_blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let fresh = colour_state(&client, &fresh_blocks, width, height);
-    pool_frame(&client, &fresh, &fresh_blocks, scene_b, 13, 0);
-    let expected = window_of(&client, &fresh);
-
-    let blocks_per_frame = {
-        let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
-        (blocks_x * blocks_y) as f32
-    };
-    let pooled = total_count(&first_scene, 0..COLOUR_CELLS as usize);
-    assert_eq!(
-        pooled,
-        2.0 * blocks_per_frame,
-        "both frames of the first scene pool"
-    );
-    assert_eq!(
-        after_reset, expected,
-        "the new stream's window holds only its own frames"
-    );
-}
-
-#[test]
-fn a_frame_without_held_means_is_an_error() {
-    let client = test_client();
-    let geometry = Geometry {
-        width: 64,
-        height: 48,
-        chroma: ChromaLayout::Yuv444,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    };
-    let blocks = ColourBlocks::new(&client, geometry, 0).expect("a colour frame has block means");
-    let state = colour_state(&client, &blocks, geometry.width, geometry.height);
-    queue_flat_means(&client, &blocks, geometry, [120, 128, 128], 0);
-
-    let stale = state.queue_colour_cells(1, 2);
-
-    assert!(stale.is_err(), "frame 2's means were never measured");
-}
-
-fn hq_nlmeans() -> NlmeansAlgorithm {
-    let nlm = NlmeansOptions {
-        mode: DenoisingMode::Temporal { radius: 1 },
-        ..NlmeansOptions::default()
-    };
-    let hq = NlmeansHqOptions {
-        nlm,
-        ..NlmeansHqOptions::default()
-    };
-
-    NlmeansAlgorithm::Hq(hq)
-}
-
-#[test]
-fn greyscale_builds_no_colour_cells() {
-    let client = test_client();
-    let options = Nl4dOptions {
-        temporal_radius: 1,
-        ..Nl4dOptions::default()
-    };
-    let pinned = Nl4dOptions {
-        sigma: Some(2.0 / 255.0),
-        ..options
-    };
-    let geometry = |chroma| Geometry {
-        width: 64,
-        height: 48,
-        chroma,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    };
-    let gray = EngineSpec::Nl4d {
-        luma: Some(options),
-        chroma: None,
-        geometry: geometry(ChromaLayout::Gray),
-    };
-    let colour = EngineSpec::Nl4d {
-        luma: Some(options),
-        chroma: None,
-        geometry: geometry(ChromaLayout::Yuv420),
-    };
-    let fixed_sigma = EngineSpec::Nl4d {
-        luma: Some(pinned),
-        chroma: Some(pinned),
-        geometry: geometry(ChromaLayout::Yuv420),
-    };
-    let fast_options = NlmeansOptions {
-        mode: DenoisingMode::Temporal { radius: 1 },
-        ..NlmeansOptions::default()
-    };
-    let fast_nlmeans = EngineSpec::Nlmeans {
-        luma: Some(NlmeansAlgorithm::Fast(fast_options)),
-        chroma: Some(NlmeansAlgorithm::Fast(fast_options)),
-        geometry: geometry(ChromaLayout::Yuv420),
-    };
-    let hq_nlmeans_spec = EngineSpec::Nlmeans {
-        luma: Some(hq_nlmeans()),
-        chroma: Some(hq_nlmeans()),
-        geometry: geometry(ChromaLayout::Yuv420),
-    };
-
-    assert!(ColourBlocks::new(&client, geometry(ChromaLayout::Gray), 0).is_none());
-    assert!(gray.colour_blocks(&client).is_none());
-    assert!(fixed_sigma.colour_blocks(&client).is_none());
-    assert!(fast_nlmeans.colour_blocks(&client).is_none());
-    assert!(hq_nlmeans_spec.colour_blocks(&client).is_some());
-    assert!(colour.colour_blocks(&client).is_some());
 }

@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 use super::cells::{
     check_a_fully_held_stack_reads_nan,
     check_cells_match_host_reference,
@@ -7,21 +5,17 @@ use super::cells::{
     check_fractional_pan_keeps_the_level,
     check_held_frames_on_twos_read_the_true_level,
     check_level_reads_injected_white_grain,
-    hashed_stack_sized,
 };
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
 use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_readings};
-use super::reference::HostStack;
-use super::runner::{RingPlacement, gpu_cell_readings_at, rust_gpu_cell_readings, rust_gpu_cell_readings_at};
+use super::runner::rust_gpu_cell_readings;
 use crate::collab::geometry::cell_map_len;
-use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
 use crate::noise::gpu::FrameGeometry;
-use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, GRADIENT, LUMA, MOTION};
-use crate::noise::scene::cells::{cell_readings_len, run_cell_colour as cubecl_run_cell_colour};
+use crate::noise::scene::cells::cell_readings_len;
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
 use crate::noise::scene::gpu::{
     GpuCellStack,
@@ -31,44 +25,12 @@ use crate::noise::scene::gpu::{
     run_map_predict,
     run_scene_cells,
 };
-use crate::noise::scene::map::{coefficient_words, run_map_predict as cubecl_run_map_predict};
-use crate::noise::tests::gpu::{
-    NOISE_PARITY_SIZES,
-    assert_same_bits,
-    assert_sum_parity,
-    cubecl_client,
-    device_align,
-    read_cubecl,
-};
+use crate::noise::scene::map::coefficient_words;
+use crate::noise::tests::gpu::device_align;
 use crate::testing::test_gpu_client;
 
 /// The value every reading field holds before the colour is written.
 const READING_FILL: f32 = 7.0;
-
-/// A frame smaller than one cell on both axes, with no power-of-two side.
-const PART_CELL_SIZE: (u32, u32) = (7, 6);
-
-/// The ring the cell parity reads, two centre slots with the stack's centre in the last.
-///
-/// Every parity stack reaches at most 4 frames, so the ring holds 4 slices per slot. Lag -1 lands in
-/// slice 3 of slot 1, the ring's last, so its field and stats end where the buffers end.
-const PARITY_PLACEMENT: RingPlacement = RingPlacement {
-    depth: 2,
-    centre_slot: 1,
-};
-
-/// How far each cell reading field may stray from CubeCL's.
-///
-/// The gradient and motion sums round each Fma once, so they get about four times the largest gap
-/// seen. Every other field matches exactly.
-const CELL_BOUNDS: [FieldBound; FIELDS as usize] = cell_bounds();
-
-const fn cell_bounds() -> [FieldBound; FIELDS as usize] {
-    let mut bounds = [FieldBound::EXACT; FIELDS as usize];
-    bounds[GRADIENT as usize] = FieldBound::relative(1.0e-6);
-    bounds[MOTION as usize] = FieldBound::relative(1.0e-6);
-    bounds
-}
 
 /// The side of the frames the refusal test binds.
 const REFUSAL_SIDE: u32 = 64;
@@ -76,33 +38,15 @@ const REFUSAL_SIDE: u32 = 64;
 /// The ring reach the refusal test binds, 4 slices of a 5 slice period.
 const REFUSAL_REACH: u32 = 2;
 
-/// The size of the frame the predict twin reads.
+/// The size of the frame the predict test reads.
 const PREDICT_WIDTH: u32 = 512;
 const PREDICT_HEIGHT: u32 = 384;
-
-/// The luma, Cb and Cr of the cells the predict parity places at the start of each frame.
-///
-/// They cover grey cells, every luma knot and luma just inside and past the outer knots.
-const EDGE_CELLS: [(f32, f32, f32); 10] = [
-    (100.0, 128.0, 128.0),
-    (0.0, 128.0, 128.0),
-    (255.0, 128.0, 128.0),
-    (0.0, 90.0, 150.0),
-    (64.0, 150.0, 90.0),
-    (128.0, 16.0, 240.0),
-    (192.0, 240.0, 16.0),
-    (255.0, 100.0, 170.0),
-    (-0.5, 140.0, 128.0),
-    (255.5, 128.0, 116.0),
-];
 
 /// A log level past the largest finite `f32` level.
 const OVERFLOW_ETA: f32 = 100.0;
 
-/// Every fit the predict parity runs.
-///
-/// These are each set of colour groups, a flat and an empty fit, then fits whose level overflows.
-fn parity_fits() -> Vec<SceneFit> {
+/// Every fit the predict test runs.
+fn test_fits() -> Vec<SceneFit> {
     let mut fits = Vec::with_capacity(GROUP_SETS.len() + 4);
 
     for (index, (luma, saturation, hue)) in GROUP_SETS.into_iter().enumerate() {
@@ -134,32 +78,6 @@ fn parity_fits() -> Vec<SceneFit> {
     fits
 }
 
-/// [sized_frame_readings] with [EDGE_CELLS] in its first cells.
-fn parity_readings(width: u32, height: u32) -> Vec<f32> {
-    let mut readings = sized_frame_readings(width, height, 0);
-    let (cell_readings, _) = readings.as_chunks_mut::<{ FIELDS as usize }>();
-
-    for (reading, (luma, cb, cr)) in cell_readings.iter_mut().zip(EDGE_CELLS) {
-        reading[LUMA as usize] = luma;
-        reading[CB as usize] = cb;
-        reading[CR as usize] = cr;
-    }
-
-    readings
-}
-
-fn cubecl_cell_colour(client: &Client, means: &[f32], width: u32, height: u32) -> Vec<f32> {
-    let readings_len = cell_readings_len(width, height);
-    let readings = vec![READING_FILL; readings_len];
-    let means_bytes = f32::as_bytes(means);
-    let means_handle = client.create_from_slice(means_bytes);
-    let readings_bytes = f32::as_bytes(&readings);
-    let readings_handle = client.create_from_slice(readings_bytes);
-    cubecl_run_cell_colour(client, &means_handle, &readings_handle, width, height);
-
-    read_cubecl(client, readings_handle)
-}
-
 fn rust_gpu_cell_colour(client: &GpuClient, means: &[f32], frame: FrameGeometry) -> Vec<f32> {
     let readings_len = cell_readings_len(frame.width, frame.height);
     let readings = vec![READING_FILL; readings_len];
@@ -170,19 +88,6 @@ fn rust_gpu_cell_colour(client: &GpuClient, means: &[f32], frame: FrameGeometry)
     queued.expect("the colour queues");
 
     client.read(&readings_buffer).expect("read the readings")
-}
-
-fn cubecl_map(client: &Client, readings: &[f32], fit: &SceneFit, width: u32, height: u32) -> Vec<f32> {
-    let readings_bytes = f32::as_bytes(readings);
-    let readings_handle = client.create_from_slice(readings_bytes);
-    let words = coefficient_words(fit);
-    let words_bytes = f32::as_bytes(&words);
-    let coefficients = client.create_from_slice(words_bytes);
-    let map_bytes = cell_map_len(width, height) * size_of::<f32>();
-    let map = client.empty(map_bytes);
-    cubecl_run_map_predict(client, &readings_handle, &coefficients, &map, width, height);
-
-    read_cubecl(client, map)
 }
 
 fn rust_gpu_map(client: &GpuClient, readings: &[f32], fit: &SceneFit, frame: FrameGeometry) -> Vec<f32> {
@@ -197,43 +102,6 @@ fn rust_gpu_map(client: &GpuClient, readings: &[f32], fit: &SceneFit, frame: Fra
     queued.expect("the map queues");
 
     client.read(&map).expect("read the map")
-}
-
-#[test]
-fn cell_colour_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in NOISE_PARITY_SIZES {
-        let means = hashed_means(width, height);
-        let frame = FrameGeometry { width, height };
-        let expected = cubecl_cell_colour(&cubecl, &means, width, height);
-        let got = rust_gpu_cell_colour(&gpu, &means, frame);
-
-        let label = format!("{width}x{height}");
-        assert_same_bits(&label, &expected, &got);
-    }
-}
-
-#[test]
-fn map_predict_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let fits = parity_fits();
-
-    for (width, height) in NOISE_PARITY_SIZES {
-        let readings = parity_readings(width, height);
-        let frame = FrameGeometry { width, height };
-
-        for (index, fit) in fits.iter().enumerate() {
-            let expected = cubecl_map(&cubecl, &readings, fit, width, height);
-            let got = rust_gpu_map(&gpu, &readings, fit, frame);
-
-            let label = format!("{width}x{height} fit {index}");
-            assert_sum_parity(api, &label, &expected, &got);
-        }
-    }
 }
 
 #[test]
@@ -257,7 +125,7 @@ fn map_matches_the_fit_prediction_on_rust_gpu() {
         width: PREDICT_WIDTH,
         height: PREDICT_HEIGHT,
     };
-    let fits = parity_fits();
+    let fits = test_fits();
     let (group_fits, flat_fits) = fits.split_at(GROUP_SETS.len());
 
     for fit in group_fits {
@@ -336,77 +204,6 @@ fn short_readings_are_refused() {
     );
 }
 
-/// One stack the cell parity reads.
-struct ParityCase {
-    /// What the stack covers, for failure messages.
-    label: &'static str,
-    /// The frames and fields read.
-    stack: HostStack,
-}
-
-impl ParityCase {
-    fn new(label: &'static str, stack: HostStack) -> Self {
-        Self { label, stack }
-    }
-}
-
-/// The stacks the cell parity reads on a `width` by `height` frame, labelled.
-///
-/// They run from 0 to 4 live members. They cover a lone cut member, a cut member beside live ones,
-/// a held member that repeats the centre and members that all sit after the centre.
-fn parity_stacks(width: u32, height: u32) -> Vec<ParityCase> {
-    let sized = |lags: &[i32], seed: u32| hashed_stack_sized(width, height, lags, seed);
-
-    let empty = sized(&[], 10);
-
-    let mut lone_cut = sized(&[-1], 20);
-    lone_cut.members[0].cut = true;
-
-    let lone = sized(&[-1], 30);
-
-    let mut two_live = sized(&[-2, -1, 1], 40);
-    two_live.members[0].cut = true;
-
-    let three_live = sized(&[1, 2, 3], 50);
-
-    let mut held = sized(&[-2, -1, 1, 2], 60);
-    held.members[1].plane = held.centre.clone();
-    held.members[1].vectors.fill([0, 0]);
-    held.members[1].offsets.fill([0.0, 0.0]);
-
-    let stream_start = sized(&[1, 2, 3, 4], 70);
-
-    vec![
-        ParityCase::new("no members", empty),
-        ParityCase::new("lone cut member", lone_cut),
-        ParityCase::new("lone member", lone),
-        ParityCase::new("two live of three", two_live),
-        ParityCase::new("three after the centre", three_live),
-        ParityCase::new("held member", held),
-        ParityCase::new("stream start", stream_start),
-    ]
-}
-
-#[test]
-fn cell_readings_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let sizes = NOISE_PARITY_SIZES.into_iter().chain([PART_CELL_SIZE]);
-
-    for (width, height) in sizes {
-        for case in parity_stacks(width, height) {
-            let expected = gpu_cell_readings_at(&cubecl, &case.stack, PARITY_PLACEMENT);
-            let got = rust_gpu_cell_readings_at(&gpu, &case.stack, PARITY_PLACEMENT);
-
-            let label = format!("{width}x{height} {}", case.label);
-            let expected_words = expected.as_flattened();
-            let got_words = got.as_flattened();
-            assert_fma_field_parity(api, &label, expected_words, got_words, &CELL_BOUNDS);
-        }
-    }
-}
-
 #[test]
 fn level_reads_injected_white_grain_on_rust_gpu() {
     let gpu = test_gpu_client();
@@ -445,17 +242,11 @@ fn faint_grain_on_a_bright_plate_matches_host_reference_on_rust_gpu() {
 
 /// A zeroed pass ring, a flat plane and a readings buffer for the launch checks.
 struct LaunchRig {
-    /// Where each lag sits in the ring.
     layout: RingLayout,
-    /// The ring's whole-pixel vectors.
     vectors: GpuBuffer,
-    /// The ring's sub-pixel offsets.
     offsets: GpuBuffer,
-    /// The ring's pair stats.
     stats: GpuBuffer,
-    /// A [REFUSAL_SIDE] square plane of mid grey.
     plane: GpuBuffer,
-    /// Readings of the [REFUSAL_SIDE] square frame, every value [READING_FILL].
     out: GpuBuffer,
 }
 

@@ -34,9 +34,6 @@ pub use self::timing::EngineTiming;
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
 use crate::nl4d::grain::{GrainChunk, GrainChunks};
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::noise::colour::ColourCells;
-use crate::noise::colour::ColourSource;
 
 /// Largest 1D grid a dispatch may ask for, set by the WebGPU and Vulkan limits.
 pub(crate) const MAX_GRID_1D: u32 = 65535;
@@ -111,17 +108,6 @@ pub(crate) trait CubeFramePass: CubePassEngine {
     fn next_frame(&self) -> u32;
     fn emitted_frame(&self) -> Option<u32>;
     fn guides_only(&self) -> bool;
-    fn measure_colour(&mut self, _source: ColourSource) {}
-
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn colour_cells_for_test(&self) -> Option<&ColourCells> {
-        None
-    }
-
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn colour_gains_for_test(&self) -> Option<&Handle> {
-        None
-    }
 
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
@@ -130,10 +116,7 @@ pub(crate) trait CubeFramePass: CubePassEngine {
 }
 
 /// Uploads a frame's CubeCL planes, kept as a bridge for CubeCL parity tests.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")
-)]
+#[expect(dead_code, reason = "1-wave CubeCL bridge removed in Wave 4")]
 pub(crate) trait CubePlaneSource {
     fn upload(&mut self, planes: Range<usize>) -> Vec<Handle>;
 }

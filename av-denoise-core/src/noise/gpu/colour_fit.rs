@@ -141,42 +141,6 @@ impl GpuColourFit {
         &self.fit_planes
     }
 
-    /// The ceilings the first fit sets, one per cell, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the ceilings back")
-    )]
-    pub fn ceilings(&self) -> &GpuBuffer {
-        &self.ceilings
-    }
-
-    /// The last fit's kept count and level of every cell, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the levels back")
-    )]
-    pub fn levels(&self) -> &GpuBuffer {
-        &self.levels
-    }
-
-    /// The last fit's record of every cell, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the cells back")
-    )]
-    pub fn fit_cells(&self) -> &GpuBuffer {
-        &self.fit_cells
-    }
-
-    /// The last fit's base at every query, plane after plane.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the parity tests read the bases back")
-    )]
-    pub fn bases(&self) -> &GpuBuffer {
-        &self.bases
-    }
-
     /// Queues both fits of the window's sums `window` and the gain tables, in ten launches.
     ///
     /// The first fit keeps every block. The second leaves out each cell's blocks above the first

@@ -7,7 +7,6 @@ use super::frames::{
     RADIUS,
     ReadingStream,
     TEXTURE,
-    open_cubecl,
     synthetic_stream,
 };
 use super::y4m::read_y4m;
@@ -219,11 +218,6 @@ pub(super) fn check_synthetic_folds(open: OpenStream<'_>) {
     assert_eq!(flipped, 0, "no window holds a flip");
 }
 
-#[test]
-fn synthetic_folds_track_the_host_window() {
-    check_synthetic_folds(&open_cubecl);
-}
-
 /// Checks that a flip on the host alone reaches exactly the folds whose window holds it.
 pub(super) fn check_one_sided_flip(open: OpenStream<'_>) {
     // Push 6 takes the no-sample path on the host alone.
@@ -251,11 +245,6 @@ pub(super) fn check_one_sided_flip(open: OpenStream<'_>) {
     );
 }
 
-#[test]
-fn a_one_sided_flip_only_reaches_the_windows_that_hold_it() {
-    check_one_sided_flip(&open_cubecl);
-}
-
 /// Checks that every fold of the texture clip's luma and chroma tracks the host window.
 pub(super) fn check_texture_folds(open: OpenStream<'_>) {
     let clip = read_y4m(TEXTURE).expect("the clip reads");
@@ -279,9 +268,4 @@ pub(super) fn check_texture_folds(open: OpenStream<'_>) {
         assert!(folds > 0, "{what}: nothing folded");
         assert_eq!(flipped, 0, "{what}: a window holds a flip");
     }
-}
-
-#[test]
-fn texture_folds_track_the_host_window() {
-    check_texture_folds(&open_cubecl);
 }

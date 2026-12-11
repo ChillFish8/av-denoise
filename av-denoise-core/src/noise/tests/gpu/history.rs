@@ -1,19 +1,11 @@
-use cubecl::prelude::*;
-
-use super::{assert_same_bits, cubecl_client, read_cubecl};
 use crate::gpu::{GpuClient, GpuError};
 use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
-use crate::noise::kernels::noise_record;
 use crate::noise::spatial::RESULTS_PER_SLOT;
-use crate::noise::{NOISE_BLOCK_1D, READING_WORDS, history_capacity};
+use crate::noise::{READING_WORDS, history_capacity};
 use crate::testing::test_gpu_client;
-use crate::tune::gpu::bind;
 
 /// Ring slots of the test readings.
 const RING_FRAMES: u32 = 4;
-
-/// The ring slots each parity case copies from, the first and the last.
-const PARITY_SLOTS: [u32; 2] = [0, RING_FRAMES - 1];
 
 const TEMPORAL_RADIUS: u32 = 2;
 
@@ -56,47 +48,6 @@ struct Recorded {
     results: Vec<f32>,
 }
 
-/// The frames each parity case records into, the first slot, the last slot and a wrapped frame.
-fn parity_frames() -> [u32; 3] {
-    let capacity = history_capacity(TEMPORAL_RADIUS);
-    [0, capacity - 1, capacity + 2]
-}
-
-fn cubecl_record(client: &Client, words: &RecordWords, slot: u32, frame: u32) -> Recorded {
-    let capacity = history_capacity(TEMPORAL_RADIUS);
-    let history_slot = frame % capacity;
-    let readings_bytes = f32::as_bytes(&words.readings);
-    let readings = client.create_from_slice(readings_bytes);
-    let results_bytes = f32::as_bytes(&words.results);
-    let results = client.create_from_slice(results_bytes);
-    let records_bytes = f32::as_bytes(&words.records);
-    let records = client.create_from_slice(records_bytes);
-    let history_bytes = f32::as_bytes(&words.history_results);
-    let history_results = client.create_from_slice(history_bytes);
-
-    let readings_arg = bind(&readings, words.readings.len());
-    let results_arg = bind(&results, words.results.len());
-    let records_arg = bind(&records, words.records.len());
-    let history_results_arg = bind(&history_results, words.history_results.len());
-    unsafe {
-        noise_record::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(NOISE_BLOCK_1D),
-            readings_arg,
-            results_arg,
-            records_arg,
-            history_results_arg,
-            slot,
-            history_slot,
-        );
-    }
-
-    let records = read_cubecl(client, records);
-    let results = read_cubecl(client, history_results);
-    Recorded { records, results }
-}
-
 fn rust_gpu_record(client: &GpuClient, words: &RecordWords, slot: u32, frame: u32) -> Recorded {
     let readings = client.upload(&words.readings).expect("upload the readings");
     let results = client.upload(&words.results).expect("upload the results");
@@ -110,25 +61,6 @@ fn rust_gpu_record(client: &GpuClient, words: &RecordWords, slot: u32, frame: u3
     let records = client.read(history.records()).expect("read the records");
     let results = client.read(history.results()).expect("read the results");
     Recorded { records, results }
-}
-
-#[test]
-fn record_reading_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let words = RecordWords::new();
-
-    for slot in PARITY_SLOTS {
-        for frame in parity_frames() {
-            let expected = cubecl_record(&cubecl, &words, slot, frame);
-            let got = rust_gpu_record(&gpu, &words, slot, frame);
-
-            let records_label = format!("slot {slot} frame {frame} records");
-            let results_label = format!("slot {slot} frame {frame} results");
-            assert_same_bits(&records_label, &expected.records, &got.records);
-            assert_same_bits(&results_label, &expected.results, &got.results);
-        }
-    }
 }
 
 #[test]

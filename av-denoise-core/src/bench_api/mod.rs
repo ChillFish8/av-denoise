@@ -376,7 +376,6 @@ pub mod noise_select {
         UNTAGGED,
         histogram_len,
         order_key_host,
-        pass_rows,
         query_table,
         read_pass,
         state_len,

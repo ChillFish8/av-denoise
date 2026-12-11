@@ -1,4 +1,4 @@
-use super::{Plane, ReadingRunner, check_plane, gpu_reading, run_reading, static_blocks};
+use super::{Plane, ReadingRunner, check_plane, gpu_reading, static_blocks};
 use crate::noise::reading::TAG_ACCEPTED;
 use crate::noise::state::{BLOCK_ACCEPTED, SAMPLE_RUN_ACCEPTED, channel_flag};
 use crate::noise::stats::{lower_quartile, median};
@@ -132,11 +132,6 @@ pub(crate) fn check_a_channel_1_moving_texture_block_is_excluded_from_channel_1_
     assert_eq!(counts, [block_count, block_count - textured.len()]);
 }
 
-#[test]
-fn a_channel_1_moving_texture_block_is_excluded_from_channel_1_only() {
-    check_a_channel_1_moving_texture_block_is_excluded_from_channel_1_only(run_reading);
-}
-
 /// Static grain where every block moved and every fourth carries a raised sigma and texture in
 /// channel 1 alone.
 fn channel_1_moved_texture_blocks(plane: Plane, seed: u32) -> (Vec<BlockSpec>, Vec<usize>) {
@@ -176,11 +171,6 @@ pub(crate) fn check_a_channel_1_only_moved_texture_block_is_excluded_from_channe
     assert_eq!(counts, [block_count, block_count]);
 }
 
-#[test]
-fn a_channel_1_only_moved_texture_block_is_excluded_from_channel_1() {
-    check_a_channel_1_only_moved_texture_block_is_excluded_from_channel_1(run_reading);
-}
-
 pub(crate) fn check_each_channel_rejects_its_own_outliers(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 107);
@@ -209,11 +199,6 @@ pub(crate) fn check_each_channel_rejects_its_own_outliers(run: ReadingRunner) {
     let block_count = plane.blocks();
     let counts = assert_channel_accepted(run, plane, &partials, &records);
     assert_eq!(counts, [block_count - 4, block_count - 4]);
-}
-
-#[test]
-fn each_channel_rejects_its_own_outliers() {
-    check_each_channel_rejects_its_own_outliers(run_reading);
 }
 
 /// Static grain whose channel `channel` reads one sigma with no spread, beside a few quiet blocks
@@ -276,11 +261,6 @@ pub(crate) fn check_a_starved_channel_1_leaves_channel_0_valid(run: ReadingRunne
     assert_eq!((sample.sigma[1], sample.sigma_low[1]), (0.0, 0.0));
 }
 
-#[test]
-fn a_starved_channel_1_leaves_channel_0_valid() {
-    check_a_starved_channel_1_leaves_channel_0_valid(run_reading);
-}
-
 pub(crate) fn check_an_untrusted_channel_1_reference_matches_the_host(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 113);
@@ -294,11 +274,6 @@ pub(crate) fn check_an_untrusted_channel_1_reference_matches_the_host(run: Readi
 
     assert_eq!(sample.valid, [true, false]);
     assert_channel_accepts_nothing(run, plane, &partials, &records, 1);
-}
-
-#[test]
-fn an_untrusted_channel_1_reference_matches_the_host() {
-    check_an_untrusted_channel_1_reference_matches_the_host(run_reading);
 }
 
 pub(crate) fn check_an_untrusted_channel_0_leaves_channel_1_valid(run: ReadingRunner) {
@@ -316,9 +291,4 @@ pub(crate) fn check_an_untrusted_channel_0_leaves_channel_1_valid(run: ReadingRu
     assert_eq!(gpu.accepted, 0);
     assert_channel_excludes(sample, &blocks, 1, &[]);
     assert_channel_accepts_nothing(run, plane, &partials, &records, 0);
-}
-
-#[test]
-fn an_untrusted_channel_0_leaves_channel_1_valid() {
-    check_an_untrusted_channel_0_leaves_channel_1_valid(run_reading);
 }

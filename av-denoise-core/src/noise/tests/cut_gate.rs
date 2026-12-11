@@ -1,8 +1,5 @@
-use cubecl::prelude::*;
-
-use crate::noise::temporal::zero_temporal_stats_on_cut;
-use crate::tune::gpu::{read_f32, sync};
-use crate::tune::tests::runtime::test_client;
+use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
+use crate::testing::test_gpu_client;
 
 /// The word of the pair stats that holds the cut flag.
 pub(super) const CUT_WORD: u32 = 4;
@@ -25,21 +22,15 @@ pub(super) fn sample_records() -> Vec<f32> {
 
 /// Runs the cut gate on [sample_records] with `pair_stats` and returns the records it leaves.
 fn gate_on_cut_gpu(pair_stats: &[u32]) -> Vec<f32> {
-    let client = test_client();
+    let client = test_gpu_client();
     let records = sample_records();
-    let record_bytes = f32::as_bytes(&records);
-    let stats_bytes = u32::as_bytes(pair_stats);
-    let records_handle = client.create_from_slice(record_bytes);
-    let stats_handle = client.create_from_slice(stats_bytes);
+    let records_buffer = client.upload(&records).expect("upload records");
+    let stats_buffer = client.upload(pair_stats).expect("upload pair stats");
 
-    let records_len = RECORDS as u32;
-    let gated_handle = records_handle.clone();
-    zero_temporal_stats_on_cut(&client, gated_handle, records_len, &stats_handle, CUT_WORD);
+    zero_temporal_stats_on_cut(&client, records_buffer.whole(), &stats_buffer, CUT_WORD)
+        .expect("cut gate queues");
 
-    let gated = read_f32(&client, &records_handle, RECORDS).expect("the records read back");
-    sync(&client).expect("the uploads finish");
-
-    gated
+    client.read(&records_buffer).expect("the records read back")
 }
 
 #[test]

@@ -1,6 +1,3 @@
-use anyhow::anyhow;
-use cubecl::prelude::*;
-
 use super::NOISE_CHANNELS;
 use super::derived::DerivedValues;
 use super::fold::{
@@ -11,7 +8,6 @@ use super::fold::{
     STATE_RHO_VALID,
     STATE_TEMPORAL_ONLY,
 };
-use super::state::NoiseState;
 
 /// A readback of one noise state's chains and derived values.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,43 +18,6 @@ pub(crate) struct NoiseSnapshot {
     pub temporal_only: Option<[f32; NOISE_CHANNELS as usize]>,
     pub rho: Option<f32>,
     pub derived: DerivedValues,
-}
-
-impl NoiseState {
-    /// Reads the stream state and the derived values back, waiting for every queued fold.
-    ///
-    /// A state that holds fixed values has no chains.
-    pub(crate) fn snapshot(&self) -> Result<NoiseSnapshot, anyhow::Error> {
-        let derived_handle = self.derived().clone();
-        let derived_bytes = self
-            .client
-            .read_one(derived_handle)
-            .map_err(|error| anyhow!("the derived values read back failed: {error:?}"))?;
-        let derived_words = f32::from_bytes(&derived_bytes);
-        let derived = DerivedValues::from_words(derived_words);
-
-        let Some(measurement) = self.measurement.as_ref() else {
-            let snapshot = NoiseSnapshot {
-                median: None,
-                low: None,
-                low_unboosted: None,
-                temporal_only: None,
-                rho: None,
-                derived,
-            };
-            return Ok(snapshot);
-        };
-
-        let state_handle = measurement.fold_state.clone();
-        let state_bytes = self
-            .client
-            .read_one(state_handle)
-            .map_err(|error| anyhow!("the noise state read back failed: {error:?}"))?;
-        let state = f32::from_bytes(&state_bytes);
-        let snapshot = NoiseSnapshot::from_state(state, derived);
-
-        Ok(snapshot)
-    }
 }
 
 impl NoiseSnapshot {

@@ -310,6 +310,16 @@ impl GpuNlmDenoiser {
         self.noise.colour_fit()
     }
 
+    #[cfg(test)]
+    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+        self.noise.colour_cells()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_gains(&self) -> Option<&GpuBuffer> {
+        self.noise.colour_gains()
+    }
+
     /// The derived values buffer the kernels bind.
     pub(crate) fn derived_buffer(&self) -> GpuBuffer {
         self.noise.derived().clone()

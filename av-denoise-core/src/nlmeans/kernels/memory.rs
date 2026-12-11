@@ -1,26 +1,5 @@
 use cubecl::prelude::*;
 
-/// Copies `length` elements from `src[src_offset..]` into `dst[dst_offset..]`.
-///
-/// The loop is strided so the grid stays under the 65,535 workgroup limit. The offsets are kernel
-/// arguments because a buffer can only be bound at a multiple of
-/// `min_storage_buffer_offset_alignment`, and a ring slot's stride rarely lands on one.
-#[cube(launch_unchecked)]
-pub fn gpu_copy(
-    src: &[f32],
-    dst: &mut [f32],
-    src_offset: u32,
-    dst_offset: u32,
-    #[comptime] length: u32,
-    #[comptime] total_threads: u32,
-) {
-    let mut idx = ABSOLUTE_POS_X;
-    while idx < length {
-        dst[(dst_offset + idx) as usize] = src[(src_offset + idx) as usize];
-        idx += total_threads;
-    }
-}
-
 /// Zeroes `accum`, `weight_sum` and `max_weight` in one dispatch.
 ///
 /// `accum_len` must be at least `weight_len`. `accum` holds every channel of a pixel, so a tail

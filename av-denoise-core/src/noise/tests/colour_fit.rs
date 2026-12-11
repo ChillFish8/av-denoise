@@ -1,8 +1,5 @@
 use std::f64::consts::{LN_2, PI, TAU};
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::records::{BlockSpec, frame_records, hashed_unit};
 use crate::noise::colour::{
     COLOUR_BRIGHTNESS_BINS,
@@ -34,15 +31,9 @@ use crate::noise::colour::{
     COLOUR_KERNEL_LUMA_STEP,
     COLOUR_SATURATION_CENTRES,
     COLOUR_SATURATION_EDGES,
-    CellFrame,
-    ColourCells,
-    ColourFit,
 };
-use crate::noise::history::{WindowBounds, history_capacity};
-use crate::noise::kernels::colour_table_value;
+use crate::noise::history::WindowBounds;
 use crate::noise::temporal::temporal_stats_blocks;
-use crate::tune::gpu::{bind, read_f32};
-use crate::tune::tests::runtime::test_client;
 
 /// The factor from a normalised 8-bit residual to codes.
 const EIGHT_BIT: f32 = 255.0;
@@ -150,109 +141,6 @@ pub(crate) trait FitOutputs {
 /// Pools a scene into one window of `planes` planes, luma with `luma`, and fits it on one backend.
 pub(crate) type FitRunner = fn(u32, bool, &[FitBlock]) -> Box<dyn FitOutputs>;
 
-/// The CubeCL [FitRunner].
-fn run_fit(planes: u32, luma: bool, blocks: &[FitBlock]) -> Box<dyn FitOutputs> {
-    let run = FitRun::new(planes, luma, blocks);
-    Box::new(run)
-}
-
-/// The window `blocks` pool into on CubeCL, which every backend's fit can share.
-pub(crate) fn pooled_window(planes: u32, luma: bool, blocks: &[FitBlock]) -> Vec<f32> {
-    let run = FitRun::new(planes, luma, blocks);
-    run.window()
-}
-
-/// The fit's inputs and outputs for one pass, with the window it pooled.
-struct FitRun {
-    client: Client,
-    planes: u32,
-    cells: ColourCells,
-    fit: ColourFit,
-}
-
-impl FitRun {
-    /// Pools `blocks` into a fresh window, frame by frame, and fits it.
-    fn new(planes: u32, luma: bool, blocks: &[FitBlock]) -> Self {
-        let client = test_client();
-        let cells = ColourCells::new(&client, planes, luma, history_capacity(1));
-        let fit = ColourFit::new(&client, planes, luma);
-
-        let frames = scene_frames(blocks);
-        for (frame, frame_blocks) in frames.iter().enumerate() {
-            pool_frame(&client, &cells, planes, frame_blocks, frame as u32);
-        }
-
-        let bounds = scene_bounds(&frames);
-        cells.queue_window(&client, bounds);
-
-        let window = cells.window();
-        fit.queue(&client, window);
-
-        Self {
-            client,
-            planes,
-            cells,
-            fit,
-        }
-    }
-}
-
-impl FitOutputs for FitRun {
-    fn window(&self) -> Vec<f32> {
-        let words = self.cells.words();
-        read_f32(&self.client, self.cells.window(), words).expect("the window reads back")
-    }
-
-    fn table(&self) -> Vec<f32> {
-        let len = (self.planes * COLOUR_CELLS) as usize;
-        read_f32(&self.client, self.fit.table(), len).expect("the table reads back")
-    }
-
-    fn gains(&self) -> Vec<f32> {
-        let len = (self.planes * COLOUR_CELLS) as usize;
-        read_f32(&self.client, self.fit.gains(), len).expect("the gains read back")
-    }
-
-    fn looked_up(&self, plane: u32, queries: &[[f32; 3]]) -> Vec<f32> {
-        let table_len = (self.planes * COLOUR_CELLS) as usize;
-        let base = plane * COLOUR_CELLS;
-
-        cubecl_lookup(&self.client, self.fit.gains(), table_len, base, queries)
-    }
-}
-
-/// The CubeCL lookup of the log gain table that starts at word `base` of `table`, at every query
-/// colour, through [colour_gain_probe].
-pub(crate) fn cubecl_lookup(
-    client: &Client,
-    table: &Handle,
-    table_len: usize,
-    base: u32,
-    queries: &[[f32; 3]],
-) -> Vec<f32> {
-    let flat: Vec<f32> = queries.iter().flatten().copied().collect();
-    let query_bytes = f32::as_bytes(&flat);
-    let query_handle = client.create_from_slice(query_bytes);
-    let count = queries.len() as u32;
-    let output = client.empty(queries.len() * size_of::<f32>());
-    let groups = count.div_ceil(64);
-
-    unsafe {
-        colour_gain_probe::launch_unchecked(
-            client,
-            CubeCount::new_1d(groups),
-            CubeDim::new_1d(64),
-            bind(table, table_len),
-            bind(&query_handle, flat.len()),
-            bind(&output, queries.len()),
-            base,
-            count,
-        );
-    }
-
-    read_f32(client, &output, queries.len()).expect("the looked up gains read back")
-}
-
 /// The frames a scene of `blocks` pools as, one full frame of blocks each.
 pub(crate) fn scene_frames(blocks: &[FitBlock]) -> Vec<&[FitBlock]> {
     let frames: Vec<&[FitBlock]> = blocks.chunks(FRAME_BLOCKS).collect();
@@ -267,30 +155,6 @@ pub(crate) fn scene_bounds(frames: &[&[FitBlock]]) -> WindowBounds {
     let centre = newest.min(8);
 
     WindowBounds::around(centre, newest)
-}
-
-/// The gain the log-gain table that starts at word `base` of `table` gives a patch of mean luma
-/// `luma` and chroma `cb` and `cr`, centred on 0, all on the 8-bit scale.
-#[cube]
-fn colour_gain(table: &[f32], base: u32, luma: f32, cb: f32, cr: f32) -> f32 {
-    let log_gain = colour_table_value(table, base, luma, cb, cr);
-
-    f32::exp(log_gain)
-}
-
-/// Reads `table`'s gain at each query colour through [colour_gain].
-#[cube(launch_unchecked)]
-fn colour_gain_probe(table: &[f32], queries: &[f32], gains: &mut [f32], base: u32, #[comptime] count: u32) {
-    let index = ABSOLUTE_POS_X;
-
-    if index < count {
-        let query = index * 3u32;
-        let luma = queries[query as usize];
-        let cb = queries[(query + 1u32) as usize];
-        let cr = queries[(query + 2u32) as usize];
-
-        gains[index as usize] = colour_gain(table, base, luma, cb, cr);
-    }
 }
 
 /// One pooled test frame's stats and block means.
@@ -337,25 +201,6 @@ pub(crate) fn fit_frame(planes: u32, blocks: &[FitBlock]) -> FitFrame {
         height,
         grain_scale: EIGHT_BIT,
     }
-}
-
-/// Pools one frame of `blocks` as stream frame `frame`, padded to a full frame.
-fn pool_frame(client: &Client, cells: &ColourCells, planes: u32, blocks: &[FitBlock], frame: u32) {
-    let inputs = fit_frame(planes, blocks);
-    let records_bytes = f32::as_bytes(&inputs.records);
-    let means_bytes = f32::as_bytes(&inputs.means);
-    let records_handle = client.create_from_slice(records_bytes);
-    let means_handle = client.create_from_slice(means_bytes);
-    let input = CellFrame {
-        records: &records_handle,
-        records_len: inputs.records.len(),
-        means: &means_handle,
-        width: inputs.width,
-        height: inputs.height,
-        grain_scale: inputs.grain_scale,
-    };
-
-    cells.queue_frame(client, &input, frame);
 }
 
 // ---------------------------------------------------------------- host reference
@@ -1012,11 +857,6 @@ pub(crate) fn check_gpu_fit_matches_the_host_reference(run: FitRunner) {
     }
 }
 
-#[test]
-fn gpu_fit_matches_the_host_reference() {
-    check_gpu_fit_matches_the_host_reference(run_fit);
-}
-
 pub(crate) fn check_a_luma_fit_writes_no_gains(run: FitRunner) {
     let scene = cell_scene(220, 5, 2..14, planted_factor);
     let run = run(1, true, &scene);
@@ -1033,11 +873,6 @@ pub(crate) fn check_a_luma_fit_writes_no_gains(run: FitRunner) {
     for (cell, &log_gain) in gains.iter().enumerate() {
         assert_eq!(log_gain, 0.0, "luma cell {cell} has log gain {log_gain}");
     }
-}
-
-#[test]
-fn a_luma_fit_writes_no_gains() {
-    check_a_luma_fit_writes_no_gains(run_fit);
 }
 
 pub(crate) fn check_a_field_without_colour_effect_gives_gains_near_one(run: FitRunner) {
@@ -1070,11 +905,6 @@ pub(crate) fn check_a_field_without_colour_effect_gives_gains_near_one(run: FitR
     }
 }
 
-#[test]
-fn a_field_without_colour_effect_gives_gains_near_one() {
-    check_a_field_without_colour_effect_gives_gains_near_one(run_fit);
-}
-
 pub(crate) fn check_a_thin_scene_gives_gains_near_one(run: FitRunner) {
     let scene = cell_scene(5, 9, 2..14, planted_factor);
     let luma_run = run(1, true, &scene);
@@ -1089,11 +919,6 @@ pub(crate) fn check_a_thin_scene_gives_gains_near_one(run: FitRunner) {
             );
         }
     }
-}
-
-#[test]
-fn a_thin_scene_gives_gains_near_one() {
-    check_a_thin_scene_gives_gains_near_one(run_fit);
 }
 
 pub(crate) fn check_chroma_gains_preserve_the_plane_average(run: FitRunner) {
@@ -1147,9 +972,4 @@ pub(crate) fn check_chroma_gains_preserve_the_plane_average(run: FitRunner) {
         cb_on_blue - cr_on_blue >= 0.3,
         "blue reads Cb {cb_on_blue} against Cr {cr_on_blue}"
     );
-}
-
-#[test]
-fn chroma_gains_preserve_the_plane_average() {
-    check_chroma_gains_preserve_the_plane_average(run_fit);
 }

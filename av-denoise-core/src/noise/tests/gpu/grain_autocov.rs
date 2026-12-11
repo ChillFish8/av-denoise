@@ -1,6 +1,3 @@
-use cubecl::prelude::*;
-
-use super::{assert_sum_parity, cubecl_client, read_cubecl};
 use crate::gpu::{GpuClient, GpuError};
 use crate::noise::gpu::grain_autocov::launch_grain_autocov;
 use crate::noise::gpu::history::GpuReadingHistory;
@@ -16,53 +13,11 @@ use crate::noise::tests::grain_autocov::{
     history_words,
     word,
 };
-use crate::noise::{
-    GRAIN_AUTOCOV_WORDS,
-    ReadingHistory,
-    grain_lag_weights,
-    history_capacity,
-    launch_grain_autocov as cubecl_launch_grain_autocov,
-};
+use crate::noise::{GRAIN_AUTOCOV_WORDS, grain_lag_weights, history_capacity};
 use crate::testing::test_gpu_client;
 
-/// The luma level every parity case reads.
+/// The luma level every case reads.
 const LEVEL: f32 = 0.01;
-
-/// A history of falling, decaying, flat and zero bands, one set in the first slot and one in the
-/// last.
-fn parity_slots() -> [(u32, Bands); 4] {
-    let last = history_capacity(TEMPORAL_RADIUS) - 1;
-
-    [
-        (0, falling_bands()),
-        (3, decaying_bands()),
-        (7, [1.0; BANDS]),
-        (last, decaying_bands()),
-    ]
-}
-
-/// The frames each parity case reads, every filled slot, an unfilled slot and a wrapped frame.
-fn parity_frames() -> [u32; 6] {
-    let capacity = history_capacity(TEMPORAL_RADIUS);
-    [0, 3, 7, capacity - 1, 9, capacity + 3]
-}
-
-fn cubecl_table(client: &Client, slots: &[(u32, Bands)], level: f32, frame: u32) -> Vec<f32> {
-    let (records, results) = history_words(slots);
-    let history = ReadingHistory::from_words(client, TEMPORAL_RADIUS, &records, &results);
-    let derived_values = derived_words(level);
-    let derived_bytes = f32::as_bytes(&derived_values);
-    let derived = client.create_from_slice(derived_bytes);
-    let lag_weights = grain_lag_weights();
-    let weights_bytes = f32::as_bytes(&lag_weights);
-    let weights = client.create_from_slice(weights_bytes);
-    let table_bytes = GRAIN_AUTOCOV_WORDS as usize * size_of::<f32>();
-    let table = client.empty(table_bytes);
-
-    cubecl_launch_grain_autocov(client, &history, &derived, &weights, &table, frame);
-
-    read_cubecl(client, table)
-}
 
 fn rust_gpu_table(client: &GpuClient, slots: &[(u32, Bands)], level: f32, frame: u32) -> Vec<f32> {
     let (records, results) = history_words(slots);
@@ -86,22 +41,6 @@ fn table_for(bands: Bands, level: f32) -> Vec<f32> {
     let slots = [(0, bands)];
 
     rust_gpu_table(&gpu, &slots, level, 0)
-}
-
-#[test]
-fn grain_autocov_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let slots = parity_slots();
-
-    for frame in parity_frames() {
-        let expected = cubecl_table(&cubecl, &slots, LEVEL, frame);
-        let got = rust_gpu_table(&gpu, &slots, LEVEL, frame);
-
-        let label = format!("frame {frame}");
-        assert_sum_parity(api, &label, &expected, &got);
-    }
 }
 
 #[test]

@@ -1,19 +1,16 @@
-use cubecl::prelude::*;
-
-use crate::engine::{ChromaLayout, ChromaSiting, CubePlane, Geometry, SampleFormat};
+use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::WORD_BYTES;
-use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing, RingLayout};
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
 use crate::noise::NOISE_WINDOW_RADIUS;
-use crate::noise::colour::{ColourBlocks, ColourGrid};
+use crate::noise::colour::ColourGrid;
 use crate::noise::gpu::colour_blocks::GpuColourBlocks;
+use crate::noise::scene::SceneShape;
 use crate::noise::scene::gpu::GpuPassRing;
 use crate::noise::scene::gpu_state::GpuSceneReading;
-use crate::noise::scene::{SceneReading, SceneShape};
-use crate::noise::tests::gpu::{cubecl_client, device_align, read_cubecl};
+use crate::noise::tests::gpu::device_align;
 use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 256;
@@ -67,29 +64,22 @@ fn noisy_plane(width: u32, height: u32, seed: u32, sigma: f32) -> Vec<f32> {
 }
 
 #[test]
-fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
+fn gpu_scene_reading_store_plane_and_fit() {
     let gpu = test_gpu_client();
-    let cube = cubecl_client();
 
     let shape = test_shape();
     let mut gpu_scene = GpuSceneReading::new(&gpu, shape).expect("gpu scene reading");
-    let mut cube_scene = SceneReading::new(&cube, shape, RING_SLOTS);
     gpu_scene.write_map();
-    cube_scene.write_map();
     gpu_scene.start_trace();
-    cube_scene.start_trace();
 
     let geometry = test_geometry();
     let gpu_blocks = GpuColourBlocks::new(&gpu, geometry, STREAM_FRAMES as usize)
         .expect("gpu colour blocks")
         .expect("yuv420 allocates colour blocks");
-    let cube_blocks = ColourBlocks::new(&cube, geometry, STREAM_FRAMES as usize).expect("cube colour blocks");
     gpu_scene.read_colour(gpu_blocks.source(ColourGrid::Luma));
-    cube_scene.read_colour(cube_blocks.source(ColourGrid::Luma));
 
     let grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
     let gpu_layout = RingLayout::new(&grid, REACH, RING_SLOTS, device_align(&gpu));
-    let cube_ring = PassRing::new(&cube, grid, REACH, RING_SLOTS);
 
     let word = WORD_BYTES as usize;
     let vector_words = gpu_layout.vector_bytes() as usize / word;
@@ -119,8 +109,6 @@ fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
     cut_words[STATS_CUT as usize] = 1;
     let gpu_no_cut = gpu.upload_read_only(&no_cut_words).expect("gpu no cut");
     let gpu_cut = gpu.upload_read_only(&cut_words).expect("gpu cut");
-    let cube_no_cut = cube.create_from_slice(u32::as_bytes(&no_cut_words));
-    let cube_cut = cube.create_from_slice(u32::as_bytes(&cut_words));
 
     let mut luma_frames = Vec::with_capacity(STREAM_FRAMES as usize);
     for frame in 0..STREAM_FRAMES {
@@ -137,15 +125,6 @@ fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
             .queue([&gpu_y, &gpu_cb, &gpu_cr], frame as u32)
             .expect("gpu colour means");
 
-        let cube_y = cube.create_from_slice(f32::as_bytes(&luma_data));
-        let cube_cb = cube.create_from_slice(f32::as_bytes(&cb_data));
-        let cube_cr = cube.create_from_slice(f32::as_bytes(&cr_data));
-        let cube_planes = [
-            CubePlane::new(&cube_y, WIDTH, HEIGHT),
-            CubePlane::new(&cube_cb, WIDTH / 2, HEIGHT / 2),
-            CubePlane::new(&cube_cr, WIDTH / 2, HEIGHT / 2),
-        ];
-        cube_blocks.queue(&cube_planes, frame as u32);
         luma_frames.push(luma_data);
     }
 
@@ -156,12 +135,10 @@ fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
         input_ring_host[start..start + frame_pixels].copy_from_slice(&luma_frames[frame as usize]);
 
         let gpu_input_ring = gpu.upload_read_only(&input_ring_host).expect("gpu input ring");
-        let cube_input_ring = cube.create_from_slice(f32::as_bytes(&input_ring_host));
 
         gpu_scene
             .store_plane(&gpu, &gpu_input_ring, offset, frame)
             .expect("gpu store_plane");
-        cube_scene.store_plane(&cube, &cube_input_ring, input_ring_host.len(), offset, frame);
 
         let held: Vec<i32> = if frame == 0 {
             Vec::new()
@@ -171,35 +148,28 @@ fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
             vec![-2, -1]
         };
 
-        let (gpu_pair, cube_pair) = if frame == 0 {
-            (None, None)
+        let gpu_pair = if frame == 0 {
+            None
         } else if frame == CUT_FRAME {
-            (Some(gpu_cut.whole()), Some(&cube_cut))
+            Some(gpu_cut.whole())
         } else {
-            (Some(gpu_no_cut.whole()), Some(&cube_no_cut))
+            Some(gpu_no_cut.whole())
         };
 
         gpu_scene
             .queue_frame(&gpu, &gpu_ring, 0, frame, &held, gpu_pair)
             .expect("gpu queue_frame");
-        cube_scene
-            .queue_frame(&cube, &cube_ring, 0, frame, &held, cube_pair)
-            .expect("cube queue_frame");
     }
 
     let newest = STREAM_FRAMES - 1;
+    let mut sigmas = Vec::with_capacity(STREAM_FRAMES as usize);
     for centre in 0..STREAM_FRAMES {
         let gpu_sigma = gpu_scene
             .fit_centre(&gpu, centre, newest)
             .expect("gpu fit_centre");
-        let cube_sigma = cube_scene
-            .fit_centre(&cube, centre, newest)
-            .expect("cube fit_centre");
-
-        let diff = (gpu_sigma - cube_sigma).abs();
         assert!(
-            diff <= 1.0e-4,
-            "frame {centre} sigma mismatch: gpu={gpu_sigma} cube={cube_sigma} diff={diff}"
+            gpu_sigma.is_finite() && gpu_sigma > 0.0,
+            "frame {centre} sigma invalid: {gpu_sigma}"
         );
 
         let gpu_refit = gpu_scene.fit_centre(&gpu, centre, newest).expect("gpu refit");
@@ -209,20 +179,28 @@ fn gpu_scene_reading_store_plane_and_fit_match_cubecl() {
         assert_eq!(gpu_sigma_word[0].to_bits(), gpu_sigma.to_bits());
 
         let gpu_map = gpu.read::<f32>(gpu_scene.map()).expect("gpu map");
-        let cube_map = read_cubecl(&cube, cube_scene.map().clone());
-        let bounds = vec![FieldBound::with_floor(1.0e-3, 1.0e-4); cube_map.len()];
-        assert_fma_field_parity(gpu.api(), "scene predicted map", &cube_map, &gpu_map, &bounds);
+        assert!(
+            gpu_map.iter().all(|value| value.is_finite() && *value >= 0.0),
+            "frame {centre} map has invalid values"
+        );
+        sigmas.push(gpu_sigma);
     }
 
+    assert!(
+        sigmas[CUT_FRAME as usize + 2] > sigmas[2] * 1.3,
+        "sigma should jump across the cut: before={} after={}",
+        sigmas[2],
+        sigmas[CUT_FRAME as usize + 2]
+    );
+
     let gpu_trace = gpu_scene.take_trace();
-    let cube_trace = cube_scene.take_trace();
-    assert_eq!(gpu_trace.cuts, cube_trace.cuts);
-    assert_eq!(gpu_trace.fits.len(), cube_trace.fits.len());
-    for (gpu_fit, cube_fit) in gpu_trace.fits.iter().zip(&cube_trace.fits) {
-        assert_eq!(gpu_fit.centre, cube_fit.centre);
-        assert!((gpu_fit.sigma - cube_fit.sigma).abs() <= 1.0e-4);
-        assert_eq!(gpu_fit.map.is_some(), cube_fit.map.is_some());
-    }
+    let cut_frames: Vec<u64> = gpu_trace
+        .cuts
+        .iter()
+        .filter_map(|&(frame, is_cut)| is_cut.then_some(frame))
+        .collect();
+    assert_eq!(cut_frames, vec![CUT_FRAME]);
+    assert_eq!(gpu_trace.fits.len(), STREAM_FRAMES as usize);
 
     gpu_scene.set_bit_depth(10);
     gpu_scene.set_full_range(false);

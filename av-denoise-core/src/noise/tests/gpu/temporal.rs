@@ -1,24 +1,10 @@
-use cubecl::prelude::*;
-
-use super::{
-    NoiseParityCase,
-    assert_field_parity,
-    assert_same_bits,
-    cubecl_client,
-    device_align,
-    read_cubecl,
-};
+use super::{NoiseParityCase, device_align};
 use crate::engine::align::StorageAlign;
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
-use crate::gpu::{BufferRange, GpuApi, GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::temporal::{
-    BLOCK_MOVED_LANE,
-    StatsMotion,
-    TEMPORAL_NOISE_BLOCK,
-    TemporalStatsCtx,
-    run_temporal_noise_stats as run_cubecl_temporal_noise_stats,
     temporal_stats_buf_bytes,
     temporal_stats_record_len,
     temporal_stats_slot_len,
@@ -91,8 +77,6 @@ struct TestField {
     vectors: Vec<i32>,
     /// Where the grid starts in `vectors` and how its blocks span the frame.
     shape: MotionFieldShape,
-    /// Whether the field is a grid of vectors rather than the still field.
-    compensated: bool,
 }
 
 impl TestField {
@@ -100,7 +84,6 @@ impl TestField {
         TestField {
             vectors: vec![0, 0],
             shape: MotionFieldShape::STILL,
-            compensated: false,
         }
     }
 
@@ -125,17 +108,7 @@ impl TestField {
             blocks_x,
             blocks_y,
         };
-        TestField {
-            vectors,
-            shape,
-            compensated: true,
-        }
-    }
-
-    fn cases(case: NoiseParityCase) -> [(&'static str, TestField); 2] {
-        let still = TestField::still();
-        let compensated = TestField::compensated(case);
-        [("still", still), ("compensated", compensated)]
+        TestField { vectors, shape }
     }
 }
 
@@ -189,129 +162,6 @@ fn slot_range<'a>(
 fn stats_fill(case: NoiseParityCase, align: StorageAlign) -> Vec<f32> {
     let bytes = temporal_stats_buf_bytes(case.width, case.height, case.channels, RING_FRAMES, align);
     vec![STATS_FILL; bytes / size_of::<f32>()]
-}
-
-fn cubecl_stats(
-    client: &Client,
-    case: NoiseParityCase,
-    ring: &[f32],
-    field: &TestField,
-    slots: StatsSlots,
-    align: StorageAlign,
-) -> Vec<f32> {
-    let ring_bytes = f32::as_bytes(ring);
-    let input = client.create_from_slice(ring_bytes);
-    let fill = stats_fill(case, align);
-    let fill_bytes = f32::as_bytes(&fill);
-    let stats = client.create_from_slice(fill_bytes);
-    let field_bytes = i32::as_bytes(&field.vectors);
-    let mv_field = client.create_from_slice(field_bytes);
-
-    let motion = StatsMotion {
-        mv_field: &mv_field,
-        mv_len: field.vectors.len(),
-        mv_offset: field.shape.offset,
-        step: field.shape.step,
-        blocks_x: field.shape.blocks_x,
-        blocks_y: field.shape.blocks_y,
-    };
-    let ctx = TemporalStatsCtx {
-        width: case.width,
-        height: case.height,
-        channels: case.channels,
-        frame_count: RING_FRAMES,
-        slot_new: slots.new,
-        slot_prev: slots.prev,
-        input_buf: &input,
-        stats_buf: &stats,
-        align,
-        motion,
-    };
-    run_cubecl_temporal_noise_stats(client, &ctx).expect("the stats queue");
-
-    read_cubecl(client, stats)
-}
-
-fn rust_gpu_stats(
-    client: &GpuClient,
-    case: NoiseParityCase,
-    ring: &[f32],
-    field: &TestField,
-    slots: StatsSlots,
-    align: StorageAlign,
-) -> Vec<f32> {
-    let input = client.upload(ring).expect("upload the ring");
-    let fill = stats_fill(case, align);
-    let stats = client.upload(&fill).expect("upload the stats");
-    let mv_field = client.upload(&field.vectors).expect("upload the field");
-    let slot = slot_range(&stats, case, slots.new, align);
-    let geometry = case.geometry();
-
-    let queued = run_temporal_noise_stats(
-        client,
-        &input,
-        &mv_field,
-        slot,
-        geometry,
-        case.channels,
-        field.shape,
-        slots,
-    );
-    queued.expect("the stats queue");
-
-    client.read(&stats).expect("read the stats")
-}
-
-/// Compares slot `slot` of two stats rings record by record, and every word around it exactly.
-fn assert_ring_parity(
-    api: GpuApi,
-    label: &str,
-    case: NoiseParityCase,
-    rings: (&[f32], &[f32]),
-    slot: u32,
-    align: StorageAlign,
-) {
-    let (expected, got) = rings;
-    assert_eq!(expected.len(), got.len(), "{label}: the ring lengths differ");
-
-    let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
-    let start = slot as usize * stride as usize / size_of::<f32>();
-    let end = start + temporal_stats_slot_len(case.width, case.height, case.channels);
-    let record_len = temporal_stats_record_len(case.channels);
-
-    let before_label = format!("{label} before the slot");
-    let after_label = format!("{label} after the slot");
-    assert_same_bits(&before_label, &expected[..start], &got[..start]);
-    assert_same_bits(&after_label, &expected[end..], &got[end..]);
-    assert_field_parity(api, label, &expected[start..end], &got[start..end], record_len);
-}
-
-/// Panics unless slot `slot` of a stats ring holds a followed, a kept and a zeroed record.
-fn assert_every_path(label: &str, case: NoiseParityCase, stats: &[f32], slot: u32, align: StorageAlign) {
-    let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
-    let start = slot as usize * stride as usize / size_of::<f32>();
-    let end = start + temporal_stats_slot_len(case.width, case.height, case.channels);
-    let record_len = temporal_stats_record_len(case.channels) as usize;
-    let moved_lane = (2 * case.channels + BLOCK_MOVED_LANE) as usize;
-
-    let mut followed = 0;
-    let mut kept = 0;
-    let mut zeroed = 0;
-    for record in stats[start..end].chunks(record_len) {
-        if record.iter().all(|&value| value == 0.0) {
-            zeroed += 1;
-        } else if record[moved_lane] == 1.0 {
-            followed += 1;
-        } else {
-            kept += 1;
-        }
-    }
-
-    let counts = format!("{followed} followed, {kept} kept, {zeroed} zeroed");
-    assert!(
-        followed > 0 && kept > 0 && zeroed > 0,
-        "{label} misses a path: {counts}"
-    );
 }
 
 /// Runs the rust-gpu kernel on `frames` and reads slot 1's records back.
@@ -391,34 +241,6 @@ fn queue_small(
     )
 }
 
-#[test]
-fn temporal_noise_stats_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-    let align = StorageAlign::from_client(&cubecl);
-
-    for case in NoiseParityCase::all() {
-        let ring = panning_ring(case);
-
-        for (field_name, field) in TestField::cases(case) {
-            for slots in PARITY_SLOTS {
-                let expected = cubecl_stats(&cubecl, case, &ring, &field, slots, align);
-                let got = rust_gpu_stats(&gpu, case, &ring, &field, slots, align);
-
-                let label = format!("{case:?} {field_name} field, {slots:?}");
-                let rings = (expected.as_slice(), got.as_slice());
-                assert_ring_parity(api, &label, case, rings, slots.new, align);
-
-                let many_blocks = case.width > TEMPORAL_NOISE_BLOCK;
-                if many_blocks & field.compensated {
-                    assert_every_path(&label, case, &expected, slots.new, align);
-                }
-            }
-        }
-    }
-}
-
 /// The texture lanes are bounded by [TEXTURE_RECIPROCAL_BOUND] since the driver's reciprocal in the
 /// kernel's divide is not exact. Every other lane matches bit for bit.
 #[test]
@@ -478,6 +300,36 @@ fn host_reference_bounds(channels: u32) -> Vec<FieldBound> {
     }
 
     bounds
+}
+
+fn rust_gpu_stats(
+    client: &GpuClient,
+    case: NoiseParityCase,
+    ring: &[f32],
+    field: &TestField,
+    slots: StatsSlots,
+    align: StorageAlign,
+) -> Vec<f32> {
+    let input = client.upload(ring).expect("upload the ring");
+    let fill = stats_fill(case, align);
+    let stats = client.upload(&fill).expect("upload the stats");
+    let mv_field = client.upload(&field.vectors).expect("upload the field");
+    let slot = slot_range(&stats, case, slots.new, align);
+    let geometry = case.geometry();
+
+    let queued = run_temporal_noise_stats(
+        client,
+        &input,
+        &mv_field,
+        slot,
+        geometry,
+        case.channels,
+        field.shape,
+        slots,
+    );
+    queued.expect("the stats queue");
+
+    client.read(&stats).expect("read the stats")
 }
 
 #[test]

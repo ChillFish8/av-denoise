@@ -1,12 +1,10 @@
-use cubecl::prelude::*;
-
 use super::reference::HostStack;
 use crate::gpu::GpuClient;
-use crate::motion::pass::kernels::STATS_CUT;
-use crate::motion::pass::ring::{PassRing, RingLayout};
+use crate::motion::pass::constants::STATS_CUT;
+use crate::motion::pass::ring::RingLayout;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::scene::cells::cell_fields::FIELDS;
-use crate::noise::scene::cells::{CellStack, MemberTables, StackMember, cell_readings_len, run_scene_cells};
+use crate::noise::scene::cells::cell_readings_len;
 use crate::noise::scene::gpu::{
     GpuCellStack,
     GpuPassRing,
@@ -93,77 +91,12 @@ impl HostRing {
     }
 }
 
-/// A pass ring holding each member's field and cut flag at its lag from `placement`'s slot.
-fn ring_for(client: &Client, stack: &HostStack, placement: RingPlacement) -> PassRing {
-    let reach = ring_reach(stack);
-    let grid = stack.grid();
-    let mut ring = PassRing::new(client, grid, reach, placement.depth);
-    let layout = ring.layout();
-    let words = HostRing::fill(stack, layout, placement.centre_slot);
-
-    let vector_bytes = i32::as_bytes(&words.vectors);
-    let offset_bytes = f32::as_bytes(&words.offsets);
-    let stats_bytes = u32::as_bytes(&words.stats);
-    ring.vectors = client.create_from_slice(vector_bytes);
-    ring.offsets = client.create_from_slice(offset_bytes);
-    ring.stats = client.create_from_slice(stats_bytes);
-
-    ring
-}
-
 /// Splits `values` into one reading per cell.
 fn split_readings(values: &[f32]) -> Readings {
     let (readings, rest) = values.as_chunks::<{ FIELDS as usize }>();
     assert!(rest.is_empty(), "the readings end part way through a cell");
 
     readings.to_vec()
-}
-
-/// Every cell's reading of `stack` from CubeCL, with its centre at `placement`'s slot.
-pub(super) fn gpu_cell_readings_at(client: &Client, stack: &HostStack, placement: RingPlacement) -> Readings {
-    let ring = ring_for(client, stack, placement);
-    let centre_bytes = f32::as_bytes(&stack.centre);
-    let centre = client.create_from_slice(centre_bytes);
-    let planes: Vec<_> = stack
-        .members
-        .iter()
-        .map(|member| {
-            let bytes = f32::as_bytes(&member.plane);
-            client.create_from_slice(bytes)
-        })
-        .collect();
-    let members: Vec<StackMember> = stack
-        .members
-        .iter()
-        .zip(&planes)
-        .map(|(member, plane)| StackMember {
-            lag: member.lag,
-            plane,
-        })
-        .collect();
-
-    let cell_stack = CellStack {
-        width: stack.width,
-        height: stack.height,
-        centre: &centre,
-        members: &members,
-    };
-    let out_len = cell_readings_len(stack.width, stack.height);
-    let out = client.empty(out_len * size_of::<f32>());
-    let mut tables = MemberTables::new(placement.depth);
-    let centre_slot = placement.centre_slot;
-    let launched = run_scene_cells(client, &ring, centre_slot, &cell_stack, &mut tables, &out);
-    launched.expect("cell reading failed");
-
-    let bytes = client.read_one(out).expect("readback failed");
-    let values = f32::from_bytes(&bytes);
-
-    split_readings(values)
-}
-
-/// Every cell's reading of `stack` from CubeCL, with its centre at [CENTRE_SLOT].
-pub(super) fn gpu_cell_readings(client: &Client, stack: &HostStack) -> Readings {
-    gpu_cell_readings_at(client, stack, RingPlacement::SINGLE)
 }
 
 /// Every cell's reading of `stack` from rust-gpu, with its centre at `placement`'s slot.

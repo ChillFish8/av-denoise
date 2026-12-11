@@ -1,22 +1,27 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
+use crate::noise::gpu::FrameGeometry;
+use crate::noise::gpu::spatial::run_noise_estimate;
+use crate::noise::gpu::state::GpuNoiseState;
+use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::history::WindowBounds;
-use crate::noise::spatial::{NoiseCtx, noise_partials_slot_stride_bytes, run_noise_estimate};
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
-use crate::noise::temporal::{StillField, TemporalStatsCtx, run_temporal_noise_stats};
-use crate::tune::gpu::sync;
-use crate::tune::tests::fixtures::{hashed_ring, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::noise::spatial::{RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
+use crate::noise::state::{NoiseShape, ReadingSettings};
+use crate::noise::temporal::{
+    temporal_stats_buf_bytes,
+    temporal_stats_slot_len,
+    temporal_stats_slot_stride_bytes,
+};
+use crate::testing::test_gpu_client;
+use crate::tune::tests::fixtures::hashed_ring;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 const FRAMES: u32 = 3;
 
-fn luma_shape(client: &Client, temporal: bool) -> NoiseShape {
+fn luma_shape(client: &GpuClient, temporal: bool) -> NoiseShape {
     NoiseShape {
         width: WIDTH,
         height: HEIGHT,
@@ -24,128 +29,147 @@ fn luma_shape(client: &Client, temporal: bool) -> NoiseShape {
         frames: FRAMES,
         ring_radius: FRAMES / 2,
         temporal,
-        align: StorageAlign::from_client(client),
+        align: StorageAlign::from_gpu_client(client),
     }
 }
 
-fn luma_state(client: &Client) -> NoiseState {
+fn luma_state(client: &GpuClient) -> GpuNoiseState {
     let shape = luma_shape(client, true);
 
-    NoiseState::new(client, shape, NoiseSettings::default(), DerivedValues::default())
+    GpuNoiseState::new(client, shape, NoiseSettings::default(), DerivedValues::default())
+        .expect("gpu noise state")
 }
 
-fn luma_ring(client: &Client) -> Handle {
+fn luma_ring(client: &GpuClient) -> GpuBuffer {
     let frames = hashed_ring(WIDTH, HEIGHT, 1, FRAMES, 7);
-    upload(client, &frames)
+    client.upload(&frames).expect("upload ring")
 }
 
-/// Reads every handle back as raw `f32` bits.
-fn read_bits(client: &Client, handles: &[Handle]) -> Vec<Vec<u32>> {
-    let handles = handles.to_vec();
-    let bytes = client.read(handles).expect("the handles read back");
-
-    bytes
-        .iter()
-        .map(|buffer| u32::from_bytes(buffer).to_vec())
-        .collect()
-}
-
-/// Runs the Immerkær estimate and the temporal stats for `slot` against `previous` on `state`'s buffers.
-fn launch_directly(client: &Client, state: &NoiseState, ring: &Handle, slot: u32, previous: u32) {
-    let shape = state.shape();
-    let stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
-    let partials_start = u64::from(slot) * stride;
-    let partials_slot = state.partials().clone().offset_start(partials_start);
-    let stats_buf = state.stats().expect("temporal stats are measured");
-
-    let noise_ctx = NoiseCtx {
-        width: shape.width,
-        height: shape.height,
-        channels: shape.channels,
-        frame_count: shape.frames,
-        frame: slot,
-        slot,
-        input_buf: ring,
-        partials_buf: &partials_slot,
-        results_buf: state.results(),
-    };
-    run_noise_estimate(client, &noise_ctx).expect("the estimate queues");
-
-    let still = StillField::new(client);
-    let stats_ctx = TemporalStatsCtx {
-        width: shape.width,
-        height: shape.height,
-        channels: shape.channels,
-        frame_count: shape.frames,
-        slot_new: slot,
-        slot_prev: previous,
-        input_buf: ring,
-        stats_buf,
-        align: shape.align,
-        motion: still.motion(),
-    };
-    run_temporal_noise_stats(client, &stats_ctx).expect("the stats queue");
+fn to_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
 }
 
 #[test]
 fn queued_stats_match_the_direct_launches() {
-    let client = test_client();
+    let client = test_gpu_client();
     let ring = luma_ring(&client);
     let queued = luma_state(&client);
-    let direct = luma_state(&client);
+    let shape = luma_shape(&client, true);
 
     queued.queue_still_stats(&ring, 1, 0).expect("the stats queue");
-    launch_directly(&client, &direct, &ring, 1, 0);
+    let (queued_partials, queued_row, queued_records) = queued.read_slot_stats(1);
 
-    let queued_handles = queued.reading_handles(1);
-    let direct_handles = direct.reading_handles(1);
-    let queued_bits = read_bits(&client, &queued_handles);
-    let direct_bits = read_bits(&client, &direct_handles);
+    let frame = FrameGeometry {
+        width: shape.width,
+        height: shape.height,
+    };
+    let partials_stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
+    let partials_buf = client
+        .alloc(partials_stride * u64::from(shape.frames))
+        .expect("alloc partials");
+    let results_buf = client
+        .alloc((shape.frames as usize * RESULTS_PER_SLOT * size_of::<f32>()) as u64)
+        .expect("alloc results");
+    let partials_words = partials_len(shape.width, shape.height);
+    let partials_bytes = (partials_words * size_of::<f32>()) as u64;
+    let partials_slot = partials_buf.range(partials_stride, partials_bytes);
+    run_noise_estimate(
+        &client,
+        &ring,
+        partials_slot,
+        results_buf.whole(),
+        frame,
+        shape.channels,
+        1,
+    )
+    .expect("direct estimate queues");
 
-    assert_eq!(queued_bits.len(), 3);
-    assert_eq!(queued_bits, direct_bits);
+    let stats_bytes = temporal_stats_buf_bytes(
+        shape.width,
+        shape.height,
+        shape.channels,
+        shape.frames,
+        shape.align,
+    );
+    let stats_buf = client.alloc(stats_bytes as u64).expect("alloc stats");
+    let stats_stride =
+        temporal_stats_slot_stride_bytes(shape.width, shape.height, shape.channels, shape.align);
+    let slot_words = temporal_stats_slot_len(shape.width, shape.height, shape.channels);
+    let stats_slot = stats_buf.range(stats_stride, (slot_words * size_of::<f32>()) as u64);
+    let still_mv = client.upload(&[0_i32, 0_i32]).expect("upload still mv");
+    let motion = MotionFieldShape {
+        offset: 0,
+        step: 1,
+        blocks_x: 1,
+        blocks_y: 1,
+    };
+    let slots = StatsSlots { new: 1, prev: 0 };
+    run_temporal_noise_stats(
+        &client,
+        &ring,
+        &still_mv,
+        stats_slot,
+        frame,
+        shape.channels,
+        motion,
+        slots,
+    )
+    .expect("direct stats queue");
+
+    let all_partials: Vec<f32> = client.read(&partials_buf).expect("read direct partials");
+    let partials_start = partials_stride as usize / size_of::<f32>();
+    let direct_partials = &all_partials[partials_start..partials_start + partials_words];
+    let direct_results: Vec<f32> = client.read(&results_buf).expect("read direct results");
+    let all_records: Vec<f32> = client.read(&stats_buf).expect("read direct records");
+    let stats_start = stats_stride as usize / size_of::<f32>();
+    let direct_records = &all_records[stats_start..stats_start + slot_words];
+    let direct_row: [f32; RESULTS_PER_SLOT] = direct_results[RESULTS_PER_SLOT..2 * RESULTS_PER_SLOT]
+        .try_into()
+        .expect("row width");
+
+    assert_eq!(to_bits(&queued_partials), to_bits(direct_partials));
+    assert_eq!(to_bits(&queued_row), to_bits(&direct_row));
+    assert_eq!(to_bits(&queued_records), to_bits(direct_records));
 }
 
 #[test]
 fn a_slot_with_no_previous_frame_reads_a_zeroed_record() {
-    let client = test_client();
+    let client = test_gpu_client();
     let ring = luma_ring(&client);
     let state = luma_state(&client);
-    let handles = state.reading_handles(2);
 
     state.queue_still_stats(&ring, 2, 1).expect("the stats queue");
-    let measured = read_bits(&client, &handles);
-    let measured_any = measured[2].iter().any(|&value| value != 0);
+    let (_, _, measured_records) = state.read_slot_stats(2);
+    let measured_any = measured_records.iter().any(|&value| value != 0.0);
     assert!(measured_any);
 
     state.queue_lone_stats(&ring, 2).expect("the stats queue");
-    let zeroed = read_bits(&client, &handles);
+    let (partials, _, zeroed_records) = state.read_slot_stats(2);
 
-    let partials_any = zeroed[1].iter().any(|&value| value != 0);
-    let records_zero = zeroed[2].iter().all(|&value| value == 0);
+    let partials_any = partials.iter().any(|&value| value != 0.0);
+    let records_zero = zeroed_records.iter().all(|&value| value == 0.0);
     assert!(partials_any);
     assert!(records_zero);
 }
 
 #[test]
 fn a_state_without_temporal_stats_hands_out_no_records() {
-    let client = test_client();
+    let client = test_gpu_client();
     let ring = luma_ring(&client);
     let shape = luma_shape(&client, false);
-    let state = NoiseState::new(&client, shape, NoiseSettings::default(), DerivedValues::default());
+    let state = GpuNoiseState::new(&client, shape, NoiseSettings::default(), DerivedValues::default())
+        .expect("gpu noise state");
 
     state.queue_still_stats(&ring, 1, 0).expect("the estimate queues");
 
-    let handles = state.reading_handles(1);
-    assert_eq!(handles.len(), 2);
+    let (_, _, records) = state.read_slot_stats(1);
+    assert!(records.is_empty());
     assert!(state.stats().is_none());
-
-    sync(&client).expect("the device syncs");
 }
 
 #[test]
 fn set_settings_replaces_every_setting() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut state = luma_state(&client);
 
     let scaled_reading = ReadingSettings { frame_spectrum: true };
@@ -157,19 +181,17 @@ fn set_settings_replaces_every_setting() {
         reading: scaled_reading,
         fold,
     };
-    state.set_settings(scaled);
+    state.set_settings(scaled).expect("set scaled settings");
     assert_eq!(state.settings(), scaled);
 
     let plain = NoiseSettings::default();
-    state.set_settings(plain);
+    state.set_settings(plain).expect("set plain settings");
     assert_eq!(state.settings(), plain);
-
-    sync(&client).expect("the device syncs");
 }
 
 #[test]
 fn a_fixed_state_queues_nothing_and_snapshots_its_values() {
-    let client = test_client();
+    let client = test_gpu_client();
     let ring = luma_ring(&client);
     let shape = luma_shape(&client, true);
     let fixed = DerivedValues {
@@ -177,11 +199,11 @@ fn a_fixed_state_queues_nothing_and_snapshots_its_values() {
         h2_inv_norm: 12.5,
         ..DerivedValues::default()
     };
-    let state = NoiseState::fixed(&client, shape, fixed, None);
+    let state = GpuNoiseState::fixed(&client, shape, fixed, None).expect("fixed state");
 
     state.queue_still_stats(&ring, 1, 0).expect("the stats queue");
     let launches = state.queue_reading(1).expect("the reading queues");
-    state.record_reading(1, 0);
+    state.record_reading(1, 0).expect("record reading");
     let bounds = WindowBounds::around(0, 0);
     state.queue_window_fold(bounds).expect("the fold queues");
     state.reset_stream();
@@ -193,25 +215,21 @@ fn a_fixed_state_queues_nothing_and_snapshots_its_values() {
     let snapshot = state.snapshot().expect("the snapshot reads back");
     assert_eq!(snapshot.derived, fixed);
     assert_eq!(snapshot.median, None);
-
-    sync(&client).expect("the device syncs");
 }
 
 #[test]
 fn a_fixed_state_snapshots_the_values_it_was_last_given() {
-    let client = test_client();
+    let client = test_gpu_client();
     let shape = luma_shape(&client, false);
     let unset = DerivedValues::default();
-    let mut state = NoiseState::fixed(&client, shape, unset, None);
+    let mut state = GpuNoiseState::fixed(&client, shape, unset, None).expect("fixed state");
     let replaced = DerivedValues {
         input_noise_offset: 3.5,
         ..DerivedValues::default()
     };
 
-    state.set_fixed(replaced);
+    state.set_fixed(replaced).expect("set fixed");
 
     let snapshot = state.snapshot().expect("the snapshot reads back");
     assert_eq!(snapshot.derived, replaced);
-
-    sync(&client).expect("the device syncs");
 }

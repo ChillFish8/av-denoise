@@ -1,13 +1,15 @@
-use cubecl::prelude::*;
-
 use super::samples::{LIMITS, Noise};
 use crate::collab::geometry::cell_map_len;
+use crate::gpu::GpuClient;
+use crate::noise::gpu::FrameGeometry;
+use crate::noise::scene::SceneShape;
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
 use crate::noise::scene::cells::{cell_readings_len, clip_limits};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
-use crate::noise::scene::map::{coefficient_words, frame_sigma, predicted_deviation, run_map_predict};
-use crate::noise::scene::{SceneReading, SceneShape};
-use crate::testing::test_client;
+use crate::noise::scene::gpu::run_map_predict;
+use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::scene::map::{coefficient_words, frame_sigma, predicted_deviation};
+use crate::testing::test_gpu_client;
 
 /// A frame of 64 by 48 cells, enough cells for a colour fit.
 const WIDTH: u32 = 512;
@@ -86,18 +88,21 @@ pub(super) fn hashed_beta(columns: usize, seed: u64) -> Vec<f32> {
     (0..columns).map(|_| noise.uniform(-0.8, 1.6) as f32).collect()
 }
 
-fn read_map(client: &Client, readings: &[f32], fit: &SceneFit) -> Vec<f32> {
-    let readings_bytes = f32::as_bytes(readings);
-    let readings_handle = client.create_from_slice(readings_bytes);
+fn read_map(client: &GpuClient, readings: &[f32], fit: &SceneFit) -> Vec<f32> {
+    let readings_buffer = client.upload(readings).expect("upload readings");
     let words = coefficient_words(fit);
-    let words_bytes = f32::as_bytes(&words);
-    let coefficients = client.create_from_slice(words_bytes);
+    let coefficients = client.upload(&words).expect("upload coefficients");
     let cells = cell_map_len(WIDTH, HEIGHT);
-    let map = client.empty(cells * size_of::<f32>());
-    run_map_predict(client, &readings_handle, &coefficients, &map, WIDTH, HEIGHT);
+    let map = client
+        .alloc((cells * size_of::<f32>()) as u64)
+        .expect("alloc map");
+    let frame = FrameGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    run_map_predict(client, &readings_buffer, &coefficients, &map, frame).expect("run map predict");
 
-    let bytes = client.read_one(map).expect("readback failed");
-    f32::from_bytes(&bytes).to_vec()
+    client.read(&map).expect("readback failed")
 }
 
 pub(super) fn assert_map_matches(map: &[f32], readings: &[f32], fit: &SceneFit, case: &str) {
@@ -114,7 +119,7 @@ pub(super) fn assert_map_matches(map: &[f32], readings: &[f32], fit: &SceneFit, 
 
 #[test]
 fn map_matches_the_fit_prediction() {
-    let client = test_client();
+    let client = test_gpu_client();
     let readings = frame_readings(0);
     assert_eq!(readings.len(), cell_readings_len(WIDTH, HEIGHT));
 
@@ -149,7 +154,7 @@ fn map_matches_the_fit_prediction() {
     );
 }
 
-fn scene_reading(client: &Client) -> SceneReading {
+fn scene_reading(client: &GpuClient) -> GpuSceneReading {
     let shape = SceneShape {
         width: WIDTH,
         height: HEIGHT,
@@ -158,32 +163,31 @@ fn scene_reading(client: &Client) -> SceneReading {
         bit_depth: 10,
         full_range: false,
     };
-    let mut scene = SceneReading::new(client, shape, 8);
+    let mut scene = GpuSceneReading::new(client, shape).expect("gpu scene reading");
     scene.write_map();
 
     scene
 }
 
 /// Records `frames`, with the pair ending at each frame after the first read and uncut.
-fn record_frames(client: &Client, scene: &mut SceneReading, frames: std::ops::RangeInclusive<u64>) {
+fn record_frames(client: &GpuClient, scene: &mut GpuSceneReading, frames: std::ops::RangeInclusive<u64>) {
     let first = *frames.start();
     for frame in frames {
         let readings = frame_readings(frame);
         let cut = (frame > first).then_some(false);
-        scene.record_for_test(client, frame, &readings, cut);
+        scene
+            .record_for_test(client, frame, &readings, cut)
+            .expect("record frame");
     }
 }
 
-fn read_scene_map(client: &Client, scene: &SceneReading) -> Vec<f32> {
-    let map = scene.map().clone();
-    let bytes = client.read_one(map).expect("readback failed");
-
-    f32::from_bytes(&bytes).to_vec()
+fn read_scene_map(client: &GpuClient, scene: &GpuSceneReading) -> Vec<f32> {
+    client.read(scene.map()).expect("readback failed")
 }
 
 #[test]
 fn frame_sigma_is_the_map_median() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut scene = scene_reading(&client);
     record_frames(&client, &mut scene, 0..=SEEK_NEWEST);
 
@@ -236,7 +240,7 @@ fn frame_sigma_follows_the_fit_on_the_host() {
 /// stack after a seek is covered by `engine::tests::colour_gains::reseed_equals_streaming`.
 #[test]
 fn window_fit_is_identical_after_a_seek() {
-    let client = test_client();
+    let client = test_gpu_client();
 
     let mut warm = scene_reading(&client);
     record_frames(&client, &mut warm, 0..=SEEK_NEWEST);
@@ -258,7 +262,7 @@ fn window_fit_is_identical_after_a_seek() {
 
 #[test]
 fn a_frame_missing_inside_the_window_is_refused() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut scene = scene_reading(&client);
     record_frames(&client, &mut scene, 0..=24);
     record_frames(&client, &mut scene, 26..=SEEK_NEWEST);
@@ -269,7 +273,7 @@ fn a_frame_missing_inside_the_window_is_refused() {
 
 #[test]
 fn a_window_cut_short_by_the_newest_frame_still_fits() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut scene = scene_reading(&client);
     record_frames(&client, &mut scene, 0..=24);
 
@@ -281,7 +285,7 @@ fn a_window_cut_short_by_the_newest_frame_still_fits() {
 
 #[test]
 fn a_prefetched_fit_matches_a_fit_on_the_spot() {
-    let client = test_client();
+    let client = test_gpu_client();
 
     let mut streamed = scene_reading(&client);
     record_frames(&client, &mut streamed, 0..=SEEK_NEWEST + 1);
@@ -309,7 +313,7 @@ fn a_prefetched_fit_matches_a_fit_on_the_spot() {
 
 #[test]
 fn a_centre_fitted_again_over_its_window_fits_once_and_keeps_the_prefetch() {
-    let client = test_client();
+    let client = test_gpu_client();
     let newest = SEEK_NEWEST + 2;
     let next_centre = SEEK_CENTRE + 1;
 

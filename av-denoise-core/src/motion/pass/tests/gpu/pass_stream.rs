@@ -5,6 +5,7 @@ use crate::gpu::tests::stream::{FieldKind, FieldLayout, StreamTwin, run_twins};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, window_lags};
+use crate::motion::pass::stats::resolve_cube_threads;
 use crate::motion::pass::tests::clip::{
     CUT_WORD,
     CameraWindow,
@@ -16,7 +17,6 @@ use crate::motion::pass::tests::clip::{
 use crate::motion::pass::tests::reference::{Affine, Plane, translation};
 use crate::motion::pass::tests::run::grained_frames;
 use crate::nlmeans::denoiser::pass_window;
-use crate::noise::select::resolve_cube_threads;
 use crate::testing::test_gpu_client;
 
 /// The frames of the stream parity test.

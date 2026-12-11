@@ -1,9 +1,5 @@
 use std::collections::BTreeSet;
 
-use cubecl::prelude::*;
-
-use super::cubecl_client;
-use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::{GpuClient, GpuError};
 use crate::noise::gpu::select::{GpuSelectBatch, HISTOGRAM_VARIANTS};
 use crate::noise::reading::{
@@ -24,8 +20,6 @@ use crate::noise::select::{
     SELECT_SLOTS,
     SLOT_EMPTY,
     SLOT_STOPPED,
-    SLOT_WRITTEN,
-    SelectBatch,
     SelectQuery,
     UNTAGGED,
     order_key_host,
@@ -143,78 +137,6 @@ fn hashed_set(tag_count: u32) -> ElementSet {
     }
 }
 
-/// Sigma-like values between 2 and 12 out of 255, which share a few pass-0 bins.
-fn sigma_like_set(tag_count: u32) -> ElementSet {
-    let len = 65_280;
-    let values = (0..len)
-        .map(|index| {
-            let unit = hashed_unit(13, index);
-            (2.0 + 10.0 * unit) / 255.0
-        })
-        .collect();
-    let tags = (0..len).map(|index| index % tag_count).collect();
-
-    ElementSet {
-        name: "sigma-like",
-        values,
-        tags,
-        min_counts: vec![0; tag_count as usize],
-    }
-}
-
-/// Tag 0 tied at one value, then three tied values spread over every tag.
-fn tied_set(tag_count: u32) -> ElementSet {
-    let tied_values = [0.25_f32, 0.5, 0.125];
-    let mut values = vec![0.25; 5000];
-    let mut tags = vec![0; 5000];
-
-    for index in 0..700_u32 {
-        let tied = tied_values[index as usize % tied_values.len()];
-        values.push(tied);
-        tags.push(index % tag_count);
-    }
-
-    ElementSet {
-        name: "tied",
-        values,
-        tags,
-        min_counts: vec![0; tag_count as usize],
-    }
-}
-
-/// One element in the top tag, with every other element in tag 0 or untagged when there is no other
-/// tag.
-fn single_key_set(tag_count: u32) -> ElementSet {
-    let len = 600;
-    let single = 417;
-    let other_tag = if tag_count > 1 { 0 } else { UNTAGGED };
-    let values = (0..len).map(|index| hashed_unit(9, index)).collect();
-    let tags = (0..len)
-        .map(|index| if index == single { tag_count - 1 } else { other_tag })
-        .collect();
-
-    ElementSet {
-        name: "single key",
-        values,
-        tags,
-        min_counts: vec![0; tag_count as usize],
-    }
-}
-
-/// Every element holding the same value, spread over every tag.
-fn all_equal_set(tag_count: u32) -> ElementSet {
-    let len = 3000;
-    let values = vec![0.5; len as usize];
-    let tags = (0..len).map(|index| index % tag_count).collect();
-
-    ElementSet {
-        name: "all equal",
-        values,
-        tags,
-        min_counts: vec![0; tag_count as usize],
-    }
-}
-
 /// Tag 0 one element short of its minimum count, every other tag above it, and untagged padding.
 fn stopping_set(tag_count: u32) -> ElementSet {
     let mut values = Vec::new();
@@ -248,36 +170,6 @@ fn stopping_set(tag_count: u32) -> ElementSet {
     }
 }
 
-/// Every element set a parity case runs for a batch of `tag_count` tags.
-fn element_sets(tag_count: u32) -> Vec<ElementSet> {
-    vec![
-        hashed_set(tag_count),
-        sigma_like_set(tag_count),
-        tied_set(tag_count),
-        single_key_set(tag_count),
-        all_equal_set(tag_count),
-        stopping_set(tag_count),
-    ]
-}
-
-fn run_cubecl(client: &Client, set: &ElementSet, queries: &[SelectQuery]) -> BatchOutput {
-    let keys = set.keys();
-    let batch = SelectBatch::from_elements(client, &keys, &set.tags, &set.min_counts, queries);
-    batch.queue(client);
-
-    let histogram_handle = batch.histogram().clone();
-    let histogram_bytes = client
-        .read_one(histogram_handle)
-        .expect("read the cubecl histogram");
-    let state_handle = batch.state().clone();
-    let state_bytes = client.read_one(state_handle).expect("read the cubecl state");
-
-    BatchOutput {
-        histogram: i32::from_bytes(&histogram_bytes).to_vec(),
-        state: u32::from_bytes(&state_bytes).to_vec(),
-    }
-}
-
 fn run_rust_gpu(client: &GpuClient, set: &ElementSet, queries: &[SelectQuery]) -> BatchOutput {
     let keys = set.keys();
     let built = GpuSelectBatch::from_elements(client, &keys, &set.tags, &set.min_counts, queries);
@@ -293,64 +185,6 @@ fn run_rust_gpu(client: &GpuClient, set: &ElementSet, queries: &[SelectQuery]) -
         histogram: histogram.expect("read the histogram"),
         state: state.expect("read the state"),
     }
-}
-
-/// Panics unless both outputs hold the same rows for every pass and the same state.
-fn assert_outputs_match(
-    label: &str,
-    tag_count: u32,
-    query_count: u32,
-    expected: &BatchOutput,
-    got: &BatchOutput,
-) {
-    let bins = SELECT_BINS as usize;
-
-    for pass in 0..PASSES {
-        let (first_row, rows) = pass_row_span(tag_count, query_count, pass);
-        let start = first_row as usize * bins;
-        let end = start + rows as usize * bins;
-        let expected_rows = bytemuck::cast_slice(&expected.histogram[start..end]);
-        let got_rows = bytemuck::cast_slice(&got.histogram[start..end]);
-        let pass_label = format!("{label}, pass {pass} rows");
-        assert_bits_eq(&pass_label, expected_rows, got_rows);
-    }
-
-    let histogram_len = expected.histogram.len();
-    let got_len = got.histogram.len();
-    assert_eq!(got_len, histogram_len, "{label}: histogram words");
-
-    let state_label = format!("{label}, state");
-    assert_bits_eq(&state_label, &expected.state, &got.state);
-}
-
-/// The written flag of every slot in `state`.
-fn slot_flags(state: &[u32]) -> impl Iterator<Item = u32> + '_ {
-    let slot_words = SELECT_SLOT_WORDS as usize;
-    state.chunks_exact(slot_words).map(|slot| slot[3])
-}
-
-#[test]
-fn histogram_passes_match_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let mut flags = BTreeSet::new();
-
-    for batch in production_batches() {
-        let (tag_count, query_count) = batch.shape();
-
-        for set in element_sets(tag_count) {
-            let label = format!("{} batch, {} set", batch.name, set.name);
-            let expected = run_cubecl(&cubecl, &set, &batch.queries);
-            let got = run_rust_gpu(&gpu, &set, &batch.queries);
-            assert_outputs_match(&label, tag_count, query_count, &expected, &got);
-
-            let set_flags = slot_flags(&got.state);
-            flags.extend(set_flags);
-        }
-    }
-
-    let every_flag = BTreeSet::from([SLOT_EMPTY, SLOT_WRITTEN, SLOT_STOPPED]);
-    assert_eq!(flags, every_flag, "the parity sets miss a slot flag");
 }
 
 #[test]
@@ -376,13 +210,12 @@ fn select_variant_table_is_fully_covered() {
 }
 
 #[test]
-fn rows_out_atomics_match_cubecl_under_contention() {
-    let cubecl = cubecl_client();
+fn rows_out_atomics_count_all_elements_under_contention() {
     let gpu = test_gpu_client();
     let len = 300 * SELECT_CUBE_THREADS;
 
     for batch in production_batches() {
-        let (tag_count, query_count) = batch.shape();
+        let (tag_count, _) = batch.shape();
         let set = ElementSet {
             name: "one bin",
             values: vec![0.25; len as usize],
@@ -391,9 +224,7 @@ fn rows_out_atomics_match_cubecl_under_contention() {
         };
 
         let label = format!("{} batch, {} set", batch.name, set.name);
-        let expected = run_cubecl(&cubecl, &set, &batch.queries);
         let got = run_rust_gpu(&gpu, &set, &batch.queries);
-        assert_outputs_match(&label, tag_count, query_count, &expected, &got);
 
         let key = order_key_host(0.25);
         let bin = (key >> SELECT_SHIFTS[0]) as usize;
@@ -556,7 +387,7 @@ fn a_fourth_pass_is_refused() {
 
 #[test]
 #[should_panic(expected = "a select batch needs at least one element")]
-fn an_empty_batch_panics_like_cubecl() {
+fn an_empty_batch_panics() {
     let gpu = test_gpu_client();
     let _ = GpuSelectBatch::new(&gpu, 0, &[0], &[SPECTRUM_QUERY]);
 }

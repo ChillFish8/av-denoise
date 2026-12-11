@@ -1,10 +1,8 @@
-use cubecl::prelude::*;
-
-use super::{NoiseParityCase, assert_same_bits, cubecl_client, device_align, read_cubecl};
+use super::{NoiseParityCase, device_align};
 use crate::engine::MAX_GRID_1D;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
-use crate::motion::pass::kernels::STATS_CUT;
+use crate::motion::pass::constants::STATS_CUT;
 use crate::noise::NOISE_BLOCK_1D;
 use crate::noise::gpu::FrameGeometry;
 use crate::noise::gpu::temporal_ring::{zero_temporal_stats_on_cut, zero_temporal_stats_slot};
@@ -12,21 +10,12 @@ use crate::noise::temporal::{
     temporal_stats_buf_bytes,
     temporal_stats_slot_len,
     temporal_stats_slot_stride_bytes,
-    temporal_stats_slot_view,
-    zero_temporal_stats_on_cut as cubecl_zero_temporal_stats_on_cut,
-    zero_temporal_stats_slot as cubecl_zero_temporal_stats_slot,
 };
 use crate::noise::tests::cut_gate::{CUT_WORD, gate_on_cut_host, sample_records};
 use crate::testing::test_gpu_client;
 
 /// Frames in each test ring.
 const RING_FRAMES: u32 = 4;
-
-/// The ring slots each parity case runs in, the first and the last.
-const PARITY_SLOTS: [u32; 2] = [0, RING_FRAMES - 1];
-
-/// The cut word of a pair without a cut and of a pair across one.
-const CUT_FLAGS: [u32; 2] = [0, 1];
 
 /// The words a grid capped at [MAX_GRID_1D] covers in one pass.
 const ONE_PASS_WORDS: u32 = MAX_GRID_1D * NOISE_BLOCK_1D;
@@ -47,43 +36,6 @@ fn pair_stats(flag: u32) -> [u32; STATS_CUT as usize + 1] {
     stats
 }
 
-/// The view of `slot` in a ring of `case` on the rust-gpu client.
-fn slot_range<'a>(
-    stats: &'a GpuBuffer,
-    case: NoiseParityCase,
-    slot: u32,
-    align: StorageAlign,
-) -> BufferRange<'a> {
-    let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
-    let slot_len = temporal_stats_slot_len(case.width, case.height, case.channels);
-    let slot_bytes = (slot_len * size_of::<f32>()) as u64;
-    let slot_offset = u64::from(slot) * stride;
-
-    stats.range(slot_offset, slot_bytes)
-}
-
-fn cubecl_zero_slot(
-    client: &Client,
-    case: NoiseParityCase,
-    ring: &[f32],
-    slot: u32,
-    align: StorageAlign,
-) -> Vec<f32> {
-    let ring_bytes = f32::as_bytes(ring);
-    let stats = client.create_from_slice(ring_bytes);
-    cubecl_zero_temporal_stats_slot(
-        client,
-        &stats,
-        case.width,
-        case.height,
-        case.channels,
-        slot,
-        align,
-    );
-
-    read_cubecl(client, stats)
-}
-
 fn rust_gpu_zero_slot(
     client: &GpuClient,
     case: NoiseParityCase,
@@ -99,32 +51,17 @@ fn rust_gpu_zero_slot(
     client.read(&stats).expect("read the ring")
 }
 
-fn cubecl_cut_gate(
-    client: &Client,
+fn slot_range<'a>(
+    stats: &'a GpuBuffer,
     case: NoiseParityCase,
-    ring: &[f32],
     slot: u32,
     align: StorageAlign,
-    flag: u32,
-) -> Vec<f32> {
-    let ring_bytes = f32::as_bytes(ring);
-    let stats = client.create_from_slice(ring_bytes);
-    let flags = pair_stats(flag);
-    let flags_bytes = u32::as_bytes(&flags);
-    let flags_handle = client.create_from_slice(flags_bytes);
-    let records = temporal_stats_slot_view(
-        &stats,
-        case.width,
-        case.height,
-        case.channels,
-        RING_FRAMES,
-        slot,
-        align,
-    );
-    let records_len = temporal_stats_slot_len(case.width, case.height, case.channels) as u32;
-    cubecl_zero_temporal_stats_on_cut(client, records, records_len, &flags_handle, STATS_CUT);
+) -> BufferRange<'a> {
+    let stride = temporal_stats_slot_stride_bytes(case.width, case.height, case.channels, align);
+    let slot_len = temporal_stats_slot_len(case.width, case.height, case.channels);
+    let bytes = (slot_len * size_of::<f32>()) as u64;
 
-    read_cubecl(client, stats)
+    stats.range(u64::from(slot) * stride, bytes)
 }
 
 fn rust_gpu_cut_gate(
@@ -156,46 +93,6 @@ fn gate_on_cut_rust_gpu(pair_stats: &[u32]) -> Vec<f32> {
     queued.expect("the cut gate queues");
 
     gpu.read(&records_buffer).expect("read the records")
-}
-
-#[test]
-fn zero_temporal_stats_slot_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = StorageAlign::from_client(&cubecl);
-
-    for case in NoiseParityCase::all() {
-        let ring = stats_ring(case, align);
-
-        for slot in PARITY_SLOTS {
-            let expected = cubecl_zero_slot(&cubecl, case, &ring, slot, align);
-            let got = rust_gpu_zero_slot(&gpu, case, &ring, slot, align);
-
-            let label = format!("{case:?} slot {slot}");
-            assert_same_bits(&label, &expected, &got);
-        }
-    }
-}
-
-#[test]
-fn zero_temporal_stats_on_cut_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let align = StorageAlign::from_client(&cubecl);
-
-    for case in NoiseParityCase::all() {
-        let ring = stats_ring(case, align);
-
-        for slot in PARITY_SLOTS {
-            for flag in CUT_FLAGS {
-                let expected = cubecl_cut_gate(&cubecl, case, &ring, slot, align, flag);
-                let got = rust_gpu_cut_gate(&gpu, case, &ring, slot, align, flag);
-
-                let label = format!("{case:?} slot {slot} cut {flag}");
-                assert_same_bits(&label, &expected, &got);
-            }
-        }
-    }
 }
 
 #[test]

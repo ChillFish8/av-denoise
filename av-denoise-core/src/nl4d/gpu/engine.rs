@@ -412,6 +412,16 @@ impl GpuNl4d {
     }
 
     #[cfg(test)]
+    pub(crate) fn colour_cells_for_test(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+        self.inner.front.colour_cells()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_gains_for_test(&self) -> Option<&GpuBuffer> {
+        self.inner.front.colour_gains()
+    }
+
+    #[cfg(test)]
     pub(crate) fn centre_frame_for_test(&self) -> Option<u32> {
         self.inner
             .last_fields

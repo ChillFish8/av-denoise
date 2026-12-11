@@ -1,35 +1,20 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
-
-#[cfg(test)]
-mod tests;
-
-use std::sync::atomic::AtomicU32;
-
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-#[cfg(test)]
-pub(crate) use self::tests::SlotStats;
 use super::NOISE_CHANNELS;
-use super::colour::ColourMeasure;
-use super::derived::DerivedValues;
-use super::fold::{FoldSettings, NoiseSettings, OffsetTables, STATE_WORDS, fold_words};
-use super::history::{ReadingHistory, history_capacity};
-use super::kernels::{SPECTRUM_CELL_WORDS, spectrum_cells};
+use super::constants::{SPECTRUM_CELL_WORDS, spectrum_cells};
+use super::fold::STATE_WORDS;
+use super::history::history_capacity;
 use super::reading::{
     IMMERKAER_SPATIAL_TAGS,
     READING_WORDS,
     SPECTRUM_QUERIES,
-    SPECTRUM_QUERY,
     SPECTRUM_TAGS,
     immerkaer_queries,
     immerkaer_tags,
     sample_queries,
     sample_tags,
 };
-use super::select::{SelectBatch, histogram_len};
-use super::spatial::{IMMERKAER_LANES, RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
-use super::temporal::{min_static_blocks, temporal_stats_blocks, temporal_stats_buf_bytes};
+use super::select::histogram_len;
+use super::spatial::{IMMERKAER_LANES, RESULTS_PER_SLOT, partials_len};
+use super::temporal::temporal_stats_blocks;
 use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 
@@ -67,14 +52,15 @@ pub(crate) const SAMPLE_RUN_RHO: u32 = NOISE_CHANNELS;
 ///
 /// Channel `c`'s run is `c` past it.
 pub(crate) const SAMPLE_RUN_ACCEPTED: u32 = SAMPLE_RUN_RHO + 1;
-/// The block flag of a block whose channel 0 mean residual passes the static gate.
-pub(crate) const BLOCK_CANDIDATE: u32 = 1;
 /// The block flag of a block channel 0 accepts as static noise.
+#[cfg(test)]
 pub(crate) const BLOCK_ACCEPTED: u32 = 2;
 /// The bits each channel's block flags take.
+#[cfg(test)]
 const BLOCK_CHANNEL_FLAG_BITS: u32 = 2;
 
 /// Channel `channel`'s copy of a channel 0 block flag.
+#[cfg(test)]
 pub(crate) const fn channel_flag(flag: u32, channel: u32) -> u32 {
     flag << (BLOCK_CHANNEL_FLAG_BITS * channel)
 }
@@ -89,308 +75,6 @@ pub(crate) const fn sample_lanes_per_block(channels: u32) -> u32 {
 pub(crate) struct ReadingSettings {
     /// Whether a luma state reads the band rms of each frame's flattest cells.
     pub frame_spectrum: bool,
-}
-
-/// The noise values every consumer reads and, when the noise is measured, the buffers one ring of
-/// frames is measured in.
-pub(crate) struct NoiseState {
-    pub(super) client: Client,
-    pub(super) shape: NoiseShape,
-    pub(super) settings: NoiseSettings,
-    /// The [DERIVED_WORDS](crate::noise::derived::DERIVED_WORDS) values every consumer reads.
-    pub(super) derived: Handle,
-    /// The NLM offset tables, when the fold settings ask for them.
-    pub(super) offset_tables: Option<OffsetTables>,
-    /// The fixed derived values last uploaded, which host-built offset tables follow.
-    pub(super) fixed_values: DerivedValues,
-    /// The measurement buffers, `None` for a state that holds fixed values.
-    pub(super) measurement: Option<Measurement>,
-    /// The block means and colour cells each reading pools into, when the grain is measured per
-    /// colour.
-    pub(super) colour: Option<ColourMeasure>,
-}
-
-/// The buffers one ring of frames is measured and folded in.
-pub(super) struct Measurement {
-    /// The first stage of each slot's Immerkær estimate, one padded region per slot.
-    pub(super) partials: Handle,
-    /// The per-channel Immerkær totals, one row per slot.
-    pub(super) results: Handle,
-    /// The temporal residual statistics, one padded region per slot, when they are measured.
-    pub(super) stats: Option<Handle>,
-    /// One reading of [READING_WORDS](crate::noise::reading::READING_WORDS) values per slot.
-    pub(super) readings: Handle,
-    /// Each Immerkær cube's sigmas and, with temporal stats, each candidate block's per-channel
-    /// sigmas and texture.
-    pub(super) immerkaer_batch: SelectBatch,
-    /// The per-block scratch and the sample batch, when temporal stats are measured.
-    pub(super) sample: Option<SampleScratch>,
-    /// The per-cell energies and the spectrum batch, on a luma state with the frame spectrum on.
-    pub(super) spectrum: Option<SpectrumScratch>,
-    /// The fewest accepted blocks a sample needs to reach the static fraction.
-    pub(super) min_accepted: u32,
-    /// The [FOLD_WORDS](crate::noise::fold::FOLD_WORDS) settings the fold reads.
-    pub(super) fold_settings: Handle,
-    /// The [STATE_WORDS](crate::noise::fold::STATE_WORDS) chains and rho the last fold wrote.
-    pub(super) fold_state: Handle,
-    /// The readings of the latest stream frames, which every fold reads its window from.
-    pub(super) history: ReadingHistory,
-    /// The stream frames recorded since the last reset.
-    pub(super) recorded: AtomicU32,
-}
-
-/// The buffers one slot's temporal sample is built in.
-pub(super) struct SampleScratch {
-    /// [BLOCK_FIELDS](crate::noise::state::BLOCK_FIELDS) values per block.
-    pub(super) block_values: Handle,
-    /// One flag word per block.
-    pub(super) block_flags: Handle,
-    /// Each block's kept sigma and accepted flag per channel, plus its correlation.
-    pub(super) batch: SelectBatch,
-}
-
-/// The buffers one slot's band rms is built in.
-pub(super) struct SpectrumScratch {
-    /// [SPECTRUM_CELL_WORDS](crate::noise::kernels::SPECTRUM_CELL_WORDS) values per whole 8x8 cell.
-    pub(super) cells: Handle,
-    /// Each whole cell's AC energy.
-    pub(super) batch: SelectBatch,
-}
-
-impl NoiseState {
-    /// A state for `shape` whose derived buffer holds `initial` until the first fold.
-    #[cfg_attr(not(test), expect(dead_code, reason = "legacy CubeCL removed in Wave 4"))]
-    pub(crate) fn new(
-        client: &Client,
-        shape: NoiseShape,
-        settings: NoiseSettings,
-        initial: DerivedValues,
-    ) -> Self {
-        let offset_tables = settings.fold.offset_tables;
-        let mut state = Self::fixed(client, shape, initial, offset_tables);
-        state.settings = settings;
-        state.start_measuring();
-
-        state
-    }
-
-    /// A state that measures nothing and holds `derived`.
-    ///
-    /// With `offset_tables` it also holds the offset tables of that search radius, built from
-    /// `derived` at a rho of 0. Every queue is a no-op, and a snapshot holds `derived` with no
-    /// chains.
-    pub(crate) fn fixed(
-        client: &Client,
-        shape: NoiseShape,
-        derived: DerivedValues,
-        offset_tables: Option<u32>,
-    ) -> Self {
-        let fixed_values = derived;
-        let tables = offset_tables.map(|radius| OffsetTables::from_host(client, radius, fixed_values));
-        let fold = FoldSettings {
-            offset_tables,
-            ..FoldSettings::default()
-        };
-        let settings = NoiseSettings {
-            fold,
-            ..NoiseSettings::default()
-        };
-
-        let derived_words = derived.to_words();
-        let derived_bytes = f32::as_bytes(&derived_words);
-        let derived = client.create_from_slice(derived_bytes);
-
-        Self {
-            client: client.clone(),
-            shape,
-            settings,
-            derived,
-            offset_tables: tables,
-            fixed_values,
-            measurement: None,
-            colour: None,
-        }
-    }
-
-    /// Whether the state measures the noise rather than holding fixed values.
-    pub(crate) fn is_measured(&self) -> bool {
-        self.measurement.is_some()
-    }
-
-    /// Allocates the measurement buffers for the current settings, so the state measures the noise
-    /// from its next queued slot.
-    ///
-    /// The derived buffer keeps its values until the first fold.
-    pub(crate) fn start_measuring(&mut self) {
-        let measurement = measurement_buffers(&self.client, self.shape, self.settings);
-        self.measurement = Some(measurement);
-    }
-
-    /// The measurement buffers.
-    ///
-    /// # Panics
-    ///
-    /// Panics on a state that holds fixed values.
-    pub(super) fn measurement(&self) -> &Measurement {
-        self.measurement
-            .as_ref()
-            .expect("a fixed noise state has no measurement buffers")
-    }
-
-    /// Replaces the derived values of a state that holds fixed values, and rebuilds its offset
-    /// tables from them.
-    ///
-    /// # Panics
-    ///
-    /// Panics on a state that measures the noise.
-    pub(crate) fn set_fixed(&mut self, derived: DerivedValues) {
-        let measured = self.is_measured();
-        assert!(!measured, "a measured noise state writes its own derived values");
-
-        let derived_words = derived.to_words();
-        let derived_bytes = f32::as_bytes(&derived_words);
-        self.derived = self.client.create_from_slice(derived_bytes);
-        self.fixed_values = derived;
-
-        let radius = self.settings.fold.offset_tables;
-        self.offset_tables = radius.map(|radius| OffsetTables::from_host(&self.client, radius, derived));
-    }
-
-    pub(crate) fn settings(&self) -> NoiseSettings {
-        self.settings
-    }
-
-    /// Replaces the settings before the first queued slot.
-    ///
-    /// A new offset table radius rebuilds the tables from the last fixed derived values. A measured
-    /// state allocates or drops the spectrum buffers to match, and rewrites the fold settings.
-    pub(crate) fn set_settings(&mut self, settings: NoiseSettings) {
-        let radius = settings.fold.offset_tables;
-        let table_radius = self.offset_tables.as_ref().map(|tables| tables.radius);
-
-        if radius != table_radius {
-            let fixed_values = self.fixed_values;
-            self.offset_tables =
-                radius.map(|radius| OffsetTables::from_host(&self.client, radius, fixed_values));
-        }
-
-        self.settings = settings;
-
-        let client = self.client.clone();
-        let shape = self.shape;
-        let Some(measurement) = self.measurement.as_mut() else {
-            return;
-        };
-
-        let reading = settings.reading;
-        let has_spectrum = measurement.spectrum.is_some();
-        let wants_spectrum = measures_spectrum(shape, reading);
-
-        if wants_spectrum && !has_spectrum {
-            measurement.spectrum = spectrum_scratch(&client, shape, reading);
-        }
-
-        if !wants_spectrum {
-            measurement.spectrum = None;
-        }
-
-        measurement.fold_settings = fold_settings_buffer(&client, shape, settings);
-    }
-
-    /// The derived values every consumer reads.
-    pub(crate) fn derived(&self) -> &Handle {
-        &self.derived
-    }
-
-    /// The main pass's noise-floor table, one entry per search candidate, `None` without tables.
-    pub(crate) fn spatial_offsets(&self) -> Option<&Handle> {
-        self.offset_tables.as_ref().map(|tables| &tables.spatial)
-    }
-
-    /// The NLM pilot's noise-floor table, one entry per search candidate, `None` without tables.
-    pub(crate) fn pilot_offsets(&self) -> Option<&Handle> {
-        self.offset_tables.as_ref().map(|tables| &tables.pilot)
-    }
-
-    /// The partials ring, offset to the start of `slot`.
-    pub(super) fn partials_slot(&self, slot: u32) -> Handle {
-        let stride = noise_partials_slot_stride_bytes(self.shape.width, self.shape.height, self.shape.align);
-        let start = u64::from(slot) * stride;
-
-        self.measurement().partials.clone().offset_start(start)
-    }
-}
-
-/// The measurement buffers of a state for `shape` built with `settings`.
-fn measurement_buffers(client: &Client, shape: NoiseShape, settings: NoiseSettings) -> Measurement {
-    let frames = u64::from(shape.frames);
-    let partials_stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
-    let partials_bytes = partials_stride * frames;
-    let partials = client.empty(partials_bytes as usize);
-
-    let results_len = shape.frames as usize * RESULTS_PER_SLOT;
-    let results = client.empty(results_len * size_of::<f32>());
-
-    let stats = if shape.temporal {
-        let stats_bytes = temporal_stats_buf_bytes(
-            shape.width,
-            shape.height,
-            shape.channels,
-            shape.frames,
-            shape.align,
-        );
-        let stats = client.empty(stats_bytes);
-        Some(stats)
-    } else {
-        None
-    };
-
-    let readings_len = (shape.frames * READING_WORDS) as usize;
-    let reading_zeros = vec![0.0f32; readings_len];
-    let reading_bytes = f32::as_bytes(&reading_zeros);
-    let readings = client.create_from_slice(reading_bytes);
-
-    let reading = settings.reading;
-    let immerkaer_batch = immerkaer_batch(client, shape);
-    let sample = shape.temporal.then(|| sample_scratch(client, shape));
-    let spectrum = spectrum_scratch(client, shape, reading);
-    let blocks = block_count(shape);
-    let min_accepted = min_static_blocks(blocks);
-
-    let fold_settings = fold_settings_buffer(client, shape, settings);
-
-    let state_zeros = [0.0f32; STATE_WORDS as usize];
-    let state_bytes = f32::as_bytes(&state_zeros);
-    let fold_state = client.create_from_slice(state_bytes);
-
-    let temporal_radius = shape.ring_radius;
-    let history = ReadingHistory::new(client, temporal_radius);
-
-    Measurement {
-        partials,
-        results,
-        stats,
-        readings,
-        immerkaer_batch,
-        sample,
-        spectrum,
-        min_accepted,
-        fold_settings,
-        fold_state,
-        history,
-        recorded: AtomicU32::new(0),
-    }
-}
-
-fn fold_settings_buffer(client: &Client, shape: NoiseShape, settings: NoiseSettings) -> Handle {
-    let words = fold_words(shape.width, shape.height, settings.fold);
-    let bytes = f32::as_bytes(&words);
-    client.create_from_slice(bytes)
-}
-
-/// Immerkær cubes in one frame of `shape`.
-pub(super) fn cube_count(shape: NoiseShape) -> u32 {
-    frame_cube_count(shape.width, shape.height)
 }
 
 /// Immerkær cubes in a `width` by `height` frame.
@@ -432,15 +116,6 @@ pub(super) fn frame_immerkaer_tags(channels: u32, temporal: bool) -> u32 {
     } else {
         IMMERKAER_SPATIAL_TAGS
     }
-}
-
-fn immerkaer_batch(client: &Client, shape: NoiseShape) -> SelectBatch {
-    let len = frame_immerkaer_lanes(shape.width, shape.height, shape.channels, shape.temporal);
-    let tag_count = frame_immerkaer_tags(shape.channels, shape.temporal);
-    let min_counts = vec![0u32; tag_count as usize];
-    let queries = immerkaer_queries(shape.temporal, shape.channels);
-
-    SelectBatch::new(client, len, &min_counts, &queries)
 }
 
 /// The names one select batch's buffers are sized under.
@@ -562,31 +237,6 @@ fn push_batch_sizes(
     buffers.push((names.histogram, Some(histogram_words)));
 }
 
-/// The block scratch and the sample batch of [sample_lanes_per_block] lanes per block.
-fn sample_scratch(client: &Client, shape: NoiseShape) -> SampleScratch {
-    let blocks = block_count(shape);
-    let values_bytes = (blocks * BLOCK_FIELDS) as usize * size_of::<f32>();
-    let flags_bytes = blocks as usize * size_of::<u32>();
-    let tag_count = sample_tags(shape.channels);
-    let min_counts = vec![0u32; tag_count as usize];
-    let queries = sample_queries(shape.channels);
-    let lanes = sample_lanes_per_block(shape.channels);
-    let len = lanes * blocks;
-    let batch = SelectBatch::new(client, len, &min_counts, &queries);
-
-    SampleScratch {
-        block_values: client.empty(values_bytes),
-        block_flags: client.empty(flags_bytes),
-        batch,
-    }
-}
-
-/// Whether a state for `shape` built with `settings` reads the band rms, which only a luma plane
-/// with the frame spectrum on does.
-fn measures_spectrum(shape: NoiseShape, settings: ReadingSettings) -> bool {
-    shape.channels == 1 && settings.frame_spectrum
-}
-
 /// The spectrum batch's lanes, one per whole cell and at least one.
 pub(super) fn spectrum_lanes(shape: NoiseShape) -> u32 {
     frame_spectrum_lanes(shape.width, shape.height)
@@ -596,26 +246,4 @@ pub(super) fn spectrum_lanes(shape: NoiseShape) -> u32 {
 pub(super) fn frame_spectrum_lanes(width: u32, height: u32) -> u32 {
     let cells = spectrum_cells(width, height);
     u32::max(cells, 1)
-}
-
-/// The cell energies and the spectrum batch of [spectrum_lanes] lanes, when the state reads the band
-/// rms.
-fn spectrum_scratch(
-    client: &Client,
-    shape: NoiseShape,
-    settings: ReadingSettings,
-) -> Option<SpectrumScratch> {
-    if !measures_spectrum(shape, settings) {
-        return None;
-    }
-
-    let lanes = spectrum_lanes(shape);
-    let cells_bytes = (lanes * SPECTRUM_CELL_WORDS) as usize * size_of::<f32>();
-    let min_counts = [0u32; SPECTRUM_TAGS as usize];
-    let batch = SelectBatch::new(client, lanes, &min_counts, &[SPECTRUM_QUERY]);
-
-    Some(SpectrumScratch {
-        cells: client.empty(cells_bytes),
-        batch,
-    })
 }

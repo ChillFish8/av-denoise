@@ -4,15 +4,12 @@ mod layout;
 pub(crate) mod moved;
 pub(crate) mod recorded;
 
-use cubecl::prelude::*;
-
 use super::records::{BlockSpec, frame_records, hashed_unit, static_block, ulp_gap};
-use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::select::{RankRule, SelectQuery};
-use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::spatial::sigma_block_p25_from_partials;
+use crate::noise::state::BLOCK_ACCEPTED;
 use crate::noise::temporal::{
     STATIC_GATE,
     TemporalNoiseSample,
@@ -20,10 +17,8 @@ use crate::noise::temporal::{
     aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
-use crate::tune::tests::runtime::test_client;
 
 pub(crate) const MAX_ULPS: u32 = 2;
-const RESULTS_ROW: [f32; RESULTS_PER_SLOT] = [0.0; RESULTS_PER_SLOT];
 
 /// The geometry of one plane a test reads.
 #[derive(Debug, Clone, Copy)]
@@ -48,20 +43,6 @@ pub(crate) struct ReadingOutput {
 
 /// Reads slot 0 of a plane whose slot holds `partials` and, with temporal stats, `records`.
 pub(crate) type ReadingRunner = fn(Plane, bool, &[f32], &[f32]) -> ReadingOutput;
-
-/// The CubeCL [ReadingRunner], through a noise state.
-fn run_reading(plane: Plane, temporal: bool, partials: &[f32], records: &[f32]) -> ReadingOutput {
-    let client = test_client();
-    let settings = ReadingSettings::default();
-    let state = state_for(&client, plane, temporal, settings, partials, records);
-    state.queue_reading(0).expect("the reading queues");
-
-    ReadingOutput {
-        reading: state.read_reading(0),
-        block_flags: state.read_block_flags(),
-        sample_tags: state.read_sample_tags(),
-    }
-}
 
 const LUMA_1080P: Plane = Plane {
     width: 1920,
@@ -123,41 +104,6 @@ pub(crate) fn host_reading(plane: Plane, partials: &[f32], records: &[f32]) -> H
         sample,
         accepted,
     }
-}
-
-fn shape_for(client: &Client, plane: Plane, temporal: bool) -> NoiseShape {
-    NoiseShape {
-        width: plane.width,
-        height: plane.height,
-        channels: plane.channels,
-        frames: 3,
-        ring_radius: 1,
-        temporal,
-        align: StorageAlign::from_client(client),
-    }
-}
-
-fn state_for(
-    client: &Client,
-    plane: Plane,
-    temporal: bool,
-    settings: ReadingSettings,
-    partials: &[f32],
-    records: &[f32],
-) -> NoiseState {
-    let shape = shape_for(client, plane, temporal);
-
-    NoiseState::from_stats_for_test(client, shape, settings, partials, RESULTS_ROW, records)
-}
-
-/// The reading of `slot` and, with temporal stats, the indices of the blocks the last reading
-/// accepted.
-fn read_back(state: &NoiseState, slot: u32) -> (ReadingRecord, Vec<usize>) {
-    let reading = state.read_reading(slot);
-    let flags = state.read_block_flags();
-    let accepted = accepted_indices(&flags);
-
-    (reading, accepted)
 }
 
 /// The reading `run` gives slot 0 and the indices of the blocks it accepted.
