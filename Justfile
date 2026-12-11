@@ -1,7 +1,7 @@
 set dotenv-load
 
 # Feature set for the end-to-end benchmark binary. Override to build against another
-# backend, e.g. `AVD_BENCH_FEATURES="vulkan,cuda" just benchmark-e2e`. The `binary`
+# backend, e.g. `AVD_BENCH_FEATURES="metal" just benchmark-e2e`. The `binary`
 # feature is always added, without it Cargo skips the CLI target.
 bench_features := env("AVD_BENCH_FEATURES", "vulkan") + ",binary"
 
@@ -16,7 +16,7 @@ format:
     cargo +nightly fmt --all
 
 # The backend comes first and defaults to vulkan, so `just clippy -- -D warnings` lints Vulkan and
-# `just clippy rocm -- -D warnings` lints ROCm.
+# `just clippy metal -- -D warnings` lints Metal.
 #
 # Lints all three crates on one backend, matching the feature sets `test-rust` uses.
 clippy backend="vulkan" *ARGS:
@@ -106,7 +106,7 @@ build-static features=static_features:
     cargo build --release -p av-denoise --features {{features}},static-bestsource
 
 # The backend comes first and defaults to vulkan, so `just bench -- --device discrete:1` and
-# `just bench rocm --bench bench_kernels` both work.
+# `just bench metal --bench gpu_kernels` both work.
 #
 # Runs the core benches on one backend.
 bench backend="vulkan" *ARGS:
@@ -138,18 +138,15 @@ test: test-rust test-py
 
 # Tests run on `AVD_TEST_DEVICE`, in the `--device` syntax, or on the backend's default device.
 #
-# Every Rust test across the three crates. Another backend, for example `just test-rust rocm`, runs
-# the core crate's backend-generic tests on it instead. ROCm runs at most 8 test processes, because
-# each HIP process takes copy queues from a small fixed pool.
+# Every Rust test across the three crates. Another backend, for example `just test-rust metal`, runs
+# the core crate's backend-generic tests on it instead.
 test-rust backend="vulkan":
     #!/usr/bin/env bash
     set -euo pipefail
     export AVD_TEST_ACCELERATOR={{backend}}
     if [ "{{backend}}" != vulkan ]; then
-        threads=()
-        if [ "{{backend}}" = rocm ]; then threads=(--test-threads 8); fi
-        cargo nextest run --release -p av-denoise-core --no-default-features --features {{backend}} "${threads[@]}"
-        cargo nextest run --release -p av-denoise-core --no-default-features --features {{backend}} --profile tuning "${threads[@]}"
+        cargo nextest run --release -p av-denoise-core --no-default-features --features {{backend}}
+        cargo nextest run --release -p av-denoise-core --no-default-features --features {{backend}} --profile tuning
         exit 0
     fi
     cargo nextest run --release -p av-denoise-core --features vulkan,avds

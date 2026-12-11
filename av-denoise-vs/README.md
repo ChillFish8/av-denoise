@@ -37,8 +37,7 @@ gives the same frames as a render from the start.
 
 Pre-built wheels are available for Linux, macOS and Windows, published to PyPI.
 
-_Please note that the wheels for **Linux** and **Windows** are compiled for `vulkan` and `cuda` only. **macOS** is compiled for `metal`.
-ROCm is not recommended and requires manual compilation._
+_Please note that the wheels for **Linux** and **Windows** are compiled for `vulkan`. **macOS** is compiled for `metal`._
 
 ```bash
 pip install vsavd
@@ -198,17 +197,17 @@ starting point and adjust just the dial you care about, as the examples above do
 `device="cpu"` selects a software device where the platform offers one, such as
 lavapipe under Vulkan. It is for testing the pipeline, not for real encodes.
 
-`accelerators` selects which GPU backend to use, for example `["vulkan"]` or `["cuda"]`. 
-Multiple accelerators can be provided and the system will try each accelerator in the order 
+`accelerators` selects which GPU backend to use, for example `["vulkan"]` on Linux and Windows or `["metal"]` on macOS.
+Multiple accelerators can be provided and the system will try each accelerator in the order
 provided, choosing the first accelerator which can work on the host hardware.
 
 > [!IMPORTANT]
-> You can only use accelerators the plugin was compiled with, for example the wheels for
-> Linux and Windows only support `"vulkan"` and `"cuda"`, requesting `"rocm"` would result
-> in an error.
+> You can only use accelerators the plugin was compiled with: the wheels for
+> Linux and Windows support `"vulkan"`, and macOS wheels support `"metal"`.
+> Requesting an uncompiled accelerator results in an error.
 
 ```python
-clean = avd.NlmHQ(clip, preset="slow", accelerators=["cuda", "vulkan"])
+clean = avd.NlmHQ(clip, preset="slow", accelerators=["vulkan"])
 ```
 
 ## Shared conventions

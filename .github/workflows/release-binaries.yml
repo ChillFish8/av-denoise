@@ -111,35 +111,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One binary per platform carrying every backend that platform can reach.
-        # The `Accelerator` variants are additively feature-gated, and both cudarc
-        # and ash load their driver libraries at runtime, so a vulkan+cuda binary
-        # runs on a host that has only one of them and `--accelerators` still picks.
+        # One binary per platform carrying the native backend for that platform
+        # (`vulkan` on Linux and Windows, `metal` on macOS). `ash` loads the Vulkan
+        # driver library at runtime.
         # Linux builds on 22.04 for the older glibc floor. macOS pins its deployment target
         # to 15.0, because Apple's toolchain otherwise targets the runner's own release.
         # The CLI links BestSource and FFmpeg statically from vcpkg, so the host needs neither.
         #
         # The VapourSynth plugin ships from the same job, built from the same tree
-        # with the same backends. `rocm` is left out of `plugin_features` for the
-        # reason the wheels leave it out: it hard-links the ROCm libraries, so a
-        # plugin carrying it fails to load on a host without ROCm installed.
+        # with the same backend.
         include:
           - os: ubuntu-22.04
             platform: linux-x86
-            features: vulkan,cuda,static-bestsource
+            features: vulkan,static-bestsource
             triplet: x64-linux-release
             archive: av-denoise-linux-x86.tar.gz
             binary: av-denoise
-            plugin_features: vulkan,cuda
+            plugin_features: vulkan
             plugin_library: libav_denoise_vs.so
             plugin_archive: av-denoise-vs-linux-x86.tar.gz
           - os: windows-latest
             platform: win64-x86
-            features: vulkan,cuda,static-bestsource
+            features: vulkan,static-bestsource
             triplet: x64-windows-static-md-release
             archive: av-denoise-win64-x86.zip
             binary: av-denoise.exe
-            plugin_features: vulkan,cuda
+            plugin_features: vulkan
             plugin_library: av_denoise_vs.dll
             plugin_archive: av-denoise-vs-win64-x86.zip
           - os: macos-26
