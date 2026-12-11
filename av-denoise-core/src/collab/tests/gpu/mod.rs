@@ -1,4 +1,6 @@
+mod aggregate;
 mod entries;
+mod normalise_shape;
 
 /// Width and height of each collab parity case.
 ///

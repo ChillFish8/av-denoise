@@ -1,3 +1,5 @@
+pub mod aggregate;
+
 use crate::noise::GRAIN_LAGS;
 use crate::shared::transpose::TRANSPOSE_REGION;
 

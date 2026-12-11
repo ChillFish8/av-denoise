@@ -8,6 +8,63 @@ pub(crate) const SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/spirv.d
 #[cfg(feature = "metal")]
 pub(crate) const MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/msl.dict");
 
+pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
+    name: "collab_normalise",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::aggregate::collab_normalise",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_normalise.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_aggregate_collab_normalise",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_normalise.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3],
+    push_bytes: 4,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x1fb8ac7903ddad24,
+};
+
+pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
+    name: "collab_scatter_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::aggregate::collab_scatter_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_scatter_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_aggregate_collab_scatter_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_scatter_probe.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3, 4],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0x06c6fcd123d394c8,
+};
+
+pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
+    name: "collab_zero_accum",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::aggregate::collab_zero_accum",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_zero_accum.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_aggregate_collab_zero_accum",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_zero_accum.msl.zst"),
+    spec_ids: &[0, 1, 2],
+    bindings: &[0, 1],
+    push_bytes: 4,
+    workgroup: [256, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    source_hash: 0xce955ffd3b652e2f,
+};
+
 pub(crate) const COLOUR_GAIN_PROBE: KernelEntry = KernelEntry {
     name: "colour_gain_probe",
     #[cfg(feature = "vulkan")]
@@ -4512,6 +4569,9 @@ pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
 };
 
 pub(crate) const ALL: &[&KernelEntry] = &[
+    &COLLAB_NORMALISE,
+    &COLLAB_SCATTER_PROBE,
+    &COLLAB_ZERO_ACCUM,
     &COLOUR_GAIN_PROBE,
     &COPY_WORDS,
     &DCT8_BASIS_PROBE,
