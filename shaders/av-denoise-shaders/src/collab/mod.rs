@@ -1,4 +1,13 @@
 pub mod aggregate;
+pub mod cell_map;
+pub mod colour;
+pub mod grain_distance;
+pub mod grid;
+pub mod group;
+pub mod plane_ops;
+pub mod pooled;
+pub mod probe;
+pub mod transforms;
 
 use crate::noise::GRAIN_LAGS;
 use crate::shared::transpose::TRANSPOSE_REGION;

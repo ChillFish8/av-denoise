@@ -1,6 +1,9 @@
 mod aggregate;
 mod entries;
+mod helpers;
 mod normalise_shape;
+mod plane_ops;
+mod probes;
 
 /// Width and height of each collab parity case.
 ///

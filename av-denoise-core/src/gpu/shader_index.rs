@@ -8,6 +8,126 @@ pub(crate) const SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/spirv.d
 #[cfg(feature = "metal")]
 pub(crate) const MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/msl.dict");
 
+pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
+    name: "collab_cell_map_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_cell_map_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_cell_map_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_cell_map_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_cell_map_probe.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x5bddd7aea5b3db1c,
+};
+
+pub(crate) const COLLAB_DIVERGENT_SHUFFLE_PROBE: KernelEntry = KernelEntry {
+    name: "collab_divergent_shuffle_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_divergent_shuffle_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_divergent_shuffle_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_divergent_shuffle_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_divergent_shuffle_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xc5282e436a9a2721,
+};
+
+pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
+    name: "collab_grain_distance_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_grain_distance_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_grain_distance_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_grain_distance_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_grain_distance_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 12,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xb2b1ac25af4fe2c1,
+};
+
+pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
+    name: "collab_grid_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_grid_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_grid_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_grid_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_grid_probe.msl.zst"),
+    spec_ids: &[0, 1],
+    bindings: &[0, 1],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x1f9860c94168788f,
+};
+
+pub(crate) const COLLAB_GROUP_PROBE: KernelEntry = KernelEntry {
+    name: "collab_group_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_group_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_group_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_group_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_group_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x19189c4488c40329,
+};
+
+pub(crate) const COLLAB_INSERT_PROBE: KernelEntry = KernelEntry {
+    name: "collab_insert_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_insert_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_insert_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_insert_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_insert_probe.msl.zst"),
+    spec_ids: &[0],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 4,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x0ce32021e5e33ae3,
+};
+
 pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     name: "collab_normalise",
     #[cfg(feature = "vulkan")]
@@ -28,6 +148,46 @@ pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     source_hash: 0xf92c9ac7a838de2f,
 };
 
+pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
+    name: "collab_pooled_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_pooled_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_pooled_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_pooled_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_pooled_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    push_bytes: 12,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x9a7c23d3df32ce7a,
+};
+
+pub(crate) const COLLAB_REDUCE_PROBE: KernelEntry = KernelEntry {
+    name: "collab_reduce_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_reduce_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_reduce_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_reduce_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_reduce_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xfdd09e7da0624eb7,
+};
+
 pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     name: "collab_scatter_probe",
     #[cfg(feature = "vulkan")]
@@ -46,6 +206,86 @@ pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0xcda42e514d0d320f,
+};
+
+pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
+    name: "collab_transform_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_transform_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_transform_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_transform_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_transform_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x176da1a7cec96364,
+};
+
+pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
+    name: "collab_transpose_probe",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_transpose_probe",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_transpose_probe.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_transpose_probe",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_transpose_probe.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xa5b2cef2c001e239,
+};
+
+pub(crate) const COLLAB_VOTE_PROBE_32: KernelEntry = KernelEntry {
+    name: "collab_vote_probe_32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_vote_probe_32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_vote_probe_32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_vote_probe_32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_vote_probe_32.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0xc046dbd055f748fa,
+};
+
+pub(crate) const COLLAB_VOTE_PROBE_64: KernelEntry = KernelEntry {
+    name: "collab_vote_probe_64",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::probe::collab_vote_probe_64",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_vote_probe_64.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_probe_collab_vote_probe_64",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_vote_probe_64.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    push_bytes: 0,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xe1b46614e3ea155f,
 };
 
 pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
@@ -965,7 +1205,7 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV420: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5c612bb5a3318c89,
+    source_hash: 0x2fc1d9b0f0d56ec9,
 };
 
 pub(crate) const MC_MAP_LUMA_FIELDS_YUV422: KernelEntry = KernelEntry {
@@ -985,7 +1225,7 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV422: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x85b88eb269aa53de,
+    source_hash: 0x6a3d18efbb8a419e,
 };
 
 pub(crate) const MC_MAP_LUMA_FIELDS_YUV444: KernelEntry = KernelEntry {
@@ -1525,7 +1765,7 @@ pub(crate) const NLM_FINISH_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9fd92ff3d6e57805,
+    source_hash: 0xc46c2d9215992e65,
 };
 
 pub(crate) const NLM_FINISH_C2: KernelEntry = KernelEntry {
@@ -1545,7 +1785,7 @@ pub(crate) const NLM_FINISH_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9bded712a8cb1e36,
+    source_hash: 0x24b94d2e828ee796,
 };
 
 pub(crate) const NLM_HSUM_P12: KernelEntry = KernelEntry {
@@ -5309,8 +5549,20 @@ pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
 };
 
 pub(crate) const ALL: &[&KernelEntry] = &[
+    &COLLAB_CELL_MAP_PROBE,
+    &COLLAB_DIVERGENT_SHUFFLE_PROBE,
+    &COLLAB_GRAIN_DISTANCE_PROBE,
+    &COLLAB_GRID_PROBE,
+    &COLLAB_GROUP_PROBE,
+    &COLLAB_INSERT_PROBE,
     &COLLAB_NORMALISE,
+    &COLLAB_POOLED_PROBE,
+    &COLLAB_REDUCE_PROBE,
     &COLLAB_SCATTER_PROBE,
+    &COLLAB_TRANSFORM_PROBE,
+    &COLLAB_TRANSPOSE_PROBE,
+    &COLLAB_VOTE_PROBE_32,
+    &COLLAB_VOTE_PROBE_64,
     &COLLAB_ZERO_ACCUM,
     &COLOUR_GAIN_PROBE,
     &COPY_WORDS,

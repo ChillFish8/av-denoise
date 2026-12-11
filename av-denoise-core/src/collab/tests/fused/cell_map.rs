@@ -1,9 +1,6 @@
-use cubecl::prelude::*;
-
 use super::{Aggregated, Setup, SetupCellMap, assert_identical, run_fused};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::collab::kernels::fused::cell_map_value;
-use crate::collab::tests::helpers::{make_client, noisy_flat_field};
+use crate::collab::tests::helpers::noisy_flat_field;
 
 /// The side of the square frame most tests filter.
 const SIDE: u32 = 64;
@@ -184,100 +181,6 @@ fn a_zero_sigma_scale_keeps_the_existing_scale() {
     let zero_scale = mapped_run(SIDE, cells, 0.0);
 
     assert_identical("zero sigma scale", &zero_scale, &plain);
-}
-
-/// Reads the map at every pixel of a `side` by `side` frame, as the patch with that corner does.
-#[cube(launch_unchecked)]
-fn map_read_probe(noise_map: &[f32], reads: &mut [f32], #[comptime] side: u32) {
-    let pixel = ABSOLUTE_POS_X;
-    if pixel >= side * side {
-        terminate!();
-    }
-
-    let ref_x = pixel % side;
-    let ref_y = pixel / side;
-    reads[pixel as usize] = cell_map_value(noise_map, ref_x, ref_y, side, side);
-}
-
-/// The host read of `cells` at the patch corner `ref_x, ref_y`, bilinear between cell centres and
-/// renormalised over the taps with a value.
-fn host_map_read(cells: &[f32], side: u32, ref_x: u32, ref_y: u32) -> f32 {
-    let cells_per_side = side.div_ceil(CELL_SIZE);
-    let cell_x = ref_x / CELL_SIZE;
-    let cell_y = ref_y / CELL_SIZE;
-    let next_x = (cell_x + 1).min(cells_per_side - 1);
-    let next_y = (cell_y + 1).min(cells_per_side - 1);
-    let fraction_x = (ref_x % CELL_SIZE) as f32 / CELL_SIZE as f32;
-    let fraction_y = (ref_y % CELL_SIZE) as f32 / CELL_SIZE as f32;
-    let taps = [
-        (cell_x, cell_y, (1.0 - fraction_x) * (1.0 - fraction_y)),
-        (next_x, cell_y, fraction_x * (1.0 - fraction_y)),
-        (cell_x, next_y, (1.0 - fraction_x) * fraction_y),
-        (next_x, next_y, fraction_x * fraction_y),
-    ];
-
-    let mut total = 0.0f32;
-    let mut weight = 0.0f32;
-    for (x, y, tap_weight) in taps {
-        let value = cells[(y * cells_per_side + x) as usize];
-        if value > 0.0 {
-            total += value * tap_weight;
-            weight += tap_weight;
-        }
-    }
-
-    if weight > 0.0 { total / weight } else { 0.0 }
-}
-
-/// Cells of distinct values with some NaN and zero gaps, so every blend weight is visible.
-fn patterned_cells(side: u32) -> Vec<f32> {
-    let len = cell_map_len(side, side);
-
-    (0..len)
-        .map(|cell| match cell % 7 {
-            3 => f32::NAN,
-            5 => 0.0,
-            _ => 1.0 + cell as f32 * 0.37,
-        })
-        .collect()
-}
-
-#[test]
-fn the_map_blends_between_cell_centres() {
-    let client = make_client();
-    let cells = patterned_cells(RAGGED_SIDE);
-    let cell_bytes = f32::as_bytes(&cells);
-    let noise_map = client.create_from_slice(cell_bytes);
-    let pixels = RAGGED_SIDE * RAGGED_SIDE;
-    let reads = client.empty(pixels as usize * size_of::<f32>());
-    let cubes = pixels.div_ceil(64);
-
-    unsafe {
-        let map_arg = BufferArg::from_raw_parts(noise_map, cells.len());
-        let reads_arg = BufferArg::from_raw_parts(reads.clone(), pixels as usize);
-
-        map_read_probe::launch_unchecked(
-            &client,
-            CubeCount::new_1d(cubes),
-            CubeDim::new_1d(64),
-            map_arg,
-            reads_arg,
-            RAGGED_SIDE,
-        );
-    }
-
-    let bytes = client.read_one(reads).expect("readback failed");
-    let got = f32::from_bytes(&bytes);
-    for (pixel, value) in got.iter().enumerate() {
-        let ref_x = pixel as u32 % RAGGED_SIDE;
-        let ref_y = pixel as u32 / RAGGED_SIDE;
-        let want = host_map_read(&cells, RAGGED_SIDE, ref_x, ref_y);
-        let tolerance = 1e-5 * want.abs().max(1.0);
-        assert!(
-            (value - want).abs() <= tolerance,
-            "pixel ({ref_x}, {ref_y}) reads {value}, the bilinear blend is {want}"
-        );
-    }
 }
 
 /// Both right-hand scales remove every noise coefficient where they are read alone, so only a patch

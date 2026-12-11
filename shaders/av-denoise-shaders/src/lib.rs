@@ -29,4 +29,10 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("mc_block_match_fine_serial_probe", 64),
     ("subgroup_probe_full", 64),
     ("subgroup_probe_partial", 64),
+    ("collab_divergent_shuffle_probe", 64),
+    ("collab_insert_probe", 64),
+    ("collab_pooled_probe", 64),
+    ("collab_reduce_probe", 64),
+    ("collab_vote_probe_32", 32),
+    ("collab_vote_probe_64", 64),
 ];
