@@ -1,12 +1,14 @@
 pub mod aggregate;
 pub mod cell_map;
 pub mod colour;
+pub mod filter;
 pub mod grain_distance;
 pub mod grid;
 pub mod group;
 pub mod plane_ops;
 pub mod pooled;
 pub mod probe;
+pub mod split_filter;
 pub mod transforms;
 
 use crate::noise::GRAIN_LAGS;
@@ -38,6 +40,12 @@ pub const BASELINE_GROUPS: u32 = 8;
 
 /// The words of one reference in the member buffer, the eight members and the group word.
 pub const MEMBER_WORDS: u32 = MAX_K + 1;
+
+/// The bits of a group word that hold the member count.
+pub const GROUP_SIZE_MASK: u32 = 0xFF;
+
+/// The group word bit set when the group is a volume grid.
+pub const GROUP_USES_GRID: u32 = 0x100;
 
 /// The distance an unfilled match slot holds.
 ///

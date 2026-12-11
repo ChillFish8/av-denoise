@@ -1,5 +1,7 @@
+mod accum;
 mod aggregate;
 mod entries;
+mod filter;
 mod helpers;
 mod normalise_shape;
 mod plane_ops;

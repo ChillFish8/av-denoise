@@ -35,4 +35,10 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("collab_reduce_probe", 64),
     ("collab_vote_probe_32", 32),
     ("collab_vote_probe_64", 64),
+    ("collab_filter_g4_c1", 32),
+    ("collab_filter_g4_c2", 32),
+    ("collab_filter_g8_c1", 64),
+    ("collab_filter_g8_c2", 64),
+    ("collab_filter_g16_c1", 64),
+    ("collab_filter_g16_c2", 64),
 ];

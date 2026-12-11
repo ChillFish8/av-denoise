@@ -74,7 +74,7 @@ const READING_WORDS: u32 = READING_FLAT_CUT + 1;
 pub(crate) const DERIVED_SIGMA: u32 = 0;
 
 /// The derived word of the weight scale.
-const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
+pub(crate) const DERIVED_WEIGHT_SCALE: u32 = DERIVED_SIGMA + NOISE_CHANNELS;
 
 /// The derived word of `h2`.
 pub const DERIVED_H2_INV_NORM: u32 = DERIVED_WEIGHT_SCALE + 1;
