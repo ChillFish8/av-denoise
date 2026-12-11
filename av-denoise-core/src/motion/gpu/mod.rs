@@ -3,11 +3,12 @@ pub(crate) mod chroma_map;
 pub(crate) mod compensate;
 pub(crate) mod compose;
 pub(crate) mod fit;
+pub(crate) mod luma_ring;
 pub(crate) mod pass;
 pub(crate) mod producer;
 pub(crate) mod producer_kernels;
 pub(crate) mod pyramid;
-
+pub(crate) mod shared;
 use crate::gpu::{GpuError, KernelEntry};
 
 /// The side of the square workgroup every motion image kernel runs.

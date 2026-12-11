@@ -6,6 +6,7 @@ mod model_candidate;
 mod producer_kernels;
 mod pyramid;
 mod seeding;
+mod shared;
 
 use cubecl::prelude::*;
 
