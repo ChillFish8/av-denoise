@@ -26,8 +26,10 @@ impl GpuNlmDenoiser {
     /// Counts stream frame `frame` as pushed into the look-ahead of a front on the motion pass,
     /// and reads every frame whose motion is ready.
     pub(super) fn push_onto_pass_lookahead(&mut self, frame: u32) -> Result<(), anyhow::Error> {
-        let client = self.client.clone();
-        gpu_timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
+        if self.lookahead().has_pyramid() {
+            let client = self.client.clone();
+            gpu_timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
+        }
         self.lookahead_mut().pushed += 1;
 
         self.read_pass_frames(None)

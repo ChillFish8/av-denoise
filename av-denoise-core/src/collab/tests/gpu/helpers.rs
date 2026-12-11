@@ -11,10 +11,8 @@ use super::probes::{
     run_pooled_probe,
     run_transform_probe,
 };
+use crate::collab::constants::{dct8_basis, grid_fwd_host, grid_inv_host, pack_pos_t_host};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::collab::kernels::fused::grid::{grid_fwd_host, grid_inv_host};
-use crate::collab::kernels::group::pack_pos_t_host;
-use crate::collab::kernels::transforms::dct8_basis;
 use crate::collab::{PATCH_AREA, PATCH_SIZE};
 use crate::noise::{GRAIN_AUTOCOV_WORDS, SPECTRUM_FACTORS};
 

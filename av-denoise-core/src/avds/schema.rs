@@ -18,8 +18,8 @@ use crate::nl4d::grain::consts::{
     LAG_RECORD_LEN,
     PERSISTENCE_LAGS,
     STRENGTH_GROUPS,
+    colour_frame_len,
 };
-use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{
     NOISE_CHANNELS,

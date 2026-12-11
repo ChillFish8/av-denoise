@@ -1,10 +1,9 @@
 use bytemuck::Pod;
 
-use super::COLLAB_PARITY_SIZES;
 use crate::collab::PATCH_SIZE;
+use crate::collab::constants::{ACCUM_SCALE, WEIGHT_GAIN, kaiser_window, spread_weight_map};
 use crate::collab::geometry::{ref_pos, refs_along};
 use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-use crate::collab::kernels::aggregate::{ACCUM_SCALE, WEIGHT_GAIN, kaiser_window, spread_weight_map};
 use crate::collab::tests::aggregate::{
     NormaliseCase,
     NormaliseOutput,
@@ -17,11 +16,9 @@ use crate::collab::tests::aggregate::{
     check_normalise_zeroes_the_accumulator_region_and_leaves_the_weight_map,
     check_zero_accum_clears_both_buffers,
     check_zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp,
-    normalise_on_cubecl,
-    zero_on_cubecl,
 };
 use crate::collab::tests::helpers::noisy_flat_field;
-use crate::gpu::parity::{FieldBound, assert_bits_eq, assert_fma_field_parity};
+use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::shader_index::COLLAB_SCATTER_PROBE;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
 use crate::testing::test_gpu_client;
@@ -31,27 +28,6 @@ const PATCH_PIXELS: usize = (PATCH_SIZE * PATCH_SIZE) as usize;
 
 /// The words of one `collab_scatter_probe` patch record, its x, y, frame slot and weight bits.
 const PROBE_PATCH_WORDS: usize = 4;
-
-/// The regions of every parity ring.
-const PARITY_REGIONS: u32 = 3;
-
-/// The region every parity launch reads or clears, so a region sits on either side of it.
-const PARITY_REGION: u32 = 1;
-
-/// The side of the top-left corner whose origins carry no weight, so its pixels sum to zero.
-const ZERO_CORNER: u32 = 12;
-
-/// The gap allowed between CubeCL's and rust-gpu's normalised pixels, per channel.
-///
-/// rust-gpu rounds each of the 64 weight taps once, while a driver may split CubeCL's `Fma` and
-/// round each product too. The partial sums then differ, so each of the 63 adds can also round
-/// apart by up to one ULP. The taps are never negative, so the weight sum moves by at most
-/// `64 * 2^-24 + 63 * 2^-23`, about 1.1e-5 of itself. A pixel is `accum * 5 / weight`, so it moves
-/// by the same share plus one ULP from the divide.
-///
-/// RADV keeps CubeCL's taps fused and the planes match bit for bit. The bound covers a driver that
-/// splits them.
-const NORMALISE_BOUNDS: [FieldBound; 2] = [FieldBound::relative(1.2e-5), FieldBound::relative(1.2e-5)];
 
 fn upload<T: Pod>(client: &GpuClient, values: &[T]) -> GpuBuffer {
     client.upload(values).expect("upload a buffer")
@@ -222,122 +198,8 @@ struct RingWords {
     wsum: Vec<i32>,
 }
 
-/// A ring of [PARITY_REGIONS] regions shaped like a real pass.
-///
-/// Every origin in the top-left [ZERO_CORNER] square of each region carries no weight, so those
-/// pixels take the zero-weight branch.
-fn parity_ring(width: u32, height: u32, channels: u32) -> RingWords {
-    let pixels = width * height;
-    let accum_len = pixels * channels * PARITY_REGIONS;
-    let wsum_len = pixels * PARITY_REGIONS;
-
-    let accum = (0..accum_len)
-        .map(|index| (hash(index, 1) % 1_000_000_000) as i32)
-        .collect();
-    let wsum = (0..wsum_len)
-        .map(|index| {
-            let pixel = index % pixels;
-            let in_corner = (pixel % width < ZERO_CORNER) & (pixel / width < ZERO_CORNER);
-            if in_corner {
-                return 0;
-            }
-
-            (hash(index, 2) % 4_000_000) as i32
-        })
-        .collect();
-
-    RingWords { accum, wsum }
-}
-
 fn as_words(values: &[i32]) -> &[u32] {
     bytemuck::cast_slice(values)
-}
-
-#[test]
-fn zero_accum_matches_cubecl() {
-    for (width, height) in COLLAB_PARITY_SIZES {
-        for channels in [1u32, 2] {
-            let label = format!("{width}x{height} c{channels}");
-            let ring = parity_ring(width, height, channels);
-            let pixels = width * height;
-            let case = ZeroCase {
-                accum: &ring.accum,
-                wsum: &ring.wsum,
-                pixels,
-                channels,
-                region: PARITY_REGION,
-            };
-
-            let expected = zero_on_cubecl(&case);
-            let got = zero_on_rust_gpu(&case);
-
-            let accum_label = format!("{label} accum");
-            let wsum_label = format!("{label} wsum");
-            let expected_accum = as_words(&expected.accum);
-            let got_accum = as_words(&got.accum);
-            let expected_wsum = as_words(&expected.wsum);
-            let got_wsum = as_words(&got.wsum);
-            assert_bits_eq(&accum_label, expected_accum, got_accum);
-            assert_bits_eq(&wsum_label, expected_wsum, got_wsum);
-
-            let accum_region = (pixels * channels) as usize;
-            let accum_start = PARITY_REGION as usize * accum_region;
-            let wsum_start = (PARITY_REGION * pixels) as usize;
-            let mut want_accum = ring.accum.clone();
-            let mut want_wsum = ring.wsum.clone();
-            want_accum[accum_start..accum_start + accum_region].fill(0);
-            want_wsum[wsum_start..wsum_start + pixels as usize].fill(0);
-            assert!(
-                got.accum == want_accum,
-                "{label}: accum is not zero over just the region"
-            );
-            assert!(
-                got.wsum == want_wsum,
-                "{label}: wsum is not zero over just the region"
-            );
-        }
-    }
-}
-
-#[test]
-fn normalise_matches_cubecl() {
-    let api = test_gpu_client().api();
-    let kaiser = kaiser_window(2.0);
-
-    for (width, height) in COLLAB_PARITY_SIZES {
-        for channels in [1u32, 2] {
-            let label = format!("{width}x{height} c{channels}");
-            let ring = parity_ring(width, height, channels);
-            let case = NormaliseCase {
-                accum: &ring.accum,
-                wsum: &ring.wsum,
-                kaiser: &kaiser,
-                width,
-                height,
-                channels,
-                region: PARITY_REGION,
-            };
-
-            let expected = normalise_on_cubecl(&case);
-            let got = normalise_on_rust_gpu(&case);
-
-            let accum_label = format!("{label} accum");
-            let expected_accum = as_words(&expected.accum);
-            let got_accum = as_words(&got.accum);
-            assert_bits_eq(&accum_label, expected_accum, got_accum);
-
-            let region = (width * height * channels) as usize;
-            let start = PARITY_REGION as usize * region;
-            let zeroed = got.accum[start..start + region].iter().all(|&word| word == 0);
-            assert!(zeroed, "{label}: the read region of accum is not zeroed");
-            assert!(got.wsum == ring.wsum, "{label}: wsum changed");
-            assert!(expected.wsum == ring.wsum, "{label}: CubeCL's wsum changed");
-
-            let plane_label = format!("{label} plane");
-            let bounds = &NORMALISE_BOUNDS[..channels as usize];
-            assert_fma_field_parity(api, &plane_label, &expected.plane, &got.plane, bounds);
-        }
-    }
 }
 
 /// One member patch the scatter probe adds.

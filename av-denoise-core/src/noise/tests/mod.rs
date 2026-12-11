@@ -75,6 +75,7 @@ pub(crate) fn nlm_noise_words(h2_field: u32, h2_inv_norm: f32, noise_offset: f32
 
 /// The values the collab filter reads from the derived buffer.
 #[derive(Debug, Clone, Copy)]
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) struct CollabNoise<'a> {
     /// One sigma per live channel.
     pub(crate) sigma: &'a [f32],
@@ -87,12 +88,14 @@ pub(crate) struct CollabNoise<'a> {
 /// Every other word, the sigma of each channel past the live ones included, holds its own large
 /// negative value. A kernel that reads the wrong word then thresholds with a nonsense sigma or
 /// scatters a negative weight.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn collab_noise_buffer(client: &Client, noise: CollabNoise) -> Handle {
     let unit_spectrum = DerivedValues::default().spectrum;
     collab_spectrum_buffer(client, noise, &unit_spectrum, 0.0)
 }
 
 /// [collab_noise_buffer] with `spectrum` as the band factors and `flat_cut` as the flat cut.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn collab_spectrum_buffer(
     client: &Client,
     noise: CollabNoise,
@@ -106,6 +109,7 @@ pub(crate) fn collab_spectrum_buffer(
 }
 
 /// [collab_spectrum_buffer] with the sigma scale word set to `sigma_scale`.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn collab_scaled_buffer(
     client: &Client,
     noise: CollabNoise,
@@ -120,6 +124,7 @@ pub(crate) fn collab_scaled_buffer(
     client.create_from_slice(bytes)
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize], flat_cut: f32) -> Vec<f32> {
     let mut words = unread_words();
 

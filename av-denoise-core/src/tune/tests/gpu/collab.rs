@@ -1,11 +1,18 @@
 use std::collections::BTreeSet;
 
+use crate::collab::constants::{
+    ACCUM_SCALE,
+    Centre,
+    CollabVariant,
+    TRANSPOSE_REGION_FLOATS,
+    Walk,
+    dct_noise_profile,
+    kaiser_window,
+    weight_scale,
+};
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::gpu::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_shared_bytes};
 use crate::collab::grid_frames;
-use crate::collab::kernels::aggregate::{ACCUM_SCALE, kaiser_window, weight_scale};
-use crate::collab::kernels::fused::{Centre, CollabVariant, TRANSPOSE_REGION_FLOATS, Walk};
-use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::gpu::{GpuClient, WORD_BYTES, shader_index};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;

@@ -61,9 +61,9 @@ fn hq_params(temporal_radius: u32) -> NlmParams {
 
 /// Pushes and submits every frame of `frames`, as an engine does.
 fn run_nl4d(params: Nl4dParams, frames: &[Vec<f32>]) -> Nl4dDenoiser {
-    let client = make_client();
+    let gpu_client = crate::testing::test_gpu_client();
     let mut denoiser =
-        Nl4dDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
+        Nl4dDenoiser::new(&gpu_client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
 
     for frame in frames {
         denoiser.push_frame(frame);
@@ -74,7 +74,7 @@ fn run_nl4d(params: Nl4dParams, frames: &[Vec<f32>]) -> Nl4dDenoiser {
 }
 
 /// The temporal sample sigma the history holds for stream frame `frame`, `None` without a sample.
-fn history_sigma(front: &NlmDenoiser, frame: u32) -> Option<f32> {
+fn history_sigma(front: &crate::nlmeans::gpu::denoiser::GpuNlmDenoiser, frame: u32) -> Option<f32> {
     let noise = front.measured_noise().expect("the noise is measured");
     let (reading, _) = noise.read_history_frame(frame);
 
@@ -124,9 +124,9 @@ fn scene_first_frame_reads_against_the_next_frame() {
         PAN_SIGMA,
         PAN_SEED,
     );
-    let client = make_client();
+    let gpu_client = crate::testing::test_gpu_client();
     let mut denoiser =
-        Nl4dDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
+        Nl4dDenoiser::new(&gpu_client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
 
     for frame in &frames[..first_pass_frames - 1] {
         denoiser.push_frame(frame);

@@ -1,10 +1,9 @@
-use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params};
+use super::helpers::{GpuModelFitter, RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params};
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
-use crate::nlmeans::tests::models::ModelFitter;
 use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};
 
@@ -134,7 +133,7 @@ pub(super) fn moved_share(denoiser: &Nl4dDenoiser, frame: usize, channels: u32) 
 ///
 /// The last pass's centre trails the frame just pushed by the ring and look-ahead latency.
 fn searched_moved_share(denoiser: &Nl4dDenoiser) -> Option<f32> {
-    let snapshot = denoiser.motion_snapshot()?;
+    let snapshot = denoiser.motion_snapshot().expect("snapshot")?;
     let previous = snapshot
         .offsets
         .iter()
@@ -162,12 +161,12 @@ fn assert_tracks_pan_sigma(params: Nl4dParams, label: &str) {
 /// The folded sigma after a stream fed with its camera models fitted alongside, when `seeded`.
 fn seeded_pan_sigma(params: Nl4dParams, frames: &[Vec<f32>], seeded: bool) -> f32 {
     let client = make_client();
-    let mut fitter = ModelFitter::new(&client, PAN_WIDTH, PAN_HEIGHT);
+    let mut fitter = GpuModelFitter::new(&client, PAN_WIDTH, PAN_HEIGHT);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
     if seeded {
         let motion = fitter.motion();
-        denoiser.set_shared_motion(motion);
+        denoiser.set_shared_motion(motion).expect("set motion");
     }
 
     for frame in frames {

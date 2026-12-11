@@ -1,18 +1,9 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::cases::{
-    PersistCase,
-    PersistOutput,
-    PersistRunner,
-    Plane,
-    ProjectCase,
-    ProjectFrame,
-    ProjectRunner,
-};
+use super::cases::{PersistCase, PersistRunner, Plane, ProjectCase, ProjectFrame, ProjectRunner};
 use super::synthetic::gaussian_field;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::nl4d::gpu::grain_export::GpuGrainExport;
 use crate::nl4d::grain::chunk::GrainChunk;
 use crate::nl4d::grain::consts::{
     CELL,
@@ -28,17 +19,13 @@ use crate::nl4d::grain::consts::{
     LUMA_HIGH,
     LUMA_LOW,
     PATTERNS,
-    PERSIST_BLOCK_CELLS,
-    PERSIST_THREADS,
     PERSISTENCE_LAGS,
     PROJECTIONS,
-    REDUCE_THREADS,
 };
-use crate::nl4d::grain::persistence::{pattern_words, persistence_partials_len};
 use crate::nl4d::grain::report::{FrameGrain, frame_rows};
 use crate::nl4d::grain::segment::SceneGrain;
-use crate::nl4d::grain::{GrainExport, GrainGeometry, GrainParts, MeasuredPlanes};
-use crate::nl4d::kernels::{grain_persist, grain_persist_reduce, grain_project};
+use crate::nl4d::grain::{GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::testing::test_gpu_client;
 
 const SIZE: u32 = 128;
 const PIXELS: usize = (SIZE * SIZE) as usize;
@@ -83,9 +70,8 @@ const DARK_SOURCE: f32 = 12.0 / 255.0;
 /// A denoised luma over the luma gate.
 const BRIGHT_LUMA: f32 = 245.0 / 255.0;
 
-fn make_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+fn make_client() -> GpuClient {
+    test_gpu_client()
 }
 
 fn pattern_sign(projection: usize, x: u32, y: u32) -> f64 {
@@ -365,21 +351,27 @@ fn geometry() -> GrainGeometry {
     }
 }
 
-fn upload(client: &Client, values: &[f32]) -> Handle {
-    let bytes = f32::as_bytes(values);
-    client.create_from_slice(bytes)
+fn upload(client: &GpuClient, values: &[f32]) -> GpuBuffer {
+    client.upload(values).expect("upload")
 }
 
-fn measure_frame(client: &Client, export: &mut GrainExport, source: &[f32], denoised: &[f32]) {
+fn measure_frame(client: &GpuClient, export: &mut GpuGrainExport, source: &[f32], denoised: &[f32]) {
     let input = upload(client, source);
     let output = upload(client, denoised);
     let outputs = [output.clone(), output];
 
-    export.measure(client, &input, &outputs, 0, None, 0, 0);
+    export
+        .measure(client, &input, &outputs, 0, None, 0, 0)
+        .expect("measure");
 }
 
 /// Measures one stream, each frame against its own denoised output.
-fn measure_stream(client: &Client, export: &mut GrainExport, frames: &[Vec<f32>], outputs: &[Vec<f32>]) {
+fn measure_stream(
+    client: &GpuClient,
+    export: &mut GpuGrainExport,
+    frames: &[Vec<f32>],
+    outputs: &[Vec<f32>],
+) {
     for (source, denoised) in frames.iter().zip(outputs) {
         measure_frame(client, export, source, denoised);
     }
@@ -396,7 +388,7 @@ fn chunks_of(frames: &[Vec<f32>]) -> Vec<GrainChunk> {
 fn chunks_with_outputs(frames: &[Vec<f32>], outputs: &[Vec<f32>]) -> Vec<GrainChunk> {
     let client = make_client();
     let geometry = geometry();
-    let mut export = GrainExport::new(&client, geometry, LUMA_PASS);
+    let mut export = GpuGrainExport::new(&client, geometry, LUMA_PASS).expect("export");
 
     measure_stream(&client, &mut export, frames, outputs);
 
@@ -468,92 +460,6 @@ fn assert_close(actual: f64, expected: f64, scale: f64) {
     );
 }
 
-/// Projects every frame of `case` on CubeCL.
-pub(crate) fn project_on_cubecl(case: &ProjectCase) -> Vec<f32> {
-    let client = make_client();
-    let plane = case.plane;
-    let zeros = vec![0.0f32; plane.history_len()];
-    let history = upload(&client, &zeros);
-    let words = pattern_words();
-    let patterns_bytes = u32::as_bytes(&words);
-    let patterns = client.create_from_slice(patterns_bytes);
-    let samples = plane.pixels() * case.channels as usize;
-
-    for frame in &case.frames {
-        let input = upload(&client, &frame.source);
-        let output = upload(&client, &frame.denoised);
-
-        unsafe {
-            grain_project::launch_unchecked(
-                &client,
-                CubeCount::new_2d(plane.cells_x(), plane.height / CELL),
-                CubeDim::new_2d(CELL, CELL),
-                case.channels as usize,
-                BufferArg::from_raw_parts(input, samples),
-                BufferArg::from_raw_parts(output, samples),
-                BufferArg::from_raw_parts(patterns.clone(), words.len()),
-                BufferArg::from_raw_parts(history.clone(), plane.history_len()),
-                0u32,
-                frame.slot,
-                plane.width,
-                plane.height,
-                case.channels,
-                case.channel,
-                case.luma_band,
-            );
-        }
-    }
-
-    read_floats(&client, history)
-}
-
-/// Sums every lag of `case` on CubeCL and adds them into its record.
-pub(crate) fn persist_on_cubecl(case: &PersistCase) -> PersistOutput {
-    let client = make_client();
-    let plane = case.plane;
-    let history = upload(&client, &case.history);
-    let zeros = vec![0.0f32; case.record_len];
-    let record = upload(&client, &zeros);
-    let cells = plane.cells() as u32;
-    let blocks = cells.div_ceil(PERSIST_BLOCK_CELLS);
-    let lags = case.lags;
-    let partials_len = persistence_partials_len(plane.width, plane.height, lags as usize) as usize;
-    let partials = client.empty(partials_len * size_of::<f32>());
-
-    unsafe {
-        grain_persist::launch_unchecked(
-            &client,
-            CubeCount::new_2d(blocks, lags),
-            CubeDim::new_1d(PERSIST_THREADS),
-            BufferArg::from_raw_parts(history, plane.history_len()),
-            BufferArg::from_raw_parts(partials.clone(), partials_len),
-            case.now_slot,
-            cells,
-            blocks,
-        );
-
-        grain_persist_reduce::launch_unchecked(
-            &client,
-            CubeCount::new_1d(lags),
-            CubeDim::new_1d(REDUCE_THREADS),
-            BufferArg::from_raw_parts(partials.clone(), partials_len),
-            BufferArg::from_raw_parts(record.clone(), case.record_len),
-            case.record_offset,
-            blocks,
-        );
-    }
-
-    let partials = read_floats(&client, partials);
-    let record = read_floats(&client, record);
-
-    PersistOutput { partials, record }
-}
-
-fn read_floats(client: &Client, handle: Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle).expect("readback");
-    f32::from_bytes(&bytes).to_vec()
-}
-
 fn slot_values(history: &[f32], slot: u32) -> &[f32] {
     let slot_len = CELLS * HISTORY_ENTRY_LEN;
     let start = slot as usize * slot_len;
@@ -604,11 +510,6 @@ fn every_pattern_ignores_curved_shading() {
     }
 }
 
-#[test]
-fn projections_and_flags_match_the_mirror() {
-    check_projections_and_flags_match_the_mirror(project_on_cubecl);
-}
-
 pub(crate) fn check_projections_and_flags_match_the_mirror(project: ProjectRunner) {
     let grain = unit_grain(21);
     let frame = frame_of(&[(&grain, GRAIN)]);
@@ -636,11 +537,6 @@ pub(crate) fn check_projections_and_flags_match_the_mirror(project: ProjectRunne
     for (&actual, &wanted) in gpu_slot.iter().zip(&expected) {
         assert_close(actual as f64, wanted as f64, PROJECTION_SCALE);
     }
-}
-
-#[test]
-fn the_luma_gate_reads_the_denoised_output() {
-    check_the_luma_gate_reads_the_denoised_output(project_on_cubecl);
 }
 
 pub(crate) fn check_the_luma_gate_reads_the_denoised_output(project: ProjectRunner) {
@@ -677,11 +573,6 @@ pub(crate) fn check_the_luma_gate_reads_the_denoised_output(project: ProjectRunn
     for (gpu_entry, expected_entry) in gpu_entries.iter().zip(expected_entries) {
         assert_eq!(gpu_entry[PROJECTIONS], expected_entry[PROJECTIONS]);
     }
-}
-
-#[test]
-fn sums_match_the_mirror_at_every_lag() {
-    check_sums_match_the_mirror_at_every_lag(project_on_cubecl, persist_on_cubecl);
 }
 
 pub(crate) fn check_sums_match_the_mirror_at_every_lag(project: ProjectRunner, persist: PersistRunner) {
@@ -923,7 +814,7 @@ fn each_lag_starts_once_the_stream_is_long_enough() {
 fn a_new_stream_never_compares_with_the_old_one() {
     let client = make_client();
     let geometry = geometry();
-    let mut export = GrainExport::new(&client, geometry, LUMA_PASS);
+    let mut export = GpuGrainExport::new(&client, geometry, LUMA_PASS).expect("export");
     let first_stream = static_frames(5);
     let second_stream = static_frames(3);
     let flat = flat_output();
@@ -1024,7 +915,7 @@ fn export_chunks(
     output: &[f32],
 ) -> Vec<GrainChunk> {
     let client = make_client();
-    let mut export = GrainExport::new(&client, geometry, parts);
+    let mut export = GpuGrainExport::new(&client, geometry, parts).expect("export");
     let outputs = vec![output.to_vec(); frames.len()];
 
     measure_stream(&client, &mut export, frames, &outputs);

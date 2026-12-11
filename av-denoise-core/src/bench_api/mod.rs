@@ -417,11 +417,9 @@ use crate::engine::gpu_io::{GpuEgressSource, egress as gpu_egress};
 use crate::engine::{EgressSource, SampleFormat, egress};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-pub use crate::nl4d::denoiser::Nl4dDenoiser;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
-pub use crate::nl4d::params::Nl4dParams;
-pub use crate::nl4d::snapshot::MotionSnapshot;
+pub use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 pub use crate::nlmeans::denoiser::{GpuOutput, NlmDenoiser};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuNlmOutput};
@@ -661,54 +659,6 @@ impl HostIo for NlmDenoiser {
 }
 
 impl NlmDenoiser {
-    fn read_back(&self, frame: &Handle) -> Result<Vec<f32>, anyhow::Error> {
-        let shape = self.frame_shape();
-        read_frame(self.compute_client(), self.placeholder(), frame, shape)
-    }
-}
-
-impl HostIo for Nl4dDenoiser {
-    fn push_frame(&mut self, frame: &[f32]) {
-        let (width, height, channels) = self.frame_shape();
-        let handles = upload_frame(self.compute_client(), frame, width, height, channels);
-        let planes = device_planes(&handles, width, height);
-
-        let pushed = self.push_planes(&planes, SampleFormat::F32);
-        pushed.expect("frame push failed");
-    }
-
-    fn denoise(&mut self) -> Result<Option<Vec<f32>>, anyhow::Error> {
-        let Some(region) = self.submit_passes()? else {
-            return Ok(None);
-        };
-
-        let handle = self.read_region(region);
-        let frame = self.read_back(&handle)?;
-        Ok(Some(frame))
-    }
-
-    fn flush(&mut self, mut sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error> {
-        while let Some(region) = self.drain_lookahead()? {
-            let handle = self.read_region(region);
-            let frame = self.read_back(&handle)?;
-            sink(&frame);
-        }
-
-        let regions = self.finish_passes()?;
-
-        for region in regions {
-            let handle = self.read_region(region);
-            let frame = self.read_back(&handle)?;
-            sink(&frame);
-        }
-
-        self.reset_stream();
-
-        Ok(())
-    }
-}
-
-impl Nl4dDenoiser {
     fn read_back(&self, frame: &Handle) -> Result<Vec<f32>, anyhow::Error> {
         let shape = self.frame_shape();
         read_frame(self.compute_client(), self.placeholder(), frame, shape)

@@ -1,21 +1,12 @@
-use super::fixtures::{CollabSpec, collab_site};
 use super::probe::small_device_limits;
-use super::runtime::test_client;
-use crate::nlmeans::ChannelMode;
-use crate::tune::gpu::sync;
-use crate::tune::sites::{CollabVariant, Walk};
 use crate::tune::{
     DeviceClass,
     DeviceIdentity,
-    DeviceLimits,
     DeviceProfile,
     INTEL_VENDOR_ID,
     Legality,
     NVIDIA_VENDOR_ID,
-    SiteCandidate,
-    VariantSite,
     check_plane_size,
-    legal_candidates,
 };
 
 /// The GTX 1070, a GP104 Pascal consumer part.
@@ -174,83 +165,4 @@ fn the_device_id_tables_are_sorted_and_disjoint() {
             assert!(shared.is_none(), "{name} and {other_name} share {shared:?}");
         }
     }
-}
-
-fn luma_spec() -> CollabSpec {
-    CollabSpec::new(64, 48, ChannelMode::Luma, 2)
-}
-
-#[test]
-fn pre_volta_devices_are_offered_only_uniform_walks() {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
-    let devices = [
-        faked_profile("vulkan", NVIDIA_VENDOR_ID, GTX_1070, None),
-        faked_profile("vulkan", NVIDIA_VENDOR_ID, GTX_970, None),
-    ];
-
-    for device in devices {
-        let legality = Legality::for_device(&device);
-        let mut site = collab_site(&client, &luma_spec());
-        site.shape.uniform_walk_only = legality.uniform_walk_only;
-
-        let offered = legal_candidates(&site, &limits, &legality).expect("the baseline fits");
-        let baseline = site.baseline();
-
-        assert!(!offered.is_empty());
-        assert_eq!(baseline.walk, Walk::Uniform, "{}", device.identity.backend);
-        assert!(
-            offered.iter().all(|variant| variant.walk == Walk::Uniform),
-            "{} offered a clipped walk",
-            device.identity.backend,
-        );
-    }
-}
-
-#[test]
-fn uniform_only_devices_keep_the_combined_uniform_variants() {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
-    let devices = [faked_profile("vulkan", NVIDIA_VENDOR_ID, GTX_1070, None)];
-    let uniform: Vec<CollabVariant> = CollabVariant::ALL
-        .iter()
-        .copied()
-        .filter(|variant| variant.walk == Walk::Uniform)
-        .collect();
-
-    for device in devices {
-        let legality = Legality::for_device(&device);
-        let mut site = collab_site(&client, &luma_spec());
-        site.shape.uniform_walk_only = legality.uniform_walk_only;
-
-        let offered = legal_candidates(&site, &limits, &legality).expect("the baseline fits");
-        let names: Vec<&str> = offered.iter().map(|variant| variant.name()).collect();
-        let backend = &device.identity.backend;
-
-        assert_eq!(offered, uniform, "{backend}");
-        assert_eq!(offered.len(), 15, "{backend}");
-        assert_eq!(names[0], "groups8_uniform", "{backend}");
-        assert!(names.contains(&"groups4_uniform"), "{backend}");
-        assert!(names.contains(&"groups16_uniform"), "{backend}");
-        assert!(names.contains(&"groups4_uniform_tiled"), "{backend}");
-        assert!(names.contains(&"groups16_uniform_tiled_batched"), "{backend}");
-    }
-
-    // The HIP runtime crashes at process exit while an upload is still queued.
-    sync(&client).expect("the uploads finish");
-}
-
-#[test]
-fn an_unknown_nvidia_device_is_offered_both_walks_off_cuda() {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
-    let device = faked_profile("vulkan", NVIDIA_VENDOR_ID, 0xFFFF, None);
-    let legality = Legality::for_device(&device);
-    let site = collab_site(&client, &luma_spec());
-
-    let offered = legal_candidates(&site, &limits, &legality).expect("the baseline fits");
-    let has_clipped = offered.iter().any(|variant| variant.walk == Walk::Clipped);
-    let runs_on_cuda = site.shape.uniform_walk_only;
-
-    assert_eq!(has_clipped, !runs_on_cuda);
 }

@@ -181,7 +181,7 @@ impl ModuleIds {
 }
 
 #[test]
-fn normalise_fma_sites_keep_cubecl_shape() {
+fn normalise_fma_sites_keep_expected_shape() {
     let words = spirv_words(&COLLAB_NORMALISE).expect("decompress collab_normalise");
     let ids = module_ids(&words);
     let glsl = ids.glsl.expect("collab_normalise imports GLSL.std.450");

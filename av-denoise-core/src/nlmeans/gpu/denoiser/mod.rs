@@ -308,6 +308,11 @@ impl GpuNlmDenoiser {
         &self.placeholder
     }
 
+    #[cfg(test)]
+    pub(crate) fn runs_own_pass_for_test(&self) -> bool {
+        self.frame_pass.as_ref().is_some_and(|pass| pass.own.is_some())
+    }
+
     /// Replaces the kernel selector used for tunable dispatches.
     pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
         let ledger = selector.ledger().cloned();

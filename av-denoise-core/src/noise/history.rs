@@ -177,6 +177,7 @@ impl NoiseState {
     }
 
     /// The readings of the latest stream frames, `None` for a state that holds fixed values.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
         let measurement = self.measurement.as_ref();
         measurement.map(|measurement| &measurement.history)

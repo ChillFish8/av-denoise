@@ -1,4 +1,4 @@
-use crate::collab::kernels::fused::grid::{grid_fwd_host, grid_inv_host};
+use crate::collab::constants::{grid_fwd_host, grid_inv_host};
 use crate::collab::{MAX_TEMPORAL_RADIUS, grid_frames};
 
 #[test]

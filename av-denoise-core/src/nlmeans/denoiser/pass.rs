@@ -690,6 +690,7 @@ pub(crate) struct PassFields {
 
 impl NlmDenoiser {
     #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     pub(crate) fn runs_own_pass_for_test(&self) -> bool {
         self.frame_pass.as_ref().is_some_and(|pass| pass.own.is_some())
     }
@@ -983,6 +984,7 @@ impl NlmDenoiser {
     }
 
     /// The motion pass's fine block grid the window's motion fields use.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn grouping_ctx(&self) -> &MotionCtx {
         let pass = self
             .frame_pass

@@ -1,18 +1,18 @@
-use cubecl::prelude::*;
-
-use super::helpers::make_client;
+use super::helpers::{GpuModelFitter, make_client};
 use super::noise_reading::{frame_sigma, moved_share};
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
+use crate::gpu::GpuClient;
+use crate::motion::Subsampling;
+use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
-use crate::nl4d::denoiser::buffer_sizes;
+use crate::nl4d::gpu::denoiser::gpu_buffer_sizes as buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
-use crate::nlmeans::tests::models::{ModelFitter, matched_flags, mean_over_blocks, stays_inside};
+use crate::nlmeans::tests::models::{matched_flags, mean_over_blocks, stays_inside};
 use crate::nlmeans::{ChannelMode, NlmParams};
 
 const WIDTH: u32 = 192;
@@ -40,13 +40,13 @@ fn chroma_params() -> Nl4dParams {
     Nl4dParams { nlm, ..defaults }
 }
 
-fn ring(client: &Client, params: &Nl4dParams) -> LumaMotionRing {
-    let align = StorageAlign::from_client(client);
+fn ring(client: &GpuClient, params: &Nl4dParams) -> GpuLumaMotionRing {
+    let align = StorageAlign::from_gpu_client(client);
     let grid = fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
     let radius = params.temporal_radius;
 
-    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots)
+    GpuLumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring")
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when
@@ -55,19 +55,16 @@ fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
     let client = make_client();
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
+    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =
         Nl4dDenoiser::new(&client, chroma_params, CHROMA_WIDTH, CHROMA_HEIGHT).expect("chroma pass");
 
     if shared {
-        let writer = RingRole::Writer(ring.clone());
-        let reader = RingRole::Reader(ring);
-        let luma_motion = shared_motion(&fitter, writer);
-        let chroma_motion = shared_motion(&fitter, reader);
-        luma.set_shared_motion(luma_motion);
-        chroma.set_shared_motion(chroma_motion);
+        let (luma_motion, chroma_motion) = fitter.motion_pair(ring);
+        luma.set_shared_motion(luma_motion).expect("luma motion");
+        chroma.set_shared_motion(chroma_motion).expect("chroma motion");
     }
 
     let luma_clip = panning_luma(WIDTH, HEIGHT, PAN, SIGMA, FRAMES);
@@ -87,7 +84,10 @@ fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
 fn chroma_motion(shared: bool) -> MotionSnapshot {
     let (_, chroma) = stream_passes(shared);
 
-    chroma.motion_snapshot().expect("a chroma pass ran")
+    chroma
+        .motion_snapshot()
+        .expect("snapshot")
+        .expect("a chroma pass ran")
 }
 
 /// The share of blocks inside both frames whose vector is within a chroma pixel of the mapped pan,
@@ -110,16 +110,6 @@ fn followed_shares(snapshot: &MotionSnapshot) -> Vec<f32> {
             mean_over_blocks(&matched, snapshot.blocks_x, snapshot.blocks_y, inside)
         })
         .collect()
-}
-
-/// The camera models of `fitter`, playing `role` in a luma motion ring.
-fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
-    let motion = fitter.motion();
-
-    SharedMotion {
-        luma_motion: Some(role),
-        ..motion
-    }
 }
 
 #[test]
@@ -183,18 +173,15 @@ fn stream_shared_reads(chroma_clip: &[Vec<f32>], mut after_read: impl FnMut(usiz
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
     let reach = pass_reach(luma_params.temporal_radius) as usize;
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
+    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =
         Nl4dDenoiser::new(&client, chroma_params, CHROMA_WIDTH, CHROMA_HEIGHT).expect("chroma pass");
 
-    let writer = RingRole::Writer(ring.clone());
-    let reader = RingRole::Reader(ring);
-    let luma_motion = shared_motion(&fitter, writer);
-    let chroma_motion = shared_motion(&fitter, reader);
-    luma.set_shared_motion(luma_motion);
-    chroma.set_shared_motion(chroma_motion);
+    let (luma_motion, chroma_motion) = fitter.motion_pair(ring);
+    luma.set_shared_motion(luma_motion).expect("luma motion");
+    chroma.set_shared_motion(chroma_motion).expect("chroma motion");
 
     let luma_clip = panning_frames(WIDTH, HEIGHT, PAN, FRAMES, SIGMA, 5);
     let frames = luma_clip.iter().zip(chroma_clip);

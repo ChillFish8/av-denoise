@@ -2,7 +2,7 @@ use cubecl::prelude::*;
 
 use super::helpers::{make_client, seeded_unit_gaussian};
 use crate::bench_api::HostIo;
-use crate::collab::kernels::aggregate::weight_scale_with_g_max;
+use crate::collab::constants::weight_scale_with_g_max;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::dispatch::pilot_h2_inv_norm;
 use crate::nlmeans::params::sigma_eff;
@@ -253,10 +253,12 @@ fn an_nl4d_pilot_strength_follows_the_gpu_state() {
         ..defaults.nlm
     };
     let params = Nl4dParams { nlm, ..defaults };
-    let client = make_client();
-    let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("the denoiser builds");
+    let gpu_client = crate::testing::test_gpu_client();
+    let mut denoiser = Nl4dDenoiser::new(&gpu_client, params, WIDTH, HEIGHT).expect("the denoiser builds");
     let initial_front = denoiser.front_for_test();
-    let initial = bound_derived(initial_front);
+    let initial_buf = initial_front.derived_buffer();
+    let initial_words: Vec<f32> = gpu_client.read(&initial_buf).expect("read derived");
+    let initial = DerivedValues::from_words(&initial_words);
 
     for frame in &frames {
         denoiser.push_frame(frame);
@@ -267,7 +269,9 @@ fn an_nl4d_pilot_strength_follows_the_gpu_state() {
     denoiser.flush(|_| {}).expect("the flush runs");
 
     let folded_front = denoiser.front_for_test();
-    let folded = bound_derived(folded_front);
+    let folded_buf = folded_front.derived_buffer();
+    let folded_words: Vec<f32> = gpu_client.read(&folded_buf).expect("read derived");
+    let folded = DerivedValues::from_words(&folded_words);
     let expected = pilot_h2_inv_norm(folded.h2_inv_norm, strength_scale);
     let gap = relative_gap(folded.pilot_h2_inv_norm, expected);
 
@@ -423,14 +427,37 @@ fn a_pinned_front_binds_the_host_formula_values() {
         nlm: nl4d_nlm,
         ..defaults
     };
-    let mut nl4d_denoiser = Nl4dDenoiser::new(&client, nl4d, WIDTH, HEIGHT).expect("the denoiser builds");
+    let gpu_client = crate::testing::test_gpu_client();
+    let mut nl4d_denoiser = Nl4dDenoiser::new(&gpu_client, nl4d, WIDTH, HEIGHT).expect("the denoiser builds");
     for frame in &frames {
         nl4d_denoiser.push_frame(frame);
         nl4d_denoiser.denoise().expect("the submit runs");
     }
 
     let nl4d_front = nl4d_denoiser.front_for_test();
-    assert_binds_pinned_formulas(nl4d_front, "pinned nl4d");
+    let nl4d_buf = nl4d_front.derived_buffer();
+    let nl4d_words: Vec<f32> = gpu_client.read(&nl4d_buf).expect("read derived");
+    let bound = DerivedValues::from_words(&nl4d_words);
+    let consumer = nl4d_front.noise_settings_for_test().fold.consumer;
+    let params = &nl4d_front.params;
+    let count = params.channels.count() as usize;
+    let sigmas = [PINNED_SIGMA; NOISE_CHANNELS as usize];
+    let h2_inv_norm = params.h2_inv_norm_with(Some(PINNED_SIGMA));
+    let input_noise_offset = params.noise_offset_with(Some(&sigmas[..count]));
+    let expected = DerivedValues {
+        sigma: sigmas,
+        weight_scale: weight_scale_with_g_max(PINNED_SIGMA, consumer.weight_g_max),
+        h2_inv_norm,
+        pilot_h2_inv_norm: h2_inv_norm,
+        noise_offset: input_noise_offset,
+        input_noise_offset,
+        rho: 0.0,
+        sigma_scale: 1.0,
+        ..DerivedValues::default()
+    };
+    let bound_bits = bound.to_words().map(f32::to_bits);
+    let expected_bits = expected.to_words().map(f32::to_bits);
+    assert_eq!(bound_bits, expected_bits, "pinned nl4d");
 
     let prefilter = PrefilterMode::NlmSpatial {
         strength_scale: DEFAULT_PILOT_STRENGTH_SCALE,

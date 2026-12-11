@@ -1,6 +1,5 @@
 use cubecl::prelude::*;
 
-use crate::collab::needs_warp_uniform_search;
 use crate::tune::Legality;
 
 /// Keeps the items it wraps only when the tests run on the wgpu runtime.
@@ -21,6 +20,7 @@ wgpu_only! {
     /// `AVD_TEST_DEVICE` picks the adapter, so `discrete:N` is the `N`-th discrete adapter. With the
     /// `default` selector, `CUBECL_WGPU_DEFAULT_DEVICE='DiscreteGpu(N)'` still picks the `N`-th
     /// discrete adapter. Otherwise the high-performance adapter is used, as CubeCL does.
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     pub(crate) fn test_adapter() -> (wgpu::Instance, wgpu::Adapter) {
         let descriptor = wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
@@ -55,6 +55,7 @@ wgpu_only! {
     }
 
     /// The adapter type and index the test environment pins, if it pins one.
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     fn pinned_adapter() -> Option<(wgpu::DeviceType, usize)> {
         use std::str::FromStr;
 
@@ -88,7 +89,7 @@ pub(crate) fn test_client() -> Client {
 /// Equivalence tests run every candidate the device can execute, including those a real device
 /// class is not offered.
 pub(crate) fn test_legality(client: &Client) -> Legality {
-    let on_cuda = needs_warp_uniform_search(client);
+    let on_cuda = client.name() == "cuda";
 
     Legality {
         uniform_walk_only: on_cuda,

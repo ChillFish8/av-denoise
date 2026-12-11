@@ -1,8 +1,7 @@
 use cubecl::prelude::*;
 
 use super::select::{clear_batch, order_key, resolve_queries, select_result};
-use crate::collab::kernels::plane_ops::transpose8;
-use crate::collab::kernels::transforms::dct8_reg_fwd;
+use crate::collab::constants::dct8_basis;
 use crate::noise::reading::{
     READING_BANDS,
     READING_FLAT_CUT,
@@ -32,6 +31,53 @@ pub(crate) const fn spectrum_cells(width: u32, height: u32) -> u32 {
     let cells_y = height / SPECTRUM_CELL;
 
     cells_x * cells_y
+}
+
+#[cube]
+fn dct8_reg_fwd(line: &mut [f32]) {
+    let mut pair_sums = Array::<f32>::new(4usize);
+    let mut pair_diffs = Array::<f32>::new(4usize);
+    #[unroll]
+    for k in 0..4u32 {
+        let low = line[k as usize];
+        let high = line[comptime!(7 - k) as usize];
+        pair_sums[k as usize] = low + high;
+        pair_diffs[k as usize] = low - high;
+    }
+
+    #[unroll]
+    for m in 0..4u32 {
+        let even_row = comptime!(2 * m);
+        let odd_row = comptime!(2 * m + 1);
+        let mut even_sum = 0.0f32;
+        let mut odd_sum = 0.0f32;
+        #[unroll]
+        for k in 0..4u32 {
+            let even_tap = comptime!(dct8_basis(even_row, k) as f32);
+            let odd_tap = comptime!(dct8_basis(odd_row, k) as f32);
+            even_sum += pair_sums[k as usize] * even_tap;
+            odd_sum += pair_diffs[k as usize] * odd_tap;
+        }
+
+        line[even_row as usize] = even_sum;
+        line[odd_row as usize] = odd_sum;
+    }
+}
+
+#[cube]
+fn transpose8(buf: &mut Shared<[f32]>, v: &mut [f32], sub: u32, slot: u32) {
+    let region_start = slot * 65u32;
+    #[unroll]
+    for i in 0..8u32 {
+        buf[(region_start + i * 8u32 + sub) as usize] = v[i as usize];
+    }
+    sync_cube();
+
+    #[unroll]
+    for i in 0..8u32 {
+        v[i as usize] = buf[(region_start + sub * 8u32 + i) as usize];
+    }
+    sync_cube();
 }
 
 /// Transforms each whole 8x8 luma cell of the frame in `slot` and keys its AC energy into the

@@ -12,8 +12,8 @@ use crate::nl4d::grain::consts::{
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
     HIST_LEN,
+    colour_frame_len,
 };
-use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::noise::READING_AVDS_WORDS;
 use crate::{ChromaLayout, ChromaSiting, GrainChunk, SceneGrain};
 

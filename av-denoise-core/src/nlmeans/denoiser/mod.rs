@@ -434,6 +434,7 @@ impl NlmDenoiser {
         held + ring_tail
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn real_pushes(&self) -> usize {
         self.real_pushes
     }

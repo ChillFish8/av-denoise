@@ -1,7 +1,7 @@
 use cubecl::prelude::*;
 
 use super::{NOISE_PARITY_SIZES, NoiseParityCase, cubecl_client, read_cubecl, read_cubecl_u32};
-use crate::collab::kernels::transforms::dct8_basis;
+use crate::collab::constants::dct8_basis;
 use crate::gpu::parity::{FieldBound, assert_bits_eq, assert_fma_field_parity, is_bit_exact};
 use crate::gpu::shader_index::DCT8_BASIS_PROBE;
 use crate::gpu::{GpuApi, GpuClient, GpuError, Launch};

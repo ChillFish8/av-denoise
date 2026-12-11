@@ -2,30 +2,22 @@
 
 use std::collections::HashMap;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::bench_api::HostIo;
-use crate::engine::{
-    ChromaLayout,
-    ChromaSiting,
-    CubeFramePass,
-    CubePassEngine,
-    CubePlane,
-    Geometry,
-    PassGeometry,
-    SampleFormat,
-};
+use crate::engine::{ChromaLayout, ChromaSiting, Geometry, PassGeometry, SampleFormat};
+use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
+use crate::nl4d::gpu::grain_snapshot::colour_frame_len;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::grain::consts::{CHROMA_PLANES, CHROMA_RECORD_LEN, FRAME_RECORD_LEN, FRAME_TABLE_LEN};
-use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::tests::helpers::{centre, make_client, upload_planes};
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourBlocks, ColourFit, ColourGrid};
+use crate::nlmeans::tests::helpers::centre;
+use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourGrid};
+use crate::noise::gpu::colour_blocks::GpuColourBlocks;
+use crate::noise::gpu::colour_fit::GpuColourFit;
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS, history_capacity};
+use crate::testing::test_gpu_client;
 
 pub(super) const WIDTH: u32 = 128;
 pub(super) const HEIGHT: u32 = 96;
@@ -77,14 +69,30 @@ fn frame_geometry() -> Geometry {
     }
 }
 
+fn upload_gpu_planes(client: &GpuClient, interleaved: &[f32], channels: usize) -> Vec<GpuBuffer> {
+    let mut buffers = Vec::with_capacity(channels);
+    for channel in 0..channels {
+        let samples: Vec<f32> = interleaved
+            .iter()
+            .skip(channel)
+            .step_by(channels)
+            .copied()
+            .collect();
+        let buffer = client.upload(&samples).expect("upload plane");
+        buffers.push(buffer);
+    }
+
+    buffers
+}
+
 /// An engine fed the block colour of every frame, as the planar engine feeds its passes.
 pub(super) struct ColourRun {
-    client: Client,
+    client: GpuClient,
     channels: ChannelMode,
     engine: Nl4d,
-    blocks: ColourBlocks,
+    blocks: GpuColourBlocks,
     /// Each frame's luma plane, then its Cb and Cr planes.
-    planes: Vec<Vec<Handle>>,
+    planes: Vec<Vec<GpuBuffer>>,
     /// The fit words seen right after each frame was filtered, by stream frame.
     observed: HashMap<u32, Vec<f32>>,
 }
@@ -107,25 +115,27 @@ impl ColourRun {
         luma_frames: &[Vec<f32>],
         chroma_frames: &[Vec<f32>],
     ) -> Self {
-        let client = make_client();
+        let client = test_gpu_client();
         let geometry = pass_geometry(channels);
         let mut engine = Nl4d::new(&client, options, geometry).expect("build");
         let held_frames = engine.max_held_frames();
         let clip_geometry = frame_geometry();
-        let blocks = ColourBlocks::new(&client, clip_geometry, held_frames).expect("a colour clip");
+        let blocks = GpuColourBlocks::new(&client, clip_geometry, held_frames)
+            .expect("colour blocks")
+            .expect("a colour clip");
         let grid = match channels {
             ChannelMode::Luma => ColourGrid::Luma,
             ChannelMode::Chroma => ColourGrid::Chroma,
         };
         let source = blocks.source(grid);
-        engine.measure_colour(source);
+        engine.measure_colour(source).expect("measure colour");
 
         let mut planes = Vec::with_capacity(luma_frames.len());
         for (luma, chroma) in luma_frames.iter().zip(chroma_frames) {
-            let mut handles = upload_planes(&client, luma, 1);
-            let chroma_handles = upload_planes(&client, chroma, 2);
-            handles.extend(chroma_handles);
-            planes.push(handles);
+            let mut buffers = upload_gpu_planes(&client, luma, 1);
+            let chroma_buffers = upload_gpu_planes(&client, chroma, 2);
+            buffers.extend(chroma_buffers);
+            planes.push(buffers);
         }
 
         Self {
@@ -154,19 +164,13 @@ impl ColourRun {
 
     fn push(&mut self, index: usize) -> usize {
         let frame = self.engine.next_frame();
-        let handles = &self.planes[index];
-        let chroma_width = WIDTH / 2;
-        let chroma_height = HEIGHT / 2;
-        let planes = [
-            CubePlane::new(&handles[0], WIDTH, HEIGHT),
-            CubePlane::new(&handles[1], chroma_width, chroma_height),
-            CubePlane::new(&handles[2], chroma_width, chroma_height),
-        ];
-        self.blocks.queue(&planes, frame);
+        let buffers = &self.planes[index];
+        let trio = [&buffers[0], &buffers[1], &buffers[2]];
+        self.blocks.queue(trio, frame).expect("queue colour");
 
         let pass_planes = match self.channels {
-            ChannelMode::Luma => &planes[..1],
-            ChannelMode::Chroma => &planes[1..],
+            ChannelMode::Luma => &buffers[..1],
+            ChannelMode::Chroma => &buffers[1..],
         };
 
         self.engine.push(pass_planes).expect("push")
@@ -182,36 +186,31 @@ impl ColourRun {
             return;
         };
 
-        let words = fit_words(&self.client, fit);
+        let words = fit_words(&self.client, fit, self.channels.count() as usize);
         self.observed.insert(centre, words);
     }
 
     fn emit(&mut self, count: usize) {
         let (width, height) = plane_size(self.channels);
-        let pixels = (width * height) as usize;
+        let pixels = u64::from(width) * u64::from(height);
         let plane_count = self.channels.count() as usize;
         for _ in 0..count {
-            let outputs: Vec<Handle> = (0..plane_count)
-                .map(|_| self.client.empty(pixels * size_of::<f32>()))
-                .collect();
-            let planes: Vec<_> = outputs
-                .iter()
-                .map(|output| CubePlane::new(output, width, height))
-                .collect();
-            self.engine.emit_into(&planes).expect("emit");
+            let mut outputs = Vec::with_capacity(plane_count);
+            for _ in 0..plane_count {
+                let output = self.client.alloc(pixels * WORD_BYTES).expect("alloc");
+                outputs.push(output);
+            }
+            self.engine.emit_into(&outputs).expect("emit");
         }
     }
 }
 
-fn read_words(client: &Client, handle: &Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle.clone()).expect("read back");
-    let words = f32::from_bytes(&bytes);
-
-    words.to_vec()
+fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<f32> {
+    client.read(buffer).expect("read back")
 }
 
 /// The fit's words in snapshot order, each plane's table, gains and fit header in turn.
-fn fit_words(client: &Client, fit: &ColourFit) -> Vec<f32> {
+fn fit_words(client: &GpuClient, fit: &GpuColourFit, planes: usize) -> Vec<f32> {
     let table = read_words(client, fit.table());
     let gains = read_words(client, fit.gains());
     let headers = read_words(client, fit.fit_planes());
@@ -219,7 +218,7 @@ fn fit_words(client: &Client, fit: &ColourFit) -> Vec<f32> {
     let header_len = COLOUR_FIT_PLANE_WORDS as usize;
 
     let mut words = Vec::new();
-    for plane in 0..fit.planes() as usize {
+    for plane in 0..planes {
         let cells_start = plane * cells;
         let header_start = plane * header_len;
         words.extend_from_slice(&table[cells_start..cells_start + cells]);
@@ -267,7 +266,7 @@ fn the_documented_frame_lengths_hold() {
 fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     assert!(FRAMES <= history_capacity(RADIUS) as usize);
 
-    let client = make_client();
+    let client = test_gpu_client();
     let params = resolve_params(&options(), ChannelMode::Luma).expect("resolve");
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build");
     let scene = denoiser.scene_mut().expect("a luma denoiser reads the scene");
@@ -315,7 +314,7 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
 
 #[test]
 fn a_pinned_sigma_keeps_no_noise_snapshot() {
-    let client = make_client();
+    let client = test_gpu_client();
     let pinned = Nl4dOptions {
         sigma: Some(4.0 / 255.0),
         ..options()

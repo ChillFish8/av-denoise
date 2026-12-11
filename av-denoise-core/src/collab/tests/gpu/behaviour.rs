@@ -1,16 +1,18 @@
 use crate::bench_api::grain_autocov::decaying_grain_table;
-use crate::collab::geometry::{cell_map_len, ref_count};
-use crate::collab::gpu::fused::CollabFusedLaunch;
-use crate::collab::grid_frames;
-use crate::collab::kernels::aggregate::{
+use crate::collab::constants::{
+    Centre,
+    CollabVariant,
     WEIGHT_GAIN,
+    Walk,
     cross_frame_accum_scale,
+    dct_noise_profile,
     expand_weight_map,
     kaiser_window,
     weight_scale,
 };
-use crate::collab::kernels::fused::{Centre, CollabVariant, Walk};
-use crate::collab::kernels::transforms::dct_noise_profile;
+use crate::collab::geometry::{cell_map_len, ref_count};
+use crate::collab::gpu::fused::CollabFusedLaunch;
+use crate::collab::grid_frames;
 use crate::collab::tests::helpers::{make_unique_frame, noisy_flat_field};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};

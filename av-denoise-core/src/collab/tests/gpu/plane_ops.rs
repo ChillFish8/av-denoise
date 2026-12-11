@@ -11,7 +11,7 @@ use super::probes::{
     run_transpose,
     run_vote,
 };
-use crate::collab::kernels::plane_ops::UNFILLED_DISTANCE;
+use crate::collab::constants::UNFILLED_DISTANCE;
 
 /// One `shift_insert8` test input.
 struct InsertCase {

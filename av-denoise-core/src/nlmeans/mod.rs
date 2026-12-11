@@ -24,6 +24,7 @@ mod options;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) mod tests;
 
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) use self::denoiser::{NlmDenoiser, RingView};
 pub(crate) use self::engine::Nlmeans;
 pub(crate) use self::options::resolve_params;
@@ -41,7 +42,6 @@ pub(crate) use self::params::{ChannelMode, NlmParams, hq_default_strength};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::params::{MAX_PATCH_RADIUS, MAX_SEARCH_RADIUS, MAX_TEMPORAL_RADIUS};
 pub use self::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode, parse_prefilter};
-pub(crate) use crate::engine::MAX_GRID_1D;
 
 /// Cube X dimension for tile-heavy fused/separable kernels.
 pub(crate) const BLOCK_X: u32 = 32;

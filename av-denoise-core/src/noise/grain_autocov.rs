@@ -43,6 +43,7 @@ pub(crate) fn grain_lag_weights() -> [f32; GRAIN_AUTOCOV_WORDS as usize] {
 ///
 /// It reads the frame's band rms from its slot of `history` and the luma sigma from `derived`.
 /// `weights` holds [grain_lag_weights](crate::noise::grain_autocov::grain_lag_weights).
+#[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) fn launch_grain_autocov(
     client: &Client,
     history: &ReadingHistory,

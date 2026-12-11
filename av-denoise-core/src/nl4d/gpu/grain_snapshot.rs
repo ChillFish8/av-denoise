@@ -1,11 +1,16 @@
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::nl4d::grain::consts::CHUNK_FRAMES;
-use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nlmeans::gpu::zero::zero_words;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::gpu::colour_fit::GpuColourFit;
 use crate::noise::gpu::history::GpuReadingHistory;
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
+
+/// Words a colour fit snapshot holds per frame for `planes` planes.
+pub(crate) fn colour_frame_len(planes: u32) -> usize {
+    let plane_len = 2 * COLOUR_CELLS as usize + COLOUR_FIT_PLANE_WORDS as usize;
+    planes as usize * plane_len
+}
 
 /// What one pass filtered its centre frame with.
 pub(crate) struct GpuPassSources<'a> {

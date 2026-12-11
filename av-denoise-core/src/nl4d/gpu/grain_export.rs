@@ -49,10 +49,9 @@ const CHUNK_HIST_LEN: usize = CHUNK_FRAMES as usize * FRAME_HIST_LEN;
 const CHUNK_AUTOCOV_LEN: usize = CHUNK_FRAMES as usize * GROUPED_AUTOCOV_LEN;
 
 /// The device buffers one pass handed the collaborative kernel, kept for grain and snapshot reads.
-pub(super) struct GpuLastFields {
+pub(crate) struct GpuLastFields {
     /// Ring slot of the pass's centre frame.
     #[cfg(test)]
-    #[expect(dead_code, reason = "retained for snapshot inspection")]
     pub centre_slot: u32,
     pub mv_field: GpuBuffer,
     pub confidence: GpuBuffer,
@@ -493,7 +492,7 @@ impl GpuGrainExport {
     }
 
     /// Saves the centre frame's vectors to the next frame, or marks the entry empty.
-    pub(super) fn save_vectors(
+    pub(crate) fn save_vectors(
         &mut self,
         client: &GpuClient,
         fields: &GpuLastFields,

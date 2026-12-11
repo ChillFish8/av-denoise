@@ -1,4 +1,4 @@
-use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
+use crate::collab::constants::RECIPROCAL_FLOOR;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::correlation_factor;
 use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};

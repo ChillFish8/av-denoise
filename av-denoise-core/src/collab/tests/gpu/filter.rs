@@ -1,37 +1,29 @@
-use std::collections::HashSet;
 use std::f32::consts::LN_2;
 
-use cubecl::prelude::*;
-
-use super::COLLAB_PARITY_SIZES;
-use super::accum::{CollabAccum, FILTER_FLIP_CAP, FlipReport, assert_collab_accum_parity};
-use crate::collab::geometry::{cell_map_len, ref_count, ref_pos, refs_along};
-use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
-use crate::collab::gpu::filter::CollabFilterLaunch;
-use crate::collab::gpu::{CollabEntryKey, CollabKind, SearchType, collab_entry_name};
-use crate::collab::kernels::aggregate::{ACCUM_SCALE, expand_weight_map, kaiser_window, weight_scale};
-use crate::collab::kernels::fused::{
-    CollabVariant,
+use crate::collab::constants::{
+    ACCUM_SCALE,
     GROUP_SIZE_MASK,
     LOCAL_RAISE_HI,
     LOCAL_RAISE_LO,
     MEMBER_WORDS,
+    dct_noise_profile,
+    dct8_basis,
+    expand_weight_map,
+    kaiser_window,
+    pack_pos_t_host,
+    weight_scale,
 };
-use crate::collab::kernels::group::pack_pos_t_host;
-use crate::collab::kernels::transforms::{dct_noise_profile, dct8_basis};
+use crate::collab::geometry::{cell_map_len, ref_count, ref_pos, refs_along};
+use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
+use crate::collab::gpu::filter::CollabFilterLaunch;
 use crate::collab::tests::helpers::noisy_flat_field;
 use crate::collab::{PATCH_SIZE, grid_frames};
-use crate::gpu::parity::{cubecl_client, read_cubecl, read_cubecl_u32};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS, COLOUR_MEAN_FIELDS};
 use crate::noise::{DERIVED_WORDS, DerivedValues, SPECTRUM_FACTORS};
 use crate::testing::test_gpu_client;
-use crate::tune::gpu::{read_f32, read_i32};
-use crate::tune::sites::{CollabFilterSite, CollabSearchSite, FilterCandidate, SearchOutputs, SearchVariant};
-use crate::tune::tests::fixtures::{CollabSpec, collab_site, upload};
-use crate::tune::{SiteCandidate, VariantSite};
 
 const FACTORS: usize = SPECTRUM_FACTORS as usize;
 const UNIT_SPECTRUM: [f32; FACTORS] = [1.0; FACTORS];
@@ -54,318 +46,6 @@ const SEAM_MARGIN: u32 = 8;
 const COLOUR_LAMBDA: f32 = 1.0;
 const COLOURED_CB: f32 = 60.0;
 const CHANNEL_SIGMAS: [f32; 2] = [0.02, 0.06];
-
-/// A filter parity case, driving CubeCL `collab_search` then comparing both `collab_filter` backends.
-struct FilterParityCase {
-    /// Human-readable label for logs and assertions.
-    label: &'static str,
-    /// Frame width in pixels.
-    width: u32,
-    /// Frame height in pixels.
-    height: u32,
-    /// Channel mode (luma or chroma).
-    mode: ChannelMode,
-    /// Temporal radius, 1 for grid 2 and 2 for grid 4.
-    radius: u32,
-    /// Group count per workgroup, 4, 8 or 16.
-    groups: u32,
-    /// Whether pooled thresholding is enabled.
-    pooled: bool,
-    /// Whether chroma colour gains are enabled.
-    colour_on: bool,
-    /// Whether the luma noise map carries real cell values.
-    noise_map_on: bool,
-}
-
-/// Runs CubeCL `collab_search` to build real members, then compares CubeCL and rust-gpu
-/// `collab_filter` on identical inputs.
-fn run_filter_parity_case(cubecl: &Client, gpu: &GpuClient, case: &FilterParityCase) -> FlipReport {
-    let mut spec = CollabSpec::new(case.width, case.height, case.mode, case.radius);
-    spec.pooled = case.pooled;
-    let mut fused = collab_site(cubecl, &spec);
-
-    if case.colour_on && case.mode == ChannelMode::Chroma {
-        let mut tables = uniform_tables(1, LN_2 * 0.5);
-        let cr_table = uniform_tables(1, LN_2 * 0.25);
-        tables.extend(cr_table);
-        let means = split_means(case.width, case.height, 120.0, 20.0, -15.0);
-        fused.inputs.colour_gains = upload(cubecl, &tables);
-        fused.inputs.colour_gains_len = tables.len();
-        fused.inputs.colour_means = upload(cubecl, &means);
-        fused.inputs.colour_means_len = means.len();
-        fused.values.colour_scale = 255.0;
-        fused.values.colour_on = true;
-    }
-
-    if case.noise_map_on && case.mode == ChannelMode::Luma {
-        let map_len = cell_map_len(case.width, case.height);
-        let map_values: Vec<f32> = (0..map_len).map(|index| 3.0 + (index % 7) as f32 * 0.5).collect();
-        fused.inputs.noise_map = upload(cubecl, &map_values);
-        fused.inputs.noise_map_len = map_len;
-    }
-
-    let refs = ref_count(case.width, case.height);
-    let search_outputs = SearchOutputs::zeroed(cubecl, refs);
-    let search = CollabSearchSite {
-        client: cubecl.clone(),
-        inputs: fused.inputs.clone(),
-        values: fused.values,
-        shape: fused.shape,
-        outputs: search_outputs.clone(),
-        search: std::marker::PhantomData::<f32>,
-    };
-    let search_variant = SearchVariant(CollabVariant::for_client(cubecl));
-    search.launch(search_variant, &search_outputs);
-
-    let filter = CollabFilterSite {
-        client: cubecl.clone(),
-        inputs: fused.inputs.clone(),
-        members: search_outputs.members.clone(),
-        values: fused.values,
-        shape: fused.shape,
-        outputs: fused.outputs.clone(),
-    };
-    let candidate = filter_candidate(case.groups);
-    let cubecl_outputs = filter.real_outputs();
-    filter.clear_outputs(&cubecl_outputs);
-    filter.launch(candidate, &cubecl_outputs);
-
-    let ring = read_f32(cubecl, &fused.inputs.ring, fused.inputs.ring_len).expect("ring");
-    let members = read_cubecl_u32(cubecl, &search_outputs.members);
-    let neighbour_slots = read_cubecl_u32(cubecl, &fused.inputs.neighbour_slots);
-    let noise = read_f32(cubecl, &fused.inputs.noise, DERIVED_WORDS as usize).expect("noise");
-    let colour_gains =
-        read_f32(cubecl, &fused.inputs.colour_gains, fused.inputs.colour_gains_len).expect("gains");
-    let colour_means =
-        read_f32(cubecl, &fused.inputs.colour_means, fused.inputs.colour_means_len).expect("means");
-    let noise_map = read_f32(cubecl, &fused.inputs.noise_map, fused.inputs.noise_map_len).expect("noise_map");
-    let dct_profile = read_f32(cubecl, &fused.inputs.dct_profile, 8).expect("dct_profile");
-    let kaiser = read_f32(cubecl, &fused.inputs.kaiser, PATCH_SIZE as usize).expect("kaiser");
-
-    let expected_accum = read_i32(cubecl, &cubecl_outputs.accum, cubecl_outputs.accum_len).expect("accum");
-    let expected_wsum = read_i32(cubecl, &cubecl_outputs.wsum, cubecl_outputs.wsum_len).expect("wsum");
-    let expected_weight = read_cubecl(cubecl, cubecl_outputs.group_weight);
-
-    let gpu_ring = gpu.upload_read_only(&ring).expect("upload ring");
-    let gpu_members = gpu.upload_read_only(&members).expect("upload members");
-    let gpu_neighbour_slots = gpu.upload_read_only(&neighbour_slots).expect("upload slots");
-    let gpu_noise = gpu.upload_read_only(&noise).expect("upload noise");
-    let gpu_colour_gains = gpu.upload_read_only(&colour_gains).expect("upload gains");
-    let gpu_colour_means = gpu.upload_read_only(&colour_means).expect("upload means");
-    let gpu_noise_map = gpu.upload_read_only(&noise_map).expect("upload map");
-    let gpu_dct_profile = gpu.upload_read_only(&dct_profile).expect("upload profile");
-    let gpu_kaiser = gpu.upload_read_only(&kaiser).expect("upload kaiser");
-
-    let zero_accum = vec![0i32; cubecl_outputs.accum_len];
-    let zero_wsum = vec![0i32; cubecl_outputs.wsum_len];
-    let gpu_accum = gpu.upload(&zero_accum).expect("upload accum");
-    let gpu_wsum = gpu.upload(&zero_wsum).expect("upload wsum");
-    let weight_bytes = refs as u64 * WORD_BYTES;
-    let gpu_group_weight = gpu.alloc(weight_bytes).expect("alloc group_weight");
-
-    let launch = CollabFilterLaunch {
-        ring: &gpu_ring,
-        members: &gpu_members,
-        neighbour_slots: &gpu_neighbour_slots,
-        noise: &gpu_noise,
-        colour_gains: (fused.shape.channels == 2).then_some(&gpu_colour_gains),
-        colour_means: (fused.shape.channels == 2).then_some(&gpu_colour_means),
-        noise_map: (fused.shape.channels == 1).then_some(&gpu_noise_map),
-        dct_profile: &gpu_dct_profile,
-        kaiser: &gpu_kaiser,
-        accum: &gpu_accum,
-        wsum: &gpu_wsum,
-        group_weight: &gpu_group_weight,
-        centre_slot: fused.values.centre_slot,
-        lambda_ht: fused.values.lambda_ht,
-        accum_scale: fused.values.accum_scale,
-        pool_ratio: fused.values.pool_ratio,
-        colour_scale: fused.values.colour_scale,
-        colour_on: fused.values.colour_on,
-        grid_frames: fused.shape.grid_frames,
-        width: fused.shape.width,
-        height: fused.shape.height,
-        channels: fused.shape.channels,
-        pooled: fused.shape.pooled,
-    };
-
-    gpu.run_collab_filter(&launch, case.groups)
-        .expect("run_collab_filter");
-
-    let got_accum: Vec<i32> = gpu.read(&gpu_accum).expect("read accum");
-    let got_wsum: Vec<i32> = gpu.read(&gpu_wsum).expect("read wsum");
-    let got_weight: Vec<f32> = gpu.read(&gpu_group_weight).expect("read group_weight");
-
-    let expected = CollabAccum {
-        accum: expected_accum,
-        wsum: expected_wsum,
-        group_weight: expected_weight,
-        members: members.clone(),
-        neighbour_slots: neighbour_slots.clone(),
-        centre_slot: fused.values.centre_slot,
-        width: fused.shape.width,
-        height: fused.shape.height,
-        channels: fused.shape.channels,
-    };
-    let got = CollabAccum {
-        accum: got_accum,
-        wsum: got_wsum,
-        group_weight: got_weight,
-        members,
-        neighbour_slots,
-        centre_slot: fused.values.centre_slot,
-        width: fused.shape.width,
-        height: fused.shape.height,
-        channels: fused.shape.channels,
-    };
-
-    assert_collab_accum_parity(gpu.api(), case.label, &expected, &got, FILTER_FLIP_CAP)
-}
-
-fn filter_candidate(groups: u32) -> FilterCandidate {
-    FilterCandidate::ALL
-        .iter()
-        .copied()
-        .find(|candidate| candidate.groups() == groups)
-        .expect("filter candidate for groups")
-}
-
-/// Every parity case covering all 6 filter entries, both grid sizes, pooling, colour and noise map.
-fn filter_parity_cases() -> Vec<FilterParityCase> {
-    let mut cases = Vec::new();
-    let [(w_full, h_full), (w_mid, h_mid), (w_tiny, h_tiny)] = COLLAB_PARITY_SIZES;
-
-    // 1080p baseline luma and chroma.
-    cases.push(FilterParityCase {
-        label: "1080p_g8_luma_grid4_pooled_map",
-        width: w_full,
-        height: h_full,
-        mode: ChannelMode::Luma,
-        radius: 2,
-        groups: 8,
-        pooled: true,
-        colour_on: false,
-        noise_map_on: true,
-    });
-    cases.push(FilterParityCase {
-        label: "1080p_g8_chroma_grid4_pooled_colour",
-        width: w_full,
-        height: h_full,
-        mode: ChannelMode::Chroma,
-        radius: 2,
-        groups: 8,
-        pooled: true,
-        colour_on: true,
-        noise_map_on: false,
-    });
-
-    // Mid-size sweep across all 6 entries (g4/g8/g16 x c1/c2), grid 2/4, pooled off/on.
-    for groups in [4, 8, 16] {
-        cases.push(FilterParityCase {
-            label: match groups {
-                4 => "mid_g4_luma_grid2_plain",
-                8 => "mid_g8_luma_grid4_pooled_map",
-                _ => "mid_g16_luma_grid4_plain_map",
-            },
-            width: w_mid,
-            height: h_mid,
-            mode: ChannelMode::Luma,
-            radius: if groups == 4 { 1 } else { 2 },
-            groups,
-            pooled: groups == 8,
-            colour_on: false,
-            noise_map_on: groups != 4,
-        });
-        cases.push(FilterParityCase {
-            label: match groups {
-                4 => "mid_g4_chroma_grid2_pooled_colour",
-                8 => "mid_g8_chroma_grid4_plain_colour",
-                _ => "mid_g16_chroma_grid2_plain",
-            },
-            width: w_mid,
-            height: h_mid,
-            mode: ChannelMode::Chroma,
-            radius: if groups == 8 { 2 } else { 1 },
-            groups,
-            pooled: groups == 4,
-            colour_on: groups != 16,
-            noise_map_on: false,
-        });
-    }
-
-    // Tiny size sweep (clips every search window, exercises dead groups and fallback k_use).
-    for groups in [4, 8, 16] {
-        cases.push(FilterParityCase {
-            label: match groups {
-                4 => "tiny_g4_luma_grid2_pooled",
-                8 => "tiny_g8_luma_grid4_plain",
-                _ => "tiny_g16_luma_grid2_pooled",
-            },
-            width: w_tiny,
-            height: h_tiny,
-            mode: ChannelMode::Luma,
-            radius: if groups == 8 { 2 } else { 1 },
-            groups,
-            pooled: groups != 8,
-            colour_on: false,
-            noise_map_on: true,
-        });
-        cases.push(FilterParityCase {
-            label: match groups {
-                4 => "tiny_g4_chroma_grid4_plain",
-                8 => "tiny_g8_chroma_grid2_pooled_colour",
-                _ => "tiny_g16_chroma_grid4_pooled_colour",
-            },
-            width: w_tiny,
-            height: h_tiny,
-            mode: ChannelMode::Chroma,
-            radius: if groups == 8 { 1 } else { 2 },
-            groups,
-            pooled: groups != 4,
-            colour_on: groups != 4,
-            noise_map_on: false,
-        });
-    }
-
-    cases
-}
-
-#[test]
-fn filter_matches_cubecl_on_cubecl_members() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let cases = filter_parity_cases();
-
-    for case in &cases {
-        let _report = run_filter_parity_case(&cubecl, &gpu, case);
-    }
-}
-
-#[test]
-fn parity_covers_every_filter_entry() {
-    let cases = filter_parity_cases();
-    let mut covered = HashSet::new();
-
-    for case in &cases {
-        let channels = case.mode.count();
-        let key = CollabEntryKey {
-            kind: CollabKind::Filter,
-            groups: case.groups,
-            channels,
-            search: SearchType::F32,
-            tiled: false,
-            bucket: None,
-        };
-        let name = collab_entry_name(key).expect("filter entry name");
-        covered.insert(name);
-    }
-
-    assert_eq!(covered.len(), 6, "expected all 6 filter entries, got {covered:?}");
-}
-
-// ---------------------------------------------------------------------------
-// Pure rust-gpu filter helpers & twins (run under Vulkan validation layers)
-// ---------------------------------------------------------------------------
 
 /// Inputs for a standalone rust-gpu filter + normalise run.
 struct PureFilterCase {

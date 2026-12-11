@@ -2,14 +2,13 @@
 
 use std::collections::VecDeque;
 
-use super::denoiser::{GpuNl4dDenoiser, gpu_buffer_sizes};
+use super::denoiser::{CompletedRegion, GpuNl4dDenoiser, gpu_buffer_sizes};
 use crate::collab::PATCH_SIZE;
 use crate::engine::gpu_io::{GpuEgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::gpu::shared::GpuSharedMotion;
-use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::nlmeans::ChannelMode;
@@ -410,5 +409,19 @@ impl GpuNl4d {
     #[cfg(test)]
     pub(crate) fn colour_fit_for_test(&self) -> Option<&GpuColourFit> {
         self.inner.front.colour_fit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn centre_frame_for_test(&self) -> Option<u32> {
+        self.inner
+            .last_fields
+            .as_ref()
+            .map(|fields| self.inner.front.slot_frame(fields.centre_slot))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
+        let failure = Err(anyhow::anyhow!("synthetic gpu failure"));
+        self.guard(failure)
     }
 }

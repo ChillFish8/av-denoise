@@ -313,6 +313,7 @@ pub fn kaiser_window(beta: f32) -> [f32; PATCH_SIZE as usize] {
 ///
 /// [weight_scale] bounds a normalised weight by 1, a fifth of [ACCUM_CLAMP], and [WEIGHT_GAIN]
 /// turns that difference into resolution.
+#[cfg(test)]
 pub const WEIGHT_CLAMP: f32 = 1.0;
 
 /// The extra fixed-point resolution `wsum` gets over `accum`.
@@ -321,4 +322,151 @@ pub const WEIGHT_CLAMP: f32 = 1.0;
 /// weights at this multiple spends the same `i32` budget while resolving them this many times
 /// finer. A weight can fall to `1/512`, and one below half a unit contributes nothing, so the gain
 /// keeps poorly matched groups above that point. `collab_normalise` multiplies it back out.
+#[cfg(test)]
 pub const WEIGHT_GAIN: f32 = ACCUM_CLAMP / WEIGHT_CLAMP;
+
+/// Low 8 bits of the member buffer's group word hold the member count.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
+pub const GROUP_SIZE_MASK: u32 = 0xFF;
+
+/// Flag bit in the member buffer's group word indicating a volume grid.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
+pub const GROUP_USES_GRID: u32 = 0x100;
+
+/// Distance an unfilled match slot holds.
+#[cfg(test)]
+pub(crate) const UNFILLED_DISTANCE: f32 = 3.0e38;
+
+#[cfg(test)]
+pub(crate) const LOCAL_RAISE_LO: f32 = 1.0;
+
+#[cfg(test)]
+pub(crate) const LOCAL_RAISE_HI: f32 = 3.0;
+
+/// Host mirror of packing a candidate position and neighbour into one word.
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) fn pack_pos_t_host(x: u32, y: u32, t: u32) -> u32 {
+    (t << 26) | (y << 13) | x
+}
+
+/// Host mirror of reading the coordinates out of a packed member word.
+#[cfg(test)]
+pub(crate) fn unpack_pos_host(packed: u32) -> (u32, u32) {
+    (packed & 0x1FFF, (packed >> 13) & 0x1FFF)
+}
+
+/// Host mirror of reading the neighbour field out of a packed member word.
+#[cfg(test)]
+pub(crate) fn unpack_t_host(packed: u32) -> u32 {
+    packed >> 26
+}
+
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+fn haar_level_host(vals: &mut [f32; 8], start: usize, stride: usize, len: usize, inverse: bool) {
+    let half = len / 2;
+    let snapshot: Vec<f32> = (0..len).map(|k| vals[start + k * stride]).collect();
+
+    for pair in 0..half {
+        if inverse {
+            let low = snapshot[pair];
+            let high = snapshot[half + pair];
+            vals[start + 2 * pair * stride] = (low + high) * std::f32::consts::FRAC_1_SQRT_2;
+            vals[start + (2 * pair + 1) * stride] = (low - high) * std::f32::consts::FRAC_1_SQRT_2;
+        } else {
+            let first = snapshot[2 * pair];
+            let second = snapshot[2 * pair + 1];
+            vals[start + pair * stride] = (first + second) * std::f32::consts::FRAC_1_SQRT_2;
+            vals[start + (half + pair) * stride] = (first - second) * std::f32::consts::FRAC_1_SQRT_2;
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+fn haar_levels(len: usize) -> Vec<usize> {
+    [4usize, 2].into_iter().filter(|&level| level <= len).collect()
+}
+
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) fn grid_fwd_host(column: &[f32; 8], grid_frames: u32) -> [f32; 8] {
+    let frames = grid_frames as usize;
+    let volumes = 8 / frames;
+    let mut vals = *column;
+
+    for volume in 0..volumes {
+        for level in haar_levels(frames) {
+            haar_level_host(&mut vals, volume * frames, 1, level, false);
+        }
+    }
+
+    for frame in 0..frames {
+        for level in haar_levels(volumes) {
+            haar_level_host(&mut vals, frame, frames, level, false);
+        }
+    }
+
+    vals
+}
+
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) fn grid_inv_host(column: &[f32; 8], grid_frames: u32) -> [f32; 8] {
+    let frames = grid_frames as usize;
+    let volumes = 8 / frames;
+    let mut vals = *column;
+
+    for frame in 0..frames {
+        for level in haar_levels(volumes).into_iter().rev() {
+            haar_level_host(&mut vals, frame, frames, level, true);
+        }
+    }
+
+    for volume in 0..volumes {
+        for level in haar_levels(frames).into_iter().rev() {
+            haar_level_host(&mut vals, volume * frames, 1, level, true);
+        }
+    }
+
+    vals
+}
+
+/// Host model of how `collab_normalise` spreads the patch-weight map, for tests.
+#[cfg(test)]
+pub(crate) fn spread_weight_map(
+    map: &[i32],
+    width: u32,
+    height: u32,
+    kaiser: &[f32; PATCH_SIZE as usize],
+) -> Vec<f64> {
+    let (width, height) = (width as usize, height as usize);
+    let pixels = width * height;
+    let patch = PATCH_SIZE as usize;
+    let mut spread = vec![0.0f64; map.len()];
+
+    for (out, origins) in spread.chunks_mut(pixels).zip(map.chunks(pixels)) {
+        for y in 0..height {
+            for x in 0..width {
+                let mut total = 0.0f64;
+                for row in 0..patch.min(y + 1) {
+                    for col in 0..patch.min(x + 1) {
+                        let tap = kaiser[row] as f64 * kaiser[col] as f64;
+                        total += origins[(y - row) * width + x - col] as f64 * tap;
+                    }
+                }
+                out[y * width + x] = total;
+            }
+        }
+    }
+
+    spread
+}
+
+/// [spread_weight_map] rounded to integer per-pixel sums.
+#[cfg(test)]
+pub(crate) fn expand_weight_map(
+    map: &[i32],
+    width: u32,
+    height: u32,
+    kaiser: &[f32; PATCH_SIZE as usize],
+) -> Vec<i32> {
+    let spread = spread_weight_map(map, width, height, kaiser);
+    spread.into_iter().map(|total| total.round() as i32).collect()
+}

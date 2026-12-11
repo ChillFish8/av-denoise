@@ -11,25 +11,15 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 
 pub use self::accumulate::{AccumulateCandidate, AccumulateSite};
-pub use self::collab::{
-    CollabInputs,
-    CollabOutputs,
-    CollabShape,
-    CollabSite,
-    CollabValues,
-    compare_collab_outputs,
-};
+pub use self::collab::{CollabShape, CollabValues};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab::{GpuCollabInputs, GpuCollabOutputs, GpuCollabSite};
 pub use self::collab_split::{
     COLLAB_FILTER,
     COLLAB_SEARCH,
-    CollabFilterSite,
-    CollabSearchSite,
     FilterCandidate,
     SEARCH_VARIANT_COUNT,
     SEARCH_VARIANTS,
-    SearchOutputs,
     SearchVariant,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -88,6 +78,7 @@ pub struct AccumOutputs {
 ///
 /// CubeCL drops a static launch of zero cubes before compiling it, so the count is read from a
 /// buffer of zeros instead.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) fn no_cubes(client: &Client) -> CubeCount {
     let counts = [0u32; 3];
     let bytes = u32::as_bytes(&counts);

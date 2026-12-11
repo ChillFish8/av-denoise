@@ -24,7 +24,6 @@ use super::fit::{CellSample, SceneFit, fit_scene};
 use super::map::{coefficient_words, frame_sigma, run_map_predict};
 use super::window::{CellHistory, CutHistory, window_samples};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::collab::nan_cell_map;
 use crate::engine::{BLOCK_1D, MAX_GRID_1D, copy_words_into};
 use crate::motion::pass::kernels::STATS_CUT;
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, PassRing};
@@ -32,6 +31,14 @@ use crate::nlmeans::kernels::gpu_copy;
 use crate::nlmeans::mirror::MirroredBuffer;
 use crate::noise::NOISE_WINDOW_RADIUS;
 use crate::noise::colour::ColourSource;
+
+fn cubecl_nan_cell_map(client: &Client, width: u32, height: u32) -> Handle {
+    let len = cell_map_len(width, height);
+    let cells = vec![f32::NAN; len];
+    let bytes = f32::as_bytes(&cells);
+
+    client.create_from_slice(bytes)
+}
 
 /// The buffers a readback gives.
 type ReadResult = Result<Vec<Bytes>, ServerError>;
@@ -239,7 +246,7 @@ impl SceneReading {
         let cells = cell_history(shape, history_frames);
         let cuts = CutHistory::new(history_frames);
         let limits = clip_limits(shape.bit_depth, shape.full_range);
-        let map = nan_cell_map(client, shape.width, shape.height);
+        let map = cubecl_nan_cell_map(client, shape.width, shape.height);
         let sigma_words = [0.0f32];
         let sigma_bytes = f32::as_bytes(&sigma_words);
         let sigma = MirroredBuffer::new(client, sigma_bytes);
@@ -266,6 +273,7 @@ impl SceneReading {
     }
 
     /// Makes each fit predict the luma map, before the first push.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn write_map(&mut self) {
         self.writes_map = true;
     }
@@ -316,11 +324,13 @@ impl SceneReading {
     }
 
     /// The luma map of the last fitted centre, which holds no value before the first fit.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn map(&self) -> &Handle {
         &self.map
     }
 
     /// The last frame sigma in one device word, normalised so 1 is 255 codes.
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     pub(crate) fn sigma_handle(&self) -> &Handle {
         self.sigma.handle()
     }

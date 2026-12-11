@@ -1,12 +1,8 @@
-use std::marker::PhantomData;
 use std::sync::LazyLock;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::{COLLAB_FUSED, no_cubes};
-use crate::collab::PATCH_SIZE;
-use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
+use super::COLLAB_FUSED;
+use crate::collab::constants::{Centre, CollabVariant, GROUP_LANES, Walk};
+use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::gpu::fused::{CollabFusedLaunch, fused_kernel, fused_spec};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -18,19 +14,17 @@ use crate::collab::gpu::{
     collab_entry_name,
     collab_entry_shared_bytes,
 };
-use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::gpu::zero::zero_words as gpu_zero_words;
-use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
-use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
-use crate::tune::gpu::{bind, read_f32, read_i32, zero_words, zeroed_words};
+use crate::tune::fidelity::Fidelity;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::gpu_site::GpuVariantSite;
 use crate::tune::key::{SiteKey, SiteKeyBuilder};
-use crate::tune::site::{LaunchShape, SiteCandidate, VariantSite};
+use crate::tune::site::{LaunchShape, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::{DeviceLimits, Legality};
 
 /// Group counts per cube, the baseline's first.
@@ -290,39 +284,6 @@ impl SiteCandidate for CollabVariant {
     }
 }
 
-/// The buffers `collab_fused` reads, with the element count it binds for each.
-#[derive(Debug, Clone)]
-pub struct CollabInputs {
-    pub ring: Handle,
-    pub ring_len: usize,
-    /// The f16 copy of the ring when the f16 search runs, otherwise a placeholder never read.
-    pub search_ring: Handle,
-    pub search_len: usize,
-    pub mv_field: Handle,
-    pub mv_len: usize,
-    pub confidence: Handle,
-    pub conf_len: usize,
-    pub neighbour_slots: Handle,
-    pub neighbour_slots_len: usize,
-    /// The derived noise buffer.
-    pub noise: Handle,
-    /// One log gain table per channel, read only with the colour gains on.
-    pub colour_gains: Handle,
-    pub colour_gains_len: usize,
-    /// The centre frame's block means, read only with the colour gains on.
-    pub colour_means: Handle,
-    pub colour_means_len: usize,
-    /// The luma noise level of each 8x8 cell, with NaN where a cell has none.
-    pub noise_map: Handle,
-    pub noise_map_len: usize,
-    /// Eight profile values.
-    pub dct_profile: Handle,
-    /// [PATCH_SIZE](crate::collab::PATCH_SIZE) taps.
-    pub kaiser: Handle,
-    /// The centre frame's grain autocovariance, 64 values, read only with grain matching on.
-    pub grain_autocov: Handle,
-}
-
 /// The runtime values `collab_fused` reads.
 #[derive(Debug, Clone, Copy)]
 pub struct CollabValues {
@@ -362,219 +323,6 @@ pub struct CollabShape {
     pub uniform_walk_only: bool,
 }
 
-/// The fixed-point accumulator rings and group weights `collab_fused` writes.
-#[derive(Debug, Clone)]
-pub struct CollabOutputs {
-    pub accum: Handle,
-    pub wsum: Handle,
-    pub group_weight: Handle,
-    pub accum_len: usize,
-    pub wsum_len: usize,
-    /// Reference patches, one group weight each.
-    pub refs: usize,
-}
-
-impl CollabOutputs {
-    /// Every buffer a filter pass writes.
-    pub(crate) fn handles(&self) -> Vec<Handle> {
-        vec![self.accum.clone(), self.wsum.clone(), self.group_weight.clone()]
-    }
-}
-
-/// One `collab_fused` pass, with its candidate distances read as `S`.
-#[derive(Clone)]
-pub struct CollabSite<S: Float> {
-    pub client: Client,
-    pub inputs: CollabInputs,
-    pub values: CollabValues,
-    pub shape: CollabShape,
-    pub outputs: CollabOutputs,
-    pub search: PhantomData<S>,
-}
-
-impl<S: Float> VariantSite for CollabSite<S> {
-    type Candidate = CollabVariant;
-    type Outputs = CollabOutputs;
-
-    const PRESCREEN: bool = true;
-    const COPIES: bool = true;
-
-    fn client(&self) -> &Client {
-        &self.client
-    }
-
-    fn key(&self) -> SiteKey {
-        let shape = &self.shape;
-        let builder = collab_key_builder(COLLAB_FUSED, shape)
-            .param("pooled", u8::from(shape.pooled))
-            .param("f16", u8::from(shape.f16_search))
-            .param("grain", u8::from(shape.grain_matching));
-
-        builder.build()
-    }
-
-    /// The exact compile-time shape and the search type, which the bucketed key leaves out.
-    fn compile_identity(&self) -> String {
-        let search = std::any::type_name::<S>();
-        format!("{:?}|{search}", self.shape)
-    }
-
-    fn shape(&self, candidate: CollabVariant) -> LaunchShape {
-        let lanes = candidate.lanes();
-        LaunchShape { x: lanes, y: 1 }
-    }
-
-    fn shared_bytes(&self, candidate: CollabVariant) -> usize {
-        let search_bytes = size_of::<S>();
-        candidate.shared_bytes(self.shape.spatial_radius, self.shape.channels, search_bytes)
-    }
-
-    fn min_plane_size(&self, _candidate: CollabVariant) -> u32 {
-        GROUP_LANES
-    }
-
-    fn output_handles(&self, outputs: &CollabOutputs) -> Vec<Handle> {
-        outputs.handles()
-    }
-
-    fn launch(&self, candidate: CollabVariant, outputs: &CollabOutputs) {
-        let cubes_x = fused_cubes_x(self.shape.width, candidate.groups);
-        let cube_count = CubeCount::new_2d(cubes_x, self.shape.refs_y);
-
-        self.dispatch(candidate, outputs, cube_count);
-    }
-
-    /// A launch with no cubes.
-    ///
-    /// This compiles and caches the kernel without running it, since the dispatch counts no cubes.
-    fn compile_only(&self, candidate: CollabVariant, outputs: &CollabOutputs) {
-        let no_cubes = no_cubes(&self.client);
-        self.dispatch(candidate, outputs, no_cubes);
-    }
-
-    fn real_outputs(&self) -> CollabOutputs {
-        self.outputs.clone()
-    }
-
-    fn scratch_outputs(&self) -> CollabOutputs {
-        scratch_collab_outputs(&self.client, &self.outputs)
-    }
-
-    fn clear_outputs(&self, outputs: &CollabOutputs) {
-        clear_collab_outputs(&self.client, outputs);
-    }
-
-    /// The copy's frame-sized buffers hold one word each, which [VariantSite::compile_only] never
-    /// reads. The small fixed-size tables keep their sizes.
-    fn on_client(&self, client: &Client) -> Option<Self> {
-        let blank_inputs = blank_collab_inputs(client);
-        let blank_outputs = blank_collab_outputs(client);
-
-        Some(Self {
-            client: client.clone(),
-            inputs: blank_inputs,
-            outputs: blank_outputs,
-            ..self.clone()
-        })
-    }
-
-    fn compare(
-        &self,
-        baseline: &CollabOutputs,
-        candidate: &CollabOutputs,
-        fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        compare_collab_outputs(&self.client, baseline, candidate, fidelity)
-    }
-
-    fn baseline(&self) -> CollabVariant {
-        CollabVariant::baseline_for(self.shape.uniform_walk_only)
-    }
-
-    fn legal(&self, candidate: CollabVariant, _limits: &DeviceLimits, legality: &Legality) -> bool {
-        let uniform_only = self.shape.uniform_walk_only || legality.uniform_walk_only;
-        candidate.runs_where(uniform_only)
-    }
-}
-
-impl<S: Float> CollabSite<S> {
-    /// Launches `candidate` over `cube_count` cubes.
-    fn dispatch(&self, candidate: CollabVariant, outputs: &CollabOutputs, cube_count: CubeCount) {
-        let lanes = candidate.lanes();
-        let inputs = &self.inputs;
-        let values = &self.values;
-        let shape = &self.shape;
-        let cube_dim = CubeDim::new_1d(lanes);
-
-        let ring = bind(&inputs.ring, inputs.ring_len);
-        let ring_scalar = bind(&inputs.ring, inputs.ring_len);
-        let search_ring = bind(&inputs.search_ring, inputs.search_len);
-        let mv_field = bind(&inputs.mv_field, inputs.mv_len);
-        let confidence = bind(&inputs.confidence, inputs.conf_len);
-        let neighbour_slots = bind(&inputs.neighbour_slots, inputs.neighbour_slots_len);
-        let noise = bind(&inputs.noise, DERIVED_WORDS as usize);
-        let colour_gains = bind(&inputs.colour_gains, inputs.colour_gains_len);
-        let colour_means = bind(&inputs.colour_means, inputs.colour_means_len);
-        let noise_map = bind(&inputs.noise_map, inputs.noise_map_len);
-        let dct_profile = bind(&inputs.dct_profile, 8);
-        let kaiser = bind(&inputs.kaiser, PATCH_SIZE as usize);
-        let grain_autocov = bind(&inputs.grain_autocov, GRAIN_AUTOCOV_WORDS as usize);
-        let accum = bind(&outputs.accum, outputs.accum_len);
-        let wsum = bind(&outputs.wsum, outputs.wsum_len);
-        let group_weight = bind(&outputs.group_weight, outputs.refs);
-        let colour_on = u32::from(values.colour_on);
-
-        unsafe {
-            collab_fused::launch_unchecked::<S>(
-                &self.client,
-                cube_count,
-                cube_dim,
-                shape.channels as usize,
-                ring,
-                ring_scalar,
-                search_ring,
-                mv_field,
-                confidence,
-                neighbour_slots,
-                noise,
-                colour_gains,
-                colour_means,
-                noise_map,
-                dct_profile,
-                kaiser,
-                grain_autocov,
-                accum,
-                wsum,
-                group_weight,
-                values.centre_slot,
-                values.c_min,
-                values.lambda_ht,
-                values.accum_scale,
-                values.colour_scale,
-                colour_on,
-                shape.f16_search,
-                shape.radius,
-                shape.grid_frames,
-                shape.mv_stride,
-                shape.conf_stride,
-                shape.blk_step,
-                shape.blksize,
-                shape.blocks_x,
-                shape.blocks_y,
-                shape.width,
-                shape.height,
-                shape.channels,
-                shape.spatial_radius,
-                shape.refs_x,
-                values.pool_ratio,
-                shape.pooled,
-                shape.grain_matching,
-                candidate,
-            );
-        }
-    }
-}
-
 /// The key fields every collab site shares, for the site `site`.
 pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> SiteKeyBuilder {
     SiteKey::builder(site, shape.width, shape.height)
@@ -584,91 +332,6 @@ pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> Sit
         .param("blksize", shape.blksize)
         .param("step", shape.blk_step)
         .param("spatial", shape.spatial_radius)
-}
-
-/// Freshly allocated outputs shaped like `outputs`, zeroed on the GPU.
-pub(crate) fn scratch_collab_outputs(client: &Client, outputs: &CollabOutputs) -> CollabOutputs {
-    let accum = client.empty(outputs.accum_len * size_of::<i32>());
-    let wsum = client.empty(outputs.wsum_len * size_of::<i32>());
-    let group_weight = client.empty(outputs.refs * size_of::<f32>());
-    let scratch = CollabOutputs {
-        accum,
-        wsum,
-        group_weight,
-        ..outputs.clone()
-    };
-
-    clear_collab_outputs(client, &scratch);
-    scratch
-}
-
-pub(crate) fn clear_collab_outputs(client: &Client, outputs: &CollabOutputs) {
-    zero_words(client, &outputs.accum, outputs.accum_len);
-    zero_words(client, &outputs.wsum, outputs.wsum_len);
-    zero_words(client, &outputs.group_weight, outputs.refs);
-}
-
-/// Inputs for a copy that only compiles, with one word in each frame-sized buffer.
-///
-/// The small fixed-size tables keep their sizes.
-pub(crate) fn blank_collab_inputs(client: &Client) -> CollabInputs {
-    CollabInputs {
-        ring: zeroed_words(client, 1),
-        ring_len: 1,
-        search_ring: zeroed_words(client, 1),
-        search_len: 1,
-        mv_field: zeroed_words(client, 1),
-        mv_len: 1,
-        confidence: zeroed_words(client, 1),
-        conf_len: 1,
-        neighbour_slots: zeroed_words(client, 1),
-        neighbour_slots_len: 1,
-        noise: zeroed_words(client, DERIVED_WORDS as usize),
-        colour_gains: zeroed_words(client, 1),
-        colour_gains_len: 1,
-        colour_means: zeroed_words(client, 1),
-        colour_means_len: 1,
-        noise_map: zeroed_words(client, 1),
-        noise_map_len: 1,
-        dct_profile: zeroed_words(client, 8),
-        kaiser: zeroed_words(client, PATCH_SIZE as usize),
-        grain_autocov: zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize),
-    }
-}
-
-/// Outputs for a copy that only compiles, one element each.
-pub(crate) fn blank_collab_outputs(client: &Client) -> CollabOutputs {
-    CollabOutputs {
-        accum: zeroed_words(client, 1),
-        wsum: zeroed_words(client, 1),
-        group_weight: zeroed_words(client, 1),
-        accum_len: 1,
-        wsum_len: 1,
-        refs: 1,
-    }
-}
-
-/// Reads both sets of collab outputs back and judges the accumulators and group weights under
-/// `fidelity`.
-pub fn compare_collab_outputs(
-    client: &Client,
-    baseline: &CollabOutputs,
-    candidate: &CollabOutputs,
-    fidelity: Fidelity,
-) -> Result<CompareResult, anyhow::Error> {
-    let expected_accum = read_i32(client, &baseline.accum, baseline.accum_len)?;
-    let actual_accum = read_i32(client, &candidate.accum, candidate.accum_len)?;
-    let expected_wsum = read_i32(client, &baseline.wsum, baseline.wsum_len)?;
-    let actual_wsum = read_i32(client, &candidate.wsum, candidate.wsum_len)?;
-    let expected_weight = read_f32(client, &baseline.group_weight, baseline.refs)?;
-    let actual_weight = read_f32(client, &candidate.group_weight, candidate.refs)?;
-
-    let accum_diff = diff_integers(&expected_accum, &actual_accum);
-    let wsum_diff = diff_integers(&expected_wsum, &actual_wsum);
-    let weight_diff = diff_plane(&expected_weight, &actual_weight);
-    let verdict = fidelity.judge(&[accum_diff, wsum_diff, weight_diff]);
-
-    Ok(verdict)
 }
 
 /// The buffers a rust-gpu collab pass reads.

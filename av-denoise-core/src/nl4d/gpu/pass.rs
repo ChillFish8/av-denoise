@@ -16,13 +16,13 @@ use super::persistence::{
     GpuProjectFrame,
     run_grain_persistence,
 };
+use crate::collab::constants::{CollabVariant, MEMBER_WORDS};
 use crate::collab::geometry::ref_count;
 use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::gpu::filter::CollabFilterLaunch;
 use crate::collab::gpu::fused::CollabFusedLaunch;
 use crate::collab::gpu::search::CollabSearchLaunch;
 use crate::collab::grid_frames;
-use crate::collab::kernels::fused::{CollabVariant, MEMBER_WORDS};
 use crate::gpu::tests::stream::StreamTwin;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::nl4d::grain::consts::{
@@ -484,11 +484,6 @@ impl GpuCollabPass {
         if self.passes_run == 0 {
             self.stream_start = StreamStart::Continuation;
         }
-    }
-
-    /// Count of accumulator regions cleared before scatter so far.
-    pub(crate) fn region_clears(&self) -> u64 {
-        self.region_clears
     }
 
     /// Fills both accumulator rings with `sentinel` to test stream-start zeroing.

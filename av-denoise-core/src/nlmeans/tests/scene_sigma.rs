@@ -124,9 +124,9 @@ fn nlm_outputs(frames: &[Vec<f32>], case: &str) -> Vec<Vec<f32>> {
 }
 
 fn nl4d_outputs(frames: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    let client = make_client();
     let params = Nl4dParams::default();
-    let built = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT);
+    let gpu_client = crate::testing::test_gpu_client();
+    let built = Nl4dDenoiser::new(&gpu_client, params, WIDTH, HEIGHT);
     let mut denoiser = built.expect("construction failed");
 
     denoise_all(&mut denoiser, frames)

@@ -1,4 +1,4 @@
-use crate::collab::kernels::group::{pack_pos_t_host, unpack_pos_host, unpack_t_host};
+use crate::collab::constants::{pack_pos_t_host, unpack_pos_host, unpack_t_host};
 
 /// Positions spanning both halves of the packed word, including the largest value each 13-bit field
 /// holds.

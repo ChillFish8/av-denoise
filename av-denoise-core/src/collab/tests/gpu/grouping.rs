@@ -1,11 +1,9 @@
 use super::behaviour::{FusedSetup, run_fused_setup, unique_unit_frame};
+use crate::collab::constants::{ACCUM_SCALE, CollabVariant, dct_noise_profile, kaiser_window, weight_scale};
 use crate::collab::geometry::ref_count;
 use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::gpu::fused::CollabFusedLaunch;
 use crate::collab::grid_frames;
-use crate::collab::kernels::aggregate::{ACCUM_SCALE, kaiser_window, weight_scale};
-use crate::collab::kernels::fused::CollabVariant;
-use crate::collab::kernels::transforms::dct_noise_profile;
 use crate::collab::tests::helpers::noisy_flat_field;
 use crate::gpu::WORD_BYTES;
 use crate::noise::DerivedValues;

@@ -1,5 +1,5 @@
 use super::search::{SearchCase, run_search_rust_gpu};
-use crate::collab::kernels::fused::CollabVariant;
+use crate::collab::constants::CollabVariant;
 use crate::gpu::parity::assert_bits_eq;
 use crate::testing::test_gpu_client;
 use crate::tune::SiteCandidate;

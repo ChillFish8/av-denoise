@@ -1,4 +1,3 @@
-mod accum;
 mod aggregate;
 mod behaviour;
 mod entries;
@@ -12,7 +11,6 @@ mod plane_ops;
 mod probes;
 mod search;
 mod spectrum;
-mod ties;
 mod walks;
 
 /// Width and height of each collab parity case.

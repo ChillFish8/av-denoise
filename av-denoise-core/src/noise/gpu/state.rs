@@ -583,6 +583,78 @@ impl GpuNoiseState {
             height: self.shape.height,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn read_history_frame(
+        &self,
+        frame: u32,
+    ) -> (crate::noise::reading::ReadingRecord, [f32; RESULTS_PER_SLOT]) {
+        let history = &self.measurement.as_ref().expect("noise is measured").history;
+        let slot = (frame % history.capacity()) as usize;
+
+        let records: Vec<f32> = self.client.read(history.records()).expect("read records");
+        let reading_words = READING_WORDS as usize;
+        let reading_start = slot * reading_words;
+        let reading_end = reading_start + reading_words;
+        let reading = crate::noise::reading::ReadingRecord::from_words(&records[reading_start..reading_end]);
+
+        let results: Vec<f32> = self.client.read(history.results()).expect("read results");
+        let results_start = slot * RESULTS_PER_SLOT;
+        let mut sums = [0.0f32; RESULTS_PER_SLOT];
+        sums.copy_from_slice(&results[results_start..results_start + RESULTS_PER_SLOT]);
+
+        (reading, sums)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_history_bands(&self, frame: u32) -> Vec<f32> {
+        let history = &self.measurement.as_ref().expect("noise is measured").history;
+        let slot = (frame % history.capacity()) as usize;
+        let records: Vec<f32> = self.client.read(history.records()).expect("read records");
+        let start = slot * READING_WORDS as usize + crate::noise::reading::READING_BANDS as usize;
+        let end = start + crate::noise::reading::SPECTRUM_BANDS as usize;
+
+        records[start..end].to_vec()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>) {
+        let measurement = self.measurement.as_ref().expect("noise is measured");
+        let partials_all: Vec<f32> = self.client.read(&measurement.partials).expect("read partials");
+        let partials_stride =
+            noise_partials_slot_stride_bytes(self.shape.width, self.shape.height, self.shape.align) as usize
+                / size_of::<f32>();
+        let partials_start = slot as usize * partials_stride;
+        let partials_len = crate::noise::partials_len(self.shape.width, self.shape.height);
+        let partials = partials_all[partials_start..partials_start + partials_len].to_vec();
+
+        let results_all: Vec<f32> = self.client.read(&measurement.results).expect("read results");
+        let results_start = slot as usize * RESULTS_PER_SLOT;
+        let mut sums = [0.0f32; RESULTS_PER_SLOT];
+        sums.copy_from_slice(&results_all[results_start..results_start + RESULTS_PER_SLOT]);
+
+        let records = match measurement.stats.as_ref() {
+            Some(stats_buf) => {
+                let all: Vec<f32> = self.client.read(stats_buf).expect("read stats");
+                let stride = crate::noise::temporal::temporal_stats_slot_stride_bytes(
+                    self.shape.width,
+                    self.shape.height,
+                    self.shape.channels,
+                    self.shape.align,
+                ) as usize
+                    / size_of::<f32>();
+                let start = slot as usize * stride;
+                let (blocks_x, blocks_y) =
+                    crate::noise::temporal_stats_blocks(self.shape.width, self.shape.height);
+                let blocks = (blocks_x * blocks_y) as usize;
+                let len = blocks * crate::noise::temporal_stats_record_len(self.shape.channels) as usize;
+                all[start..start + len].to_vec()
+            },
+            None => Vec::new(),
+        };
+
+        (partials, sums, records)
+    }
 }
 
 /// The measurement buffers of a state for `shape` built with `settings`.

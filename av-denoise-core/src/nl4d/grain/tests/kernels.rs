@@ -1,11 +1,8 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
-use cubecl::prelude::*;
-
 use super::cases::{
     FRAME_HIST_LEN,
     LEFT_LUMA,
-    MEASURED_SLOTS,
     MeasureOutput,
     MeasureRunner,
     PLAIN,
@@ -32,15 +29,12 @@ use crate::nl4d::grain::consts::{
     GROUPED_AUTOCOV_LEN,
     HIST_LEN,
     PARTIAL_LEN,
-    REDUCE_THREADS,
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
 use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
-use crate::nl4d::kernels::{grain_measure, grain_reduce_partials, grain_save_vectors};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 
-const THREADS: u32 = 16;
 /// A frame with partial cells at the right and bottom, and 16-pixel motion blocks.
 const RAGGED: Shape = Shape {
     width: 100,
@@ -60,59 +54,6 @@ const BOTTOM_LUMA: f32 = 232.0;
 const FLICKER: f32 = 2.0 / 255.0;
 /// The lane of lag `(0, 3)` in a record.
 const LAG_RIGHT_3: usize = 3;
-
-fn make_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
-}
-
-pub(crate) fn save_on_cubecl(case: &SaveCase) -> SavedVectors {
-    let client = make_client();
-    let blocks = case.blocks;
-    let saved_mv_zeros = vec![0i32; case.saved_mv_len()];
-    let saved_conf_zeros = vec![0.0f32; case.saved_conf_len()];
-
-    let mv_bytes = i32::as_bytes(&case.mv);
-    let conf_bytes = f32::as_bytes(&case.conf);
-    let saved_mv_zero_bytes = i32::as_bytes(&saved_mv_zeros);
-    let saved_conf_zero_bytes = f32::as_bytes(&saved_conf_zeros);
-    let mv = client.create_from_slice(mv_bytes);
-    let conf = client.create_from_slice(conf_bytes);
-    let saved_mv = client.create_from_slice(saved_mv_zero_bytes);
-    let saved_conf = client.create_from_slice(saved_conf_zero_bytes);
-
-    let grid = CubeCount::new_1d(1);
-    let dim = CubeDim::new_1d(THREADS);
-
-    unsafe {
-        grain_save_vectors::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            BufferArg::from_raw_parts(mv, case.mv.len()),
-            BufferArg::from_raw_parts(conf, case.conf.len()),
-            BufferArg::from_raw_parts(saved_mv.clone(), case.saved_mv_len()),
-            BufferArg::from_raw_parts(saved_conf.clone(), case.saved_conf_len()),
-            case.neighbour * blocks * 2,
-            case.neighbour * blocks,
-            case.entry,
-            blocks,
-            THREADS,
-        );
-    }
-
-    let saved_mv_bytes = client.read_one(saved_mv).expect("readback");
-    let saved_conf_bytes = client.read_one(saved_conf).expect("readback");
-    let saved_mv = i32::from_bytes(&saved_mv_bytes).to_vec();
-    let saved_conf = f32::from_bytes(&saved_conf_bytes).to_vec();
-
-    SavedVectors { saved_mv, saved_conf }
-}
-
-#[test]
-fn save_vectors_copies_one_neighbour_into_its_entry() {
-    check_save_vectors_copies_one_neighbour_into_its_entry(save_on_cubecl);
-}
 
 pub(crate) fn check_save_vectors_copies_one_neighbour_into_its_entry(run: SaveRunner) {
     let case = SaveCase::counting(37);
@@ -167,85 +108,6 @@ fn frame_bin_totals(hist: &[u32]) -> Vec<u32> {
     bins.iter().map(|bin| bin.iter().sum()).collect()
 }
 
-/// Measures `scene` on CubeCL into the last of [MEASURED_SLOTS] histogram slots.
-pub(crate) fn measure_on_cubecl(scene: &Scene, has_source: bool) -> MeasureOutput {
-    let client = make_client();
-    let shape = scene.shape;
-    let samples = shape.pixels() * scene.channels as usize;
-    let blocks = shape.blocks();
-    let cells = shape.cells();
-    let ring = scene.ring();
-    let saved_mv = scene.saved_mv();
-
-    let placeholder = vec![0.0f32];
-    let held_means = scene.luma_means.as_ref();
-    let luma_means = held_means.unwrap_or(&placeholder);
-    let has_luma_means = held_means.is_some();
-    let edges = bucket_edges();
-    let hist_zeros = vec![0i32; MEASURED_SLOTS * FRAME_HIST_LEN];
-
-    let ring_bytes = f32::as_bytes(&ring);
-    let out_t_bytes = f32::as_bytes(&scene.out_t);
-    let saved_mv_bytes = i32::as_bytes(&saved_mv);
-    let saved_conf_bytes = f32::as_bytes(&scene.source_conf);
-    let edges_bytes = f32::as_bytes(&edges);
-    let means_bytes = f32::as_bytes(luma_means);
-    let hist_zero_bytes = i32::as_bytes(&hist_zeros);
-    let input = client.create_from_slice(ring_bytes);
-    let out_t = client.create_from_slice(out_t_bytes);
-    let saved_mv = client.create_from_slice(saved_mv_bytes);
-    let saved_conf = client.create_from_slice(saved_conf_bytes);
-    let edges_buf = client.create_from_slice(edges_bytes);
-    let means = client.create_from_slice(means_bytes);
-    let hist = client.create_from_slice(hist_zero_bytes);
-    let partials = client.empty(cells.max(1) * PARTIAL_LEN * size_of::<f32>());
-
-    let grid = CubeCount::new_2d(shape.width / 8, shape.height / 8);
-    let dim = CubeDim::new_2d(8, 8);
-    let blocks_x = shape.blocks_x();
-    let blocks_y = shape.blocks_y();
-
-    unsafe {
-        grain_measure::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            scene.channels as usize,
-            BufferArg::from_raw_parts(input, 2 * samples),
-            BufferArg::from_raw_parts(out_t, samples),
-            BufferArg::from_raw_parts(saved_mv, 2 * blocks),
-            BufferArg::from_raw_parts(saved_conf, blocks),
-            BufferArg::from_raw_parts(edges_buf, edges.len()),
-            BufferArg::from_raw_parts(means, luma_means.len()),
-            BufferArg::from_raw_parts(hist.clone(), MEASURED_SLOTS * FRAME_HIST_LEN),
-            BufferArg::from_raw_parts(partials.clone(), cells * PARTIAL_LEN),
-            0u32,
-            1u32,
-            0u32,
-            has_source as u32,
-            has_luma_means as u32,
-            FRAME_HIST_LEN as u32,
-            shape.width,
-            shape.height,
-            scene.channels,
-            blocks_x,
-            blocks_y,
-            shape.step,
-            scene.channel,
-            scene.luma_band,
-            scene.means_blocks_x,
-        );
-    }
-
-    let hist_bytes = client.read_one(hist).expect("readback");
-    let partial_bytes = client.read_one(partials).expect("readback");
-    let hist = i32::from_bytes(&hist_bytes).to_vec();
-    let mut partials = f32::from_bytes(&partial_bytes).to_vec();
-    partials.truncate(cells * PARTIAL_LEN);
-
-    MeasureOutput { hist, partials }
-}
-
 /// The measured frame's histograms and every strength group's record summed from the partials.
 ///
 /// The frame slot before the measured one must stay empty.
@@ -268,12 +130,6 @@ pub(crate) fn summarise(output: MeasureOutput) -> (Vec<u32>, Vec<f64>) {
     }
 
     (hist, autocov)
-}
-
-fn run_measure(scene: &Scene, has_source: bool) -> (Vec<u32>, Vec<f64>) {
-    let output = measure_on_cubecl(scene, has_source);
-
-    summarise(output)
 }
 
 /// The mirror's view of `scene`.
@@ -374,22 +230,12 @@ fn fill_cell_row(scene: &mut Scene, cell_y: u32, value: f32) {
     }
 }
 
-#[test]
-fn measure_matches_the_mirror_on_flat_grain() {
-    check_measure_matches_the_mirror_on_flat_grain(run_measure);
-}
-
 pub(crate) fn check_measure_matches_the_mirror_on_flat_grain(run: MeasureRunner) {
     let scene = flat_scene((0, 0), &[]);
     let hist = assert_matches_mirror(run, &scene);
     let source = source_total(&hist);
 
     assert!(source > 0);
-}
-
-#[test]
-fn frame_hist_matches_the_mirror_on_flat_grain() {
-    check_frame_hist_matches_the_mirror_on_flat_grain(run_measure);
 }
 
 pub(crate) fn check_frame_hist_matches_the_mirror_on_flat_grain(run: MeasureRunner) {
@@ -402,11 +248,6 @@ pub(crate) fn check_frame_hist_matches_the_mirror_on_flat_grain(run: MeasureRunn
     assert!(frame > 0);
 }
 
-#[test]
-fn measure_matches_the_mirror_on_a_ragged_frame() {
-    check_measure_matches_the_mirror_on_a_ragged_frame(run_measure);
-}
-
 pub(crate) fn check_measure_matches_the_mirror_on_a_ragged_frame(run: MeasureRunner) {
     let scene = moving_scene(RAGGED);
     let hist = assert_matches_mirror(run, &scene);
@@ -415,11 +256,6 @@ pub(crate) fn check_measure_matches_the_mirror_on_a_ragged_frame(run: MeasureRun
 
     assert!(source > 0);
     assert!(frame > 0);
-}
-
-#[test]
-fn static_grain_fills_the_frame_hist_in_one_frame() {
-    check_static_grain_fills_the_frame_hist_in_one_frame(run_measure);
 }
 
 pub(crate) fn check_static_grain_fills_the_frame_hist_in_one_frame(run: MeasureRunner) {
@@ -438,11 +274,6 @@ pub(crate) fn check_static_grain_fills_the_frame_hist_in_one_frame(run: MeasureR
         median_bucket.abs_diff(sigma_bucket) <= 1,
         "median {frame_median} vs sigma {SIGMA}"
     );
-}
-
-#[test]
-fn a_one_frame_cell_needs_no_motion_confidence() {
-    check_a_one_frame_cell_needs_no_motion_confidence(run_measure);
 }
 
 pub(crate) fn check_a_one_frame_cell_needs_no_motion_confidence(run: MeasureRunner) {
@@ -496,11 +327,6 @@ fn assert_frame_cells_in_bucket(hist: &[u32], bucket: usize) {
     assert_eq!(in_bucket, frame, "{bins:?}");
 }
 
-#[test]
-fn one_frame_hist_counts_a_constant_cell_in_bucket_0() {
-    check_one_frame_hist_counts_a_constant_cell_in_bucket_0(run_measure);
-}
-
 pub(crate) fn check_one_frame_hist_counts_a_constant_cell_in_bucket_0(run: MeasureRunner) {
     let luma = patterned_scene(|_, _| 0.5);
     let constant = patterned_scene(|_, _| 0.5);
@@ -511,11 +337,6 @@ pub(crate) fn check_one_frame_hist_counts_a_constant_cell_in_bucket_0(run: Measu
 
     assert_frame_cells_in_bucket(&luma_hist, 0);
     assert_frame_cells_in_bucket(&chroma_hist, 0);
-}
-
-#[test]
-fn one_frame_hist_bins_the_high_pass_of_a_checkerboard() {
-    check_one_frame_hist_bins_the_high_pass_of_a_checkerboard(run_measure);
 }
 
 pub(crate) fn check_one_frame_hist_bins_the_high_pass_of_a_checkerboard(run: MeasureRunner) {
@@ -536,11 +357,6 @@ pub(crate) fn check_one_frame_hist_bins_the_high_pass_of_a_checkerboard(run: Mea
     assert_frame_cells_in_bucket(&chroma_hist, bucket);
 }
 
-#[test]
-fn one_frame_hist_bins_a_ramp_by_its_slope() {
-    check_one_frame_hist_bins_a_ramp_by_its_slope(run_measure);
-}
-
 pub(crate) fn check_one_frame_hist_bins_a_ramp_by_its_slope(run: MeasureRunner) {
     let bucket = 40;
     let slope = 2.0 * bucket_middle(bucket);
@@ -549,11 +365,6 @@ pub(crate) fn check_one_frame_hist_bins_a_ramp_by_its_slope(run: MeasureRunner) 
     let hist = assert_matches_mirror(run, &scene);
 
     assert_frame_cells_in_bucket(&hist, bucket);
-}
-
-#[test]
-fn chroma_frame_hist_bins_by_the_luma_means() {
-    check_chroma_frame_hist_bins_by_the_luma_means(run_measure);
 }
 
 pub(crate) fn check_chroma_frame_hist_bins_by_the_luma_means(run: MeasureRunner) {
@@ -574,11 +385,6 @@ pub(crate) fn check_chroma_frame_hist_bins_by_the_luma_means(run: MeasureRunner)
     assert_eq!(elsewhere, 0);
 }
 
-#[test]
-fn chroma_frame_hist_is_empty_without_luma_means() {
-    check_chroma_frame_hist_is_empty_without_luma_means(run_measure);
-}
-
 pub(crate) fn check_chroma_frame_hist_is_empty_without_luma_means(run: MeasureRunner) {
     let held = two_level_chroma_scene(true);
     let missing = two_level_chroma_scene(false);
@@ -593,11 +399,6 @@ pub(crate) fn check_chroma_frame_hist_is_empty_without_luma_means(run: MeasureRu
     assert!(held_frame > 0);
     assert_eq!(missing_hist[..HIST_LEN], held_hist[..HIST_LEN]);
     assert_autocov_close(&missing_autocov, &held_autocov);
-}
-
-#[test]
-fn chroma_frame_hist_matches_the_mirror_on_a_ragged_frame() {
-    check_chroma_frame_hist_matches_the_mirror_on_a_ragged_frame(run_measure);
 }
 
 pub(crate) fn check_chroma_frame_hist_matches_the_mirror_on_a_ragged_frame(run: MeasureRunner) {
@@ -621,11 +422,6 @@ pub(crate) fn check_chroma_frame_hist_matches_the_mirror_on_a_ragged_frame(run: 
     assert!(bins[14] > 0, "{bins:?}");
 }
 
-#[test]
-fn chroma_measure_matches_the_mirror_on_flat_grain() {
-    check_chroma_measure_matches_the_mirror_on_flat_grain(run_measure);
-}
-
 pub(crate) fn check_chroma_measure_matches_the_mirror_on_flat_grain(run: MeasureRunner) {
     let flat = flat_scene((0, 0), &[]);
     let scene = on_channel(flat, 1, false);
@@ -633,11 +429,6 @@ pub(crate) fn check_chroma_measure_matches_the_mirror_on_flat_grain(run: Measure
     let source = source_total(&hist);
 
     assert!(source > 0);
-}
-
-#[test]
-fn chroma_measure_ignores_the_luma_band() {
-    check_chroma_measure_ignores_the_luma_band(run_measure);
 }
 
 pub(crate) fn check_chroma_measure_ignores_the_luma_band(run: MeasureRunner) {
@@ -660,11 +451,6 @@ pub(crate) fn check_chroma_measure_ignores_the_luma_band(run: MeasureRunner) {
     assert!(banded_autocov.iter().all(|&sum| sum == 0.0));
 }
 
-#[test]
-fn luma_measure_reads_channel_zero_of_two() {
-    check_luma_measure_reads_channel_zero_of_two(run_measure);
-}
-
 pub(crate) fn check_luma_measure_reads_channel_zero_of_two(run: MeasureRunner) {
     let single = moving_scene(PLAIN);
     let moving = moving_scene(PLAIN);
@@ -680,11 +466,6 @@ pub(crate) fn check_luma_measure_reads_channel_zero_of_two(run: MeasureRunner) {
     assert_autocov_close(&paired_autocov, &single_autocov);
     assert!(source > 0);
     assert!(frame > 0);
-}
-
-#[test]
-fn flicker_leaves_the_record_unchanged() {
-    check_flicker_leaves_the_record_unchanged(run_measure);
 }
 
 pub(crate) fn check_flicker_leaves_the_record_unchanged(run: MeasureRunner) {
@@ -707,11 +488,6 @@ pub(crate) fn check_flicker_leaves_the_record_unchanged(run: MeasureRunner) {
         "{flicker_ratio} vs {steady_ratio}"
     );
     assert!(flicker_ratio < 0.1, "{flicker_ratio}");
-}
-
-#[test]
-fn followed_motion_measures_the_same_grain_as_a_still_pair() {
-    check_followed_motion_measures_the_same_grain_as_a_still_pair(run_measure);
 }
 
 pub(crate) fn check_followed_motion_measures_the_same_grain_as_a_still_pair(run: MeasureRunner) {
@@ -737,11 +513,6 @@ pub(crate) fn check_followed_motion_measures_the_same_grain_as_a_still_pair(run:
     );
 }
 
-#[test]
-fn a_textured_cell_is_rejected() {
-    check_a_textured_cell_is_rejected(run_measure);
-}
-
 pub(crate) fn check_a_textured_cell_is_rejected(run: MeasureRunner) {
     let plain = flat_scene((0, 0), &[]);
     let textured = flat_scene((0, 0), &[(3, 3)]);
@@ -751,11 +522,6 @@ pub(crate) fn check_a_textured_cell_is_rejected(run: MeasureRunner) {
     let textured_source = source_total(&textured_hist);
 
     assert_eq!(textured_source + 1, plain_source);
-}
-
-#[test]
-fn a_cell_without_grain_is_rejected() {
-    check_a_cell_without_grain_is_rejected(run_measure);
 }
 
 pub(crate) fn check_a_cell_without_grain_is_rejected(run: MeasureRunner) {
@@ -778,11 +544,6 @@ pub(crate) fn check_a_cell_without_grain_is_rejected(run: MeasureRunner) {
     assert_eq!(empty_source + 1, plain_source);
 }
 
-#[test]
-fn a_low_confidence_cell_is_rejected() {
-    check_a_low_confidence_cell_is_rejected(run_measure);
-}
-
 pub(crate) fn check_a_low_confidence_cell_is_rejected(run: MeasureRunner) {
     let mut scene = flat_scene((0, 0), &[]);
     let (before, _) = run(&scene, true);
@@ -795,22 +556,12 @@ pub(crate) fn check_a_low_confidence_cell_is_rejected(run: MeasureRunner) {
     assert_eq!(source_after + 1, source_before);
 }
 
-#[test]
-fn missing_pairs_give_zero_counts() {
-    check_missing_pairs_give_zero_counts(run_measure);
-}
-
 pub(crate) fn check_missing_pairs_give_zero_counts(run: MeasureRunner) {
     let scene = flat_scene((0, 0), &[]);
     let (hist, autocov) = run(&scene, false);
 
     assert!(hist.iter().all(|&count| count == 0));
     assert!(autocov.iter().all(|&sum| sum == 0.0));
-}
-
-#[test]
-fn clipped_blocks_are_rejected() {
-    check_clipped_blocks_are_rejected(run_measure);
 }
 
 pub(crate) fn check_clipped_blocks_are_rejected(run: MeasureRunner) {
@@ -828,11 +579,6 @@ pub(crate) fn check_clipped_blocks_are_rejected(run: MeasureRunner) {
 
     assert_eq!(gpu_hist, host_hist);
     assert_eq!(clipped_source + 2 * interior_per_row, plain_source);
-}
-
-#[test]
-fn ten_bit_and_eight_bit_give_the_same_record() {
-    check_ten_bit_and_eight_bit_give_the_same_record(run_measure);
 }
 
 pub(crate) fn check_ten_bit_and_eight_bit_give_the_same_record(run: MeasureRunner) {
@@ -941,37 +687,6 @@ fn summed_record(autocov: &[f64]) -> Vec<f64> {
     }
 
     summed
-}
-
-pub(crate) fn reduce_on_cubecl(case: &ReduceCase) -> Vec<f32> {
-    let client = make_client();
-    let partials_bytes = f32::as_bytes(&case.partials);
-    let start_bytes = f32::as_bytes(&case.chunk_start);
-    let partials = client.create_from_slice(partials_bytes);
-    let chunk = client.create_from_slice(start_bytes);
-
-    let grid = CubeCount::new_1d(AUTOCOV_LEN as u32);
-    let dim = CubeDim::new_1d(REDUCE_THREADS);
-
-    unsafe {
-        grain_reduce_partials::launch_unchecked(
-            &client,
-            grid,
-            dim,
-            BufferArg::from_raw_parts(partials, case.partials.len()),
-            BufferArg::from_raw_parts(chunk.clone(), case.chunk_start.len()),
-            case.record_offset,
-            case.cells,
-        );
-    }
-
-    let bytes = client.read_one(chunk).expect("readback");
-    f32::from_bytes(&bytes).to_vec()
-}
-
-#[test]
-fn reduce_adds_every_cell_into_its_group() {
-    check_reduce_adds_every_cell_into_its_group(reduce_on_cubecl);
 }
 
 pub(crate) fn check_reduce_adds_every_cell_into_its_group(run: ReduceRunner) {

@@ -86,6 +86,7 @@ impl DeviceTimed for NlmDenoiser {
     }
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 impl NlmDenoiser {
     /// Device time this denoiser has spent.
     pub(crate) fn timing(&mut self) -> EngineTiming {

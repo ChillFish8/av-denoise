@@ -1,5 +1,6 @@
 use super::NlmDenoiser;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
 impl NlmDenoiser {
     /// Whether every ring slot holds a frame, so a pass can run at any centre.
     pub(crate) fn window_ready(&self) -> bool {

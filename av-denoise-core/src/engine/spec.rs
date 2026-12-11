@@ -126,9 +126,8 @@ impl PassSpec {
                     Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
                 Ok(Box::new(engine))
             },
-            PassSpec::Nl4d { options, geometry } => {
-                let engine = Nl4d::with_kernels(client, options, geometry, kernels, motion, guides_only)?;
-                Ok(Box::new(engine))
+            PassSpec::Nl4d { .. } => {
+                unreachable!("CubeCL nl4d was removed; use GpuPlanarEngine")
             },
         }
     }

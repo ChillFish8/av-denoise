@@ -1,12 +1,12 @@
 use super::helpers::{make_client, static_clip_params};
 use crate::bench_api::HostIo;
+use crate::collab::constants::{GROUP_USES_GRID, MEMBER_WORDS};
 use crate::collab::geometry::refs_along;
-use crate::collab::kernels::fused::{GROUP_USES_GRID, MEMBER_WORDS};
 use crate::collab::{MAX_K, PATCH_AREA, PATCH_SIZE, grid_frames};
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, flat_plate, grain};
 use crate::motion::pass::tests::reference::Plane;
 use crate::nl4d::Nl4dDenoiser;
-use crate::tune::{EngineKernels, KernelSelector, PipelineProfile};
+use crate::tune::PipelineProfile;
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 160;
@@ -49,11 +49,11 @@ fn unpack(word: u32) -> (u32, u32, u32) {
 fn last_grouping(frames: &[Plane]) -> Grouping {
     let client = make_client();
     let params = static_clip_params(RADIUS);
-    let engine_kernels = EngineKernels {
+    let engine_kernels = crate::tune::GpuEngineKernels {
         profile: PipelineProfile::SplitSearch,
-        ..EngineKernels::default()
+        ..crate::tune::GpuEngineKernels::default()
     };
-    let kernels = KernelSelector::new(&client, engine_kernels);
+    let kernels = crate::tune::GpuKernelSelector::new(&client, engine_kernels);
     let mut denoiser =
         Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, kernels, false).expect("valid params");
 
@@ -62,7 +62,10 @@ fn last_grouping(frames: &[Plane]) -> Grouping {
         denoiser.denoise().expect("denoise");
     }
 
-    let motion = denoiser.motion_snapshot().expect("a pass ran");
+    let motion = denoiser
+        .motion_snapshot()
+        .expect("motion snapshot")
+        .expect("a pass ran");
     let snapshot = denoiser.group_snapshot_for_test();
     let (words, centre_frame, neighbour_frames) = snapshot.expect("a pass ran with the split search");
     let refs = (words.len() / MEMBER_WORDS as usize) as u32;

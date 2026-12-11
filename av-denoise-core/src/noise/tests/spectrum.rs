@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::collab::kernels::transforms::dct8_basis;
+use crate::collab::constants::dct8_basis;
 use crate::engine::align::StorageAlign;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::{HqParams, NlmDenoiser, NlmParams};

@@ -10,6 +10,7 @@ use crate::nlmeans::params::ChannelMode;
 ///
 /// The handles view the denoiser's own buffers and stay valid until the next push or machinery
 /// step reuses their slots.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) struct RingView {
     /// The whole input ring, indexable by physical frame slot.
     pub input: Handle,
@@ -31,6 +32,7 @@ pub(crate) struct RingView {
     pub conf_stride: u32,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
 impl NlmDenoiser {
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
     ///

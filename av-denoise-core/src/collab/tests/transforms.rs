@@ -1,4 +1,4 @@
-use crate::collab::kernels::transforms::dct8_basis;
+use crate::collab::constants::dct8_basis;
 
 #[test]
 fn dct8_basis_rows_are_orthonormal() {

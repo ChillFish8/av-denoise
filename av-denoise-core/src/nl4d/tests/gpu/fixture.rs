@@ -1,18 +1,11 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use cubecl::prelude::*;
-
-use crate::bench_api::HostIo;
-use crate::collab::kernels::aggregate::{cross_frame_accum_scale, kaiser_window};
-use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::gpu::parity::{cubecl_client, read_cubecl};
+use crate::collab::constants::{cross_frame_accum_scale, dct_noise_profile, kaiser_window};
 use crate::nl4d::gpu::pass::{PassConfig, PassFrameInputs, PushStep};
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser, NlmParams, PrefilterMode};
+use crate::nlmeans::ChannelMode;
 use crate::noise::{
-    DERIVED_WORDS,
     DerivedValues,
     IMMERKAER_LANES,
     READING_SIGMA,
@@ -62,117 +55,6 @@ pub(crate) struct PassFixture {
 }
 
 impl PassFixture {
-    /// Builds a 40-frame fixture with CubeCL motion passes and one CubeCL noise reading.
-    pub(crate) fn build(temporal_radius: u32, channels: u32) -> Self {
-        let client = cubecl_client();
-        let channel_mode = channel_mode_for(channels);
-        let frames = build_stream_frames(FIXTURE_WIDTH, FIXTURE_HEIGHT, channels);
-        let (derived_noise, history_records, history_results) =
-            record_noise_reading(&client, temporal_radius, channel_mode, &frames);
-
-        let nlm_params = motion_front_params(temporal_radius, channel_mode);
-        let mut front = NlmDenoiser::new(&client, nlm_params, FIXTURE_WIDTH, FIXTURE_HEIGHT);
-        let ctx = front.grouping_ctx();
-        let blksize = ctx.blksize;
-        let blk_step = ctx.step;
-        let blocks_x = ctx.blocks_x;
-        let blocks_y = ctx.blocks_y;
-        let total_frames = (1 + 2 * temporal_radius) as usize;
-
-        let mut schedule = Vec::with_capacity(STREAM_FRAMES);
-        let mut mv_stride = 0u32;
-        let mut conf_stride = 0u32;
-        let mut loaded = 0usize;
-        let mut passes_run = 0u32;
-        let mut is_continuation = false;
-
-        for (push, frame) in frames.iter().enumerate() {
-            if push == CUT_FRAME {
-                front.reset_stream_state();
-                loaded = 0;
-                passes_run = 0;
-                is_continuation = false;
-            }
-
-            if push == CONTINUATION_FRAME {
-                front.reset_stream_state();
-                loaded = 0;
-                passes_run = 0;
-                is_continuation = true;
-            }
-
-            front.push_frame(frame);
-            loaded = (loaded + 1).min(total_frames);
-
-            if loaded < total_frames {
-                schedule.push(PushStep {
-                    head_passes: Vec::new(),
-                    middle_pass: None,
-                });
-                continue;
-            }
-
-            let opens_scene = passes_run == 0 && !is_continuation;
-            let mut head_passes = Vec::new();
-            if opens_scene {
-                for centre in 0..temporal_radius {
-                    let view = front
-                        .submit_machinery(centre)
-                        .expect("head machinery succeeds")
-                        .expect("ring is full");
-                    let inputs = record_view(
-                        &client,
-                        &view,
-                        front.slot_frame(view.centre_slot),
-                        &derived_noise,
-                        &history_records,
-                        &history_results,
-                    );
-                    head_passes.push(inputs);
-                    passes_run += 1;
-                }
-            }
-
-            let view = front
-                .submit_machinery(temporal_radius)
-                .expect("middle machinery succeeds")
-                .expect("ring is full");
-            mv_stride = view.mv_stride;
-            conf_stride = view.conf_stride;
-            let middle = record_view(
-                &client,
-                &view,
-                front.slot_frame(view.centre_slot),
-                &derived_noise,
-                &history_records,
-                &history_results,
-            );
-            passes_run += 1;
-
-            schedule.push(PushStep {
-                head_passes,
-                middle_pass: Some(middle),
-            });
-        }
-
-        let config = make_config(
-            temporal_radius,
-            channels,
-            blksize,
-            blk_step,
-            blocks_x,
-            blocks_y,
-            mv_stride,
-            conf_stride,
-        );
-
-        Self {
-            config,
-            frames,
-            schedule: Arc::new(schedule),
-        }
-    }
-
     /// Builds a pure-host fixture without opening CubeCL, for Vulkan validation-layer runs.
     pub(crate) fn synthetic_for_validation(temporal_radius: u32, channels: u32) -> Self {
         let frames = build_stream_frames(FIXTURE_WIDTH, FIXTURE_HEIGHT, channels);
@@ -312,90 +194,6 @@ fn channel_mode_for(channels: u32) -> ChannelMode {
         ChannelMode::Luma
     } else {
         ChannelMode::Chroma
-    }
-}
-
-fn motion_front_params(temporal_radius: u32, channels: ChannelMode) -> NlmParams {
-    let hq = HqParams::with_sigma(FIXTURE_SIGMA);
-
-    NlmParams {
-        temporal_radius,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels,
-        prefilter: PrefilterMode::None,
-        hq: Some(hq),
-    }
-}
-
-/// Runs one CubeCL adaptive noise reading to capture derived noise and history words.
-fn record_noise_reading(
-    client: &Client,
-    temporal_radius: u32,
-    channels: ChannelMode,
-    frames: &[Vec<f32>],
-) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let nlm_params = NlmParams {
-        temporal_radius,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels,
-        prefilter: PrefilterMode::None,
-        hq: Some(HqParams::default()),
-    };
-    let mut front = NlmDenoiser::new(client, nlm_params, FIXTURE_WIDTH, FIXTURE_HEIGHT);
-    let lookahead = lookahead_frames(temporal_radius) as usize;
-    let total_frames = (1 + 2 * temporal_radius) as usize;
-    let needed = (lookahead + total_frames).min(frames.len());
-
-    for frame in frames.iter().take(needed) {
-        front.push_frame(frame);
-    }
-
-    let _ = front.submit_machinery(temporal_radius);
-
-    let derived_handle = front.derived_handle();
-    let mut derived_noise = read_cubecl(client, derived_handle);
-    derived_noise.truncate(DERIVED_WORDS as usize);
-
-    let history = front
-        .reading_history()
-        .expect("adaptive noise reading allocates a reading history");
-    let records_handle = history.records().clone();
-    let results_handle = history.results().clone();
-    let history_records = read_cubecl(client, records_handle);
-    let history_results = read_cubecl(client, results_handle);
-
-    (derived_noise, history_records, history_results)
-}
-
-fn record_view(
-    client: &Client,
-    view: &crate::nlmeans::RingView,
-    centre_frame: u32,
-    derived_noise: &[f32],
-    history_records: &[f32],
-    history_results: &[f32],
-) -> PassFrameInputs {
-    let mv_bytes = client
-        .read_one(view.mv_field.clone())
-        .expect("read CubeCL motion field");
-    let mv_field = i32::from_bytes(&mv_bytes).to_vec();
-    let confidence = read_cubecl(client, view.confidence.clone());
-
-    PassFrameInputs {
-        centre_slot: view.centre_slot,
-        centre_frame,
-        mv_field,
-        confidence,
-        neighbour_slots: view.neighbour_slots.clone(),
-        derived_noise: derived_noise.to_vec(),
-        history_records: history_records.to_vec(),
-        history_results: history_results.to_vec(),
     }
 }
 

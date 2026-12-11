@@ -315,6 +315,7 @@ impl ColourSource {
     }
 
     /// The width and height of the plane the grid covers.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     fn plane_dims(&self) -> (u32, u32) {
         let geometry = self.blocks.geometry;
         match self.grid {
@@ -416,6 +417,7 @@ pub(crate) struct ColourCells {
 impl ColourCells {
     /// Cells for `planes` planes, which are luma with `luma` and chroma otherwise, with a ring of
     /// `capacity` frames.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn new(client: &Client, planes: u32, luma: bool, capacity: u32) -> Self {
         let records = record_count(planes, luma);
         let words = (records * COLOUR_CELL_WORDS) as usize;
@@ -574,6 +576,7 @@ pub(crate) struct ColourFit {
     gains: Handle,
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 impl ColourFit {
     /// The fit of `planes` planes, which are luma with `luma` and chroma otherwise.
     pub(crate) fn new(client: &Client, planes: u32, luma: bool) -> Self {
@@ -740,6 +743,7 @@ pub(crate) struct ColourMeasure {
     fit: ColourFit,
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 impl NoiseState {
     /// Pools each reading's blocks into colour cells from the next reading on, with the block means
     /// `source` holds.
@@ -862,6 +866,7 @@ impl NoiseState {
 }
 
 /// The buffers and scale one collaborative pass reads its colour gains from.
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) struct ColourGainInputs {
     /// One log gain table per channel.
     pub gains: Handle,
@@ -873,6 +878,7 @@ pub(crate) struct ColourGainInputs {
     pub scale: f32,
 }
 
+#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
 impl ColourGainInputs {
     /// Inputs for a pass whose kernel never reads them, every buffer one word of `placeholder`.
     pub(crate) fn unread(placeholder: &Handle) -> Self {

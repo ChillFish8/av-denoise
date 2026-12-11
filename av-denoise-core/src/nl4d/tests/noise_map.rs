@@ -3,7 +3,6 @@ use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::ChannelMode;
-use crate::tune::KernelSelector;
 
 /// A clip's denoised frames and whether the filter reads the scene map.
 struct ClipRun {
@@ -166,7 +165,7 @@ fn a_chroma_denoiser_never_reads_the_scene_map() {
 fn a_guide_denoiser_never_reads_the_scene_map() {
     let client = make_client();
     let params = ramp_params(ChannelMode::Luma, 1.0);
-    let kernels = KernelSelector::baseline(&client);
+    let kernels = crate::tune::GpuKernelSelector::baseline(&client);
     let built = Nl4dDenoiser::with_kernels(&client, params, RAMP_WIDTH, RAMP_HEIGHT, kernels, true);
     let denoiser = built.expect("construction failed");
 

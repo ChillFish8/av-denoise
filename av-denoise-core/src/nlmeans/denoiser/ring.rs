@@ -58,6 +58,7 @@ impl NlmDenoiser {
     ///
     /// Every later write to an input slot is mirrored into it, so it must be called before the
     /// first push.
+    #[cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
     pub(crate) fn enable_search_ring(&mut self) {
         debug_assert_eq!(
             self.frames_loaded, 0,

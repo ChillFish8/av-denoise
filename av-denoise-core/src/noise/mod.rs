@@ -29,6 +29,7 @@ pub(crate) use self::correlation::{spatial_offset_index, spatial_offset_lut_len}
 pub use self::derived::DerivedValues;
 #[cfg(test)]
 pub(crate) use self::derived::SPECTRUM_FACTORS;
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::derived::{
     DERIVED_FLAT_CUT,
     DERIVED_H2_INV_NORM,
@@ -45,6 +46,7 @@ pub(crate) use self::derived::{
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::estimator::SIGMA_FLOOR;
 pub(crate) use self::fold::{FoldSettings, NoiseSettings};
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::grain_autocov::{
     GRAIN_AUTOCOV_WORDS,
     GRAIN_LAGS,

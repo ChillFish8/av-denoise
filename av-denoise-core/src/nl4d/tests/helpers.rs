@@ -1,10 +1,14 @@
-use cubecl::prelude::*;
-
+use crate::engine::SampleFormat;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
+use crate::motion::gpu::producer::GpuPairModelProducer;
+use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
 use crate::motion::neighbour_idx_for_k;
 use crate::nl4d::Nl4dParams;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
+use crate::testing::test_gpu_client;
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
 pub(super) const SPATIAL_RADIUS: u32 = 9;
@@ -90,9 +94,64 @@ pub(super) fn psnr(output: &[f32], reference: &[f32]) -> f64 {
     10.0 * (1.0f64 / mse).log10()
 }
 
-pub(super) fn make_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+pub(super) fn make_client() -> GpuClient {
+    test_gpu_client()
+}
+
+pub(super) fn upload_gpu_planes(client: &GpuClient, interleaved: &[f32], channels: usize) -> Vec<GpuBuffer> {
+    let mut buffers = Vec::with_capacity(channels);
+    for channel in 0..channels {
+        let samples: Vec<f32> = interleaved
+            .iter()
+            .skip(channel)
+            .step_by(channels)
+            .copied()
+            .collect();
+        let buffer = client.upload(&samples).expect("upload plane");
+        buffers.push(buffer);
+    }
+
+    buffers
+}
+
+pub(super) struct GpuModelFitter {
+    client: GpuClient,
+    producer: GpuPairModelProducer,
+    ring: GpuModelRing,
+    next_frame: u32,
+}
+
+impl GpuModelFitter {
+    pub(super) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
+        let depth = 32;
+        let producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, depth)
+            .expect("model producer");
+        let ring = GpuModelRing::from_buffer(producer.models().clone(), depth);
+
+        Self {
+            client: client.clone(),
+            producer,
+            ring,
+            next_frame: 0,
+        }
+    }
+
+    pub(super) fn motion(&self) -> GpuSharedMotion {
+        let (motion, _) = GpuSharedMotion::pair(self.ring.clone(), None);
+        motion
+    }
+
+    pub(super) fn motion_pair(&self, luma_ring: GpuLumaMotionRing) -> (GpuSharedMotion, GpuSharedMotion) {
+        GpuSharedMotion::pair(self.ring.clone(), Some(luma_ring))
+    }
+
+    pub(super) fn fit(&mut self, luma: &[f32]) {
+        let buffer = self.client.upload(luma).expect("upload luma");
+        self.producer
+            .push(&self.client, &buffer, self.next_frame)
+            .expect("model push");
+        self.next_frame += 1;
+    }
 }
 
 /// A ring of `2 * radius + 1` frames with the centre frame at physical slot `radius`.

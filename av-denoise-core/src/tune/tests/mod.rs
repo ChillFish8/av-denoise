@@ -2,7 +2,6 @@ mod accumulate;
 mod budget;
 mod census;
 mod collab;
-pub(crate) mod collab_split;
 mod config;
 mod convergence;
 mod decide;

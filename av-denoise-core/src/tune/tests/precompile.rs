@@ -1,18 +1,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 
-use super::fixtures::{CollabSpec, collab_site};
 use super::probe::{ProbeCandidate, ProbeSite};
-use super::runtime::{test_client, test_legality};
-use crate::nlmeans::ChannelMode;
-use crate::tune::gpu::{bind, profile_launches, sync, zero_words};
+use super::runtime::test_client;
+use crate::tune::gpu::{bind, sync, zero_words};
 use crate::tune::precompile::{CompileLimits, SLOW_LOAD, fits_in_one_batch, precompile};
-use crate::tune::sites::{CollabOutputs, CollabSite, CollabVariant};
 use crate::tune::{
     CompareResult,
     DeviceLimits,
@@ -24,7 +21,6 @@ use crate::tune::{
     SiteCandidate,
     SiteKey,
     VariantSite,
-    legal_candidates,
 };
 
 /// A compile allowance no test runs out of.
@@ -513,42 +509,4 @@ pub(super) fn uncached_client() -> Client {
     );
 
     test_client()
-}
-
-/// The wall time of `candidate`'s first timed launch, compile included.
-pub(super) fn first_timed_launch(
-    site: &CollabSite<f32>,
-    candidate: CollabVariant,
-    outputs: &CollabOutputs,
-) -> Duration {
-    let started = Instant::now();
-    profile_launches(site, candidate, outputs, 1).expect("the launch is timed");
-
-    started.elapsed()
-}
-
-#[test]
-fn a_precompiled_candidate_compiles_nothing_at_its_first_timed_launch() {
-    let client = uncached_client();
-    let spec = CollabSpec::new(64, 48, ChannelMode::Luma, 1);
-    let site = collab_site(&client, &spec);
-    let limits = DeviceLimits::from_client(&client);
-    let legality = test_legality(&client);
-    let allowed = legal_candidates(&site, &limits, &legality).expect("the baseline fits");
-    let outputs = site.scratch_outputs();
-    let warmed = 1;
-    let cold = 2;
-
-    assert!(allowed.len() >= 3, "{} candidates", allowed.len());
-
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, &allowed, &[0, warmed], &outputs, &limits, &[]);
-    let warmed_first = first_timed_launch(&site, allowed[warmed], &outputs);
-    let cold_first = first_timed_launch(&site, allowed[cold], &outputs);
-
-    assert_eq!(precompiled.kept, vec![0, warmed]);
-    assert!(
-        warmed_first * 4 < cold_first,
-        "pre-compiled first launch {warmed_first:?}, cold first launch {cold_first:?}"
-    );
 }

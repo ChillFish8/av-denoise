@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use half::f16;
 
 use super::kernels::BLOCK_1D;
-use crate::collab::kernels::transforms::dct8_basis;
+use crate::collab::constants::dct8_basis;
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
 use crate::gpu::shader_index::{
     DCT8_PROBE,

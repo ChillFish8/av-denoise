@@ -21,10 +21,8 @@ use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
-use crate::nl4d::params::Nl4dParams;
-use crate::nl4d::snapshot::MotionSnapshot;
+use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 use crate::nlmeans::denoiser::BufferSize;
 use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuRingView, gpu_front_buffer_sizes};
 use crate::nlmeans::gpu::zero::zero_words;
@@ -35,6 +33,13 @@ use crate::noise::gpu::colour_blocks::GpuColourSource;
 use crate::noise::scene::gpu_state::GpuSceneReading;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
 use crate::tune::{GpuKernelSelector, PipelineProfile, check_plane_size};
+
+/// A finished accumulator region and the ring slot of the frame after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompletedRegion {
+    pub slot: u32,
+    pub next: Option<u32>,
+}
 
 /// Which accumulator regions a pass zeroes before scattering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -817,6 +822,56 @@ impl GpuNl4dDenoiser {
         self.zeroed_regions[region_slot as usize] = true;
 
         Ok((self.outputs[slot].clone(), slot))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn front_for_test(&self) -> &GpuNlmDenoiser {
+        &self.front
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_f32_search_for_test(&mut self) {
+        self.f16_search = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn region_clears_for_test(&self) -> u64 {
+        self.region_clears
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_scene_map(&self) -> bool {
+        matches!(self.luma_map, GpuLumaNoiseMap::Scene)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fallback_noise_map_for_test(&self) -> Vec<f32> {
+        match &self.luma_map {
+            GpuLumaNoiseMap::Empty(buffer) => self.front.gpu_client().read(buffer).expect("read noise map"),
+            GpuLumaNoiseMap::Scene => panic!("denoiser reads scene map, not fallback"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn group_snapshot_for_test(&self) -> Option<(Vec<u32>, u32, Vec<u32>)> {
+        let members = self.members.as_ref()?;
+        let fields = self.last_fields.as_ref()?;
+        let client = self.front.gpu_client();
+        let words: Vec<u32> = client.read(members).expect("read members");
+        let centre_frame = self.front.slot_frame(fields.centre_slot);
+        let radius = self.temporal_radius as i32;
+        let mut neighbour_frames = Vec::with_capacity(fields.neighbours as usize);
+        for index in 0..fields.neighbours as i32 {
+            let offset = if index < radius {
+                index - radius
+            } else {
+                index - radius + 1
+            };
+            let frame = (centre_frame as i32 + offset).max(0) as u32;
+            neighbour_frames.push(frame);
+        }
+
+        Some((words, centre_frame, neighbour_frames))
     }
 }
 

@@ -16,7 +16,6 @@ pub use self::colour::{
     noise_colour_means,
     noise_colour_window,
 };
-pub(crate) use self::colour_fit::colour_gain_pair;
 #[cfg(test)]
 pub(crate) use self::colour_fit::colour_table_value;
 pub use self::colour_fit::{

@@ -360,6 +360,7 @@ impl NoiseState {
     }
 
     /// Reads back the band words the history holds for stream frame `frame`.
+    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
     pub(crate) fn read_history_bands(&self, frame: u32) -> Vec<f32> {
         let history = &self.measurement().history;
         let slot = (frame % history.capacity()) as usize;

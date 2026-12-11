@@ -213,38 +213,6 @@ struct CellCounts {
     frame: Option<CountedFrame>,
 }
 
-/// The position of one cell in the cell grid.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct CellAt {
-    /// The cell's column.
-    pub(super) cell_x: u32,
-    /// The cell's row.
-    pub(super) cell_y: u32,
-}
-
-/// One counted std and the histogram row it falls in.
-struct CountedStd {
-    /// The first slot of the cell's brightness bin, as an index into the frame's two histograms.
-    row: usize,
-    /// The counted std.
-    std: f32,
-    /// Whether the std is the source grain's rather than the one-frame grain's.
-    is_source: bool,
-}
-
-/// A counted cell's std within a near-tie of a bucket edge, so either neighbouring slot may count it.
-pub(super) struct NearEdge {
-    /// The cell the std belongs to.
-    pub(super) cell: CellAt,
-    /// The slot below the edge, as an index into the frame's two histograms.
-    pub(super) lower: usize,
-    /// The slot above the edge.
-    pub(super) upper: usize,
-    /// Whether the edge is in the source histogram and splits two strength groups, so the cell's
-    /// partial may land in either group.
-    pub(super) group_boundary: bool,
-}
-
 /// Runs the measure kernel's gates and stds on one cell.
 fn cell_counts(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> CellCounts {
     let cells_x = frame.width / CELL;
@@ -334,65 +302,6 @@ pub(super) fn mirror_measure(frame: &MirrorFrame, edges: &[f32]) -> MirrorRecord
     }
 
     MirrorRecord { hist, autocov }
-}
-
-/// The counted cells whose std sits within `relative` of a bucket edge, one entry per edge.
-pub(super) fn mirror_near_edges(frame: &MirrorFrame, edges: &[f32], relative: f32) -> Vec<NearEdge> {
-    let cells_x = frame.width / CELL;
-    let cells_y = frame.height / CELL;
-    let mut near_edges = Vec::new();
-
-    for cell_y in 0..cells_y {
-        for cell_x in 0..cells_x {
-            let counts = cell_counts(frame, cell_x, cell_y);
-            let source = counts.source.map(|source| CountedStd {
-                row: source.bin * STD_BUCKETS,
-                std: source.stats.std,
-                is_source: true,
-            });
-            let one_frame = counts.frame.map(|one_frame| CountedStd {
-                row: HIST_LEN + one_frame.bin * STD_BUCKETS,
-                std: one_frame.std,
-                is_source: false,
-            });
-
-            for counted in source.into_iter().chain(one_frame) {
-                for (bucket, &edge) in edges.iter().enumerate().take(STD_BUCKETS).skip(1) {
-                    let gap = (counted.std - edge).abs();
-                    if gap > relative * edge {
-                        continue;
-                    }
-
-                    let splits_groups = bucket.is_multiple_of(BUCKETS_PER_GROUP);
-                    near_edges.push(NearEdge {
-                        cell: CellAt { cell_x, cell_y },
-                        lower: counted.row + bucket - 1,
-                        upper: counted.row + bucket,
-                        group_boundary: counted.is_source & splits_groups,
-                    });
-                }
-            }
-        }
-    }
-
-    near_edges
-}
-
-/// The cells the mirror counts in either of the frame's histograms.
-pub(super) fn mirror_counted_cells(frame: &MirrorFrame) -> usize {
-    let cells_x = frame.width / CELL;
-    let cells_y = frame.height / CELL;
-    let mut counted = 0;
-
-    for cell_y in 0..cells_y {
-        for cell_x in 0..cells_x {
-            let counts = cell_counts(frame, cell_x, cell_y);
-            let is_counted = counts.source.is_some() | counts.frame.is_some();
-            counted += usize::from(is_counted);
-        }
-    }
-
-    counted
 }
 
 /// A luma stream with no motion, each frame with its denoised output.

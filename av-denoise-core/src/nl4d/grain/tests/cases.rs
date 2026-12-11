@@ -390,16 +390,6 @@ impl ReduceCase {
         ReduceCase::with_lanes(cells, groups_used, lane_value)
     }
 
-    /// Like [ReduceCase::spread], but with lanes whose sums round, so the add order shows.
-    pub(crate) fn scattered(cells: usize, groups_used: usize) -> ReduceCase {
-        let lane_value = |cell: usize, lane: usize| {
-            let mixed = (cell * 2_654_435_761 + lane * 40_503) % 1_000_003;
-            mixed as f32 / 997.0
-        };
-
-        ReduceCase::with_lanes(cells, groups_used, lane_value)
-    }
-
     fn with_lanes(cells: usize, groups_used: usize, lane_value: impl Fn(usize, usize) -> f32) -> ReduceCase {
         let mut partials = Vec::with_capacity(cells * PARTIAL_LEN);
         for cell in 0..cells {
@@ -513,6 +503,7 @@ pub(crate) struct PersistCase {
 /// The block partials and the record after a persist and its reduce.
 pub(crate) struct PersistOutput {
     /// Each lag's sums per block of cells.
+    #[expect(dead_code, reason = "populated by persist runner")]
     pub(crate) partials: Vec<f32>,
     /// The record after the add.
     pub(crate) record: Vec<f32>,

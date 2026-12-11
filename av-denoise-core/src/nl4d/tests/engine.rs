@@ -1,24 +1,16 @@
 use std::ops::RangeInclusive;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::helpers::noisy_frames;
+use super::helpers::{make_client, noisy_frames, upload_gpu_planes};
 use crate::bench_api::HostIo;
-use crate::engine::{CubePassEngine, CubePlane, EdgePadding, PassGeometry, SampleFormat};
+use crate::engine::gpu_io::{GpuIngestTarget, ingest};
+use crate::engine::{EdgePadding, PassGeometry, SampleFormat};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::tests::helpers::{
-    centre,
-    make_client,
-    normalise_with_ingest,
-    read_interleaved,
-    uncentre,
-    upload_planes,
-};
+use crate::nlmeans::tests::helpers::{centre, uncentre};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -44,62 +36,69 @@ fn options(radius: u32, grain_data: bool) -> Nl4dOptions {
     }
 }
 
-fn build_engine(client: &Client, radius: u32, channels: ChannelMode) -> Nl4d {
+fn build_engine(client: &GpuClient, radius: u32, channels: ChannelMode) -> Nl4d {
     let options = options(radius, false);
     let geometry = geometry(channels);
 
     Nl4d::new(client, options, geometry).expect("build")
 }
 
-fn emit(engine: &mut Nl4d, client: &Client, channel_count: usize) -> Vec<f32> {
-    let pixels = (WIDTH * HEIGHT) as usize;
-    let outputs: Vec<Handle> = (0..channel_count).map(|_| client.empty(pixels * 4)).collect();
-    let planes: Vec<_> = outputs
+fn read_gpu_interleaved(client: &GpuClient, buffers: &[GpuBuffer]) -> Vec<f32> {
+    let channels = buffers.len();
+    let planes: Vec<Vec<f32>> = buffers
         .iter()
-        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
+        .map(|buffer| client.read(buffer).expect("read plane"))
+        .collect();
+    let pixels = planes[0].len();
+    let mut interleaved = Vec::with_capacity(pixels * channels);
+
+    for pixel in 0..pixels {
+        for plane in &planes {
+            interleaved.push(plane[pixel]);
+        }
+    }
+
+    interleaved
+}
+
+fn emit(engine: &mut Nl4d, client: &GpuClient, channel_count: usize) -> Vec<f32> {
+    let pixels = u64::from(WIDTH) * u64::from(HEIGHT);
+    let outputs: Vec<GpuBuffer> = (0..channel_count)
+        .map(|_| client.alloc(pixels * WORD_BYTES).expect("alloc"))
         .collect();
 
-    engine.emit_into(&planes).expect("emit");
+    engine.emit_into(&outputs).expect("emit");
 
-    let mut output = read_interleaved(client, &outputs);
+    let mut output = read_gpu_interleaved(client, &outputs);
     uncentre(&mut output, channel_count);
 
     output
 }
 
 /// Centres and pushes one frame, returning how many frames the engine reports ready.
-fn push_frame(engine: &mut Nl4d, client: &Client, frame: &[f32], channel_count: usize) -> usize {
+fn push_frame(engine: &mut Nl4d, client: &GpuClient, frame: &[f32], channel_count: usize) -> usize {
     let centred = centre(frame, channel_count);
-    let handles = upload_planes(client, &centred, channel_count);
-    let planes: Vec<_> = handles
-        .iter()
-        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
-        .collect();
+    let buffers = upload_gpu_planes(client, &centred, channel_count);
 
-    engine.push(&planes).expect("push")
+    engine.push(&buffers).expect("push")
 }
 
-fn push_context_frame(engine: &mut Nl4d, client: &Client, frame: &[f32], channel_count: usize) {
+fn push_context_frame(engine: &mut Nl4d, client: &GpuClient, frame: &[f32], channel_count: usize) {
     let centred = centre(frame, channel_count);
-    let handles = upload_planes(client, &centred, channel_count);
-    let planes: Vec<_> = handles
-        .iter()
-        .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
-        .collect();
+    let buffers = upload_gpu_planes(client, &centred, channel_count);
 
-    engine.push_context(&planes).expect("push_context");
+    engine.push_context(&buffers).expect("push_context");
 }
 
-fn try_push_context(engine: &mut Nl4d, client: &Client, frame: &[f32]) -> Result<(), Error> {
-    let handles = upload_planes(client, frame, 1);
-    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
+fn try_push_context(engine: &mut Nl4d, client: &GpuClient, frame: &[f32]) -> Result<(), Error> {
+    let buffers = upload_gpu_planes(client, frame, 1);
 
-    engine.push_context(&planes)
+    engine.push_context(&buffers)
 }
 
 fn push_and_emit(
     engine: &mut Nl4d,
-    client: &Client,
+    client: &GpuClient,
     frame: &[f32],
     channel_count: usize,
     outputs: &mut Vec<Vec<f32>>,
@@ -111,7 +110,7 @@ fn push_and_emit(
     }
 }
 
-fn finish_and_emit(engine: &mut Nl4d, client: &Client, channel_count: usize, outputs: &mut Vec<Vec<f32>>) {
+fn finish_and_emit(engine: &mut Nl4d, client: &GpuClient, channel_count: usize, outputs: &mut Vec<Vec<f32>>) {
     let tail = engine.finish().expect("finish");
     for _ in 0..tail {
         let output = emit(engine, client, channel_count);
@@ -120,7 +119,7 @@ fn finish_and_emit(engine: &mut Nl4d, client: &Client, channel_count: usize, out
 }
 
 /// Pushes every frame through `engine`, then the tail, returning each emitted frame.
-fn drive(engine: &mut Nl4d, client: &Client, frames: &[Vec<f32>], channel_count: usize) -> Vec<Vec<f32>> {
+fn drive(engine: &mut Nl4d, client: &GpuClient, frames: &[Vec<f32>], channel_count: usize) -> Vec<Vec<f32>> {
     let mut outputs = Vec::new();
 
     for frame in frames {
@@ -133,13 +132,13 @@ fn drive(engine: &mut Nl4d, client: &Client, frames: &[Vec<f32>], channel_count:
 }
 
 /// Pushes each input, then the tail, emitting every frame as `u8` planes.
-fn drive_u8(engine: &mut Nl4d, client: &Client, inputs: &[Handle]) -> Vec<Vec<u8>> {
+fn drive_u8(engine: &mut Nl4d, client: &GpuClient, inputs: &[GpuBuffer]) -> Vec<Vec<u8>> {
     let pixels = (WIDTH * HEIGHT) as usize;
     let mut outputs = Vec::new();
 
     for input in inputs {
-        let planes = [CubePlane::new(input, WIDTH, HEIGHT)];
-        let ready = engine.push(&planes).expect("push");
+        let planes = std::slice::from_ref(input);
+        let ready = engine.push(planes).expect("push");
         emit_u8(engine, client, ready, pixels, &mut outputs);
     }
 
@@ -152,18 +151,17 @@ fn drive_u8(engine: &mut Nl4d, client: &Client, inputs: &[Handle]) -> Vec<Vec<u8
 /// Emits `frame_count` frames as `u8` planes into `outputs`.
 fn emit_u8(
     engine: &mut Nl4d,
-    client: &Client,
+    client: &GpuClient,
     frame_count: usize,
     pixels: usize,
     outputs: &mut Vec<Vec<u8>>,
 ) {
     for _ in 0..frame_count {
-        let output = client.empty(pixels);
-        let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
-        engine.emit_into(&planes).expect("emit");
+        let output = client.alloc(pixels as u64).expect("alloc u8");
+        engine.emit_into(std::slice::from_ref(&output)).expect("emit");
 
-        let bytes = client.read_one(output).expect("read");
-        outputs.push(bytes.to_vec());
+        let bytes: Vec<u8> = client.read(&output).expect("read");
+        outputs.push(bytes);
     }
 }
 
@@ -191,9 +189,7 @@ fn run_engine(options: Nl4dOptions, channels: ChannelMode, frames: &[Vec<f32>], 
 
     finish_and_emit(&mut engine, &client, channel_count, &mut outputs);
 
-    // Drained through the trait object, the way the host layer reaches it.
-    let dyn_engine: &mut dyn CubePassEngine = &mut engine;
-    let grain = dyn_engine.drain_grain_chunks().expect("grain");
+    let grain = engine.drain_grain_chunks().expect("grain");
 
     Run {
         frames: outputs,
@@ -388,7 +384,7 @@ fn push_context_is_allowed_again_after_the_tail_is_emitted() {
 }
 
 /// Pushes frames until one is ready, leaving it unemitted, and returns the ready count and frames pushed.
-fn engine_with_a_ready_frame(client: &Client, frames: &[Vec<f32>]) -> (Nl4d, usize, usize) {
+fn engine_with_a_ready_frame(client: &GpuClient, frames: &[Vec<f32>]) -> (Nl4d, usize, usize) {
     let mut engine = build_engine(client, 1, ChannelMode::Luma);
     let mut pushed = 0;
 
@@ -408,9 +404,8 @@ fn push_before_emitting_returns_outputs_pending_and_keeps_the_frame() {
     let client = make_client();
     let (mut engine, _ready, pushed) = engine_with_a_ready_frame(&client, &frames);
 
-    let handles = upload_planes(&client, &frames[pushed], 1);
-    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
-    let refused = engine.push(&planes);
+    let buffers = upload_gpu_planes(&client, &frames[pushed], 1);
+    let refused = engine.push(&buffers);
     assert!(matches!(refused, Err(Error::OutputsPending)));
 
     let output = emit(&mut engine, &client, 1);
@@ -429,7 +424,7 @@ fn finish_while_a_frame_is_ready_returns_outputs_pending() {
     assert!(matches!(finished, Err(Error::OutputsPending)));
 }
 
-fn engine_owing_a_tail(client: &Client) -> (Nl4d, usize) {
+fn engine_owing_a_tail(client: &GpuClient) -> (Nl4d, usize) {
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 6);
     let mut engine = build_engine(client, 1, ChannelMode::Luma);
     let mut outputs = Vec::new();
@@ -449,10 +444,9 @@ fn push_while_a_tail_is_owed_returns_outputs_pending() {
     let client = make_client();
     let (mut engine, _tail) = engine_owing_a_tail(&client);
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 1);
-    let handles = upload_planes(&client, &frames[0], 1);
-    let planes = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
+    let buffers = upload_gpu_planes(&client, &frames[0], 1);
 
-    let pushed = engine.push(&planes);
+    let pushed = engine.push(&buffers);
     assert!(matches!(pushed, Err(Error::OutputsPending)));
 }
 
@@ -474,9 +468,10 @@ fn emit_after_the_last_tail_frame_returns_nothing_to_emit() {
         emit(&mut engine, &client, 1);
     }
 
-    let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
-    let emitted = engine.emit_into(&planes);
+    let output = client
+        .alloc(u64::from(WIDTH) * u64::from(HEIGHT) * WORD_BYTES)
+        .expect("alloc");
+    let emitted = engine.emit_into(std::slice::from_ref(&output));
     assert!(matches!(emitted, Err(Error::NothingToEmit)));
 }
 
@@ -485,10 +480,11 @@ fn misuse_errors_do_not_poison() {
     let frames = noisy_frames(WIDTH, HEIGHT, 1, READY_FRAMES);
     let client = make_client();
     let mut engine = build_engine(&client, 1, ChannelMode::Luma);
-    let output = client.empty((WIDTH * HEIGHT * 4) as usize);
-    let planes = [CubePlane::new(&output, WIDTH, HEIGHT)];
+    let output = client
+        .alloc(u64::from(WIDTH) * u64::from(HEIGHT) * WORD_BYTES)
+        .expect("alloc");
 
-    let nothing = engine.emit_into(&planes);
+    let nothing = engine.emit_into(std::slice::from_ref(&output));
     assert!(matches!(nothing, Err(Error::NothingToEmit)));
 
     let wrong_count = engine.push(&[]);
@@ -540,13 +536,12 @@ fn a_gpu_failure_poisons_until_reset() {
     assert!(matches!(failure, Err(Error::Gpu(_))));
 
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 1);
-    let handles = upload_planes(&client, &frames[0], 1);
-    let input = [CubePlane::new(&handles[0], WIDTH, HEIGHT)];
-    let pushed = engine.push(&input);
+    let buffers = upload_gpu_planes(&client, &frames[0], 1);
+    let pushed = engine.push(&buffers);
     assert!(matches!(pushed, Err(Error::NeedsReset)));
 
     engine.reset();
-    let pushed_after_reset = engine.push(&input);
+    let pushed_after_reset = engine.push(&buffers);
     assert!(pushed_after_reset.is_ok());
 }
 
@@ -578,16 +573,32 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
                 .collect()
         })
         .collect();
-    let u8_inputs: Vec<Handle> = codes
+    let u8_inputs: Vec<GpuBuffer> = codes
         .iter()
-        .map(|frame| client.create_from_slice(frame))
+        .map(|frame| client.upload(frame).expect("upload u8"))
         .collect();
-    let f32_inputs: Vec<Handle> = codes
+    let placeholder = client.upload(&[0u32]).expect("placeholder");
+    let pixels = WIDTH * HEIGHT;
+    let f32_inputs: Vec<GpuBuffer> = u8_inputs
         .iter()
-        .map(|frame| {
-            let normalised = normalise_with_ingest(&client, frame, WIDTH, HEIGHT);
-            let bytes = f32::as_bytes(&normalised);
-            client.create_from_slice(bytes)
+        .map(|u8_buf| {
+            let out = client.alloc(u64::from(pixels) * WORD_BYTES).expect("alloc f32");
+            let target = GpuIngestTarget {
+                ring: &out,
+                offset: 0,
+                pixels,
+                channels: 1,
+                bias: 0.0,
+            };
+            ingest(
+                &client,
+                std::slice::from_ref(u8_buf),
+                SampleFormat::U8,
+                &placeholder,
+                target,
+            )
+            .expect("ingest");
+            out
         })
         .collect();
 
@@ -617,18 +628,14 @@ fn u8_input_matches_f32_input_from_the_ingest_kernel() {
 /// Pushes each frame of planes, then the tail, emitting every frame as interleaved f32 samples.
 fn drive_planes(
     engine: &mut Nl4d,
-    client: &Client,
-    inputs: &[Vec<Handle>],
+    client: &GpuClient,
+    inputs: &[Vec<GpuBuffer>],
     format: SampleFormat,
 ) -> Vec<Vec<f32>> {
     let mut outputs = Vec::new();
 
-    for handles in inputs {
-        let planes: Vec<_> = handles
-            .iter()
-            .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
-            .collect();
-        let ready = engine.push(&planes).expect("push");
+    for buffers in inputs {
+        let ready = engine.push(buffers).expect("push");
         emit_planes(engine, client, ready, format, &mut outputs);
     }
 
@@ -641,30 +648,28 @@ fn drive_planes(
 /// Emits `frame_count` two-channel frames into `outputs`, widening `u8` codes to f32 code values.
 fn emit_planes(
     engine: &mut Nl4d,
-    client: &Client,
+    client: &GpuClient,
     frame_count: usize,
     format: SampleFormat,
     outputs: &mut Vec<Vec<f32>>,
 ) {
     let pixels = (WIDTH * HEIGHT) as usize;
-    let plane_bytes = format.plane_bytes(pixels as u64) as usize;
+    let plane_bytes = format.plane_bytes(pixels as u64);
 
     for _ in 0..frame_count {
-        let handles: Vec<Handle> = (0..2).map(|_| client.empty(plane_bytes)).collect();
-        let planes: Vec<_> = handles
-            .iter()
-            .map(|handle| CubePlane::new(handle, WIDTH, HEIGHT))
+        let buffers: Vec<GpuBuffer> = (0..2)
+            .map(|_| client.alloc(plane_bytes).expect("alloc"))
             .collect();
-        engine.emit_into(&planes).expect("emit");
+        engine.emit_into(&buffers).expect("emit");
 
-        let channels: Vec<Vec<f32>> = handles
+        let channels: Vec<Vec<f32>> = buffers
             .into_iter()
-            .map(|handle| {
-                let bytes = client.read_one(handle).expect("read plane");
-                match format {
-                    SampleFormat::F32 => f32::from_bytes(&bytes).to_vec(),
-                    _ => bytes[..pixels].iter().map(|&code| code as f32).collect(),
-                }
+            .map(|buffer| match format {
+                SampleFormat::F32 => client.read(&buffer).expect("read f32"),
+                _ => {
+                    let bytes: Vec<u8> = client.read(&buffer).expect("read u8");
+                    bytes[..pixels].iter().map(|&code| code as f32).collect()
+                },
             })
             .collect();
 
@@ -696,12 +701,11 @@ fn f32_chroma_matches_u8_chroma_after_centring() {
                 .collect();
             let centred: Vec<f32> = codes.iter().map(|&code| code as f32 / 255.0 - bias).collect();
 
-            let u8_handle = client.create_from_slice(&codes);
-            u8_planes.push(u8_handle);
+            let u8_buf = client.upload(&codes).expect("upload u8");
+            u8_planes.push(u8_buf);
 
-            let centred_bytes = f32::as_bytes(&centred);
-            let f32_handle = client.create_from_slice(centred_bytes);
-            f32_planes.push(f32_handle);
+            let f32_buf = client.upload(&centred).expect("upload f32");
+            f32_planes.push(f32_buf);
         }
 
         u8_inputs.push(u8_planes);
@@ -779,7 +783,7 @@ fn window_span_doubles_the_radius_with_a_pinned_sigma() {
 /// Pushes `frames` through `engine` and returns the derived luma sigma after each push in `sampled`.
 fn push_and_sample(
     engine: &mut Nl4d,
-    client: &Client,
+    client: &GpuClient,
     frames: &[(usize, &Vec<f32>)],
     sampled: &RangeInclusive<usize>,
     outputs: &mut Vec<Vec<f32>>,
