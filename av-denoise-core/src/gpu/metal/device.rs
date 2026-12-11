@@ -7,8 +7,7 @@ use wgpu_hal::metal::Api;
 use wgpu_hal::{Adapter as _, ExposedAdapter, Instance as _, InstanceDescriptor};
 use wgpu_types::{DeviceType, Features, InstanceFlags, MemoryHints};
 
-use crate::bench_api::Device;
-use crate::gpu::{DeviceProperties, GpuError};
+use crate::gpu::{Device, DeviceProperties, EnumeratedDevice, GpuError};
 
 /// The optional features the backend turns on when the device has them.
 const WANTED_FEATURES: [Features; 2] = [Features::SHADER_F16, Features::TIMESTAMP_QUERY];
@@ -30,21 +29,44 @@ pub(super) struct MetalDevice {
 }
 
 impl MetalDevice {
+    /// Lists the Metal GPUs, discrete first and integrated after.
+    pub fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
+        let instance = create_instance()?;
+        // SAFETY: the instance is live and no surface is passed.
+        let adapters = unsafe { instance.enumerate_adapters(None) };
+        let (discrete, integrated): (Vec<_>, Vec<_>) = adapters
+            .into_iter()
+            .partition(|adapter| adapter.info.device_type == DeviceType::DiscreteGpu);
+
+        let mut devices = Vec::with_capacity(discrete.len() + integrated.len());
+        for (index, adapter) in discrete.into_iter().enumerate() {
+            devices.push(EnumeratedDevice {
+                selector: Device::Discrete { index },
+                name: adapter.info.name,
+                vendor_id: adapter.info.vendor,
+                device_id: adapter.info.device,
+                is_discrete: true,
+            });
+        }
+
+        for (index, adapter) in integrated.into_iter().enumerate() {
+            devices.push(EnumeratedDevice {
+                selector: Device::Integrated { index },
+                name: adapter.info.name,
+                vendor_id: adapter.info.vendor,
+                device_id: adapter.info.device,
+                is_discrete: false,
+            });
+        }
+
+        Ok(devices)
+    }
+
     /// Opens the device `selector` names.
     ///
     /// f16 is turned on when the device has it, unless `disable_f16` is set.
     pub fn open(selector: Device, disable_f16: bool) -> Result<MetalDevice, GpuError> {
-        let instance_info = InstanceDescriptor {
-            name: "av-denoise",
-            flags: InstanceFlags::empty(),
-            memory_budget_thresholds: Default::default(),
-            backend_options: Default::default(),
-            telemetry: None,
-            display: None,
-        };
-        // SAFETY: the descriptor names no display, so the instance holds no borrowed handles.
-        let created = unsafe { wgpu_hal::metal::Instance::init(&instance_info) };
-        let instance = created.map_err(|error| device_error("create the instance", error))?;
+        let instance = create_instance()?;
 
         // SAFETY: the instance is live and no surface is passed.
         let adapters = unsafe { instance.enumerate_adapters(None) };
@@ -101,6 +123,20 @@ impl MetalDevice {
     }
 }
 
+fn create_instance() -> Result<wgpu_hal::metal::Instance, GpuError> {
+    let instance_info = InstanceDescriptor {
+        name: "av-denoise",
+        flags: InstanceFlags::empty(),
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        telemetry: None,
+        display: None,
+    };
+    // SAFETY: the descriptor names no display, so the instance holds no borrowed handles.
+    let created = unsafe { wgpu_hal::metal::Instance::init(&instance_info) };
+    created.map_err(|error| device_error("create the instance", error))
+}
+
 /// Picks the adapter `selector` names.
 ///
 /// Discrete GPUs come first and integrated ones after, so `discrete:0` and `default` are the first
@@ -118,9 +154,9 @@ fn select_adapter(
 
     let index = match selector {
         Device::Default => 0,
-        Device::Discrete(index) => index,
-        Device::Integrated(index) => integrated_start + index,
-        Device::Virtual(_) | Device::Cpu => {
+        Device::Discrete { index } => index,
+        Device::Integrated { index } => integrated_start + index,
+        Device::Virtual { .. } | Device::Cpu => {
             let message =
                 format!("{selector:?} is not supported, expected default, discrete[:N] or integrated[:N]");
             return Err(GpuError::Device(message));

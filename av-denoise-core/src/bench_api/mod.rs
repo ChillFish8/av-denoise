@@ -490,7 +490,6 @@ pub mod tune_sites {
 
 use std::future::Future;
 use std::pin::Pin;
-use std::str::FromStr;
 
 use anyhow::Context;
 use cubecl::bytes::Bytes;
@@ -729,49 +728,7 @@ fn read_frame(
     Ok(interleaved)
 }
 
-/// A `--device` selector, such as `default` or `discrete:1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Device {
-    Default,
-    Discrete(usize),
-    Integrated(usize),
-    Virtual(usize),
-    Cpu,
-}
-
-impl FromStr for Device {
-    type Err = String;
-
-    fn from_str(selector: &str) -> Result<Self, Self::Err> {
-        let (kind, suffix) = match selector.split_once(':') {
-            Some((kind, index)) => (kind, Some(index)),
-            None => (selector, None),
-        };
-
-        if matches!(kind, "default" | "cpu") && suffix.is_some() {
-            return Err(format!("device kind '{kind}' takes no index, got '{selector}'"));
-        }
-
-        let index_text = suffix.unwrap_or("0");
-        let index = index_text.parse::<usize>();
-        let index = index.map_err(|_| format!("invalid device index '{index_text}' in '{selector}'"));
-
-        match kind {
-            "default" => Ok(Device::Default),
-            "cpu" => Ok(Device::Cpu),
-            "discrete" => Ok(Device::Discrete(index?)),
-            "integrated" => Ok(Device::Integrated(index?)),
-            "virtual" => Ok(Device::Virtual(index?)),
-            other => {
-                let message = format!(
-                    "unknown device kind '{other}', expected default, discrete[:N], integrated[:N], \
-                     virtual[:N], or cpu"
-                );
-                Err(message)
-            },
-        }
-    }
-}
+pub use crate::gpu::Device;
 
 /// The tuner's own timing path, for checking its rankings against other methods.
 pub mod tune_timing {

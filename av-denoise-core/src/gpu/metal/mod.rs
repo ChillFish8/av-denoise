@@ -29,9 +29,17 @@ use self::memory::{MetalMemory, PushPage, check_fit};
 use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch};
 use self::readback::Readback;
 use self::timestamps::{StampWrite, Timestamps};
-use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{BoundRange, CopyRegion, DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{
+    BoundRange,
+    CopyRegion,
+    Device,
+    DeviceProperties,
+    EnumeratedDevice,
+    GpuError,
+    OpenOptions,
+    Placement,
+};
 
 /// Commands recorded before the open command buffer is submitted.
 const COMMANDS_PER_BATCH: u32 = 256;
@@ -212,6 +220,10 @@ struct Retired {
 }
 
 impl MetalBackend {
+    pub(crate) fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
+        MetalDevice::enumerate()
+    }
+
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<MetalBackend, GpuError> {
         let device = MetalDevice::open(selector, options.disable_f16)?;
 
@@ -257,6 +269,10 @@ impl MetalBackend {
 
     pub(crate) fn properties(&self) -> &DeviceProperties {
         &self.core.device.properties
+    }
+
+    pub(crate) fn has_timestamps(&self) -> bool {
+        self.core.device.timestamps
     }
 
     /// Copies `data` into a new buffer, writing it in place.

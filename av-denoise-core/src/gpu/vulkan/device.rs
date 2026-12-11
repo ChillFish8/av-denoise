@@ -3,8 +3,7 @@ use std::fmt::Display;
 
 use ash::vk;
 
-use crate::bench_api::Device;
-use crate::gpu::{DeviceProperties, GpuError, SubgroupSizes};
+use crate::gpu::{Device, DeviceProperties, EnumeratedDevice, GpuError, SubgroupSizes};
 
 /// The subgroup operations every shader module declares.
 const SUBGROUP_OPERATIONS: &[(vk::SubgroupFeatureFlags, &str)] = &[
@@ -44,6 +43,21 @@ pub(super) struct VulkanDevice {
 }
 
 impl VulkanDevice {
+    /// Lists the discrete and integrated Vulkan GPUs in instance enumeration order.
+    pub fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
+        // SAFETY: loading the Vulkan loader runs its initialisation code, which is sound for any
+        // conforming loader. The entry lives across the instance lifetime.
+        let loaded = unsafe { ash::Entry::load() };
+        let entry = loaded.map_err(|error| device_error("load Vulkan", error))?;
+        let instance = create_instance(&entry)?;
+
+        let listed = enumerate_on(&instance);
+        // SAFETY: nothing created from the instance outlives this function.
+        unsafe { instance.destroy_instance(None) };
+
+        listed
+    }
+
     /// Opens the device `selector` names, with every feature the shader modules need.
     ///
     /// f16 is turned on when the device has it, unless `disable_f16` is set.
@@ -152,6 +166,50 @@ fn open_on(instance: &ash::Instance, selector: Device, disable_f16: bool) -> Res
     })
 }
 
+fn enumerate_on(instance: &ash::Instance) -> Result<Vec<EnumeratedDevice>, GpuError> {
+    // SAFETY: the instance is valid for the call.
+    let listed = unsafe { instance.enumerate_physical_devices() };
+    let physicals = listed.map_err(|error| device_error("list devices", error))?;
+
+    let mut devices = Vec::new();
+    let mut discrete_index = 0usize;
+    let mut integrated_index = 0usize;
+
+    for physical in physicals {
+        // SAFETY: `physical` came from this instance.
+        let properties = unsafe { instance.get_physical_device_properties(physical) };
+        let (selector, is_discrete) = match properties.device_type {
+            vk::PhysicalDeviceType::DISCRETE_GPU => {
+                let selector = Device::Discrete {
+                    index: discrete_index,
+                };
+                discrete_index += 1;
+                (selector, true)
+            },
+            vk::PhysicalDeviceType::INTEGRATED_GPU => {
+                let selector = Device::Integrated {
+                    index: integrated_index,
+                };
+                integrated_index += 1;
+                (selector, false)
+            },
+            _ => continue,
+        };
+
+        let raw_name = properties.device_name_as_c_str();
+        let name = raw_name.map(CStr::to_string_lossy).unwrap_or_default();
+        devices.push(EnumeratedDevice {
+            selector,
+            name: name.into_owned(),
+            vendor_id: properties.vendor_id,
+            device_id: properties.device_id,
+            is_discrete,
+        });
+    }
+
+    Ok(devices)
+}
+
 /// Picks the physical device `selector` names, in the order Vulkan lists them.
 ///
 /// An index counts only devices of its own type, so `discrete:1` is the second discrete GPU. The
@@ -178,8 +236,8 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
     };
 
     let found = match selector {
-        Device::Discrete(index) => nth_of_type(vk::PhysicalDeviceType::DISCRETE_GPU, index),
-        Device::Integrated(index) => nth_of_type(vk::PhysicalDeviceType::INTEGRATED_GPU, index),
+        Device::Discrete { index } => nth_of_type(vk::PhysicalDeviceType::DISCRETE_GPU, index),
+        Device::Integrated { index } => nth_of_type(vk::PhysicalDeviceType::INTEGRATED_GPU, index),
         Device::Default => {
             let preference = [
                 vk::PhysicalDeviceType::DISCRETE_GPU,
@@ -191,7 +249,7 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
                 .into_iter()
                 .find_map(|device_type| nth_of_type(device_type, 0))
         },
-        Device::Virtual(_) | Device::Cpu => {
+        Device::Virtual { .. } | Device::Cpu => {
             let message =
                 format!("{selector:?} is not supported, expected default, discrete[:N] or integrated[:N]");
             return Err(GpuError::Device(message));

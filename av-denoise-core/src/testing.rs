@@ -208,7 +208,7 @@ pub fn device_on(accelerator: &str, selector: Device) -> cubecl::Device {
 fn gpu_index(selector: Device, accelerator: &str) -> usize {
     match selector {
         Device::Default => 0,
-        Device::Discrete(index) => index,
+        Device::Discrete { index } => index,
         other => panic!("{other:?} is not supported on {accelerator}, expected `default` or `discrete[:N]`"),
     }
 }
@@ -219,9 +219,9 @@ fn vulkan_device(selector: Device) -> cubecl::Device {
 
     let kind = match selector {
         Device::Default => WgpuDeviceKind::DefaultDevice,
-        Device::Discrete(index) => WgpuDeviceKind::DiscreteGpu(index),
-        Device::Integrated(index) => WgpuDeviceKind::IntegratedGpu(index),
-        Device::Virtual(index) => WgpuDeviceKind::VirtualGpu(index),
+        Device::Discrete { index } => WgpuDeviceKind::DiscreteGpu(index),
+        Device::Integrated { index } => WgpuDeviceKind::IntegratedGpu(index),
+        Device::Virtual { index } => WgpuDeviceKind::VirtualGpu(index),
         Device::Cpu => WgpuDeviceKind::Cpu,
     };
     let any_backend = WgpuDevice::new(kind);
@@ -239,7 +239,7 @@ fn metal_device(selector: Device) -> cubecl::Device {
 
     let kind = match selector {
         Device::Default => MetalDevice::DefaultDevice,
-        Device::Discrete(index) => {
+        Device::Discrete { index } => {
             let discrete_count = metal_gpu_count(MetalDevice::DiscreteGpu(0));
             let integrated_count = metal_gpu_count(MetalDevice::IntegratedGpu(0));
             let gpu_count = discrete_count + integrated_count;

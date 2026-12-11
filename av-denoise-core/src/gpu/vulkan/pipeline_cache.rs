@@ -145,7 +145,7 @@ pub(crate) fn is_stale_sibling(name: &str, current: &str) -> bool {
 }
 
 /// `av-denoise/pipelines` inside the user's cache directory, when there is one.
-fn default_dir() -> Option<PathBuf> {
+pub(super) fn default_dir() -> Option<PathBuf> {
     let strategy = choose_base_strategy().ok()?;
     let cache_dir = strategy.cache_dir();
     Some(cache_dir.join("av-denoise").join("pipelines"))
@@ -161,10 +161,10 @@ pub(super) struct DiskCache {
 }
 
 impl DiskCache {
-    /// Creates the cache, seeded from the file for this device in `dir` or the default directory.
+    /// Creates the cache, seeded from the file for this device in `dir`, or in memory only when
+    /// `dir` is `None`.
     pub fn open(device: &VulkanDevice, dir: Option<&Path>) -> Result<DiskCache, GpuError> {
-        let dir = dir.map(Path::to_path_buf).or_else(default_dir);
-        let path = dir.map(|dir| cache_file(&dir, &device.properties));
+        let path = dir.map(|dir| cache_file(dir, &device.properties));
 
         let identity = CacheIdentity {
             vendor_id: device.properties.vendor_id,

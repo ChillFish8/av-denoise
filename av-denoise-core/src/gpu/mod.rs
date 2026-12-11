@@ -2,6 +2,7 @@
 mod arena;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod client;
+mod device;
 mod error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod launch;
@@ -23,6 +24,7 @@ pub(crate) mod tests;
 pub use self::client::SubgroupSizes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
+pub use self::device::{Device, EnumeratedDevice};
 pub use self::error::GpuError;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::launch::{BoundRange, CopyRegion, Launch, check_channels};

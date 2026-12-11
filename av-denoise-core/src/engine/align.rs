@@ -1,5 +1,8 @@
 use cubecl::prelude::*;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::GpuClient;
+
 /// The byte alignment every per-slot buffer binding must start on, read from the runtime.
 ///
 /// A GPU rejects a bind group whose offset is not a multiple of its
@@ -20,6 +23,14 @@ impl StorageAlign {
         Self::new(alignment)
     }
 
+    /// The alignment `client`'s device requires for ranged storage bindings.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
+    pub(crate) fn from_gpu_client(client: &GpuClient) -> Self {
+        let alignment = client.properties().storage_offset_alignment;
+        Self::new(alignment)
+    }
+
     /// A fixed alignment, for tests that have no runtime to ask.
     pub(crate) fn new(bytes: u64) -> Self {
         debug_assert!(
@@ -27,6 +38,11 @@ impl StorageAlign {
             "storage alignment {bytes} is not a power of two"
         );
         Self(bytes.max(1))
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "no rust-gpu engine calls this yet"))]
+    pub(crate) fn bytes(self) -> u64 {
+        self.0
     }
 
     pub(crate) fn pad_bytes(self, bytes: u64) -> u64 {

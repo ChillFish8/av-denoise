@@ -37,9 +37,17 @@ pub(crate) use self::timestamps::elapsed_between;
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
-use crate::bench_api::Device;
 use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{BoundRange, CopyRegion, DeviceProperties, GpuError, OpenOptions, Placement};
+use crate::gpu::{
+    BoundRange,
+    CopyRegion,
+    Device,
+    DeviceProperties,
+    EnumeratedDevice,
+    GpuError,
+    OpenOptions,
+    Placement,
+};
 
 /// The Vulkan side of a [GpuClient](crate::gpu::GpuClient).
 pub(crate) struct VulkanBackend {
@@ -136,11 +144,23 @@ impl State {
 }
 
 impl VulkanBackend {
+    pub(crate) fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
+        VulkanDevice::enumerate()
+    }
+
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<VulkanBackend, GpuError> {
         let device = VulkanDevice::open(selector, options.disable_f16)?;
         let queues = QueueSet::new(&device.device, device.family)?;
 
-        let cache_dir = options.pipeline_cache_dir.as_deref();
+        let resolved_cache_dir = if options.disable_pipeline_cache {
+            None
+        } else {
+            options
+                .pipeline_cache_dir
+                .clone()
+                .or_else(pipeline_cache::default_dir)
+        };
+        let cache_dir = resolved_cache_dir.as_deref();
         let created = Pipelines::new(&device, cache_dir);
         let mut pipelines = match created {
             Ok(pipelines) => pipelines,
@@ -201,6 +221,10 @@ impl VulkanBackend {
 
     pub(crate) fn properties(&self) -> &DeviceProperties {
         &self.core.device.properties
+    }
+
+    pub(crate) fn has_timestamps(&self) -> bool {
+        self.core.device.timestamp_valid_bits > 0
     }
 
     /// Copies `data` into a new device-only buffer through the staging ring.

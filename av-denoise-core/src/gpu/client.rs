@@ -4,12 +4,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::Pod;
 
-use crate::bench_api::Device;
 #[cfg(feature = "metal")]
 use crate::gpu::metal::{MetalBackend, MetalBuffer};
 #[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
-use crate::gpu::{BoundRange, BufferRange, CopyRegion, GpuError, KernelEntry, Launch};
+use crate::gpu::{
+    BoundRange,
+    BufferRange,
+    CopyRegion,
+    Device,
+    EnumeratedDevice,
+    GpuError,
+    KernelEntry,
+    Launch,
+};
 
 /// The next [GpuBuffer::id] to hand out, across every client.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -129,6 +137,8 @@ pub struct OpenOptions {
     ///
     /// Defaults to `av-denoise/pipelines` in the user's cache directory.
     pub pipeline_cache_dir: Option<PathBuf>,
+    /// Disables loading and saving the on-disk pipeline cache.
+    pub disable_pipeline_cache: bool,
     /// Opens the device as if it had no f16 support.
     ///
     /// Tests use it to run on a device that refuses f16 pipelines.
@@ -239,6 +249,16 @@ fn alloc_memory(backend: &Backend, bytes: u64) -> Result<BufferMemory, GpuError>
 }
 
 impl GpuClient {
+    /// Lists the discrete and integrated GPUs visible through `api`.
+    pub fn enumerate(api: GpuApi) -> Result<Vec<EnumeratedDevice>, GpuError> {
+        match api {
+            #[cfg(feature = "vulkan")]
+            GpuApi::Vulkan => VulkanBackend::enumerate(),
+            #[cfg(feature = "metal")]
+            GpuApi::Metal => MetalBackend::enumerate(),
+        }
+    }
+
     /// Opens the device `device` names.
     pub fn open(device: Device) -> Result<GpuClient, GpuError> {
         let options = OpenOptions::default();
@@ -291,6 +311,16 @@ impl GpuClient {
             Backend::Vulkan(_) => GpuApi::Vulkan,
             #[cfg(feature = "metal")]
             Backend::Metal(_) => GpuApi::Metal,
+        }
+    }
+
+    /// Whether the device supports GPU timestamp queries.
+    pub fn has_timestamps(&self) -> bool {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.has_timestamps(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.has_timestamps(),
         }
     }
 

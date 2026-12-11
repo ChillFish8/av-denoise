@@ -18,3 +18,10 @@ pub enum Error {
     #[error(transparent)]
     Gpu(#[from] anyhow::Error),
 }
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl From<crate::gpu::GpuError> for Error {
+    fn from(error: crate::gpu::GpuError) -> Self {
+        Self::Gpu(error.into())
+    }
+}

@@ -70,9 +70,9 @@ wgpu_only! {
                 let index = digits.parse::<usize>().ok()?;
                 Some((wgpu::DeviceType::DiscreteGpu, index))
             },
-            Device::Discrete(index) => Some((wgpu::DeviceType::DiscreteGpu, index)),
-            Device::Integrated(index) => Some((wgpu::DeviceType::IntegratedGpu, index)),
-            Device::Virtual(index) => Some((wgpu::DeviceType::VirtualGpu, index)),
+            Device::Discrete { index } => Some((wgpu::DeviceType::DiscreteGpu, index)),
+            Device::Integrated { index } => Some((wgpu::DeviceType::IntegratedGpu, index)),
+            Device::Virtual { index } => Some((wgpu::DeviceType::VirtualGpu, index)),
             Device::Cpu => Some((wgpu::DeviceType::Cpu, 0)),
         }
     }
