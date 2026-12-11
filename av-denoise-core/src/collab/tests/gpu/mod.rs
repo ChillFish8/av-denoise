@@ -1,13 +1,17 @@
 mod accum;
 mod aggregate;
+mod behaviour;
 mod entries;
 mod f16;
 mod filter;
+mod fused;
+mod grouping;
 mod helpers;
 mod normalise_shape;
 mod plane_ops;
 mod probes;
 mod search;
+mod spectrum;
 mod ties;
 mod walks;
 

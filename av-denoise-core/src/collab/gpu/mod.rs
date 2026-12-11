@@ -1,5 +1,6 @@
 pub(crate) mod aggregate;
 pub(crate) mod filter;
+pub(crate) mod fused;
 pub(crate) mod search;
 
 use super::SEARCH_GROUPS;

@@ -5,6 +5,8 @@ pub mod centre;
 pub mod colour;
 pub mod distance;
 pub mod filter;
+#[cfg(any(feature = "collab-fused-f32", feature = "collab-fused-f16"))]
+pub mod fused;
 pub mod grain_distance;
 pub mod grid;
 pub mod group;

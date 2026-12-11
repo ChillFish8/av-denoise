@@ -77,7 +77,13 @@ pub struct CompiledEntry {
 /// Building every entry point in one invocation monomorphizes and links all kernels in a single
 /// compiler process, which spikes host RAM. Each slice must emit a disjoint, non-empty set of
 /// entry points.
-pub const SHADER_SLICES: &[&str] = &["core", "nlmeans-window-single", "nlmeans-window-pair"];
+pub const SHADER_SLICES: &[&str] = &[
+    "core",
+    "nlmeans-window-single",
+    "nlmeans-window-pair",
+    "collab-fused-f32",
+    "collab-fused-f16",
+];
 
 /// Compiles the shader crate in feature batches into one SPIR-V module per entry point.
 pub fn build(shader_crate: &Path) -> anyhow::Result<Vec<CompiledEntry>> {

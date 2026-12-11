@@ -8,6 +8,7 @@ use av_denoise_core::bench_api::collab_gpu::{
     CollabAccumulators,
     CollabFilterLaunch,
     CollabFrame,
+    CollabFusedLaunch,
     CollabSearchLaunch,
 };
 use av_denoise_core::bench_api::gpu_io::{GpuClient, GpuError, WORD_BYTES};
@@ -67,6 +68,40 @@ pub fn run_all(cubecl: &Client, gpu: &GpuClient) {
     run_filter_rows(cubecl, gpu);
     run_search_f32(cubecl, gpu);
     run_search_f16(cubecl, gpu);
+    run_fused_rows(cubecl, gpu);
+}
+
+/// Runs the `collab_fused` rows: baseline and split-mv, luma and chroma, at f32 and f16.
+pub fn run_fused_rows(cubecl: &Client, gpu: &GpuClient) {
+    let supports_f16 = gpu.properties().supports_f16;
+    let search_modes: &[bool] = if supports_f16 { &[false, true] } else { &[false] };
+
+    for &split_mv in &[false, true] {
+        for &f16_search in search_modes {
+            for &(channels, channel_name) in CHANNELS {
+                let bench = CollabFusedBench {
+                    client: cubecl.clone(),
+                    channels,
+                    channel_name,
+                    split_mv,
+                    colour: false,
+                    pooled: false,
+                    f16_search,
+                    candidate: CollabVariant::BASELINE,
+                };
+                let prepared = bench.prepare();
+                let launch = fused_launch(
+                    cubecl,
+                    gpu,
+                    &prepared,
+                    channels,
+                    f16_search,
+                    CollabVariant::BASELINE,
+                );
+                compare_or_report(cubecl, &bench, gpu, launch);
+            }
+        }
+    }
 }
 
 /// Runs the f32 `collab_search` rows: baseline and tiled, luma and chroma, at R9 and radius 16.
@@ -278,6 +313,114 @@ fn read_f32_handle(client: &Client, handle: &Handle) -> Vec<f32> {
 fn read_u32_handle(client: &Client, handle: &Handle) -> Vec<u32> {
     let bytes = client.read_one(handle.clone()).expect("read cubecl u32 buffer");
     u32::from_bytes(&bytes).to_vec()
+}
+
+fn read_i32_handle(client: &Client, handle: &Handle) -> Vec<i32> {
+    let bytes = client.read_one(handle.clone()).expect("read cubecl i32 buffer");
+    i32::from_bytes(&bytes).to_vec()
+}
+
+/// A `run_collab_fused` launch over the 1080p inputs `CollabFusedBench` prepares.
+fn fused_launch(
+    cubecl: &Client,
+    gpu: &GpuClient,
+    prepared: &CollabFusedInput,
+    channels: u32,
+    f16_search: bool,
+    variant: CollabVariant,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let ring_data = read_f32_handle(cubecl, &prepared.ring);
+    let mv_data = read_i32_handle(cubecl, &prepared.mv_field);
+    let conf_data = read_f32_handle(cubecl, &prepared.confidence);
+    let slots_data = read_u32_handle(cubecl, &prepared.neighbour_slots);
+    let noise_data = read_f32_handle(cubecl, &prepared.noise);
+    let gains_data = read_f32_handle(cubecl, &prepared.colour_gains);
+    let means_data = read_f32_handle(cubecl, &prepared.colour_means);
+    let map_data = read_f32_handle(cubecl, &prepared.noise_map);
+    let profile_data = read_f32_handle(cubecl, &prepared.dct_profile);
+    let kaiser_data = read_f32_handle(cubecl, &prepared.kaiser);
+    let grain_data = read_f32_handle(cubecl, &prepared.grain_autocov);
+
+    let ring = gpu.upload_read_only(&ring_data)?;
+    let search_ring = if f16_search {
+        let f16_data: Vec<half::f16> = ring_data.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let buf = gpu.upload_read_only(&f16_data)?;
+        Some(buf)
+    } else {
+        None
+    };
+    let mv_field = gpu.upload_read_only(&mv_data)?;
+    let confidence = gpu.upload_read_only(&conf_data)?;
+    let neighbour_slots = gpu.upload_read_only(&slots_data)?;
+    let noise = gpu.upload_read_only(&noise_data)?;
+    let colour_gains = gpu.upload_read_only(&gains_data)?;
+    let colour_means = gpu.upload_read_only(&means_data)?;
+    let noise_map = gpu.upload_read_only(&map_data)?;
+    let dct_profile = gpu.upload_read_only(&profile_data)?;
+    let kaiser = gpu.upload_read_only(&kaiser_data)?;
+    let grain_autocov = gpu.upload_read_only(&grain_data)?;
+
+    let pixels = u64::from(WIDTH) * u64::from(HEIGHT);
+    let frames = u64::from(N_FRAMES);
+    let accum_bytes = pixels * u64::from(channels) * frames * WORD_BYTES;
+    let wsum_bytes = pixels * frames * WORD_BYTES;
+    let refs = ref_count(WIDTH, HEIGHT) as u64;
+    let weight_bytes = refs * WORD_BYTES;
+
+    let accum = gpu.alloc(accum_bytes)?;
+    let wsum = gpu.alloc(wsum_bytes)?;
+    let group_weight = gpu.alloc(weight_bytes)?;
+
+    let blocks_x = WIDTH.div_ceil(BLK_STEP);
+    let blocks_y = HEIGHT.div_ceil(BLK_STEP);
+    let neighbours = 2 * RADIUS;
+    let mv_s = (mv_data.len() as u32) / neighbours;
+    let conf_s = (conf_data.len() as u32) / neighbours;
+    let accum_scale = cross_frame_accum_scale(SPATIAL_RADIUS, RADIUS);
+    let frames_per_volume = grid_frames(RADIUS);
+
+    let launch = move |gpu: &GpuClient| {
+        let params = CollabFusedLaunch {
+            ring: &ring,
+            search_ring: search_ring.as_ref(),
+            mv_field: &mv_field,
+            confidence: &confidence,
+            neighbour_slots: &neighbour_slots,
+            noise: &noise,
+            colour_gains: (channels == 2).then_some(&colour_gains),
+            colour_means: (channels == 2).then_some(&colour_means),
+            noise_map: (channels == 1).then_some(&noise_map),
+            dct_profile: &dct_profile,
+            kaiser: &kaiser,
+            grain_autocov: (channels == 1).then_some(&grain_autocov),
+            accum: &accum,
+            wsum: &wsum,
+            group_weight: &group_weight,
+            centre_slot: CENTRE_SLOT,
+            c_min: 0.05,
+            lambda_ht: LAMBDA_HT,
+            accum_scale,
+            colour_scale: 0.0,
+            colour_on: false,
+            pool_ratio: 0.0,
+            radius: RADIUS,
+            grid_frames: frames_per_volume,
+            mv_stride: mv_s,
+            conf_stride: conf_s,
+            blk_step: BLK_STEP,
+            blksize: BLKSIZE,
+            blocks_x,
+            blocks_y,
+            width: WIDTH,
+            height: HEIGHT,
+            channels,
+            spatial_radius: SPATIAL_RADIUS,
+            pooled: false,
+        };
+        gpu.run_collab_fused(&params, variant)
+    };
+
+    Ok(launch)
 }
 
 /// A `run_collab_filter` launch over the 1080p ring and search members `CollabSplitBench` prepares.

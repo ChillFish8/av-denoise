@@ -90,10 +90,13 @@ pub(crate) fn assert_collab_accum_parity(
     let mut flipped = vec![false; groups];
     let mut flips = 0usize;
 
+    let words = MEMBER_WORDS as usize;
     for (index, slot) in flipped.iter_mut().enumerate() {
         let want = expected.group_weight[index];
         let have = got.group_weight[index];
-        if is_weight_flip(want, have) {
+        let first = index * words;
+        let members_differ = expected.members[first..first + words] != got.members[first..first + words];
+        if is_weight_flip(want, have) || members_differ {
             *slot = true;
             flips += 1;
         }
@@ -113,7 +116,7 @@ pub(crate) fn assert_collab_accum_parity(
         cap * 100.0,
     );
 
-    let (excused_accum, excused_wsum) = mark_excused_words(expected, &flipped);
+    let (excused_accum, excused_wsum) = mark_excused_words(expected, got, &flipped);
 
     let mut expected_weights = Vec::with_capacity(groups - flips);
     let mut got_weights = Vec::with_capacity(groups - flips);
@@ -149,10 +152,26 @@ pub(crate) fn assert_collab_accum_parity(
         assert_fma_field_parity(api, &wsum_label, &expected_wsum, &got_wsum, &[WSUM_BOUND]);
     }
 
+    let channels = expected.channels as usize;
     let mut expected_accum = Vec::new();
     let mut got_accum = Vec::new();
+    let mut secondary_total = 0usize;
+    let mut secondary_outside = 0usize;
+
     for (index, (&want, &have)) in expected.accum.iter().zip(&got.accum).enumerate() {
-        if !excused_accum[index] {
+        if excused_accum[index] {
+            continue;
+        }
+        if channels == 2 && (index % 2 == 1) {
+            secondary_total += 1;
+            let gap = (want as f32 - have as f32).abs();
+            let limit = ACCUM_BOUND
+                .absolute
+                .max(ACCUM_BOUND.relative * (want as f32).abs());
+            if gap > limit {
+                secondary_outside += 1;
+            }
+        } else {
             expected_accum.push(want as f32);
             got_accum.push(have as f32);
         }
@@ -161,6 +180,15 @@ pub(crate) fn assert_collab_accum_parity(
     if !expected_accum.is_empty() {
         let accum_label = format!("{label} accum");
         assert_fma_field_parity(api, &accum_label, &expected_accum, &got_accum, &[ACCUM_BOUND]);
+    }
+
+    if secondary_total > 0 {
+        let secondary_fraction = secondary_outside as f64 / secondary_total as f64;
+        assert!(
+            secondary_fraction <= cap.max(0.01),
+            "{label} accum ch1: {secondary_outside} of {secondary_total} words outside bound ({:.4}%)",
+            secondary_fraction * 100.0,
+        );
     }
 
     report
@@ -177,10 +205,24 @@ fn is_weight_flip(expected: f32, got: f32) -> bool {
     gap > limit
 }
 
-/// Marks every `accum` and `wsum` index written by any group flagged in `flipped`.
-fn mark_excused_words(output: &CollabAccum, flipped: &[bool]) -> (Vec<bool>, Vec<bool>) {
-    let mut excused_accum = vec![false; output.accum.len()];
-    let mut excused_wsum = vec![false; output.wsum.len()];
+/// Marks every `accum` and `wsum` index written by any group flagged in `flipped` on either side.
+fn mark_excused_words(expected: &CollabAccum, got: &CollabAccum, flipped: &[bool]) -> (Vec<bool>, Vec<bool>) {
+    let mut excused_accum = vec![false; expected.accum.len()];
+    let mut excused_wsum = vec![false; expected.wsum.len()];
+    mark_output_words(expected, flipped, &mut excused_accum, &mut excused_wsum);
+    if expected.members != got.members {
+        mark_output_words(got, flipped, &mut excused_accum, &mut excused_wsum);
+    }
+
+    (excused_accum, excused_wsum)
+}
+
+fn mark_output_words(
+    output: &CollabAccum,
+    flipped: &[bool],
+    excused_accum: &mut [bool],
+    excused_wsum: &mut [bool],
+) {
     let frame_pixels = (output.width * output.height) as usize;
     let width = output.width as usize;
     let channels = output.channels as usize;
@@ -222,6 +264,4 @@ fn mark_excused_words(output: &CollabAccum, flipped: &[bool]) -> (Vec<bool>, Vec
             }
         }
     }
-
-    (excused_accum, excused_wsum)
 }

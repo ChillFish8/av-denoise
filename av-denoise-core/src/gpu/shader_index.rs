@@ -188,6 +188,860 @@ pub(crate) const COLLAB_FMA_F16_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x03823e687fe377e6,
 };
 
+pub(crate) const COLLAB_FUSED_G16_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xb9c1cafced12df69,
+};
+
+pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xda1fa77e48c5c286,
+};
+
+pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x6e20ba065ff91b27,
+};
+
+pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x22b0c8cc96611cd8,
+};
+
+pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c2_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c2_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c2_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c2_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c2_f16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xe1482be6d56390d2,
+};
+
+pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
+    name: "collab_fused_g16_c2_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g16_c2_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g16_c2_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g16_c2_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g16_c2_f32.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x0f6c58d3b93ed85c,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0x0389c512bf1b915d,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0xa891a602d3b59d7a,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0xf3c3e74d139bb9da,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x9214042ed59c8806,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c2_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c2_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c2_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c2_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c2_f16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0x6b87c3f92c9734b4,
+};
+
+pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
+    name: "collab_fused_g4_c2_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g4_c2_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g4_c2_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g4_c2_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g4_c2_f32.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0xce94632e81300ea2,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x844fc598471f80b3,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x4c884a9e6715e1bf,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x1090655415e1c258,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xffefefddb88d7379,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c2_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c2_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c2_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c2_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c2_f16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x48952adc0dcb0487,
+};
+
+pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
+    name: "collab_fused_g8_c2_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_g8_c2_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_g8_c2_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_g8_c2_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_g8_c2_f32.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x7ff1bb9c8d822ef5,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x9ba87144d481fa64,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xba7a200815b9e046,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xc1f731a3c9b43157,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xaefad49d408268a3,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x5529c1b5ca1a8c68,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x9f1a315bbadc7f51,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g16_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g16_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f32_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x33a52e64d49a9ff7,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0xc531e1a169459b60,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0x042a3e7d36d9873b,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x66f9db61b22c9bd1,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x7a9fce6caa722052,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0x774872bce9dcf01e,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: true,
+    source_hash: 0x34064d9ab86182fd,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c2_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c2_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x20adff57ae1f5685,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g4_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g4_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [32, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x2f45a33902c4c40a,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c1_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x55a6189bb7d1912a,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xfe23932699a0d0f9,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c1_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0xe326de56a4b42b41,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r9.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x3069d812bd227312,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c2_f16_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f16_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xaa691064e673d2d4,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0x76df491e91a70e77,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c2_f32_r16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c2_f32_r16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f32_r16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r16.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x0b47c764dd014ea4,
+};
+
+pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_fused_tiled_g8_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::fused::collab_fused_tiled_g8_c2_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r9.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r9.msl.zst"),
+    spec_ids: &[
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
+    ],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x5537a264071ef187,
+};
+
 pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
     name: "collab_grain_distance_probe",
     #[cfg(feature = "vulkan")]
@@ -7978,6 +8832,47 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_FILTER_G8_C1,
     &COLLAB_FILTER_G8_C2,
     &COLLAB_FMA_F16_PROBE,
+    &COLLAB_FUSED_G16_C1_F16_R16,
+    &COLLAB_FUSED_G16_C1_F16_R9,
+    &COLLAB_FUSED_G16_C1_F32_R16,
+    &COLLAB_FUSED_G16_C1_F32_R9,
+    &COLLAB_FUSED_G16_C2_F16,
+    &COLLAB_FUSED_G16_C2_F32,
+    &COLLAB_FUSED_G4_C1_F16_R16,
+    &COLLAB_FUSED_G4_C1_F16_R9,
+    &COLLAB_FUSED_G4_C1_F32_R16,
+    &COLLAB_FUSED_G4_C1_F32_R9,
+    &COLLAB_FUSED_G4_C2_F16,
+    &COLLAB_FUSED_G4_C2_F32,
+    &COLLAB_FUSED_G8_C1_F16_R16,
+    &COLLAB_FUSED_G8_C1_F16_R9,
+    &COLLAB_FUSED_G8_C1_F32_R16,
+    &COLLAB_FUSED_G8_C1_F32_R9,
+    &COLLAB_FUSED_G8_C2_F16,
+    &COLLAB_FUSED_G8_C2_F32,
+    &COLLAB_FUSED_TILED_G16_C1_F16_R16,
+    &COLLAB_FUSED_TILED_G16_C1_F16_R9,
+    &COLLAB_FUSED_TILED_G16_C1_F32_R16,
+    &COLLAB_FUSED_TILED_G16_C1_F32_R9,
+    &COLLAB_FUSED_TILED_G16_C2_F16_R16,
+    &COLLAB_FUSED_TILED_G16_C2_F16_R9,
+    &COLLAB_FUSED_TILED_G16_C2_F32_R9,
+    &COLLAB_FUSED_TILED_G4_C1_F16_R16,
+    &COLLAB_FUSED_TILED_G4_C1_F16_R9,
+    &COLLAB_FUSED_TILED_G4_C1_F32_R16,
+    &COLLAB_FUSED_TILED_G4_C1_F32_R9,
+    &COLLAB_FUSED_TILED_G4_C2_F16_R16,
+    &COLLAB_FUSED_TILED_G4_C2_F16_R9,
+    &COLLAB_FUSED_TILED_G4_C2_F32_R16,
+    &COLLAB_FUSED_TILED_G4_C2_F32_R9,
+    &COLLAB_FUSED_TILED_G8_C1_F16_R16,
+    &COLLAB_FUSED_TILED_G8_C1_F16_R9,
+    &COLLAB_FUSED_TILED_G8_C1_F32_R16,
+    &COLLAB_FUSED_TILED_G8_C1_F32_R9,
+    &COLLAB_FUSED_TILED_G8_C2_F16_R16,
+    &COLLAB_FUSED_TILED_G8_C2_F16_R9,
+    &COLLAB_FUSED_TILED_G8_C2_F32_R16,
+    &COLLAB_FUSED_TILED_G8_C2_F32_R9,
     &COLLAB_GRAIN_DISTANCE_PROBE,
     &COLLAB_GRID_PROBE,
     &COLLAB_GROUP_PROBE,
