@@ -11,8 +11,8 @@ use crate::gpu::shader_index::{
 };
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
+use crate::motion::pass::constants::SEARCH_UNITS;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::SEARCH_UNITS;
 use crate::motion::pass::params::{LEVEL3, LevelSpec};
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};

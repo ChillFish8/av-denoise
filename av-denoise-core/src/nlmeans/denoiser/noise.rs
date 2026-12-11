@@ -1,7 +1,7 @@
 use cubecl::server::Handle;
 
 use super::{NlmDenoiser, lookahead_frames};
-use crate::collab::kernels::aggregate::weight_scale_with_g_max;
+use crate::collab::constants::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};

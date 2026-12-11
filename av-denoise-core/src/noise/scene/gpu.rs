@@ -1,6 +1,6 @@
 use super::cells::cell_readings_len;
+use super::constants::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
 use super::fit::{CHROMA_RANGE, LUMA_KNOTS};
-use super::kernels::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};

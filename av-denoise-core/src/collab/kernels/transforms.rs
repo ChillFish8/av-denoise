@@ -1,5 +1,7 @@
 use cubecl::prelude::*;
 
+pub(crate) use crate::collab::constants::dct8_basis;
+pub use crate::collab::constants::{RECIPROCAL_FLOOR, dct_noise_profile};
 use crate::collab::{MAX_K, PATCH_SIZE};
 
 // A lane holds one 8-value column of each of `MAX_K` members, so the Haar helpers stride a group
@@ -9,14 +11,6 @@ const _: () = assert!(
     "haar_reg_fwd_level and haar_reg_inv_level stride a group by PATCH_SIZE, which only holds \
      the whole stack while MAX_K matches it"
 );
-
-/// The floor the filter passes to `safe_reciprocal` when turning a retained variance sum into a
-/// group weight.
-///
-/// It caps a group weight at `1 / RECIPROCAL_FLOOR`, the bound
-/// [weight_scale](crate::collab::kernels::aggregate::weight_scale) needs to fit the weights into a
-/// fixed-point accumulator.
-pub const RECIPROCAL_FLOOR: f32 = 1e-12;
 
 /// Returns `1 / max(denom, floor)`, or 0 when `denom` is NaN or infinite.
 ///
@@ -30,16 +24,6 @@ pub(crate) fn safe_reciprocal(denom: f32, floor: f32) -> f32 {
         reciprocal = 1.0f32 / f32::max(denom, floor);
     }
     reciprocal
-}
-
-/// Entry `(row, col)` of the orthonormal 8-point DCT-II basis.
-///
-/// It is `c_row * cos(PI * (2 * col + 1) * row / 16)`, with `c_0 = 1 / sqrt(8)` and `c_row = 0.5`
-/// otherwise. The basis is orthonormal, so its transpose is its inverse.
-pub(crate) fn dct8_basis(row: u32, col: u32) -> f64 {
-    let row_scale = if row == 0 { 1.0 / 8.0f64.sqrt() } else { 0.5 };
-    let angle = std::f64::consts::PI * (2.0 * col as f64 + 1.0) * row as f64 / 16.0;
-    row_scale * angle.cos()
 }
 
 /// Runs a forward 8-point DCT over a line one lane holds in registers.
@@ -163,40 +147,6 @@ pub(crate) fn haar_reg_inv_level(stack: &mut [f32], #[comptime] len: u32) {
                 (low - high) * std::f32::consts::FRAC_1_SQRT_2;
         }
     }
-}
-
-/// The per-DCT-frequency variance multiplier for a residual whose covariance falls off as `rho^d`.
-///
-/// `g(u) = sum_i sum_j B_u(i) * B_u(j) * rho^|i-j|`, where `B_u` is row `u` of
-/// [dct8_basis](crate::collab::kernels::transforms::dct8_basis), and a coefficient at `(u, v)`
-/// scales by `g(u) * g(v)`. The basis is orthonormal, so `sum_u g(u) = 8` and the total variance
-/// is unchanged. `rho <= 0` returns exactly `[1.0; 8]`, because the float sum lands a few bits off
-/// and an unshaped caller needs a bit-exact result.
-pub fn dct_noise_profile(rho: f32) -> [f32; 8] {
-    if rho <= 0.0 {
-        return [1.0; 8];
-    }
-
-    let rho = rho as f64;
-    let mut basis = [[0.0f64; 8]; 8];
-    for (row, entries) in basis.iter_mut().enumerate() {
-        for (col, entry) in entries.iter_mut().enumerate() {
-            *entry = dct8_basis(row as u32, col as u32);
-        }
-    }
-
-    let mut profile = [0.0f32; 8];
-    for (u, slot) in profile.iter_mut().enumerate() {
-        let mut sum = 0.0f64;
-        for (i, &basis_i) in basis[u].iter().enumerate() {
-            for (j, &basis_j) in basis[u].iter().enumerate() {
-                let distance = (i as i32 - j as i32).abs();
-                sum += basis_i * basis_j * rho.powi(distance);
-            }
-        }
-        *slot = sum as f32;
-    }
-    profile
 }
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

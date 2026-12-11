@@ -5,7 +5,7 @@ use super::DERIVED_WORDS;
 use super::history::ReadingHistory;
 use super::kernels::grain_autocov::grain_autocov;
 use super::reading::READING_WORDS;
-use crate::collab::kernels::transforms::dct8_basis;
+use crate::collab::constants::dct8_basis;
 use crate::tune::gpu::bind;
 
 /// The lags the grain autocovariance holds on each axis, from 0 to 7.

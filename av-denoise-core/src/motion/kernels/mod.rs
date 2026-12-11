@@ -15,6 +15,11 @@ pub use self::block_match::{
     mc_block_match_coarse,
     mc_block_match_fine,
 };
+
+const _: () = assert!(
+    BLOCK_MATCH_THREADS == crate::motion::constants::BLOCK_MATCH_THREADS,
+    "motion::constants::BLOCK_MATCH_THREADS must match block_match::BLOCK_MATCH_THREADS"
+);
 pub use self::chroma_map::{mc_map_luma_confidence, mc_map_luma_fields};
 pub use self::compensate::mc_warp;
 pub use self::global::{

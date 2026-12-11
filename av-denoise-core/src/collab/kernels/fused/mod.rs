@@ -24,7 +24,13 @@ use self::grid::{grid_fwd, grid_inv};
 use self::motion_members::place_motion_members;
 use self::pooled::pooled_threshold;
 use self::shape::{SearchCursor, SearchShape};
-pub use self::split::{MEMBER_WORDS, collab_filter, collab_search};
+pub use self::split::{collab_filter, collab_search};
+pub use crate::collab::constants::MEMBER_WORDS;
+
+const _: () = assert!(
+    MEMBER_WORDS == self::split::MEMBER_WORDS,
+    "collab::constants::MEMBER_WORDS must match split::MEMBER_WORDS"
+);
 use self::tile::load_centre_tile;
 pub use self::variant::{
     Centre,

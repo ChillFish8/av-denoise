@@ -1,6 +1,7 @@
 mod block_match;
 mod chroma_map;
 mod compensate;
+pub(crate) mod constants;
 mod context;
 mod global;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

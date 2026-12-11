@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use crate::collab::constants::{Centre, MEMBER_WORDS, Walk};
 use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
-use crate::collab::kernels::fused::{Centre, MEMBER_WORDS, Walk};
 use crate::collab::{PATCH_SIZE, SEARCH_GROUPS};
 use crate::gpu::{
     GpuBuffer,

@@ -1,8 +1,8 @@
 use super::{PassRingBuffers, check_centre_slot};
 use crate::gpu::shader_index::PASS_EXTRAPOLATE_SEEDS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::motion::pass::constants::SEED_UNITS;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::SEED_UNITS;
 use crate::motion::pass::params::{FINE, LEVELS};
 
 const _: () = assert!(

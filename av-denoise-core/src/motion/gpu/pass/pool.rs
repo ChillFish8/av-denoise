@@ -1,6 +1,6 @@
 use crate::gpu::shader_index::PASS_POOL_QUICK;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
-use crate::motion::pass::kernels::POOLED_WORDS;
+use crate::motion::pass::constants::POOLED_WORDS;
 
 const _: () = assert!(
     PASS_POOL_QUICK.workgroup[0] == 1,

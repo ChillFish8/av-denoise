@@ -12,9 +12,9 @@ use super::stats::{GpuLevel3Inputs, GpuQuickInputs, GpuStatsScratch, run_level3_
 use super::unrelated::{GpuUnrelatedInputs, GpuUnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::motion::pass::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::coarse_dims;
-use crate::motion::pass::kernels::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use crate::motion::pass::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, lag_slice, pass_reach, window_lags};
 

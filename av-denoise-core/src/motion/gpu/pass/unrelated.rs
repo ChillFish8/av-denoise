@@ -1,7 +1,7 @@
 use crate::gpu::shader_index::PASS_UNRELATED_ENERGY;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::motion::pass::constants::{UNRELATED_PART, UNRELATED_UNITS};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{UNRELATED_PART, UNRELATED_UNITS};
 use crate::motion::pass::params::{LEVELS, LevelSpec};
 
 /// The binding slots of `pass_unrelated_energy`.

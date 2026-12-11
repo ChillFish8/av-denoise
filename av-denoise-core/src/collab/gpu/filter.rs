@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::collab::PATCH_SIZE;
+use crate::collab::constants::MEMBER_WORDS;
 use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
-use crate::collab::kernels::fused::MEMBER_WORDS;
 use crate::gpu::shader_index::{
     COLLAB_FILTER_G4_C1,
     COLLAB_FILTER_G4_C2,

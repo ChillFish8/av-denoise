@@ -45,3 +45,10 @@ pub use self::stats::{
     nlm_temporal_stats_zero_on_cut,
 };
 pub use self::window::noise_window_fold;
+
+const _: () = {
+    assert!(SPECTRUM_CELL_WORDS == crate::noise::constants::SPECTRUM_CELL_WORDS);
+    assert!(SPECTRUM_CUBE_CELLS == crate::noise::constants::SPECTRUM_CUBE_CELLS);
+    assert!(SPECTRUM_CUBE_THREADS == crate::noise::constants::SPECTRUM_CUBE_THREADS);
+    assert!(spectrum_cells(1920, 1080) == crate::noise::constants::spectrum_cells(1920, 1080));
+};

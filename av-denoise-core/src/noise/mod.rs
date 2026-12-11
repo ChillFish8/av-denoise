@@ -1,4 +1,5 @@
 pub(crate) mod colour;
+pub(crate) mod constants;
 mod correlation;
 mod derived;
 mod estimator;

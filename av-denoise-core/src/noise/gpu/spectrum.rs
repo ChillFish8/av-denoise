@@ -2,7 +2,7 @@ use super::select::GpuSelectBatch;
 use super::{FrameGeometry, WORD_BYTES, check_bytes};
 use crate::gpu::shader_index::{NOISE_SPECTRUM_CELLS, NOISE_SPECTRUM_FINISH_256, NOISE_SPECTRUM_FINISH_1024};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch};
-use crate::noise::kernels::{
+use crate::noise::constants::{
     SPECTRUM_CELL_WORDS,
     SPECTRUM_CUBE_CELLS,
     SPECTRUM_CUBE_THREADS,

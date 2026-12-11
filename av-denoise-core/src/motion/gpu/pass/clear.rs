@@ -1,8 +1,8 @@
 use super::{PassRingBuffers, check_centre_slot, check_slice};
 use crate::gpu::shader_index::PASS_CLEAR_LAG;
 use crate::gpu::{GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::motion::pass::constants::CLEAR_UNITS;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::CLEAR_UNITS;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 
 const _: () = assert!(

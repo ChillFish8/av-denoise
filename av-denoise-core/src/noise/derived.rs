@@ -2,9 +2,9 @@ use super::NOISE_CHANNELS;
 use super::reading::SPECTRUM_BANDS;
 #[cfg(test)]
 use super::snapshot::NoiseSnapshot;
+use crate::collab::constants::RECIPROCAL_FLOOR;
 #[cfg(test)]
-use crate::collab::kernels::aggregate::weight_scale;
-use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
+use crate::collab::constants::weight_scale;
 
 /// The words of the band factors, the DC term then one per band.
 pub(crate) const SPECTRUM_FACTORS: u32 = SPECTRUM_BANDS + 1;
@@ -119,7 +119,7 @@ impl DerivedValues {
 /// What the consuming denoiser makes of the noise.
 ///
 /// The default has no profile gain and clamps the weight scale at
-/// [RECIPROCAL_FLOOR](crate::collab::kernels::transforms::RECIPROCAL_FLOOR).
+/// [RECIPROCAL_FLOOR](crate::collab::constants::RECIPROCAL_FLOOR).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NoiseConsumer {
     /// The largest DCT profile gain, 0.0 when nothing reads the weight scale.

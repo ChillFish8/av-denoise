@@ -2,8 +2,8 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
 use crate::collab::PATCH_SIZE;
+use crate::collab::constants::{Centre, CollabVariant, Walk};
 use crate::collab::geometry::{fused_cubes_x, ref_count, refs_along};
-use crate::collab::kernels::fused::{Centre, CollabVariant, Walk};
 use crate::gpu::{
     GpuBuffer,
     GpuClient,

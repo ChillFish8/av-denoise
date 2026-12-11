@@ -8,7 +8,7 @@ use crate::gpu::shader_index::{
 };
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::motion::block_match::{CoarseLevel, coarse_level};
-use crate::motion::kernels::{BLOCK_MATCH_THREADS, coarse_match_threads};
+use crate::motion::constants::{BLOCK_MATCH_THREADS, coarse_match_threads};
 use crate::motion::pyramid::{level_dims, pyramid_slot_pixels};
 use crate::motion::{AFFINE_WORDS, MotionCtx};
 

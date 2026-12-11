@@ -33,3 +33,17 @@ pub use self::stats::{pass_quick_search, pass_residual_stats, pass_stats_finish,
 pub(crate) use self::subpixel::{LK_NARROW, LK_WIDE};
 pub use self::subpixel::{LK_UNITS, pass_subpixel};
 pub use self::unrelated::{UNRELATED_PART, UNRELATED_UNITS, pass_unrelated_energy};
+
+const _: () = {
+    assert!(CLEAR_UNITS == crate::motion::pass::constants::CLEAR_UNITS);
+    assert!(CUT_UNITS == crate::motion::pass::constants::CUT_UNITS);
+    assert!(MAX_WINDOW_STEPS == crate::motion::pass::constants::MAX_WINDOW_STEPS);
+    assert!(STATS_CUT == crate::motion::pass::constants::STATS_CUT);
+    assert!(POOLED_WORDS == crate::motion::pass::constants::POOLED_WORDS);
+    assert!(GATHER_WORDS == crate::motion::pass::constants::GATHER_WORDS);
+    assert!(SEARCH_UNITS == crate::motion::pass::constants::SEARCH_UNITS);
+    assert!(SEED_UNITS == crate::motion::pass::constants::SEED_UNITS);
+    assert!(LK_UNITS == crate::motion::pass::constants::LK_UNITS);
+    assert!(UNRELATED_UNITS == crate::motion::pass::constants::UNRELATED_UNITS);
+    assert!(UNRELATED_PART == crate::motion::pass::constants::UNRELATED_PART);
+};

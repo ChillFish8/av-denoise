@@ -1,6 +1,6 @@
 use crate::gpu::shader_index::PASS_CUT_FLAGS;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
-use crate::motion::pass::kernels::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT};
+use crate::motion::pass::constants::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT};
 use crate::motion::pass::params::{LEVELS, PassParams};
 
 /// The binding slots of `pass_cut_flags`.

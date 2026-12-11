@@ -2,7 +2,7 @@ use super::motion_pass::CutFlagsWords;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pass::cut::{CutWindow, GpuCutOutputs, GpuStepCache, run_cut_flags};
 use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
-use crate::motion::pass::kernels::POOLED_WORDS;
+use crate::motion::pass::constants::POOLED_WORDS;
 use crate::motion::pass::params::PassParams;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 

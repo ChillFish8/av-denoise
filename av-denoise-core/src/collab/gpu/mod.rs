@@ -4,7 +4,7 @@ pub(crate) mod fused;
 pub(crate) mod search;
 
 use super::SEARCH_GROUPS;
-use super::kernels::fused::{TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
+use super::constants::{TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
 use crate::gpu::GpuError;
 use crate::noise::GRAIN_LAGS;
 

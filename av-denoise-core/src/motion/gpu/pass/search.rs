@@ -8,8 +8,8 @@ use crate::gpu::shader_index::{
 };
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
+use crate::motion::pass::constants::SEARCH_UNITS;
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::SEARCH_UNITS;
 use crate::motion::pass::params::{COARSE, COARSE_SCALE, COARSE_STEP, LEVELS, LevelSpec, PassParams};
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 

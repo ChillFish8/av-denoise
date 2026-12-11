@@ -2,8 +2,8 @@ use super::search::SSD_LOOP_BASE;
 use super::{PassRingBuffers, check_centre_slot, check_lag, check_ring_blocks};
 use crate::gpu::shader_index::{PASS_RECALCULATE, PASS_SUBPIXEL};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
+use crate::motion::pass::constants::{LK_UNITS, SEARCH_UNITS};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::kernels::{LK_UNITS, SEARCH_UNITS};
 use crate::motion::pass::params::{FINE, LEVEL3, PassParams};
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 

@@ -1,5 +1,6 @@
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::motion::constants::{BLOCK_MATCH_THREADS, coarse_match_threads};
 use crate::motion::gpu::block_match::{
     CoarseSearch,
     FineGeometry,
@@ -9,7 +10,6 @@ use crate::motion::gpu::block_match::{
     queue_coarse,
     queue_fine,
 };
-use crate::motion::kernels::{BLOCK_MATCH_THREADS, coarse_match_threads};
 use crate::motion::{MotionCtx, coarse_level, pyramid_pixels_per_frame};
 
 /// The radius the motion refine searches around its seed.
