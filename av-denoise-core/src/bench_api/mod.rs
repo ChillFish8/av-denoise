@@ -33,6 +33,7 @@ pub mod collab {
 pub mod collab_gpu {
     pub use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
     pub use crate::collab::gpu::filter::CollabFilterLaunch;
+    pub use crate::collab::gpu::search::CollabSearchLaunch;
 }
 
 pub mod engine_kernels {

@@ -1,14 +1,22 @@
 pub mod aggregate;
+pub mod batched;
 pub mod cell_map;
+pub mod centre;
 pub mod colour;
+pub mod distance;
 pub mod filter;
 pub mod grain_distance;
 pub mod grid;
 pub mod group;
+pub mod motion_members;
 pub mod plane_ops;
 pub mod pooled;
 pub mod probe;
+pub mod search;
+pub mod sliding;
 pub mod split_filter;
+pub mod split_search;
+pub mod tile;
 pub mod transforms;
 
 use crate::noise::GRAIN_LAGS;

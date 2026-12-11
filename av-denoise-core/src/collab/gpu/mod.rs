@@ -1,5 +1,6 @@
 pub(crate) mod aggregate;
 pub(crate) mod filter;
+pub(crate) mod search;
 
 use super::SEARCH_GROUPS;
 use crate::gpu::GpuError;

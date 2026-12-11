@@ -6,6 +6,9 @@ mod helpers;
 mod normalise_shape;
 mod plane_ops;
 mod probes;
+mod search;
+mod ties;
+mod walks;
 
 /// Width and height of each collab parity case.
 ///

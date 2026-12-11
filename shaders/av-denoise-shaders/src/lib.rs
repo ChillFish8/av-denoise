@@ -41,4 +41,11 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("collab_filter_g8_c2", 64),
     ("collab_filter_g16_c1", 64),
     ("collab_filter_g16_c2", 64),
+    ("collab_search_c1_f32_r9", 64),
+    ("collab_search_c1_f32_r16", 64),
+    ("collab_search_c2_f32", 64),
+    ("collab_search_tiled_c1_f32_r9", 64),
+    ("collab_search_tiled_c1_f32_r16", 64),
+    ("collab_search_tiled_c2_f32_r9", 64),
+    ("collab_search_tiled_c2_f32_r16", 64),
 ];
