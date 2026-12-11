@@ -11,6 +11,7 @@ mod sample;
 mod select;
 mod spatial;
 mod spectrum;
+mod state;
 mod stream;
 mod temporal;
 

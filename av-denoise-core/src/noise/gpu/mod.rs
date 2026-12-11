@@ -1,4 +1,5 @@
 pub(crate) mod colour;
+pub(crate) mod colour_blocks;
 pub(crate) mod colour_fit;
 pub(crate) mod fold;
 pub(crate) mod grain_autocov;
@@ -7,6 +8,7 @@ pub(crate) mod select;
 pub(crate) mod slot;
 pub(crate) mod spatial;
 pub(crate) mod spectrum;
+pub(crate) mod state;
 pub(crate) mod temporal;
 pub(crate) mod temporal_ring;
 

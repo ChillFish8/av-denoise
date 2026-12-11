@@ -1,7 +1,12 @@
+use std::sync::atomic::Ordering;
+
+use anyhow::ensure;
+
 use super::WORD_BYTES;
+use super::state::GpuNoiseState;
 use crate::gpu::shader_index::NOISE_RECORD;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
-use crate::noise::history::history_capacity;
+use crate::noise::history::{WindowBounds, history_capacity};
 use crate::noise::reading::READING_WORDS;
 use crate::noise::spatial::RESULTS_PER_SLOT;
 
@@ -129,4 +134,61 @@ pub fn record_reading(
         groups: [1, 1, 1],
     };
     client.dispatch(&launch)
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into rust-gpu engines in Wave 2")
+)]
+impl GpuNoiseState {
+    /// Queues the copy of ring slot `slot`'s reading and Immerkær abs sums into the history slot
+    /// of stream frame `frame`, in one launch.
+    ///
+    /// The stream then counts every frame up to `frame` as recorded. A state that holds fixed
+    /// values queues nothing.
+    pub(crate) fn record_reading(&self, slot: u32, frame: u32) -> Result<(), GpuError> {
+        let Some(measurement) = self.measurement.as_ref() else {
+            return Ok(());
+        };
+
+        record_reading(
+            &self.client,
+            &measurement.readings,
+            &measurement.results,
+            &measurement.history,
+            slot,
+            frame,
+        )?;
+
+        let count = frame + 1;
+        measurement.recorded.fetch_max(count, Ordering::Relaxed);
+
+        Ok(())
+    }
+
+    /// The readings of the latest stream frames, `None` for a state that holds fixed values.
+    pub(crate) fn reading_history(&self) -> Option<&GpuReadingHistory> {
+        self.measurement.as_ref().map(|measurement| &measurement.history)
+    }
+
+    /// The stream frames recorded since the last reset, 0 for a state that holds fixed values.
+    pub(crate) fn stream_frame_count(&self) -> u32 {
+        let Some(measurement) = self.measurement.as_ref() else {
+            return 0;
+        };
+
+        measurement.recorded.load(Ordering::Relaxed)
+    }
+
+    /// Checks that `bounds` lies within the frames recorded since the last reset.
+    pub(super) fn check_recorded(&self, bounds: WindowBounds) -> Result<(), anyhow::Error> {
+        let recorded = self.stream_frame_count();
+        let last = bounds.last();
+        ensure!(
+            last < recorded,
+            "the window reaches frame {last} of the {recorded} recorded since the reset"
+        );
+
+        Ok(())
+    }
 }

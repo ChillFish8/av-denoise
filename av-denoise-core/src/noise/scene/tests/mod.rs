@@ -5,6 +5,8 @@ mod colour;
 mod fit;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_state;
 mod limits;
 mod nnls;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
