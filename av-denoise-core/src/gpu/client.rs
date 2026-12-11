@@ -26,6 +26,9 @@ pub struct DeviceProperties {
     pub subgroup_size: u32,
     /// The subgroup sizes a pipeline can require, or `None` when the device cannot pin one.
     pub pinnable_subgroup_sizes: Option<SubgroupSizes>,
+    /// Whether pipelines can use 16-bit float arithmetic and 16-bit storage buffers.
+    ///
+    /// On Vulkan that takes both `shaderFloat16` and `storageBuffer16BitAccess`.
     pub supports_f16: bool,
     /// The most workgroups one dispatch can launch on each axis.
     pub max_workgroups: [u32; 3],
@@ -120,6 +123,10 @@ pub struct OpenOptions {
     ///
     /// Defaults to `av-denoise/pipelines` in the user's cache directory.
     pub pipeline_cache_dir: Option<PathBuf>,
+    /// Opens the device as if it had no f16 support.
+    ///
+    /// Tests use it to run on a device that refuses f16 pipelines.
+    pub disable_f16: bool,
 }
 
 /// Where a buffer's memory lives and how the host fills it.
@@ -427,8 +434,18 @@ impl GpuClient {
     /// the kernel takes, when a binding window is misaligned or out of bounds, or when a group
     /// count passes the device limit. A launch passes one buffer per binding number up to the
     /// highest binding the kernel reads, so a list that is shorter or longer is a launch mismatch.
+    ///
+    /// A kernel that needs f16 on a device without it fails before its pipeline is built.
     pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
+        let supports_f16 = self.properties().supports_f16;
+        if kernel.needs_f16 && !supports_f16 {
+            return Err(GpuError::MissingFeature {
+                name: kernel.name,
+                feature: "f16",
+            });
+        }
+
         if launch.spec.len() != kernel.spec_ids.len() {
             return Err(GpuError::SpecMismatch {
                 name: kernel.name,

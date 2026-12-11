@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
@@ -106,10 +106,7 @@ fn train_dictionary(outputs: &[Output]) -> anyhow::Result<Vec<u8>> {
 pub fn dump_msl(packed: &Path, target: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(target)?;
 
-    let dictionary_path = packed.join(MSL_DICTIONARY_FILE);
-    let dictionary =
-        fs::read(&dictionary_path).with_context(|| format!("reading {}", dictionary_path.display()))?;
-    let mut decompressor = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+    let mut unpacker = MslUnpacker::open(packed)?;
 
     let mut names = BTreeSet::new();
     for existing in fs::read_dir(packed)? {
@@ -121,13 +118,7 @@ pub fn dump_msl(packed: &Path, target: &Path) -> anyhow::Result<()> {
     }
 
     for name in names {
-        let packed_name = format!("{name}.msl.zst");
-        let packed_path = packed.join(&packed_name);
-        let compressed = fs::read(&packed_path)?;
-        let capacity =
-            zstd::bulk::Decompressor::upper_bound(&compressed).context("packed MSL has no content size")?;
-        let bytes = decompressor.decompress(&compressed, capacity)?;
-        let source = String::from_utf8(bytes)?;
+        let source = unpacker.source(&name)?;
 
         let mut metal = String::new();
         for spec_id in msl::spec_ids(&source) {
@@ -142,4 +133,41 @@ pub fn dump_msl(packed: &Path, target: &Path) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Reads packed MSL sources back out of a packed directory.
+pub struct MslUnpacker {
+    /// The directory the packed files are in.
+    packed: PathBuf,
+    /// A decompressor holding the MSL dictionary.
+    decompressor: zstd::bulk::Decompressor<'static>,
+}
+
+impl MslUnpacker {
+    /// Loads the MSL dictionary of `packed`.
+    pub fn open(packed: &Path) -> anyhow::Result<MslUnpacker> {
+        let dictionary_path = packed.join(MSL_DICTIONARY_FILE);
+        let dictionary =
+            fs::read(&dictionary_path).with_context(|| format!("reading {}", dictionary_path.display()))?;
+        let decompressor = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+
+        Ok(MslUnpacker {
+            packed: packed.to_path_buf(),
+            decompressor,
+        })
+    }
+
+    /// The MSL source of the entry point `name`.
+    pub fn source(&mut self, name: &str) -> anyhow::Result<String> {
+        let packed_name = format!("{name}.msl.zst");
+        let packed_path = self.packed.join(&packed_name);
+        let compressed =
+            fs::read(&packed_path).with_context(|| format!("reading {}", packed_path.display()))?;
+        let capacity =
+            zstd::bulk::Decompressor::upper_bound(&compressed).context("packed MSL has no content size")?;
+        let bytes = self.decompressor.decompress(&compressed, capacity)?;
+        let source = String::from_utf8(bytes)?;
+
+        Ok(source)
+    }
 }

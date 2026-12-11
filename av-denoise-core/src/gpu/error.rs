@@ -33,6 +33,12 @@ pub enum GpuError {
         /// The sizes no entry matches, such as `3 tags and 3 queries`.
         variant: String,
     },
+    #[error("shader `{name}` needs {feature} support, which the device lacks")]
+    MissingFeature {
+        name: &'static str,
+        /// The device feature the shader needs, such as `f16`.
+        feature: &'static str,
+    },
     #[error("shader `{name}` takes one or two channels, got {channels}")]
     ChannelCount { name: &'static str, channels: u32 },
     #[error("shader `{name}` cannot read a stack member at lag {lag}, {reason}")]

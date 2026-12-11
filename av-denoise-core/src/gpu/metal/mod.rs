@@ -213,7 +213,7 @@ struct Retired {
 
 impl MetalBackend {
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<MetalBackend, GpuError> {
-        let device = MetalDevice::open(selector)?;
+        let device = MetalDevice::open(selector, options.disable_f16)?;
 
         // SAFETY: the device is live.
         let created = unsafe { device.device.create_fence() };

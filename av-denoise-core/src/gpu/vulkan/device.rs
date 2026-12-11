@@ -45,14 +45,16 @@ pub(super) struct VulkanDevice {
 
 impl VulkanDevice {
     /// Opens the device `selector` names, with every feature the shader modules need.
-    pub fn open(selector: Device) -> Result<VulkanDevice, GpuError> {
+    ///
+    /// f16 is turned on when the device has it, unless `disable_f16` is set.
+    pub fn open(selector: Device, disable_f16: bool) -> Result<VulkanDevice, GpuError> {
         // SAFETY: loading the Vulkan loader runs its initialisation code, which is sound for any
         // conforming loader. The entry is kept alive for as long as the instance.
         let loaded = unsafe { ash::Entry::load() };
         let entry = loaded.map_err(|error| device_error("load Vulkan", error))?;
         let instance = create_instance(&entry)?;
 
-        let opened = open_on(&instance, selector);
+        let opened = open_on(&instance, selector, disable_f16);
         match opened {
             Ok(parts) => Ok(VulkanDevice {
                 instance,
@@ -116,19 +118,23 @@ fn create_instance(entry: &ash::Entry) -> Result<ash::Instance, GpuError> {
     created.map_err(|error| device_error("create a Vulkan instance", error))
 }
 
-fn open_on(instance: &ash::Instance, selector: Device) -> Result<DeviceParts, GpuError> {
+fn open_on(instance: &ash::Instance, selector: Device, disable_f16: bool) -> Result<DeviceParts, GpuError> {
     let physical = select_physical(instance, selector)?;
     let support = Support::query(instance, physical)?;
     support.check()?;
 
     let family = compute_family(instance, physical)?;
     let timestamp_valid_bits = timestamp_valid_bits(instance, physical, family);
-    let subgroup_sizes = support.subgroup_control.pinnable_sizes();
-    let device = create_device(instance, physical, family, support.memory_budget, subgroup_sizes)?;
+    let features = EnabledFeatures {
+        memory_budget: support.memory_budget,
+        subgroup_sizes: support.subgroup_control.pinnable_sizes(),
+        f16: support.has_f16() && !disable_f16,
+    };
+    let device = create_device(instance, physical, family, features)?;
 
     // SAFETY: `physical` came from this instance.
     let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
-    let properties = support.device_properties(&memory);
+    let properties = support.device_properties(&memory, features.f16);
     let push_descriptor = ash::khr::push_descriptor::Device::new(instance, &device);
 
     Ok(DeviceParts {
@@ -304,8 +310,6 @@ impl Support {
         }
 
         let requirements = [
-            (self.shader_float16, "shaderFloat16"),
-            (self.storage_buffer_16bit, "storageBuffer16BitAccess"),
             (self.memory_model, "vulkanMemoryModel"),
             (self.memory_model_device_scope, "vulkanMemoryModelDeviceScope"),
             (self.timeline_semaphore, "timelineSemaphore"),
@@ -339,7 +343,13 @@ impl Support {
         Err(GpuError::Device(message))
     }
 
-    fn device_properties(&self, memory: &vk::PhysicalDeviceMemoryProperties) -> DeviceProperties {
+    /// Whether the device has both features f16 pipelines need.
+    fn has_f16(&self) -> bool {
+        self.shader_float16 && self.storage_buffer_16bit
+    }
+
+    /// The properties of the device opened with f16 on when `f16` is set.
+    fn device_properties(&self, memory: &vk::PhysicalDeviceMemoryProperties, f16: bool) -> DeviceProperties {
         let host_mapped = vk::MemoryPropertyFlags::DEVICE_LOCAL
             | vk::MemoryPropertyFlags::HOST_VISIBLE
             | vk::MemoryPropertyFlags::HOST_COHERENT;
@@ -356,7 +366,7 @@ impl Support {
             driver_version: self.properties.driver_version,
             subgroup_size: self.subgroup_size,
             pinnable_subgroup_sizes: self.subgroup_control.pinnable_sizes(),
-            supports_f16: self.shader_float16,
+            supports_f16: f16,
             max_workgroups: self.properties.limits.max_compute_work_group_count,
             host_mapped_device_memory,
             storage_offset_alignment: storage_offset_alignment.max(4),
@@ -420,13 +430,23 @@ fn timestamp_valid_bits(instance: &ash::Instance, physical: vk::PhysicalDevice, 
         .map_or(0, |properties| properties.timestamp_valid_bits)
 }
 
-/// Opens the logical device, with the subgroup features `subgroup_sizes` relies on turned on.
+/// The optional features a logical device is opened with.
+#[derive(Debug, Clone, Copy)]
+struct EnabledFeatures {
+    /// Whether `VK_EXT_memory_budget` is enabled.
+    memory_budget: bool,
+    /// The subgroup sizes pipelines can pin, which turns on subgroup size control.
+    subgroup_sizes: Option<SubgroupSizes>,
+    /// Whether `shaderFloat16` and `storageBuffer16BitAccess` are enabled.
+    f16: bool,
+}
+
+/// Opens the logical device with the required features and the optional ones in `features`.
 fn create_device(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     family: u32,
-    memory_budget: bool,
-    subgroup_sizes: Option<SubgroupSizes>,
+    features: EnabledFeatures,
 ) -> Result<ash::Device, GpuError> {
     let priorities = [1.0];
     let queue_info = vk::DeviceQueueCreateInfo::default()
@@ -436,18 +456,19 @@ fn create_device(
 
     let push_descriptor_name = ash::khr::push_descriptor::NAME.as_ptr();
     let mut extensions: Vec<*const c_char> = vec![push_descriptor_name];
-    if memory_budget {
+    if features.memory_budget {
         let memory_budget_name = ash::ext::memory_budget::NAME.as_ptr();
         extensions.push(memory_budget_name);
     }
 
     let mut vulkan11_features =
-        vk::PhysicalDeviceVulkan11Features::default().storage_buffer16_bit_access(true);
+        vk::PhysicalDeviceVulkan11Features::default().storage_buffer16_bit_access(features.f16);
     let mut vulkan12_features = vk::PhysicalDeviceVulkan12Features::default()
-        .shader_float16(true)
+        .shader_float16(features.f16)
         .vulkan_memory_model(true)
         .vulkan_memory_model_device_scope(true)
         .timeline_semaphore(true);
+    let subgroup_sizes = features.subgroup_sizes;
     let pins_subgroup_size = subgroup_sizes.is_some();
     let full_subgroups = subgroup_sizes.is_some_and(|sizes| sizes.full_subgroups);
     let mut vulkan13_features = vk::PhysicalDeviceVulkan13Features::default()

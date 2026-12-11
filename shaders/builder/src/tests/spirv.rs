@@ -1,5 +1,58 @@
 use super::msl::{GAP_PROBE, assemble};
-use crate::spirv::{reflect, short_names};
+use crate::spirv::{reflect, short_names, strip_unused_f16};
+
+/// The capability and extension lines a module built with f16 support starts with.
+const F16_DECLARATIONS: &str = "OpCapability Shader
+OpCapability Float16
+OpCapability StorageBuffer16BitAccess
+OpExtension \"SPV_KHR_16bit_storage\"";
+
+/// [GAP_PROBE] declaring the f16 capabilities it never uses.
+fn unused_f16_probe() -> String {
+    GAP_PROBE.replacen("OpCapability Shader", F16_DECLARATIONS, 1)
+}
+
+/// [GAP_PROBE] declaring the f16 capabilities and an f16 type.
+fn f16_probe() -> String {
+    let declared = unused_f16_probe();
+    declared.replacen(
+        "%void = OpTypeVoid",
+        "%void = OpTypeVoid\n%half = OpTypeFloat 16",
+        1,
+    )
+}
+
+#[test]
+fn strip_removes_f16_capabilities_a_module_never_uses() {
+    let words = assemble(&unused_f16_probe());
+
+    let stripped = strip_unused_f16(&words).unwrap();
+
+    let expected = assemble(GAP_PROBE);
+    assert!(!stripped.needs_f16);
+    assert_eq!(stripped.words, expected);
+}
+
+#[test]
+fn strip_keeps_f16_capabilities_of_an_f16_module() {
+    let words = assemble(&f16_probe());
+
+    let stripped = strip_unused_f16(&words).unwrap();
+
+    assert!(stripped.needs_f16);
+    assert_eq!(stripped.words, words);
+}
+
+#[test]
+fn strip_rejects_a_truncated_module() {
+    let words = assemble(GAP_PROBE);
+    let first_capability_word = &words[..6];
+
+    let result = strip_unused_f16(first_capability_word);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("runs past the end"), "{error}");
+}
 
 #[test]
 fn short_name_is_the_last_path_segment() {

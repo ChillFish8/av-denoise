@@ -1,7 +1,10 @@
+use std::path::Path;
+
 use spirv_tools::TargetEnv;
 use spirv_tools::assembler::{Assembler, AssemblerOptions};
 
 use crate::msl::{rewrite_spec_constants, spec_ids, translate};
+use crate::pack::MslUnpacker;
 
 #[test]
 fn spec_constants_become_defines() {
@@ -227,6 +230,21 @@ fn translate_rejects_buffer_length_reads() {
 
     let error = result.err().expect("translation should fail").to_string();
     assert!(error.contains("spvBufferSizeConstants"), "{error}");
+}
+
+#[test]
+fn cast_f16_msl_uses_a_half_conversion() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let packed = manifest.join("../../av-denoise-core/shaders");
+    let mut unpacker = MslUnpacker::open(&packed).unwrap();
+
+    let source = unpacker.source("nlm_cast_f16").unwrap();
+
+    let stores_half = source
+        .lines()
+        .any(|line| line.contains("] = half(") && !line.contains("=="));
+    assert!(stores_half, "{source}");
+    assert!(!source.contains("as_type<half>"), "{source}");
 }
 
 #[test]

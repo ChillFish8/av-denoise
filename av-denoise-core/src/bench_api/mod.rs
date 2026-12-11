@@ -300,6 +300,7 @@ pub mod nlmeans_gpu {
         WindowBucket,
         window_shared_words,
     };
+    pub use crate::nlmeans::gpu::cast::cast_slot_f16;
     pub use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
     pub use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
     pub use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii};

@@ -13,6 +13,8 @@ pub struct EntryInfo {
     pub layout: Layout,
     /// The subgroup size the entry requires, when it pins one.
     pub subgroup_size: Option<u32>,
+    /// Whether the entry's module uses 16-bit floats, so its pipeline needs f16 support.
+    pub needs_f16: bool,
 }
 
 /// The subgroup size of each entry in `names`, from a table of `(entry name, size)` pairs.
@@ -111,11 +113,13 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
     workgroup: [{x}, {y}, {z}],
     #[cfg(feature = \"vulkan\")]
     subgroup_size: {subgroup_size},
+    needs_f16: {needs_f16},
     source_hash: 0x{source_hash:016x},
 }};
 ",
         spirv_entry = entry.entry,
         msl_entry = entry.msl_entry,
+        needs_f16 = entry.needs_f16,
         push_bytes = layout.push_bytes,
         source_hash = layout.source_hash,
     );

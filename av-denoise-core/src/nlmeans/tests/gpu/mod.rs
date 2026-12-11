@@ -1,4 +1,5 @@
 mod buckets;
+mod cast;
 mod copy;
 mod distance;
 mod pixel;

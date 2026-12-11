@@ -57,6 +57,7 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
             msl_entry: translation.entry,
             layout: entry.layout,
             subgroup_size,
+            needs_f16: entry.needs_f16,
         });
     }
 

@@ -8,6 +8,8 @@ mod copy_range;
 mod device;
 #[cfg(feature = "vulkan")]
 mod dispatch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod f16;
 #[cfg(feature = "vulkan")]
 mod helpers;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

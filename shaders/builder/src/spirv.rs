@@ -21,6 +21,30 @@ const CAPABILITIES: &[Capability] = &[
     Capability::StorageBuffer16BitAccess,
 ];
 
+/// The SPIR-V words before the first instruction.
+const HEADER_WORDS: usize = 5;
+
+const OP_EXTENSION: u32 = 10;
+const OP_CAPABILITY: u32 = 17;
+const OP_TYPE_FLOAT: u32 = 22;
+
+/// The capabilities a module keeps only when it declares a 16-bit float type.
+const F16_CAPABILITIES: [u32; 2] = [
+    Capability::Float16 as u32,
+    Capability::StorageBuffer16BitAccess as u32,
+];
+
+/// The extension a module keeps only when it declares a 16-bit float type.
+const F16_EXTENSION: &[u8] = b"SPV_KHR_16bit_storage";
+
+/// A module after [strip_unused_f16].
+#[derive(Debug)]
+pub struct StrippedModule {
+    pub words: Vec<u32>,
+    /// Whether the module declares a 16-bit float type, so its pipeline needs f16 support.
+    pub needs_f16: bool,
+}
+
 /// The dispatch layout of one entry point.
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -44,6 +68,8 @@ pub struct CompiledEntry {
     pub entry: String,
     pub layout: Layout,
     pub words: Vec<u32>,
+    /// Whether the module uses 16-bit floats, so its pipeline needs f16 support.
+    pub needs_f16: bool,
 }
 
 /// Compiles the shader crate into one SPIR-V module per entry point.
@@ -67,14 +93,16 @@ pub fn build(shader_crate: &Path) -> anyhow::Result<Vec<CompiledEntry>> {
     let mut entries = Vec::with_capacity(modules.len());
     for ((entry, path), name) in modules.iter().zip(names) {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let words = words_from_bytes(&bytes)?;
-        let layout = reflect(&words).with_context(|| format!("reflecting {entry}"))?;
+        let linked = words_from_bytes(&bytes)?;
+        let stripped = strip_unused_f16(&linked).with_context(|| format!("stripping {entry}"))?;
+        let layout = reflect(&stripped.words).with_context(|| format!("reflecting {entry}"))?;
 
         entries.push(CompiledEntry {
             name,
             entry: entry.clone(),
             layout,
-            words,
+            words: stripped.words,
+            needs_f16: stripped.needs_f16,
         });
     }
 
@@ -97,6 +125,95 @@ pub fn short_names(entries: &[&str]) -> anyhow::Result<Vec<String>> {
     }
 
     Ok(names)
+}
+
+/// Drops the f16 capabilities and extension from a module that declares no 16-bit float type.
+///
+/// Every module is built with f16 enabled, so without this pass each pipeline would need f16
+/// support from the device. A module that declares a 16-bit float type keeps every word.
+pub fn strip_unused_f16(words: &[u32]) -> anyhow::Result<StrippedModule> {
+    let instructions = instructions(words)?;
+    let needs_f16 = instructions.iter().any(|instruction| is_f16_type(instruction));
+    if needs_f16 {
+        return Ok(StrippedModule {
+            words: words.to_vec(),
+            needs_f16,
+        });
+    }
+
+    let mut stripped = words[..HEADER_WORDS].to_vec();
+    for instruction in instructions {
+        if !declares_f16_support(instruction) {
+            stripped.extend_from_slice(instruction);
+        }
+    }
+
+    Ok(StrippedModule {
+        words: stripped,
+        needs_f16,
+    })
+}
+
+/// Splits the words after a module's header into one slice per instruction.
+fn instructions(words: &[u32]) -> anyhow::Result<Vec<&[u32]>> {
+    if words.len() < HEADER_WORDS {
+        bail!("the module is {} words, shorter than its header", words.len());
+    }
+
+    let mut instructions = Vec::new();
+    let mut rest = &words[HEADER_WORDS..];
+    while let Some(first) = rest.first() {
+        let word_count = (first >> 16) as usize;
+        if word_count == 0 {
+            bail!("an instruction has a word count of zero");
+        }
+
+        if word_count > rest.len() {
+            bail!("an instruction of {word_count} words runs past the end of the module");
+        }
+
+        let (instruction, next) = rest.split_at(word_count);
+        instructions.push(instruction);
+        rest = next;
+    }
+
+    Ok(instructions)
+}
+
+fn opcode(instruction: &[u32]) -> u32 {
+    instruction[0] & 0xffff
+}
+
+/// Whether `instruction` declares a 16-bit float type.
+fn is_f16_type(instruction: &[u32]) -> bool {
+    let width = instruction.get(2);
+    opcode(instruction) == OP_TYPE_FLOAT && width == Some(&16)
+}
+
+/// Whether `instruction` declares an f16 capability or the 16-bit storage extension.
+fn declares_f16_support(instruction: &[u32]) -> bool {
+    match opcode(instruction) {
+        OP_CAPABILITY => {
+            let capability = instruction.get(1);
+            capability.is_some_and(|capability| F16_CAPABILITIES.contains(capability))
+        },
+        OP_EXTENSION => {
+            let name = extension_name(instruction);
+            name == F16_EXTENSION
+        },
+        _ => false,
+    }
+}
+
+/// The name an `OpExtension` declares, without its nul terminator.
+fn extension_name(instruction: &[u32]) -> Vec<u8> {
+    let mut bytes = words_to_bytes(&instruction[1..]);
+    let end = bytes.iter().position(|byte| *byte == 0);
+    if let Some(end) = end {
+        bytes.truncate(end);
+    }
+
+    bytes
 }
 
 /// Reads the dispatch layout of one entry point.

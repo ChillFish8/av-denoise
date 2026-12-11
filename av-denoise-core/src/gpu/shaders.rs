@@ -26,6 +26,8 @@ pub(crate) struct KernelEntry {
     /// The subgroup size the pipeline requires, when the device can pin it.
     #[cfg(feature = "vulkan")]
     pub subgroup_size: Option<u32>,
+    /// Whether the kernel uses 16-bit floats, so its pipeline needs a device with f16 support.
+    pub needs_f16: bool,
     pub source_hash: u64,
 }
 

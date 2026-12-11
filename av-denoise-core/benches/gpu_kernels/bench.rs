@@ -11,6 +11,7 @@ mod motion_pass;
 mod motion_producer;
 mod motion_search;
 mod motion_stats;
+mod nlmeans_memory;
 mod nlmeans_pixel;
 mod nlmeans_window;
 mod noise;
@@ -324,4 +325,5 @@ pub fn run() {
     grain::run_all(&cubecl, &gpu);
     nlmeans_pixel::run_all(&cubecl, &gpu);
     nlmeans_window::run_all(&cubecl, &gpu);
+    nlmeans_memory::run_all(&cubecl, &gpu);
 }

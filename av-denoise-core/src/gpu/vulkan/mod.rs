@@ -137,7 +137,7 @@ impl State {
 
 impl VulkanBackend {
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<VulkanBackend, GpuError> {
-        let device = VulkanDevice::open(selector)?;
+        let device = VulkanDevice::open(selector, options.disable_f16)?;
         let queues = QueueSet::new(&device.device, device.family)?;
 
         let cache_dir = options.pipeline_cache_dir.as_deref();

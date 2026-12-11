@@ -31,7 +31,9 @@ pub(super) struct MetalDevice {
 
 impl MetalDevice {
     /// Opens the device `selector` names.
-    pub fn open(selector: Device) -> Result<MetalDevice, GpuError> {
+    ///
+    /// f16 is turned on when the device has it, unless `disable_f16` is set.
+    pub fn open(selector: Device, disable_f16: bool) -> Result<MetalDevice, GpuError> {
         let instance_info = InstanceDescriptor {
             name: "av-denoise",
             flags: InstanceFlags::empty(),
@@ -50,7 +52,8 @@ impl MetalDevice {
 
         let mut features = Features::empty();
         for feature in WANTED_FEATURES {
-            if exposed.features.contains(feature) {
+            let refused = disable_f16 && feature == Features::SHADER_F16;
+            if exposed.features.contains(feature) && !refused {
                 features |= feature;
             }
         }

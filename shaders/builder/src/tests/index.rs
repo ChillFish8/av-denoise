@@ -16,7 +16,23 @@ fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
         msl_entry: format!("engine_{name}"),
         layout,
         subgroup_size: None,
+        needs_f16: false,
     }
+}
+
+#[test]
+fn index_writes_each_f16_requirement() {
+    let mut half = entry("half_pass", vec![]);
+    half.needs_f16 = true;
+    let single = entry("single_pass", vec![]);
+
+    let rendered = render(&[half, single]);
+
+    let half_at = rendered.find("needs_f16: true,");
+    let single_at = rendered.find("needs_f16: false,");
+    assert!(half_at.is_some(), "{rendered}");
+    assert!(single_at.is_some(), "{rendered}");
+    assert!(half_at < single_at, "{rendered}");
 }
 
 #[test]
