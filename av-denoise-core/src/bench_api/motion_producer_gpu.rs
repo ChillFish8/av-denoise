@@ -1,11 +1,11 @@
 use crate::engine::SampleFormat;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::motion::gpu::producer::GpuPairModelProducer;
+use crate::motion::global::producer::PairModelProducer;
 
 /// The rust-gpu pair model producer, one push per launch over frames it cycles through.
 pub struct BenchProducer {
     /// The producer, fitting into its own ring.
-    producer: GpuPairModelProducer,
+    producer: PairModelProducer,
     /// The luma planes the stream cycles through.
     frames: Vec<GpuBuffer>,
     /// The stream frame the last launch pushed.
@@ -22,7 +22,7 @@ impl BenchProducer {
         frames: &[&[f32]],
         depth: u32,
     ) -> Result<Self, GpuError> {
-        let producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, depth)?;
+        let producer = PairModelProducer::new(client, width, height, SampleFormat::F32, depth)?;
 
         let mut buffers = Vec::with_capacity(frames.len());
         for frame in frames {

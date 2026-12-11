@@ -2,7 +2,7 @@ use anyhow::Context;
 
 use super::GpuNlmDenoiser;
 use crate::engine::timing::timed;
-use crate::motion::gpu::pyramid::run_pyramid_build;
+use crate::motion::pyramid::run_pyramid_build;
 use crate::nlmeans::gpu::bilateral::run_bilateral;
 use crate::nlmeans::prefilter::PrefilterMode;
 

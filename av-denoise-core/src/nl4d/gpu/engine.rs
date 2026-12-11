@@ -8,7 +8,7 @@ use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::nlmeans::ChannelMode;
@@ -87,7 +87,7 @@ impl GpuNl4d {
         options: Nl4dOptions,
         geometry: PassGeometry,
         kernels: GpuEngineKernels,
-        motion: Option<GpuSharedMotion>,
+        motion: Option<SharedMotion>,
         guides_only: bool,
     ) -> Result<Self, Error> {
         if geometry.width < PATCH_SIZE || geometry.height < PATCH_SIZE {
@@ -112,7 +112,7 @@ impl GpuNl4d {
         let ring_slots = 1 + 2 * u64::from(params.temporal_radius);
         geometry.check_ring_fits(ring_slots)?;
 
-        let reads_luma_motion = motion.as_ref().is_some_and(GpuSharedMotion::reads_luma_motion);
+        let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
         let sizes = gpu_buffer_sizes(
             client,
             &params,

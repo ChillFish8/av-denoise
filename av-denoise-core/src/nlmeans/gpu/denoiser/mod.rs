@@ -27,7 +27,7 @@ use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::timing::DeviceTimer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::motion::MotionCtx;
-use crate::motion::gpu::luma_ring::GpuRingRole;
+use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
 use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
@@ -112,7 +112,7 @@ pub struct GpuNlmDenoiser {
     /// The same pyramid built from the reference ring.
     pub(super) pyramid_reference: Option<GpuBuffer>,
     /// How this front shares its motion with the other pass, when it does.
-    pub(super) luma_motion: Option<GpuRingRole>,
+    pub(super) luma_motion: Option<RingRole>,
     /// The shared motion pass the window's motion and the scene reading come from.
     pub(in crate::nlmeans) frame_pass: Option<GpuFramePass>,
     /// The fields the last window gathered from the motion pass.

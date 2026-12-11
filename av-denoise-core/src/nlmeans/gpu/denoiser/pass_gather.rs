@@ -4,10 +4,10 @@ use super::pass::GpuFramePass;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
-use crate::motion::gpu::block_match::{GpuMatchTargets, run_seeded_refine};
-use crate::motion::gpu::luma_ring::GpuRingRole;
-use crate::motion::gpu::pass::plane::run_frame_plane;
-use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::luma_ring::RingRole;
+use crate::motion::pass::plane::run_frame_plane;
+use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 
 /// The fields a window reads from the shared motion pass.
@@ -27,7 +27,7 @@ impl GpuNlmDenoiser {
     }
 
     /// Composes the motion pass's camera models from `models`.
-    fn set_pass_models(&mut self, models: GpuModelRing) {
+    fn set_pass_models(&mut self, models: ModelRing) {
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.models = Some(models);
         }
@@ -135,7 +135,7 @@ impl GpuNlmDenoiser {
     }
 
     /// Composes the motion pass's camera models from `motion`, and joins its luma motion ring.
-    pub(crate) fn set_shared_motion(&mut self, motion: GpuSharedMotion) -> Result<(), GpuError> {
+    pub(crate) fn set_shared_motion(&mut self, motion: SharedMotion) -> Result<(), GpuError> {
         if self.mc_ctx.is_none() {
             return Ok(());
         }
@@ -185,7 +185,7 @@ impl GpuNlmDenoiser {
         let centre_frame = self.slot_frame(centre_slot);
 
         let reads_ring = self.reads_pass_fields();
-        if let (true, Some(GpuRingRole::Reader(ring))) = (reads_ring, self.luma_motion.as_ref()) {
+        if let (true, Some(RingRole::Reader(ring))) = (reads_ring, self.luma_motion.as_ref()) {
             let Some(mapped) = ring.read_window(centre_frame) else {
                 anyhow::bail!("the luma pass has not shared the motion of stream frame {centre_frame}");
             };
@@ -220,7 +220,7 @@ impl GpuNlmDenoiser {
             confidence: pass.gathered_confidence().clone(),
         };
 
-        if let Some(GpuRingRole::Writer(ring)) = self.luma_motion.as_ref() {
+        if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
             let count = neighbours.len() as u32;
             ring.share_window(
                 &client,
@@ -251,7 +251,7 @@ impl GpuNlmDenoiser {
         copy_words_into(&self.client, mapped, vectors, mv_len)?;
 
         let neighbour_slots = self.neighbour_slots_buffer();
-        let targets = GpuMatchTargets {
+        let targets = MatchTargets {
             pyramid: self.window_pyramid(),
             frame_count,
             centre_slot,

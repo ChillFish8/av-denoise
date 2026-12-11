@@ -6,8 +6,8 @@ use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
 use crate::motion::MotionCtx;
-use crate::motion::gpu::block_match::{GpuMatchTargets, run_seeded_refine};
-use crate::motion::gpu::luma_ring::GpuRingRole;
+use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::constants::STATS_CUT;
 use crate::noise::gpu::temporal::MotionFieldShape;
 use crate::noise::scene::gpu::GpuPassRing;
@@ -46,7 +46,7 @@ impl GpuNlmDenoiser {
 
     /// Empties the reading slots a luma front shares, at a stream's first push.
     pub(super) fn clear_shared_readings(&self) {
-        if let Some(GpuRingRole::Writer(ring)) = self.luma_motion.as_ref() {
+        if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
             ring.clear_readings();
         }
     }
@@ -85,7 +85,7 @@ impl GpuNlmDenoiser {
 
     /// Whether the motion the noise reading of stream frame `frame` follows is ready.
     fn reading_ready(&self, frame: u32) -> bool {
-        if let Some(GpuRingRole::Reader(ring)) = self.luma_motion.as_ref()
+        if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
             && self.reads_pass_fields()
         {
             let shared = ring.read_reading(frame);
@@ -178,7 +178,7 @@ impl GpuNlmDenoiser {
     /// Writes the motion from stream frame `frame` to `neighbour` into the pass's reading vectors,
     /// and returns the pass's stats buffer for the pair.
     fn follow_reading_motion(&mut self, frame: u32, neighbour: u32) -> Result<GpuBuffer, anyhow::Error> {
-        if let Some(GpuRingRole::Reader(ring)) = self.luma_motion.as_ref()
+        if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
             && self.reads_pass_fields()
         {
             let shared = ring.read_reading(frame);
@@ -200,7 +200,7 @@ impl GpuNlmDenoiser {
         pass.gather_reading(&client, centre, neighbour)?;
         let pair_stats = pass.copy_reading_pair_stats(&client, centre, neighbour)?;
 
-        let Some(GpuRingRole::Writer(ring)) = self.luma_motion.as_ref() else {
+        let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() else {
             return Ok(pair_stats);
         };
 
@@ -251,7 +251,7 @@ impl GpuNlmDenoiser {
         let lookahead = self.lookahead();
         let centre_slot = lookahead.slot(frame);
         let neighbour_slot = lookahead.slot(neighbour);
-        let targets = GpuMatchTargets {
+        let targets = MatchTargets {
             pyramid: lookahead.pyramid(),
             frame_count: lookahead.frames,
             centre_slot,

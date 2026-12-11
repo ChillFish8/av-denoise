@@ -19,8 +19,8 @@ use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 use crate::nlmeans::denoiser::BufferSize;
@@ -474,7 +474,7 @@ impl GpuNl4dDenoiser {
     }
 
     /// Starts every motion search from the camera models in `motion`, before the first push.
-    pub(crate) fn set_shared_motion(&mut self, motion: GpuSharedMotion) -> Result<(), GpuError> {
+    pub(crate) fn set_shared_motion(&mut self, motion: SharedMotion) -> Result<(), GpuError> {
         self.front.set_shared_motion(motion)
     }
 

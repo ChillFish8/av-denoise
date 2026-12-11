@@ -1,8 +1,8 @@
 use super::helpers::{correlated_noisy_frame, noisy_field_over};
 use crate::engine::SampleFormat;
 use crate::gpu::GpuClient;
-use crate::motion::gpu::producer::GpuPairModelProducer;
-use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::shared::{ModelRing, SharedMotion};
 
 /// Model ring slots, enough for every test front's look-ahead and window.
 const RING_DEPTH: u32 = 32;
@@ -15,13 +15,13 @@ const TEXTURE_SIGMA: f32 = 24.0 / 255.0;
 /// It numbers frames from 0 as a stream starts, as the engine does.
 pub(crate) struct ModelFitter {
     client: GpuClient,
-    producer: GpuPairModelProducer,
+    producer: PairModelProducer,
     next_frame: u32,
 }
 
 impl ModelFitter {
     pub(crate) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
-        let producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH)
+        let producer = PairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH)
             .expect("build pair model producer");
 
         Self {
@@ -32,10 +32,10 @@ impl ModelFitter {
     }
 
     /// The models as a pass that searches luma motion reads them.
-    pub(crate) fn motion(&self) -> GpuSharedMotion {
-        let ring = GpuModelRing::from_buffer(self.producer.models().clone(), RING_DEPTH);
+    pub(crate) fn motion(&self) -> SharedMotion {
+        let ring = ModelRing::from_buffer(self.producer.models().clone(), RING_DEPTH);
 
-        GpuSharedMotion {
+        SharedMotion {
             ring,
             luma_motion: None,
         }

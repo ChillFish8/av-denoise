@@ -4,7 +4,15 @@ use super::fixtures::pass_lags;
 use crate::engine::align::StorageAlign;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::pass::params::PassParams;
 use crate::motion::pass::ring::{RingLayout, lag_slice, window_lags};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::pass::run::MotionPass;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::gpu::state::resolve_gpu_cube_threads;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::testing::test_gpu_client;
 
 #[test]
 fn lags_always_reach_two() {
@@ -95,27 +103,20 @@ fn memory_bytes_sum_the_four_buffers() {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu {
-    use crate::motion::gpu::pass::run::GpuMotionPass;
-    use crate::motion::pass::params::PassParams;
-    use crate::noise::gpu::state::resolve_gpu_cube_threads;
-    use crate::testing::test_gpu_client;
+#[test]
+fn ring_allocates_and_maps_frames_to_slots() {
+    let client = test_gpu_client();
+    let threads = resolve_gpu_cube_threads(&client);
+    let pass =
+        MotionPass::new(&client, 64, 48, 2, 3, PassParams::default(), threads).expect("pass allocates");
+    let ring = pass.ring();
+    let layout = ring.layout;
 
-    #[test]
-    fn ring_allocates_and_maps_frames_to_slots() {
-        let client = test_gpu_client();
-        let threads = resolve_gpu_cube_threads(&client);
-        let pass = GpuMotionPass::new(&client, 64, 48, 2, 3, PassParams::default(), threads)
-            .expect("pass allocates");
-        let ring = pass.ring();
-        let layout = ring.layout;
-
-        assert_eq!(pass.ring_slot(7), 1);
-        assert_eq!(pass.ring_slot(9), 0);
-        assert_eq!(layout.vector_stride() as u64 * 4, layout.vector_stride_bytes);
-        assert_eq!(layout.cost_stride() as u64 * 4, layout.cost_stride_bytes);
-        assert_eq!(layout.vector_offset(0, 1), 0);
-        assert!(layout.vector_offset(1, 1) > layout.vector_offset(0, -1));
-        assert_eq!(layout.vector_offset(0, 4), layout.vector_offset(0, -1));
-    }
+    assert_eq!(pass.ring_slot(7), 1);
+    assert_eq!(pass.ring_slot(9), 0);
+    assert_eq!(layout.vector_stride() as u64 * 4, layout.vector_stride_bytes);
+    assert_eq!(layout.cost_stride() as u64 * 4, layout.cost_stride_bytes);
+    assert_eq!(layout.vector_offset(0, 1), 0);
+    assert!(layout.vector_offset(1, 1) > layout.vector_offset(0, -1));
+    assert_eq!(layout.vector_offset(0, 4), layout.vector_offset(0, -1));
 }

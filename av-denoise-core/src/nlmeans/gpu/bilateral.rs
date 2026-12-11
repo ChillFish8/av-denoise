@@ -17,7 +17,7 @@ use crate::gpu::shader_index::{
     NLM_BILATERAL_C2_R22,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::motion::gpu::check_frame_slot;
+use crate::motion::check_frame_slot;
 use crate::nlmeans::prefilter::{bilateral_radius, inv_two_sigma_sq};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y};
 

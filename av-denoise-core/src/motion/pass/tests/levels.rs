@@ -1,375 +1,521 @@
-use super::fixtures::{GRAIN_SIGMA, PairStats, add, fbm_frames, flat_plate, grain, grain_stats};
-use super::reference::{
-    Affine,
-    HostStarts,
-    IDENTITY,
-    Plane,
-    VectorField,
-    host_blur,
-    host_downsample,
-    host_level_search,
-    translation,
-};
+use std::fmt;
+
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, shader_index};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::guide::coarse_dims;
-use crate::motion::pass::params::{COARSE, COARSE_SCALE, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
+use crate::motion::pass::params::{COARSE, COARSE_STEP, LEVELS, LevelSpec, PassParams};
+use crate::motion::pass::search::{
+    LevelInputs,
+    LevelOutputs,
+    LevelStarts,
+    SEARCH_VARIANTS,
+    SearchStarts,
+    run_level_search,
+    search_variant,
+};
+use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain, grain_stats};
+use crate::motion::pass::tests::levels_checks::{
+    JUNK_CAMERA,
+    LevelRun,
+    LevelsCase,
+    OFF_THE_COARSE_GRID,
+    ON_THE_COARSE_GRID,
+    ZOOM_PAN_CAMERA,
+    check_clumped_flat_does_not_lock_to_grain,
+    check_levels_match_host,
+    check_levels_on_a_tiny_odd_frame,
+    check_whole_coarse_pixel_pan_is_found_by_the_coarse_level,
+    check_whole_pixel_pan_is_found_at_every_level,
+    stats_words,
+};
+use crate::motion::pass::tests::reference::{Plane, VectorField, host_downsample};
+use crate::motion::tests::hashed_values;
+use crate::testing::test_gpu_client;
 
-/// One level's guides and results from the GPU.
-pub(super) struct LevelRun {
-    /// The level searched.
-    pub level: LevelSpec,
-    /// The centre frame's guide for the level.
-    pub centre: Plane,
-    /// The neighbour frame's guide for the level.
-    pub neighbour: Plane,
-    /// The coarse field on level 1, the coarser level's field below it, and `None` on the coarse
-    /// level.
-    pub parent: Option<VectorField>,
-    /// Each block's winning vector.
-    pub field: VectorField,
+/// The model every search reads, after [JUNK_CAMERA].
+const CAMERA_INDEX: u32 = 1;
+
+/// The whole-pixel pan between the parity frames.
+const PARITY_PAN: (i32, i32) = (3, -2);
+
+/// The camera models and pair stats every level of one run reads.
+struct SharedInputs {
+    /// [JUNK_CAMERA] then the case's camera.
+    camera: GpuBuffer,
+    /// The pair stats words.
+    stats: GpuBuffer,
+}
+
+/// A guide built on rust-gpu, on the GPU and read back.
+struct BuiltGuide {
+    /// The guide on the GPU.
+    buffer: GpuBuffer,
+    /// The guide read back.
+    plane: Plane,
+}
+
+/// The guides of one level built on rust-gpu, centre then neighbour.
+struct GuidePlanes {
+    /// The centre frame's guide.
+    centre: BuiltGuide,
+    /// The neighbour frame's guide.
+    neighbour: BuiltGuide,
+}
+
+/// The guide of `level` built from `plane`.
+fn rust_gpu_guide(
+    client: &GpuClient,
+    plane: &GpuBuffer,
+    width: u32,
+    height: u32,
+    level: &LevelSpec,
+) -> BuiltGuide {
+    let builder = LevelGuide::new(client, level).expect("build the guide");
+    let plane_bytes = u64::from(width * height) * WORD_BYTES;
+    let scratch = client.alloc(plane_bytes).expect("allocate the guide scratch");
+    let guide = client.alloc(plane_bytes).expect("allocate the guide");
+
+    let queued = builder.run(client, plane, width, height, &scratch, &guide);
+    queued.expect("the guide queues");
+    let samples = client.read(&guide).expect("read the guide");
+    let read_back = Plane::new(width, height, samples);
+
+    BuiltGuide {
+        buffer: guide,
+        plane: read_back,
+    }
+}
+
+/// The level-1 guide averaged down to the coarse guide.
+fn rust_gpu_coarse_guide(client: &GpuClient, first_guide: &GpuBuffer, width: u32, height: u32) -> BuiltGuide {
+    let (coarse_width, coarse_height) = coarse_dims(width, height);
+    let coarse_bytes = u64::from(coarse_width * coarse_height) * WORD_BYTES;
+    let coarse = client.alloc(coarse_bytes).expect("allocate the coarse guide");
+
+    let queued = run_downsample(client, first_guide, width, height, &coarse);
+    queued.expect("the downsample queues");
+    let samples = client.read(&coarse).expect("read the coarse guide");
+    let read_back = Plane::new(coarse_width, coarse_height, samples);
+
+    BuiltGuide {
+        buffer: coarse,
+        plane: read_back,
+    }
+}
+
+/// One level's vectors on the GPU, with its field and costs read back.
+struct SearchResult {
+    /// Two `i32` words per block.
+    vectors: GpuBuffer,
+    /// The vectors read back.
+    field: VectorField,
     /// Each block's winning SSD.
-    pub costs: Vec<f32>,
+    costs: Vec<f32>,
 }
 
-/// A frame pair with the camera and grain stats every level search reads.
-pub(super) struct LevelsCase<'a> {
-    /// The centre frame.
-    pub centre: &'a Plane,
-    /// The neighbour frame.
-    pub neighbour: &'a Plane,
-    /// The camera model, which the levels read as the model after [JUNK_CAMERA].
-    pub camera: &'a Affine,
-    /// The grain variance the levels read as `quick_v`.
-    pub v: f32,
-    /// The grain area the levels read as `quick_area`.
-    pub area: f32,
+/// The guides of one level, centre then neighbour.
+struct LevelGuides<'a> {
+    /// The centre frame's guide.
+    centre: &'a GpuBuffer,
+    /// The neighbour frame's guide.
+    neighbour: &'a GpuBuffer,
 }
 
-/// Runs the coarse level and levels 1 to 3 of a frame pair on the GPU, each level seeded by the
-/// one before.
-pub(super) type LevelsRunner = fn(&LevelsCase) -> Vec<LevelRun>;
-
-impl LevelRun {
-    fn host_starts(&self, index: usize) -> HostStarts<'_> {
-        match (&self.parent, index) {
-            (None, _) => HostStarts::Coarse,
-            (Some(coarse), 0) => HostStarts::Camera {
-                seeds: None,
-                coarse: Some(coarse),
-            },
-            (Some(parent), _) => HostStarts::Parent(parent),
-        }
-    }
-}
-
-/// A model the search must never read, so a wrong camera index shows.
-pub(super) const JUNK_CAMERA: Affine = [0.5, 0.3, -0.2, 1.7, 40.0, -33.0];
-
-/// A slight zoom with a sub-pixel pan, the camera of the host and parity comparisons.
-pub(super) const ZOOM_PAN_CAMERA: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
-
-/// How far the stats' full `v` and `area` sit from the quick ones, so reading the wrong words shows.
-const FULL_STATS_FACTOR: f32 = 10.0;
-
-/// The pair stats words, with `v` and `area` as the quick values the levels read.
-pub(super) fn stats_words(v: f32, area: f32) -> Vec<u32> {
-    let stats = PairStats {
-        quick_v: v,
-        quick_area: area,
-        v: v * FULL_STATS_FACTOR,
-        area: area * FULL_STATS_FACTOR,
-        cut: 0,
-    };
-
-    vec![
-        stats.quick_v.to_bits(),
-        stats.quick_area.to_bits(),
-        stats.v.to_bits(),
-        stats.area.to_bits(),
-        stats.cut,
-    ]
-}
-
-/// Whether a block and the reach of its search stay at least 16 px inside the frame.
-fn is_interior(grid: &PassGrid, level: &LevelSpec, block_x: u32, block_y: u32) -> bool {
-    let margin = 16;
-    let (origin_x, origin_y) = grid.block_origin(block_x, block_y);
-    let block = level.block as i32;
-    let fits_x = origin_x >= margin && origin_x + block + margin <= grid.width as i32;
-    let fits_y = origin_y >= margin && origin_y + block + margin <= grid.height as i32;
-
-    fits_x && fits_y
-}
-
-pub(super) fn check_whole_pixel_pan_is_found_at_every_level(runner: LevelsRunner) {
-    let (width, height) = (256, 192);
-    let truth = [5, -3];
-    let plates = fbm_frames(width, height, &[(0, 0), (truth[0], truth[1])]);
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 11);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 12);
-    let centre = add(&plates[0], &centre_grain);
-    let neighbour = add(&plates[1], &neighbour_grain);
-    let (v, area) = grain_stats(&centre_grain);
-    let case = LevelsCase {
-        centre: &centre,
-        neighbour: &neighbour,
-        camera: &IDENTITY,
-        v,
-        area,
-    };
-
-    let runs = runner(&case);
-
-    // The coarse level reads the pan in coarse pixels, which do not divide it.
-    for run in &runs[1..] {
-        let grid = PassGrid::for_level(width, height, &run.level);
-        let mut checked = 0;
-        for block_y in 0..grid.blocks_y {
-            for block_x in 0..grid.blocks_x {
-                if !is_interior(&grid, &run.level, block_x, block_y) {
-                    continue;
-                }
-
-                let vector = run.field.at(block_x as i32, block_y as i32);
-                assert_eq!(
-                    vector, truth,
-                    "level {} block ({block_x}, {block_y})",
-                    run.level.block,
-                );
-                checked += 1;
-            }
-        }
-
-        assert!(checked > 0, "level {} has no interior block", run.level.block);
-    }
-}
-
-/// Builds the guide of `level` from a frame plane on the GPU.
-pub(super) type GuideRunner = fn(&Plane, &LevelSpec) -> Plane;
-
-/// Builds the level-1 guide of a frame plane on the GPU, then the coarse guide from it.
-pub(super) type CoarseGuideRunner = fn(&Plane) -> CoarseGuides;
-
-/// The level-1 guide of a frame and the coarse guide averaged down from it.
-pub(super) struct CoarseGuides {
-    /// The level-1 guide.
-    pub first: Plane,
-    /// The coarse guide.
-    pub coarse: Plane,
-}
-
-pub(super) fn check_guides_match_host_reference(run: GuideRunner) {
-    for (width, height) in [(37, 23), (200, 136)] {
-        let plates = fbm_frames(width, height, &[(0, 0)]);
-        let plate_grain = grain(width, height, GRAIN_SIGMA, 0.0, 3);
-        let frame = add(&plates[0], &plate_grain);
-
-        for level in &LEVELS {
-            let gpu = run(&frame, level);
-            let host = host_blur(&frame, level.blur);
-            assert_eq!((gpu.width, gpu.height), (host.width, host.height));
-
-            for (index, (gpu_value, host_value)) in gpu.samples.iter().zip(&host.samples).enumerate() {
-                let gap = (gpu_value - host_value).abs();
-                assert!(
-                    gap <= 1e-6,
-                    "{width}x{height} level {} sample {index}: gpu {gpu_value} host {host_value}",
-                    level.block,
-                );
-            }
-        }
-    }
-}
-
-pub(super) fn check_coarse_guide_matches_host_reference(run: CoarseGuideRunner) {
-    for (width, height) in [(37, 23), (200, 136)] {
-        let plates = fbm_frames(width, height, &[(0, 0)]);
-        let plate_grain = grain(width, height, GRAIN_SIGMA, 0.0, 5);
-        let frame = add(&plates[0], &plate_grain);
-
-        let guides = run(&frame);
-        let gpu = guides.coarse;
-        let host = host_downsample(&guides.first);
-        assert_eq!((gpu.width, gpu.height), coarse_dims(width, height));
-        assert_eq!((gpu.width, gpu.height), (host.width, host.height));
-
-        for (index, (gpu_value, host_value)) in gpu.samples.iter().zip(&host.samples).enumerate() {
-            let gap = (gpu_value - host_value).abs();
-            assert!(
-                gap <= 1e-6,
-                "{width}x{height} sample {index}: gpu {gpu_value} host {host_value}"
-            );
-        }
-    }
-}
-
-/// The frame shape the host reference checks run on.
-pub(super) const ON_THE_COARSE_GRID: (u32, u32) = (200, 136);
-
-/// A frame shape whose sides the coarse grid does not divide.
-pub(super) const OFF_THE_COARSE_GRID: (u32, u32) = (202, 138);
-
-/// Runs every level of a fBm pair shifted by (3, -2) on the GPU and checks each against the host
-/// reference.
-pub(super) fn check_levels_match_host(runner: LevelsRunner, size: (u32, u32)) {
+/// Runs one level search on rust-gpu and reads back its field and costs.
+fn search_one_level(
+    client: &GpuClient,
+    level: &LevelSpec,
+    guides: LevelGuides,
+    starts: LevelStarts,
+    shared: &SharedInputs,
+    size: (u32, u32),
+) -> SearchResult {
     let (width, height) = size;
-    let plates = fbm_frames(width, height, &[(0, 0), (3, -2)]);
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 21);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 22);
-    let centre = add(&plates[0], &centre_grain);
-    let neighbour = add(&plates[1], &neighbour_grain);
-    let (v, area) = grain_stats(&centre_grain);
-    let params = PassParams::default();
-    let case = LevelsCase {
-        centre: &centre,
-        neighbour: &neighbour,
-        camera: &ZOOM_PAN_CAMERA,
-        v,
-        area,
+    let grid = PassGrid::for_level(width, height, level);
+    let blocks = grid.blocks();
+    let vectors = client
+        .alloc(blocks * 2 * WORD_BYTES)
+        .expect("allocate the vectors");
+    let costs = client.alloc(blocks * WORD_BYTES).expect("allocate the costs");
+
+    let inputs = LevelInputs {
+        centre: guides.centre,
+        neighbour: guides.neighbour,
+        starts,
+        camera: &shared.camera,
+        camera_index: CAMERA_INDEX,
+        guide_stats: shared.stats.whole(),
+        width,
+        height,
+        params: PassParams::default(),
     };
+    let outputs = LevelOutputs {
+        vectors: vectors.whole(),
+        costs: costs.whole(),
+    };
+    let queued = run_level_search(client, level, &inputs, &outputs);
+    queued.expect("the level search queues");
 
-    let runs = runner(&case);
+    let words: Vec<i32> = client.read(&vectors).expect("read the vectors");
+    let field = VectorField::from_words(grid.blocks_x, grid.blocks_y, &words);
+    let costs = client.read(&costs).expect("read the costs");
 
-    for (index, run) in runs.iter().enumerate() {
-        let level_index = index.saturating_sub(1);
-        let (field, costs) = host_level_search(
-            &run.centre,
-            &run.neighbour,
-            run.host_starts(level_index),
-            &ZOOM_PAN_CAMERA,
-            v,
-            area,
-            &run.level,
-            &params,
-        );
-
-        assert_eq!(run.field, field, "level {} vectors", run.level.block);
-
-        for (index, (gpu_cost, host_cost)) in run.costs.iter().zip(&costs).enumerate() {
-            let scale = host_cost.abs().max(1e-6);
-            let relative = (gpu_cost - host_cost).abs() / scale;
-            assert!(
-                relative <= 1e-3,
-                "level {} block {index}: gpu {gpu_cost} host {host_cost}",
-                run.level.block,
-            );
-        }
+    SearchResult {
+        vectors,
+        field,
+        costs,
     }
 }
 
-pub(super) fn check_whole_coarse_pixel_pan_is_found_by_the_coarse_level(runner: LevelsRunner) {
-    let (width, height) = (512, 384);
-    let truth = [8, -4];
-    let plates = fbm_frames(width, height, &[(0, 0), (truth[0], truth[1])]);
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 31);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 32);
-    let centre = add(&plates[0], &centre_grain);
-    let neighbour = add(&plates[1], &neighbour_grain);
-    let (v, area) = grain_stats(&centre_grain);
-    let case = LevelsCase {
-        centre: &centre,
-        neighbour: &neighbour,
-        camera: &IDENTITY,
-        v,
-        area,
+/// Runs the coarse level and levels 1 to 3 on rust-gpu, each level seeded by the one before.
+fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
+    let client = test_gpu_client();
+    let width = case.centre.width;
+    let height = case.centre.height;
+    let centre_plane = client
+        .upload_read_only(&case.centre.samples)
+        .expect("upload the centre");
+    let neighbour_plane = client
+        .upload_read_only(&case.neighbour.samples)
+        .expect("upload the neighbour");
+    let mut models = JUNK_CAMERA.to_vec();
+    models.extend_from_slice(case.camera);
+    let words = stats_words(case.v, case.area);
+    let shared = SharedInputs {
+        camera: client.upload_read_only(&models).expect("upload the camera"),
+        stats: client.upload_read_only(&words).expect("upload the stats"),
     };
 
-    let runs = runner(&case);
+    let mut guides = Vec::with_capacity(LEVELS.len());
+    for level in &LEVELS {
+        let centre = rust_gpu_guide(&client, &centre_plane, width, height, level);
+        let neighbour = rust_gpu_guide(&client, &neighbour_plane, width, height, level);
+        guides.push(GuidePlanes { centre, neighbour });
+    }
 
-    let coarse = &runs[0];
-    let scale = COARSE_SCALE as i32;
-    let coarse_truth = [truth[0] / scale, truth[1] / scale];
-    let grid = PassGrid::for_level(coarse.centre.width, coarse.centre.height, &COARSE);
-    let mut checked = 0;
-    for block_y in 0..grid.blocks_y {
-        for block_x in 0..grid.blocks_x {
-            if !is_interior(&grid, &COARSE, block_x, block_y) {
-                continue;
+    let first = &guides[0];
+    let centre_coarse = rust_gpu_coarse_guide(&client, &first.centre.buffer, width, height);
+    let neighbour_coarse = rust_gpu_coarse_guide(&client, &first.neighbour.buffer, width, height);
+    let coarse_size = coarse_dims(width, height);
+    let coarse_guides = LevelGuides {
+        centre: &centre_coarse.buffer,
+        neighbour: &neighbour_coarse.buffer,
+    };
+    let coarse = search_one_level(
+        &client,
+        &COARSE,
+        coarse_guides,
+        LevelStarts::Coarse,
+        &shared,
+        coarse_size,
+    );
+
+    let mut runs = vec![LevelRun {
+        level: COARSE,
+        centre: centre_coarse.plane,
+        neighbour: neighbour_coarse.plane,
+        parent: None,
+        field: coarse.field,
+        costs: coarse.costs,
+    }];
+    let mut parent_vectors = coarse.vectors;
+    for (index, (level, level_planes)) in LEVELS.iter().zip(guides).enumerate() {
+        let starts = if index == 0 {
+            LevelStarts::Camera {
+                seeds: None,
+                coarse: Some(&parent_vectors),
             }
+        } else {
+            LevelStarts::Parent(&parent_vectors)
+        };
+        let level_guides = LevelGuides {
+            centre: &level_planes.centre.buffer,
+            neighbour: &level_planes.neighbour.buffer,
+        };
+        let result = search_one_level(&client, level, level_guides, starts, &shared, (width, height));
+        let parent = runs.last().map(|run| run.field.clone());
 
-            let vector = coarse.field.at(block_x as i32, block_y as i32);
-            assert_eq!(vector, coarse_truth, "coarse block ({block_x}, {block_y})");
-            checked += 1;
-        }
+        runs.push(LevelRun {
+            level: *level,
+            centre: level_planes.centre.plane,
+            neighbour: level_planes.neighbour.plane,
+            parent,
+            field: result.field,
+            costs: result.costs,
+        });
+        parent_vectors = result.vectors;
     }
 
-    assert!(checked > 0, "the coarse level has no interior block");
+    runs
 }
 
-pub(super) fn check_clumped_flat_does_not_lock_to_grain(runner: LevelsRunner) {
-    let (width, height) = (256, 256);
-    let truth = [2, 0];
-    let plate = flat_plate(width, height);
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 2.0, 31);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 2.0, 32);
-    let centre = add(&plate, &centre_grain);
-    let neighbour = add(&plate, &neighbour_grain);
+#[test]
+fn whole_pixel_pan_is_found_at_every_level_on_rust_gpu() {
+    check_whole_pixel_pan_is_found_at_every_level(levels_on_rust_gpu);
+}
+
+#[test]
+fn kernel_matches_host_reference_on_rust_gpu() {
+    check_levels_match_host(levels_on_rust_gpu, ON_THE_COARSE_GRID);
+}
+
+#[test]
+fn kernel_matches_host_reference_off_the_coarse_grid_on_rust_gpu() {
+    check_levels_match_host(levels_on_rust_gpu, OFF_THE_COARSE_GRID);
+}
+
+#[test]
+fn whole_coarse_pixel_pan_is_found_by_the_coarse_level_on_rust_gpu() {
+    check_whole_coarse_pixel_pan_is_found_by_the_coarse_level(levels_on_rust_gpu);
+}
+
+#[test]
+fn clumped_flat_does_not_lock_to_grain_on_rust_gpu() {
+    check_clumped_flat_does_not_lock_to_grain(levels_on_rust_gpu);
+}
+
+#[test]
+fn levels_on_a_tiny_odd_frame_on_rust_gpu() {
+    check_levels_on_a_tiny_odd_frame(levels_on_rust_gpu);
+}
+
+/// One production entry of the level search, its level and where its search starts.
+#[derive(Clone, Copy)]
+struct SearchCase {
+    /// The level searched.
+    level: LevelSpec,
+    /// Where each block's search starts.
+    starts: SearchStarts,
+}
+
+impl fmt::Display for SearchCase {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let block = self.level.block;
+        let radius = self.level.radius;
+        write!(formatter, "{block} px r{radius} from {:?}", self.starts)
+    }
+}
+
+/// Every level and set of starts production searches.
+const SEARCH_CASES: [SearchCase; 6] = [
+    SearchCase {
+        level: COARSE,
+        starts: SearchStarts::Coarse,
+    },
+    SearchCase {
+        level: COARSE_STEP,
+        starts: SearchStarts::Coarse,
+    },
+    SearchCase {
+        level: LEVELS[0],
+        starts: SearchStarts::Camera {
+            seeded: false,
+            parented: true,
+        },
+    },
+    SearchCase {
+        level: LEVELS[0],
+        starts: SearchStarts::Camera {
+            seeded: true,
+            parented: true,
+        },
+    },
+    SearchCase {
+        level: LEVELS[1],
+        starts: SearchStarts::Parent,
+    },
+    SearchCase {
+        level: LEVELS[2],
+        starts: SearchStarts::Parent,
+    },
+];
+
+/// A grained fBm centre frame at full and coarse resolution.
+struct ParityFrames {
+    /// The centre frame.
+    centre: Plane,
+    /// The centre frame averaged down to the coarse guide's size.
+    coarse_centre: Plane,
+    /// The pair stats words.
+    stats: Vec<u32>,
+}
+
+fn parity_frames(width: u32, height: u32) -> ParityFrames {
+    let plates = fbm_frames(width, height, &[(0, 0), PARITY_PAN]);
+    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 51);
+    let centre = add(&plates[0], &centre_grain);
     let (v, area) = grain_stats(&centre_grain);
-    let camera = translation(truth[0] as f32, truth[1] as f32);
-    let case = LevelsCase {
-        centre: &centre,
-        neighbour: &neighbour,
-        camera: &camera,
-        v,
-        area,
+    let coarse_centre = host_downsample(&centre);
+
+    ParityFrames {
+        centre,
+        coarse_centre,
+        stats: stats_words(v, area),
+    }
+}
+
+/// `blocks` hashed vectors, each within `spread` of `centre` on both axes.
+fn hashed_vectors(blocks: u64, centre: [i32; 2], spread: i32, seed: u32) -> Vec<i32> {
+    let values = hashed_values(blocks as usize * 2, seed);
+    let span = (2 * spread + 1) as f32;
+
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let offset = (value * span) as i32 - spread;
+            centre[index % 2] + offset
+        })
+        .collect()
+}
+
+/// Everything one level search reads.
+struct SearchInputs<'a> {
+    /// The centre guide.
+    centre: &'a Plane,
+    /// [JUNK_CAMERA] then [ZOOM_PAN_CAMERA].
+    models: Vec<f32>,
+    /// The pair stats words.
+    stats: &'a [u32],
+    /// The parent field, two `i32` words per block of the parent grid.
+    parent: Vec<i32>,
+}
+
+fn search_inputs<'a>(frames: &'a ParityFrames, case: &SearchCase) -> SearchInputs<'a> {
+    let coarse = case.starts == SearchStarts::Coarse;
+    let centre = if coarse {
+        &frames.coarse_centre
+    } else {
+        &frames.centre
     };
 
-    let runs = runner(&case);
+    let grid = PassGrid::for_level(centre.width, centre.height, &case.level);
+    let parent_blocks_x = grid.blocks_x.div_ceil(2);
+    let parent_blocks_y = grid.blocks_y.div_ceil(2);
+    let parent_blocks = u64::from(parent_blocks_x * parent_blocks_y);
+    let parented = matches!(case.starts, SearchStarts::Camera { .. });
+    // A level-1 parent is a coarse vector, which the search scales by 4.
+    let (parent_centre, parent_spread) = if parented { ([1, 0], 1) } else { ([3, -2], 2) };
+    let mut models = JUNK_CAMERA.to_vec();
+    models.extend_from_slice(&ZOOM_PAN_CAMERA);
 
-    let finest = runs.last().expect("three levels ran");
-    let total = finest.field.vectors.len();
-    let correct = finest
-        .field
-        .vectors
+    SearchInputs {
+        centre,
+        models,
+        stats: &frames.stats,
+        parent: hashed_vectors(parent_blocks, parent_centre, parent_spread, 0x2a7),
+    }
+}
+
+#[test]
+fn parity_covers_every_level_search_entry() {
+    let mut covered = Vec::new();
+    for case in &SEARCH_CASES {
+        let variant = search_variant(&case.level, case.starts).expect("every case has an entry");
+        covered.push(variant.kernel.name);
+    }
+
+    let mut every_entry: Vec<&str> = SEARCH_VARIANTS
         .iter()
-        .filter(|vector| **vector == truth)
-        .count();
-    let share = correct as f32 / total as f32;
+        .map(|variant| variant.kernel.name)
+        .collect();
+    let mut indexed: Vec<&str> = shader_index::ALL
+        .iter()
+        .map(|entry| entry.name)
+        .filter(|name| name.starts_with("pass_level_search"))
+        .collect();
+
+    covered.sort_unstable();
+    covered.dedup();
+    every_entry.sort_unstable();
+    indexed.sort_unstable();
+    assert_eq!(covered.len(), SEARCH_CASES.len(), "every case runs its own entry");
+    assert_eq!(covered, every_entry);
+    assert_eq!(covered, indexed);
+}
+
+#[test]
+fn starts_without_an_entry_are_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let frames = parity_frames(96, 64);
+    let unparented = SearchCase {
+        level: LEVELS[0],
+        starts: SearchStarts::Camera {
+            seeded: false,
+            parented: false,
+        },
+    };
+    let inputs = search_inputs(&frames, &unparented);
+    let guide = gpu
+        .upload_read_only(&inputs.centre.samples)
+        .expect("upload the guide");
+    let camera = gpu.upload_read_only(&inputs.models).expect("upload the camera");
+    let stats = gpu.upload_read_only(inputs.stats).expect("upload the stats");
+    let outputs = gpu.alloc(1024 * WORD_BYTES).expect("allocate the outputs");
+
+    let level_inputs = LevelInputs {
+        centre: &guide,
+        neighbour: &guide,
+        starts: LevelStarts::Camera {
+            seeds: None,
+            coarse: None,
+        },
+        camera: &camera,
+        camera_index: CAMERA_INDEX,
+        guide_stats: stats.whole(),
+        width: 96,
+        height: 64,
+        params: PassParams::default(),
+    };
+    let level_outputs = LevelOutputs {
+        vectors: outputs.whole(),
+        costs: outputs.whole(),
+    };
+    let queued = run_level_search(&gpu, &LEVELS[0], &level_inputs, &level_outputs);
+
     assert!(
-        share >= 0.9,
-        "{correct} of {total} level-3 vectors read {truth:?}"
+        matches!(queued, Err(GpuError::MissingVariant { .. })),
+        "level 1 always starts from the coarse field, got {queued:?}"
     );
 }
 
-/// A frame smaller than one coarse block, with odd sides.
-pub(super) const TINY_ODD_FRAME: (u32, u32) = (37, 23);
+#[test]
+fn a_cost_range_shorter_than_the_grid_is_refused_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let frames = parity_frames(96, 64);
+    let case = SEARCH_CASES[5];
+    let inputs = search_inputs(&frames, &case);
+    let grid = PassGrid::for_level(96, 64, &case.level);
+    let guide = gpu
+        .upload_read_only(&inputs.centre.samples)
+        .expect("upload the guide");
+    let camera = gpu.upload_read_only(&inputs.models).expect("upload the camera");
+    let stats = gpu.upload_read_only(inputs.stats).expect("upload the stats");
+    let parent = gpu.upload_read_only(&inputs.parent).expect("upload the parent");
+    let vector_bytes = grid.blocks() * 2 * WORD_BYTES;
+    let vectors = gpu.alloc(vector_bytes).expect("allocate the vectors");
+    let short_bytes = (grid.blocks() - 1) * WORD_BYTES;
+    let costs = gpu.alloc(short_bytes).expect("allocate the short costs");
 
-pub(super) fn check_levels_on_a_tiny_odd_frame(runner: LevelsRunner) {
-    let (width, height) = TINY_ODD_FRAME;
-    let plates = fbm_frames(width, height, &[(0, 0), (1, 1)]);
-    let centre_grain = grain(width, height, GRAIN_SIGMA, 0.0, 41);
-    let neighbour_grain = grain(width, height, GRAIN_SIGMA, 0.0, 42);
-    let centre = add(&plates[0], &centre_grain);
-    let neighbour = add(&plates[1], &neighbour_grain);
-    let (v, area) = grain_stats(&centre_grain);
-    let case = LevelsCase {
-        centre: &centre,
-        neighbour: &neighbour,
-        camera: &IDENTITY,
-        v,
-        area,
+    let level_inputs = LevelInputs {
+        centre: &guide,
+        neighbour: &guide,
+        starts: LevelStarts::Parent(&parent),
+        camera: &camera,
+        camera_index: CAMERA_INDEX,
+        guide_stats: stats.whole(),
+        width: 96,
+        height: 64,
+        params: PassParams::default(),
     };
+    let level_outputs = LevelOutputs {
+        vectors: vectors.whole(),
+        costs: costs.whole(),
+    };
+    let queued = run_level_search(&gpu, &case.level, &level_inputs, &level_outputs);
 
-    let runs = runner(&case);
-
-    // The coarse field is in coarse pixels, so level 1 reaches the scaled coarse reach plus its own.
-    let mut reach = 0;
-    let mut scale = COARSE_SCALE as i32;
-    for run in &runs {
-        let grid = PassGrid::for_level(run.centre.width, run.centre.height, &run.level);
-        assert_eq!(run.field.blocks_x, grid.blocks_x);
-        assert_eq!(run.field.blocks_y, grid.blocks_y);
-        assert_eq!(run.costs.len() as u64, grid.blocks());
-
-        reach = reach * scale + run.level.radius as i32;
-        scale = 1;
-        for vector in &run.field.vectors {
-            let inside = vector[0].abs() <= reach && vector[1].abs() <= reach;
-            assert!(inside, "level {} read {vector:?} past {reach}", run.level.block);
-        }
-
-        for cost in &run.costs {
-            assert!(cost.is_finite());
-        }
-    }
+    assert!(
+        matches!(queued, Err(GpuError::LaunchMismatch { .. })),
+        "a range one word short cannot hold every block's cost, got {queued:?}"
+    );
 }

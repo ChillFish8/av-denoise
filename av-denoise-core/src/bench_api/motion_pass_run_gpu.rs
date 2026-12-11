@@ -1,10 +1,10 @@
 use super::motion_pass::CutFlagsWords;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::motion::gpu::pass::cut::{CutWindow, GpuCutOutputs, GpuStepCache, run_cut_flags};
-use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
 use crate::motion::pass::constants::POOLED_WORDS;
+use crate::motion::pass::cut::{CutOutputs, CutWindow, StepCache, run_cut_flags};
 use crate::motion::pass::params::PassParams;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
+use crate::motion::pass::run::{MotionPass, WindowFrames};
 
 /// The temporal radius the pass run bench measures.
 const RUN_RADIUS: u32 = 2;
@@ -53,7 +53,7 @@ impl BenchCutFlags {
     /// Queues the cut flags once, with the centre in the middle of the window.
     pub fn run(&self, client: &GpuClient) -> Result<(), GpuError> {
         let stats_stride = PAIR_STATS_WORDS as u32;
-        let cache = GpuStepCache {
+        let cache = StepCache {
             stats: &self.stats,
             costs: &self.costs,
             unrelated: &self.unrelated,
@@ -68,7 +68,7 @@ impl BenchCutFlags {
             frames: self.steps + 1,
             centre_index: self.steps / 2,
         };
-        let outputs = GpuCutOutputs {
+        let outputs = CutOutputs {
             ring_stats: self.ring_stats.whole(),
             stats_stride,
             span: self.steps,
@@ -83,7 +83,7 @@ impl BenchCutFlags {
 /// A stream of frames and a rust-gpu motion pass that runs one more centre per launch.
 pub struct BenchPassRun {
     /// The pass, its ring one window deep.
-    pass: GpuMotionPass,
+    pass: MotionPass,
     /// The frames the stream cycles through.
     frames: Vec<GpuBuffer>,
     /// One identity model per lag of a window.
@@ -108,7 +108,7 @@ impl BenchPassRun {
     ) -> Result<Self, anyhow::Error> {
         let depth = 2 * RUN_RADIUS + 1;
         let params = PassParams::default();
-        let pass = GpuMotionPass::new(client, width, height, RUN_RADIUS, depth, params, cube_threads)?;
+        let pass = MotionPass::new(client, width, height, RUN_RADIUS, depth, params, cube_threads)?;
 
         let mut buffers = Vec::with_capacity(frames.len());
         for frame in frames {
@@ -149,7 +149,7 @@ impl BenchPassRun {
             self.pass.add_frame(client, frame, &self.frames[index])?;
         }
 
-        let window = GpuWindowFrames {
+        let window = WindowFrames {
             first,
             frames: (last + 1 - first) as u32,
             lag_cameras: &self.lag_cameras,

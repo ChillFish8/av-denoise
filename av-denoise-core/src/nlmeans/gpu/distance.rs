@@ -7,7 +7,7 @@ use crate::gpu::shader_index::{
     NLM_DISTANCE_PAIR_C2,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
-use crate::motion::gpu::check_frame_slot;
+use crate::motion::check_frame_slot;
 
 const _: () = assert!(
     NLM_DISTANCE_C1.workgroup[0] == PIXEL_BLOCK_X && NLM_DISTANCE_C1.workgroup[1] == PIXEL_BLOCK_Y,

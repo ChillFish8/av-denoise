@@ -127,10 +127,7 @@ pub(crate) fn confidence_byte_offset(motion_ctx: &MotionCtx, neighbour_idx: u32)
 }
 
 /// Where a direction's pair-field slice starts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no rust-gpu caller binds pair directions by index yet")
-)]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn pair_direction_byte_offset(motion_ctx: &MotionCtx, direction_idx: u32) -> u64 {
     u64::from(direction_idx) * motion_ctx.pair_direction_bytes()
 }

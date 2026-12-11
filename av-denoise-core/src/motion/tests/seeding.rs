@@ -1,4 +1,4 @@
-use super::gpu::match_runner::GpuRunner;
+use super::match_runner::Runner;
 use super::runner::{MatchRunner, SearchJob};
 use super::{frame_shifted_by, shift_clamped};
 use crate::engine::align::StorageAlign;
@@ -58,7 +58,7 @@ fn split_half_frame(
 /// Builds the pyramids of `base` and `neighbour` and returns the field the block search of `ctx`
 /// matches `base` against `neighbour` with.
 fn block_search_field(
-    runner: &GpuRunner,
+    runner: &Runner,
     ctx: &MotionCtx,
     width: u32,
     height: u32,
@@ -87,7 +87,7 @@ fn block_search_field(
 /// half shows the defect.
 #[test]
 fn coarse_seeding_handles_equal_grids() {
-    let runner = GpuRunner::new();
+    let runner = Runner::new();
     let width = 192u32;
     let height = 96u32;
     let half = 96u32;
@@ -145,7 +145,7 @@ fn coarse_seeding_handles_equal_grids() {
 /// for halves moving in opposite directions.
 #[test]
 fn coarse_seeding_still_correct_at_half_grid() {
-    let runner = GpuRunner::new();
+    let runner = Runner::new();
     let width = 128u32;
     let height = 64u32;
     let half = 64u32;
@@ -234,7 +234,7 @@ fn coarse_seeding_still_correct_at_half_grid() {
 /// level 0 extraction leaves the recovered vector unrelated to the shift.
 #[test]
 fn pyramid_level0_extracted_at_one_level() {
-    let runner = GpuRunner::new();
+    let runner = Runner::new();
     let side = LEVEL0_CHECK_SIDE;
     let ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, side, side, runner.align());
     let shift_x = 2i32;
@@ -368,4 +368,10 @@ pub(crate) fn check_coarse_seeding_covers_ragged_last_block(runner: &dyn MatchRu
         (shift, shift),
         "last-row block (y-axis coverage gap) should recover ({shift}, {shift})"
     );
+}
+
+#[test]
+fn coarse_seeding_covers_ragged_last_block_on_rust_gpu() {
+    let runner = Runner::new();
+    check_coarse_seeding_covers_ragged_last_block(&runner);
 }

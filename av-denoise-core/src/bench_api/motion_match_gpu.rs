@@ -1,12 +1,13 @@
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::motion::constants::{BLOCK_MATCH_THREADS, coarse_match_threads};
-use crate::motion::gpu::block_match::{
+use crate::motion::block_match::{
+    BLOCK_MATCH_THREADS,
     CoarseSearch,
     FineGeometry,
     FineSearch,
-    GpuMatchTargets,
+    MatchTargets,
     SeedGrid,
+    coarse_match_threads,
     queue_coarse,
     queue_fine,
 };
@@ -222,7 +223,7 @@ pub fn queue_match(
     let frame_count = neighbours + 1;
     let mv_len = neighbours as usize * ctx.mv_stride() as usize;
 
-    let targets = GpuMatchTargets {
+    let targets = MatchTargets {
         pyramid: &buffers.pyramid,
         frame_count,
         centre_slot: 0,

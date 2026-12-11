@@ -4,7 +4,7 @@ use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
 use crate::motion::Subsampling;
-use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::gpu::denoiser::gpu_buffer_sizes as buffer_sizes;
@@ -40,13 +40,13 @@ fn chroma_params() -> Nl4dParams {
     Nl4dParams { nlm, ..defaults }
 }
 
-fn ring(client: &GpuClient, params: &Nl4dParams) -> GpuLumaMotionRing {
+fn ring(client: &GpuClient, params: &Nl4dParams) -> LumaMotionRing {
     let align = StorageAlign::from_gpu_client(client);
     let grid = fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
     let radius = params.temporal_radius;
 
-    GpuLumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring")
+    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring")
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when

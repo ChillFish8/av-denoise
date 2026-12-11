@@ -1,4 +1,4 @@
-use crate::motion::constants::coarse_match_threads;
+use crate::motion::block_match::coarse_match_threads;
 use crate::motion::tests::runner::{
     COARSE_PROFILES,
     CoarseJob,

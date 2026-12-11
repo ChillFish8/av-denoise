@@ -14,16 +14,16 @@ use crate::engine::align::StorageAlign;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::GpuClient;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::gpu::pass::PassRingBuffers;
+use crate::motion::global::producer::PairModelProducer;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::gpu::producer::GpuPairModelProducer;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::gpu::shared::GpuModelRing;
+use crate::motion::pass::PassRingBuffers;
 pub use crate::motion::pass::constants::{GATHER_WORDS, POOLED_WORDS};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::pass::run::{MotionPass, WindowFrames};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::shared::ModelRing;
 pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{RingLayout, pass_reach, window_lags};
@@ -191,11 +191,11 @@ pub fn pass_fields(
 
     let reach = pass_reach(temporal_radius);
     let model_depth = 2 * reach + 1 + MODEL_MARGIN;
-    let mut producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, model_depth)?;
+    let mut producer = PairModelProducer::new(client, width, height, SampleFormat::F32, model_depth)?;
 
     let params = PassParams::default();
     let cube_threads = resolve_gpu_cube_threads(client);
-    let mut pass = GpuMotionPass::new(client, width, height, temporal_radius, 1, params, cube_threads)?;
+    let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params, cube_threads)?;
     let cameras = GpuPassCameras::new(client, reach)?;
 
     let grid = PassGrid::for_level(width, height, &FINE);
@@ -215,7 +215,7 @@ pub fn pass_fields(
             next_frame += 1;
         }
 
-        let models = GpuModelRing {
+        let models = ModelRing {
             buffer: producer.models().clone(),
             depth: model_depth,
         };
@@ -225,7 +225,7 @@ pub fn pass_fields(
         let centre_index = (centre - first) as u32;
         cameras.compose_frames(client, &models, &lag_frames, centre_index)?;
 
-        let window = GpuWindowFrames {
+        let window = WindowFrames {
             first,
             frames: window_frames,
             lag_cameras: &cameras.lag_cameras,

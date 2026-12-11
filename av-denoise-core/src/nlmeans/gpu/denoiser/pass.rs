@@ -1,15 +1,15 @@
 use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
-use crate::motion::gpu::compose::run_compose_models;
-use crate::motion::gpu::pass::PassRingBuffers;
-use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
-use crate::motion::gpu::pass::run::{GpuMotionPass, GpuWindowFrames};
-use crate::motion::gpu::shared::GpuModelRing;
+use crate::motion::global::compose::run_compose_models;
+use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::constants::GATHER_WORDS;
+use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::{FINE, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
+use crate::motion::pass::run::{MotionPass, WindowFrames};
+use crate::motion::shared::ModelRing;
 use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
 use crate::noise::gpu::state::resolve_gpu_cube_threads;
 
@@ -76,7 +76,7 @@ impl GpuPassCameras {
     pub(crate) fn compose_frames(
         &self,
         client: &GpuClient,
-        models: &GpuModelRing,
+        models: &ModelRing,
         lag_frames: &[u32],
         centre_index: u32,
     ) -> Result<(), GpuError> {
@@ -170,7 +170,7 @@ pub(crate) fn gpu_motion_pass_sizes(
 
 /// The motion pass a front runs itself, and the buffers only that pass reads.
 pub(super) struct GpuOwnPass {
-    pub(super) pass: GpuMotionPass,
+    pub(super) pass: MotionPass,
     recalc_k: f32,
     /// The single plane a frame is averaged into before the pass reads it.
     pub(super) plane: GpuBuffer,
@@ -217,7 +217,7 @@ pub(crate) struct GpuFramePass {
     /// The vectors a look-ahead noise reading follows, one field on the fine grid.
     pub(super) reading_vectors: GpuBuffer,
     /// The camera model ring the centres' lags compose from, when the engine fits one.
-    pub(super) models: Option<GpuModelRing>,
+    pub(super) models: Option<ModelRing>,
 }
 
 impl GpuFramePass {
@@ -270,7 +270,7 @@ impl GpuFramePass {
         let params = PassParams::default();
         let recalc_k = params.recalc_k;
         let cube_threads = resolve_gpu_cube_threads(client);
-        let pass = GpuMotionPass::new(
+        let pass = MotionPass::new(
             client,
             self.width,
             self.height,
@@ -360,7 +360,7 @@ impl GpuFramePass {
             .expect("a front's own pass is built with its first frame")
     }
 
-    fn search(&self) -> &GpuMotionPass {
+    fn search(&self) -> &MotionPass {
         &self.own().pass
     }
 
@@ -427,7 +427,7 @@ impl GpuFramePass {
         self.compose_cameras(client, centre, first, frames)?;
 
         let own = self.own_mut();
-        let window = GpuWindowFrames {
+        let window = WindowFrames {
             first,
             frames,
             lag_cameras: &own.cameras.lag_cameras,
@@ -600,7 +600,7 @@ impl GpuFramePass {
     ) -> Result<(), GpuError> {
         let own = self.own();
         let ring = own.pass.ring();
-        let gather = GpuGather {
+        let gather = Gather {
             vectors: ring.vectors,
             costs: ring.costs,
             stats: ring.stats,

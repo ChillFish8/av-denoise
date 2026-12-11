@@ -112,12 +112,12 @@ pub mod motion_gpu {
     use crate::engine::SampleFormat;
     use crate::engine::align::StorageAlign;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-    use crate::motion::gpu::chroma_map::{GpuConfidencePlanes, map_luma_confidence, map_luma_fields};
-    use crate::motion::gpu::compensate::run_compensate;
-    use crate::motion::gpu::producer::GpuPairModelProducer;
+    use crate::motion::chroma_map::{ConfidencePlanes, map_luma_confidence, map_luma_fields};
+    use crate::motion::compensate::run_compensate;
+    use crate::motion::global::producer::PairModelProducer;
 
-    /// Wrapper around [GpuPairModelProducer] for benchmark binaries.
-    pub struct BenchPairModelProducer(GpuPairModelProducer);
+    /// Wrapper around [PairModelProducer] for benchmark binaries.
+    pub struct BenchPairModelProducer(PairModelProducer);
 
     impl BenchPairModelProducer {
         pub fn new(
@@ -127,7 +127,7 @@ pub mod motion_gpu {
             input: SampleFormat,
             depth: u32,
         ) -> Result<Self, GpuError> {
-            let producer = GpuPairModelProducer::new(client, width, height, input, depth)?;
+            let producer = PairModelProducer::new(client, width, height, input, depth)?;
             Ok(Self(producer))
         }
 
@@ -139,14 +139,14 @@ pub mod motion_gpu {
             self.0.models()
         }
     }
-    use crate::motion::gpu::producer_kernels::run_block_means;
-    pub use crate::motion::gpu::producer_kernels::{
+    use crate::motion::global::kernels::run_block_means;
+    pub use crate::motion::global::kernels::{
         high_pass_into,
         run_box_rows,
         run_high_pass_cols,
         run_model_identity,
     };
-    use crate::motion::gpu::pyramid::{run_pyramid_build, run_pyramid_downscale};
+    use crate::motion::pyramid::{run_pyramid_build, run_pyramid_downscale};
     use crate::motion::{FieldLayout, MotionCtx, PRODUCER_BLKSIZE, Subsampling, pyramid_pixels_per_frame};
 
     const SEARCH_RADIUS: u32 = 4;
@@ -296,12 +296,12 @@ pub mod motion_gpu {
     ) -> Result<(), GpuError> {
         let luma_layout = grid.luma(1);
         let chroma_layout = grid.chroma(1);
-        let luma = GpuConfidencePlanes {
+        let luma = ConfidencePlanes {
             planes: luma_confidence,
             layout: luma_layout,
             stride: luma_layout.stride,
         };
-        let chroma = GpuConfidencePlanes {
+        let chroma = ConfidencePlanes {
             planes: chroma_confidence,
             layout: chroma_layout,
             stride: chroma_layout.stride,

@@ -12,7 +12,7 @@ use super::window_entries::{
 };
 use super::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::motion::gpu::check_frame_slot;
+use crate::motion::check_frame_slot;
 use crate::noise::DERIVED_WORDS;
 use crate::tune::sites::WindowCandidate;
 

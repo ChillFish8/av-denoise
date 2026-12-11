@@ -15,10 +15,10 @@ use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
-use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
-use crate::motion::gpu::producer::GpuPairModelProducer;
-use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::gpu::denoiser::gpu_buffer_sizes as buffer_sizes;
 use crate::nl4d::gpu::grain_export::{GpuGrainExport, GpuLastFields};
 use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
@@ -997,14 +997,14 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring = GpuLumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots)
-        .expect("luma motion ring");
+    let ring =
+        LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring");
     let model_depth = 32;
     let mut producer =
-        GpuPairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
+        PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
             .expect("model producer");
-    let model_ring = GpuModelRing::from_buffer(producer.models().clone(), model_depth);
-    let (luma_motion, chroma_motion) = GpuSharedMotion::pair(model_ring, Some(ring));
+    let model_ring = ModelRing::from_buffer(producer.models().clone(), model_depth);
+    let (luma_motion, chroma_motion) = SharedMotion::pair(model_ring, Some(ring));
 
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)

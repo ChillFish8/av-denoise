@@ -1,7 +1,8 @@
 use super::clip::{Clip, PassBackend};
 use super::fixtures::pass_lags;
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
-use super::run::{OBJECT_MARGIN, Rect, backend_guides, blocks_inside, grained_frames, moving_object};
+use super::run::RustGpuPasses;
+use super::run_checks::{OBJECT_MARGIN, Rect, backend_guides, blocks_inside, grained_frames, moving_object};
 use super::run_reference::{HostWindow, host_pass};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, PassParams};
@@ -179,4 +180,22 @@ pub(crate) fn check_a_pan_matches_today<B: PassBackend>(backend: &B) {
     };
 
     assert_matches_without_coarse(backend, &clip, PAN_TOLERANCE);
+}
+
+#[test]
+fn a_fast_object_on_a_still_background_is_tracked_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_fast_object_on_a_still_background_is_tracked(&backend);
+}
+
+#[test]
+fn a_still_scene_matches_the_pass_without_the_coarse_level_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_still_scene_matches_the_pass_without_the_coarse_level(&backend);
+}
+
+#[test]
+fn a_pan_matches_today_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_pan_matches_today(&backend);
 }

@@ -20,10 +20,10 @@ use super::{
 };
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
-use crate::motion::gpu::producer::GpuPairModelProducer;
-use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::motion::{
     FIT_LANES,
     FIT_THREADS,
@@ -279,15 +279,15 @@ impl<'s> StagedGpuFrame<'s> {
 /// Rust-gpu engine over every plane of a frame, running a luma pass, a chroma pass, or both.
 ///
 /// Uncleaned plane groups pass through a [PassthroughRing] word for word. With a
-/// [GpuPairModelProducer], each frame's luma plane is fitted into a camera model before the
-/// passes see it. With a [GpuLumaMotionRing], the chroma pass refines luma's motion.
+/// [PairModelProducer], each frame's luma plane is fitted into a camera model before the
+/// passes see it. With a [LumaMotionRing], the chroma pass refines luma's motion.
 pub(crate) struct GpuPlanarEngine {
     client: GpuClient,
     geometry: Geometry,
     luma: Option<GpuFramePass>,
     chroma: Option<GpuFramePass>,
-    producer: Option<GpuPairModelProducer>,
-    luma_motion: Option<GpuLumaMotionRing>,
+    producer: Option<PairModelProducer>,
+    luma_motion: Option<LumaMotionRing>,
     colour: Option<GpuColourBlocks>,
     passthrough: Option<PassthroughRing>,
     warning: Option<&'static str>,
@@ -316,7 +316,7 @@ impl GpuPlanarEngine {
         let luma_motion_ring = build_luma_motion_ring(client, spec)?;
         let (luma_motion, chroma_motion) = match ring {
             Some(ring) => {
-                let (luma, chroma) = GpuSharedMotion::pair(ring, luma_motion_ring.clone());
+                let (luma, chroma) = SharedMotion::pair(ring, luma_motion_ring.clone());
                 (Some(luma), Some(chroma))
             },
             None => (None, None),
@@ -362,8 +362,8 @@ impl GpuPlanarEngine {
         geometry: Geometry,
         luma: Option<GpuFramePass>,
         chroma: Option<GpuFramePass>,
-        producer: Option<GpuPairModelProducer>,
-        luma_motion: Option<GpuLumaMotionRing>,
+        producer: Option<PairModelProducer>,
+        luma_motion: Option<LumaMotionRing>,
         colour: Option<GpuColourBlocks>,
         warns: bool,
     ) -> Result<Self, Error> {
@@ -454,11 +454,11 @@ impl GpuPlanarEngine {
     }
 
     #[cfg(test)]
-    pub(crate) fn models_for_test(&self) -> Option<GpuModelRing> {
+    pub(crate) fn models_for_test(&self) -> Option<ModelRing> {
         let producer = self.producer.as_ref()?;
         let buffer = producer.models().clone();
         let depth = producer.depth();
-        Some(GpuModelRing::from_buffer(buffer, depth))
+        Some(ModelRing::from_buffer(buffer, depth))
     }
 
     #[cfg(test)]
@@ -957,7 +957,7 @@ fn gpu_producer_buffer_sizes(
 pub(crate) fn build_pair_model_producer(
     client: &GpuClient,
     spec: &EngineSpec,
-) -> Result<(Option<GpuPairModelProducer>, Option<GpuModelRing>), Error> {
+) -> Result<(Option<PairModelProducer>, Option<ModelRing>), Error> {
     let luma_pass = luma_motion_pass_for(spec);
     let luma_motion = luma_pass.and_then(|pass| pass.motion());
     let Some(radius) = luma_motion else {
@@ -973,9 +973,9 @@ pub(crate) fn build_pair_model_producer(
     let indexable = check_u32_indexable(&sizes);
     indexable.map_err(Error::InvalidGeometry)?;
 
-    let producer = GpuPairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth)?;
+    let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth)?;
     let models = producer.models().clone();
-    let ring = GpuModelRing::from_buffer(models, depth);
+    let ring = ModelRing::from_buffer(models, depth);
 
     Ok((Some(producer), Some(ring)))
 }
@@ -983,7 +983,7 @@ pub(crate) fn build_pair_model_producer(
 pub(crate) fn build_luma_motion_ring(
     client: &GpuClient,
     spec: &EngineSpec,
-) -> Result<Option<GpuLumaMotionRing>, Error> {
+) -> Result<Option<LumaMotionRing>, Error> {
     let (_, chroma) = spec.passes();
     let Some(chroma_pass) = chroma else {
         return Ok(None);
@@ -1006,7 +1006,7 @@ pub(crate) fn build_luma_motion_ring(
     let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
     let subsampling = spec.geometry().chroma.subsampling();
     let reading_slots = lookahead_frames(radius);
-    let ring = GpuLumaMotionRing::new(client, &grid, radius, subsampling, reading_slots)?;
+    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots)?;
 
     Ok(Some(ring))
 }
@@ -1033,7 +1033,7 @@ pub(crate) fn build_gpu_pass(
     client: &GpuClient,
     pass: &PassSpec,
     kernels: GpuEngineKernels,
-    motion: Option<GpuSharedMotion>,
+    motion: Option<SharedMotion>,
     guides_only: bool,
 ) -> Result<GpuFramePass, Error> {
     match *pass {

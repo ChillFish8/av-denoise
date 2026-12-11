@@ -1,7 +1,7 @@
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::shared::SharedMotion;
 use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuRingView};
 use crate::nlmeans::gpu::engine::GpuNlmeans;
 use crate::nlmeans::{
@@ -134,7 +134,7 @@ fn run_gpu_engine(
     geometry: PassGeometry,
     context_frames: &[Vec<Vec<f32>>],
     frames: &[Vec<Vec<f32>>],
-    motion: Option<GpuSharedMotion>,
+    motion: Option<SharedMotion>,
     selector: Option<GpuKernelSelector>,
 ) -> Vec<Vec<Vec<f32>>> {
     let kernels = crate::tune::GpuEngineKernels::default();

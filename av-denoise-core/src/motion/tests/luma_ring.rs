@@ -1,6 +1,6 @@
 use crate::engine::align::StorageAlign;
 use crate::motion::Subsampling;
-use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::testing::test_gpu_client;
 
@@ -9,7 +9,7 @@ const FRAME: u32 = 3;
 const SLOTS: u32 = 2 * RADIUS + 1;
 const READING_SLOTS: u32 = 4;
 
-fn ring() -> GpuLumaMotionRing {
+fn ring() -> LumaMotionRing {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
     let chroma = fine_motion_ctx(64, 48, 0, align);
@@ -18,7 +18,7 @@ fn ring() -> GpuLumaMotionRing {
         shift_y: 1,
     };
 
-    let ring = GpuLumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS);
+    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS);
     ring.expect("luma motion ring allocates")
 }
 

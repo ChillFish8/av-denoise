@@ -1,9 +1,9 @@
 use crate::engine::SampleFormat;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::luma_ring::GpuLumaMotionRing;
-use crate::motion::gpu::producer::GpuPairModelProducer;
-use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::neighbour_idx_for_k;
+use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::Nl4dParams;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
@@ -116,17 +116,17 @@ pub(super) fn upload_gpu_planes(client: &GpuClient, interleaved: &[f32], channel
 
 pub(super) struct GpuModelFitter {
     client: GpuClient,
-    producer: GpuPairModelProducer,
-    ring: GpuModelRing,
+    producer: PairModelProducer,
+    ring: ModelRing,
     next_frame: u32,
 }
 
 impl GpuModelFitter {
     pub(super) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
         let depth = 32;
-        let producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, depth)
-            .expect("model producer");
-        let ring = GpuModelRing::from_buffer(producer.models().clone(), depth);
+        let producer =
+            PairModelProducer::new(client, width, height, SampleFormat::F32, depth).expect("model producer");
+        let ring = ModelRing::from_buffer(producer.models().clone(), depth);
 
         Self {
             client: client.clone(),
@@ -136,13 +136,13 @@ impl GpuModelFitter {
         }
     }
 
-    pub(super) fn motion(&self) -> GpuSharedMotion {
-        let (motion, _) = GpuSharedMotion::pair(self.ring.clone(), None);
+    pub(super) fn motion(&self) -> SharedMotion {
+        let (motion, _) = SharedMotion::pair(self.ring.clone(), None);
         motion
     }
 
-    pub(super) fn motion_pair(&self, luma_ring: GpuLumaMotionRing) -> (GpuSharedMotion, GpuSharedMotion) {
-        GpuSharedMotion::pair(self.ring.clone(), Some(luma_ring))
+    pub(super) fn motion_pair(&self, luma_ring: LumaMotionRing) -> (SharedMotion, SharedMotion) {
+        SharedMotion::pair(self.ring.clone(), Some(luma_ring))
     }
 
     pub(super) fn fit(&mut self, luma: &[f32]) {

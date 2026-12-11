@@ -1,7 +1,7 @@
 use super::GpuNlmDenoiser;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::motion::gpu::compensate::run_compensate;
+use crate::motion::compensate::run_compensate;
 
 /// How far a front that reads luma motion searches around each mapped luma vector.
 pub(in crate::nlmeans) const MAPPED_REFINE_RADIUS: u32 = 1;

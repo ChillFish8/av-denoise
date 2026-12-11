@@ -3,9 +3,9 @@ use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::luma_ring::{GpuLumaMotionRing, GpuRingRole};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, Subsampling};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
@@ -77,10 +77,10 @@ fn chroma_ctx(client: &GpuClient) -> MotionCtx {
     fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align)
 }
 
-fn shared_motion(fitter: &ModelFitter, role: GpuRingRole) -> GpuSharedMotion {
+fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
     let motion = fitter.motion();
 
-    GpuSharedMotion {
+    SharedMotion {
         luma_motion: Some(role),
         ..motion
     }
@@ -102,7 +102,7 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
     let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
-    let ring = GpuLumaMotionRing::new(
+    let ring = LumaMotionRing::new(
         &client,
         &chroma_ctx,
         TEMPORAL_RADIUS,
@@ -116,8 +116,8 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
         .expect("build chroma denoiser");
 
     if shared {
-        let writer = GpuRingRole::Writer(ring.clone());
-        let reader = GpuRingRole::Reader(ring);
+        let writer = RingRole::Writer(ring.clone());
+        let reader = RingRole::Reader(ring);
         let luma_motion = shared_motion(&fitter, writer);
         let chroma_motion = shared_motion(&fitter, reader);
         luma.set_shared_motion(luma_motion).expect("set luma motion");

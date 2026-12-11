@@ -1,7 +1,7 @@
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::motion::gpu::compose::run_compose_models;
-use crate::motion::gpu::fit::{GpuFitField, GpuFitLaunch, GpuFitScratch, run_model_fit};
+use crate::motion::global::compose::run_compose_models;
+use crate::motion::global::fit::{FitField, FitLaunch, FitScratch, run_model_fit};
 use crate::motion::{
     AFFINE_WORDS,
     FIT_INLIER_CAP,
@@ -209,7 +209,7 @@ pub struct GpuFitFixture {
     ctx: MotionCtx,
     pair: GpuBuffer,
     sad: GpuBuffer,
-    scratch: GpuFitScratch,
+    scratch: FitScratch,
     ring: GpuBuffer,
 }
 
@@ -220,7 +220,7 @@ impl GpuFitFixture {
         let pair = client.upload(&inputs.pair)?;
         let sad = client.upload(&inputs.sad)?;
         let ring = client.upload(&inputs.ring)?;
-        let scratch = GpuFitScratch::new(client, inputs.ctx.blocks_x, inputs.ctx.blocks_y)?;
+        let scratch = FitScratch::new(client, inputs.ctx.blocks_x, inputs.ctx.blocks_y)?;
 
         let fixture = Self {
             ctx: inputs.ctx,
@@ -236,7 +236,7 @@ impl GpuFitFixture {
 
     /// Queues `row`'s dispatches.
     pub fn run(&self, client: &GpuClient, row: FitRow) -> Result<(), GpuError> {
-        let field = GpuFitField {
+        let field = FitField {
             field: &self.pair,
             sad: &self.sad,
         };
@@ -255,7 +255,7 @@ impl GpuFitFixture {
             );
         }
 
-        let launch = GpuFitLaunch {
+        let launch = FitLaunch {
             client,
             ctx: &self.ctx,
             width: WIDTH,

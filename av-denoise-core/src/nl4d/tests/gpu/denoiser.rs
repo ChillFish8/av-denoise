@@ -1,6 +1,6 @@
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::gpu::{Device, GpuBuffer, GpuClient, OpenOptions};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::gpu::engine::GpuNl4d;
 use crate::nl4d::grain::GrainChunk;
@@ -94,7 +94,7 @@ fn run_gpu_nl4d(
     profile: PipelineProfile,
     context_frames: &[Vec<Vec<f32>>],
     frames: &[Vec<Vec<f32>>],
-    motion: Option<GpuSharedMotion>,
+    motion: Option<SharedMotion>,
 ) -> StreamOutputs {
     let kernels = GpuEngineKernels {
         profile,

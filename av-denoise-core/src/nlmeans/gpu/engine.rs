@@ -9,7 +9,7 @@ use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::shared::SharedMotion;
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
 use crate::nlmeans::params::validate_dimensions;
@@ -75,7 +75,7 @@ impl GpuNlmeans {
         algorithm: NlmeansAlgorithm,
         geometry: PassGeometry,
         kernels: GpuEngineKernels,
-        motion: Option<GpuSharedMotion>,
+        motion: Option<SharedMotion>,
         guides_only: bool,
     ) -> Result<Self, Error> {
         geometry.validate()?;
@@ -90,7 +90,7 @@ impl GpuNlmeans {
         let ring_slots = u64::from(params.total_frames());
         geometry.check_ring_fits(ring_slots)?;
 
-        let reads_luma_motion = motion.as_ref().is_some_and(GpuSharedMotion::reads_luma_motion);
+        let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
         let sizes = gpu_front_buffer_sizes(
             client,
             &params,

@@ -10,21 +10,24 @@ use super::motion_pass::{
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
-use crate::motion::gpu::pass::PassRingBuffers;
-use crate::motion::gpu::pass::clear::clear_slice;
-use crate::motion::gpu::pass::fine::{GpuFineInputs, run_recalculate, run_subpixel};
-use crate::motion::gpu::pass::gather::{GatherShape, GpuGather, launch_gather};
-pub use crate::motion::gpu::pass::guide::{GpuLevelGuide, run_downsample};
-pub use crate::motion::gpu::pass::plane::run_frame_plane;
-pub use crate::motion::gpu::pass::pool::apply_pooled;
-use crate::motion::gpu::pass::search::{GpuLevelInputs, GpuLevelOutputs, GpuLevelStarts, run_level_search};
-use crate::motion::gpu::pass::seed::extrapolate_seeds;
-use crate::motion::gpu::pass::stats::{
-    GpuLevel3Inputs,
-    GpuQuickInputs,
-    GpuStatsScratch,
+use crate::motion::pass::PassRingBuffers;
+use crate::motion::pass::clear::clear_slice;
+use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
+use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
+use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
+pub use crate::motion::pass::guide::{LevelGuide, run_downsample};
+use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
+pub use crate::motion::pass::plane::run_frame_plane;
+pub use crate::motion::pass::pool::apply_pooled;
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
+use crate::motion::pass::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
+use crate::motion::pass::seed::extrapolate_seeds;
+use crate::motion::pass::stats::{
+    Level3Inputs,
+    QuickInputs,
     ResidualLaunch,
     StatsFinish,
+    StatsScratch,
     VectorSource,
     queue_finish,
     queue_quick_search,
@@ -32,10 +35,7 @@ use crate::motion::gpu::pass::stats::{
     run_level3_stats,
     run_quick_noise,
 };
-use crate::motion::gpu::pass::unrelated::{GpuUnrelatedInputs, GpuUnrelatedOutputs, run_unrelated_energy};
-use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
-use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
+use crate::motion::pass::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 
 /// The frames a benched ring reaches either side of its centre, enough for lag 3.
 const RING_REACH: u32 = 2;
@@ -44,10 +44,10 @@ const RING_REACH: u32 = 2;
 const FINE_RADIUS: u32 = 2;
 
 /// The guide builder of motion pass level `level_index`, where 0 is the coarsest.
-pub fn pass_guide(client: &GpuClient, level_index: usize) -> Result<GpuLevelGuide, GpuError> {
+pub fn pass_guide(client: &GpuClient, level_index: usize) -> Result<LevelGuide, GpuError> {
     let level = LEVELS[level_index];
 
-    GpuLevelGuide::new(client, &level)
+    LevelGuide::new(client, &level)
 }
 
 /// The storage alignment of `client`.
@@ -175,7 +175,7 @@ pub fn gather_lags(
     let align = client_align(client);
     let grid = fine_motion_ctx(width, height, FINE_RADIUS, align);
     let shape = GatherShape::of_grid(&grid);
-    let views = GpuGather {
+    let views = Gather {
         vectors: &gather.vectors,
         costs: &gather.costs,
         stats: &gather.stats,
@@ -259,7 +259,7 @@ pub struct BenchStats {
     /// The level-3 field, every block set to one vector.
     vectors: GpuBuffer,
     /// The per-block arrays the kernels fill.
-    scratch: GpuStatsScratch,
+    scratch: StatsScratch,
     /// The pair stats the finishes write.
     stats: GpuBuffer,
     /// The frame width in pixels.
@@ -290,15 +290,15 @@ impl BenchStats {
             neighbour: client.upload(neighbour)?,
             camera: client.upload(&camera_words)?,
             vectors: client.upload(&vector_words)?,
-            scratch: GpuStatsScratch::new(client, width, height, cube_threads)?,
+            scratch: StatsScratch::new(client, width, height, cube_threads)?,
             stats: client.upload(&stats_words)?,
             width,
             height,
         })
     }
 
-    fn quick_inputs(&self) -> GpuQuickInputs<'_> {
-        GpuQuickInputs {
+    fn quick_inputs(&self) -> QuickInputs<'_> {
+        QuickInputs {
             centre: &self.centre,
             neighbour: &self.neighbour,
             camera: &self.camera,
@@ -319,7 +319,7 @@ impl BenchStats {
                 run_quick_noise(client, &inputs, &self.scratch, stats)
             },
             PassStatsKind::Level3 => {
-                let inputs = GpuLevel3Inputs {
+                let inputs = Level3Inputs {
                     vectors: &self.vectors,
                     centre: &self.centre,
                     neighbour: &self.neighbour,
@@ -431,18 +431,18 @@ impl BenchLevelSearch {
     /// Queues the row's search once.
     pub fn run(&self, client: &GpuClient) -> Result<(), GpuError> {
         let starts = match self.row {
-            LevelSearchRow::Coarse | LevelSearchRow::CoarseStep => GpuLevelStarts::Coarse,
-            LevelSearchRow::Level1 => GpuLevelStarts::Camera {
+            LevelSearchRow::Coarse | LevelSearchRow::CoarseStep => LevelStarts::Coarse,
+            LevelSearchRow::Level1 => LevelStarts::Camera {
                 seeds: None,
                 coarse: Some(&self.parent),
             },
-            LevelSearchRow::Level1Seeded => GpuLevelStarts::Camera {
+            LevelSearchRow::Level1Seeded => LevelStarts::Camera {
                 seeds: Some(&self.seeds),
                 coarse: Some(&self.parent),
             },
-            LevelSearchRow::Level2 | LevelSearchRow::Level3 => GpuLevelStarts::Parent(&self.parent),
+            LevelSearchRow::Level2 | LevelSearchRow::Level3 => LevelStarts::Parent(&self.parent),
         };
-        let inputs = GpuLevelInputs {
+        let inputs = LevelInputs {
             centre: &self.centre,
             neighbour: &self.neighbour,
             starts,
@@ -453,7 +453,7 @@ impl BenchLevelSearch {
             height: self.height,
             params: PassParams::default(),
         };
-        let outputs = GpuLevelOutputs {
+        let outputs = LevelOutputs {
             vectors: self.vectors.whole(),
             costs: self.costs.whole(),
         };
@@ -527,7 +527,7 @@ impl BenchFine {
 
     /// Queues the row's kernel once.
     pub fn run(&self, client: &GpuClient) -> Result<(), GpuError> {
-        let fine = GpuFineInputs {
+        let fine = FineInputs {
             parent: &self.parent,
             centre: &self.centre,
             neighbour: &self.neighbour,
@@ -551,14 +551,14 @@ impl BenchFine {
     }
 
     fn run_unrelated(&self, client: &GpuClient) -> Result<(), GpuError> {
-        let inputs = GpuUnrelatedInputs {
+        let inputs = UnrelatedInputs {
             vectors: &self.level_vectors,
             centre: &self.centre,
             neighbour: &self.neighbour,
             width: self.width,
             height: self.height,
         };
-        let outputs = GpuUnrelatedOutputs {
+        let outputs = UnrelatedOutputs {
             energies: self.energies.whole(),
             part_energies: self.part_energies.whole(),
         };

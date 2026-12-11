@@ -30,8 +30,8 @@ use crate::engine::{
 };
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::gpu::producer::GpuPairModelProducer;
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
@@ -174,7 +174,7 @@ fn build(client: &GpuClient, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error
 struct SeededPass {
     client: GpuClient,
     pass: GpuFramePass,
-    producer: Option<GpuPairModelProducer>,
+    producer: Option<PairModelProducer>,
     colour: Option<GpuColourBlocks>,
     /// The clip's planes, by stream frame.
     planes: Vec<Vec<GpuBuffer>>,
@@ -208,7 +208,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
 
     let (producer, ring) = build_pair_model_producer(client, spec).expect("the producer builds");
     let motion = ring.map(|ring| {
-        let (luma_motion, _) = GpuSharedMotion::pair(ring, None);
+        let (luma_motion, _) = SharedMotion::pair(ring, None);
         luma_motion
     });
     let kernels = GpuEngineKernels::default();

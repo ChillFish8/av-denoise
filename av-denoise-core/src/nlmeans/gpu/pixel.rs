@@ -8,7 +8,7 @@ use crate::gpu::shader_index::{
     NLM_FINISH_C2,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::motion::gpu::check_frame_slot;
+use crate::motion::check_frame_slot;
 use crate::tune::sites::AccumulateCandidate;
 
 /// The workgroup width of the per-pixel nlmeans kernels other than `nlm_accumulate`.

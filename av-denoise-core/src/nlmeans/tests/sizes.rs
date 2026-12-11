@@ -3,9 +3,9 @@ use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
-use crate::motion::gpu::luma_ring::{GpuLumaMotionRing, GpuRingRole};
-use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::SharedMotion;
 use crate::nlmeans::denoiser::{BufferSize, gpu_front_buffer_sizes, lookahead_frames};
 use crate::nlmeans::*;
 
@@ -47,8 +47,8 @@ fn assert_sizes_match_allocations(params: NlmParams) {
     assert_front_sizes_match(&client, params, None);
 }
 
-fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<GpuSharedMotion>) {
-    let reads_luma_motion = motion.as_ref().is_some_and(GpuSharedMotion::reads_luma_motion);
+fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<SharedMotion>) {
+    let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
     let sizes = gpu_front_buffer_sizes(client, &params, WIDTH, HEIGHT, reads_luma_motion);
     let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
@@ -121,7 +121,7 @@ fn luma_motion_reader_sizes_match_the_allocations() {
     let align = StorageAlign::from_gpu_client(&client);
     let grid = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
-    let ring = GpuLumaMotionRing::new(
+    let ring = LumaMotionRing::new(
         &client,
         &grid,
         params.temporal_radius,
@@ -130,8 +130,8 @@ fn luma_motion_reader_sizes_match_the_allocations() {
     )
     .expect("build luma motion ring");
     let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
-    let shared = GpuSharedMotion {
-        luma_motion: Some(GpuRingRole::Reader(ring)),
+    let shared = SharedMotion {
+        luma_motion: Some(RingRole::Reader(ring)),
         ..fitter.motion()
     };
 
