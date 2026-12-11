@@ -26,7 +26,7 @@ pub(super) const BLKSIZE: u32 = 16;
 /// Grain level large enough to reorder centre candidates on synthetic fixtures.
 pub(super) const TEST_GRAIN_LEVEL: f32 = 0.08;
 
-/// Synthetic inputs for a single `collab_search` dispatch shared by CubeCL and rust-gpu.
+/// Synthetic inputs for a single `collab_search` dispatch.
 pub(super) struct SearchCase {
     /// Interleaved ring samples, `(2 * radius + 1)` frames.
     pub(super) ring: Vec<f32>,

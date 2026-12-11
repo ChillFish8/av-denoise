@@ -96,11 +96,11 @@ const _: () = {
         let kernel = SEARCH_VARIANTS[index].kernel;
         assert!(
             kernel.workgroup[0] == SEARCH_UNITS,
-            "every level search entry runs the CubeCL search's units"
+            "every level search entry runs the search kernel's units"
         );
         assert!(
             kernel.binding_slots() == SEARCH_SLOTS,
-            "every level search entry binds CubeCL's eight slots"
+            "every level search entry binds its eight slots"
         );
         index += 1;
     }

@@ -28,7 +28,7 @@ const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
 /// Where a copy writes.
 #[derive(Debug, Clone, Copy)]
 enum CopyTarget {
-    /// Into the source buffer itself, which CubeCL binds twice.
+    /// Into the source buffer itself, binding the buffer twice.
     InPlace,
     /// Into a separate buffer.
     Separate {

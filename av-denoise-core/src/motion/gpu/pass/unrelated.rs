@@ -9,11 +9,11 @@ const UNRELATED_SLOTS: u32 = 5;
 
 const _: () = assert!(
     PASS_UNRELATED_ENERGY.workgroup[0] == UNRELATED_UNITS,
-    "pass_unrelated_energy runs the CubeCL kernel's units"
+    "pass_unrelated_energy runs the kernel's units"
 );
 const _: () = assert!(
     PASS_UNRELATED_ENERGY.binding_slots() == UNRELATED_SLOTS,
-    "pass_unrelated_energy binds CubeCL's five slots"
+    "pass_unrelated_energy binds its five slots"
 );
 const _: () = assert!(
     LEVELS[0].block == 64 && LEVELS[0].step == 32 && UNRELATED_PART == 8,

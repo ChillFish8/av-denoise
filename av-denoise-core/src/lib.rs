@@ -11,9 +11,6 @@ mod engine;
 mod error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu;
-mod kernel_cache;
-#[cfg(test)]
-mod kernel_hash;
 pub mod lockfile;
 mod motion;
 pub mod nl4d;
@@ -22,8 +19,6 @@ mod noise;
 mod options;
 #[doc(hidden)]
 pub mod testing;
-#[cfg(test)]
-mod tests;
 pub mod tune;
 
 pub use self::engine::{
@@ -53,7 +48,6 @@ pub use self::gpu::{
     GpuError,
     OpenOptions,
 };
-pub use self::kernel_cache::prepare_kernel_cache;
 pub use self::nl4d::Nl4dOptions;
 pub use self::nl4d::grain::{
     DEFAULT_FINE_NOISE,
@@ -102,7 +96,3 @@ pub use self::tune::{
 
 #[cfg(all(feature = "metal", not(target_vendor = "apple")))]
 compile_error!("the `metal` feature needs an Apple target, such as `aarch64-apple-darwin`");
-
-/// A hash of this crate's sources and the CubeCL version, which names a build's directory for its
-/// compiled kernels and tuning results.
-pub const KERNEL_HASH: &str = env!("AV_DENOISE_KERNEL_HASH");

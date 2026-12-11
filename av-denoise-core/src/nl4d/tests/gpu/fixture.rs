@@ -55,7 +55,7 @@ pub(crate) struct PassFixture {
 }
 
 impl PassFixture {
-    /// Builds a pure-host fixture without opening CubeCL, for Vulkan validation-layer runs.
+    /// Builds a pure-host fixture for Vulkan validation-layer runs.
     pub(crate) fn synthetic_for_validation(temporal_radius: u32, channels: u32) -> Self {
         let frames = build_stream_frames(FIXTURE_WIDTH, FIXTURE_HEIGHT, channels);
         let blksize = 8u32;

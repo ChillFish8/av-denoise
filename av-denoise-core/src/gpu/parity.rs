@@ -1,6 +1,3 @@
-use cubecl::prelude::{Client, CubeElement};
-use cubecl::server::Handle;
-
 use crate::gpu::GpuApi;
 
 /// How far an f32 result on Metal may stray from the exact one, as Metal runs with fast math.
@@ -11,26 +8,6 @@ pub(crate) const METAL_CODE_TOLERANCE: f32 = 1.0;
 
 /// How far a sum on Metal may stray from the exact one, relative to the largest expected sum.
 const METAL_SUM_TOLERANCE: f32 = 1.0e-5;
-
-/// Opens the CubeCL client on the test device, with the shared test compilation cache.
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-pub(crate) fn cubecl_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
-}
-
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-pub(crate) fn read_cubecl(client: &Client, handle: Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    f32::from_bytes(&bytes).to_vec()
-}
-
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-pub(crate) fn read_cubecl_u32(client: &Client, handle: &Handle) -> Vec<u32> {
-    let handle = handle.clone();
-    let bytes = client.read_one(handle).expect("read the cubecl buffer");
-    u32::from_bytes(&bytes).to_vec()
-}
 
 /// Whether kernels on `api` give bit-exact results, which holds on Vulkan only.
 pub(crate) fn is_bit_exact(api: GpuApi) -> bool {
@@ -43,7 +20,7 @@ pub(crate) fn is_bit_exact(api: GpuApi) -> bool {
 }
 
 /// Compares f32 words bit for bit on Vulkan and within [METAL_F32_TOLERANCE] on Metal.
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
 pub(crate) fn assert_f32_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32]) {
     if is_bit_exact(api) {
         assert_bits_eq(label, expected, got);
@@ -57,7 +34,7 @@ pub(crate) fn assert_f32_parity(api: GpuApi, label: &str, expected: &[u32], got:
 
 /// Compares words of packed `bits`-bit codes bit for bit on Vulkan and within
 /// [METAL_CODE_TOLERANCE] per code on Metal.
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
 pub(crate) fn assert_code_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32], bits: u32) {
     if is_bit_exact(api) {
         assert_bits_eq(label, expected, got);
@@ -70,7 +47,7 @@ pub(crate) fn assert_code_parity(api: GpuApi, label: &str, expected: &[u32], got
 }
 
 /// Every `bits`-bit code of `words`, lowest bits first, as f32.
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
 fn unpack_codes(words: &[u32], bits: u32) -> Vec<f32> {
     let mask = ((1_u64 << bits) - 1) as u32;
     let mut codes = Vec::with_capacity(words.len() * (32 / bits) as usize);
@@ -199,7 +176,7 @@ pub(crate) fn assert_field_parity(api: GpuApi, label: &str, expected: &[f32], go
     }
 }
 
-/// The largest gap one field of a record may show between CubeCL and rust-gpu on Vulkan.
+/// The largest gap one field of a record may show between two GPU runs on Vulkan.
 ///
 /// A value passes when its gap is at most `absolute` plus `relative` times the expected value's
 /// magnitude.
@@ -246,9 +223,9 @@ impl FieldBound {
 
 /// Compares records of one word per bound, each field within its own bound.
 ///
-/// rust-gpu rounds every explicit Fma once, while CubeCL's driver splits some of them and fuses
-/// either product. So on Vulkan each field only has to stay within its [FieldBound]. Sentinels,
-/// NaNs and empty records must match exactly. Metal compares as [assert_field_parity] does.
+/// Explicit Fma rounds once, while a reference path may split or fuse products differently. So on
+/// Vulkan each field only has to stay within its [FieldBound]. Sentinels, NaNs and empty records
+/// must match exactly. Metal compares as [assert_field_parity] does.
 pub(crate) fn assert_fma_field_parity(
     api: GpuApi,
     label: &str,
@@ -310,7 +287,7 @@ fn assert_bounded(label: &str, expected: &[f32], got: &[f32], bound: &FieldBound
     panic!("{label}: {count} values fall outside {bound:?}, first at {first}, {values}");
 }
 
-/// How far a chain's final pixels may stray between CubeCL and rust-gpu.
+/// How far a chain's final pixels may stray between two GPU runs.
 ///
 /// Planes are normalised to 0..=1 and PSNR uses a peak of 1.0.
 #[derive(Debug, Clone, Copy)]

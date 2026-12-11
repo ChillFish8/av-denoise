@@ -8,11 +8,11 @@ const CUT_SLOTS: u32 = 6;
 
 const _: () = assert!(
     PASS_CUT_FLAGS.workgroup[0] == CUT_UNITS,
-    "pass_cut_flags runs the CubeCL kernel's units"
+    "pass_cut_flags runs the kernel's units"
 );
 const _: () = assert!(
     PASS_CUT_FLAGS.binding_slots() == CUT_SLOTS,
-    "pass_cut_flags binds CubeCL's six slots"
+    "pass_cut_flags binds its six slots"
 );
 const _: () = assert!(
     LEVELS[0].block == 64,

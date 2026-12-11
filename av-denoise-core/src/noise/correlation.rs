@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
+#![cfg_attr(not(test), expect(dead_code, reason = "some helpers are test-only"))]
 
 /// Correlation-correction points as `(rho, factor)`, sorted by `rho`.
 ///

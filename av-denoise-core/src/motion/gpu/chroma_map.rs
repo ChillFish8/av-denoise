@@ -13,13 +13,13 @@ const _: () = assert!(
     runs_on_map_tile(&MC_MAP_LUMA_FIELDS_YUV444)
         && runs_on_map_tile(&MC_MAP_LUMA_FIELDS_YUV422)
         && runs_on_map_tile(&MC_MAP_LUMA_FIELDS_YUV420),
-    "the field maps run one thread per chroma block of the CubeCL tile"
+    "the field maps run one thread per chroma block of the tile"
 );
 const _: () = assert!(
     runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV444)
         && runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV422)
         && runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV420),
-    "the confidence maps run one thread per chroma block of the CubeCL tile"
+    "the confidence maps run one thread per chroma block of the tile"
 );
 
 const fn runs_on_map_tile(entry: &KernelEntry) -> bool {

@@ -76,7 +76,7 @@ pub struct StatsSlots {
 /// of the stats ring and must hold one record per block. An empty frame queues nothing.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_temporal_noise_stats(
     client: &GpuClient,

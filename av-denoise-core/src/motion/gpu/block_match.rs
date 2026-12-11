@@ -126,7 +126,7 @@ const _: () = {
         let slots = fine_slots(variant);
         assert!(
             variant.kernel.workgroup[0] == BLOCK_MATCH_THREADS,
-            "every fine entry runs CubeCL's block-match workgroup"
+            "every fine entry runs the block-match workgroup"
         );
         assert!(
             variant.kernel.binds_densely(slots),
@@ -142,7 +142,7 @@ const _: () = {
         let slots = coarse_slots(variant);
         assert!(
             variant.kernel.workgroup[0] == threads,
-            "every coarse entry runs the workgroup CubeCL gives its radius"
+            "every coarse entry runs the workgroup for its radius"
         );
         assert!(
             variant.kernel.binds_densely(slots),

@@ -58,7 +58,7 @@ pub fn run_distance(
 /// offset. `frames` is the input ring or the reference ring.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_distance_pair(
     client: &GpuClient,

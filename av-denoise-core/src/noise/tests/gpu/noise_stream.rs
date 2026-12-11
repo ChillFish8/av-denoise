@@ -63,7 +63,7 @@ struct GpuColourMeasure {
 /// Measures one plane's noise over a ring of frames on rust-gpu.
 /// frames over a ring of slots, records each reading and folds the window.
 ///
-/// It always keeps temporal stats. Each step queues its launches in the order the CubeCL state
+/// It always keeps temporal stats. Each step queues its launches in the order the noise state
 /// queues them.
 pub(super) struct GpuNoiseStream {
     client: GpuClient,

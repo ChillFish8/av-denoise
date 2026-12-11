@@ -53,7 +53,7 @@ impl PyramidSlot {
 /// one before averaged 2x2 at half size. A `slot` past the ring's `frame_count` is refused.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_pyramid_build(
     client: &GpuClient,

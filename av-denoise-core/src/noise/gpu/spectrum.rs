@@ -77,7 +77,7 @@ pub(crate) fn finish_kernel(cube_threads: u32) -> Result<&'static KernelEntry, G
 /// The finish runs on `cube_threads` threads.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn queue_spectrum(
     client: &GpuClient,

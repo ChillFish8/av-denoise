@@ -18,19 +18,19 @@ const RECALC_RADIUS: u32 = 2;
 
 const _: () = assert!(
     PASS_RECALCULATE.workgroup[0] == SEARCH_UNITS,
-    "pass_recalculate runs the CubeCL search's units"
+    "pass_recalculate runs the search kernel's units"
 );
 const _: () = assert!(
     PASS_SUBPIXEL.workgroup[0] == LK_UNITS,
-    "pass_subpixel runs the CubeCL Lucas-Kanade units"
+    "pass_subpixel runs the Lucas-Kanade units"
 );
 const _: () = assert!(
     PASS_RECALCULATE.binding_slots() == RECALC_SLOTS,
-    "pass_recalculate binds CubeCL's six slots"
+    "pass_recalculate binds its six slots"
 );
 const _: () = assert!(
     PASS_SUBPIXEL.binding_slots() == SUBPIXEL_SLOTS,
-    "pass_subpixel binds CubeCL's five slots"
+    "pass_subpixel binds its five slots"
 );
 const _: () = assert!(
     FINE.block == 8 && FINE.step == 4,

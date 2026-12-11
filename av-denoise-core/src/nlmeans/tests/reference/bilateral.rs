@@ -18,7 +18,7 @@ pub(crate) struct BilateralShape {
 
 /// The sum of the squared lane differences in the shader's order.
 ///
-/// Chroma fuses the first square into the second, the shape RADV gives CubeCL's sum.
+/// Chroma fuses the first square into the second, matching the shape RADV gives the sum.
 fn host_range_sq(diff: Line, channels: u32) -> f32 {
     let [first, second] = diff;
     if channels == 1 {

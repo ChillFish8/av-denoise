@@ -519,7 +519,7 @@ fn scatter_round_trip_on_rust_gpu() {
     }
 }
 
-/// Mirrors the CubeCL host checks of `to_fixed` and `to_fixed_weight`.
+/// Mirrors the host checks of `to_fixed` and `to_fixed_weight`.
 ///
 /// At a scale of 1 each value lands in `accum` as its own rounded, clamped self. The weights clamp
 /// between 0 and 1, and a weight too small for `accum` still counts in `wsum`.

@@ -88,7 +88,7 @@ pub(crate) enum FieldKind {
     /// `f32` records of this many words, compared with [assert_field_parity].
     Floats(u32),
     /// `f32` records of one word per bound, compared with [assert_fma_field_parity].
-    #[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+    #[expect(dead_code, reason = "retained for bounded float stream comparisons")]
     FmaFloats(&'static [FieldBound]),
     /// Integer words, compared bit for bit on every API.
     Bits,
@@ -111,7 +111,7 @@ pub(crate) struct FieldLayout {
 /// differs and the name of its field.
 pub(crate) fn run_twins(
     api: GpuApi,
-    cubecl: &mut dyn StreamTwin,
+    reference: &mut dyn StreamTwin,
     rust_gpu: &mut dyn StreamTwin,
     frames: &[Vec<f32>],
     resets: &[usize],
@@ -122,14 +122,14 @@ pub(crate) fn run_twins(
 
     for (push, frame) in frames.iter().enumerate() {
         if resets.contains(&push) {
-            cubecl.reset();
+            reference.reset();
             rust_gpu.reset();
         }
 
-        push_twin(cubecl, "CubeCL", push, frame);
+        push_twin(reference, "reference", push, frame);
         push_twin(rust_gpu, "rust-gpu", push, frame);
 
-        let expected = cubecl.read();
+        let expected = reference.read();
         let got = rust_gpu.read();
         assert_push_parity(api, push, &expected, &got, fields);
     }
@@ -146,7 +146,7 @@ fn push_twin(twin: &mut dyn StreamTwin, side: &str, push: usize, frame: &[f32]) 
 /// Compares the words of one push, field by field.
 fn assert_push_parity(api: GpuApi, push: usize, expected: &[u32], got: &[u32], fields: &[FieldLayout]) {
     let words: usize = fields.iter().map(|field| field.words).sum();
-    assert_eq!(expected.len(), words, "push {push}: the CubeCL twin's words");
+    assert_eq!(expected.len(), words, "push {push}: the reference twin's words");
     assert_eq!(got.len(), words, "push {push}: the rust-gpu twin's words");
 
     let mut start = 0;
@@ -286,14 +286,14 @@ fn a_frame_ring_writes_each_push_into_its_slot() {
 #[test]
 fn matching_twins_pass_through_a_reset() {
     let api = crate::testing::test_gpu_client().api();
-    let mut cubecl = counting_twin(0, 0);
+    let mut reference = counting_twin(0, 0);
     let mut rust_gpu = counting_twin(0, 0);
     let frames = vec![Vec::new(); 5];
     let fields = counting_fields();
 
-    run_twins(api, &mut cubecl, &mut rust_gpu, &frames, &[3], &fields);
+    run_twins(api, &mut reference, &mut rust_gpu, &frames, &[3], &fields);
 
-    for twin in [&cubecl, &rust_gpu] {
+    for twin in [&reference, &rust_gpu] {
         assert_eq!(twin.resets, 1, "each twin resets once");
         assert_eq!(twin.pushed, 2, "each twin counts only the pushes after its reset");
     }
@@ -303,10 +303,10 @@ fn matching_twins_pass_through_a_reset() {
 #[should_panic(expected = "push 2 count: 1 words differ")]
 fn diverging_twins_name_the_first_push_that_differs() {
     let api = crate::testing::test_gpu_client().api();
-    let mut cubecl = counting_twin(0, 0);
+    let mut reference = counting_twin(0, 0);
     let mut rust_gpu = counting_twin(7, 2);
     let frames = vec![Vec::new(); 5];
     let fields = counting_fields();
 
-    run_twins(api, &mut cubecl, &mut rust_gpu, &frames, &[], &fields);
+    run_twins(api, &mut reference, &mut rust_gpu, &frames, &[], &fields);
 }

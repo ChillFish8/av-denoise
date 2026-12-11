@@ -37,7 +37,7 @@ const MEASURE_SLOTS: u32 = 8;
 
 const _: () = assert!(
     GRAIN_SAVE_VECTORS.workgroup[0] == SAVE_THREADS,
-    "grain_save_vectors strides by the CubeCL kernel's threads"
+    "grain_save_vectors strides by the kernel's threads"
 );
 const _: () = assert!(
     GRAIN_MEASURE.workgroup[0] == CELL && GRAIN_MEASURE.workgroup[1] == CELL,
@@ -45,11 +45,11 @@ const _: () = assert!(
 );
 const _: () = assert!(
     GRAIN_MEASURE.binding_slots() == MEASURE_SLOTS,
-    "grain_measure binds CubeCL's eight slots"
+    "grain_measure binds its eight slots"
 );
 const _: () = assert!(
     GRAIN_REDUCE_PARTIALS.workgroup[0] == REDUCE_THREADS,
-    "grain_reduce_partials reduces one lane on the CubeCL kernel's threads"
+    "grain_reduce_partials reduces one lane on the kernel's threads"
 );
 
 /// One pass's motion fields, each neighbour's slice `mv_stride` and `conf_stride` words apart.

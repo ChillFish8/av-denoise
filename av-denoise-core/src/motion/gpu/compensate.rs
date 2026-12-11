@@ -16,7 +16,7 @@ const _: () = assert!(
 /// The vectors are neighbour `neighbour_idx`'s slice of `mv_field`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_compensate(
     client: &GpuClient,

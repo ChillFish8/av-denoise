@@ -15,7 +15,7 @@ use crate::motion::pass::params::{COARSE_SCALE, LevelSpec};
 const _: () = assert!(COARSE_SCALE == 4, "pass_downsample averages 4 by 4 squares");
 const _: () = assert!(
     IMAGE_TILE == GUIDE_UNITS,
-    "the guide kernels run the same tile as the CubeCL guides"
+    "the guide kernels run on the guide tile size"
 );
 const _: () = assert!(
     runs_on_tile(&PASS_GUIDE_ROWS_R6) && runs_on_tile(&PASS_GUIDE_COLS_R6),

@@ -10,11 +10,11 @@ const ZERO_THREADS: u32 = 256;
 
 const _: () = assert!(
     COLLAB_ZERO_ACCUM.workgroup[0] == ZERO_THREADS,
-    "collab_zero_accum strides by the CubeCL kernel's threads"
+    "collab_zero_accum strides by the kernel's threads"
 );
 const _: () = assert!(
     COLLAB_NORMALISE.workgroup[0] == BLOCK_X && COLLAB_NORMALISE.workgroup[1] == BLOCK_Y,
-    "collab_normalise runs on the CubeCL kernel's 2D block"
+    "collab_normalise runs on the kernel's 2D block"
 );
 
 /// The accumulator ring of a collab pass, one region per ring frame.

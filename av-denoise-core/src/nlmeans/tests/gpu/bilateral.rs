@@ -55,7 +55,7 @@ impl BilateralCase {
         sigma_s
     }
 
-    /// The launch the host reference mirrors, with the terms the CubeCL host passes.
+    /// The launch the host reference mirrors, with the terms the GPU host passes.
     fn shape(&self) -> BilateralShape {
         let sigma_s = self.sigma_s();
 

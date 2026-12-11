@@ -9,7 +9,7 @@ use crate::noise::history::WindowBounds;
 
 const _: () = assert!(
     NOISE_WINDOW_FOLD.workgroup[0] == NOISE_BLOCK_1D,
-    "the window fold runs on the CubeCL workgroup size"
+    "the window fold runs on the expected workgroup size"
 );
 
 const _: () = assert!(

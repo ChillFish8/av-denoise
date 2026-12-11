@@ -105,7 +105,7 @@ pub(crate) fn accumulate_entry(candidate: AccumulateCandidate, channels: u32) ->
 /// position.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_accumulate(
     client: &GpuClient,
@@ -153,7 +153,7 @@ pub fn run_accumulate(
 /// original pixel's own weight.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_finish(
     client: &GpuClient,

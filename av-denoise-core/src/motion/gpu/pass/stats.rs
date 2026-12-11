@@ -35,11 +35,11 @@ const fn runs_level(entry: &KernelEntry, level: &LevelSpec) -> bool {
 
 const _: () = assert!(
     PASS_QUICK_SEARCH.binds_densely(SEARCH_SLOTS),
-    "pass_quick_search binds CubeCL's four slots"
+    "pass_quick_search binds its four slots"
 );
 const _: () = assert!(
     PASS_QUICK_SEARCH.workgroup[0] == SEARCH_UNITS,
-    "pass_quick_search runs the CubeCL search's units"
+    "pass_quick_search runs the search kernel's units"
 );
 const _: () = assert!(
     QUICK_LEVEL.block == 16 && QUICK_LEVEL.step == 16 && QUICK_LEVEL.radius == 3,
@@ -63,11 +63,11 @@ const _: () = assert!(
 );
 const _: () = assert!(
     PASS_RESIDUAL_STATS_AREA.binding_slots() == RESIDUAL_SLOTS,
-    "the residual entries bind CubeCL's seven slots"
+    "the residual entries bind their seven slots"
 );
 const _: () = assert!(
     PASS_RESIDUAL_STATS_LEVEL3.binding_slots() == RESIDUAL_SLOTS,
-    "the residual entries bind CubeCL's seven slots"
+    "the residual entries bind their seven slots"
 );
 
 /// The scope and finish entries sized for one workgroup.
@@ -104,15 +104,15 @@ const _: () = {
         let variant = &STATS_VARIANTS[index];
         assert!(
             variant.scope.binding_slots() == SCOPE_SLOTS,
-            "every scope entry binds CubeCL's two slots"
+            "every scope entry binds its two slots"
         );
         assert!(
             variant.quick_finish.binding_slots() == FINISH_SLOTS,
-            "every quick finish entry binds CubeCL's five slots"
+            "every quick finish entry binds its five slots"
         );
         assert!(
             variant.level3_finish.binding_slots() == FINISH_SLOTS,
-            "every level-3 finish entry binds CubeCL's five slots"
+            "every level-3 finish entry binds its five slots"
         );
         index += 1;
     }

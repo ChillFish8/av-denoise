@@ -303,9 +303,6 @@ impl PlanarDenoiser {
     /// denoiser's readbacks never wait behind another denoiser's work. It loads the same tuning
     /// results as the shared device, and [Self::tune] keeps it on this device. Other runtimes build
     /// exactly as [Self::create] does.
-    ///
-    /// Each call opens a new device, which stays open until the process exits because CubeCL never
-    /// frees a client.
     pub fn create_on_own_device(options: &PlaneOptions, layout: FrameLayout) -> Result<Self, anyhow::Error> {
         let placement = DevicePlacement::own();
         let placement = Arc::new(placement);

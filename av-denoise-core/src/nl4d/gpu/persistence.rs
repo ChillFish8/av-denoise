@@ -23,11 +23,11 @@ const _: () = assert!(
 );
 const _: () = assert!(
     GRAIN_PERSIST.workgroup[0] == PERSIST_THREADS,
-    "grain_persist adds a block of cells on the CubeCL kernel's threads"
+    "grain_persist adds a block of cells on the kernel's threads"
 );
 const _: () = assert!(
     GRAIN_PERSIST_REDUCE.workgroup[0] == REDUCE_THREADS,
-    "grain_persist_reduce reduces one lag on the CubeCL kernel's threads"
+    "grain_persist_reduce reduces one lag on the kernel's threads"
 );
 
 /// How one channel's persistence is measured.

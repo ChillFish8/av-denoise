@@ -46,7 +46,7 @@ const _: () = {
         let (entry, bindings, threads) = entries[index];
         assert!(
             entry.workgroup[0] == threads,
-            "the colour fit kernels run on the CubeCL workgroup sizes"
+            "the colour fit kernels run on the expected workgroup sizes"
         );
         assert!(
             entry.binds_densely(bindings),

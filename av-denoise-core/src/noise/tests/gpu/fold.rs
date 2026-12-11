@@ -160,7 +160,7 @@ fn a_channel_starved_for_the_whole_window_falls_back_alone_on_rust_gpu() {
     check_a_channel_starved_for_the_whole_window_falls_back_alone(rust_gpu_fold);
 }
 
-/// The recorded words are CubeCL's bits, which only a bit-exact API reproduces.
+/// The recorded words are reference GPU bits, which only a bit-exact API reproduces.
 #[test]
 fn a_single_channel_window_fold_matches_today_on_rust_gpu() {
     let api = test_gpu_client().api();

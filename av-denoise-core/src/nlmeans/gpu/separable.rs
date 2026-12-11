@@ -66,7 +66,7 @@ pub fn run_horizontal_sum(
 /// refused.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_vertical_weight(
     client: &GpuClient,
@@ -146,7 +146,7 @@ pub fn run_horizontal_sum_pair(
 /// A patch radius outside every [SeparableBucket] or a channel count other than 1 or 2 is refused.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument mirrors one input of the CubeCL launch"
+    reason = "each argument mirrors one input of the kernel launch"
 )]
 pub fn run_vweight_pair_accumulate(
     client: &GpuClient,

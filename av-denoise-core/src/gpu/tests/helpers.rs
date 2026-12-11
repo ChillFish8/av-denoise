@@ -62,13 +62,13 @@ const WORKGROUP_SCOPE: u32 = 2;
 /// The `Device` scope.
 const DEVICE_SCOPE: u32 = 1;
 
-/// The semantics CubeCL gives a workgroup atomic load, acquire on workgroup memory.
+/// The semantics for a workgroup atomic load, acquire on workgroup memory.
 const LOAD_SEMANTICS: u32 = 0x102;
 
-/// The semantics CubeCL gives a workgroup atomic store, release on workgroup memory.
+/// The semantics for a workgroup atomic store, release on workgroup memory.
 const STORE_SEMANTICS: u32 = 0x104;
 
-/// The semantics CubeCL gives a workgroup atomic add, acquire-release on workgroup memory.
+/// The semantics for a workgroup atomic add, acquire-release on workgroup memory.
 const ADD_SEMANTICS: u32 = 0x108;
 
 /// `OpControlBarrier` operands for a workgroup barrier on workgroup memory with acquire-release.
@@ -332,7 +332,7 @@ fn workgroup_atomic_add_counts_every_lane() {
 }
 
 #[test]
-fn atomics_encode_cubecl_scopes_and_semantics() {
+fn atomics_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&HELPER_PROBE).unwrap();
 
     let atomics = atomic_scopes(&words);
@@ -347,7 +347,7 @@ fn atomics_encode_cubecl_scopes_and_semantics() {
 }
 
 #[test]
-fn stats_finish_atomics_encode_cubecl_scopes_and_semantics() {
+fn stats_finish_atomics_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&PASS_STATS_FINISH_QUICK_1024).unwrap();
 
     let atomics = atomic_scopes(&words);
@@ -361,7 +361,7 @@ fn stats_finish_atomics_encode_cubecl_scopes_and_semantics() {
 }
 
 #[test]
-fn barriers_encode_cubecl_scopes_and_semantics() {
+fn barriers_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&HELPER_PROBE).unwrap();
 
     let barriers = control_barriers(&words);
