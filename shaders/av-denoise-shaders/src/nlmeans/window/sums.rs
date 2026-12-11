@@ -49,6 +49,12 @@ pub(crate) fn row_sums<const BX: u32, const BY: u32, const N: usize, const M: us
     threads: Threads,
     layout: TileLayout,
 ) {
+    const {
+        assert!(BX.is_power_of_two());
+    }
+
+    let shift = const { BX.trailing_zeros() };
+    let mask = const { BX - 1 };
     let count = (BY + 2 * layout.patch_radius) * BX;
     let taps = 2 * layout.patch_radius + 1;
     let mut index = threads.id;
@@ -58,8 +64,8 @@ pub(crate) fn row_sums<const BX: u32, const BY: u32, const N: usize, const M: us
     }
 
     loop {
-        let row = index / BX;
-        let column = index % BX;
+        let row = index >> shift;
+        let column = index & mask;
         let start = row * layout.tile_width + column;
         let mut sum = 0.0_f32;
         let mut tap = 0;

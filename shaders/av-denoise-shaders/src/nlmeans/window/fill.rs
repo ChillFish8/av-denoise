@@ -1,4 +1,4 @@
-use crate::helpers::{read_unchecked, write_unchecked};
+use crate::helpers::{read_unchecked, udiv_unchecked, write_unchecked};
 use crate::nlmeans::helpers::{Line, read_clamped_line, read_line};
 
 /// The distance tile of one workgroup and the expanded centre tile around it.
@@ -12,8 +12,6 @@ pub(crate) struct TileLayout {
     pub tile_width: u32,
     /// The distance tile's elements.
     pub tile_elems: u32,
-    /// The distance tile's elements outside the block's own pixels.
-    pub halo_elems: u32,
     /// The expanded tile's width.
     pub expanded_width: u32,
     /// The expanded tile's height.
@@ -49,7 +47,6 @@ impl TileLayout {
             search_radius,
             tile_width,
             tile_elems,
-            halo_elems: tile_elems - BX * BY,
             expanded_width,
             expanded_height,
             expanded_elems: expanded_width * expanded_height,
@@ -78,6 +75,18 @@ impl TileLayout {
 
         row * self.expanded_width + column
     }
+
+    /// The expanded tile's element shifted by `shift_x`, `shift_y` from `tile_x`, `tile_y`.
+    ///
+    /// `shift_x` and `shift_y` are window offsets biased by `search_radius`, so zero lies at
+    /// `-search_radius`.
+    #[inline(always)]
+    pub(crate) fn shifted_index(&self, tile_x: u32, tile_y: u32, shift_x: u32, shift_y: u32) -> u32 {
+        let row = tile_y + shift_y;
+        let column = tile_x + shift_x;
+
+        row * self.expanded_width + column
+    }
 }
 
 /// The threads of one workgroup and this thread's place among them.
@@ -96,38 +105,6 @@ pub(crate) struct FrameSize {
     pub width: u32,
     /// The frame height in pixels.
     pub height: u32,
-}
-
-/// The distance tile element that halo slot `halo` writes.
-///
-/// The halo is the tile outside the block's own pixels. Its slots run in row-major order, so the
-/// top rows come first, then the left and right columns beside the block, then the bottom rows.
-#[inline(always)]
-pub(crate) fn halo_slot_index<const BX: u32, const BY: u32>(halo: u32, layout: TileLayout) -> u32 {
-    let patch_radius = layout.patch_radius;
-    let top_count = patch_radius * layout.tile_width;
-    // A zero patch radius has no halo, and the floor of 1 keeps its divisions defined.
-    let side_width = (2 * patch_radius).max(1);
-    let side_count = BY * 2 * patch_radius;
-    let bottom_start = (BY + patch_radius) * layout.tile_width;
-
-    let side = halo.max(top_count) - top_count;
-    let side_row = side / side_width + patch_radius;
-    let side_column = side % side_width;
-    let shifted_column = if side_column < patch_radius {
-        side_column
-    } else {
-        side_column + BX
-    };
-    let side_index = side_row * layout.tile_width + shifted_column;
-    let bottom = side.max(side_count) - side_count;
-    let bottom_index = bottom_start + bottom;
-
-    let in_top = halo < top_count;
-    let in_side = side < side_count;
-    let below_top_index = if in_side { side_index } else { bottom_index };
-
-    if in_top { halo } else { below_top_index }
 }
 
 /// Whether the expanded tile, and so every read of the block, lies inside the frame.
@@ -190,8 +167,10 @@ pub(crate) fn fill_center_tile<const CH: u32, const N: usize>(
     let expanded_y0 = layout.expanded_y0();
     let mut index = threads.id;
 
-    let first_x = expanded_x0 + (index % layout.expanded_width) as i32;
-    let first_y = expanded_y0 + (index / layout.expanded_width) as i32;
+    let first_row = udiv_unchecked(index, layout.expanded_width);
+    let first_col = index - first_row * layout.expanded_width;
+    let first_x = expanded_x0 + first_col as i32;
+    let first_y = expanded_y0 + first_row as i32;
     let first_line = read_clamped_line::<CH>(frames, first_x, first_y, frame, size.width, size.height);
     write_tile_line::<CH, N>(tile, index, first_line);
     index += threads.count;
@@ -202,8 +181,10 @@ pub(crate) fn fill_center_tile<const CH: u32, const N: usize>(
 
     if interior {
         loop {
-            let source_x = expanded_x0 + (index % layout.expanded_width) as i32;
-            let source_y = expanded_y0 + (index / layout.expanded_width) as i32;
+            let row = udiv_unchecked(index, layout.expanded_width);
+            let col = index - row * layout.expanded_width;
+            let source_x = expanded_x0 + col as i32;
+            let source_y = expanded_y0 + row as i32;
             let line = read_line::<CH>(
                 frames,
                 source_x as u32,
@@ -221,8 +202,10 @@ pub(crate) fn fill_center_tile<const CH: u32, const N: usize>(
         }
     } else {
         loop {
-            let source_x = expanded_x0 + (index % layout.expanded_width) as i32;
-            let source_y = expanded_y0 + (index / layout.expanded_width) as i32;
+            let row = udiv_unchecked(index, layout.expanded_width);
+            let col = index - row * layout.expanded_width;
+            let source_x = expanded_x0 + col as i32;
+            let source_y = expanded_y0 + row as i32;
             let line = read_clamped_line::<CH>(frames, source_x, source_y, frame, size.width, size.height);
             write_tile_line::<CH, N>(tile, index, line);
             index += threads.count;

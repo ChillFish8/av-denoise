@@ -1,11 +1,11 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, halo_slot_index, read_tile_line};
+use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, read_tile_line};
 use super::single::{WindowPixel, WindowSums, check_array_sizes, distance};
 use super::sums::{patch_sum, row_sums};
 use super::window_pair_entries;
-use crate::helpers::{read_unchecked, sync_cube, write_unchecked};
+use crate::helpers::{read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
 use crate::nlmeans::helpers::{read_clamped_line, welsch_weight};
 use crate::noise::DERIVED_NOISE_OFFSET;
 use crate::sized::sized_entries;
@@ -101,8 +101,10 @@ fn pair_weights<const BX: u32, const SEPARABLE: bool, const TILE: usize, const R
     let mut weight_bwd = welsch_weight(sum_bwd, h2_inv_norm, noise_offset);
 
     if grid.use_confidence != 0 {
-        let block_col = (pixel.global_x / grid.step).min(grid.blocks_x - 1);
-        let block_row = (pixel.global_y / grid.step).min(grid.blocks_y - 1);
+        let raw_col = udiv_unchecked(pixel.global_x, grid.step);
+        let raw_row = udiv_unchecked(pixel.global_y, grid.step);
+        let block_col = raw_col.min(grid.blocks_x - 1);
+        let block_row = raw_row.min(grid.blocks_y - 1);
         let block_index = block_row * grid.blocks_x + block_col;
         let scale_fwd = read_unchecked(conf_fwd, block_index);
         let scale_bwd = read_unchecked(conf_bwd, block_index);
@@ -111,6 +113,63 @@ fn pair_weights<const BX: u32, const SEPARABLE: bool, const TILE: usize, const R
     }
 
     (weight_fwd, weight_bwd)
+}
+
+/// Fills `smem_fwd` and `smem_bwd` with distances between `smem_center` and shifted neighbours.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a frame buffer, shared tile, layout or offset"
+)]
+#[inline(always)]
+fn fill_pair_distances<const CH: u32, const EXPANDED: usize, const TILE: usize>(
+    frames: &[f32],
+    smem_center: &[f32; EXPANDED],
+    smem_fwd: &mut [f32; TILE],
+    smem_bwd: &mut [f32; TILE],
+    layout: TileLayout,
+    threads: Threads,
+    size: FrameSize,
+    frame_fwd: u32,
+    frame_bwd: u32,
+    q_x: i32,
+    q_y: i32,
+) {
+    // Every thread's id lies inside the tile, so the fill runs at least once.
+    let mut tile_index = threads.id;
+
+    loop {
+        let tile_y = udiv_unchecked(tile_index, layout.tile_width);
+        let tile_x = tile_index - tile_y * layout.tile_width;
+        let centre_index = layout.centre_index(tile_x, tile_y);
+        let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
+        let src_x = layout.tile_x0 + tile_x as i32;
+        let src_y = layout.tile_y0 + tile_y as i32;
+        let fwd_neighbour = read_clamped_line::<CH>(
+            frames,
+            src_x + q_x,
+            src_y + q_y,
+            frame_fwd,
+            size.width,
+            size.height,
+        );
+        let bwd_neighbour = read_clamped_line::<CH>(
+            frames,
+            src_x - q_x,
+            src_y - q_y,
+            frame_bwd,
+            size.width,
+            size.height,
+        );
+        let fwd_dist = distance::<CH>(centre, fwd_neighbour);
+        let bwd_dist = distance::<CH>(centre, bwd_neighbour);
+        write_unchecked(smem_fwd, tile_index, fwd_dist);
+        write_unchecked(smem_bwd, tile_index, bwd_dist);
+        tile_index += threads.count;
+
+        if tile_index >= layout.tile_elems {
+            break;
+        }
+    }
 }
 
 /// Accumulates a symmetric temporal pair against the centre frame over the whole search window.
@@ -182,9 +241,6 @@ pub(crate) fn nlm_window_pair<
     fill_center_tile::<CH, EXPANDED>(input, smem_center, layout, frame_t, threads, size);
     sync_cube();
 
-    let own_index = pixel.tile_index(layout);
-    let own_centre_index = pixel.centre_index(layout);
-    let own_centre = read_tile_line::<CH, EXPANDED>(smem_center, own_centre_index);
     let reach = search_radius as i32;
     let mut sums = WindowSums::zero();
     let mut q_y = -reach;
@@ -193,43 +249,19 @@ pub(crate) fn nlm_window_pair<
         let mut q_x = -reach;
 
         loop {
-            let fwd_x = pixel.global_x as i32 + q_x;
-            let fwd_y = pixel.global_y as i32 + q_y;
-            let bwd_x = pixel.global_x as i32 - q_x;
-            let bwd_y = pixel.global_y as i32 - q_y;
-            let fwd_pixel = read_clamped_line::<CH>(input, fwd_x, fwd_y, frame_fwd, width, height);
-            let bwd_pixel = read_clamped_line::<CH>(input, bwd_x, bwd_y, frame_bwd, width, height);
-            let own_fwd = distance::<CH>(own_centre, fwd_pixel);
-            let own_bwd = distance::<CH>(own_centre, bwd_pixel);
-            write_unchecked(smem_fwd, own_index, own_fwd);
-            write_unchecked(smem_bwd, own_index, own_bwd);
-
-            let mut halo = threads.id;
-            if halo < layout.halo_elems {
-                loop {
-                    let tile_index = halo_slot_index::<BX, BY>(halo, layout);
-                    let tile_x = tile_index % layout.tile_width;
-                    let tile_y = tile_index / layout.tile_width;
-                    let centre_index = layout.centre_index(tile_x, tile_y);
-                    let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
-                    let src_x = layout.tile_x0 + tile_x as i32;
-                    let src_y = layout.tile_y0 + tile_y as i32;
-                    let fwd_neighbour =
-                        read_clamped_line::<CH>(input, src_x + q_x, src_y + q_y, frame_fwd, width, height);
-                    let bwd_neighbour =
-                        read_clamped_line::<CH>(input, src_x - q_x, src_y - q_y, frame_bwd, width, height);
-                    let halo_fwd = distance::<CH>(centre, fwd_neighbour);
-                    let halo_bwd = distance::<CH>(centre, bwd_neighbour);
-                    write_unchecked(smem_fwd, tile_index, halo_fwd);
-                    write_unchecked(smem_bwd, tile_index, halo_bwd);
-                    halo += threads.count;
-
-                    if halo >= layout.halo_elems {
-                        break;
-                    }
-                }
-            }
-
+            fill_pair_distances::<CH, EXPANDED, TILE>(
+                input,
+                smem_center,
+                smem_fwd,
+                smem_bwd,
+                layout,
+                threads,
+                size,
+                frame_fwd,
+                frame_bwd,
+                q_x,
+                q_y,
+            );
             finish_pair_distances::<BX, BY, SEPARABLE, TILE, ROW_SUMS>(
                 smem_fwd,
                 smem_bwd,
@@ -253,11 +285,19 @@ pub(crate) fn nlm_window_pair<
                     h2_inv_norm,
                     noise_offset,
                 );
+                let fwd_x = pixel.global_x as i32 + q_x;
+                let fwd_y = pixel.global_y as i32 + q_y;
+                let bwd_x = pixel.global_x as i32 - q_x;
+                let bwd_y = pixel.global_y as i32 - q_y;
+                let fwd_pixel = read_clamped_line::<CH>(input, fwd_x, fwd_y, frame_fwd, width, height);
+                let bwd_pixel = read_clamped_line::<CH>(input, bwd_x, bwd_y, frame_bwd, width, height);
                 sums.add_pair::<CH>(fwd_pixel, weight_fwd, bwd_pixel, weight_bwd);
             }
 
-            // The next offset overwrites both distance tiles.
-            sync_cube();
+            if !SEPARABLE {
+                // Direct patch sums read both distance tiles that the next offset overwrites.
+                sync_cube();
+            }
 
             q_x += 1;
 
@@ -356,31 +396,19 @@ pub(crate) fn nlm_window_pair_ref<
         let mut q_x = -reach;
 
         loop {
-            // Every thread's id lies inside the tile, so the fill runs at least once.
-            let mut tile_index = threads.id;
-
-            loop {
-                let tile_x = tile_index % layout.tile_width;
-                let tile_y = tile_index / layout.tile_width;
-                let centre_index = layout.centre_index(tile_x, tile_y);
-                let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
-                let src_x = layout.tile_x0 + tile_x as i32;
-                let src_y = layout.tile_y0 + tile_y as i32;
-                let fwd_neighbour =
-                    read_clamped_line::<CH>(reference, src_x + q_x, src_y + q_y, frame_fwd, width, height);
-                let bwd_neighbour =
-                    read_clamped_line::<CH>(reference, src_x - q_x, src_y - q_y, frame_bwd, width, height);
-                let fwd_dist = distance::<CH>(centre, fwd_neighbour);
-                let bwd_dist = distance::<CH>(centre, bwd_neighbour);
-                write_unchecked(smem_fwd, tile_index, fwd_dist);
-                write_unchecked(smem_bwd, tile_index, bwd_dist);
-                tile_index += threads.count;
-
-                if tile_index >= layout.tile_elems {
-                    break;
-                }
-            }
-
+            fill_pair_distances::<CH, EXPANDED, TILE>(
+                reference,
+                smem_center,
+                smem_fwd,
+                smem_bwd,
+                layout,
+                threads,
+                size,
+                frame_fwd,
+                frame_bwd,
+                q_x,
+                q_y,
+            );
             finish_pair_distances::<BX, BY, SEPARABLE, TILE, ROW_SUMS>(
                 smem_fwd,
                 smem_bwd,
@@ -413,8 +441,10 @@ pub(crate) fn nlm_window_pair_ref<
                 sums.add_pair::<CH>(fwd_pixel, weight_fwd, bwd_pixel, weight_bwd);
             }
 
-            // The next offset overwrites both distance tiles.
-            sync_cube();
+            if !SEPARABLE {
+                // Direct patch sums read both distance tiles that the next offset overwrites.
+                sync_cube();
+            }
 
             q_x += 1;
 

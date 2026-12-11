@@ -1,10 +1,10 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, halo_slot_index, read_tile_line};
+use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, read_tile_line};
 use super::sums::{patch_sum, row_sums};
 use super::window_entries;
-use crate::helpers::{ffma, fmax, read_unchecked, sync_cube, write_unchecked};
+use crate::helpers::{ffma, fmax, read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
 use crate::nlmeans::helpers::{
     Line,
     distance_tile_words,
@@ -61,22 +61,13 @@ impl WindowPixel {
         }
     }
 
-    /// The pixel's distance tile element.
+    /// The pixel's expanded tile element shifted by `shift_x`, `shift_y`.
     #[inline(always)]
-    pub(super) fn tile_index(&self, layout: TileLayout) -> u32 {
+    pub(super) fn shifted_index(&self, layout: TileLayout, shift_x: u32, shift_y: u32) -> u32 {
         let own_x = self.local_x + layout.patch_radius;
         let own_y = self.local_y + layout.patch_radius;
 
-        own_y * layout.tile_width + own_x
-    }
-
-    /// The pixel's expanded tile element.
-    #[inline(always)]
-    pub(super) fn centre_index(&self, layout: TileLayout) -> u32 {
-        let own_x = self.local_x + layout.patch_radius;
-        let own_y = self.local_y + layout.patch_radius;
-
-        layout.centre_index(own_x, own_y)
+        layout.shifted_index(own_x, own_y, shift_x, shift_y)
     }
 }
 
@@ -245,6 +236,36 @@ fn offset_weight<const BX: u32, const SEPARABLE: bool, const TILE: usize, const 
     welsch_weight(patch_distance, h2_inv_norm, offset)
 }
 
+/// Fills `smem_dist` with per-pixel distances between `smem_center` and its shifted copy.
+#[inline(always)]
+fn fill_single_distances<const CH: u32, const EXPANDED: usize, const TILE: usize>(
+    smem_center: &[f32; EXPANDED],
+    smem_dist: &mut [f32; TILE],
+    layout: TileLayout,
+    threads: Threads,
+    shift_x: u32,
+    shift_y: u32,
+) {
+    // Every thread's id lies inside the tile, so the fill runs at least once.
+    let mut tile_index = threads.id;
+
+    loop {
+        let tile_y = udiv_unchecked(tile_index, layout.tile_width);
+        let tile_x = tile_index - tile_y * layout.tile_width;
+        let centre_index = layout.centre_index(tile_x, tile_y);
+        let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
+        let shifted_index = layout.shifted_index(tile_x, tile_y, shift_x, shift_y);
+        let source = read_tile_line::<CH, EXPANDED>(smem_center, shifted_index);
+        let tile_distance = distance::<CH>(centre, source);
+        write_unchecked(smem_dist, tile_index, tile_distance);
+        tile_index += threads.count;
+
+        if tile_index >= layout.tile_elems {
+            break;
+        }
+    }
+}
+
 /// Accumulates a frame against itself over the whole search window, the spatial-only case.
 ///
 /// Walks the whole search window, row by row, and skips the zero offset.
@@ -252,9 +273,8 @@ fn offset_weight<const BX: u32, const SEPARABLE: bool, const TILE: usize, const 
 /// The strength is word `h2_field` of the derived buffer `noise`. `offsets` holds one noise floor
 /// offset per window offset, row-major over the window.
 ///
-/// Each thread writes its own pixel's distance, then the workgroup fills the halo around the
-/// block. With `SEPARABLE` set, each distance tile is first summed along its rows, and each pixel
-/// then sums a column of those row sums.
+/// Every offset fills the distance tile from `smem_center`. With `SEPARABLE` set, each distance
+/// tile is first summed along its rows, and each pixel then sums a column of those row sums.
 #[expect(
     clippy::too_many_arguments,
     reason = "every argument is a binding, a builtin, a spec constant or a shared array"
@@ -303,56 +323,32 @@ pub(crate) fn nlm_window_single<
     fill_center_tile::<CH, EXPANDED>(input, smem_center, layout, frame_t, threads, size);
     sync_cube();
 
-    let own_index = pixel.tile_index(layout);
-    let own_centre_index = pixel.centre_index(layout);
-    let own_centre = read_tile_line::<CH, EXPANDED>(smem_center, own_centre_index);
     let reach = search_radius as i32;
     let side = 2 * search_radius + 1;
     let mut sums = WindowSums::zero();
     let mut q_y = -reach;
 
     loop {
+        let shift_y = (q_y + reach) as u32;
         let mut q_x = -reach;
 
         loop {
             let centre_offset = (q_x == 0) & (q_y == 0);
 
             if !centre_offset {
-                let neighbour_x = pixel.global_x as i32 + q_x;
-                let neighbour_y = pixel.global_y as i32 + q_y;
-                let neighbour =
-                    read_clamped_line::<CH>(input, neighbour_x, neighbour_y, frame_t, width, height);
-                let own_distance = distance::<CH>(own_centre, neighbour);
-                write_unchecked(smem_dist, own_index, own_distance);
-
-                let mut halo = threads.id;
-                if halo < layout.halo_elems {
-                    loop {
-                        let tile_index = halo_slot_index::<BX, BY>(halo, layout);
-                        let tile_x = tile_index % layout.tile_width;
-                        let tile_y = tile_index / layout.tile_width;
-                        let centre_index = layout.centre_index(tile_x, tile_y);
-                        let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
-                        let source_x = layout.tile_x0 + tile_x as i32 + q_x;
-                        let source_y = layout.tile_y0 + tile_y as i32 + q_y;
-                        let source =
-                            read_clamped_line::<CH>(input, source_x, source_y, frame_t, width, height);
-                        let halo_distance = distance::<CH>(centre, source);
-                        write_unchecked(smem_dist, tile_index, halo_distance);
-                        halo += threads.count;
-
-                        if halo >= layout.halo_elems {
-                            break;
-                        }
-                    }
-                }
-
+                let shift_x = (q_x + reach) as u32;
+                fill_single_distances::<CH, EXPANDED, TILE>(
+                    smem_center,
+                    smem_dist,
+                    layout,
+                    threads,
+                    shift_x,
+                    shift_y,
+                );
                 finish_distances::<BX, BY, SEPARABLE, TILE, ROW_SUMS>(smem_dist, row_sums, threads, layout);
 
                 if pixel.in_image {
-                    let lut_row = (q_y + reach) as u32;
-                    let lut_column = (q_x + reach) as u32;
-                    let lut_index = lut_row * side + lut_column;
+                    let lut_index = shift_y * side + shift_x;
                     let weight = offset_weight::<BX, SEPARABLE, TILE, ROW_SUMS>(
                         smem_dist,
                         row_sums,
@@ -362,11 +358,15 @@ pub(crate) fn nlm_window_single<
                         lut_index,
                         h2_inv_norm,
                     );
+                    let neighbour_index = pixel.shifted_index(layout, shift_x, shift_y);
+                    let neighbour = read_tile_line::<CH, EXPANDED>(smem_center, neighbour_index);
                     sums.add::<CH>(neighbour, weight);
                 }
 
-                // The next offset overwrites the distance tile.
-                sync_cube();
+                if !SEPARABLE {
+                    // Direct patch sums read the distance tile that the next offset overwrites.
+                    sync_cube();
+                }
             }
 
             q_x += 1;
@@ -392,7 +392,7 @@ pub(crate) fn nlm_window_single<
 /// The reference-ring version of [nlm_window_single].
 ///
 /// Distances are read from `reference`, while the accumulated pixels still come from `input`.
-/// Every offset fills the whole distance tile from `reference`.
+/// Every offset fills the whole distance tile from `smem_center`.
 #[expect(
     clippy::too_many_arguments,
     reason = "every argument is a binding, a builtin, a spec constant or a shared array"
@@ -448,39 +448,26 @@ pub(crate) fn nlm_window_single_ref<
     let mut q_y = -reach;
 
     loop {
+        let shift_y = (q_y + reach) as u32;
         let mut q_x = -reach;
 
         loop {
             let centre_offset = (q_x == 0) & (q_y == 0);
 
             if !centre_offset {
-                // Every thread's id lies inside the tile, so the fill runs at least once.
-                let mut tile_index = threads.id;
-
-                loop {
-                    let tile_x = tile_index % layout.tile_width;
-                    let tile_y = tile_index / layout.tile_width;
-                    let centre_index = layout.centre_index(tile_x, tile_y);
-                    let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
-                    let source_x = layout.tile_x0 + tile_x as i32 + q_x;
-                    let source_y = layout.tile_y0 + tile_y as i32 + q_y;
-                    let source =
-                        read_clamped_line::<CH>(reference, source_x, source_y, frame_t, width, height);
-                    let tile_distance = distance::<CH>(centre, source);
-                    write_unchecked(smem_dist, tile_index, tile_distance);
-                    tile_index += threads.count;
-
-                    if tile_index >= layout.tile_elems {
-                        break;
-                    }
-                }
-
+                let shift_x = (q_x + reach) as u32;
+                fill_single_distances::<CH, EXPANDED, TILE>(
+                    smem_center,
+                    smem_dist,
+                    layout,
+                    threads,
+                    shift_x,
+                    shift_y,
+                );
                 finish_distances::<BX, BY, SEPARABLE, TILE, ROW_SUMS>(smem_dist, row_sums, threads, layout);
 
                 if pixel.in_image {
-                    let lut_row = (q_y + reach) as u32;
-                    let lut_column = (q_x + reach) as u32;
-                    let lut_index = lut_row * side + lut_column;
+                    let lut_index = shift_y * side + shift_x;
                     let weight = offset_weight::<BX, SEPARABLE, TILE, ROW_SUMS>(
                         smem_dist,
                         row_sums,
@@ -497,8 +484,10 @@ pub(crate) fn nlm_window_single_ref<
                     sums.add::<CH>(neighbour, weight);
                 }
 
-                // The next offset overwrites the distance tile.
-                sync_cube();
+                if !SEPARABLE {
+                    // Direct patch sums read the distance tile that the next offset overwrites.
+                    sync_cube();
+                }
             }
 
             q_x += 1;
