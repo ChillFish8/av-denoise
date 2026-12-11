@@ -1,6 +1,10 @@
 mod accumulate;
 mod collab;
 mod collab_split;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_accumulate;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_window;
 mod window;
 
 use cubecl::prelude::*;
@@ -26,6 +30,10 @@ pub use self::collab_split::{
     SearchOutputs,
     SearchVariant,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_accumulate::GpuAccumulateSite;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_window::{GpuConfidenceBinding, GpuWindowPass, GpuWindowSite};
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
 pub use self::window::{

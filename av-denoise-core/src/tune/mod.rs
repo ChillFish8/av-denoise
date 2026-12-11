@@ -33,6 +33,12 @@ mod family;
 mod fidelity;
 mod frame;
 pub(crate) mod gpu;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_sampler;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_site;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_store;
 mod group;
 mod helpers;
 mod identity;
@@ -108,6 +114,12 @@ pub use self::fidelity::{
     diff_plane,
 };
 pub use self::frame::TuningFrame;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_sampler::TimestampSampler;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_site::{GpuVariantSite, compare_gpu_outputs, gpu_legal_candidates, tune_gpu_site};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_store::{GPU_FORMAT_VERSION, GpuTuneStore, entries_hash};
 pub use self::group::TunedGroup;
 #[cfg_attr(
     not(any(test, feature = "vulkan")),

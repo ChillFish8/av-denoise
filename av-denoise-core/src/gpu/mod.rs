@@ -29,6 +29,6 @@ pub(crate) use self::launch::{BoundRange, CopyRegion, Launch, check_channels};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::launch::{BufferRange, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::shaders::KernelEntry;
+pub use self::shaders::KernelEntry;
 #[cfg(all(test, feature = "vulkan"))]
 pub(crate) use self::shaders::spirv_words;

@@ -48,6 +48,7 @@ impl NlmGeometry {
 }
 
 /// The running sums a window or accumulate kernel adds each neighbour's weighted pixel into.
+#[derive(Clone)]
 pub struct AccumBuffers {
     /// The weighted pixel sum, one word per channel of every pixel.
     pub accum: GpuBuffer,

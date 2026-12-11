@@ -67,6 +67,13 @@ impl MetalDevice {
         let raw = open.device.raw_device().clone();
         let working_set = raw.recommendedMaxWorkingSetSize();
         let max_groups = limits.max_compute_workgroups_per_dimension;
+        let max_shared = raw.maxThreadgroupMemoryLength();
+        let max_shared_bytes = u32::try_from(max_shared).unwrap_or(u32::MAX);
+        let max_workgroup_size = [
+            limits.max_compute_workgroup_size_x,
+            limits.max_compute_workgroup_size_y,
+            limits.max_compute_workgroup_size_z,
+        ];
         let properties = DeviceProperties {
             name: exposed.info.name.clone(),
             vendor_id: exposed.info.vendor,
@@ -76,6 +83,9 @@ impl MetalDevice {
             pinnable_subgroup_sizes: None,
             supports_f16: features.contains(Features::SHADER_F16),
             max_workgroups: [max_groups; 3],
+            max_shared_bytes,
+            max_workgroup_invocations: limits.max_compute_invocations_per_workgroup,
+            max_workgroup_size,
             host_mapped_device_memory: true,
             storage_offset_alignment: COMPUTE_BUFFER_OFFSET_ALIGNMENT,
         };

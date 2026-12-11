@@ -357,7 +357,8 @@ impl Support {
             .memory_types_as_slice()
             .iter()
             .any(|memory_type| memory_type.property_flags.contains(host_mapped));
-        let storage_offset_alignment = self.properties.limits.min_storage_buffer_offset_alignment;
+        let limits = &self.properties.limits;
+        let storage_offset_alignment = limits.min_storage_buffer_offset_alignment;
 
         DeviceProperties {
             name: self.name.clone(),
@@ -367,7 +368,10 @@ impl Support {
             subgroup_size: self.subgroup_size,
             pinnable_subgroup_sizes: self.subgroup_control.pinnable_sizes(),
             supports_f16: f16,
-            max_workgroups: self.properties.limits.max_compute_work_group_count,
+            max_workgroups: limits.max_compute_work_group_count,
+            max_shared_bytes: limits.max_compute_shared_memory_size,
+            max_workgroup_invocations: limits.max_compute_work_group_invocations,
+            max_workgroup_size: limits.max_compute_work_group_size,
             host_mapped_device_memory,
             storage_offset_alignment: storage_offset_alignment.max(4),
         }

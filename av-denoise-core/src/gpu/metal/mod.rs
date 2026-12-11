@@ -353,6 +353,12 @@ impl MetalBackend {
         self.core.dispatch(kernel, spec, push, &bindings, groups, None)
     }
 
+    /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
+    pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
+        let device = &self.core.device.device;
+        self.core.pipelines.with(device, kernel, spec, |_| Ok(()))
+    }
+
     /// Pipelines built since the client opened.
     pub(crate) fn pipeline_builds(&self) -> u64 {
         self.core.pipelines.builds()

@@ -15,6 +15,10 @@ mod family;
 mod family_search;
 mod fidelity;
 pub(crate) mod fixtures;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_harness;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_sites;
 mod group;
 mod helpers;
 mod identity;

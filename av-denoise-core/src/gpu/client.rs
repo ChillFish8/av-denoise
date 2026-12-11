@@ -9,7 +9,7 @@ use crate::bench_api::Device;
 use crate::gpu::metal::{MetalBackend, MetalBuffer};
 #[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
-use crate::gpu::{BoundRange, BufferRange, CopyRegion, GpuError, Launch};
+use crate::gpu::{BoundRange, BufferRange, CopyRegion, GpuError, KernelEntry, Launch};
 
 /// The next [GpuBuffer::id] to hand out, across every client.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -32,6 +32,12 @@ pub struct DeviceProperties {
     pub supports_f16: bool,
     /// The most workgroups one dispatch can launch on each axis.
     pub max_workgroups: [u32; 3],
+    /// The most shared memory bytes one workgroup can declare.
+    pub max_shared_bytes: u32,
+    /// The most threads one workgroup can hold across all three axes.
+    pub max_workgroup_invocations: u32,
+    /// The most threads one workgroup can hold on each axis.
+    pub max_workgroup_size: [u32; 3],
     /// Whether the device has memory that is both device-local and host-visible.
     pub host_mapped_device_memory: bool,
     /// The byte multiple every ranged binding's offset must be, never below 4.
@@ -518,6 +524,32 @@ impl GpuClient {
 
                 metal.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
             },
+        }
+    }
+
+    /// Builds the compute pipeline for `kernel` and `spec` without queueing a dispatch.
+    pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
+        let supports_f16 = self.properties().supports_f16;
+        if kernel.needs_f16 && !supports_f16 {
+            return Err(GpuError::MissingFeature {
+                name: kernel.name,
+                feature: "f16",
+            });
+        }
+
+        if spec.len() != kernel.spec_ids.len() {
+            return Err(GpuError::SpecMismatch {
+                name: kernel.name,
+                expected: kernel.spec_ids.len(),
+                got: spec.len(),
+            });
+        }
+
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.prebuild(kernel, spec),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.prebuild(kernel, spec),
         }
     }
 

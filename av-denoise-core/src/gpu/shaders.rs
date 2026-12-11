@@ -6,29 +6,29 @@ use zstd::dict::DecoderDictionary;
 use crate::gpu::{GpuError, shader_index};
 
 /// A packed kernel and the layout facts needed to dispatch it.
-pub(crate) struct KernelEntry {
-    pub name: &'static str,
+pub struct KernelEntry {
+    pub(crate) name: &'static str,
     #[cfg(feature = "vulkan")]
-    pub entry: &'static str,
+    pub(crate) entry: &'static str,
     #[cfg(feature = "vulkan")]
-    pub spirv: &'static [u8],
+    pub(crate) spirv: &'static [u8],
     #[cfg(feature = "metal")]
-    pub msl_entry: &'static str,
+    pub(crate) msl_entry: &'static str,
     #[cfg(feature = "metal")]
-    pub msl: &'static [u8],
-    pub spec_ids: &'static [u32],
+    pub(crate) msl: &'static [u8],
+    pub(crate) spec_ids: &'static [u32],
     /// The binding numbers the kernel reads, in ascending order.
     ///
     /// A binding the compiled kernel never reads is stripped, so the numbers may have gaps.
-    pub bindings: &'static [u32],
-    pub push_bytes: u32,
-    pub workgroup: [u32; 3],
+    pub(crate) bindings: &'static [u32],
+    pub(crate) push_bytes: u32,
+    pub(crate) workgroup: [u32; 3],
     /// The subgroup size the pipeline requires, when the device can pin it.
     #[cfg(feature = "vulkan")]
-    pub subgroup_size: Option<u32>,
+    pub(crate) subgroup_size: Option<u32>,
     /// Whether the kernel uses 16-bit floats, so its pipeline needs a device with f16 support.
-    pub needs_f16: bool,
-    pub source_hash: u64,
+    pub(crate) needs_f16: bool,
+    pub(crate) source_hash: u64,
 }
 
 impl KernelEntry {

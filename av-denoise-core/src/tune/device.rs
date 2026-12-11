@@ -3,6 +3,9 @@ use cubecl::ir::features::TypeUsage;
 use cubecl::ir::{ElemType, FloatKind};
 use cubecl::prelude::*;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuApi, GpuClient};
+
 /// Which physical device and driver a tuning result was measured on.
 ///
 /// The host fills this in, because the runtime's properties carry no adapter name.
@@ -23,6 +26,28 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceIdentity {
+    /// The identity of the device `client` runs on.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub fn from_gpu_client(client: &GpuClient) -> Self {
+        let properties = client.properties();
+        let backend = match client.api() {
+            #[cfg(feature = "vulkan")]
+            GpuApi::Vulkan => "vulkan",
+            #[cfg(feature = "metal")]
+            GpuApi::Metal => "metal",
+        };
+
+        Self {
+            backend: backend.to_string(),
+            adapter: properties.name.clone(),
+            vendor_id: properties.vendor_id,
+            device_id: properties.device_id,
+            driver: properties.driver_version.to_string(),
+            os: std::env::consts::OS.to_string(),
+            compute_capability: None,
+        }
+    }
+
     /// A stable hash of every identity field except the compute capability, as 32 lowercase hex
     /// characters.
     ///
@@ -69,6 +94,28 @@ impl DeviceLimits {
             compute_units: hardware.num_streaming_multiprocessors,
             f16_buffer: f16_usage.contains(TypeUsage::Buffer),
             f16_arithmetic: f16_usage.contains(TypeUsage::Arithmetic),
+        }
+    }
+
+    /// The hardware limits reported by `client`.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub fn from_gpu_client(client: &GpuClient) -> Self {
+        let properties = client.properties();
+        let (plane_size_min, plane_size_max) = match properties.pinnable_subgroup_sizes {
+            Some(sizes) => (sizes.min, sizes.max),
+            None => (properties.subgroup_size, properties.subgroup_size),
+        };
+        let [max_x, max_y, max_z] = properties.max_workgroup_size;
+
+        Self {
+            plane_size_min,
+            plane_size_max,
+            max_shared_bytes: properties.max_shared_bytes as usize,
+            max_units_per_cube: properties.max_workgroup_invocations,
+            max_cube_dim: (max_x, max_y, max_z),
+            compute_units: None,
+            f16_buffer: properties.supports_f16,
+            f16_arithmetic: properties.supports_f16,
         }
     }
 

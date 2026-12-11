@@ -85,6 +85,18 @@ impl From<AccumulateCandidate> for AccumulateShape {
     }
 }
 
+/// The `nlm_accumulate` entry for `candidate` and `channels`.
+///
+/// Any count past 1 picks the two-channel entry.
+pub(crate) fn accumulate_entry(candidate: AccumulateCandidate, channels: u32) -> &'static KernelEntry {
+    match (candidate, channels) {
+        (AccumulateCandidate::Thin32x16, 1) => &NLM_ACCUMULATE_C1_32X16,
+        (AccumulateCandidate::Thin32x16, _) => &NLM_ACCUMULATE_C2_32X16,
+        (AccumulateCandidate::Thin32x8, 1) => &NLM_ACCUMULATE_C1_32X8,
+        (AccumulateCandidate::Thin32x8, _) => &NLM_ACCUMULATE_C2_32X8,
+    }
+}
+
 /// Queues the weighted add of every pixel's neighbours at `offset` and minus `offset` into
 /// `accum`.
 ///
