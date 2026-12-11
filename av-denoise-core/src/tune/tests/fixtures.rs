@@ -1,6 +1,3 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::nlmeans::ChannelMode;
 
 /// Frames in every fixture ring. The centre is slot 1, with a neighbour either side.
@@ -67,12 +64,6 @@ pub(crate) fn noisy_field_over(clean: &[f32], width: u32, height: u32, sigma: f3
 pub(crate) fn noisy_copy(size: u32, base: f32, sigma: f32, seed: u32) -> Vec<f32> {
     let clean = vec![base; (size * size) as usize];
     noisy_field_over(&clean, size, size, sigma, seed)
-}
-
-#[expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-pub(crate) fn upload(client: &Client, values: &[f32]) -> Handle {
-    let bytes = f32::as_bytes(values);
-    client.create_from_slice(bytes)
 }
 
 /// The geometry and switches of one windowed launch.

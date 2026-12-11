@@ -1,5 +1,5 @@
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
-use super::runtime::test_client;
+use crate::testing::test_gpu_client as test_client;
 use crate::tune::{EngineKernels, KernelPlan, KernelSelector, SiteCandidate, VariantSite, fit_candidates};
 
 fn selector_with(plan: KernelPlan) -> KernelSelector {

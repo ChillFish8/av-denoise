@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use super::config::TuningConfig;
 use super::device::DeviceProfile;
 use super::frame::TuningFrame;
-use super::gpu_ledger::GpuTuneLedger;
+use super::ledger::TuneLedger as GpuTuneLedger;
 use super::plan::PipelineProfile;
 use super::profile_key::{profile_key, spec_profile_keys};
 use super::setup::{KernelSetup, device_profile, engine_kernels};

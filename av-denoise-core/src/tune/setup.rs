@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use super::config::{TuningConfig, TuningMode};
 use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
-use super::gpu_ledger::GpuTuneLedger;
-use super::gpu_selector::GpuEngineKernels;
+use super::ledger::TuneLedger as GpuTuneLedger;
 use super::legality::{DeviceClass, Legality};
 use super::plan::PipelineProfile;
 use super::priority::{PriorityTable, priority_for};
 use super::profile_key::profile_key;
+use super::selector::EngineKernels as GpuEngineKernels;
 use super::store::resolve;
 use crate::engine::{Engine, EngineSpec};
 use crate::error::Error;

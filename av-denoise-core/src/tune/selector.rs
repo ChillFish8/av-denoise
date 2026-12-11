@@ -1,24 +1,21 @@
-#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
-
-use super::device::DeviceLimits;
+use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
 use super::fidelity::FidelityClass;
-use super::gpu::profile_launches;
 use super::key::SiteKey;
 use super::ledger::{LedgerChoice, Observed, TuneLedger};
-use super::legality::Legality;
+use super::legality::{DeviceClass, Legality};
 use super::plan::{KernelPlan, PipelineProfile};
-use super::precompile::CompileAccount;
-use super::priority::PriorityTable;
+use super::precompile::tune_gpu_site_with_ledger;
+use super::priority::{PriorityTable, priority_for};
 use super::result::SiteRanking;
 use super::search::{SearchMode, SiteSearch, first_timed};
-use super::session::tune_site;
 use super::site::{SiteCandidate, VariantSite, legal_candidates};
+use super::store::{TuneStore, entries_hash};
+use crate::gpu::{GpuClient, GpuError};
 
 /// What an engine needs to pick a candidate at each of its launch sites.
 #[derive(Debug, Clone)]
@@ -45,10 +42,11 @@ impl Default for EngineKernels {
     }
 }
 
-/// Picks and launches the planned candidate at each site.
+/// Picks and launches the planned candidate at each launch site.
 #[derive(Clone)]
 pub struct KernelSelector {
-    client: Client,
+    client: GpuClient,
+    identity: DeviceIdentity,
     limits: DeviceLimits,
     plan: KernelPlan,
     profile: PipelineProfile,
@@ -59,20 +57,23 @@ pub struct KernelSelector {
 
 impl KernelSelector {
     /// A selector that runs every site's baseline.
-    pub fn baseline(client: &Client) -> Self {
+    pub fn baseline(client: &GpuClient) -> Self {
         let kernels = EngineKernels::default();
         Self::new(client, kernels)
     }
 
-    pub fn new(client: &Client, kernels: EngineKernels) -> Self {
-        let limits = DeviceLimits::from_client(client);
+    pub fn new(client: &GpuClient, kernels: EngineKernels) -> Self {
+        let limits = DeviceLimits::from_gpu_client(client);
         Self::with_limits(client, kernels, limits)
     }
 
     /// A selector that checks candidates against `limits` instead of the client's own.
-    pub fn with_limits(client: &Client, kernels: EngineKernels, limits: DeviceLimits) -> Self {
+    pub fn with_limits(client: &GpuClient, kernels: EngineKernels, limits: DeviceLimits) -> Self {
+        let identity = DeviceIdentity::from_gpu_client(client);
+
         Self {
             client: client.clone(),
+            identity,
             limits,
             plan: kernels.plan,
             profile: kernels.profile,
@@ -82,8 +83,65 @@ impl KernelSelector {
         }
     }
 
-    pub fn client(&self) -> &Client {
+    /// Builds a selector from `store`, invalidating any site whose shader hash differs from
+    /// `current_hashes`.
+    pub fn from_store(
+        client: &GpuClient,
+        store: &TuneStore,
+        current_hashes: &BTreeMap<SiteKey, u64>,
+        profile_key: &str,
+        deterministic: bool,
+    ) -> Self {
+        let identity = DeviceIdentity::from_gpu_client(client);
+        let limits = DeviceLimits::from_gpu_client(client);
+        let device = DeviceProfile {
+            identity: identity.clone(),
+            limits,
+        };
+        let legality = Legality::for_device(&device);
+        let class = DeviceClass::of(&identity);
+        let priority = priority_for(class, &identity.backend);
+        let stored = store.load_for_hashes(&identity, current_hashes);
+        let plan = stored.kernel_plan(deterministic);
+        let profile = stored.profile_for(profile_key, deterministic);
+        let kernels = EngineKernels {
+            plan,
+            profile,
+            ledger: None,
+            legality,
+            priority,
+        };
+
+        Self {
+            client: client.clone(),
+            identity,
+            limits,
+            plan: kernels.plan,
+            profile: kernels.profile,
+            ledger: kernels.ledger,
+            legality: kernels.legality,
+            priority: kernels.priority,
+        }
+    }
+
+    /// Forces `candidate` at every key of `site` that has no explicit key override.
+    pub fn with_override(mut self, site: &str, candidate: &str) -> Self {
+        self.plan = self.plan.with_site(site, candidate);
+        self
+    }
+
+    /// Selects `profile` for pipeline-level switches.
+    pub fn with_profile(mut self, profile: PipelineProfile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    pub fn client(&self) -> &GpuClient {
         &self.client
+    }
+
+    pub fn identity(&self) -> &DeviceIdentity {
+        &self.identity
     }
 
     pub fn limits(&self) -> &DeviceLimits {
@@ -98,23 +156,26 @@ impl KernelSelector {
         &self.legality
     }
 
-    pub(crate) fn ledger(&self) -> Option<&Arc<TuneLedger>> {
+    pub fn plan(&self) -> &KernelPlan {
+        &self.plan
+    }
+
+    pub fn ledger(&self) -> Option<&Arc<TuneLedger>> {
         self.ledger.as_ref()
     }
 
     /// Launches the chosen candidate of `site` on its real outputs.
     ///
-    /// A key with no choice, an unknown name or a candidate that is illegal under the selector's
-    /// legality or does not fit runs the site's baseline.
-    /// With a ledger attached, a census phase times the launch and a tune phase tunes the target key
-    /// in place before its real launch.
+    /// A key with no choice, an unknown name, or a candidate that is illegal under the selector's
+    /// legality or does not fit runs the site's baseline. With a ledger attached, a census phase
+    /// times the launch and a tune phase tunes the target key in place before its real launch.
     pub fn run<S: VariantSite>(&self, site: &S) -> Result<(), anyhow::Error> {
         let fitted = legal_candidates(site, &self.limits, &self.legality)?;
         let outputs = site.real_outputs();
 
         if self.ledger.is_none() && self.plan.is_empty() {
             let baseline = site.baseline();
-            site.launch(baseline, &outputs);
+            site.launch(baseline, &outputs)?;
             return Ok(());
         }
 
@@ -123,7 +184,7 @@ impl KernelSelector {
         let Some(ledger) = self.ledger.as_ref() else {
             let named = self.plan.get(&key);
             let candidate = planned(site, &fitted, named);
-            site.launch(candidate, &outputs);
+            site.launch(candidate, &outputs)?;
             return Ok(());
         };
 
@@ -135,26 +196,22 @@ impl KernelSelector {
         match observed {
             Observed::Idle => {
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                site.launch(candidate, &outputs);
+                site.launch(candidate, &outputs)?;
             },
             Observed::Census => {
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                self.census_launch(site, &outputs, &key, candidate, timed, ledger);
+                self.census_launch(site, &outputs, &key, candidate, timed, ledger)?;
             },
             Observed::Tune { deadline } => {
                 self.tune_key(site, &key, &allowed, deadline, ledger, mode);
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                site.launch(candidate, &outputs);
+                site.launch(candidate, &outputs)?;
             },
         }
 
         Ok(())
     }
 
-    /// Launches `candidate` once on the real outputs and adds its time to the census.
-    ///
-    /// When timing fails before the work ran, the launch runs untimed. When it fails after, the
-    /// launch already happened and only a warning is logged.
     fn census_launch<S: VariantSite>(
         &self,
         site: &S,
@@ -163,24 +220,37 @@ impl KernelSelector {
         candidate: S::Candidate,
         candidates: usize,
         ledger: &TuneLedger,
-    ) {
-        let profiled = profile_launches(site, candidate, outputs, 1);
+    ) -> Result<(), GpuError> {
+        let client = site.client();
+        if !client.has_timestamps() {
+            return site.launch(candidate, outputs);
+        }
+
+        let mut launched = false;
+        let profiled = client.profile(|_| {
+            launched = true;
+            site.launch(candidate, outputs)
+        });
 
         match profiled {
-            Ok(elapsed) => ledger.add_census(key, candidates, elapsed),
-            Err(failure) if failure.work_ran => {
-                tracing::warn!(error = %failure, %key, "timing a census launch failed after it ran");
+            Ok(((), elapsed)) => {
+                ledger.add_census(key, candidates, elapsed);
+                Ok(())
             },
-            Err(failure) => {
-                tracing::warn!(error = %failure, %key, "timing a census launch failed, it runs untimed");
-                site.launch(candidate, outputs);
+            Err(GpuError::NestedProfile | GpuError::TimestampsUnsupported) if !launched => {
+                site.launch(candidate, outputs)
+            },
+            Err(error) if launched => {
+                tracing::warn!(%error, %key, "timing a census launch failed after it ran");
+                Ok(())
+            },
+            Err(error) => {
+                tracing::warn!(%error, %key, "timing a census launch failed, it runs untimed");
+                site.launch(candidate, outputs)
             },
         }
     }
 
-    /// Tunes `key` in place and records its ranking, or records a failure so its baseline runs.
-    ///
-    /// Tuning never fails the launch. An error or a panic inside it settles the target as failed.
     fn tune_key<S: VariantSite>(
         &self,
         site: &S,
@@ -191,9 +261,11 @@ impl KernelSelector {
         mode: SearchMode,
     ) {
         let guard = TargetGuard::new(ledger, key);
-        let compile = CompileAccount { ledger, key };
         let priority = self.priority;
-        let attempt = AssertUnwindSafe(|| tune_site(site, allowed, deadline, compile, priority, mode));
+        let hash = entries_hash(site, allowed);
+        let attempt = AssertUnwindSafe(|| {
+            tune_gpu_site_with_ledger(site, key, allowed, deadline, ledger, priority, mode)
+        });
         let outcome = catch_unwind(attempt);
 
         match outcome {
@@ -204,7 +276,7 @@ impl KernelSelector {
                     log_timings(key, &ranking);
                 }
 
-                guard.record_ranking(ranking);
+                guard.record_ranking(ranking, hash);
             },
             Ok(Err(error)) => {
                 tracing::warn!(%key, %error, "tuning failed, the baseline runs for this key");
@@ -215,9 +287,6 @@ impl KernelSelector {
         }
     }
 
-    /// The candidate the ledger names for `key`, falling back to the selector's own plan.
-    ///
-    /// A key whose tuning failed runs the site's baseline.
     fn ledger_planned<S: VariantSite>(
         &self,
         site: &S,
@@ -237,8 +306,6 @@ impl KernelSelector {
 }
 
 /// Settles a claimed target as failed unless a ranking is recorded through it.
-///
-/// Dropping it while a panic unwinds settles the target as failed too.
 struct TargetGuard<'a> {
     ledger: &'a TuneLedger,
     key: &'a SiteKey,
@@ -254,9 +321,9 @@ impl<'a> TargetGuard<'a> {
         }
     }
 
-    fn record_ranking(mut self, ranking: SiteRanking) {
+    fn record_ranking(mut self, ranking: SiteRanking, entries_hash: u64) {
         let key = self.key.clone();
-        self.ledger.record_ranking(key, ranking);
+        self.ledger.record_ranking(key, ranking, entries_hash);
         self.ranked = true;
     }
 }
@@ -270,9 +337,6 @@ impl Drop for TargetGuard<'_> {
     }
 }
 
-/// Logs each timed candidate of `ranking` with its family and median.
-///
-/// A dimension site's candidate lists its value in every dimension, joined by `+`.
 fn log_timings(key: &SiteKey, ranking: &SiteRanking) {
     let site = key.site();
 
@@ -302,8 +366,6 @@ fn family_label(search: Option<&SiteSearch>, name: &str) -> String {
     ids.join("+")
 }
 
-/// The candidate `named` names, or the site's baseline when the name is missing, unknown or not in
-/// `allowed`.
 fn planned<S: VariantSite>(site: &S, allowed: &[S::Candidate], named: Option<&str>) -> S::Candidate {
     let parsed = named.and_then(S::Candidate::from_name);
 
@@ -313,7 +375,6 @@ fn planned<S: VariantSite>(site: &S, allowed: &[S::Candidate], named: Option<&st
     }
 }
 
-/// The fitted candidates a run may use, only exact ones when `deterministic` is set.
 fn allowed_candidates<S: VariantSite>(fitted: &[S::Candidate], deterministic: bool) -> Vec<S::Candidate> {
     fitted
         .iter()

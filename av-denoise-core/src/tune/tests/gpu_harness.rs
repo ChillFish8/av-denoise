@@ -27,7 +27,6 @@ use crate::tune::{
     DeviceIdentity,
     DeviceLimits,
     FidelityClass,
-    GpuTuneStore,
     GpuVariantSite,
     Legality,
     Sampler,
@@ -309,13 +308,14 @@ fn gpu_store_round_trips_a_ranking() {
     let (key, ranking) = sample_ranking();
     let mut result = TuneResult::default();
     result.sites.insert(key.clone(), ranking.clone());
+    result.entries_hashes.insert(key.clone(), hash);
     let mut hashes = BTreeMap::new();
     hashes.insert(key.clone(), hash);
 
-    let store = GpuTuneStore::at(dir.path());
-    store.save(&identity, &result, &hashes).expect("save");
+    let store = TuneStore::at(dir.path());
+    store.save(&identity, &result).expect("save");
 
-    let loaded = store.load(&identity, &hashes);
+    let loaded = store.load_for_hashes(&identity, &hashes);
     assert_eq!(loaded.sites.get(&key), Some(&ranking));
 }
 
@@ -328,36 +328,14 @@ fn gpu_store_drops_keys_with_a_changed_entries_hash() {
 
     let mut result = TuneResult::default();
     result.sites.insert(key.clone(), ranking);
-    let mut saved_hashes = BTreeMap::new();
-    saved_hashes.insert(key.clone(), 0x1111_2222_3333_4444);
+    result.entries_hashes.insert(key.clone(), 0x1111_2222_3333_4444);
 
-    let store = GpuTuneStore::at(dir.path());
-    store.save(&identity, &result, &saved_hashes).expect("save");
+    let store = TuneStore::at(dir.path());
+    store.save(&identity, &result).expect("save");
 
     let mut changed_hashes = BTreeMap::new();
     changed_hashes.insert(key.clone(), 0x5555_6666_7777_8888);
-    let loaded = store.load(&identity, &changed_hashes);
+    let loaded = store.load_for_hashes(&identity, &changed_hashes);
 
     assert!(loaded.sites.is_empty());
-}
-
-#[test]
-fn gpu_store_ignores_the_cubecl_store() {
-    let dir = TempDir::new().expect("temp dir");
-    let client = test_gpu_client();
-    let identity = DeviceIdentity::from_gpu_client(&client);
-    let (key, ranking) = sample_ranking();
-
-    let mut cubecl_result = TuneResult::default();
-    cubecl_result.sites.insert(key.clone(), ranking.clone());
-
-    let cubecl_store = TuneStore::at(dir.path());
-    cubecl_store.save(&identity, &cubecl_result).expect("save cubecl");
-
-    let gpu_store = GpuTuneStore::at(dir.path());
-    let loaded_gpu = gpu_store.load(&identity, &BTreeMap::new());
-    let loaded_cubecl = cubecl_store.load(&identity);
-
-    assert!(loaded_gpu.sites.is_empty());
-    assert_eq!(loaded_cubecl.sites.get(&key), Some(&ranking));
 }

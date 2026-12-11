@@ -5,18 +5,7 @@ use crate::gpu::client::GpuBuffer;
 use crate::gpu::shader_index::COPY_WORDS;
 use crate::gpu::{Device, GpuApi, GpuClient, GpuError, OpenOptions};
 use crate::nlmeans::mirror::GpuMirroredBuffer;
-use crate::testing::{test_device, test_gpu_client, test_gpu_client_with};
-
-#[test]
-fn test_device_matches_the_cubecl_adapter() {
-    let client = test_gpu_client();
-    let cubecl_device = test_device();
-    let cubecl_client = cubecl_device.client();
-
-    let identity = crate::tune::describe(&cubecl_device, &cubecl_client);
-
-    assert_eq!(client.properties().name, identity.adapter);
-}
+use crate::testing::{test_gpu_client, test_gpu_client_with};
 
 #[test]
 fn cpu_selector_is_a_device_error() {

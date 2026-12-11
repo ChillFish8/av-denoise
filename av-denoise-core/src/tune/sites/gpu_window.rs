@@ -5,9 +5,8 @@ use crate::nlmeans::gpu::buckets::{WindowBucket, window_shared_words};
 use crate::nlmeans::gpu::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
 use crate::nlmeans::gpu::zero::zero_accumulators;
 use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
-use crate::tune::gpu_site::GpuVariantSite;
 use crate::tune::key::SiteKey;
-use crate::tune::site::LaunchShape;
+use crate::tune::site::{LaunchShape, VariantSite as GpuVariantSite};
 
 /// Per-block confidence slices a temporal pair weights by on [GpuClient](crate::gpu::GpuClient).
 #[derive(Clone)]

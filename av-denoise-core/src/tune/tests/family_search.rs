@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::decide::ScriptedSampler;
 use super::probe::{ProbeCandidate, ProbeSite};
-use super::runtime::test_client;
+use crate::testing::test_gpu_client;
 use crate::tune::sites::{Centre, CollabVariant, Walk};
 use crate::tune::{
     Basis,
@@ -908,8 +908,8 @@ fn a_later_batch_where_every_member_fails_the_prescreen_keeps_the_earlier_rankin
 }
 
 fn tuning_selector(ledger: &Arc<TuneLedger>) -> KernelSelector {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
     let kernels = EngineKernels {
         ledger: Some(ledger.clone()),
         ..EngineKernels::default()
@@ -920,7 +920,7 @@ fn tuning_selector(ledger: &Arc<TuneLedger>) -> KernelSelector {
 
 #[test]
 fn a_key_with_only_its_baseline_stays_untimed() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut site = ProbeSite::new(&client);
     site.illegal = vec![ProbeCandidate::Medium, ProbeCandidate::Wide, ProbeCandidate::Huge];
     let key = site.key();

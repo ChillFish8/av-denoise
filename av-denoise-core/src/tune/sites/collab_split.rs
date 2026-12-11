@@ -40,9 +40,9 @@ use crate::nlmeans::gpu::zero::zero_words as gpu_zero_words;
 use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::Fidelity;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::gpu_site::GpuVariantSite;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::key::SiteKey;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::site::VariantSite as GpuVariantSite;
 use crate::tune::site::{LaunchShape, SiteCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::{DeviceLimits, Legality};

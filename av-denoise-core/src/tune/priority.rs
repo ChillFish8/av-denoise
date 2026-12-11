@@ -103,70 +103,6 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
     ],
 };
 
-/// AMD on ROCm, from R9700 timings.
-const AMD_ROCM: PriorityTable = PriorityTable {
-    sites: &[
-        // centre_tiled -15..-1%, batched_on -7..-4%, centre_sliding -4..-3%,
-        // walk_uniform n/a, groups4 n/a, groups16 n/a
-        SitePriority {
-            site: COLLAB_FUSED,
-            basis: Basis::Measured,
-            order: &[
-                BASELINE_FAMILY,
-                FamilyId("centre_tiled"),
-                FamilyId("batched_on"),
-                FamilyId("centre_sliding"),
-                FamilyId("walk_uniform"),
-                FamilyId("groups4"),
-                FamilyId("groups16"),
-            ],
-            skip: &[],
-        },
-        // centre_tiled -20..-15%, centre_sliding -16%, batched_on n/a,
-        // walk_uniform n/a
-        SitePriority {
-            site: COLLAB_SEARCH,
-            basis: Basis::Measured,
-            order: &[
-                BASELINE_FAMILY,
-                FamilyId("centre_tiled"),
-                FamilyId("centre_sliding"),
-                FamilyId("batched_on"),
-                FamilyId("walk_uniform"),
-            ],
-            skip: &[],
-        },
-        // groups4 -3..0%, groups8 0%, groups16 +1..+3%
-        SitePriority {
-            site: COLLAB_FILTER,
-            basis: Basis::Measured,
-            order: &[FamilyId("groups4"), FamilyId("groups8"), FamilyId("groups16")],
-            skip: &[],
-        },
-        // separable -42..-40%, direct 0%
-        SitePriority {
-            site: NLM_WINDOW,
-            basis: Basis::Measured,
-            order: &[FamilyId("separable"), FamilyId("direct")],
-            skip: &[],
-        },
-        // No timings, default order
-        SitePriority {
-            site: NLM_ACCUMULATE,
-            basis: Basis::Expected,
-            order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
-            skip: &[],
-        },
-    ],
-    // No timings, expected order
-    profiles_basis: Basis::Expected,
-    profiles: &[
-        PipelineProfile::SplitSearch,
-        PipelineProfile::Baseline,
-        PipelineProfile::F32Search,
-    ],
-};
-
 /// NVIDIA from Volta onwards on Vulkan, from RTX 3050 Ti timings.
 const NVIDIA: PriorityTable = PriorityTable {
     sites: &[
@@ -206,59 +142,6 @@ const NVIDIA: PriorityTable = PriorityTable {
             site: COLLAB_FILTER,
             basis: Basis::Measured,
             order: &[FamilyId("groups8"), FamilyId("groups16"), FamilyId("groups4")],
-            skip: &[],
-        },
-        NVIDIA_WINDOW,
-        NVIDIA_ACCUMULATE,
-    ],
-    // split_search fastest, then f32_search
-    profiles_basis: Basis::Measured,
-    profiles: &[
-        PipelineProfile::SplitSearch,
-        PipelineProfile::Baseline,
-        PipelineProfile::F32Search,
-    ],
-};
-
-/// NVIDIA from Volta onwards on CUDA, from RTX 3050 Ti timings.
-const NVIDIA_CUDA: PriorityTable = PriorityTable {
-    sites: &[
-        // Representatives against the fastest candidate on luma: batched_on +21%,
-        // centre_sliding +28%, groups4 +38%, centre_tiled +41%,
-        // groups16 +43%, walk_uniform untimed
-        SitePriority {
-            site: COLLAB_FUSED,
-            basis: Basis::Measured,
-            order: &[
-                BASELINE_FAMILY,
-                FamilyId("batched_on"),
-                FamilyId("centre_sliding"),
-                FamilyId("groups4"),
-                FamilyId("centre_tiled"),
-                FamilyId("groups16"),
-                FamilyId("walk_uniform"),
-            ],
-            skip: &[],
-        },
-        // Representatives against the fastest candidate on luma: centre_tiled +21%,
-        // batched_on +24%, centre_sliding +33%, walk_uniform untimed
-        SitePriority {
-            site: COLLAB_SEARCH,
-            basis: Basis::Measured,
-            order: &[
-                BASELINE_FAMILY,
-                FamilyId("centre_tiled"),
-                FamilyId("batched_on"),
-                FamilyId("centre_sliding"),
-                FamilyId("walk_uniform"),
-            ],
-            skip: &[],
-        },
-        // groups4 0%, groups8 +14%, groups16 +19% on luma
-        SitePriority {
-            site: COLLAB_FILTER,
-            basis: Basis::Measured,
-            order: &[FamilyId("groups4"), FamilyId("groups8"), FamilyId("groups16")],
             skip: &[],
         },
         NVIDIA_WINDOW,
@@ -484,16 +367,14 @@ impl PriorityTable {
 }
 
 /// The table for a device of `class` on `backend`.
-pub fn priority_for(class: DeviceClass, backend: &str) -> &'static PriorityTable {
-    match (class, backend) {
-        (DeviceClass::Amd, "rocm") => &AMD_ROCM,
-        (DeviceClass::Amd, _) => &AMD_VULKAN,
-        (DeviceClass::Nvidia, "cuda") => &NVIDIA_CUDA,
-        (DeviceClass::Nvidia, _) => &NVIDIA,
-        (DeviceClass::NvidiaPreVolta { .. }, _) => &NVIDIA_PRE_VOLTA,
-        (DeviceClass::Apple, _) => &APPLE,
-        (DeviceClass::Intel, _) => &INTEL,
-        (DeviceClass::Unknown, _) => &NEUTRAL,
+pub fn priority_for(class: DeviceClass, _backend: &str) -> &'static PriorityTable {
+    match class {
+        DeviceClass::Amd => &AMD_VULKAN,
+        DeviceClass::Nvidia => &NVIDIA,
+        DeviceClass::NvidiaPreVolta { .. } => &NVIDIA_PRE_VOLTA,
+        DeviceClass::Apple => &APPLE,
+        DeviceClass::Intel => &INTEL,
+        DeviceClass::Unknown => &NEUTRAL,
     }
 }
 

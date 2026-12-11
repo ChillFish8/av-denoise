@@ -1,4 +1,4 @@
-use super::runtime::test_client;
+use crate::testing::test_gpu_client;
 use crate::tune::device::fnv1a_128_hex;
 use crate::tune::{DeviceIdentity, DeviceLimits};
 
@@ -73,8 +73,8 @@ fn every_identity_field_changes_the_hash() {
 
 #[test]
 fn limits_come_from_the_runtime() {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
 
     assert!(limits.plane_size_min > 0);
     assert!(limits.plane_size_max >= limits.plane_size_min);
@@ -85,8 +85,8 @@ fn limits_come_from_the_runtime() {
 
 #[test]
 fn the_f16_search_needs_both_buffer_and_arithmetic_support() {
-    let client = test_client();
-    let mut limits = DeviceLimits::from_client(&client);
+    let client = test_gpu_client();
+    let mut limits = DeviceLimits::from_gpu_client(&client);
 
     limits.f16_buffer = true;
     limits.f16_arithmetic = false;

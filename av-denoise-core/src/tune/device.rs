@@ -1,7 +1,3 @@
-use cubecl::ir::features::TypeUsage;
-use cubecl::ir::{ElemType, FloatKind};
-use cubecl::prelude::*;
-
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuApi, GpuClient};
 
@@ -44,7 +40,7 @@ fn gpu_client_driver(client: &GpuClient) -> String {
 /// The host fills this in, because the runtime's properties carry no adapter name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeviceIdentity {
-    /// The backend, such as `vulkan`, `metal`, `cuda` or `rocm`.
+    /// The backend, such as `vulkan` or `metal`.
     pub backend: String,
     pub adapter: String,
     pub vendor_id: u32,
@@ -112,25 +108,6 @@ pub struct DeviceLimits {
 }
 
 impl DeviceLimits {
-    pub fn from_client(client: &Client) -> Self {
-        let properties = client.properties();
-        let hardware = &properties.hardware;
-
-        let f16_elem = ElemType::Float(FloatKind::F16);
-        let f16_usage = properties.type_usage(f16_elem);
-
-        Self {
-            plane_size_min: hardware.plane_size_min,
-            plane_size_max: hardware.plane_size_max,
-            max_shared_bytes: hardware.max_shared_memory_size,
-            max_units_per_cube: hardware.max_units_per_cube,
-            max_cube_dim: hardware.max_cube_dim,
-            compute_units: hardware.num_streaming_multiprocessors,
-            f16_buffer: f16_usage.contains(TypeUsage::Buffer),
-            f16_arithmetic: f16_usage.contains(TypeUsage::Arithmetic),
-        }
-    }
-
     /// The hardware limits reported by `client`.
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn from_gpu_client(client: &GpuClient) -> Self {

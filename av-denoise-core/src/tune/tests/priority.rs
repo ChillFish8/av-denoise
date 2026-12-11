@@ -24,7 +24,7 @@ use crate::tune::{
     skipped,
 };
 
-const BACKENDS: [&str; 4] = ["vulkan", "rocm", "cuda", "metal"];
+const BACKENDS: [&str; 2] = ["vulkan", "metal"];
 
 const CLASSES: [DeviceClass; 7] = [
     DeviceClass::Amd,
@@ -239,23 +239,6 @@ fn unknown_devices_keep_declaration_order_and_skip_nothing() {
             assert!(skip.is_empty(), "{backend} {} skips nothing", site.site);
         }
     }
-}
-
-#[test]
-fn nvidia_cuda_and_vulkan_try_different_search_families_first() {
-    let sites = every_site();
-    let search = sites
-        .iter()
-        .find(|site| site.site == COLLAB_SEARCH)
-        .expect("the search site exists");
-    let cuda = priority_for(DeviceClass::Nvidia, "cuda");
-    let vulkan = priority_for(DeviceClass::Nvidia, "vulkan");
-
-    let cuda_order = family_order(cuda, COLLAB_SEARCH, &search.ids);
-    let vulkan_order = family_order(vulkan, COLLAB_SEARCH, &search.ids);
-
-    assert_eq!(cuda_order[1], FamilyId("centre_tiled"));
-    assert_eq!(vulkan_order[1], FamilyId("centre_sliding"));
 }
 
 #[test]

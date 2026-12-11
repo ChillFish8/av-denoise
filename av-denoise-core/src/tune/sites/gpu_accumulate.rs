@@ -3,9 +3,8 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry};
 use crate::nlmeans::gpu::pixel::{AccumulateShape, accumulate_entry, run_accumulate};
 use crate::nlmeans::gpu::zero::zero_accumulators;
 use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
-use crate::tune::gpu_site::GpuVariantSite;
 use crate::tune::key::SiteKey;
-use crate::tune::site::LaunchShape;
+use crate::tune::site::{LaunchShape, VariantSite as GpuVariantSite};
 
 /// One `nlm_accumulate` launch for the frame against itself on [GpuClient](crate::gpu::GpuClient).
 #[derive(Clone)]

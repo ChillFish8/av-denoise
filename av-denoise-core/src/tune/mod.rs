@@ -21,8 +21,6 @@
 //! - [TunedGroup] tunes on the first frames of a stream, then replays them through the tuned engines
 
 mod budget;
-#[cfg(feature = "vulkan")]
-mod compile_helpers;
 mod config;
 mod consts;
 mod decide;
@@ -32,21 +30,9 @@ mod engine_set;
 mod family;
 mod fidelity;
 mod frame;
-pub(crate) mod gpu;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_ledger;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu_precompile;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu_sampler;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_selector;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_site;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_store;
 mod group;
-mod helpers;
 mod identity;
 mod key;
 mod ledger;
@@ -59,8 +45,8 @@ mod profile_key;
 mod report;
 mod result;
 mod search;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod selector;
-mod session;
 mod setup;
 mod site;
 pub(crate) mod sites;
@@ -121,38 +107,15 @@ pub use self::fidelity::{
 };
 pub use self::frame::TuningFrame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_ledger::GpuTuneLedger;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_precompile::GpuPrecompile;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::gpu_sampler::TimestampSampler;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_selector::{GpuEngineKernels, GpuKernelSelector};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_site::{GpuVariantSite, compare_gpu_outputs, gpu_legal_candidates, tune_gpu_site};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_store::{GPU_FORMAT_VERSION, GpuTuneStore, entries_hash};
 pub use self::group::TunedGroup;
-#[cfg_attr(
-    not(any(test, feature = "vulkan")),
-    expect(unused_imports, reason = "only the Vulkan helpers and the tests name it")
-)]
-pub(crate) use self::helpers::CompileHelpers;
-pub use self::helpers::compilation_cache_enabled;
-#[cfg(feature = "vulkan")]
-pub(crate) use self::helpers::vulkan_compile_helpers;
-#[cfg(feature = "cuda")]
-pub use self::identity::cuda_details;
-pub use self::identity::describe;
-#[cfg(feature = "vulkan")]
-pub use self::identity::find_adapter;
 pub use self::key::{SiteKey, SiteKeyBuilder};
 #[cfg_attr(
     not(test),
     expect(unused_imports, reason = "only the tests name it through this module")
 )]
 pub(crate) use self::ledger::CensusEntry;
-pub(crate) use self::ledger::{TuneLedger, TunePhase};
+pub use self::ledger::{TuneLedger, TuneLedger as GpuTuneLedger, TunePhase};
 pub use self::legality::{
     AMD_VENDOR_ID,
     APPLE_VENDOR_ID,
@@ -166,6 +129,8 @@ pub use self::legality::{
 };
 pub use self::plan::{KernelPlan, PipelineProfile};
 pub use self::precompile::Precompiled;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::precompile::{Precompile, Precompile as GpuPrecompile};
 pub use self::priority::{Basis, PriorityTable, SitePriority, family_order, priority_for, skipped};
 #[cfg(test)]
 pub(crate) use self::profile_key::profile_key;
@@ -193,10 +158,27 @@ pub use self::search::{
     opens_family,
     search_candidates,
 };
-#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
-pub(crate) use self::selector::{EngineKernels, KernelSelector};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::selector::{
+    EngineKernels,
+    EngineKernels as GpuEngineKernels,
+    KernelSelector,
+    KernelSelector as GpuKernelSelector,
+};
 pub use self::setup::build_engine;
-pub use self::site::{FitError, LaunchShape, SiteCandidate, VariantSite, fit_candidates, legal_candidates};
+pub use self::site::{FitError, LaunchShape, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::site::{
+    VariantSite,
+    VariantSite as GpuVariantSite,
+    compare_gpu_outputs,
+    fit_candidates,
+    legal_candidates,
+    legal_candidates as gpu_legal_candidates,
+    tune_gpu_site,
+};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::store::entries_hash;
 #[cfg_attr(
     not(test),
     expect(

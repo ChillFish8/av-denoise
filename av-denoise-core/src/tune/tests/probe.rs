@@ -1,11 +1,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
+use crate::gpu::shader_index::COPY_WORDS;
+use crate::gpu::{GpuClient, GpuError, KernelEntry};
 use crate::tune::{
-    CompareResult,
     DeviceLimits,
     Families,
     FamilyId,
@@ -94,7 +92,7 @@ const PROBE_FAMILIES: &[FlatFamily<ProbeCandidate>] = &[
 /// A site that records which candidate each launch ran instead of touching the GPU.
 #[derive(Clone)]
 pub(crate) struct ProbeSite {
-    pub(crate) client: Client,
+    pub(crate) client: GpuClient,
     pub(crate) width: u32,
     pub(crate) baseline_shared: usize,
     /// The narrowest plane the site's baseline works on.
@@ -104,29 +102,17 @@ pub(crate) struct ProbeSite {
     /// Candidates this site never allows.
     pub(crate) illegal: Vec<ProbeCandidate>,
     pub(crate) launched: Arc<Mutex<Vec<ProbeCandidate>>>,
-    /// Whether allocating scratch outputs panics, which makes any tuning of this site fail.
+    /// Whether allocating scratch outputs fails, which makes any tuning of this site fail.
     pub(crate) fail_scratch: bool,
-    /// Candidates whose launch panics.
-    pub(crate) panicking: Vec<ProbeCandidate>,
     /// How long each launch blocks the calling thread.
     pub(crate) launch_delay: Duration,
-    /// Whether this is a copy made by [VariantSite::on_client].
-    pub(crate) copy: bool,
-    /// Whether every compile on a copy panics, as a helper whose device was lost would fail.
-    pub(crate) copy_fails: bool,
-    /// How long each compile on a copy blocks the calling thread.
-    pub(crate) copy_delay: Duration,
-    /// The candidates compiled on copies.
-    pub(crate) copied: Arc<Mutex<Vec<ProbeCandidate>>>,
-    /// The candidates compiled so far, kept across runs like the on-disk compilation cache.
-    ///
-    /// With it set, a launch of a candidate it lacks waits `cold_delay` and adds it.
+    /// The candidates prebuilt so far, kept across passes to simulate cached builds.
     pub(crate) cache: Option<Arc<Mutex<Vec<ProbeCandidate>>>>,
     pub(crate) cold_delay: Duration,
 }
 
 impl ProbeSite {
-    pub(crate) fn new(client: &Client) -> Self {
+    pub(crate) fn new(client: &GpuClient) -> Self {
         Self {
             client: client.clone(),
             width: 64,
@@ -136,18 +122,13 @@ impl ProbeSite {
             illegal: Vec::new(),
             launched: Arc::new(Mutex::new(Vec::new())),
             fail_scratch: false,
-            panicking: Vec::new(),
             launch_delay: Duration::ZERO,
-            copy: false,
-            copy_fails: false,
-            copy_delay: Duration::ZERO,
-            copied: Arc::new(Mutex::new(Vec::new())),
             cache: None,
             cold_delay: Duration::ZERO,
         }
     }
 
-    /// How long launching `candidate` blocks, which is `cold_delay` the first time a cache sees it.
+    /// How long prebuilding `candidate` blocks, which is `cold_delay` the first time a cache sees it.
     fn delay_for(&self, candidate: ProbeCandidate) -> Duration {
         let Some(cache) = &self.cache else {
             return self.launch_delay;
@@ -165,22 +146,13 @@ impl ProbeSite {
     pub(crate) fn launches(&self) -> Vec<ProbeCandidate> {
         self.launched.lock().expect("probe lock").clone()
     }
-
-    /// The candidates compiled on copies, sorted.
-    pub(crate) fn copied(&self) -> Vec<ProbeCandidate> {
-        let mut copied = self.copied.lock().expect("probe lock").clone();
-        copied.sort_by_key(|candidate| candidate.name());
-        copied
-    }
 }
 
 impl VariantSite for ProbeSite {
     type Candidate = ProbeCandidate;
     type Outputs = ();
 
-    const COPIES: bool = true;
-
-    fn client(&self) -> &Client {
+    fn client(&self) -> &GpuClient {
         &self.client
     }
 
@@ -216,6 +188,14 @@ impl VariantSite for ProbeSite {
         }
     }
 
+    fn entry(&self, _candidate: ProbeCandidate) -> &'static KernelEntry {
+        &COPY_WORDS
+    }
+
+    fn spec(&self, candidate: ProbeCandidate) -> Vec<u32> {
+        vec![candidate as u32]
+    }
+
     fn legal(&self, candidate: ProbeCandidate, _limits: &DeviceLimits, _legality: &Legality) -> bool {
         !self.illegal.contains(&candidate)
     }
@@ -224,60 +204,35 @@ impl VariantSite for ProbeSite {
         self.site_baseline.unwrap_or_else(ProbeCandidate::baseline)
     }
 
-    fn output_handles(&self, _outputs: &()) -> Vec<Handle> {
-        Vec::new()
-    }
-
-    fn launch(&self, candidate: ProbeCandidate, _outputs: &()) {
+    fn prebuild(&self, candidate: ProbeCandidate) -> Result<(), GpuError> {
         let delay = self.delay_for(candidate);
-        std::thread::sleep(delay);
-
-        if self.panicking.contains(&candidate) {
-            panic!("the {} probe launch panicked", candidate.name());
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
         }
 
+        Ok(())
+    }
+
+    fn launch(&self, candidate: ProbeCandidate, _outputs: &()) -> Result<(), GpuError> {
         self.launched.lock().expect("probe lock").push(candidate);
+        Ok(())
     }
 
     fn real_outputs(&self) {}
 
-    fn scratch_outputs(&self) {
+    fn scratch_outputs(&self) -> Result<(), GpuError> {
         if self.fail_scratch {
-            panic!("scratch allocation failed");
-        }
-    }
-
-    fn clear_outputs(&self, _outputs: &()) {}
-
-    fn on_client(&self, client: &Client) -> Option<Self> {
-        Some(Self {
-            client: client.clone(),
-            copy: true,
-            ..self.clone()
-        })
-    }
-
-    fn compile_only(&self, candidate: ProbeCandidate, outputs: &()) {
-        if !self.copy {
-            self.launch(candidate, outputs);
-            return;
+            return Err(GpuError::Backend("scratch allocation failed".to_string()));
         }
 
-        std::thread::sleep(self.copy_delay);
-
-        if self.copy_fails || self.panicking.contains(&candidate) {
-            panic!("the {} probe compile panicked", candidate.name());
-        }
-
-        self.copied.lock().expect("probe lock").push(candidate);
+        Ok(())
     }
 
-    fn compare(
-        &self,
-        _baseline: &(),
-        _candidate: &(),
-        _fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        Ok(CompareResult::Pass)
+    fn clear_outputs(&self, _outputs: &()) -> Result<(), GpuError> {
+        Ok(())
+    }
+
+    fn read_planes(&self, _outputs: &()) -> Result<Vec<Vec<f32>>, GpuError> {
+        Ok(vec![vec![0.0]])
     }
 }

@@ -19,46 +19,14 @@ fn a_known_identity_keeps_its_hash() {
 
 #[cfg(feature = "vulkan")]
 mod vulkan {
-    use std::str::FromStr;
-
-    use cubecl::prelude::Client;
-    use cubecl::wgpu::WgpuDeviceKind;
-
-    use crate::bench_api::Device;
-    use crate::testing::{device_on, test_device_label};
-    use crate::tune::describe;
-    use crate::tune::identity::adapter::parse_override;
-    use crate::tune::identity::fallback_identity;
-
-    /// The test device pinned to Vulkan, with a client on it.
-    fn test_vulkan_client() -> (cubecl::Device, Client) {
-        let label = test_device_label();
-        let parsed = Device::from_str(&label);
-        let selector = parsed.unwrap_or_else(|message| panic!("AVD_TEST_DEVICE={label}: {message}"));
-        let selected = device_on("vulkan", selector);
-        let client = selected.client();
-        (selected, client)
-    }
-
-    #[test]
-    fn overrides_parse_the_cubecl_spellings() {
-        assert_eq!(
-            parse_override("DiscreteGpu(1)"),
-            Some(WgpuDeviceKind::DiscreteGpu(1))
-        );
-        assert_eq!(
-            parse_override("IntegratedGpu(0)"),
-            Some(WgpuDeviceKind::IntegratedGpu(0))
-        );
-        assert_eq!(parse_override("Cpu"), Some(WgpuDeviceKind::Cpu));
-        assert_eq!(parse_override("Discrete(1)"), None);
-    }
+    use crate::testing::test_gpu_client;
+    use crate::tune::DeviceIdentity;
 
     #[test]
     fn the_default_vulkan_adapter_has_a_name_and_a_vendor() {
-        let (selected, client) = test_vulkan_client();
+        let client = test_gpu_client();
 
-        let identity = describe(&selected, &client);
+        let identity = DeviceIdentity::from_gpu_client(&client);
 
         assert_eq!(identity.backend, "vulkan");
         assert!(!identity.adapter.is_empty());
@@ -68,23 +36,12 @@ mod vulkan {
 
     #[test]
     fn describing_twice_gives_the_same_identity() {
-        let (selected, client) = test_vulkan_client();
+        let client = test_gpu_client();
 
-        let first = describe(&selected, &client);
-        let second = describe(&selected, &client);
+        let first = DeviceIdentity::from_gpu_client(&client);
+        let second = DeviceIdentity::from_gpu_client(&client);
 
         assert_eq!(first.identity_hash(), second.identity_hash());
-    }
-
-    #[test]
-    fn the_fallback_identity_is_stable_for_one_device() {
-        let (_, client) = test_vulkan_client();
-
-        let first = fallback_identity("vulkan", &client);
-        let second = fallback_identity("vulkan", &client);
-
-        assert_eq!(first, second);
-        assert!(first.adapter.starts_with("unknown-"));
     }
 }
 

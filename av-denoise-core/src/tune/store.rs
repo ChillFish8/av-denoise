@@ -18,6 +18,54 @@ use super::result::{
     SiteRanking,
     TuneResult,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::site::VariantSite;
+
+/// FNV-1a 64-bit offset basis.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a 64-bit prime.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// Hashes every candidate's entry name, spec values and source hash into a stable 64-bit digest.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub fn entries_hash<S: VariantSite>(site: &S, candidates: &[S::Candidate]) -> u64 {
+    let mut hash = FNV_OFFSET;
+
+    for &candidate in candidates {
+        let entry = site.entry(candidate);
+        let spec = site.spec(candidate);
+
+        let name_bytes = entry.name.as_bytes();
+        hash = fnv_bytes(hash, name_bytes);
+        hash = fnv_u64(hash, spec.len() as u64);
+        for value in spec {
+            let value_bytes = value.to_le_bytes();
+            hash = fnv_bytes(hash, &value_bytes);
+        }
+        hash = fnv_u64(hash, entry.source_hash);
+    }
+
+    hash
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    hash
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn fnv_u64(hash: u64, value: u64) -> u64 {
+    let bytes = value.to_le_bytes();
+    fnv_bytes(hash, &bytes)
+}
 
 /// The version of the file layout below. A file of any other version is ignored.
 pub(crate) const FORMAT_VERSION: u32 = 7;

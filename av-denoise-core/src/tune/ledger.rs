@@ -1,13 +1,7 @@
-#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
-
-use super::consts::FIRST_COMPILE_ESTIMATE;
-use super::helpers::{HelperFactory, HelperSource, compilation_cache_enabled};
 use super::key::SiteKey;
 use super::plan::KernelPlan;
 use super::result::{SiteRanking, TuneResult, choose};
@@ -36,59 +30,6 @@ pub struct CensusEntry {
     pub candidates: usize,
 }
 
-#[derive(Debug, Clone)]
-struct Target {
-    key: SiteKey,
-    deadline: Instant,
-    /// Whether one caller is tuning the target, so every other caller runs untuned.
-    claimed: bool,
-    settled: bool,
-}
-
-#[derive(Debug, Default)]
-struct LedgerState {
-    phase: TunePhase,
-    search_mode: SearchMode,
-    plan: KernelPlan,
-    result: TuneResult,
-    census: BTreeMap<SiteKey, CensusEntry>,
-    seen: BTreeMap<SiteKey, usize>,
-    target: Option<Target>,
-    compile: CompileState,
-    /// The candidates an earlier run compiled, by key, with the compile identity they were compiled for.
-    compiled_before: BTreeMap<SiteKey, Compiled>,
-}
-
-/// The candidates an earlier run compiled at one key.
-#[derive(Debug, Default)]
-struct Compiled {
-    identity: String,
-    names: BTreeSet<String>,
-}
-
-/// The time a pass spends compiling candidates, and its ceiling.
-#[derive(Debug, Default)]
-struct CompileState {
-    total: Duration,
-    by_key: BTreeMap<SiteKey, Duration>,
-    /// No ceiling means compiling never runs out.
-    ceiling: Option<Duration>,
-    /// The highest mean time per cold compile of any batch this pass.
-    slowest_mean: Option<Duration>,
-}
-
-/// Tuning state shared by every engine one tuning pass drives.
-///
-/// Engines built with a ledger consult it at every launch site. Its phase and target say what each
-/// launch does, and it collects the census and rankings those launches produce. Every method holds
-/// the lock only briefly and never across GPU work.
-#[derive(Debug, Default)]
-pub struct TuneLedger {
-    deterministic: bool,
-    state: Mutex<LedgerState>,
-    helpers: HelperSource,
-}
-
 /// The ledger's choice for one key.
 pub(crate) enum LedgerChoice {
     /// The key's tuning failed, so it runs the baseline.
@@ -105,15 +46,55 @@ pub(crate) enum Observed {
     Tune { deadline: Instant },
 }
 
+#[derive(Debug, Clone)]
+struct Target {
+    key: SiteKey,
+    deadline: Instant,
+    /// Whether one caller is tuning the target, so every other caller runs untuned.
+    claimed: bool,
+    settled: bool,
+}
+
+/// Time spent prebuilding candidate pipelines and its optional ceiling.
+#[derive(Debug, Default)]
+struct PrebuildState {
+    total: Duration,
+    by_key: BTreeMap<SiteKey, Duration>,
+    ceiling: Option<Duration>,
+    failed_candidates: BTreeMap<SiteKey, BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Default)]
+struct LedgerState {
+    phase: TunePhase,
+    search_mode: SearchMode,
+    plan: KernelPlan,
+    result: TuneResult,
+    census: BTreeMap<SiteKey, CensusEntry>,
+    seen: BTreeMap<SiteKey, usize>,
+    target: Option<Target>,
+    prebuild: PrebuildState,
+}
+
+/// Tuning state shared by engines driven by a tuning pass.
+///
+/// Engines built with a ledger consult it at every launch site. Its phase and target say what each
+/// launch does, and it collects census timings, candidate build failures, shader entry hashes, and
+/// rankings. Every method holds the lock only briefly and never across GPU work.
+#[derive(Debug, Default)]
+pub struct TuneLedger {
+    deterministic: bool,
+    state: Mutex<LedgerState>,
+}
+
 impl TuneLedger {
-    /// A ledger in the idle phase.
+    /// Creates a ledger in the idle phase.
     ///
     /// With `deterministic` set, only exact candidates are tuned or run.
     pub fn new(deterministic: bool) -> Arc<Self> {
         let ledger = Self {
             deterministic,
             state: Mutex::default(),
-            helpers: HelperSource::default(),
         };
 
         Arc::new(ledger)
@@ -132,27 +113,6 @@ impl TuneLedger {
         self.lock().search_mode = mode;
     }
 
-    /// Hands the ledger a way to make clients that compile candidates in parallel.
-    ///
-    /// The factory runs when the first batch compiles. Only the first factory is kept.
-    pub fn set_compile_helpers(&self, factory: HelperFactory) {
-        self.helpers.set_factory(factory);
-    }
-
-    pub fn has_compile_helpers(&self) -> bool {
-        self.helpers.is_set()
-    }
-
-    /// The compile helpers that run on `R`, made on the first call, and empty when there are none.
-    pub(crate) fn compile_helpers(&self) -> &[Client] {
-        self.helpers.clients()
-    }
-
-    /// Stops using the compile helpers after they failed candidates the tuned client then compiled.
-    pub(crate) fn fail_compile_helpers(&self) {
-        self.helpers.mark_failed();
-    }
-
     fn lock(&self) -> MutexGuard<'_, LedgerState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -161,43 +121,6 @@ impl TuneLedger {
     pub fn seed(&self, plan: &KernelPlan) {
         let mut state = self.lock();
         state.plan.fill_from(plan);
-    }
-
-    /// Remembers, by key, every candidate `stored` ranks, since an earlier run compiled each one.
-    ///
-    /// A ranking stored without a compile identity is skipped.
-    pub fn seed_compiled(&self, stored: &TuneResult) {
-        let mut state = self.lock();
-
-        for (key, ranking) in &stored.sites {
-            if ranking.identity.is_empty() {
-                continue;
-            }
-
-            let names = ranking.candidates.iter().map(|record| record.name.clone());
-            let compiled = Compiled {
-                identity: ranking.identity.clone(),
-                names: names.collect(),
-            };
-            state.compiled_before.insert(key.clone(), compiled);
-        }
-    }
-
-    /// The names of the candidates at `key` an earlier run compiled for exactly `identity`.
-    ///
-    /// They are empty when the on-disk cache is off, since nothing then outlives a run.
-    pub(crate) fn compiled_before(&self, key: &SiteKey, identity: &str) -> BTreeSet<String> {
-        if !compilation_cache_enabled() {
-            return BTreeSet::new();
-        }
-
-        let state = self.lock();
-        let compiled = state.compiled_before.get(key);
-
-        match compiled {
-            Some(compiled) if compiled.identity == identity => compiled.names.clone(),
-            _ => BTreeSet::new(),
-        }
     }
 
     pub fn phase(&self) -> TunePhase {
@@ -246,9 +169,43 @@ impl TuneLedger {
         self.lock().result.failed.clone()
     }
 
-    /// The rankings recorded so far.
+    /// Candidates whose pipeline prebuild failed at `key`, mapped to their failure reasons.
+    pub fn failed_candidates(&self, key: &SiteKey) -> BTreeMap<String, String> {
+        let state = self.lock();
+        state
+            .prebuild
+            .failed_candidates
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The failure reason recorded when `candidate` failed to prebuild at `key`, if any.
+    pub fn candidate_failure(&self, key: &SiteKey, candidate: &str) -> Option<String> {
+        let state = self.lock();
+        state
+            .prebuild
+            .failed_candidates
+            .get(key)
+            .and_then(|entries| entries.get(candidate))
+            .cloned()
+    }
+
+    /// Records that `candidate` failed to prebuild at `key` so later searches skip it.
+    pub fn record_candidate_failure(&self, key: &SiteKey, candidate: &str, reason: String) {
+        let mut state = self.lock();
+        let entry = state.prebuild.failed_candidates.entry(key.clone()).or_default();
+        entry.insert(candidate.to_string(), reason);
+    }
+
+    /// The rankings and shader entry hashes recorded so far.
     pub fn result(&self) -> TuneResult {
         self.lock().result.clone()
+    }
+
+    /// Shader entry hashes recorded for every settled site key.
+    pub fn entries_hashes(&self) -> BTreeMap<SiteKey, u64> {
+        self.lock().result.entries_hashes.clone()
     }
 
     /// The current choice for every key, seeded and newly tuned.
@@ -292,71 +249,45 @@ impl TuneLedger {
         entry.candidates = candidates;
     }
 
-    /// Starts a pass's compile time at zero, with `ceiling` as the most it may spend compiling.
-    pub fn begin_compile_pass(&self, ceiling: Duration) {
-        let compile = CompileState {
-            ceiling: Some(ceiling),
-            ..CompileState::default()
-        };
-
-        self.lock().compile = compile;
+    /// Starts a pass's prebuild time at zero, with `ceiling` as the most it may spend prebuilding.
+    pub fn begin_prebuild_pass(&self, ceiling: Duration) {
+        let mut state = self.lock();
+        state.prebuild.total = Duration::ZERO;
+        state.prebuild.by_key.clear();
+        state.prebuild.ceiling = Some(ceiling);
     }
 
-    /// Adds `spent`, the time one batch took, to the time spent compiling the candidates of `key`.
-    ///
-    /// `cold` counts the batch's candidates that were compiled rather than loaded from an earlier
-    /// run, and `cold_spent` is the part of `spent` they took. Only those set the compile estimate.
-    pub(crate) fn add_compile(&self, key: &SiteKey, spent: Duration, cold_spent: Duration, cold: usize) {
+    pub(crate) fn add_prebuild(&self, key: &SiteKey, spent: Duration) {
         let mut state = self.lock();
-        state.compile.total += spent;
-
-        if cold > 0 {
-            let count = u32::try_from(cold).unwrap_or(u32::MAX);
-            let mean = cold_spent / count;
-            let slowest = state
-                .compile
-                .slowest_mean
-                .map_or(mean, |slowest| slowest.max(mean));
-            state.compile.slowest_mean = Some(slowest);
-        }
+        state.prebuild.total += spent;
 
         let owned = key.clone();
-        let entry = state.compile.by_key.entry(owned).or_default();
+        let entry = state.prebuild.by_key.entry(owned).or_default();
         *entry += spent;
     }
 
-    /// The time spent compiling candidates, which the budget leaves out.
-    pub fn compile_time(&self) -> Duration {
-        self.lock().compile.total
+    /// Total time spent prebuilding candidate pipelines in the current pass.
+    pub fn prebuild_time(&self) -> Duration {
+        self.lock().prebuild.total
     }
 
-    /// The time spent compiling each key's candidates.
-    pub fn compile_times(&self) -> BTreeMap<SiteKey, Duration> {
-        self.lock().compile.by_key.clone()
+    /// Time spent prebuilding each key's candidates.
+    pub fn prebuild_times(&self) -> BTreeMap<SiteKey, Duration> {
+        self.lock().prebuild.by_key.clone()
     }
 
-    /// The compile time one more cold candidate is expected to take.
-    ///
-    /// It is the highest mean per cold compile of any batch this pass, and never less than
-    /// [FIRST_COMPILE_ESTIMATE](crate::tune::FIRST_COMPILE_ESTIMATE).
-    pub fn compile_estimate(&self) -> Duration {
-        let state = self.lock();
-        let observed = state.compile.slowest_mean.unwrap_or(FIRST_COMPILE_ESTIMATE);
-        observed.max(FIRST_COMPILE_ESTIMATE)
-    }
-
-    /// The compile time the pass has left, unlimited when no pass set a ceiling.
-    pub fn compile_left(&self) -> Duration {
+    /// Prebuild time the pass has left, unlimited when no pass set a ceiling.
+    pub fn prebuild_left(&self) -> Duration {
         let state = self.lock();
 
-        match state.compile.ceiling {
-            Some(ceiling) => ceiling.saturating_sub(state.compile.total),
+        match state.prebuild.ceiling {
+            Some(ceiling) => ceiling.saturating_sub(state.prebuild.total),
             None => Duration::MAX,
         }
     }
 
-    /// Stores `ranking` for `key` and makes its choice the one that runs.
-    pub(crate) fn record_ranking(&self, key: SiteKey, ranking: SiteRanking) {
+    /// Stores `ranking` and `entries_hash` for `key` and makes its winner the active choice.
+    pub(crate) fn record_ranking(&self, key: SiteKey, ranking: SiteRanking, entries_hash: u64) {
         let mut state = self.lock();
         let chosen = choose(&ranking.candidates, self.deterministic);
         if let Some(record) = chosen {
@@ -365,6 +296,7 @@ impl TuneLedger {
 
         state.result.failed.remove(&key);
         state.result.sites.insert(key.clone(), ranking);
+        state.result.entries_hashes.insert(key.clone(), entries_hash);
         settle(&mut state, &key);
     }
 
@@ -372,6 +304,7 @@ impl TuneLedger {
         let mut state = self.lock();
         state.plan.remove(&key);
         state.result.sites.remove(&key);
+        state.result.entries_hashes.remove(&key);
         state.result.failed.insert(key.clone());
         settle(&mut state, &key);
     }

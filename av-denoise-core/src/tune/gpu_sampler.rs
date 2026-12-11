@@ -2,11 +2,10 @@ use std::time::{Duration, Instant};
 
 use super::decide::{SampleTiming, Sampler};
 use super::fidelity::FidelityClass;
-use super::gpu_site::GpuVariantSite;
-use super::site::SiteCandidate;
+use super::site::{SiteCandidate, VariantSite};
 
-/// Samples candidates of a [GpuVariantSite] using [GpuClient::profile](crate::gpu::GpuClient::profile).
-pub struct TimestampSampler<'a, S: GpuVariantSite> {
+/// Samples candidates of a [VariantSite] using [GpuClient::profile](crate::gpu::GpuClient::profile).
+pub struct TimestampSampler<'a, S: VariantSite> {
     site: &'a S,
     candidates: &'a [S::Candidate],
     outputs: &'a S::Outputs,
@@ -15,7 +14,7 @@ pub struct TimestampSampler<'a, S: GpuVariantSite> {
     excluded: Duration,
 }
 
-impl<'a, S: GpuVariantSite> TimestampSampler<'a, S> {
+impl<'a, S: VariantSite> TimestampSampler<'a, S> {
     pub fn new(site: &'a S, candidates: &'a [S::Candidate], outputs: &'a S::Outputs, launches: u32) -> Self {
         Self {
             site,
@@ -28,7 +27,7 @@ impl<'a, S: GpuVariantSite> TimestampSampler<'a, S> {
     }
 }
 
-impl<S: GpuVariantSite> Sampler for TimestampSampler<'_, S> {
+impl<S: VariantSite> Sampler for TimestampSampler<'_, S> {
     fn sample(&mut self, index: usize) -> Result<SampleTiming, anyhow::Error> {
         let candidate = self.candidates[index];
         let client = self.site.client();

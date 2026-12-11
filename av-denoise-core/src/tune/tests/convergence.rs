@@ -3,44 +3,43 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::probe::{ProbeCandidate, ProbeSite};
-use super::runtime::test_client;
-use crate::tune::precompile::CompileAccount;
-use crate::tune::session::compile_members;
+use crate::testing::test_gpu_client;
 use crate::tune::{
     CandidateRecord,
     CensusEntry,
     CompileProgress,
     FidelityClass,
+    Precompile,
     SiteCandidate,
     SiteKey,
     SiteRanking,
     TuneLedger,
     TuneResult,
     VariantSite,
+    entries_hash,
     pending_keys,
 };
 
-/// Each pass may compile for this long, which covers two cold compiles and starts a third.
+/// Each pass may prebuild for this long, which covers two cold builds and starts a third.
 const CEILING: Duration = Duration::from_millis(700);
 
-/// How long a candidate the cache lacks takes to compile.
+/// How long a candidate the cache lacks takes to prebuild.
 const COLD_COMPILE: Duration = Duration::from_millis(400);
 
 /// More passes than three keys of three cold candidates each could need at two a pass.
 const MAX_PASSES: usize = 10;
 
-/// One key's site, its share of frame time and its compile cache, which outlives every pass.
+/// One key's site, its share of frame time and its build cache, which outlives every pass.
 struct Key {
     width: u32,
     per_frame: Duration,
     cold_delay: Duration,
-    /// How long loading a candidate the cache holds takes.
     load_delay: Duration,
     cache: Arc<Mutex<Vec<ProbeCandidate>>>,
 }
 
 impl Key {
-    /// A key whose baseline the census already compiled, with instant cache loads.
+    /// A key whose baseline the census already built, with instant cache loads.
     fn new(width: u32, per_frame_micros: u64) -> Self {
         let baseline = vec![ProbeCandidate::Small];
 
@@ -54,7 +53,7 @@ impl Key {
     }
 
     fn site(&self) -> ProbeSite {
-        let client = test_client();
+        let client = test_gpu_client();
         let mut site = ProbeSite::new(&client);
         site.width = self.width;
         site.cache = Some(self.cache.clone());
@@ -90,25 +89,25 @@ fn ranking_of(kept: &[usize], progress: CompileProgress, identity: String) -> Si
     }
 }
 
-/// Compiles one key's candidates under `ledger` and records the ranking they would give.
+/// Prebuilds one key's candidates under `ledger` and records the ranking they would give.
 fn tune_key(ledger: &TuneLedger, key: &Key) {
     let site = key.site();
     let site_key = site.key();
     let allowed = ProbeCandidate::ALL;
     let indices: Vec<usize> = (0..allowed.len()).collect();
-    let account = CompileAccount {
-        ledger,
-        key: &site_key,
-    };
+    let precompiler = Precompile::for_ledger(ledger, site_key.clone());
 
-    let precompiled = compile_members(&site, allowed, &indices, &(), account).expect("the stage compiles");
+    let precompiled = precompiler
+        .prebuild_batch(&site, allowed, &indices, &())
+        .expect("the stage prebuilds");
     let progress = CompileProgress {
         left: precompiled.skipped.len(),
         total: indices.len(),
     };
-    let identity = site.compile_identity();
+    let identity = site_key.to_string();
     let ranking = ranking_of(&precompiled.kept, progress, identity);
-    ledger.record_ranking(site_key, ranking);
+    let hash = entries_hash(&site, allowed);
+    ledger.record_ranking(site_key, ranking, hash);
 }
 
 /// What one pass did.
@@ -118,11 +117,10 @@ struct Pass {
     shrunk: Vec<SiteKey>,
 }
 
-/// Runs one short pass over the unsettled keys in order. It stops once the compile ceiling is spent.
+/// Runs one short pass over the unsettled keys in order. It stops once the prebuild ceiling is spent.
 fn run_pass(stored: &mut TuneResult, keys: &[Key]) -> Pass {
     let ledger = TuneLedger::new(false);
-    ledger.begin_compile_pass(CEILING);
-    ledger.seed_compiled(stored);
+    ledger.begin_prebuild_pass(CEILING);
 
     let census: BTreeMap<SiteKey, CensusEntry> = keys
         .iter()
@@ -140,7 +138,7 @@ fn run_pass(stored: &mut TuneResult, keys: &[Key]) -> Pass {
     let mut tuned = Vec::new();
 
     for value in order {
-        if ledger.compile_left().is_zero() {
+        if ledger.prebuild_left().is_zero() {
             break;
         }
 
@@ -215,39 +213,4 @@ fn short_passes_settle_every_key_and_retry_none_forever() {
         tunes.values().all(|&count| count <= 2),
         "a key was tuned more than once after its first partial ranking: {tunes:?}"
     );
-}
-
-/// The first retry finishes with about 100 ms of the ceiling left, so the second retry passes the
-/// ceiling while it loads candidates the earlier run compiled. Without seeding it would skip them
-/// and lose them from its ranking.
-#[test]
-fn a_retry_past_the_ceiling_keeps_every_candidate_an_earlier_run_compiled() {
-    let compiled = vec![
-        ProbeCandidate::Small,
-        ProbeCandidate::Medium,
-        ProbeCandidate::Wide,
-    ];
-    let load_delay = Duration::from_millis(150);
-    let mut first = Key::new(64, 900);
-    first.cold_delay = Duration::from_millis(150);
-    first.load_delay = load_delay;
-    first.cache = Arc::new(Mutex::new(compiled.clone()));
-    let mut second = Key::new(128, 500);
-    second.load_delay = load_delay;
-    second.cache = Arc::new(Mutex::new(compiled));
-    let keys = [first, second];
-
-    let mut stored = TuneResult::default();
-    for key in &keys {
-        let site = key.site();
-        let progress = CompileProgress { left: 1, total: 4 };
-        let identity = site.compile_identity();
-        let ranking = ranking_of(&[0, 1, 2], progress, identity);
-        stored.sites.insert(site.key(), ranking);
-    }
-
-    let (passes, _) = run_until_idle(&mut stored, &keys);
-    let left = unsettled(&stored, &keys);
-
-    assert!(left.is_empty(), "{left:?} after {passes} passes");
 }

@@ -23,9 +23,8 @@ use crate::tune::consts::{HARD_SITE_CAP, SITE_CAP, TUNE_EXHAUSTIVE};
 use crate::tune::device::DeviceIdentity;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::frame::TuningFrame;
-use crate::tune::gpu_ledger::GpuTuneLedger;
 use crate::tune::key::SiteKey;
-use crate::tune::ledger::{CensusEntry, TunePhase};
+use crate::tune::ledger::{CensusEntry, TuneLedger as GpuTuneLedger, TunePhase};
 use crate::tune::result::TuneResult;
 use crate::tune::search::SearchMode;
 

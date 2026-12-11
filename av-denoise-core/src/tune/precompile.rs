@@ -1,29 +1,41 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use std::cell::RefCell;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use std::collections::BTreeSet;
+use std::time::Duration;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use std::time::Instant;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
-
-use cubecl::prelude::*;
-
-use super::consts::BASELINE_INDEX;
-use super::gpu::sync;
-use super::helpers::compilation_cache_enabled;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::consts::{BASELINE_INDEX, MAX_LAUNCHES_PER_SAMPLE, REWARM, SAMPLE_TARGET};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::decide::{DecideLimits, median};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::fidelity::{CompareResult, Fidelity, PlaneDiff, diff_plane};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::gpu_sampler::TimestampSampler;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::key::SiteKey;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::ledger::TuneLedger;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::priority::PriorityTable;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::result::{CandidateRecord, CompileProgress, SiteRanking};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::site::{SiteCandidate, VariantSite};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::GpuError;
 
-/// How long one batch may compile, and which of its candidates an earlier run compiled.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct CompileLimits {
-    /// The compile time the pass has left.
-    pub(crate) allowance: Duration,
-    /// The compile time one more cold candidate is expected to take.
-    pub(crate) estimate: Duration,
-    /// Indices an earlier run compiled into the on-disk cache.
-    pub(crate) compiled_before: Vec<usize>,
-}
+/// Launches queued between syncs while the baseline re-warms.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const REWARM_BATCH: u32 = 8;
+
+/// Single launches timed to calibrate the batch size, of which the median counts.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const CALIBRATION_SAMPLES: usize = 3;
 
 /// What compiling one batch of candidates did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,19 +48,6 @@ pub struct Precompiled {
     pub skipped: Vec<usize>,
     /// The wall time the compiles took, one run of each candidate included.
     pub spent: Duration,
-    /// Whether each candidate no earlier run compiled was compiled with a sync of its own.
-    pub one_by_one: bool,
-    /// How many helper clients compiled the batch, zero when the site's own client did.
-    pub helpers: usize,
-    /// The part of `spent` the site's own client took to load what the helpers compiled.
-    pub load: Duration,
-    /// Whether the helpers compiled nothing while the site's own client compiled a candidate they
-    /// failed, which happens when the helpers' device is lost.
-    pub helpers_failed: bool,
-    /// How many kept candidates an earlier run had compiled, so they loaded instead.
-    pub reused: usize,
-    /// The time spent loading candidates from the on-disk cache, summed over every client.
-    pub reused_load: Duration,
 }
 
 impl Precompiled {
@@ -71,668 +70,419 @@ impl Precompiled {
     }
 }
 
-/// Where one key's compile time goes, and how much compiling its pass has left.
-#[derive(Clone, Copy)]
-pub(crate) struct CompileAccount<'a> {
-    pub(crate) ledger: &'a TuneLedger,
-    pub(crate) key: &'a SiteKey,
+/// Prebuilds candidate pipelines directly on the active [GpuClient](crate::gpu::GpuClient).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct Precompile<'a> {
+    ledger: Option<&'a TuneLedger>,
+    key: SiteKey,
+    ceiling: Option<Duration>,
 }
 
-impl CompileAccount<'_> {
-    /// The pass's compile allowance and estimate, with the indices in `indices` an earlier run
-    /// compiled for exactly `identity`.
-    pub(crate) fn limits<C: SiteCandidate>(
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl<'a> Precompile<'a> {
+    /// Creates a standalone prebuilder for `key` with no ledger or time ceiling.
+    pub fn new(key: SiteKey) -> Self {
+        Self {
+            ledger: None,
+            key,
+            ceiling: None,
+        }
+    }
+
+    /// Creates a prebuilder attached to `ledger` for `key`.
+    pub fn for_ledger(ledger: &'a TuneLedger, key: SiteKey) -> Self {
+        Self {
+            ledger: Some(ledger),
+            key,
+            ceiling: None,
+        }
+    }
+
+    /// Caps how long a single prebuild batch may spend before skipping remaining candidates.
+    pub fn with_ceiling(mut self, ceiling: Duration) -> Self {
+        self.ceiling = Some(ceiling);
+        self
+    }
+
+    /// Prebuilds every candidate pipeline in `indices` without queueing any dispatch.
+    pub fn prebuild_candidates<S: VariantSite>(
         &self,
-        identity: &str,
+        site: &S,
+        allowed: &[S::Candidate],
+        indices: &[usize],
+    ) -> Result<Precompiled, anyhow::Error> {
+        self.run_batch(allowed, indices, |candidate| site.prebuild(candidate))
+    }
+
+    /// Prebuilds every candidate in `indices` and runs one untimed warmup launch of each.
+    pub fn prebuild_batch<S: VariantSite>(
+        &self,
+        site: &S,
+        allowed: &[S::Candidate],
+        indices: &[usize],
+        outputs: &S::Outputs,
+    ) -> Result<Precompiled, anyhow::Error> {
+        self.run_batch(allowed, indices, |candidate| {
+            site.prebuild(candidate)?;
+            site.launch(candidate, outputs)?;
+            site.client().sync()
+        })
+    }
+
+    fn run_batch<C: SiteCandidate>(
+        &self,
         allowed: &[C],
         indices: &[usize],
-    ) -> CompileLimits {
-        let allowance = self.ledger.compile_left();
-        let estimate = self.ledger.compile_estimate();
-        let names = self.ledger.compiled_before(self.key, identity);
-        let compiled_before = indices
-            .iter()
-            .copied()
-            .filter(|&index| names.contains(allowed[index].name()))
-            .collect();
+        mut build_one: impl FnMut(C) -> Result<(), GpuError>,
+    ) -> Result<Precompiled, anyhow::Error> {
+        let started = Instant::now();
+        let mut precompiled = Precompiled::default();
 
-        CompileLimits {
-            allowance,
-            estimate,
-            compiled_before,
-        }
-    }
+        for &index in indices {
+            let candidate = allowed[index];
 
-    /// The clients that compile candidates in parallel, empty when there are none.
-    pub(crate) fn helpers(&self) -> &[Client] {
-        self.ledger.compile_helpers()
-    }
+            if index != BASELINE_INDEX
+                && let Some(reason) = self.prior_failure(candidate.name())
+            {
+                precompiled.dropped.push((index, reason));
+                continue;
+            }
 
-    /// Stops using the helpers after they failed candidates the tuned client then compiled.
-    pub(crate) fn fail_helpers(&self) {
-        self.ledger.fail_compile_helpers();
-    }
+            if index != BASELINE_INDEX && self.ceiling_exhausted(started.elapsed()) {
+                precompiled.skipped.push(index);
+                continue;
+            }
 
-    /// Adds one batch's compile time to the key.
-    pub(crate) fn record(&self, precompiled: &Precompiled) {
-        let compiled = precompiled.kept.len() + precompiled.dropped.len();
-        let cold = compiled.saturating_sub(precompiled.reused);
-        let cold_spent = precompiled.spent.saturating_sub(precompiled.reused_load);
-        self.ledger
-            .add_compile(self.key, precompiled.spent, cold_spent, cold);
-    }
-}
+            let built = build_one(candidate);
+            match built {
+                Ok(()) => precompiled.kept.push(index),
+                Err(error) if index == BASELINE_INDEX => {
+                    anyhow::bail!("the baseline did not prebuild, {error}");
+                },
+                Err(error) => {
+                    let reason = error.to_string();
+                    if is_candidate_build_failure(&error) {
+                        self.record_failure(candidate.name(), reason.clone());
+                    }
 
-/// Compiles the candidates at `indices` of `allowed` by launching each once into `outputs`.
-///
-/// A kernel compiles on its first launch and stays compiled for the client's device, so a candidate
-/// launched here compiles nothing when it is timed. With `helpers`, a site that can copy itself onto
-/// them, and the on-disk compilation cache on, the helpers compile the candidates in parallel and the
-/// site's client then loads them from the cache one at a time. Otherwise the candidates an earlier
-/// run compiled load first, one at a time. Then, when the allowance left covers the estimate for
-/// every other candidate, their launches are queued and the device is synced once. Otherwise, or
-/// when a launch panics or the sync fails, each candidate is launched and synced on its own, so a
-/// failure names its candidate. A failed candidate is dropped with the reason, and nothing here
-/// panics.
-///
-/// The baseline is at [BASELINE_INDEX](crate::tune::BASELINE_INDEX) and always compiles. Once the
-/// allowance has passed, every other candidate not yet launched is skipped, unless an earlier run
-/// compiled it. Those still load, since a load from the cache takes about a tenth of a second, until
-/// one of them takes [SLOW_LOAD] or longer and so was not in the cache. Queued launches compile on
-/// the device thread, so a batch checks the allowance mostly before it starts. One candidate at a
-/// time, each helper, and each load after the helpers check it before each candidate.
-pub(crate) fn precompile<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    limits: &CompileLimits,
-    helpers: &[Client],
-) -> Precompiled {
-    let started = Instant::now();
-    let ceiling = Ceiling {
-        started,
-        allowance: limits.allowance,
-        compiled_before: &limits.compiled_before,
-        missed: AtomicBool::new(false),
-        reused_nanos: AtomicU64::new(0),
-    };
-    let replicas = replicas(site, helpers);
-
-    let mut precompiled = match replicas {
-        Some(replicas) => parallel(site, replicas, allowed, indices, outputs, &ceiling),
-        None => serial(site, allowed, indices, outputs, &ceiling, limits.estimate),
-    };
-
-    precompiled.spent = started.elapsed();
-    precompiled.reused = precompiled
-        .kept
-        .iter()
-        .filter(|index| limits.compiled_before.contains(index))
-        .count();
-    precompiled.reused_load = ceiling.reused_load();
-    precompiled
-}
-
-/// Compiles on the site's own client.
-///
-/// The candidates an earlier run compiled load first, each with a sync of its own, so a slow one
-/// shows the cache missed it. The rest compile in one batch when the allowance left covers the
-/// estimate for each of them.
-fn serial<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-    estimate: Duration,
-) -> Precompiled {
-    let (reused, cold): (Vec<usize>, Vec<usize>) =
-        indices.iter().copied().partition(|&index| ceiling.reused(index));
-    let mut precompiled = one_by_one(site, allowed, &reused, outputs, ceiling);
-
-    let left = ceiling.left();
-    let batched = fits_in_one_batch(left, estimate, cold.len());
-    let rest = if batched {
-        batch(site, allowed, &cold, outputs, ceiling)
-    } else {
-        one_by_one(site, allowed, &cold, outputs, ceiling)
-    };
-
-    precompiled.kept.extend(rest.kept);
-    precompiled.dropped.extend(rest.dropped);
-    precompiled.skipped.extend(rest.skipped);
-    precompiled.one_by_one = rest.one_by_one;
-    in_given_order(&mut precompiled, indices);
-    precompiled
-}
-
-/// Sorts what `precompiled` kept, dropped and skipped into the order of `indices`.
-fn in_given_order(precompiled: &mut Precompiled, indices: &[usize]) {
-    let position = |index: &usize| indices.iter().position(|member| member == index);
-
-    precompiled.kept.sort_by_key(position);
-    precompiled.skipped.sort_by_key(position);
-    precompiled.dropped.sort_by_key(|(index, _)| position(index));
-}
-
-/// A copy of `site` on each helper, or none when there are no helpers, the site cannot copy itself
-/// or the on-disk compilation cache is off.
-fn replicas<S: VariantSite>(site: &S, helpers: &[Client]) -> Option<Vec<S>> {
-    if helpers.is_empty() || !compilation_cache_enabled() {
-        return None;
-    }
-
-    let copies: Option<Vec<S>> = helpers.iter().map(|helper| site.on_client(helper)).collect();
-    assert_eq!(
-        copies.is_some(),
-        S::COPIES,
-        "{} sets COPIES to {} but its on_client disagrees",
-        S::Candidate::SITE,
-        S::COPIES
-    );
-
-    copies
-}
-
-/// A load on the site's client at least this long compiled the kernel instead of loading it.
-pub(crate) const SLOW_LOAD: Duration = Duration::from_secs(1);
-
-/// How many compiles in a row may fail on one helper before it stops, as a lost device would.
-const HELPER_FAILURE_LIMIT: usize = 2;
-
-/// What a helper did with the candidate at one position.
-enum Outcome {
-    Compiled,
-    Failed(String),
-    Skipped,
-}
-
-/// The candidates the helpers share, and what they have done with them so far.
-struct HelperQueue<'a> {
-    indices: &'a [usize],
-    next: AtomicUsize,
-    done: Mutex<Vec<(usize, Outcome)>>,
-}
-
-impl<'a> HelperQueue<'a> {
-    fn new(indices: &'a [usize]) -> Self {
-        Self {
-            indices,
-            next: AtomicUsize::new(0),
-            done: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The next unclaimed position and its index.
-    fn claim(&self) -> Option<(usize, usize)> {
-        let position = self.next.fetch_add(1, Ordering::Relaxed);
-        let index = self.indices.get(position)?;
-
-        Some((position, *index))
-    }
-
-    fn record(&self, position: usize, outcome: Outcome) {
-        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
-        done.push((position, outcome));
-    }
-
-    fn into_done(self) -> Vec<(usize, Outcome)> {
-        self.done.into_inner().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// What the helpers did with a batch, by index.
-#[derive(Default)]
-struct HelperResults {
-    compiled: Vec<usize>,
-    skipped: Vec<usize>,
-    /// Indices the helpers failed or never finished.
-    failed: Vec<usize>,
-}
-
-/// Compiles the candidates on the helpers in parallel, then loads them on the site's own client.
-///
-/// The baseline stays off the helpers, since the census already compiled it on the site's client.
-/// Each helper takes the next candidate, checks the ceiling, then compiles it with
-/// [VariantSite::compile_only] on its own copy of the site and syncs. A helper stops after
-/// [HELPER_FAILURE_LIMIT] failures in a row. Every outcome is recorded as it happens, so a helper
-/// that panics loses only the candidate it was on. The ceiling can run over by up to one compile on
-/// each helper.
-///
-/// The site's client then loads the baseline, the compiled candidates and every candidate a helper
-/// failed or never finished, one at a time (see [load_one_by_one] for how the ceiling applies). A
-/// kernel a helper stored is read from the on-disk cache. A load that has to compile is slow but
-/// still correct, and is logged.
-fn parallel<S: VariantSite>(
-    site: &S,
-    replicas: Vec<S>,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-) -> Precompiled {
-    let helpers = replicas.len();
-    let helper_indices: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|&index| index != BASELINE_INDEX)
-        .collect();
-    let queue = HelperQueue::new(&helper_indices);
-
-    run_helpers(replicas, allowed, &queue, ceiling);
-
-    let results = sort_outcomes(queue, allowed, &helper_indices);
-
-    let on_site: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|index| !results.skipped.contains(index))
-        .collect();
-    let load_started = Instant::now();
-    let mut loaded = load_one_by_one(site, allowed, &on_site, &results.compiled, outputs, ceiling);
-    loaded.load = load_started.elapsed();
-    loaded.helpers = helpers;
-    loaded.helpers_failed = helpers_failed(&results, &loaded);
-
-    loaded.skipped.extend(results.skipped);
-    loaded
-        .skipped
-        .sort_by_key(|skipped| indices.iter().position(|index| index == skipped));
-    loaded
-}
-
-/// Whether the helpers compiled nothing while the site's client compiled a candidate they failed.
-///
-/// A candidate that fails on the site's client too is a genuine compile failure, which says nothing
-/// about the helpers.
-fn helpers_failed(results: &HelperResults, loaded: &Precompiled) -> bool {
-    let site_compiled_one = results.failed.iter().any(|index| loaded.kept.contains(index));
-
-    results.compiled.is_empty() && site_compiled_one
-}
-
-/// Runs one compile loop per helper and waits for every one of them.
-fn run_helpers<S: VariantSite>(
-    replicas: Vec<S>,
-    allowed: &[S::Candidate],
-    queue: &HelperQueue<'_>,
-    ceiling: &Ceiling<'_>,
-) {
-    let clients: Vec<Client> = replicas.iter().map(|replica| replica.client().clone()).collect();
-
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = replicas
-            .into_iter()
-            .map(|replica| scope.spawn(move || compile_on_helper(&replica, allowed, queue, ceiling)))
-            .collect();
-
-        for worker in workers {
-            let joined = worker.join();
-            if joined.is_err() {
-                tracing::warn!("a compile helper panicked, so the tuned client compiles what it held");
+                    tracing::warn!(
+                        site = C::SITE,
+                        key = %self.key,
+                        candidate = candidate.name(),
+                        %reason,
+                        "dropping a candidate that did not prebuild"
+                    );
+                    precompiled.dropped.push((index, reason));
+                },
             }
         }
-    });
 
-    // Each copy's buffers are gone by now, so the cleanup can release its pool pages.
-    for client in clients {
-        let cleaned = client.memory_cleanup();
-        if let Err(error) = cleaned {
-            tracing::warn!(?error, "a compile helper's memory cleanup failed");
+        let spent = started.elapsed();
+        precompiled.spent = spent;
+
+        if let Some(ledger) = self.ledger {
+            ledger.add_prebuild(&self.key, spent);
+        }
+
+        Ok(precompiled)
+    }
+
+    fn prior_failure(&self, candidate: &str) -> Option<String> {
+        let ledger = self.ledger?;
+        ledger.candidate_failure(&self.key, candidate)
+    }
+
+    fn record_failure(&self, candidate: &str, reason: String) {
+        if let Some(ledger) = self.ledger {
+            ledger.record_candidate_failure(&self.key, candidate, reason);
+        }
+    }
+
+    fn ceiling_exhausted(&self, elapsed: Duration) -> bool {
+        if let Some(ceiling) = self.ceiling
+            && elapsed >= ceiling
+        {
+            return true;
+        }
+
+        if let Some(ledger) = self.ledger {
+            let remaining = ledger.prebuild_left();
+            return elapsed >= remaining;
+        }
+
+        false
+    }
+}
+
+/// Whether `error` is a per-candidate pipeline build failure that tuning skips without aborting.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn is_candidate_build_failure(error: &GpuError) -> bool {
+    matches!(
+        error,
+        GpuError::MissingFeature { .. }
+            | GpuError::SpecMismatch { .. }
+            | GpuError::Shader { .. }
+            | GpuError::Backend(_)
+            | GpuError::PushTooLarge { .. }
+            | GpuError::MissingVariant { .. }
+    )
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Default)]
+struct BatchCounts {
+    asked: BTreeSet<usize>,
+    skipped: BTreeSet<usize>,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl BatchCounts {
+    fn progress(&self) -> CompileProgress {
+        CompileProgress {
+            left: self.skipped.len(),
+            total: self.asked.len(),
         }
     }
 }
 
-/// Compiles candidates from `queue` on one helper until the queue is empty or
-/// [HELPER_FAILURE_LIMIT] compiles in a row fail.
-fn compile_on_helper<S: VariantSite>(
-    replica: &S,
+/// Tunes `site` in place for `key`, prebuilding batches through [Precompile] and recording
+/// candidate build failures in `ledger`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn tune_gpu_site_with_ledger<S: VariantSite>(
+    site: &S,
+    key: &SiteKey,
     allowed: &[S::Candidate],
-    queue: &HelperQueue<'_>,
-    ceiling: &Ceiling<'_>,
-) {
-    let outputs = replica.real_outputs();
-    let mut failures_in_a_row = 0;
+    deadline: Instant,
+    ledger: &TuneLedger,
+    priority: &PriorityTable,
+    mode: SearchMode,
+) -> Result<SiteRanking, anyhow::Error> {
+    let key_identity = key.to_string();
 
-    while let Some((position, index)) = queue.claim() {
-        let reused = ceiling.reused(index);
-        if ceiling.skips(index, reused) {
-            queue.record(position, Outcome::Skipped);
+    if allowed.len() == 1 {
+        let ranking = untimed_baseline(allowed[BASELINE_INDEX], key_identity);
+        return Ok(ranking);
+    }
+
+    let client = site.client();
+    if !client.has_timestamps() {
+        anyhow::bail!("the device lacks GPU timestamp queries required for tuning");
+    }
+
+    let baseline_outputs = site.scratch_outputs()?;
+    let candidate_outputs = site.scratch_outputs()?;
+
+    let baseline = allowed[BASELINE_INDEX];
+    site.prebuild(baseline)?;
+    site.launch(baseline, &candidate_outputs)?;
+    client.sync()?;
+
+    rewarm_gpu(site, &candidate_outputs)?;
+    let launches = calibrate_gpu(site, &candidate_outputs)?;
+
+    let mut limits = match mode {
+        SearchMode::Families => DecideLimits::default(),
+        SearchMode::Exhaustive => DecideLimits::exhaustive(),
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    limits.site_cap = limits.site_cap.min(remaining);
+
+    let precompiler = Precompile::for_ledger(ledger, key.clone());
+    let tried = RefCell::new(BatchCounts::default());
+    let precompile_batch = |indices: &[usize]| {
+        let precompiled = precompiler.prebuild_batch(site, allowed, indices, &candidate_outputs)?;
+
+        {
+            let mut counts = tried.borrow_mut();
+            counts.asked.extend(indices);
+            counts.skipped.extend(&precompiled.skipped);
+        }
+
+        Ok(precompiled)
+    };
+    let check =
+        |indices: &[usize]| check_gpu_outputs(site, allowed, indices, &baseline_outputs, &candidate_outputs);
+
+    let space = SearchSpace {
+        allowed,
+        priority,
+        mode,
+        prescreen: S::PRESCREEN,
+    };
+    let mut sampler = TimestampSampler::new(site, allowed, &candidate_outputs, launches);
+    let outcome = search_candidates(&mut sampler, space, &limits, precompile_batch, check)?;
+
+    let progress = tried.borrow().progress();
+    let ranking = ranking_from(allowed, outcome, progress, key_identity);
+    Ok(ranking)
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn rewarm_gpu<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<(), GpuError> {
+    let client = site.client();
+    let baseline = site.baseline();
+    let started = Instant::now();
+
+    while started.elapsed() < REWARM {
+        for _ in 0..REWARM_BATCH {
+            site.launch(baseline, outputs)?;
+        }
+
+        client.sync()?;
+    }
+
+    Ok(())
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn calibrate_gpu<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<u32, GpuError> {
+    let client = site.client();
+    let baseline = site.baseline();
+    let mut singles = Vec::with_capacity(CALIBRATION_SAMPLES);
+
+    for _ in 0..CALIBRATION_SAMPLES {
+        let (_, elapsed) = client.profile(|_| site.launch(baseline, outputs))?;
+        singles.push(elapsed);
+    }
+
+    let single_median = median(&singles);
+    let single = single_median.max(Duration::from_nanos(1));
+    let needed = SAMPLE_TARGET.as_secs_f64() / single.as_secs_f64();
+    let launches = needed.ceil() as u32;
+    let clamped = launches.clamp(1, MAX_LAUNCHES_PER_SAMPLE);
+
+    Ok(clamped)
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn check_gpu_outputs<S: VariantSite>(
+    site: &S,
+    allowed: &[S::Candidate],
+    indices: &[usize],
+    baseline_outputs: &S::Outputs,
+    candidate_outputs: &S::Outputs,
+) -> Vec<usize> {
+    let baseline = allowed[BASELINE_INDEX];
+    let baseline_planes = match run_once(site, baseline, baseline_outputs) {
+        Ok(planes) => planes,
+        Err(error) => {
+            tracing::warn!(site = S::Candidate::SITE, %error, "cannot read baseline outputs");
+            return Vec::new();
+        },
+    };
+
+    let mut passed = Vec::with_capacity(indices.len());
+
+    for &index in indices {
+        if index == BASELINE_INDEX {
+            passed.push(BASELINE_INDEX);
             continue;
         }
 
         let candidate = allowed[index];
-        let started = Instant::now();
-        let compiled = compile_only_one(replica, candidate, &outputs);
-        let took = started.elapsed();
-        ceiling.observe(took, reused);
-
-        match compiled {
-            Ok(()) => {
-                failures_in_a_row = 0;
-                queue.record(position, Outcome::Compiled);
+        match run_once(site, candidate, candidate_outputs) {
+            Ok(planes) => {
+                let fidelity = candidate.fidelity();
+                let verdict = judge_planes(&baseline_planes, &planes, fidelity);
+                match verdict {
+                    CompareResult::Pass => passed.push(index),
+                    CompareResult::Fail(reason) => {
+                        tracing::warn!(
+                            site = S::Candidate::SITE,
+                            candidate = candidate.name(),
+                            %reason,
+                            "dropping a candidate whose output differs from the baseline"
+                        );
+                    },
+                }
             },
-            Err(reason) => {
-                failures_in_a_row += 1;
-                queue.record(position, Outcome::Failed(reason));
-            },
-        }
-
-        if failures_in_a_row >= HELPER_FAILURE_LIMIT {
-            break;
-        }
-    }
-}
-
-/// Sorts the helpers' outcomes by index, counting every position no helper finished as a retry.
-fn sort_outcomes<C: SiteCandidate>(
-    queue: HelperQueue<'_>,
-    allowed: &[C],
-    helper_indices: &[usize],
-) -> HelperResults {
-    let mut done = queue.into_done();
-    let reported: Vec<usize> = done.iter().map(|(position, _)| *position).collect();
-    let unfinished = (0..helper_indices.len()).filter(|position| !reported.contains(position));
-    for position in unfinished {
-        let reason = "no helper finished it".to_string();
-        done.push((position, Outcome::Failed(reason)));
-    }
-
-    done.sort_by_key(|(position, _)| *position);
-
-    let mut results = HelperResults::default();
-
-    for (position, outcome) in done {
-        let index = helper_indices[position];
-
-        match outcome {
-            Outcome::Compiled => results.compiled.push(index),
-            Outcome::Failed(reason) => {
-                let candidate = allowed[index];
-                tracing::debug!(
-                    site = C::SITE,
+            Err(error) => {
+                tracing::warn!(
+                    site = S::Candidate::SITE,
                     candidate = candidate.name(),
-                    %reason,
-                    "a helper did not compile a candidate, so the tuned client tries it"
+                    %error,
+                    "dropping a candidate whose output could not be checked"
                 );
-                results.failed.push(index);
             },
-            Outcome::Skipped => results.skipped.push(index),
         }
     }
 
-    results
+    passed
 }
 
-/// Loads each candidate in `indices` on the site's own client with a sync of its own.
-///
-/// A candidate from `from_helpers` is already compiled, so it loads whatever the ceiling, which costs
-/// about a tenth of a second. A slow such load means the cache missed, and a miss repeats, so after
-/// one the helper candidates past the ceiling are skipped too. Every other candidate checks the
-/// ceiling with [Ceiling::skips] before it loads.
-fn load_one_by_one<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    from_helpers: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-) -> Precompiled {
-    let mut loaded = Precompiled {
-        one_by_one: true,
-        ..Precompiled::default()
-    };
-
-    for &index in indices {
-        let from_helper = from_helpers.contains(&index);
-        let reused = from_helper || ceiling.reused(index);
-        if ceiling.skips(index, reused) {
-            loaded.skipped.push(index);
-            continue;
-        }
-
-        let candidate = allowed[index];
-        let started = Instant::now();
-        let compiled = compile_one(site, candidate, outputs);
-        let took = started.elapsed();
-        ceiling.observe(took, reused);
-
-        if from_helper && took >= SLOW_LOAD {
-            tracing::warn!(
-                site = S::Candidate::SITE,
-                candidate = candidate.name(),
-                ?took,
-                "a candidate a helper compiled compiled again on the tuned client, so the cache missed it"
-            );
-        }
-
-        match compiled {
-            Ok(()) => loaded.kept.push(index),
-            Err(reason) => drop_candidate(&mut loaded, allowed, index, reason),
-        }
-    }
-
-    loaded
-}
-
-/// Whether `allowance` is longer than `candidates` compiles of `estimate` each.
-pub(crate) fn fits_in_one_batch(allowance: Duration, estimate: Duration, candidates: usize) -> bool {
-    let count = u32::try_from(candidates).unwrap_or(u32::MAX);
-    let needed = estimate.saturating_mul(count);
-
-    allowance > needed
-}
-
-/// Queues every launch and syncs once, falling back to one candidate at a time when that fails.
-fn batch<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-) -> Precompiled {
-    let queued = launch_all(site, allowed, indices, outputs, ceiling);
-    let synced = sync(site.client());
-
-    match queued {
-        Ok(batch) if synced.is_ok() => batch,
-        _ => one_by_one(site, allowed, indices, outputs, ceiling),
-    }
-}
-
-/// When compiling began, how long it may run, and which candidates load from the cache instead.
-struct Ceiling<'a> {
-    started: Instant,
-    allowance: Duration,
-    compiled_before: &'a [usize],
-    /// Whether a candidate that should have loaded from the cache took [SLOW_LOAD] or longer.
-    missed: AtomicBool,
-    /// The time candidates an earlier run compiled took, in nanoseconds.
-    reused_nanos: AtomicU64,
-}
-
-impl Ceiling<'_> {
-    /// Whether an earlier run compiled the candidate at `index`.
-    fn reused(&self, index: usize) -> bool {
-        self.compiled_before.contains(&index)
-    }
-
-    /// The allowance not yet spent.
-    fn left(&self) -> Duration {
-        let elapsed = self.started.elapsed();
-        self.allowance.saturating_sub(elapsed)
-    }
-
-    fn reused_load(&self) -> Duration {
-        let nanos = self.reused_nanos.load(Ordering::Relaxed);
-        Duration::from_nanos(nanos)
-    }
-
-    /// Whether the candidate at `index` is skipped.
-    ///
-    /// Only a non-baseline candidate past the allowance is. A `reused` one, which should load from
-    /// the cache, is skipped only once some such load turned out slow.
-    fn skips(&self, index: usize, reused: bool) -> bool {
-        if index == BASELINE_INDEX || self.started.elapsed() < self.allowance {
-            return false;
-        }
-
-        !reused || self.missed.load(Ordering::Relaxed)
-    }
-
-    /// Notes that a candidate took `took`, which for a `reused` one of [SLOW_LOAD] or longer means
-    /// the cache missed it.
-    fn observe(&self, took: Duration, reused: bool) {
-        if !reused {
-            return;
-        }
-
-        let nanos = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-        self.reused_nanos.fetch_add(nanos, Ordering::Relaxed);
-
-        if took >= SLOW_LOAD {
-            self.missed.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-/// Launches every candidate once without waiting, stopping at the first launch that panics.
-fn launch_all<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-) -> Result<Precompiled, String> {
-    let mut queued = Precompiled::default();
-
-    for &index in indices {
-        let reused = ceiling.reused(index);
-        if ceiling.skips(index, reused) {
-            queued.skipped.push(index);
-            continue;
-        }
-
-        let candidate = allowed[index];
-        launch_caught(site, candidate, outputs)?;
-        queued.kept.push(index);
-    }
-
-    Ok(queued)
-}
-
-/// Launches `candidate` once, turning a panic into a reason.
-fn launch_caught<S: VariantSite>(
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn run_once<S: VariantSite>(
     site: &S,
     candidate: S::Candidate,
     outputs: &S::Outputs,
-) -> Result<(), String> {
-    let name = candidate.name();
-    let attempt = AssertUnwindSafe(|| site.launch(candidate, outputs));
-    let launched = catch_unwind(attempt);
-    launched.map_err(|_| format!("launching {name} panicked"))?;
-
-    check_outputs(site, name, outputs)
+) -> Result<Vec<Vec<f32>>, GpuError> {
+    site.clear_outputs(outputs)?;
+    site.launch(candidate, outputs)?;
+    site.read_planes(outputs)
 }
 
-/// Fails when the launch that wrote `outputs` failed to compile, and clears `outputs` when it did.
-///
-/// CubeCL reports a failed launch on the buffers it left unwritten, not on the next sync. A later
-/// launch that reads such a buffer is skipped with the same failure, so the buffers are rewritten
-/// before any other candidate uses them.
-fn check_outputs<S: VariantSite>(site: &S, name: &str, outputs: &S::Outputs) -> Result<(), String> {
-    let handles = site.output_handles(outputs);
-    let checked = site.client().check(&handles);
-    let Err(error) = checked else {
-        return Ok(());
-    };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn judge_planes(expected: &[Vec<f32>], actual: &[Vec<f32>], fidelity: Fidelity) -> CompareResult {
+    let diffs: Vec<PlaneDiff> = expected
+        .iter()
+        .zip(actual)
+        .map(|(expected_plane, actual_plane)| diff_plane(expected_plane, actual_plane))
+        .collect();
 
-    site.clear_outputs(outputs);
-    Err(format!("launching {name} failed: {error}"))
+    fidelity.judge(&diffs)
 }
 
-/// Compiles each candidate with a sync of its own and drops those that fail.
-fn one_by_one<S: VariantSite>(
-    site: &S,
-    allowed: &[S::Candidate],
-    indices: &[usize],
-    outputs: &S::Outputs,
-    ceiling: &Ceiling<'_>,
-) -> Precompiled {
-    let mut precompiled = Precompiled {
-        one_by_one: true,
-        ..Precompiled::default()
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn untimed_baseline<C: SiteCandidate>(baseline: C, identity: String) -> SiteRanking {
+    let record = CandidateRecord {
+        name: baseline.name().to_string(),
+        fidelity: baseline.fidelity().class(),
+        baseline: true,
+        median_ns: 0,
+        samples: 0,
     };
 
-    for &index in indices {
-        let reused = ceiling.reused(index);
-        if ceiling.skips(index, reused) {
-            precompiled.skipped.push(index);
-            continue;
-        }
-
-        let candidate = allowed[index];
-        let started = Instant::now();
-        let compiled = compile_one(site, candidate, outputs);
-        let took = started.elapsed();
-        ceiling.observe(took, reused);
-
-        match compiled {
-            Ok(()) => precompiled.kept.push(index),
-            Err(reason) => drop_candidate(&mut precompiled, allowed, index, reason),
-        }
+    SiteRanking {
+        candidates: vec![record],
+        partial: false,
+        progress: CompileProgress::default(),
+        identity,
+        search: None,
     }
-
-    precompiled
 }
 
-/// Logs and records a candidate that did not compile.
-fn drop_candidate<C: SiteCandidate>(
-    precompiled: &mut Precompiled,
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn ranking_from<C: SiteCandidate>(
     allowed: &[C],
-    index: usize,
-    reason: String,
-) {
-    let candidate = allowed[index];
-    tracing::warn!(
-        site = C::SITE,
-        candidate = candidate.name(),
-        %reason,
-        "dropping a candidate that did not compile"
-    );
+    outcome: SearchOutcome,
+    progress: CompileProgress,
+    identity: String,
+) -> SiteRanking {
+    let mut candidates: Vec<CandidateRecord> = outcome
+        .timing
+        .timed
+        .iter()
+        .map(|stats| {
+            let candidate = allowed[stats.index];
+            let candidate_median = stats.samples.median();
 
-    precompiled.dropped.push((index, reason));
-}
+            CandidateRecord {
+                name: candidate.name().to_string(),
+                fidelity: candidate.fidelity().class(),
+                baseline: stats.index == BASELINE_INDEX,
+                median_ns: candidate_median.as_nanos() as u64,
+                samples: stats.samples.count() as u32,
+            }
+        })
+        .collect();
 
-/// Compiles `candidate` with [VariantSite::compile_only] and syncs, returning the reason when either
-/// fails.
-fn compile_only_one<S: VariantSite>(
-    site: &S,
-    candidate: S::Candidate,
-    outputs: &S::Outputs,
-) -> Result<(), String> {
-    let name = candidate.name();
-    let attempt = AssertUnwindSafe(|| site.compile_only(candidate, outputs));
-    let caught = catch_unwind(attempt);
-    if caught.is_err() {
-        return Err(format!("compiling {name} panicked"));
+    candidates.sort_by_key(|record| record.median_ns);
+
+    SiteRanking {
+        candidates,
+        partial: progress.left > 0,
+        progress,
+        identity,
+        search: Some(outcome.search),
     }
-
-    check_outputs(site, name, outputs)?;
-
-    let synced = sync(site.client());
-    synced.map_err(|error| format!("{error:#}"))
-}
-
-/// Launches `candidate` once and syncs, returning the reason when either fails.
-fn compile_one<S: VariantSite>(
-    site: &S,
-    candidate: S::Candidate,
-    outputs: &S::Outputs,
-) -> Result<(), String> {
-    launch_caught(site, candidate, outputs)?;
-    let synced = sync(site.client());
-
-    synced.map_err(|error| format!("{error:#}"))
 }
