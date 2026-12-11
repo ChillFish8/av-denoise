@@ -1,6 +1,7 @@
 mod bilateral;
 mod buckets;
 mod cast;
+mod chain;
 mod copy;
 mod distance;
 mod pixel;

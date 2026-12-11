@@ -304,6 +304,17 @@ pub mod nlmeans_gpu {
         window_shared_words,
     };
     pub use crate::nlmeans::gpu::cast::cast_slot_f16;
+    pub use crate::nlmeans::gpu::chain::{
+        ChainConfidence,
+        ChainInputs,
+        ChainScratch,
+        run_main_chain,
+        run_main_chain_into,
+        run_pilot_chain,
+        run_pilot_chain_into,
+        run_separable_chain,
+        run_separable_chain_into,
+    };
     pub use crate::nlmeans::gpu::distance::{run_distance, run_distance_pair};
     pub use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
     pub use crate::nlmeans::gpu::separable::{
@@ -501,6 +512,7 @@ pub const SAMPLE_RUN_RHO: u32 = crate::noise::SAMPLE_RUN_RHO;
 pub const TAG_RHO: u32 = crate::noise::TAG_RHO;
 pub const DERIVED_WORDS: u32 = crate::noise::DERIVED_WORDS;
 pub const DERIVED_H2_INV_NORM: u32 = crate::noise::DERIVED_H2_INV_NORM;
+pub const DERIVED_PILOT_H2_INV_NORM: u32 = crate::noise::DERIVED_PILOT_H2_INV_NORM;
 pub const GRAIN_AUTOCOV_WORDS: u32 = crate::noise::GRAIN_AUTOCOV_WORDS;
 
 /// A readback in flight, resolving to one buffer per handle read.

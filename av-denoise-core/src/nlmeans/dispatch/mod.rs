@@ -630,7 +630,7 @@ impl NlmDenoiser {
     }
 
     /// Queues the windowed path, which makes one launch per temporal offset.
-    fn run_windowed_kernels(&self, output_slot: usize) -> Result<(), anyhow::Error> {
+    pub(in crate::nlmeans) fn run_windowed_kernels(&self, output_slot: usize) -> Result<(), anyhow::Error> {
         let temporal_radius = self.params.temporal_radius;
         let center_t = temporal_radius;
         let ctx = self.launch_ctx();
@@ -649,7 +649,10 @@ impl NlmDenoiser {
     /// Queues the separable path, which launches per search offset.
     ///
     /// The offsets run in chunks that each fit one device span.
-    fn run_separable_kernels(&mut self, output_slot: usize) -> Result<(), anyhow::Error> {
+    pub(in crate::nlmeans) fn run_separable_kernels(
+        &mut self,
+        output_slot: usize,
+    ) -> Result<(), anyhow::Error> {
         let center_t = self.params.temporal_radius;
         let client = self.client.clone();
 
