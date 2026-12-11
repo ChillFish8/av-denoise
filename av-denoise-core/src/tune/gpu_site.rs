@@ -82,6 +82,10 @@ pub trait GpuVariantSite {
     /// Whether the candidate is legal under `legality` and its shared memory, thread count, cube shape,
     /// plane width and f16 requirement fit `limits`.
     fn fits(&self, candidate: Self::Candidate, limits: &DeviceLimits, legality: &Legality) -> bool {
+        if !self.legal(candidate, limits, legality) {
+            return false;
+        }
+
         let shape = self.shape(candidate);
         let shared_bytes = self.shared_bytes(candidate);
         let min_plane = self.min_plane_size(candidate);
@@ -89,14 +93,13 @@ pub trait GpuVariantSite {
         let is_baseline = candidate == self.baseline();
         let entry = self.entry(candidate);
 
-        let legal = self.legal(candidate, limits, legality);
         let shared_fits = shared_bytes <= limits.max_shared_bytes;
         let units_fit = shape.units() <= limits.max_units_per_cube;
         let dims_fit = shape.x <= max_x && shape.y <= max_y;
         let plane_fits = is_baseline || limits.plane_size_min >= min_plane;
         let f16_fits = !entry.needs_f16 || limits.supports_f16_search();
 
-        legal && shared_fits && units_fit && dims_fit && plane_fits && f16_fits
+        shared_fits && units_fit && dims_fit && plane_fits && f16_fits
     }
 }
 

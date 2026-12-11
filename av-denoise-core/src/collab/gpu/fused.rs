@@ -126,7 +126,7 @@ fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
 }
 
 /// Picks the `collab_fused` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
-fn fused_kernel(
+pub(crate) fn fused_kernel(
     channels: u32,
     spatial_radius: u32,
     search: SearchType,
@@ -173,6 +173,42 @@ fn centre_code(centre: Centre) -> u32 {
 /// Selects the spec values that survived dead-code stripping in `kernel`.
 fn spec_values(kernel: &KernelEntry, values: &[u32]) -> Vec<u32> {
     kernel.spec_ids.iter().map(|id| values[*id as usize]).collect()
+}
+
+/// Builds the surviving specialisation constants for a `collab_fused` dispatch.
+pub(crate) fn fused_spec(
+    kernel: &KernelEntry,
+    shape: &crate::tune::sites::CollabShape,
+    variant: CollabVariant,
+) -> Vec<u32> {
+    let colour_spec = colour_table_spec();
+    let all_spec = [
+        shape.radius,
+        shape.grid_frames,
+        shape.mv_stride,
+        shape.conf_stride,
+        shape.blk_step,
+        shape.blksize,
+        shape.blocks_x,
+        shape.blocks_y,
+        shape.width,
+        shape.height,
+        shape.refs_x,
+        shape.spatial_radius,
+        walk_code(variant.walk),
+        centre_code(variant.centre),
+        u32::from(variant.batched),
+        u32::from(shape.grain_matching),
+        u32::from(shape.pooled),
+        colour_spec[0],
+        colour_spec[1],
+        colour_spec[2],
+        colour_spec[3],
+        colour_spec[4],
+        colour_spec[5],
+    ];
+
+    spec_values(kernel, &all_spec)
 }
 
 /// Checks geometry preconditions before checking buffer lengths.

@@ -1,6 +1,5 @@
 pub mod geometry;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(not(test), expect(dead_code, reason = "only the tests pick collab entries"))]
 pub(crate) mod gpu;
 pub mod kernels;
 

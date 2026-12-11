@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
+use super::device::DeviceLimits;
 use super::key::SiteKey;
+use super::legality::Legality;
 
 /// The candidate to run at each site key, by name.
 ///
@@ -102,5 +104,33 @@ impl PipelineProfile {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|profile| profile.name() == name)
+    }
+
+    /// The pipeline profiles that apply on a device with `limits` and `legality`, the baseline
+    /// first.
+    ///
+    /// [PipelineProfile::F32Search] is omitted when f16 search is unavailable, since the baseline
+    /// already runs f32 search.
+    pub fn gpu_profiles(limits: &DeviceLimits, legality: &Legality) -> Vec<PipelineProfile> {
+        let mut profiles = vec![PipelineProfile::Baseline];
+        let runs_f16 = limits.supports_f16_search() && legality.f16_search;
+        if runs_f16 {
+            profiles.push(PipelineProfile::F32Search);
+        }
+
+        profiles.push(PipelineProfile::SplitSearch);
+
+        profiles
+    }
+
+    /// Whether this profile reads the f16 search ring when `limits` and `legality` allow it.
+    pub fn uses_f16_search(self, limits: &DeviceLimits, legality: &Legality) -> bool {
+        let allows_f16 = limits.supports_f16_search() && legality.f16_search;
+        allows_f16 && !matches!(self, PipelineProfile::F32Search)
+    }
+
+    /// Whether this profile splits collab into separate search and filter dispatches.
+    pub fn uses_split_search(self) -> bool {
+        matches!(self, PipelineProfile::SplitSearch)
     }
 }

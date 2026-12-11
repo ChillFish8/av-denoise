@@ -4,7 +4,9 @@ pub(crate) mod fused;
 pub(crate) mod search;
 
 use super::SEARCH_GROUPS;
+use super::kernels::fused::{TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
 use crate::gpu::GpuError;
+use crate::noise::GRAIN_LAGS;
 
 /// The size bucket a user-sized collab workgroup array takes, by the largest spatial radius it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -297,6 +299,43 @@ fn bucket_index(bucket: RadiusBucket) -> usize {
         RadiusBucket::R9 => 0,
         RadiusBucket::R16 => 1,
     }
+}
+
+/// Static workgroup shared-memory bytes declared by the collab entry for `key`.
+///
+/// Counts the transpose regions, the centre tile at the bucket's maximum radius, and the luma grain
+/// rows at the bucket's maximum radius.
+pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
+    let word_bytes = size_of::<f32>();
+    let search_bytes = match key.search {
+        SearchType::F32 => size_of::<f32>(),
+        SearchType::F16 => size_of::<half::f16>(),
+    };
+
+    let transpose_bytes = match key.kind {
+        CollabKind::Fused | CollabKind::Filter => {
+            (key.groups * TRANSPOSE_REGION_FLOATS) as usize * word_bytes
+        },
+        CollabKind::Search => 0,
+    };
+
+    let radius_max = key.bucket.map_or(0, RadiusBucket::max_radius);
+    let tile_bytes = if key.tiled && key.kind != CollabKind::Filter {
+        let width = tile_width(key.groups, radius_max);
+        let height = tile_height(radius_max);
+        (width * height * key.channels) as usize * search_bytes
+    } else {
+        0
+    };
+
+    let grain_bytes = if !key.tiled && key.channels == 1 && key.kind != CollabKind::Filter {
+        let words = (2 * radius_max + 1) * GRAIN_LAGS;
+        words as usize * word_bytes
+    } else {
+        0
+    };
+
+    transpose_bytes + tile_bytes + grain_bytes
 }
 
 fn missing_entry(key: CollabEntryKey) -> GpuError {

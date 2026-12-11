@@ -78,7 +78,7 @@ pub struct CollabFilterLaunch<'a> {
     pub pooled: bool,
 }
 
-fn filter_kernel(groups: u32, channels: u32) -> Result<&'static KernelEntry, GpuError> {
+pub(crate) fn filter_kernel(groups: u32, channels: u32) -> Result<&'static KernelEntry, GpuError> {
     match (groups, channels) {
         (4, 1) => Ok(&COLLAB_FILTER_G4_C1),
         (4, 2) => Ok(&COLLAB_FILTER_G4_C2),
@@ -94,6 +94,26 @@ fn filter_kernel(groups: u32, channels: u32) -> Result<&'static KernelEntry, Gpu
             })
         },
     }
+}
+
+/// Builds the surviving specialisation constants for a `collab_filter` dispatch.
+pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::CollabShape) -> Vec<u32> {
+    let colour_spec = colour_table_spec();
+    let all_spec = [
+        shape.grid_frames,
+        shape.width,
+        shape.height,
+        shape.refs_x,
+        u32::from(shape.pooled),
+        colour_spec[0],
+        colour_spec[1],
+        colour_spec[2],
+        colour_spec[3],
+        colour_spec[4],
+        colour_spec[5],
+    ];
+
+    kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
 }
 
 impl GpuClient {

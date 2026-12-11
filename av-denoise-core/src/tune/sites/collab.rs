@@ -7,11 +7,28 @@ use cubecl::server::Handle;
 use super::{COLLAB_FUSED, no_cubes};
 use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{BASELINE_GROUPS, fused_cubes_x};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::gpu::fused::{CollabFusedLaunch, fused_kernel, fused_spec};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::gpu::{
+    CollabEntryKey,
+    CollabKind,
+    RadiusBucket,
+    SearchType,
+    collab_entry_name,
+    collab_entry_shared_bytes,
+};
 use crate::collab::kernels::fused::{Centre, CollabVariant, GROUP_LANES, Walk, collab_fused};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::gpu::zero::zero_words as gpu_zero_words;
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::{CompareResult, Fidelity, diff_integers, diff_plane};
 use crate::tune::gpu::{bind, read_f32, read_i32, zero_words, zeroed_words};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::gpu_site::GpuVariantSite;
 use crate::tune::key::{SiteKey, SiteKeyBuilder};
 use crate::tune::site::{LaunchShape, SiteCandidate, VariantSite};
 use crate::tune::{DeviceLimits, Legality};
@@ -652,4 +669,295 @@ pub fn compare_collab_outputs(
     let verdict = fidelity.judge(&[accum_diff, wsum_diff, weight_diff]);
 
     Ok(verdict)
+}
+
+/// The buffers a rust-gpu collab pass reads.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub struct GpuCollabInputs {
+    /// Interleaved f32 frame ring, `width * height * channels` words per slot.
+    pub ring: GpuBuffer,
+    /// Optional f16 copy of `ring` for half-precision search, or `None` for f32 search.
+    pub search_ring: Option<GpuBuffer>,
+    /// Motion vectors, `mv_stride` words per neighbour.
+    pub mv_field: GpuBuffer,
+    /// Block confidences, `conf_stride` words per neighbour.
+    pub confidence: GpuBuffer,
+    /// Ring slot index of each temporal neighbour, `2 * radius` words.
+    pub neighbour_slots: GpuBuffer,
+    /// Derived noise buffer.
+    pub noise: GpuBuffer,
+    /// One log gain table per chroma channel, when chroma colour gains are bound.
+    pub colour_gains: Option<GpuBuffer>,
+    /// Centre frame's block means, when chroma colour gains are bound.
+    pub colour_means: Option<GpuBuffer>,
+    /// Luma noise level of each 8x8 cell, when luma reads a cell map.
+    pub noise_map: Option<GpuBuffer>,
+    /// Eight DCT noise profile values.
+    pub dct_profile: GpuBuffer,
+    /// [PATCH_SIZE](crate::collab::PATCH_SIZE) aggregation window taps.
+    pub kaiser: GpuBuffer,
+    /// Luma grain autocovariance table, or `None` when grain matching is off.
+    pub grain_autocov: Option<GpuBuffer>,
+}
+
+/// The fixed-point accumulator rings and group weights a rust-gpu collab pass writes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub struct GpuCollabOutputs {
+    /// Every region's fixed-point weighted values, `channels` words per pixel.
+    pub accum: GpuBuffer,
+    /// Every region's patch-weight map, one word per pixel.
+    pub wsum: GpuBuffer,
+    /// One inverse-variance group weight per reference patch.
+    pub group_weight: GpuBuffer,
+    /// Elements in `accum`.
+    pub accum_len: usize,
+    /// Elements in `wsum`.
+    pub wsum_len: usize,
+    /// Reference patches, one group weight each.
+    pub refs: usize,
+}
+
+/// One `collab_fused` pass on [GpuClient](crate::gpu::GpuClient).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub struct GpuCollabSite {
+    /// The rust-gpu client the site launches on.
+    pub client: GpuClient,
+    /// Input buffers for the pass.
+    pub inputs: GpuCollabInputs,
+    /// Runtime scalar parameters for the pass.
+    pub values: CollabValues,
+    /// Compile-time geometry and switches for the pass.
+    pub shape: CollabShape,
+    /// Output accumulator and group-weight buffers.
+    pub outputs: GpuCollabOutputs,
+    /// Radius bucket covering `shape.spatial_radius`.
+    bucket: RadiusBucket,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl GpuCollabSite {
+    /// Validates `shape.spatial_radius` against the radius buckets and builds a [GpuCollabSite].
+    pub fn new(
+        client: GpuClient,
+        inputs: GpuCollabInputs,
+        values: CollabValues,
+        shape: CollabShape,
+        outputs: GpuCollabOutputs,
+    ) -> Result<Self, GpuError> {
+        let bucket = RadiusBucket::for_radius(shape.spatial_radius)?;
+
+        Ok(Self {
+            client,
+            inputs,
+            values,
+            shape,
+            outputs,
+            bucket,
+        })
+    }
+
+    fn search_type(&self) -> SearchType {
+        if self.shape.f16_search {
+            SearchType::F16
+        } else {
+            SearchType::F32
+        }
+    }
+
+    fn entry_key(&self, candidate: CollabVariant) -> CollabEntryKey {
+        let tiled = candidate.centre == Centre::Tiled;
+        let bucket = if tiled || self.shape.channels == 1 {
+            Some(self.bucket)
+        } else {
+            None
+        };
+
+        CollabEntryKey {
+            kind: CollabKind::Fused,
+            groups: candidate.groups,
+            channels: self.shape.channels,
+            search: self.search_type(),
+            tiled,
+            bucket,
+        }
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl GpuVariantSite for GpuCollabSite {
+    type Candidate = CollabVariant;
+    type Outputs = GpuCollabOutputs;
+
+    const PRESCREEN: bool = true;
+
+    fn client(&self) -> &GpuClient {
+        &self.client
+    }
+
+    fn key(&self) -> SiteKey {
+        let shape = &self.shape;
+        let builder = collab_key_builder(COLLAB_FUSED, shape)
+            .param("pooled", u8::from(shape.pooled))
+            .param("f16", u8::from(shape.f16_search))
+            .param("grain", u8::from(shape.grain_matching));
+
+        builder.build()
+    }
+
+    fn shape(&self, candidate: CollabVariant) -> LaunchShape {
+        let lanes = candidate.lanes();
+        LaunchShape { x: lanes, y: 1 }
+    }
+
+    fn shared_bytes(&self, candidate: CollabVariant) -> usize {
+        let key = self.entry_key(candidate);
+        collab_entry_shared_bytes(key)
+    }
+
+    fn min_plane_size(&self, _candidate: CollabVariant) -> u32 {
+        GROUP_LANES
+    }
+
+    fn entry(&self, candidate: CollabVariant) -> &'static KernelEntry {
+        let search = self.search_type();
+        let found = fused_kernel(self.shape.channels, self.shape.spatial_radius, search, candidate);
+        found.expect("legal collab_fused candidate has an emitted entry")
+    }
+
+    fn spec(&self, candidate: CollabVariant) -> Vec<u32> {
+        let entry = self.entry(candidate);
+        fused_spec(entry, &self.shape, candidate)
+    }
+
+    fn launch(&self, candidate: CollabVariant, outputs: &GpuCollabOutputs) -> Result<(), GpuError> {
+        let inputs = &self.inputs;
+        let values = &self.values;
+        let shape = &self.shape;
+        let launch = CollabFusedLaunch {
+            ring: &inputs.ring,
+            search_ring: inputs.search_ring.as_ref(),
+            mv_field: &inputs.mv_field,
+            confidence: &inputs.confidence,
+            neighbour_slots: &inputs.neighbour_slots,
+            noise: &inputs.noise,
+            colour_gains: inputs.colour_gains.as_ref(),
+            colour_means: inputs.colour_means.as_ref(),
+            noise_map: inputs.noise_map.as_ref(),
+            dct_profile: &inputs.dct_profile,
+            kaiser: &inputs.kaiser,
+            grain_autocov: inputs.grain_autocov.as_ref(),
+            accum: &outputs.accum,
+            wsum: &outputs.wsum,
+            group_weight: &outputs.group_weight,
+            centre_slot: values.centre_slot,
+            c_min: values.c_min,
+            lambda_ht: values.lambda_ht,
+            accum_scale: values.accum_scale,
+            colour_scale: values.colour_scale,
+            colour_on: values.colour_on,
+            pool_ratio: values.pool_ratio,
+            radius: shape.radius,
+            grid_frames: shape.grid_frames,
+            mv_stride: shape.mv_stride,
+            conf_stride: shape.conf_stride,
+            blk_step: shape.blk_step,
+            blksize: shape.blksize,
+            blocks_x: shape.blocks_x,
+            blocks_y: shape.blocks_y,
+            width: shape.width,
+            height: shape.height,
+            channels: shape.channels,
+            spatial_radius: shape.spatial_radius,
+            pooled: shape.pooled,
+        };
+
+        self.client.run_collab_fused(&launch, candidate)
+    }
+
+    fn real_outputs(&self) -> GpuCollabOutputs {
+        self.outputs.clone()
+    }
+
+    fn scratch_outputs(&self) -> Result<GpuCollabOutputs, GpuError> {
+        scratch_gpu_collab_outputs(&self.client, &self.outputs)
+    }
+
+    fn clear_outputs(&self, outputs: &GpuCollabOutputs) -> Result<(), GpuError> {
+        clear_gpu_collab_outputs(&self.client, outputs)
+    }
+
+    fn read_planes(&self, outputs: &GpuCollabOutputs) -> Result<Vec<Vec<f32>>, GpuError> {
+        read_gpu_collab_planes(&self.client, outputs)
+    }
+
+    fn baseline(&self) -> CollabVariant {
+        CollabVariant::baseline_for(self.shape.uniform_walk_only)
+    }
+
+    fn legal(&self, candidate: CollabVariant, limits: &DeviceLimits, legality: &Legality) -> bool {
+        let uniform_only = self.shape.uniform_walk_only || legality.uniform_walk_only;
+        if !candidate.runs_where(uniform_only) {
+            return false;
+        }
+
+        let f16_allowed = !self.shape.f16_search || (limits.supports_f16_search() && legality.f16_search);
+        if !f16_allowed {
+            return false;
+        }
+
+        let key = self.entry_key(candidate);
+        collab_entry_name(key).is_ok()
+    }
+}
+
+/// Allocates zeroed collab accumulator and weight buffers shaped like `outputs`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn scratch_gpu_collab_outputs(
+    client: &GpuClient,
+    outputs: &GpuCollabOutputs,
+) -> Result<GpuCollabOutputs, GpuError> {
+    let accum = client.alloc(outputs.accum_len as u64 * WORD_BYTES)?;
+    let wsum = client.alloc(outputs.wsum_len as u64 * WORD_BYTES)?;
+    let group_weight = client.alloc(outputs.refs as u64 * WORD_BYTES)?;
+    let scratch = GpuCollabOutputs {
+        accum,
+        wsum,
+        group_weight,
+        ..outputs.clone()
+    };
+
+    clear_gpu_collab_outputs(client, &scratch)?;
+    Ok(scratch)
+}
+
+/// Zeroes every word of `outputs` on the GPU.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn clear_gpu_collab_outputs(
+    client: &GpuClient,
+    outputs: &GpuCollabOutputs,
+) -> Result<(), GpuError> {
+    let accum = outputs.accum.whole();
+    let wsum = outputs.wsum.whole();
+    let group_weight = outputs.group_weight.whole();
+    gpu_zero_words(client, accum)?;
+    gpu_zero_words(client, wsum)?;
+    gpu_zero_words(client, group_weight)?;
+
+    Ok(())
+}
+
+/// Reads `outputs` back as raw 32-bit word planes for exact bit comparison.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn read_gpu_collab_planes(
+    client: &GpuClient,
+    outputs: &GpuCollabOutputs,
+) -> Result<Vec<Vec<f32>>, GpuError> {
+    let accum: Vec<f32> = client.read(&outputs.accum)?;
+    let wsum: Vec<f32> = client.read(&outputs.wsum)?;
+    let group_weight: Vec<f32> = client.read(&outputs.group_weight)?;
+
+    Ok(vec![accum, wsum, group_weight])
 }

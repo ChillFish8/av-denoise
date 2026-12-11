@@ -19,6 +19,8 @@ pub use self::collab::{
     CollabValues,
     compare_collab_outputs,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::collab::{GpuCollabInputs, GpuCollabOutputs, GpuCollabSite};
 pub use self::collab_split::{
     COLLAB_FILTER,
     COLLAB_SEARCH,
@@ -30,6 +32,8 @@ pub use self::collab_split::{
     SearchOutputs,
     SearchVariant,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::collab_split::{GpuCollabFilterSite, GpuCollabSearchSite, GpuSearchOutputs};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::gpu_accumulate::GpuAccumulateSite;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
