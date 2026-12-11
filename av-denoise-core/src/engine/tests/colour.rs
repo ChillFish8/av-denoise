@@ -4,8 +4,13 @@ use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dOptions;
-use crate::noise::colour::{COLOUR_CELL_COUNT, COLOUR_CELL_WORDS, COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS};
-use crate::noise::gpu::colour::GpuColourCells;
+use crate::noise::colour::{
+    COLOUR_CELL_COUNT,
+    COLOUR_CELL_WORDS,
+    COLOUR_CELLS,
+    COLOUR_CELLS_PER_BRIGHTNESS,
+    ColourCells,
+};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -164,14 +169,14 @@ fn push_from(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) 
 }
 
 /// Both passes' colour cells.
-fn both_cells(engine: &GpuPlanarEngine) -> [&GpuColourCells; 2] {
+fn both_cells(engine: &GpuPlanarEngine) -> [&ColourCells; 2] {
     engine
         .colour_cells_for_test()
         .map(|cells| cells.expect("both passes pool colour cells"))
 }
 
 /// The blocks stream frame `frame` pooled into the colour cells of every plane of `cells`.
-fn frame_blocks(client: &GpuClient, cells: &GpuColourCells, frame: u32) -> i32 {
+fn frame_blocks(client: &GpuClient, cells: &ColourCells, frame: u32) -> i32 {
     let words = cells.words();
     let slot = cells.slot(frame) as usize;
     let ring: Vec<i32> = client.read(cells.frames()).expect("the ring reads back");
@@ -197,7 +202,7 @@ fn both_gains(client: &GpuClient, engine: &GpuPlanarEngine) -> [Vec<f32>; 2] {
     [luma_gains, chroma_gains]
 }
 
-fn window(client: &GpuClient, cells: &GpuColourCells) -> Vec<f32> {
+fn window(client: &GpuClient, cells: &ColourCells) -> Vec<f32> {
     client.read(cells.window()).expect("the window reads back")
 }
 

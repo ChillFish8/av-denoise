@@ -10,12 +10,12 @@ use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::gpu::colour_blocks::{GpuColourGainInputs, GpuColourSource};
-use crate::noise::gpu::colour_fit::GpuColourFit;
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
+use crate::noise::colour_fit::ColourFit;
+use crate::noise::history::ReadingHistory;
+use crate::noise::scene::state::SceneReading;
 #[cfg(test)]
-use crate::noise::gpu::state::GpuNoiseState;
-use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::state::NoiseState;
 use crate::noise::{
     DerivedCoefficients,
     DerivedValues,
@@ -139,7 +139,7 @@ impl GpuNlmDenoiser {
 
     /// The noise state, `None` unless it measures the noise.
     #[cfg(test)]
-    pub(crate) fn measured_noise(&self) -> Option<&GpuNoiseState> {
+    pub(crate) fn measured_noise(&self) -> Option<&NoiseState> {
         let measured = self.noise.is_measured();
         measured.then_some(&self.noise)
     }
@@ -257,16 +257,13 @@ impl GpuNlmDenoiser {
     }
 
     /// Pools the look-ahead's grain into colour cells with the block means `source` holds.
-    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), GpuError> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
         self.noise.measure_colour(source)
     }
 
     /// The colour gain tables and stream frame `frame`'s block means, `None` for a front that
     /// pools no colour cells.
-    pub(crate) fn colour_gain_inputs(
-        &self,
-        frame: u32,
-    ) -> Result<Option<GpuColourGainInputs>, anyhow::Error> {
+    pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
         self.noise.colour_gain_inputs(frame)
     }
 
@@ -278,7 +275,7 @@ impl GpuNlmDenoiser {
     }
 
     /// Hands the scene reading the block means `source` holds.
-    pub(crate) fn read_scene_colour(&mut self, source: GpuColourSource) {
+    pub(crate) fn read_scene_colour(&mut self, source: ColourSource) {
         if let Some(scene) = self.scene.as_mut() {
             scene.read_colour(source);
         }
@@ -292,26 +289,26 @@ impl GpuNlmDenoiser {
     }
 
     /// The scene reading, `None` unless the front reads the luma sigma from the scene.
-    pub(crate) fn scene(&self) -> Option<&GpuSceneReading> {
+    pub(crate) fn scene(&self) -> Option<&SceneReading> {
         self.scene.as_ref()
     }
 
-    pub(crate) fn scene_mut(&mut self) -> Option<&mut GpuSceneReading> {
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.scene.as_mut()
     }
 
     /// The readings of the latest stream frames, `None` unless the front measures the noise.
-    pub(crate) fn reading_history(&self) -> Option<&GpuReadingHistory> {
+    pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
         self.noise.reading_history()
     }
 
     /// The grain model the last window fitted, `None` for a front that pools no colour cells.
-    pub(crate) fn colour_fit(&self) -> Option<&GpuColourFit> {
+    pub(crate) fn colour_fit(&self) -> Option<&ColourFit> {
         self.noise.colour_fit()
     }
 
     #[cfg(test)]
-    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::colour::ColourCells> {
         self.noise.colour_cells()
     }
 

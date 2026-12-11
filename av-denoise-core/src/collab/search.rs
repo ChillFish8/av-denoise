@@ -14,8 +14,7 @@ use crate::gpu::{
     check_channels,
     shader_index,
 };
-use crate::noise::GRAIN_AUTOCOV_WORDS;
-use crate::noise::gpu::check_bytes;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, check_bytes};
 use crate::tune::sites::SearchVariant;
 
 /// Bytes per f16 element in the half-precision search ring.

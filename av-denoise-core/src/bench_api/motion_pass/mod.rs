@@ -32,7 +32,7 @@ use crate::nlmeans::denoiser::{lookahead_depth_for, pass_window, ring_depth};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::gpu::denoiser::pass::GpuPassCameras;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::state::resolve_gpu_cube_threads;
+use crate::noise::state::resolve_cube_threads;
 
 /// The words of one lag's pair stats.
 pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
@@ -194,7 +194,7 @@ pub fn pass_fields(
     let mut producer = PairModelProducer::new(client, width, height, SampleFormat::F32, model_depth)?;
 
     let params = PassParams::default();
-    let cube_threads = resolve_gpu_cube_threads(client);
+    let cube_threads = resolve_cube_threads(client);
     let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params, cube_threads)?;
     let cameras = GpuPassCameras::new(client, reach)?;
 

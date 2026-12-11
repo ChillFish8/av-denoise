@@ -3,12 +3,12 @@ use crate::bench_api::HostIo;
 use crate::gpu::WORD_BYTES;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::spatial::run_noise_estimate;
-use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+use crate::noise::spatial::run_noise_estimate;
+use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
+    FrameGeometry,
     IMMERKAER_LANES,
     TEMPORAL_NOISE_BLOCK,
     aggregate_temporal_noise_stats,

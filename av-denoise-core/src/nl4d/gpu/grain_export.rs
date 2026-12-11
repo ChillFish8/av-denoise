@@ -37,7 +37,7 @@ use crate::nl4d::grain::consts::{
 };
 use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
-use crate::noise::gpu::colour_blocks::GpuColourSource;
+use crate::noise::colour_blocks::ColourSource;
 
 /// Counts in one plane's histograms of one frame, source grain and then one-frame grain.
 const FRAME_HIST_LEN: usize = 2 * HIST_LEN;
@@ -192,7 +192,7 @@ struct GpuTableMeasure {
     edges: GpuBuffer,
     partials: GpuBuffer,
     /// Colour block means chroma cells bin by, present once the colour model measures them.
-    luma_means: Option<GpuColourSource>,
+    luma_means: Option<ColourSource>,
     /// How many measured frames had a saved entry to their next frame.
     #[cfg(test)]
     measured_with_entry: u32,
@@ -477,7 +477,7 @@ impl GpuGrainExport {
     }
 
     /// Bins each chroma frame's one-frame cells by the luma of its colour blocks in `source`.
-    pub(crate) fn keep_luma_means(&mut self, source: GpuColourSource) {
+    pub(crate) fn keep_luma_means(&mut self, source: ColourSource) {
         self.table.luma_means = Some(source);
     }
 

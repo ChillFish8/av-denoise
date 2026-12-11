@@ -15,9 +15,9 @@ use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for, reads_scene};
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::gpu::colour_blocks::GpuColourSource;
+use crate::noise::colour_blocks::ColourSource;
 #[cfg(test)]
-use crate::noise::gpu::colour_fit::GpuColourFit;
+use crate::noise::colour_fit::ColourFit;
 use crate::tune::{GpuEngineKernels, GpuKernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
@@ -384,7 +384,7 @@ impl GpuNl4d {
         self.inner.guides_only()
     }
 
-    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), Error> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
         let scene_source = source.clone();
         self.inner.front.read_scene_colour(scene_source);
 
@@ -407,12 +407,12 @@ impl GpuNl4d {
     }
 
     #[cfg(test)]
-    pub(crate) fn colour_fit_for_test(&self) -> Option<&GpuColourFit> {
+    pub(crate) fn colour_fit_for_test(&self) -> Option<&ColourFit> {
         self.inner.front.colour_fit()
     }
 
     #[cfg(test)]
-    pub(crate) fn colour_cells_for_test(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+    pub(crate) fn colour_cells_for_test(&self) -> Option<&crate::noise::colour::ColourCells> {
         self.inner.front.colour_cells()
     }
 

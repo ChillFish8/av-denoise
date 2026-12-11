@@ -9,9 +9,9 @@ use crate::gpu::GpuBuffer;
 use crate::nl4d::gpu::grain_export::GpuLastFields;
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::gpu::denoiser::GpuRingView;
-use crate::noise::gpu::colour_blocks::GpuColourGainInputs;
-use crate::noise::gpu::grain_autocov::launch_grain_autocov;
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::colour_blocks::ColourGainInputs;
+use crate::noise::grain_autocov::launch_grain_autocov;
+use crate::noise::history::ReadingHistory;
 use crate::tune::sites::{
     CollabShape,
     CollabValues,
@@ -30,7 +30,7 @@ struct GpuFusedPass {
     neighbour_slots: GpuBuffer,
     noise_map: GpuBuffer,
     /// Colour gain tables and centre frame block means when thresholds scale by them.
-    colour: Option<GpuColourGainInputs>,
+    colour: Option<ColourGainInputs>,
     channels: u32,
     accum_ring_len: usize,
     wsum_ring_len: usize,
@@ -39,7 +39,7 @@ struct GpuFusedPass {
 }
 
 /// Whether a pass over `channels` channels corrects its centre distances for grain.
-fn grain_matching(channels: u32, history: Option<&GpuReadingHistory>) -> bool {
+fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
     channels == 1 && history.is_some()
 }
 

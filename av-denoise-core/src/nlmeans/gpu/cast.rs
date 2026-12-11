@@ -1,7 +1,7 @@
 use crate::engine::MAX_GRID_1D;
 use crate::gpu::shader_index::NLM_CAST_F16;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
-use crate::noise::gpu::check_bytes;
+use crate::noise::check_bytes;
 
 /// Threads in one [NLM_CAST_F16] workgroup.
 const CAST_THREADS: u32 = 256;

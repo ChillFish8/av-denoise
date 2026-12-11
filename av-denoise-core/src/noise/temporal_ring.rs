@@ -1,10 +1,9 @@
-use super::{FrameGeometry, WORD_BYTES};
+use super::temporal::{temporal_stats_slot_len, temporal_stats_slot_stride_bytes};
+use super::{FrameGeometry, NOISE_BLOCK_1D, WORD_BYTES};
 use crate::engine::MAX_GRID_1D;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::{NLM_TEMPORAL_STATS_ZERO, NLM_TEMPORAL_STATS_ZERO_ON_CUT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
-use crate::noise::NOISE_BLOCK_1D;
-use crate::noise::temporal::{temporal_stats_slot_len, temporal_stats_slot_stride_bytes};
 
 const _: () = assert!(
     NLM_TEMPORAL_STATS_ZERO.workgroup[0] == NOISE_BLOCK_1D,

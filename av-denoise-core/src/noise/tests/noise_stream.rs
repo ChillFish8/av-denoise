@@ -4,36 +4,40 @@ use super::device_align;
 use crate::engine::Geometry;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient};
-use crate::noise::colour::{ColourGrid, eight_bit_scale};
+use crate::noise::colour::{CellFrame, ColourCells, ColourGrid, eight_bit_scale};
+use crate::noise::colour_blocks::ColourBlocks;
+use crate::noise::colour_fit::ColourFit;
 use crate::noise::derived::DerivedValues;
-use crate::noise::fold::NoiseSettings;
-use crate::noise::gpu::colour::{GpuCellFrame, GpuColourBlocks, GpuColourCells};
-use crate::noise::gpu::colour_fit::GpuColourFit;
-use crate::noise::gpu::fold::{GpuNoiseFold, fold_history};
-use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
-use crate::noise::gpu::select::GpuSelectBatch;
-use crate::noise::gpu::slot::{
-    GpuReadingScratch,
-    ReadingViews,
-    partials_words,
-    queue_reading,
-    records_words,
+use crate::noise::fold::{NoiseFold, NoiseSettings, fold_history};
+use crate::noise::history::{
+    NOISE_WINDOW_LEN,
+    ReadingHistory,
+    WindowBounds,
+    history_capacity,
+    record_reading,
 };
-use crate::noise::gpu::spatial::run_noise_estimate;
-use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
-use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
-use crate::noise::gpu::temporal_ring::zero_temporal_stats_slot;
-use crate::noise::gpu::{FrameGeometry, WORD_BYTES};
-use crate::noise::history::{NOISE_WINDOW_LEN, WindowBounds, history_capacity};
 use crate::noise::reading::{READING_WORDS, ReadingRecord};
+use crate::noise::select::SelectBatch;
+use crate::noise::slot::{ReadingScratch, ReadingViews, partials_words, queue_reading, records_words};
 use crate::noise::snapshot::NoiseSnapshot;
-use crate::noise::spatial::{RESULTS_PER_SLOT, noise_partials_slot_stride_bytes, partials_len};
+use crate::noise::spatial::{
+    RESULTS_PER_SLOT,
+    noise_partials_slot_stride_bytes,
+    partials_len,
+    run_noise_estimate,
+};
+use crate::noise::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
 use crate::noise::temporal::{
+    MotionFieldShape,
+    StatsSlots,
+    run_temporal_noise_stats,
     temporal_stats_buf_bytes,
     temporal_stats_slot_len,
     temporal_stats_slot_stride_bytes,
 };
+use crate::noise::temporal_ring::zero_temporal_stats_slot;
 use crate::noise::tests::frames::Plane;
+use crate::noise::{FrameGeometry, WORD_BYTES};
 
 /// The workgroup size the finishes of a test stream run on.
 pub(super) const STREAM_THREADS: u32 = 1024;
@@ -43,19 +47,19 @@ struct GpuSpectrum {
     /// The energies of every whole 8x8 cell.
     cells: GpuBuffer,
     /// Each whole cell's AC energy.
-    batch: GpuSelectBatch,
+    batch: SelectBatch,
 }
 
 /// The block means one stream pools colour cells from, and the cells and fit it pools into.
-struct GpuColourMeasure {
+struct ColourMeasure {
     /// The block means of the newest frames.
-    blocks: GpuColourBlocks,
+    blocks: ColourBlocks,
     /// The grid of block means the stream's plane reads.
     grid: ColourGrid,
     /// The grain of every frame per colour cell, and the sums of the last window.
-    cells: GpuColourCells,
+    cells: ColourCells,
     /// The grain model fitted from the last window.
-    fit: GpuColourFit,
+    fit: ColourFit,
     /// The factor from a normalised residual to the 8-bit scale.
     grain_scale: f32,
 }
@@ -65,7 +69,7 @@ struct GpuColourMeasure {
 ///
 /// It always keeps temporal stats. Each step queues its launches in the order the noise state
 /// queues them.
-pub(super) struct GpuNoiseStream {
+pub(super) struct NoiseStream {
     client: GpuClient,
     /// The plane every frame covers.
     plane: Plane,
@@ -88,20 +92,20 @@ pub(super) struct GpuNoiseStream {
     /// One reading per slot.
     readings: GpuBuffer,
     /// The batches and block scratch each reading is built in.
-    scratch: GpuReadingScratch,
+    scratch: ReadingScratch,
     /// The band rms scratch, on a luma stream with the frame spectrum on.
     spectrum: Option<GpuSpectrum>,
     /// The readings of the latest stream frames.
-    history: GpuReadingHistory,
+    history: ReadingHistory,
     /// The fold settings, the stream state, the derived values and the offset tables.
-    fold: GpuNoiseFold,
+    fold: NoiseFold,
     /// The colour cells each reading pools into, once the stream measures colour.
-    colour: Option<GpuColourMeasure>,
+    colour: Option<ColourMeasure>,
     /// The stream frames recorded since the last reset.
     recorded: u32,
 }
 
-impl GpuNoiseStream {
+impl NoiseStream {
     /// A stream over a ring of `frames` frames of `plane`, whose derived values start at their
     /// defaults.
     pub(super) fn new(
@@ -123,7 +127,7 @@ impl GpuNoiseStream {
         let stats_bytes = temporal_stats_buf_bytes(width, height, channels, frames, align) as u64;
         let reading_zeroes = vec![0.0_f32; (frames * READING_WORDS) as usize];
 
-        let scratch = GpuReadingScratch::new(client, geometry, channels, true)?;
+        let scratch = ReadingScratch::new(client, geometry, channels, true)?;
         let spectrum = if channels == 1 && settings.reading.frame_spectrum {
             let cells_bytes = spectrum_cells_bytes(geometry);
             let spectrum = GpuSpectrum {
@@ -136,11 +140,11 @@ impl GpuNoiseStream {
         };
 
         let ring_radius = frames / 2;
-        let history = GpuReadingHistory::new(client, ring_radius)?;
+        let history = ReadingHistory::new(client, ring_radius)?;
         let initial = DerivedValues::default();
-        let fold = GpuNoiseFold::new(client, width, height, channels, settings.fold, initial)?;
+        let fold = NoiseFold::new(client, width, height, channels, settings.fold, initial)?;
 
-        let stream = GpuNoiseStream {
+        let stream = NoiseStream {
             client: client.clone(),
             plane,
             frames,
@@ -176,7 +180,7 @@ impl GpuNoiseStream {
         geometry: Geometry,
         grid: ColourGrid,
     ) -> Result<(), anyhow::Error> {
-        let blocks = GpuColourBlocks::new(&self.client, geometry, 0)?;
+        let blocks = ColourBlocks::new(&self.client, geometry, 0)?;
         let Some(blocks) = blocks else {
             return Ok(());
         };
@@ -187,11 +191,11 @@ impl GpuNoiseStream {
         let format = geometry.input;
         let grain_scale = format.max_value() * eight_bit_scale(format);
 
-        let measure = GpuColourMeasure {
+        let measure = ColourMeasure {
             blocks,
             grid,
-            cells: GpuColourCells::new(&self.client, channels, luma, capacity)?,
-            fit: GpuColourFit::new(&self.client, channels, luma)?,
+            cells: ColourCells::new(&self.client, channels, luma, capacity)?,
+            fit: ColourFit::new(&self.client, channels, luma)?,
             grain_scale,
         };
         self.colour = Some(measure);
@@ -217,7 +221,7 @@ impl GpuNoiseStream {
             return Ok(());
         };
 
-        colour.blocks.queue(&self.client, planes, frame)?;
+        colour.blocks.queue(planes, frame)?;
         Ok(())
     }
 
@@ -330,9 +334,9 @@ impl GpuNoiseStream {
             anyhow::bail!("the block colour of stream frame {frame} is not held");
         };
 
-        let input = GpuCellFrame {
+        let input = CellFrame {
             records: self.records_view(slot),
-            means,
+            means: &means,
             width: self.plane.width,
             height: self.plane.height,
             grain_scale: colour.grain_scale,

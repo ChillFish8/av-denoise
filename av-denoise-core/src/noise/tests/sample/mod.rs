@@ -8,8 +8,8 @@ use super::records::{BlockSpec, frame_records, hashed_unit, static_block, ulp_ga
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::select::{RankRule, SelectQuery};
+use crate::noise::settings::BLOCK_ACCEPTED;
 use crate::noise::spatial::sigma_block_p25_from_partials;
-use crate::noise::state::BLOCK_ACCEPTED;
 use crate::noise::temporal::{
     STATIC_GATE,
     TemporalNoiseSample,

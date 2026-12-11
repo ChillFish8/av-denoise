@@ -1,615 +1,593 @@
-use std::f32::consts::{LN_2, PI, TAU};
+use std::cell::Cell;
 
-use super::records::{BlockSpec, frame_records, hashed_unit};
+use super::colour_checks::{
+    CellPool,
+    CellShape,
+    ColourBlock,
+    check_blocks_at_the_gate_and_level_edges,
+    check_blocks_bin_into_the_expected_cells,
+    check_each_chroma_channel_gates_on_its_own_residual,
+    check_extreme_chroma_values_index_inside_the_table,
+    check_heavy_colour_grain_is_kept_and_motion_residual_dropped,
+    check_high_bit_depth_maps_to_the_same_cells,
+    check_letterbox_bars_join_no_cell,
+    colour_planes,
+    frame_inputs,
+    noisy_ring_samples,
+    pack,
+};
+use super::noise_stream::{NoiseStream, STREAM_THREADS};
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::noise::colour::{
-    COLOUR_BRIGHTNESS_BINS,
-    COLOUR_CELL_CB_SUM,
     COLOUR_CELL_COUNT,
-    COLOUR_CELL_CR_SUM,
-    COLOUR_CELL_HISTOGRAM,
-    COLOUR_CELL_LOG_SUM,
-    COLOUR_CELL_LUMA_SUM,
     COLOUR_CELL_WORDS,
     COLOUR_CELLS,
-    COLOUR_CELLS_PER_BRIGHTNESS,
-    COLOUR_HISTOGRAM_LOG_MIN,
-    COLOUR_HISTOGRAM_LOG_STEP,
-    COLOUR_HUE_BINS,
     COLOUR_LEVEL_FIELDS,
-    COLOUR_MEAN_FIELDS,
-    COLOUR_SATURATION_EDGES,
+    CellFrame,
+    ColourCells,
+    ColourGrid,
+    queue_colour_levels,
 };
+use crate::noise::colour_blocks::ColourBlocks;
+use crate::noise::fold::NoiseSettings;
+use crate::noise::history::{WindowBounds, history_capacity};
 use crate::noise::temporal::temporal_stats_blocks;
+use crate::noise::tests::frames::Plane;
+use crate::noise::tests::records::hashed_unit;
+use crate::testing::test_gpu_client;
 
 /// The factor from a normalised 8-bit residual to codes.
 const EIGHT_BIT: f32 = 255.0;
-/// A ceiling past every histogram bin, which keeps every block.
-const NO_CEILING: f32 = f32::MAX;
 
-/// One block's mean colour on the 8-bit scale, chroma centred on 0, and its grain in codes.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ColourBlock {
-    /// The block's mean luma.
-    pub(crate) luma: f32,
-    /// The block's mean Cb.
-    pub(crate) cb: f32,
-    /// The block's mean Cr.
-    pub(crate) cr: f32,
-    /// The block's grain in codes.
-    pub(crate) grain: f32,
-    /// The block's mean residual in codes.
-    pub(crate) mean: f32,
-    /// Channel 1's mean residual in codes, when it differs from channel 0's.
-    pub(crate) second_mean: Option<f32>,
-}
+/// The temporal radius every cell ring here is sized for.
+const RING_RADIUS: u32 = 1;
 
-impl ColourBlock {
-    pub(crate) fn new(luma: f32, cb: f32, cr: f32, grain: f32) -> Self {
-        Self {
-            luma,
-            cb,
-            cr,
-            grain,
-            mean: 0.0,
-            second_mean: None,
-        }
-    }
-
-    /// A block at the centre of hue sector `sector`, `saturation` codes from neutral.
-    pub(crate) fn coloured(luma: f32, saturation: f32, sector: u32, grain: f32) -> Self {
-        let sector_width = TAU / COLOUR_HUE_BINS as f32;
-        let angle = -PI + (sector as f32 + 0.5) * sector_width;
-        let cb = saturation * angle.cos();
-        let cr = saturation * angle.sin();
-
-        Self::new(luma, cb, cr, grain)
-    }
-}
-
-/// The colour cell a block of mean `luma`, `cb` and `cr` belongs to.
-pub(crate) fn reference_cell(luma: f32, cb: f32, cr: f32) -> usize {
-    let per_brightness = COLOUR_CELLS_PER_BRIGHTNESS as usize;
-    let last_brightness = (COLOUR_BRIGHTNESS_BINS - 1) as f32;
-    let brightness = (luma / 16.0).floor().clamp(0.0, last_brightness) as usize;
-    let saturation = cb.hypot(cr);
-    let level = COLOUR_SATURATION_EDGES
-        .iter()
-        .filter(|&&edge| saturation >= edge)
-        .count();
-    if level == 0 {
-        return brightness * per_brightness;
-    }
-
-    let hues = COLOUR_HUE_BINS as usize;
-    let turn = (cr.atan2(cb) + PI) / TAU;
-    let sector = ((turn * hues as f32).floor().max(0.0) as usize) % hues;
-
-    brightness * per_brightness + 1 + (level - 1) * hues + sector
-}
-
-fn histogram_bin(log_grain: f32) -> usize {
-    let position = ((log_grain - COLOUR_HISTOGRAM_LOG_MIN) / COLOUR_HISTOGRAM_LOG_STEP).floor();
-    position.max(0.0) as usize
-}
-
-/// One slot's records and block means for `blocks` of a `width` by `height` plane.
-pub(crate) fn frame_inputs(
-    width: u32,
-    height: u32,
-    channels: u32,
-    blocks: &[ColourBlock],
-) -> (Vec<f32>, Vec<f32>) {
-    let specs: Vec<BlockSpec> = blocks
-        .iter()
-        .map(|block| {
-            let mean = block.mean / EIGHT_BIT;
-            let sigma = block.grain / EIGHT_BIT;
-            let mut spec = BlockSpec::uniform(mean, sigma, 0.0);
-            if let Some(second_mean) = block.second_mean {
-                spec.mean[1] = second_mean / EIGHT_BIT;
-            }
-
-            spec
-        })
-        .collect();
-    let records = frame_records(width, height, channels, &specs);
-    let means = blocks
-        .iter()
-        .flat_map(|block| [block.luma, block.cb, block.cr])
-        .collect();
-
-    (records, means)
-}
-
-/// The plane and pass a [CellPool] pools.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CellShape {
-    /// The width of the plane.
-    pub(crate) width: u32,
-    /// The height of the plane.
-    pub(crate) height: u32,
-    /// The channels of the pass.
-    pub(crate) channels: u32,
-    /// Whether the pass is the luma pass.
-    pub(crate) luma: bool,
-}
-
-impl CellShape {
-    pub(crate) fn new(width: u32, height: u32, channels: u32, luma: bool) -> Self {
-        Self {
-            width,
-            height,
-            channels,
-            luma,
-        }
-    }
-}
-
-/// Fresh colour cells on one backend, which pool frames as stream frames 0 onwards.
-pub(crate) trait CellPool {
-    /// Pools `blocks` as the next stream frame.
-    fn pool(&self, blocks: &[ColourBlock]);
-
-    /// Sums the window around stream frame 0, which holds every pooled frame, and reads it back.
-    fn scene(&self) -> Vec<f32>;
-
-    /// Every colour cell's kept count and level in the last summed window, judged against
-    /// `ceilings`.
-    fn levels(&self, ceilings: &[f32], mean_level: bool) -> Vec<f32>;
-}
-
-/// Builds fresh cells of a shape on one backend.
-pub(crate) type CellRunner = fn(CellShape) -> Box<dyn CellPool>;
-
-/// Reads both grids' block means of a frame of 8-bit `codes` uploaded in the geometry's format,
-/// on one backend.
-pub(crate) type MeansRunner = fn(Geometry, &[Vec<u32>; 3]) -> [Vec<f32>; 2];
-
-pub(crate) fn record(scene: &[f32], record: usize) -> &[f32] {
-    let words = COLOUR_CELL_WORDS as usize;
-    &scene[record * words..(record + 1) * words]
-}
-
-pub(crate) fn total_count(scene: &[f32], records: std::ops::Range<usize>) -> f32 {
-    records
-        .map(|index| record(scene, index)[COLOUR_CELL_COUNT as usize])
-        .sum()
-}
-
-fn assert_close(actual: f32, expected: f32, tolerance: f32, what: &str) {
-    let gap = (actual - expected).abs();
-    assert!(gap <= tolerance, "{what}: {actual} against {expected}");
-}
-
-pub(crate) fn check_blocks_bin_into_the_expected_cells(run: CellRunner) {
-    let width = 64;
-    let height = 48;
-    let blocks = [
-        ColourBlock::new(100.0, 0.0, 0.0, 2.0),
-        ColourBlock::coloured(100.0, 9.0, 0, 2.0),
-        ColourBlock::coloured(100.0, 9.0, 11, 1.5),
-        ColourBlock::coloured(130.0, 16.0, 3, 3.0),
-        ColourBlock::coloured(130.0, 25.0, 6, 2.5),
-        ColourBlock::coloured(60.0, 37.0, 8, 1.2),
-        ColourBlock::coloured(60.0, 80.0, 5, 4.0),
-        ColourBlock::new(200.0, 3.0, -4.0, 0.8),
-        ColourBlock::coloured(200.0, 13.0, 9, 1.0),
-        ColourBlock::coloured(25.0, 50.0, 2, 2.0),
-        ColourBlock::coloured(235.0, 7.0, 7, 2.2),
-        ColourBlock::coloured(150.0, 44.5, 10, 0.6),
-    ];
-    let shape = CellShape::new(width, height, 2, false);
-    let cells = run(shape);
-    cells.pool(&blocks);
-    let scene = cells.scene();
-
-    // Hand-worked cells: brightness 6 is cell 366 onwards. Sector 0 at level 1 is the next cell
-    // and sector 11 the last of level 1.
-    assert_eq!(reference_cell(100.0, 0.0, 0.0), 6 * 61);
-    assert_eq!(
-        reference_cell(blocks[1].luma, blocks[1].cb, blocks[1].cr),
-        6 * 61 + 1
-    );
-    assert_eq!(
-        reference_cell(blocks[2].luma, blocks[2].cb, blocks[2].cr),
-        6 * 61 + 12
-    );
-
-    for channel in 0..2usize {
-        let channel_base = channel * COLOUR_CELLS as usize;
-        let pooled = total_count(&scene, channel_base..channel_base + COLOUR_CELLS as usize);
-        assert_eq!(pooled, blocks.len() as f32, "channel {channel} pools every block");
-
-        for block in &blocks {
-            let cell = channel_base + reference_cell(block.luma, block.cb, block.cr);
-            let words = record(&scene, cell);
-            let log_grain = block.grain.ln();
-            let bin = histogram_bin(log_grain);
-
-            assert_eq!(words[COLOUR_CELL_COUNT as usize], 1.0, "{block:?}");
-            assert_close(
-                words[COLOUR_CELL_LOG_SUM as usize],
-                log_grain,
-                1.0e-3,
-                "log grain",
-            );
-            assert_close(words[COLOUR_CELL_LUMA_SUM as usize], block.luma, 0.04, "luma");
-            assert_close(words[COLOUR_CELL_CB_SUM as usize], block.cb, 0.04, "cb");
-            assert_close(words[COLOUR_CELL_CR_SUM as usize], block.cr, 0.04, "cr");
-            assert_eq!(words[COLOUR_CELL_HISTOGRAM as usize + bin], 1.0, "{block:?}");
-        }
-    }
-}
-
-/// The blocks in brightness bin `brightness` at saturation level `level` of channel `channel`,
-/// summed over every hue.
-fn level_count(scene: &[f32], channel: usize, brightness: usize, level: usize) -> f32 {
-    let per_brightness = COLOUR_CELLS_PER_BRIGHTNESS as usize;
-    let hues = COLOUR_HUE_BINS as usize;
-    let first = channel * COLOUR_CELLS as usize + brightness * per_brightness;
-    let cells = if level == 0 {
-        first..first + 1
-    } else {
-        let start = first + 1 + (level - 1) * hues;
-        start..start + hues
-    };
-
-    total_count(scene, cells)
-}
-
-pub(crate) fn check_blocks_at_the_gate_and_level_edges(run: CellRunner) {
-    let width = 64;
-    let height = 64;
-    let moving = ColourBlock {
-        mean: 3.0,
-        ..ColourBlock::new(100.0, 0.0, 0.0, 2.0)
-    };
-    let blocks = [
-        ColourBlock::new(20.0, 0.0, 0.0, 2.0),
-        ColourBlock::new(240.0, 0.0, 0.0, 2.0),
-        ColourBlock::new(20.01, 0.0, 0.0, 2.0),
-        ColourBlock::new(239.9, 0.0, 0.0, 2.0),
-        ColourBlock::new(100.0, 6.0, 0.0, 2.0),
-        ColourBlock::new(100.0, 5.99, 0.0, 2.0),
-        ColourBlock::new(100.0, 0.0, 44.0, 2.0),
-        ColourBlock::new(100.0, 0.0, 43.99, 2.0),
-        ColourBlock::new(100.0, 7.5, 0.0, 2.0),
-        ColourBlock::new(100.0, 8.0, 0.0, 2.0),
-        ColourBlock::new(100.0, 0.0, 0.0, 0.04),
-        ColourBlock::new(100.0, 0.0, 0.0, 0.06),
-        moving,
-        moving,
-        moving,
-        moving,
-    ];
-
-    let luma_shape = CellShape::new(width, height, 1, true);
-    let luma_run = run(luma_shape);
-    luma_run.pool(&blocks);
-    let luma = luma_run.scene();
-
-    assert_eq!(
-        total_count(&luma, 0..COLOUR_CELLS as usize),
-        9.0,
-        "luma pools 9 blocks"
-    );
-    assert_eq!(level_count(&luma, 0, 1, 0), 1.0, "luma just above 20 joins");
-    assert_eq!(level_count(&luma, 0, 14, 0), 1.0, "luma just below 240 joins");
-    assert_eq!(
-        level_count(&luma, 0, 6, 0),
-        2.0,
-        "below 6 is neutral, 0.04 is under the luma floor"
-    );
-    assert_eq!(
-        level_count(&luma, 0, 6, 1),
-        3.0,
-        "saturation 6, 7.5 and 8 open level 1"
-    );
-    assert_eq!(level_count(&luma, 0, 6, 4), 1.0, "just below 44 is level 4");
-    assert_eq!(level_count(&luma, 0, 6, 5), 1.0, "44 opens level 5");
-
-    let chroma_shape = CellShape::new(width, height, 2, false);
-    let chroma_run = run(chroma_shape);
-    chroma_run.pool(&blocks);
-    let chroma = chroma_run.scene();
-
-    for channel in 0..2 {
-        let neutral = level_count(&chroma, channel, 6, 0);
-        assert_eq!(neutral, 3.0, "channel {channel}: 0.04 clears the chroma floor");
-    }
-}
-
-pub(crate) fn check_each_chroma_channel_gates_on_its_own_residual(run: CellRunner) {
-    let width = 64;
-    let height = 48;
-    let moving = ColourBlock {
-        mean: 3.0,
-        ..ColourBlock::new(100.0, 0.0, 0.0, 2.0)
-    };
-    let cb_static = ColourBlock {
-        second_mean: Some(3.0),
-        ..ColourBlock::coloured(100.0, 25.0, 3, 2.0)
-    };
-    let cr_static = ColourBlock {
-        mean: 3.0,
-        second_mean: Some(0.0),
-        ..ColourBlock::coloured(180.0, 37.0, 9, 1.5)
-    };
-    let mut blocks = vec![cb_static, cr_static];
-    blocks.extend([moving; 10]);
-
-    let shape = CellShape::new(width, height, 2, false);
-    let pool = run(shape);
-    pool.pool(&blocks);
-    let scene = pool.scene();
-
-    let cells = COLOUR_CELLS as usize;
-    let cb_cell = reference_cell(cb_static.luma, cb_static.cb, cb_static.cr);
-    let cr_cell = reference_cell(cr_static.luma, cr_static.cb, cr_static.cr);
-    assert_eq!(total_count(&scene, 0..cells), 1.0, "Cb keeps one block");
-    assert_eq!(total_count(&scene, cells..2 * cells), 1.0, "Cr keeps one block");
-    assert_eq!(record(&scene, cb_cell)[COLOUR_CELL_COUNT as usize], 1.0);
-    assert_eq!(record(&scene, cells + cr_cell)[COLOUR_CELL_COUNT as usize], 1.0);
-}
-
-pub(crate) fn check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run: CellRunner) {
-    let width = 128;
-    let height = 64;
-    let neutral = ColourBlock::new(120.0, 0.0, 0.0, 1.0);
-    let residual = ColourBlock::new(120.0, 0.0, 0.0, 5.0);
-    let moving = ColourBlock {
-        mean: 3.0,
-        ..ColourBlock::new(120.0, 0.0, 0.0, 1.0)
-    };
-    let red = ColourBlock::coloured(120.0, 40.0, 7, 4.0);
-    let mut blocks = vec![neutral; 16];
-    blocks.extend([residual; 4]);
-    blocks.extend([red; 10]);
-    blocks.extend([moving; 2]);
-
-    let neutral_cell = reference_cell(neutral.luma, neutral.cb, neutral.cr);
-    let red_cell = reference_cell(red.luma, red.cb, red.cr);
-
-    for mean_level in [true, false] {
-        let shape = CellShape::new(width, height, 1, mean_level);
-        let pool = run(shape);
-        pool.pool(&blocks);
-        pool.scene();
-
-        let unbounded = vec![NO_CEILING; COLOUR_CELLS as usize];
-        let first = pool.levels(&unbounded, mean_level);
-        let ceilings: Vec<f32> = first
-            .chunks(COLOUR_LEVEL_FIELDS as usize)
-            .map(|level| level[1] + LN_2)
-            .collect();
-        let second = pool.levels(&ceilings, mean_level);
-
-        let fields = COLOUR_LEVEL_FIELDS as usize;
-        let first_neutral = &first[neutral_cell * fields..(neutral_cell + 1) * fields];
-        let neutral_level = &second[neutral_cell * fields..(neutral_cell + 1) * fields];
-        let red_level = &second[red_cell * fields..(red_cell + 1) * fields];
-
-        assert_eq!(first_neutral[0], 20.0, "the moving blocks fail the static gate");
-        assert_close(neutral_level[0], 16.0, 1.0e-3, "the residual blocks drop out");
-        assert_close(neutral_level[1], 0.0, COLOUR_HISTOGRAM_LOG_STEP, "neutral level");
-        assert_close(red_level[0], 10.0, 1.0e-3, "every heavy red block stays");
-        assert_close(red_level[1], 4.0f32.ln(), COLOUR_HISTOGRAM_LOG_STEP, "red level");
-    }
-}
-
-pub(crate) fn check_extreme_chroma_values_index_inside_the_table(run: CellRunner) {
-    let width = 64;
-    let height = 64;
-    let extremes = [-128.0, 127.0, -300.0, 300.0];
-    let mut blocks = Vec::new();
-    for luma in [20.5, 239.5] {
-        for cb in extremes {
-            for cr in [extremes[0], extremes[1]] {
-                blocks.push(ColourBlock::new(luma, cb, cr, 2.0));
-            }
-        }
-    }
-
-    let shape = CellShape::new(width, height, 1, true);
-    let pool = run(shape);
-    pool.pool(&blocks);
-    let scene = pool.scene();
-
-    let pooled = total_count(&scene, 0..COLOUR_CELLS as usize);
-    assert_eq!(pooled, blocks.len() as f32, "every block lands in a cell");
-
-    for block in &blocks {
-        let cell = reference_cell(block.luma, block.cb, block.cr);
-        assert!(cell < COLOUR_CELLS as usize, "{block:?}");
-        assert!(
-            record(&scene, cell)[COLOUR_CELL_COUNT as usize] >= 1.0,
-            "{block:?}"
-        );
-    }
-}
-
-/// Packs `codes` into the word layout of `format`.
-///
-/// A `centred` float plane holds chroma, which sits between -0.5 and 0.5. The bytes pad with zeroes
-/// to whole words.
-pub(crate) fn pack(codes: &[u32], format: SampleFormat, centred: bool) -> Vec<u8> {
-    let float_bias = if centred { 0.5 } else { 0.0 };
-
-    let mut bytes: Vec<u8> = match format {
-        SampleFormat::U8 => codes.iter().map(|&code| code as u8).collect(),
-        SampleFormat::U16 { .. } => codes
-            .iter()
-            .flat_map(|&code| (code as u16).to_le_bytes())
-            .collect(),
-        SampleFormat::F32 => codes
-            .iter()
-            .flat_map(|&code| (code as f32 / 255.0 - float_bias).to_le_bytes())
-            .collect(),
-    };
-
-    let words = bytes.len().div_ceil(size_of::<u32>());
-    bytes.resize(words * size_of::<u32>(), 0);
-
-    bytes
-}
-
-/// The 8-bit codes of a test frame's planes, luma then Cb then Cr.
-pub(crate) fn colour_planes(width: u32, height: u32, chroma_width: u32, chroma_height: u32) -> [Vec<u32>; 3] {
-    let luma = (0..width * height)
-        .map(|index| 30 + (hashed_unit(1, index) * 170.0) as u32)
-        .collect();
-    let cb = (0..chroma_width * chroma_height)
-        .map(|index| 16 + (hashed_unit(2, index) * 224.0) as u32)
-        .collect();
-    let cr = (0..chroma_width * chroma_height)
-        .map(|index| 16 + (hashed_unit(3, index) * 224.0) as u32)
-        .collect();
-
-    [luma, cb, cr]
-}
-
-/// The mean of `plane` over the rectangle between `left`, `top` and `right`, `bottom`.
-fn rectangle_mean(plane: &[u32], stride: u32, left: u32, top: u32, right: u32, bottom: u32) -> f32 {
-    let mut sum = 0u64;
-    for y in top..bottom {
-        for x in left..right {
-            sum += u64::from(plane[(y * stride + x) as usize]);
-        }
-    }
-
-    let pixels = (right - left) * (bottom - top);
-    sum as f32 / pixels as f32
-}
-
-/// The 4:2:0 8-bit geometry of the high bit depth test's frame.
-fn deep_test_geometry() -> Geometry {
+/// A frame geometry of `width` by `height` with `chroma` planes in `format`.
+fn geometry(width: u32, height: u32, chroma: ChromaLayout, format: SampleFormat) -> Geometry {
     Geometry {
-        width: 72,
-        height: 40,
-        chroma: ChromaLayout::Yuv420,
-        input: SampleFormat::U8,
-        output: SampleFormat::U8,
+        width,
+        height,
+        chroma,
+        input: format,
+        output: format,
         chroma_siting: ChromaSiting::Unknown,
         full_range: false,
     }
 }
 
-pub(crate) fn check_high_bit_depth_maps_to_the_same_cells(measure: MeansRunner) {
-    let base = deep_test_geometry();
-    let width = base.width;
-    let height = base.height;
-    let (chroma_width, chroma_height) = base.plane_dims(1);
-    let codes = colour_planes(width, height, chroma_width, chroma_height);
-    let eight_bit = measure(base, &codes);
+/// Uploads 8-bit `codes` in the geometry's format and reads both grids' block means back.
+fn rust_gpu_means(gpu: &GpuClient, geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<f32>; 2] {
+    let built = ColourBlocks::new(gpu, geometry, 0).expect("the block means allocate");
+    let blocks = built.expect("a colour frame has block means");
 
-    // The luma grid's first block covers chroma pixels 0..8, and the chroma grid's last column
-    // covers luma pixels 64..72.
-    let luma_block = [
-        rectangle_mean(&codes[0], width, 0, 0, 16, 16),
-        rectangle_mean(&codes[1], chroma_width, 0, 0, 8, 8) - 128.0,
-        rectangle_mean(&codes[2], chroma_width, 0, 0, 8, 8) - 128.0,
-    ];
-    let chroma_block = [
-        rectangle_mean(&codes[0], width, 64, 0, 72, 32),
-        rectangle_mean(&codes[1], chroma_width, 32, 0, 36, 16) - 128.0,
-        rectangle_mean(&codes[2], chroma_width, 32, 0, 36, 16) - 128.0,
-    ];
-    let (chroma_blocks_x, _) = temporal_stats_blocks(chroma_width, chroma_height);
-    let last_column = ((chroma_blocks_x - 1) * COLOUR_MEAN_FIELDS) as usize;
-    for field in 0..3 {
-        assert_close(eight_bit[0][field], luma_block[field], 1.0e-3, "luma grid mean");
-        assert_close(
-            eight_bit[1][last_column + field],
-            chroma_block[field],
-            1.0e-3,
-            "chroma grid mean",
-        );
+    let mut planes = Vec::with_capacity(codes.len());
+    for (plane_index, plane) in codes.iter().enumerate() {
+        let is_chroma = plane_index > 0;
+        let bytes = pack(plane, geometry.input, is_chroma);
+        let buffer = gpu.upload(&bytes).expect("upload the plane");
+        planes.push(buffer);
     }
 
-    for depth in [10u8, 12] {
-        let shift = u32::from(depth) - 8;
-        let deep_codes = codes
-            .clone()
-            .map(|plane| plane.iter().map(|&code| code << shift).collect());
-        let format = SampleFormat::U16 { depth };
-        let geometry = Geometry {
-            input: format,
-            ..base
+    let queued = blocks.queue([&planes[0], &planes[1], &planes[2]], 0);
+    queued.expect("the block means queue");
+
+    [ColourGrid::Luma, ColourGrid::Chroma].map(|grid| {
+        let means = blocks.read(grid, 0).expect("frame 0's means are held");
+        gpu.read(&means).expect("the means read back")
+    })
+}
+
+/// The rust-gpu [MeansRunner](crate::noise::tests::colour_checks::MeansRunner).
+fn measured_means_on_rust_gpu(geometry: Geometry, codes: &[Vec<u32>; 3]) -> [Vec<f32>; 2] {
+    let gpu = test_gpu_client();
+    rust_gpu_means(&gpu, geometry, codes)
+}
+
+/// Pools frames of blocks into fresh rust-gpu cells as stream frames 0 onwards and reads their
+/// window's sums back.
+struct GpuCellRun {
+    /// The client every frame queues on.
+    gpu: GpuClient,
+    /// The frame and pass the blocks belong to.
+    shape: CellShape,
+    /// The cells the frames pool into.
+    cells: ColourCells,
+    /// The frames pooled so far.
+    pooled: Cell<u32>,
+}
+
+impl CellPool for GpuCellRun {
+    fn pool(&self, blocks: &[ColourBlock]) {
+        let frame = self.pooled.get();
+        self.pooled.set(frame + 1);
+
+        let shape = self.shape;
+        let (records, means) = frame_inputs(shape.width, shape.height, shape.channels, blocks);
+        let records = self.gpu.upload(&records).expect("upload the records");
+        let means = self.gpu.upload(&means).expect("upload the means");
+
+        let input = CellFrame {
+            records: records.whole(),
+            means: &means,
+            width: shape.width,
+            height: shape.height,
+            grain_scale: EIGHT_BIT,
         };
-        let deep = measure(geometry, &deep_codes);
-
-        assert_eq!(deep, eight_bit, "{depth}-bit means");
+        let queued = self.cells.queue_frame(&self.gpu, &input, frame);
+        queued.expect("the frame pools");
     }
 
-    let float = Geometry {
-        input: SampleFormat::F32,
-        ..base
+    fn scene(&self) -> Vec<f32> {
+        let newest = self.pooled.get() - 1;
+        let bounds = WindowBounds::around(0, newest);
+        let queued = self.cells.queue_window(&self.gpu, bounds);
+        queued.expect("the window queues");
+
+        let window = self.cells.window();
+        self.gpu.read(window).expect("the window's sums read back")
+    }
+
+    fn levels(&self, ceilings: &[f32], mean_level: bool) -> Vec<f32> {
+        let cells = self.shape.channels * COLOUR_CELLS;
+        let ceilings = self.gpu.upload(ceilings).expect("upload the ceilings");
+        let levels_bytes = u64::from(cells * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
+        let levels = self.gpu.alloc(levels_bytes).expect("allocate the levels");
+
+        let window = self.cells.window();
+        let queued = queue_colour_levels(&self.gpu, window, &ceilings, &levels, cells, mean_level);
+        queued.expect("the levels queue");
+
+        self.gpu.read(&levels).expect("the levels read back")
+    }
+}
+
+/// The rust-gpu [CellRunner](crate::noise::tests::colour_checks::CellRunner).
+fn run_cells_on_rust_gpu(shape: CellShape) -> Box<dyn CellPool> {
+    let gpu = test_gpu_client();
+    let capacity = history_capacity(RING_RADIUS);
+    let built = ColourCells::new(&gpu, shape.channels, shape.luma, capacity);
+    let cells = built.expect("the cells allocate");
+
+    let run = GpuCellRun {
+        gpu,
+        shape,
+        cells,
+        pooled: Cell::new(0),
     };
-    let float_means = measure(float, &codes);
-    for (grid, (measured, expected)) in float_means.iter().zip(&eight_bit).enumerate() {
-        for (index, (value, reference)) in measured.iter().zip(expected).enumerate() {
-            assert_close(
-                *value,
-                *reference,
-                1.0e-3,
-                &format!("float grid {grid} value {index}"),
-            );
-        }
-
-        let cells: Vec<usize> = measured
-            .chunks(3)
-            .map(|mean| reference_cell(mean[0], mean[1], mean[2]))
-            .collect();
-        let expected_cells: Vec<usize> = expected
-            .chunks(3)
-            .map(|mean| reference_cell(mean[0], mean[1], mean[2]))
-            .collect();
-        assert_eq!(cells, expected_cells, "float grid {grid} cells");
-    }
+    Box::new(run)
 }
 
-pub(crate) fn check_letterbox_bars_join_no_cell(run: CellRunner) {
+#[test]
+fn blocks_bin_into_the_expected_cells_on_rust_gpu() {
+    check_blocks_bin_into_the_expected_cells(run_cells_on_rust_gpu);
+}
+
+#[test]
+fn blocks_at_the_gate_and_level_edges_on_rust_gpu() {
+    check_blocks_at_the_gate_and_level_edges(run_cells_on_rust_gpu);
+}
+
+#[test]
+fn each_chroma_channel_gates_on_its_own_residual_on_rust_gpu() {
+    check_each_chroma_channel_gates_on_its_own_residual(run_cells_on_rust_gpu);
+}
+
+#[test]
+fn heavy_colour_grain_is_kept_and_motion_residual_dropped_on_rust_gpu() {
+    check_heavy_colour_grain_is_kept_and_motion_residual_dropped(run_cells_on_rust_gpu);
+}
+
+#[test]
+fn extreme_chroma_values_index_inside_the_table_on_rust_gpu() {
+    check_extreme_chroma_values_index_inside_the_table(run_cells_on_rust_gpu);
+}
+
+#[test]
+fn high_bit_depth_maps_to_the_same_cells_on_rust_gpu() {
+    check_high_bit_depth_maps_to_the_same_cells(measured_means_on_rust_gpu);
+}
+
+#[test]
+fn letterbox_bars_join_no_cell_on_rust_gpu() {
+    check_letterbox_bars_join_no_cell(run_cells_on_rust_gpu);
+}
+
+/// `count` blocks of hashed colour and grain from `seed`.
+///
+/// About one block in six moves on channel 0 and one in six on channel 1 only, and the grain runs
+/// from below both floors to past the histogram's top. The first block always joins every channel.
+fn hashed_blocks(count: usize, seed: u32) -> Vec<ColourBlock> {
+    (0..count as u32)
+        .map(|index| {
+            if index == 0 {
+                return ColourBlock {
+                    mean: 0.5,
+                    ..ColourBlock::coloured(100.0, 20.0, seed % 12, 2.0)
+                };
+            }
+
+            let unit = |lane: u32| hashed_unit(seed * 8 + lane, index);
+            let luma = 255.0 * unit(0);
+            let cb = 140.0 * unit(1) - 70.0;
+            let cr = 140.0 * unit(2) - 70.0;
+            let grain = 0.01 + 120.0 * unit(3) * unit(3) * unit(3);
+            let motion = unit(4);
+            let mean = if motion < 1.0 / 6.0 {
+                3.0 * unit(5) - 1.5
+            } else {
+                0.0
+            };
+            let second_mean = (motion > 5.0 / 6.0).then_some(3.0);
+
+            ColourBlock {
+                mean,
+                second_mean,
+                ..ColourBlock::new(luma, cb, cr, grain)
+            }
+        })
+        .collect()
+}
+
+/// `count` static blocks of one colour and grain, which all land in one cell.
+/// The blocks of a `width` by `height` plane.
+fn plane_blocks(width: u32, height: u32) -> usize {
+    let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+    (blocks_x * blocks_y) as usize
+}
+
+/// The blocks pooled across `cells` of `window`.
+fn total_count(window: &[f32], cells: std::ops::Range<usize>) -> f32 {
+    let words = COLOUR_CELL_WORDS as usize;
+    let count_word = COLOUR_CELL_COUNT as usize;
+
+    cells.map(|cell| window[cell * words + count_word]).sum()
+}
+
+/// One plane pooled on both backends, and its pass.
+struct PoolCase {
+    /// The plane and pass every frame pools into.
+    shape: CellShape,
+    /// Each pooled frame's blocks and its stream frame.
+    frames: Vec<(Vec<ColourBlock>, u32)>,
+    /// The window's centre and newest frame.
+    window: (u32, u32),
+}
+
+fn rust_gpu_pool(gpu: &GpuClient, case: &PoolCase) -> Vec<u32> {
+    let shape = case.shape;
+    let capacity = history_capacity(RING_RADIUS);
+    let built = ColourCells::new(gpu, shape.channels, shape.luma, capacity);
+    let cells = built.expect("the cells allocate");
+
+    for (blocks, frame) in &case.frames {
+        let (records, means) = frame_inputs(shape.width, shape.height, shape.channels, blocks);
+        let records = gpu.upload(&records).expect("upload the records");
+        let means = gpu.upload(&means).expect("upload the means");
+        let input = CellFrame {
+            records: records.whole(),
+            means: &means,
+            width: shape.width,
+            height: shape.height,
+            grain_scale: EIGHT_BIT,
+        };
+        let queued = cells.queue_frame(gpu, &input, *frame);
+        queued.expect("the frame pools");
+    }
+
+    let (centre, newest) = case.window;
+    let bounds = WindowBounds::around(centre, newest);
+    let queued = cells.queue_window(gpu, bounds);
+    queued.expect("the window queues");
+
+    gpu.read(cells.frames()).expect("the ring reads back")
+}
+
+/// Fresh luma cells on `gpu` with `frames` pooled in order, read back as ring words.
+fn pooled_ring(gpu: &GpuClient, frames: &[(Vec<ColourBlock>, u32)]) -> Vec<u32> {
+    let case = PoolCase {
+        shape: CellShape::new(64, 48, 1, true),
+        frames: frames.to_vec(),
+        window: (0, 0),
+    };
+
+    rust_gpu_pool(gpu, &case)
+}
+
+#[test]
+fn a_frame_pooled_again_replaces_its_cells_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let count = plane_blocks(64, 48);
+    let first_read = hashed_blocks(count, 11);
+    let second_read = hashed_blocks(count, 12);
+
+    let frames = [(first_read, 0), (second_read.clone(), 0)];
+    let read_twice = pooled_ring(&gpu, &frames);
+    let fresh = pooled_ring(&gpu, &[(second_read, 0)]);
+
+    assert_eq!(read_twice, fresh, "the second read replaces the first");
+}
+
+#[test]
+fn an_empty_frame_only_clears_its_slot_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let capacity = history_capacity(RING_RADIUS);
+    let cells = ColourCells::new(&gpu, 1, true, capacity).expect("the cells allocate");
+    let count = plane_blocks(64, 48);
+    let blocks = hashed_blocks(count, 5);
+    let (records, means) = frame_inputs(64, 48, 1, &blocks);
+    let records = gpu.upload(&records).expect("upload the records");
+    let means = gpu.upload(&means).expect("upload the means");
+
+    let full = CellFrame {
+        records: records.whole(),
+        means: &means,
+        width: 64,
+        height: 48,
+        grain_scale: EIGHT_BIT,
+    };
+    cells.queue_frame(&gpu, &full, 0).expect("the frame pools");
+    let pooled: Vec<i32> = gpu.read(cells.frames()).expect("the ring reads back");
+    assert!(pooled.iter().any(|&word| word != 0), "the frame adds to its slot");
+
+    let dummy = gpu.dummy_buffer();
+    let empty = CellFrame {
+        records: dummy.whole(),
+        means: dummy,
+        width: 0,
+        height: 0,
+        grain_scale: EIGHT_BIT,
+    };
+    cells
+        .queue_frame(&gpu, &empty, 0)
+        .expect("the empty frame queues");
+    let cleared: Vec<i32> = gpu.read(cells.frames()).expect("the ring reads back");
+    assert!(
+        cleared.iter().all(|&word| word == 0),
+        "the empty frame clears its slot"
+    );
+}
+
+#[test]
+fn an_empty_frame_queues_its_block_means_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let empty = geometry(0, 0, ChromaLayout::Yuv420, SampleFormat::U8);
+    let built = ColourBlocks::new(&gpu, empty, 0).expect("the block means allocate");
+    let blocks = built.expect("a colour frame has block means");
+    let dummy = gpu.dummy_buffer();
+
+    let queued = blocks.queue([dummy, dummy, dummy], 0);
+    queued.expect("the empty frame queues");
+
+    let held = blocks.read(ColourGrid::Luma, 0);
+    assert!(held.is_some(), "the empty frame's slot is tagged");
+}
+
+#[test]
+fn a_frame_without_held_means_reads_none_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let frame = geometry(64, 48, ChromaLayout::Yuv444, SampleFormat::U8);
+    let codes = colour_planes(frame.width, frame.height, frame.width, frame.height);
+    let built = ColourBlocks::new(&gpu, frame, 0).expect("the block means allocate");
+    let blocks = built.expect("a colour frame has block means");
+
+    let mut planes = Vec::with_capacity(codes.len());
+    for plane in &codes {
+        let bytes = pack(plane, frame.input, false);
+        let buffer = gpu.upload(&bytes).expect("upload the plane");
+        planes.push(buffer);
+    }
+
+    let queued = blocks.queue([&planes[0], &planes[1], &planes[2]], 0);
+    queued.expect("the block means queue");
+
+    assert!(blocks.read(ColourGrid::Luma, 0).is_some(), "frame 0 is held");
+    assert!(
+        blocks.read(ColourGrid::Chroma, 2).is_none(),
+        "frame 2 was never measured"
+    );
+}
+
+#[test]
+fn greyscale_has_no_block_means_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let gray = geometry(64, 48, ChromaLayout::Gray, SampleFormat::U8);
+
+    let built = ColourBlocks::new(&gpu, gray, 0).expect("nothing allocates");
+    assert!(built.is_none(), "a gray frame has no block means");
+}
+
+#[test]
+fn three_planes_are_refused() {
+    let gpu = test_gpu_client();
+    let capacity = history_capacity(RING_RADIUS);
+
+    let refused = ColourCells::new(&gpu, 3, false, capacity);
+    assert!(
+        matches!(refused, Err(GpuError::ChannelCount { channels: 3, .. })),
+        "three planes gave {:?}",
+        refused.err()
+    );
+}
+
+/// Fails unless `result` is a launch mismatch on `what`.
+fn assert_mismatch(result: Result<(), GpuError>, what: &str) {
+    let refused = matches!(&result, Err(GpuError::LaunchMismatch { what: got, .. }) if *got == what);
+    assert!(refused, "a short {what} gave {result:?}");
+}
+
+/// One word of zeroes, shorter than any input a frame reads.
+fn short_buffer(gpu: &GpuClient) -> GpuBuffer {
+    gpu.upload(&[0_u32]).expect("upload the short buffer")
+}
+
+#[test]
+fn short_cell_inputs_are_refused() {
+    let gpu = test_gpu_client();
+    let capacity = history_capacity(RING_RADIUS);
+    let cells = ColourCells::new(&gpu, 1, true, capacity).expect("the cells allocate");
+    let count = plane_blocks(64, 48);
+    let blocks = hashed_blocks(count, 3);
+    let (records, means) = frame_inputs(64, 48, 1, &blocks);
+    let records = gpu.upload(&records).expect("upload the records");
+    let means = gpu.upload(&means).expect("upload the means");
+    let short = short_buffer(&gpu);
+
+    let short_records = CellFrame {
+        records: short.whole(),
+        means: &means,
+        width: 64,
+        height: 48,
+        grain_scale: EIGHT_BIT,
+    };
+    let refused = cells.queue_frame(&gpu, &short_records, 0);
+    assert_mismatch(refused, "records bytes");
+
+    let short_means = CellFrame {
+        records: records.whole(),
+        means: &short,
+        width: 64,
+        height: 48,
+        grain_scale: EIGHT_BIT,
+    };
+    let refused = cells.queue_frame(&gpu, &short_means, 0);
+    assert_mismatch(refused, "means bytes");
+}
+
+#[test]
+fn short_planes_are_refused() {
+    let gpu = test_gpu_client();
+    let frame = geometry(64, 48, ChromaLayout::Yuv420, SampleFormat::U8);
+    let built = ColourBlocks::new(&gpu, frame, 0).expect("the block means allocate");
+    let blocks = built.expect("a colour frame has block means");
+    let luma_bytes = vec![0_u8; 64 * 48];
+    let luma = gpu.upload(&luma_bytes).expect("upload the luma");
+    let chroma_bytes = vec![0_u8; 32 * 24];
+    let chroma = gpu.upload(&chroma_bytes).expect("upload the chroma");
+    let short = short_buffer(&gpu);
+
+    let refused = blocks.queue([&short, &chroma, &chroma], 0);
+    assert_mismatch(refused, "luma plane bytes");
+    let refused = blocks.queue([&luma, &short, &chroma], 0);
+    assert_mismatch(refused, "cb plane bytes");
+    let refused = blocks.queue([&luma, &chroma, &short], 0);
+    assert_mismatch(refused, "cr plane bytes");
+    assert!(
+        blocks.read(ColourGrid::Luma, 0).is_none(),
+        "a refused frame is not held"
+    );
+}
+
+#[test]
+fn short_level_buffers_are_refused() {
+    let gpu = test_gpu_client();
+    let cells = COLOUR_CELLS;
+    let window_words = vec![0.0_f32; (cells * COLOUR_CELL_WORDS) as usize];
+    let window = gpu.upload(&window_words).expect("upload the window");
+    let ceiling_words = vec![f32::MAX; cells as usize];
+    let ceilings = gpu.upload(&ceiling_words).expect("upload the ceilings");
+    let level_words = vec![0.0_f32; (cells * COLOUR_LEVEL_FIELDS) as usize];
+    let levels = gpu.upload(&level_words).expect("upload the levels");
+    let short = short_buffer(&gpu);
+
+    let refused = queue_colour_levels(&gpu, &short, &ceilings, &levels, cells, true);
+    assert_mismatch(refused, "window bytes");
+    let refused = queue_colour_levels(&gpu, &window, &short, &levels, cells, true);
+    assert_mismatch(refused, "ceilings bytes");
+    let refused = queue_colour_levels(&gpu, &window, &ceilings, &short, cells, true);
+    assert_mismatch(refused, "levels bytes");
+
+    let queued = queue_colour_levels(&gpu, &window, &ceilings, &levels, cells, true);
+    queued.expect("full buffers queue");
+    let levels: Vec<f32> = gpu.read(&levels).expect("the levels read back");
+    let kept = levels[COLOUR_CELL_COUNT as usize];
+    assert_eq!(kept, 0.0, "an empty window keeps no blocks");
+}
+
+/// A two-frame luma stream pooling colour cells from `geometry`'s block means, on rust-gpu.
+fn colour_stream(gpu: &GpuClient, geometry: Geometry) -> NoiseStream {
+    let plane = Plane::luma(geometry.width, geometry.height);
+    let settings = NoiseSettings::default();
+    let stream = NoiseStream::new(gpu, plane, 2, settings, STREAM_THREADS);
+    let mut stream = stream.expect("the stream builds");
+    stream
+        .measure_colour(geometry, ColourGrid::Luma)
+        .expect("a colour frame has block means");
+
+    stream
+}
+
+/// Pools one frame of flat `codes` with noise from `seed` into `stream` as stream frame `frame`.
+fn pool_stream_frame(gpu: &GpuClient, stream: &mut NoiseStream, codes: [u8; 3], seed: u32, frame: u32) {
+    let plane = stream.plane();
+    let pixels = (plane.width * plane.height) as usize;
+    let luma = f32::from(codes[0]);
+    let ring = noisy_ring_samples(plane.width, plane.height, luma, seed);
+    stream.upload_input(&ring).expect("the ring uploads");
+
+    let buffers: Vec<GpuBuffer> = codes
+        .iter()
+        .map(|&code| {
+            let samples = vec![code; pixels];
+            gpu.upload(&samples).expect("upload the plane")
+        })
+        .collect();
+    let planes = [&buffers[0], &buffers[1], &buffers[2]];
+    stream
+        .queue_colour_means(planes, frame)
+        .expect("the block means queue");
+
+    stream.queue_still_stats(1, 0).expect("the stats queue");
+    stream
+        .queue_colour_cells(1, frame)
+        .expect("the frame's means are held");
+    stream.record_reading(1, frame).expect("the reading records");
+}
+
+/// Folds the window around stream frame 0 of the frames `stream` recorded, and reads its colour
+/// sums back.
+fn stream_window(gpu: &GpuClient, stream: &NoiseStream) -> Vec<f32> {
+    let recorded = stream.stream_frame_count();
+    let bounds = WindowBounds::around(0, recorded - 1);
+    stream.queue_window_fold(bounds).expect("the window folds");
+
+    let window = stream.colour_window().expect("the stream pools colour cells");
+    gpu.read(window).expect("the window's sums read back")
+}
+
+#[test]
+fn a_stream_reset_windows_only_the_new_stream_on_rust_gpu() {
+    let gpu = test_gpu_client();
     let width = 64;
-    let height = 64;
-    let picture = ColourBlock::new(120.0, 2.0, -3.0, 1.5);
-    let black_bar = ColourBlock::new(16.0, 0.0, 0.0, 0.0);
-    let coded_bar = ColourBlock::new(16.0, 0.0, 0.0, 0.4);
-    let flat_grey = ColourBlock::new(60.0, 0.0, 0.0, 0.0);
+    let height = 48;
+    let geometry = geometry(width, height, ChromaLayout::Yuv444, SampleFormat::U8);
+    let scene_a = [120, 128, 128];
+    let scene_b = [70, 160, 100];
 
-    let mut boxed = vec![black_bar; 4];
-    boxed.extend([picture; 8]);
-    boxed.extend([coded_bar, coded_bar, flat_grey, flat_grey]);
+    let mut stream = colour_stream(&gpu, geometry);
+    pool_stream_frame(&gpu, &mut stream, scene_a, 11, 0);
+    pool_stream_frame(&gpu, &mut stream, scene_a, 12, 1);
+    let first_scene = stream_window(&gpu, &stream);
+    stream.reset_stream();
+    pool_stream_frame(&gpu, &mut stream, scene_b, 13, 0);
+    let after_reset = stream_window(&gpu, &stream);
 
-    let mut excluded = vec![ColourBlock { mean: 3.0, ..picture }; 4];
-    excluded.extend([picture; 8]);
-    excluded.extend([ColourBlock { mean: 3.0, ..picture }; 4]);
+    let mut fresh = colour_stream(&gpu, geometry);
+    pool_stream_frame(&gpu, &mut fresh, scene_b, 13, 0);
+    let expected = stream_window(&gpu, &fresh);
 
-    let shape = CellShape::new(width, height, 1, true);
-    let boxed_run = run(shape);
-    boxed_run.pool(&boxed);
-    let picture_run = run(shape);
-    picture_run.pool(&excluded);
-
-    let boxed_scene = boxed_run.scene();
-    let picture_scene = picture_run.scene();
-    assert_eq!(boxed_scene, picture_scene, "the bars add nothing");
-
-    let pooled = total_count(&boxed_scene, 0..COLOUR_CELLS as usize);
-    assert_eq!(pooled, 8.0);
-}
-
-/// Two normalised frames of flat `luma` codes, each with its own hashed noise of about 2 codes.
-pub(crate) fn noisy_ring_samples(width: u32, height: u32, luma: f32, seed: u32) -> Vec<f32> {
-    let pixels = width * height;
-    let mut ring = Vec::with_capacity(2 * pixels as usize);
-    for frame in 0..2 {
-        for index in 0..pixels {
-            let unit = hashed_unit(seed + frame, index);
-            let code = luma + 7.0 * (unit - 0.5);
-            ring.push(code / 255.0);
-        }
-    }
-
-    ring
+    let blocks_per_frame = {
+        let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
+        (blocks_x * blocks_y) as f32
+    };
+    let pooled = total_count(&first_scene, 0..COLOUR_CELLS as usize);
+    assert_eq!(
+        pooled,
+        2.0 * blocks_per_frame,
+        "both frames of the first scene pool"
+    );
+    assert_eq!(
+        after_reset, expected,
+        "the new stream's window holds only its own frames"
+    );
 }

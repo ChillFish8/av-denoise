@@ -9,8 +9,8 @@ use crate::motion::MotionCtx;
 use crate::motion::block_match::{MatchTargets, run_seeded_refine};
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::constants::STATS_CUT;
-use crate::noise::gpu::temporal::MotionFieldShape;
-use crate::noise::scene::gpu::GpuPassRing;
+use crate::noise::scene::kernels::PassRing;
+use crate::noise::temporal::MotionFieldShape;
 
 /// The frame stream frame `frame` is read against, when `pushed` frames have arrived.
 fn reading_neighbour(frame: u32, pushed: u32) -> Option<u32> {
@@ -154,7 +154,7 @@ impl GpuNlmDenoiser {
             .expect("a front with a scene reading runs the motion pass");
         let centre = pass.pass_frame(frame);
         let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
-        let scene_ring = GpuPassRing {
+        let scene_ring = PassRing {
             vectors: ring_buffers.vectors,
             offsets: ring_buffers.offsets,
             stats: ring_buffers.stats,

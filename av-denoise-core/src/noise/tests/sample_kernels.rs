@@ -2,13 +2,12 @@ use std::collections::BTreeSet;
 
 use super::device_align;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::select::GpuSelectBatch;
-use crate::noise::gpu::slot::{FINISH_VARIANTS, GpuReadingScratch, ReadingViews, queue_reading};
+use crate::noise::FrameGeometry;
 use crate::noise::reading::{READING_BANDS, READING_WORDS, ReadingRecord};
-use crate::noise::select::order_key_host;
+use crate::noise::select::{SelectBatch, order_key_host};
+use crate::noise::settings::BLOCK_FIELDS;
+use crate::noise::slot::{FINISH_VARIANTS, ReadingScratch, ReadingViews, queue_reading};
 use crate::noise::spatial::{noise_partials_slot_stride_bytes, partials_len};
-use crate::noise::state::BLOCK_FIELDS;
 use crate::noise::temporal::{temporal_stats_slot_len, temporal_stats_slot_stride_bytes};
 use crate::noise::tests::records::hashed_partials;
 use crate::noise::tests::sample::channels::{
@@ -166,13 +165,13 @@ fn pack_slots<'a>(
     ring
 }
 
-fn reading_scratch(client: &GpuClient, plane: Plane, temporal: bool) -> Result<GpuReadingScratch, GpuError> {
+fn reading_scratch(client: &GpuClient, plane: Plane, temporal: bool) -> Result<ReadingScratch, GpuError> {
     let geometry = FrameGeometry {
         width: plane.width,
         height: plane.height,
     };
 
-    GpuReadingScratch::new(client, geometry, plane.channels, temporal)
+    ReadingScratch::new(client, geometry, plane.channels, temporal)
 }
 
 /// The outputs one reading chain writes that tests inspect.
@@ -338,7 +337,7 @@ fn stale_tags_never_join_a_set_on_rust_gpu() {
 }
 
 /// Fills `batch` with keys of 1.0 and tags alternating between 1 and 2.
-fn poison_batch(client: &GpuClient, batch: &GpuSelectBatch) {
+fn poison_batch(client: &GpuClient, batch: &SelectBatch) {
     let len = batch.len() as usize;
     let key = order_key_host(1.0);
     let keys = vec![key; len];

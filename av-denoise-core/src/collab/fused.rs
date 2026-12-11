@@ -14,9 +14,8 @@ use crate::gpu::{
     check_channels,
     shader_index,
 };
-use crate::noise::gpu::check_bytes;
-use crate::noise::gpu::colour_fit::colour_table_spec;
-use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
+use crate::noise::colour_fit::colour_table_spec;
+use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS, check_bytes};
 
 /// Bytes per f16 element in the half-precision search ring.
 const HALF_BYTES: u64 = size_of::<half::f16>() as u64;

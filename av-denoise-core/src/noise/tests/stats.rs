@@ -1,12 +1,14 @@
 use crate::engine::align::StorageAlign;
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+use crate::noise::FrameGeometry;
 use crate::noise::stats::lower_quartile;
 use crate::noise::temporal::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
     COMPENSATION_GAIN_MAX,
+    MotionFieldShape,
+    StatsSlots,
     TEMPORAL_NOISE_BLOCK,
+    run_temporal_noise_stats,
     temporal_stats_blocks,
     temporal_stats_buf_bytes,
     temporal_stats_record_len,

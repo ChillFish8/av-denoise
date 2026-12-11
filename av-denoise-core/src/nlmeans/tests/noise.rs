@@ -1,8 +1,7 @@
 use super::helpers::*;
 use crate::gpu::WORD_BYTES;
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::spatial::run_noise_estimate;
-use crate::noise::{IMMERKAER_LANES, partials_len, sigma_from_abs_sum};
+use crate::noise::spatial::run_noise_estimate;
+use crate::noise::{FrameGeometry, IMMERKAER_LANES, partials_len, sigma_from_abs_sum};
 
 /// Runs both noise-estimate stages over one frame in a one-slot ring.
 ///

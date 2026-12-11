@@ -8,12 +8,12 @@ use av_denoise_core::bench_api::noise_gpu::{
     COEFF_WORDS,
     COLOUR_MEAN_FIELDS,
     FrameGeometry,
-    GpuReadingHistory,
-    GpuReadingScratch,
-    GpuSelectBatch,
     MotionFieldShape,
     READING_WORDS,
+    ReadingHistory,
+    ReadingScratch,
     ReadingViews,
+    SelectBatch,
     StatsSlots,
     partials_words,
     queue_block_accept,
@@ -243,7 +243,7 @@ fn stats_zero_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<()
 fn record_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let readings = gpu.alloc(u64::from(RECORD_RING_FRAMES * READING_WORDS) * WORD_BYTES)?;
     let results = gpu.alloc(u64::from(RECORD_RING_FRAMES * IMMERKAER_LANES) * WORD_BYTES)?;
-    let history = GpuReadingHistory::new(gpu, RECORD_RADIUS)?;
+    let history = ReadingHistory::new(gpu, RECORD_RADIUS)?;
 
     let launch =
         move |gpu: &GpuClient| record_reading(gpu, &readings, &results, &history, RECORD_SLOT, RECORD_FRAME);
@@ -281,7 +281,7 @@ fn select_pass_launch(
 
     let queries = sample_queries(1);
     let min_counts = vec![1_u32; sample_tags(1) as usize];
-    let batch = GpuSelectBatch::from_elements(gpu, &keys, &tags, &min_counts, &queries)?;
+    let batch = SelectBatch::from_elements(gpu, &keys, &tags, &min_counts, &queries)?;
 
     for earlier in 0..pass {
         batch.queue_pass(gpu, earlier)?;
@@ -321,7 +321,7 @@ fn spectrum_launch(
 }
 
 struct ReadingRig {
-    scratch: GpuReadingScratch,
+    scratch: ReadingScratch,
     partials: GpuBuffer,
     records: GpuBuffer,
     readings: GpuBuffer,
@@ -371,7 +371,7 @@ impl ReadingRig {
             slots,
         )?;
 
-        let scratch = GpuReadingScratch::new(gpu, geometry, channels, true)?;
+        let scratch = ReadingScratch::new(gpu, geometry, channels, true)?;
 
         Ok(Self {
             scratch,

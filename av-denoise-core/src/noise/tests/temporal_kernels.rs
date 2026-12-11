@@ -2,9 +2,11 @@ use super::{NoiseParityCase, device_align};
 use crate::engine::align::StorageAlign;
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+use crate::noise::FrameGeometry;
 use crate::noise::temporal::{
+    MotionFieldShape,
+    StatsSlots,
+    run_temporal_noise_stats,
     temporal_stats_buf_bytes,
     temporal_stats_record_len,
     temporal_stats_slot_len,

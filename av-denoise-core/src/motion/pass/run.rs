@@ -243,7 +243,7 @@ impl StepCache {
 }
 
 /// The ring of fine fields and pair stats, one slice per centre slot and lag.
-struct GpuPassRing {
+struct PassRing {
     /// Each fine block's whole-pixel vector, two `i32` words per block.
     vectors: GpuBuffer,
     /// Each fine block's sub-pixel offset, laid out as the vectors.
@@ -256,7 +256,7 @@ struct GpuPassRing {
     layout: RingLayout,
 }
 
-impl GpuPassRing {
+impl PassRing {
     fn new(
         client: &GpuClient,
         grid: &PassGrid,
@@ -335,7 +335,7 @@ pub(crate) struct MotionPass {
     /// The knobs of every level.
     params: PassParams,
     /// The fine fields and stats of every centre slot and lag.
-    ring: GpuPassRing,
+    ring: PassRing,
     /// The window each ring slot's centre was last run over.
     windows: Vec<Option<CentreWindow>>,
     /// The guides of the window's frames.
@@ -380,7 +380,7 @@ impl MotionPass {
         let alignment = client.properties().storage_offset_alignment;
         let align = StorageAlign::new(alignment);
         let fine_grid = PassGrid::for_level(width, height, &FINE);
-        let ring = GpuPassRing::new(client, &fine_grid, reach, ring_depth, align)?;
+        let ring = PassRing::new(client, &fine_grid, reach, ring_depth, align)?;
         let guides = GuideCache::new(client, width, height, steps + 1)?;
         let first_grid = PassGrid::for_level(width, height, &LEVELS[0]);
         let first_blocks = first_grid.blocks();

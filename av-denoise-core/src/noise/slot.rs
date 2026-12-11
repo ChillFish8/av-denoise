@@ -1,7 +1,18 @@
 use std::f32::consts::SQRT_2;
 
-use super::select::GpuSelectBatch;
-use super::{FrameGeometry, WORD_BYTES, check_bytes};
+use super::reading::{READING_WORDS, immerkaer_queries, sample_queries, sample_tags};
+use super::select::{SELECT_CUBE_THREADS, SelectBatch};
+use super::settings::{
+    BLOCK_FIELDS,
+    frame_block_count,
+    frame_cube_count,
+    frame_immerkaer_lanes,
+    frame_immerkaer_tags,
+    sample_lanes_per_block,
+};
+use super::spatial::{immerkaer_sigma_scale, partials_len};
+use super::temporal::{min_static_blocks, temporal_stats_slot_len};
+use super::{FrameGeometry, NOISE_BLOCK_1D, WORD_BYTES, check_bytes};
 use crate::gpu::shader_index::{
     NOISE_BLOCK_ACCEPT_C1,
     NOISE_BLOCK_ACCEPT_C2,
@@ -16,19 +27,6 @@ use crate::gpu::shader_index::{
     NOISE_SAMPLE_FINISH_C2_T1_1024,
 };
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, check_channels};
-use crate::noise::NOISE_BLOCK_1D;
-use crate::noise::reading::{READING_WORDS, immerkaer_queries, sample_queries, sample_tags};
-use crate::noise::select::SELECT_CUBE_THREADS;
-use crate::noise::spatial::{immerkaer_sigma_scale, partials_len};
-use crate::noise::state::{
-    BLOCK_FIELDS,
-    frame_block_count,
-    frame_cube_count,
-    frame_immerkaer_lanes,
-    frame_immerkaer_tags,
-    sample_lanes_per_block,
-};
-use crate::noise::temporal::{min_static_blocks, temporal_stats_slot_len};
 
 /// The bindings of [NOISE_BLOCK_DERIVE].
 const DERIVE_BINDINGS: u32 = 10;
@@ -172,16 +170,16 @@ fn accept_kernel(channels: u32) -> &'static KernelEntry {
 }
 
 /// The buffers one slot's temporal sample is built in.
-pub struct GpuSampleScratch {
-    /// [BLOCK_FIELDS](crate::noise::state::BLOCK_FIELDS) values per block.
+pub struct SampleScratch {
+    /// [BLOCK_FIELDS](crate::noise::settings::BLOCK_FIELDS) values per block.
     pub(super) block_values: GpuBuffer,
     /// One flag word per block.
     pub(super) block_flags: GpuBuffer,
     /// Each block's kept sigma and accepted flag per channel, plus its correlation.
-    pub(super) batch: GpuSelectBatch,
+    pub(super) batch: SelectBatch,
 }
 
-impl GpuSampleScratch {
+impl SampleScratch {
     fn new(client: &GpuClient, geometry: FrameGeometry, channels: u32) -> Result<Self, GpuError> {
         let blocks = frame_block_count(geometry.width, geometry.height);
         let values_bytes = u64::from(blocks * BLOCK_FIELDS) * WORD_BYTES;
@@ -193,7 +191,7 @@ impl GpuSampleScratch {
 
         let block_values = client.alloc(values_bytes)?;
         let block_flags = client.alloc(flags_bytes)?;
-        let batch = GpuSelectBatch::new(client, lanes, &min_counts, &queries)?;
+        let batch = SelectBatch::new(client, lanes, &min_counts, &queries)?;
 
         Ok(Self {
             block_values,
@@ -210,27 +208,27 @@ impl GpuSampleScratch {
         &self.block_flags
     }
 
-    pub fn batch(&self) -> &GpuSelectBatch {
+    pub fn batch(&self) -> &SelectBatch {
         &self.batch
     }
 }
 
 /// The batches and block scratch one plane's readings are built in.
-pub struct GpuReadingScratch {
+pub struct ReadingScratch {
     /// The size of the plane's frames.
     geometry: FrameGeometry,
     /// The channels of the plane, one or two.
     channels: u32,
     /// Each Immerkær cube's sigmas and, with temporal stats, each candidate block's per-channel
     /// sigmas and texture.
-    pub(super) immerkaer: GpuSelectBatch,
+    pub(super) immerkaer: SelectBatch,
     /// The block scratch and the sample batch, when temporal stats are measured.
-    pub(super) sample: Option<GpuSampleScratch>,
+    pub(super) sample: Option<SampleScratch>,
     /// The fewest accepted blocks a sample needs to reach the static fraction.
     min_accepted: u32,
 }
 
-impl GpuReadingScratch {
+impl ReadingScratch {
     /// The scratch of a plane of `geometry` and `channels`, as a noise state with or without
     /// `temporal` stats builds it.
     ///
@@ -249,10 +247,10 @@ impl GpuReadingScratch {
         let tag_count = frame_immerkaer_tags(channels, temporal);
         let min_counts = vec![0_u32; tag_count as usize];
         let queries = immerkaer_queries(temporal, channels);
-        let immerkaer = GpuSelectBatch::new(client, lanes, &min_counts, &queries)?;
+        let immerkaer = SelectBatch::new(client, lanes, &min_counts, &queries)?;
 
         let sample = if temporal {
-            let scratch = GpuSampleScratch::new(client, geometry, channels)?;
+            let scratch = SampleScratch::new(client, geometry, channels)?;
             Some(scratch)
         } else {
             None
@@ -270,11 +268,11 @@ impl GpuReadingScratch {
         })
     }
 
-    pub fn immerkaer(&self) -> &GpuSelectBatch {
+    pub fn immerkaer(&self) -> &SelectBatch {
         &self.immerkaer
     }
 
-    pub fn sample(&self) -> Option<&GpuSampleScratch> {
+    pub fn sample(&self) -> Option<&SampleScratch> {
         self.sample.as_ref()
     }
 
@@ -307,7 +305,7 @@ pub struct ReadingViews<'a> {
 /// the first launch.
 pub fn queue_reading(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     views: ReadingViews<'_>,
     slot: u32,
     cube_threads: u32,
@@ -332,7 +330,7 @@ pub fn queue_reading(
 /// of every batch, returning how many launches that took.
 pub fn queue_block_derive(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     views: ReadingViews<'_>,
 ) -> Result<u32, GpuError> {
     check_stats(scratch, views)?;
@@ -343,7 +341,7 @@ pub fn queue_block_derive(
 /// [queue_block_derive] on views [check_stats] has passed.
 fn dispatch_block_derive(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     views: ReadingViews<'_>,
 ) -> Result<u32, GpuError> {
     let geometry = scratch.geometry;
@@ -407,7 +405,7 @@ fn dispatch_block_derive(
 /// Without temporal stats it queues nothing.
 pub fn queue_block_accept(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     views: ReadingViews<'_>,
 ) -> Result<u32, GpuError> {
     check_stats(scratch, views)?;
@@ -418,7 +416,7 @@ pub fn queue_block_accept(
 /// [queue_block_accept] on views [check_stats] has passed.
 fn dispatch_block_accept(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     views: ReadingViews<'_>,
 ) -> Result<u32, GpuError> {
     let (Some(sample), Some(records)) = (scratch.sample.as_ref(), views.records) else {
@@ -455,7 +453,7 @@ fn dispatch_block_accept(
 /// how many launches that took.
 pub fn queue_sample_finish(
     client: &GpuClient,
-    scratch: &GpuReadingScratch,
+    scratch: &ReadingScratch,
     readings: BufferRange<'_>,
     slot: u32,
     cube_threads: u32,
@@ -496,7 +494,7 @@ pub fn queue_sample_finish(
 
 /// Fails unless `views` holds records exactly when `scratch` has a sample, and every stats view
 /// covers one slot.
-fn check_stats(scratch: &GpuReadingScratch, views: ReadingViews<'_>) -> Result<(), GpuError> {
+fn check_stats(scratch: &ReadingScratch, views: ReadingViews<'_>) -> Result<(), GpuError> {
     let name = NOISE_BLOCK_DERIVE.name;
     let geometry = scratch.geometry;
     let has_records = views.records.is_some();

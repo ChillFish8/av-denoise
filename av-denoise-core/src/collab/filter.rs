@@ -12,9 +12,8 @@ use crate::gpu::shader_index::{
     COLLAB_FILTER_G16_C2,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::noise::DERIVED_WORDS;
-use crate::noise::gpu::check_bytes;
-use crate::noise::gpu::colour_fit::colour_table_spec;
+use crate::noise::colour_fit::colour_table_spec;
+use crate::noise::{DERIVED_WORDS, check_bytes};
 
 /// Push constants for the split collab filter entries.
 #[repr(C)]

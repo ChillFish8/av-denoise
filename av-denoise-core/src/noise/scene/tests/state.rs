@@ -6,11 +6,11 @@ use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
 use crate::noise::NOISE_WINDOW_RADIUS;
 use crate::noise::colour::ColourGrid;
-use crate::noise::gpu::colour_blocks::GpuColourBlocks;
+use crate::noise::colour_blocks::ColourBlocks;
 use crate::noise::scene::SceneShape;
-use crate::noise::scene::gpu::GpuPassRing;
-use crate::noise::scene::gpu_state::GpuSceneReading;
-use crate::noise::tests::gpu::device_align;
+use crate::noise::scene::kernels::PassRing;
+use crate::noise::scene::state::SceneReading;
+use crate::noise::tests::device_align;
 use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 256;
@@ -68,12 +68,12 @@ fn gpu_scene_reading_store_plane_and_fit() {
     let gpu = test_gpu_client();
 
     let shape = test_shape();
-    let mut gpu_scene = GpuSceneReading::new(&gpu, shape).expect("gpu scene reading");
+    let mut gpu_scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
     gpu_scene.write_map();
     gpu_scene.start_trace();
 
     let geometry = test_geometry();
-    let gpu_blocks = GpuColourBlocks::new(&gpu, geometry, STREAM_FRAMES as usize)
+    let gpu_blocks = ColourBlocks::new(&gpu, geometry, STREAM_FRAMES as usize)
         .expect("gpu colour blocks")
         .expect("yuv420 allocates colour blocks");
     gpu_scene.read_colour(gpu_blocks.source(ColourGrid::Luma));
@@ -93,7 +93,7 @@ fn gpu_scene_reading_store_plane_and_fit() {
     let gpu_stats = gpu
         .upload_read_only(&vec![0_u32; stats_words])
         .expect("gpu stats");
-    let gpu_ring = GpuPassRing {
+    let gpu_ring = PassRing {
         vectors: &gpu_vectors,
         offsets: &gpu_offsets,
         stats: &gpu_stats,
@@ -222,7 +222,7 @@ fn gpu_scene_reading_drop_joins_prefetched_worker() {
         bit_depth: 8,
         full_range: true,
     };
-    let mut scene = GpuSceneReading::new(&gpu, shape).expect("gpu scene reading");
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
     let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
     let readings = vec![0.0_f32; readings_len];
 

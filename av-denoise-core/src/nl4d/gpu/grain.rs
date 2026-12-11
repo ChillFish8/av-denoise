@@ -11,9 +11,8 @@ use crate::nl4d::grain::consts::{
     REDUCE_THREADS,
     STD_BUCKETS,
 };
-use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
-use crate::noise::gpu::check_bytes;
+use crate::noise::{TEMPORAL_NOISE_BLOCK, check_bytes};
 
 /// Threads in one [GRAIN_SAVE_VECTORS] workgroup.
 const SAVE_THREADS: u32 = 256;

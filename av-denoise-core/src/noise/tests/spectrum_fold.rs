@@ -9,8 +9,8 @@ use crate::noise::reading::{
     READING_WORDS,
     SPECTRUM_BANDS,
 };
+use crate::noise::settings::ReadingSettings;
 use crate::noise::spatial::RESULTS_PER_SLOT;
-use crate::noise::state::ReadingSettings;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;

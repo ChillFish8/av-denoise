@@ -38,7 +38,7 @@ use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
 use crate::nlmeans::tests::models::{PanShape, pan_clip};
 use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::ColourGrid;
-use crate::noise::gpu::colour_blocks::GpuColourBlocks;
+use crate::noise::colour_blocks::ColourBlocks;
 use crate::tune::GpuEngineKernels;
 
 const WIDTH: u32 = 64;
@@ -175,7 +175,7 @@ struct SeededPass {
     client: GpuClient,
     pass: GpuFramePass,
     producer: Option<PairModelProducer>,
-    colour: Option<GpuColourBlocks>,
+    colour: Option<ColourBlocks>,
     /// The clip's planes, by stream frame.
     planes: Vec<Vec<GpuBuffer>>,
 }

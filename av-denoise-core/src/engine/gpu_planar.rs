@@ -40,7 +40,7 @@ use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scen
 use crate::nlmeans::gpu::engine::GpuNlmeans;
 use crate::nlmeans::{ChannelMode, resolve_params};
 use crate::noise::colour::ColourGrid;
-use crate::noise::gpu::colour_blocks::{GpuColourBlocks, GpuColourSource};
+use crate::noise::colour_blocks::{ColourBlocks, ColourSource};
 use crate::tune::GpuEngineKernels;
 
 const MODEL_RING_MARGIN: u32 = 2;
@@ -170,7 +170,7 @@ impl GpuFramePass {
         }
     }
 
-    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), Error> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
         match self {
             GpuFramePass::Nlmeans(engine) => {
                 engine.measure_colour(source);
@@ -181,7 +181,7 @@ impl GpuFramePass {
     }
 
     #[cfg(test)]
-    fn colour_cells_for_test(&self) -> Option<&crate::noise::gpu::colour::GpuColourCells> {
+    fn colour_cells_for_test(&self) -> Option<&crate::noise::colour::ColourCells> {
         match self {
             GpuFramePass::Nlmeans(_) => None,
             GpuFramePass::Nl4d(engine) => engine.colour_cells_for_test(),
@@ -288,7 +288,7 @@ pub(crate) struct GpuPlanarEngine {
     chroma: Option<GpuFramePass>,
     producer: Option<PairModelProducer>,
     luma_motion: Option<LumaMotionRing>,
-    colour: Option<GpuColourBlocks>,
+    colour: Option<ColourBlocks>,
     passthrough: Option<PassthroughRing>,
     warning: Option<&'static str>,
     stream_started: bool,
@@ -364,7 +364,7 @@ impl GpuPlanarEngine {
         chroma: Option<GpuFramePass>,
         producer: Option<PairModelProducer>,
         luma_motion: Option<LumaMotionRing>,
-        colour: Option<GpuColourBlocks>,
+        colour: Option<ColourBlocks>,
         warns: bool,
     ) -> Result<Self, Error> {
         let gray = geometry.chroma == ChromaLayout::Gray;
@@ -462,7 +462,7 @@ impl GpuPlanarEngine {
     }
 
     #[cfg(test)]
-    pub(crate) fn colour_cells_for_test(&self) -> [Option<&crate::noise::gpu::colour::GpuColourCells>; 2] {
+    pub(crate) fn colour_cells_for_test(&self) -> [Option<&crate::noise::colour::ColourCells>; 2] {
         let luma = self.luma.as_ref();
         let chroma = self.chroma.as_ref();
 
@@ -1014,7 +1014,7 @@ pub(crate) fn build_luma_motion_ring(
 pub(crate) fn build_colour_blocks(
     client: &GpuClient,
     spec: &EngineSpec,
-) -> Result<Option<GpuColourBlocks>, Error> {
+) -> Result<Option<ColourBlocks>, Error> {
     let passes = spec.pass_specs();
     let pools = passes.iter().any(pass_measures_colour);
     if !pools {
@@ -1024,7 +1024,7 @@ pub(crate) fn build_colour_blocks(
     let geometry = spec.geometry();
     let held = passes.iter().map(PassSpec::max_held_frames);
     let held_frames = held.max().unwrap_or(0);
-    let blocks = GpuColourBlocks::new(client, geometry, held_frames)?;
+    let blocks = ColourBlocks::new(client, geometry, held_frames)?;
 
     Ok(blocks)
 }

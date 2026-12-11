@@ -1,9 +1,9 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::grain_autocov::launch_grain_autocov as launch_gpu_grain_autocov;
+use crate::noise::grain_autocov::launch_grain_autocov as launch_gpu_grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::history::ReadingHistory;
 use crate::noise::{DerivedValues, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS, grain_lag_weights};
 
 /// The temporal radius of nl4d's default window, which sizes the bench's history.
@@ -28,7 +28,7 @@ pub fn decaying_grain_table(level: f32) -> Vec<f32> {
 /// The rust-gpu buffers one grain autocovariance launch reads and writes.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub struct GpuGrainAutocov {
-    history: GpuReadingHistory,
+    history: ReadingHistory,
     derived: GpuBuffer,
     weights: GpuBuffer,
     table: GpuBuffer,
@@ -38,7 +38,7 @@ pub struct GpuGrainAutocov {
 impl GpuGrainAutocov {
     /// A zeroed reading history and the default derived values.
     pub fn new(client: &GpuClient) -> Result<Self, GpuError> {
-        let history = GpuReadingHistory::new(client, BENCH_RING_RADIUS)?;
+        let history = ReadingHistory::new(client, BENCH_RING_RADIUS)?;
         let derived_words = DerivedValues::default().to_words();
         let derived = client.upload(&derived_words)?;
         let lag_weights = grain_lag_weights();

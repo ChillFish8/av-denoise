@@ -1,14 +1,14 @@
 use super::samples::{LIMITS, Noise};
 use crate::collab::geometry::cell_map_len;
 use crate::gpu::GpuClient;
-use crate::noise::gpu::FrameGeometry;
+use crate::noise::FrameGeometry;
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
 use crate::noise::scene::cells::{cell_readings_len, clip_limits};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
-use crate::noise::scene::gpu::run_map_predict;
-use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::scene::kernels::run_map_predict;
 use crate::noise::scene::map::{coefficient_words, frame_sigma, predicted_deviation};
+use crate::noise::scene::state::SceneReading;
 use crate::testing::test_gpu_client;
 
 /// A frame of 64 by 48 cells, enough cells for a colour fit.
@@ -154,7 +154,7 @@ fn map_matches_the_fit_prediction() {
     );
 }
 
-fn scene_reading(client: &GpuClient) -> GpuSceneReading {
+fn scene_reading(client: &GpuClient) -> SceneReading {
     let shape = SceneShape {
         width: WIDTH,
         height: HEIGHT,
@@ -163,14 +163,14 @@ fn scene_reading(client: &GpuClient) -> GpuSceneReading {
         bit_depth: 10,
         full_range: false,
     };
-    let mut scene = GpuSceneReading::new(client, shape).expect("gpu scene reading");
+    let mut scene = SceneReading::new(client, shape).expect("gpu scene reading");
     scene.write_map();
 
     scene
 }
 
 /// Records `frames`, with the pair ending at each frame after the first read and uncut.
-fn record_frames(client: &GpuClient, scene: &mut GpuSceneReading, frames: std::ops::RangeInclusive<u64>) {
+fn record_frames(client: &GpuClient, scene: &mut SceneReading, frames: std::ops::RangeInclusive<u64>) {
     let first = *frames.start();
     for frame in frames {
         let readings = frame_readings(frame);
@@ -181,7 +181,7 @@ fn record_frames(client: &GpuClient, scene: &mut GpuSceneReading, frames: std::o
     }
 }
 
-fn read_scene_map(client: &GpuClient, scene: &GpuSceneReading) -> Vec<f32> {
+fn read_scene_map(client: &GpuClient, scene: &SceneReading) -> Vec<f32> {
     client.read(scene.map()).expect("readback failed")
 }
 

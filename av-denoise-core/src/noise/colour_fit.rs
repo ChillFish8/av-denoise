@@ -1,16 +1,6 @@
 use std::f32::consts::TAU;
 
-use super::colour::queue_colour_levels;
-use super::{WORD_BYTES, check_bytes};
-use crate::gpu::shader_index::{
-    NOISE_COLOUR_FIT_BASE,
-    NOISE_COLOUR_FIT_CEILINGS,
-    NOISE_COLOUR_FIT_GAINS,
-    NOISE_COLOUR_FIT_KERNEL,
-    NOISE_COLOUR_FIT_TABLE,
-};
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
-use crate::noise::colour::{
+use super::colour::{
     COLOUR_BLOCK_THREADS,
     COLOUR_CELL_WORDS,
     COLOUR_CELLS,
@@ -27,8 +17,18 @@ use crate::noise::colour::{
     COLOUR_KERNEL_CHROMA_STEP,
     COLOUR_LEVEL_FIELDS,
     COLOUR_SATURATION_CENTRES,
+    queue_colour_levels,
     record_count,
 };
+use super::{WORD_BYTES, check_bytes};
+use crate::gpu::shader_index::{
+    NOISE_COLOUR_FIT_BASE,
+    NOISE_COLOUR_FIT_CEILINGS,
+    NOISE_COLOUR_FIT_GAINS,
+    NOISE_COLOUR_FIT_KERNEL,
+    NOISE_COLOUR_FIT_TABLE,
+};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// The codes between two knots of the brightness base, which spans 0 to 255.
 const KNOT_STEP: f32 = 255.0 / (COLOUR_FIT_KNOTS - 1) as f32;
@@ -74,7 +74,7 @@ pub(crate) fn colour_table_spec() -> [u32; 6] {
 ///
 /// Each plane's table holds [COLOUR_CELLS] log gains, one at each cell's centre, in the cell layout.
 /// Chroma gains are relative to the plane's median grain, and a luma fit has none.
-pub struct GpuColourFit {
+pub struct ColourFit {
     /// The planes the fit covers.
     planes: u32,
     /// Whether the planes are luma, which levels by the mean and has no gains.
@@ -97,7 +97,7 @@ pub struct GpuColourFit {
     gains: GpuBuffer,
 }
 
-impl GpuColourFit {
+impl ColourFit {
     /// The fit of `planes` planes, which are luma with `luma` and chroma otherwise.
     pub fn new(client: &GpuClient, planes: u32, luma: bool) -> Result<Self, GpuError> {
         check_channels(&NOISE_COLOUR_FIT_GAINS, planes)?;
@@ -110,7 +110,7 @@ impl GpuColourFit {
         let header_zeroes = vec![0.0_f32; (planes * COLOUR_FIT_PLANE_WORDS) as usize];
         let base_zeroes = vec![0.0_f32; (planes * COLOUR_FIT_QUERIES) as usize];
 
-        let fit = GpuColourFit {
+        let fit = ColourFit {
             planes,
             luma,
             open_ceilings: client.upload(&open)?,

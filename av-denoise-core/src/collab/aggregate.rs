@@ -3,7 +3,7 @@ use crate::engine::MAX_GRID_1D;
 use crate::gpu::shader_index::{COLLAB_NORMALISE, COLLAB_ZERO_ACCUM};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES, check_channels};
 use crate::nlmeans::{BLOCK_X, BLOCK_Y};
-use crate::noise::gpu::check_bytes;
+use crate::noise::check_bytes;
 
 /// Threads in one [COLLAB_ZERO_ACCUM] workgroup.
 const ZERO_THREADS: u32 = 256;

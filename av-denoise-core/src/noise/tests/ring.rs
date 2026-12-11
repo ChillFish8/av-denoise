@@ -3,15 +3,14 @@ use crate::engine::MAX_GRID_1D;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::constants::STATS_CUT;
-use crate::noise::NOISE_BLOCK_1D;
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::temporal_ring::{zero_temporal_stats_on_cut, zero_temporal_stats_slot};
 use crate::noise::temporal::{
     temporal_stats_buf_bytes,
     temporal_stats_slot_len,
     temporal_stats_slot_stride_bytes,
 };
+use crate::noise::temporal_ring::{zero_temporal_stats_on_cut, zero_temporal_stats_slot};
 use crate::noise::tests::cut_gate::{CUT_WORD, gate_on_cut_host, sample_records};
+use crate::noise::{FrameGeometry, NOISE_BLOCK_1D};
 use crate::testing::test_gpu_client;
 
 /// Frames in each test ring.

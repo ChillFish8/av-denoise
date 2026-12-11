@@ -2,16 +2,16 @@ use super::reference::HostStack;
 use crate::gpu::GpuClient;
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::ring::RingLayout;
-use crate::noise::gpu::FrameGeometry;
+use crate::noise::FrameGeometry;
 use crate::noise::scene::cells::cell_fields::FIELDS;
 use crate::noise::scene::cells::cell_readings_len;
-use crate::noise::scene::gpu::{
-    GpuCellStack,
-    GpuPassRing,
-    GpuStackMember,
+use crate::noise::scene::kernels::{
+    CellStack,
+    PassRing,
+    StackMember,
     run_scene_cells as rust_gpu_run_scene_cells,
 };
-use crate::noise::tests::gpu::device_align;
+use crate::noise::tests::device_align;
 
 /// The ring slot every test centre uses.
 pub(super) const CENTRE_SLOT: u32 = 0;
@@ -115,7 +115,7 @@ pub(super) fn rust_gpu_cell_readings_at(
     let vectors = client.upload(&words.vectors).expect("upload the vectors");
     let offsets = client.upload(&words.offsets).expect("upload the offsets");
     let stats = client.upload(&words.stats).expect("upload the stats");
-    let ring = GpuPassRing {
+    let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
         stats: &stats,
@@ -128,17 +128,17 @@ pub(super) fn rust_gpu_cell_readings_at(
         .iter()
         .map(|member| client.upload(&member.plane).expect("upload a member"))
         .collect();
-    let members: Vec<GpuStackMember> = stack
+    let members: Vec<StackMember> = stack
         .members
         .iter()
         .zip(&planes)
-        .map(|(member, plane)| GpuStackMember {
+        .map(|(member, plane)| StackMember {
             lag: member.lag,
             plane,
         })
         .collect();
 
-    let cell_stack = GpuCellStack {
+    let cell_stack = CellStack {
         frame: FrameGeometry {
             width: stack.width,
             height: stack.height,

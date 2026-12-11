@@ -14,19 +14,19 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
-use crate::noise::gpu::FrameGeometry;
+use crate::noise::FrameGeometry;
 use crate::noise::scene::cells::cell_readings_len;
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
-use crate::noise::scene::gpu::{
-    GpuCellStack,
-    GpuPassRing,
-    GpuStackMember,
+use crate::noise::scene::kernels::{
+    CellStack,
+    PassRing,
+    StackMember,
     run_cell_colour,
     run_map_predict,
     run_scene_cells,
 };
 use crate::noise::scene::map::coefficient_words;
-use crate::noise::tests::gpu::device_align;
+use crate::noise::tests::device_align;
 use crate::testing::test_gpu_client;
 
 /// The value every reading field holds before the colour is written.
@@ -278,8 +278,8 @@ impl LaunchRig {
         }
     }
 
-    fn ring(&self) -> GpuPassRing<'_> {
-        GpuPassRing {
+    fn ring(&self) -> PassRing<'_> {
+        PassRing {
             vectors: &self.vectors,
             offsets: &self.offsets,
             stats: &self.stats,
@@ -289,14 +289,14 @@ impl LaunchRig {
 
     /// Reads a stack of `lags` around the rig's plane on a `frame` sized frame.
     fn run(&self, gpu: &GpuClient, lags: &[i32], frame: FrameGeometry) -> Result<(), GpuError> {
-        let members: Vec<GpuStackMember> = lags
+        let members: Vec<StackMember> = lags
             .iter()
-            .map(|lag| GpuStackMember {
+            .map(|lag| StackMember {
                 lag: *lag,
                 plane: &self.plane,
             })
             .collect();
-        let stack = GpuCellStack {
+        let stack = CellStack {
             frame,
             centre: &self.plane,
             members: &members,

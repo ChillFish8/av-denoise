@@ -1,5 +1,5 @@
 use crate::gpu::{GpuClient, GpuError};
-use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
+use crate::noise::history::{ReadingHistory, record_reading};
 use crate::noise::spatial::RESULTS_PER_SLOT;
 use crate::noise::{READING_WORDS, history_capacity};
 use crate::testing::test_gpu_client;
@@ -51,8 +51,7 @@ struct Recorded {
 fn rust_gpu_record(client: &GpuClient, words: &RecordWords, slot: u32, frame: u32) -> Recorded {
     let readings = client.upload(&words.readings).expect("upload the readings");
     let results = client.upload(&words.results).expect("upload the results");
-    let built =
-        GpuReadingHistory::from_words(client, TEMPORAL_RADIUS, &words.records, &words.history_results);
+    let built = ReadingHistory::from_words(client, TEMPORAL_RADIUS, &words.records, &words.history_results);
     let history = built.expect("upload the history");
 
     let queued = record_reading(client, &readings, &results, &history, slot, frame);
@@ -96,7 +95,7 @@ fn a_ring_slot_past_the_readings_is_refused() {
     let words = RecordWords::new();
     let readings = gpu.upload(&words.readings).expect("upload the readings");
     let results = gpu.upload(&words.results).expect("upload the results");
-    let history = GpuReadingHistory::new(&gpu, TEMPORAL_RADIUS).expect("upload the history");
+    let history = ReadingHistory::new(&gpu, TEMPORAL_RADIUS).expect("upload the history");
 
     let refused = record_reading(&gpu, &readings, &results, &history, RING_FRAMES, 0);
     assert!(

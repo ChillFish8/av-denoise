@@ -3,9 +3,9 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
-use crate::noise::gpu::FrameGeometry;
+use crate::noise::FrameGeometry;
 use crate::noise::scene::cells::cell_readings_len;
-use crate::noise::scene::gpu::{GpuCellStack, GpuPassRing, GpuStackMember, run_scene_cells};
+use crate::noise::scene::kernels::{CellStack, PassRing, StackMember, run_scene_cells};
 
 /// The reach of the bench ring, which holds every lag up to 4 frames from the centre.
 const RING_REACH: u32 = 2;
@@ -106,18 +106,18 @@ impl GpuSceneCells {
 
     /// Queues one reading of every cell of the stack.
     pub fn queue(&self, client: &GpuClient) -> Result<(), GpuError> {
-        let members: Vec<GpuStackMember> = self
+        let members: Vec<StackMember> = self
             .lags
             .iter()
             .zip(&self.planes[1..])
-            .map(|(lag, plane)| GpuStackMember { lag: *lag, plane })
+            .map(|(lag, plane)| StackMember { lag: *lag, plane })
             .collect();
-        let stack = GpuCellStack {
+        let stack = CellStack {
             frame: self.frame,
             centre: &self.planes[0],
             members: &members,
         };
-        let ring = GpuPassRing {
+        let ring = PassRing {
             vectors: &self.vectors,
             offsets: &self.offsets,
             stats: &self.stats,

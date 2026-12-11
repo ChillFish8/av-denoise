@@ -10,7 +10,7 @@ use crate::motion::pass::ring::{RingLayout, lag_slice, window_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::pass::run::MotionPass;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::state::resolve_gpu_cube_threads;
+use crate::noise::state::resolve_cube_threads;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::testing::test_gpu_client;
 
@@ -106,7 +106,7 @@ fn memory_bytes_sum_the_four_buffers() {
 #[test]
 fn ring_allocates_and_maps_frames_to_slots() {
     let client = test_gpu_client();
-    let threads = resolve_gpu_cube_threads(&client);
+    let threads = resolve_cube_threads(&client);
     let pass =
         MotionPass::new(&client, 64, 48, 2, 3, PassParams::default(), threads).expect("pass allocates");
     let ring = pass.ring();

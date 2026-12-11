@@ -2,8 +2,8 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::nl4d::grain::consts::CHUNK_FRAMES;
 use crate::nlmeans::gpu::zero::zero_words;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
-use crate::noise::gpu::colour_fit::GpuColourFit;
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::colour_fit::ColourFit;
+use crate::noise::history::ReadingHistory;
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
 
 /// Words a colour fit snapshot holds per frame for `planes` planes.
@@ -15,11 +15,11 @@ pub(crate) fn colour_frame_len(planes: u32) -> usize {
 /// What one pass filtered its centre frame with.
 pub(crate) struct GpuPassSources<'a> {
     /// Readings of the latest stream frames, or `None` when noise is not measured.
-    pub history: Option<&'a GpuReadingHistory>,
+    pub history: Option<&'a ReadingHistory>,
     /// Stream frame the pass is centred on.
     pub centre_frame: u32,
     /// Grain model the pass scaled its thresholds by, or `None` without the colour model.
-    pub colour: Option<&'a GpuColourFit>,
+    pub colour: Option<&'a ColourFit>,
     /// Scene reading's luma sigma for the centre frame in one word, or `None` without a scene
     /// reading.
     pub scene_sigma: Option<&'a GpuBuffer>,
@@ -169,7 +169,7 @@ impl GpuSnapshotMeasure {
         &self,
         client: &GpuClient,
         colour: &GpuColourSlots,
-        fit: &GpuColourFit,
+        fit: &ColourFit,
         ring_slot: usize,
     ) -> Result<(), GpuError> {
         let expected_table_bytes = u64::from(colour.planes * COLOUR_CELLS) * WORD_BYTES;

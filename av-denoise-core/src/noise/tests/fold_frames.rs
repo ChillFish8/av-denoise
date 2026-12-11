@@ -7,6 +7,7 @@ use super::frames::{
     RADIUS,
     ReadingStream,
     TEXTURE,
+    open_rust_gpu,
     synthetic_stream,
 };
 use super::y4m::read_y4m;
@@ -14,9 +15,9 @@ use crate::noise::NOISE_CHANNELS;
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
+use crate::noise::settings::ReadingSettings;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::sigma_from_abs_sum;
-use crate::noise::state::ReadingSettings;
 
 /// What one window fold showed on both sides.
 struct FoldStep {
@@ -268,4 +269,19 @@ pub(super) fn check_texture_folds(open: OpenStream<'_>) {
         assert!(folds > 0, "{what}: nothing folded");
         assert_eq!(flipped, 0, "{what}: a window holds a flip");
     }
+}
+
+#[test]
+fn synthetic_folds_track_the_host_window_on_rust_gpu() {
+    check_synthetic_folds(&open_rust_gpu);
+}
+
+#[test]
+fn a_one_sided_flip_only_reaches_the_windows_that_hold_it_on_rust_gpu() {
+    check_one_sided_flip(&open_rust_gpu);
+}
+
+#[test]
+fn texture_folds_track_the_host_window_on_rust_gpu() {
+    check_texture_folds(&open_rust_gpu);
 }

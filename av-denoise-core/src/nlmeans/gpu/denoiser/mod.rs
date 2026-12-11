@@ -33,9 +33,9 @@ use crate::motion::pass::ring::pass_reach;
 use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
 use crate::nlmeans::prefilter::PrefilterMode;
 use crate::noise::DerivedValues;
-use crate::noise::gpu::state::GpuNoiseState;
 use crate::noise::scene::SceneShape;
-use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::scene::state::SceneReading;
+use crate::noise::state::NoiseState;
 use crate::tune::GpuKernelSelector;
 
 /// A denoised frame still resident on the GPU.
@@ -99,7 +99,7 @@ pub struct GpuNlmDenoiser {
     pub(super) neighbour_slots: Option<MirroredBuffer>,
 
     /// The noise state, which measures the noise automatically or holds fixed values.
-    pub(in crate::nlmeans) noise: GpuNoiseState,
+    pub(in crate::nlmeans) noise: NoiseState,
 
     /// The motion pass's fine block grid, present on an HQ front with a temporal window.
     pub(super) mc_ctx: Option<MotionCtx>,
@@ -118,7 +118,7 @@ pub struct GpuNlmDenoiser {
     /// The fields the last window gathered from the motion pass.
     pub(in crate::nlmeans) window_fields: Option<GpuPassFields>,
     /// The scene reading that sets the luma sigma.
-    pub(super) scene: Option<GpuSceneReading>,
+    pub(super) scene: Option<SceneReading>,
 
     /// Samples the device time of this denoiser's frames.
     pub(crate) device_timer: DeviceTimer,
@@ -195,7 +195,7 @@ impl GpuNlmDenoiser {
         let shape = noise_shape(&params, width, height, align);
         let unset_derived = DerivedValues::default();
         let offset_tables = Some(params.search_radius);
-        let fixed_noise = GpuNoiseState::fixed(client, shape, unset_derived, offset_tables)?;
+        let fixed_noise = NoiseState::fixed(client, shape, unset_derived, offset_tables)?;
 
         let compensates = params.compensates_motion();
         let mc_ctx = compensates.then(|| fine_motion_ctx(width, height, 0, align));
@@ -243,7 +243,7 @@ impl GpuNlmDenoiser {
                 bit_depth: 8,
                 full_range: false,
             };
-            let reading = GpuSceneReading::new(client, scene_shape)?;
+            let reading = SceneReading::new(client, scene_shape)?;
             Some(reading)
         } else {
             None

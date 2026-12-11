@@ -29,8 +29,8 @@ use crate::nlmeans::gpu::zero::zero_words;
 use crate::nlmeans::{ChannelMode, PrefilterMode};
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::gpu::colour_blocks::GpuColourSource;
-use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::colour_blocks::ColourSource;
+use crate::noise::scene::state::SceneReading;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
 use crate::tune::{GpuKernelSelector, PipelineProfile, check_plane_size};
 
@@ -682,7 +682,7 @@ impl GpuNl4dDenoiser {
     }
 
     /// The front's scene reading, or `None` unless the front reads luma sigma from the scene.
-    pub(crate) fn scene_mut(&mut self) -> Option<&mut GpuSceneReading> {
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.front.scene_mut()
     }
 
@@ -740,14 +740,14 @@ impl GpuNl4dDenoiser {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
             colour: self.front.colour_fit(),
-            scene_sigma: scene.map(GpuSceneReading::sigma_buffer),
+            scene_sigma: scene.map(SceneReading::sigma_buffer),
         };
         grain.keep_snapshots(client, &sources, centre_slot)
     }
 
     /// Pools grain into colour cells with the block means `source` holds, and keeps each frame's
     /// colour fit when grain is measured.
-    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), GpuError> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
         let measures_chroma = self.channels == ChannelMode::Chroma;
         if measures_chroma && let Some(grain) = self.grain.as_mut() {
             let luma_source = source.clone();

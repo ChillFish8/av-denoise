@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 
+use super::noise_stream::{NoiseStream, STREAM_THREADS};
 use super::records::{hashed_unit, ulp_gap};
 use super::y4m::read_y4m;
+use crate::gpu::tests::stream::{FrameRing, RingSlot};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::fold::NoiseSettings;
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
+use crate::noise::settings::BLOCK_ACCEPTED;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::BLOCK_ACCEPTED;
 use crate::noise::temporal::{
     TemporalNoiseSample,
     accepted_channel_indices,
     aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
+use crate::testing::test_gpu_client;
 
 /// The lowest share of blocks whose decisions must match on any frame.
 const MIN_AGREEMENT: f64 = 0.999;
@@ -507,4 +510,96 @@ fn a_nan_gpu_value_fails_the_value_check() {
     summary.matched.record("sigma", f32::NAN, 0.01);
 
     summary.assert_agrees("nan");
+}
+
+/// A rust-gpu noise stream over a ring of `2 * radius + 1` slots that reads every pushed frame.
+struct RustGpuReadings {
+    /// The stream the frames are read on.
+    stream: NoiseStream,
+    /// The host copy of the input ring, uploaded whole on every push.
+    ring: FrameRing,
+}
+
+/// Opens a [RustGpuReadings].
+pub(super) fn open_rust_gpu(plane: Plane, settings: NoiseSettings) -> Box<dyn ReadingStream> {
+    let client = test_gpu_client();
+    let frames = 2 * RADIUS + 1;
+    let stream = NoiseStream::new(&client, plane, frames, settings, STREAM_THREADS);
+    let stream = stream.expect("the stream builds");
+    let frame_len = plane.frame_len();
+    let ring = FrameRing::new(frames, frame_len);
+
+    Box::new(RustGpuReadings { stream, ring })
+}
+
+impl ReadingStream for RustGpuReadings {
+    fn plane(&self) -> Plane {
+        self.stream.plane()
+    }
+
+    fn queue_frame(&mut self, frame: &[f32]) -> u32 {
+        let RingSlot { slot, previous } = self.ring.push(frame);
+        let samples = self.ring.samples();
+        self.stream.upload_input(samples).expect("the ring uploads");
+
+        let queued = match previous {
+            Some(previous) => self.stream.queue_still_stats(slot, previous),
+            None => self.stream.queue_lone_stats(slot),
+        };
+        queued.expect("the stats queue");
+        self.stream.queue_reading(slot).expect("the reading queues");
+
+        slot
+    }
+
+    fn read_gpu(&self, slot: u32) -> GpuSlot {
+        let reading = self.stream.read_reading(slot);
+        let block_flags = self.stream.read_block_flags();
+
+        GpuSlot { reading, block_flags }
+    }
+
+    fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>) {
+        self.stream.read_slot_stats(slot)
+    }
+
+    fn record_reading(&mut self, slot: u32, frame: u32) {
+        self.stream
+            .record_reading(slot, frame)
+            .expect("the reading records");
+    }
+
+    fn queue_window_fold(&mut self, bounds: WindowBounds) {
+        self.stream
+            .queue_window_fold(bounds)
+            .expect("the window fold queues");
+    }
+
+    fn snapshot(&self) -> NoiseSnapshot {
+        self.stream.snapshot()
+    }
+
+    fn sync(&self) {
+        self.stream.sync();
+    }
+}
+
+#[test]
+fn synthetic_streams_agree_with_the_host_reading_on_rust_gpu() {
+    check_synthetic_streams(&open_rust_gpu);
+}
+
+#[test]
+fn texture_agrees_with_the_host_reading_on_rust_gpu() {
+    check_clip(&open_rust_gpu, TEXTURE, "texture");
+}
+
+#[test]
+fn edges_agrees_with_the_host_reading_on_rust_gpu() {
+    check_clip(&open_rust_gpu, EDGES, "edges");
+}
+
+#[test]
+fn the_per_slot_path_is_byte_identical_across_runs_on_rust_gpu() {
+    check_runs_are_byte_identical(&open_rust_gpu);
 }

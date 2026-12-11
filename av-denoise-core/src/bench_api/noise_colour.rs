@@ -3,14 +3,11 @@ use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_LEVEL_FIELDS, COLOUR_MEAN_FIELDS, ColourGrid};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::colour::{
-    GpuCellFrame,
-    GpuColourBlocks,
-    GpuColourCells,
-    queue_colour_levels as gpu_queue_colour_levels,
-};
+use crate::noise::colour::{CellFrame, ColourCells, queue_colour_levels as gpu_queue_colour_levels};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::gpu::colour_fit::GpuColourFit;
+use crate::noise::colour_blocks::ColourBlocks;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::colour_fit::ColourFit;
 use crate::noise::{
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
@@ -50,8 +47,8 @@ pub enum ColourStage {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub struct GpuColourMeasurement {
     planes: [GpuBuffer; 3],
-    blocks: GpuColourBlocks,
-    cells: GpuColourCells,
+    blocks: ColourBlocks,
+    cells: ColourCells,
     grid: ColourGrid,
     width: u32,
     height: u32,
@@ -59,7 +56,7 @@ pub struct GpuColourMeasurement {
     records: GpuBuffer,
     ceilings: GpuBuffer,
     levels: GpuBuffer,
-    fit: GpuColourFit,
+    fit: ColourFit,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -76,7 +73,7 @@ impl GpuColourMeasurement {
             gpu.upload_read_only(&cr_plane)?,
         ];
 
-        let blocks = GpuColourBlocks::new(gpu, geometry, 0)?;
+        let blocks = ColourBlocks::new(gpu, geometry, 0)?;
         let Some(blocks) = blocks else {
             let variant = String::from("a frame without chroma");
             return Err(GpuError::MissingVariant {
@@ -92,7 +89,7 @@ impl GpuColourMeasurement {
         };
 
         let capacity = history_capacity(BENCH_RING_RADIUS);
-        let cells = GpuColourCells::new(gpu, channels, !chroma, capacity)?;
+        let cells = ColourCells::new(gpu, channels, !chroma, capacity)?;
 
         let record_values = hashed_records(plane_width, plane_height, channels);
         let records = gpu.upload(&record_values)?;
@@ -103,7 +100,7 @@ impl GpuColourMeasurement {
         let levels_bytes = u64::from(cell_count * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
         let levels = gpu.alloc(levels_bytes)?;
 
-        let fit = GpuColourFit::new(gpu, channels, !chroma)?;
+        let fit = ColourFit::new(gpu, channels, !chroma)?;
 
         let measurement = Self {
             planes,
@@ -118,7 +115,7 @@ impl GpuColourMeasurement {
             levels,
             fit,
         };
-        measurement.queue_means(gpu)?;
+        measurement.queue_means()?;
 
         for frame in 0..NOISE_WINDOW_LEN {
             measurement.queue_pool_frame(gpu, frame)?;
@@ -131,7 +128,7 @@ impl GpuColourMeasurement {
 
     pub fn queue_stage(&self, gpu: &GpuClient, stage: ColourStage) -> Result<(), GpuError> {
         match stage {
-            ColourStage::Means => self.queue_means(gpu),
+            ColourStage::Means => self.queue_means(),
             ColourStage::Pool => self.queue_pool_frame(gpu, 0),
             ColourStage::Window => self.queue_window(gpu),
             ColourStage::Levels => self.queue_levels(gpu),
@@ -145,18 +142,18 @@ impl GpuColourMeasurement {
         self.fit.queue(gpu, window)
     }
 
-    fn queue_means(&self, gpu: &GpuClient) -> Result<(), GpuError> {
+    fn queue_means(&self) -> Result<(), GpuError> {
         let [luma, cb, cr] = &self.planes;
 
-        self.blocks.queue(gpu, [luma, cb, cr], 0)
+        self.blocks.queue([luma, cb, cr], 0)
     }
 
     fn queue_pool_frame(&self, gpu: &GpuClient, frame: u32) -> Result<(), GpuError> {
         let means = self.blocks.read(self.grid, 0);
         let means = means.expect("frame 0's means are held");
-        let input = GpuCellFrame {
+        let input = CellFrame {
             records: self.records.whole(),
-            means,
+            means: &means,
             width: self.width,
             height: self.height,
             grain_scale: 255.0,

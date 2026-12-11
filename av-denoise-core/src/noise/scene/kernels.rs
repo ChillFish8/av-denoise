@@ -8,8 +8,7 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
-use crate::noise::gpu::{FrameGeometry, WORD_BYTES};
-use crate::noise::temporal_stats_blocks;
+use crate::noise::{FrameGeometry, WORD_BYTES, temporal_stats_blocks};
 
 /// The distance between the last two luma knots.
 const TOP_SPAN: f32 = (LUMA_KNOTS[4] - LUMA_KNOTS[3]) as f32;
@@ -55,7 +54,7 @@ const _: () = assert!(
 );
 
 /// One member of a cell stack, a frame at `lag` from the centre.
-pub(crate) struct GpuStackMember<'a> {
+pub(crate) struct StackMember<'a> {
     /// The frame's lag from the centre.
     pub lag: i32,
     /// The frame's luma plane.
@@ -63,17 +62,17 @@ pub(crate) struct GpuStackMember<'a> {
 }
 
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
-pub(crate) struct GpuCellStack<'a> {
+pub(crate) struct CellStack<'a> {
     /// The size of every frame of the stack.
     pub frame: FrameGeometry,
     /// The centre frame's luma plane.
     pub centre: &'a GpuBuffer,
     /// At most four members, each at a lag the pass ring holds for the centre.
-    pub members: &'a [GpuStackMember<'a>],
+    pub members: &'a [StackMember<'a>],
 }
 
 /// The pass ring a cell reading takes each member's field and cut flag from.
-pub(crate) struct GpuPassRing<'a> {
+pub(crate) struct PassRing<'a> {
     /// Each fine block's whole-pixel vector, two `i32` words per block.
     pub vectors: &'a GpuBuffer,
     /// Each fine block's sub-pixel offset, laid out as the vectors.
@@ -85,7 +84,7 @@ pub(crate) struct GpuPassRing<'a> {
 }
 
 /// Fails unless `members` fit a stack and each reads its own slice of a ring of `span` slices.
-fn check_members(members: &[GpuStackMember], span: u32) -> Result<(), GpuError> {
+fn check_members(members: &[StackMember], span: u32) -> Result<(), GpuError> {
     let name = SCENE_CELL_READINGS.name;
     if members.len() > STACK_MEMBERS as usize {
         return Err(GpuError::LaunchMismatch {
@@ -130,7 +129,7 @@ fn check_members(members: &[GpuStackMember], span: u32) -> Result<(), GpuError> 
 fn cell_push(
     layout: &RingLayout,
     centre_slot: u32,
-    members: &[GpuStackMember],
+    members: &[StackMember],
     grid: &PassGrid,
 ) -> [u32; CELL_PUSH_WORDS] {
     let mut push = [0_u32; CELL_PUSH_WORDS];
@@ -160,9 +159,9 @@ fn cell_push(
 /// buffer. A frame with no cells queues nothing.
 pub(crate) fn run_scene_cells(
     client: &GpuClient,
-    ring: &GpuPassRing,
+    ring: &PassRing,
     centre_slot: u32,
-    stack: &GpuCellStack,
+    stack: &CellStack,
     out: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let members = stack.members;

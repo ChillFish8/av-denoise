@@ -20,7 +20,7 @@ use crate::motion::pass::tests::run_checks::{
     check_reset_forgets_earlier_pictures,
     check_run_matches_host_pass,
 };
-use crate::noise::gpu::state::resolve_gpu_cube_threads;
+use crate::noise::state::resolve_cube_threads;
 use crate::testing::test_gpu_client;
 
 /// The rust-gpu motion pass on one client.
@@ -35,7 +35,7 @@ impl RustGpuPasses {
     /// Passes on the test client.
     pub(crate) fn on_test_client() -> Self {
         let client = test_gpu_client();
-        let cube_threads = resolve_gpu_cube_threads(&client);
+        let cube_threads = resolve_cube_threads(&client);
 
         Self { client, cube_threads }
     }

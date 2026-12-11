@@ -14,8 +14,8 @@ use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourGrid};
-use crate::noise::gpu::colour_blocks::GpuColourBlocks;
-use crate::noise::gpu::colour_fit::GpuColourFit;
+use crate::noise::colour_blocks::ColourBlocks;
+use crate::noise::colour_fit::ColourFit;
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS, history_capacity};
 use crate::testing::test_gpu_client;
 
@@ -90,7 +90,7 @@ pub(super) struct ColourRun {
     client: GpuClient,
     channels: ChannelMode,
     engine: Nl4d,
-    blocks: GpuColourBlocks,
+    blocks: ColourBlocks,
     /// Each frame's luma plane, then its Cb and Cr planes.
     planes: Vec<Vec<GpuBuffer>>,
     /// The fit words seen right after each frame was filtered, by stream frame.
@@ -120,7 +120,7 @@ impl ColourRun {
         let mut engine = Nl4d::new(&client, options, geometry).expect("build");
         let held_frames = engine.max_held_frames();
         let clip_geometry = frame_geometry();
-        let blocks = GpuColourBlocks::new(&client, clip_geometry, held_frames)
+        let blocks = ColourBlocks::new(&client, clip_geometry, held_frames)
             .expect("colour blocks")
             .expect("a colour clip");
         let grid = match channels {
@@ -210,7 +210,7 @@ fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<f32> {
 }
 
 /// The fit's words in snapshot order, each plane's table, gains and fit header in turn.
-fn fit_words(client: &GpuClient, fit: &GpuColourFit, planes: usize) -> Vec<f32> {
+fn fit_words(client: &GpuClient, fit: &ColourFit, planes: usize) -> Vec<f32> {
     let table = read_words(client, fit.table());
     let gains = read_words(client, fit.gains());
     let headers = read_words(client, fit.fit_planes());

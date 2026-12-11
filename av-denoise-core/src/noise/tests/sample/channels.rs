@@ -1,6 +1,6 @@
 use super::{Plane, ReadingRunner, check_plane, gpu_reading, static_blocks};
 use crate::noise::reading::TAG_ACCEPTED;
-use crate::noise::state::{BLOCK_ACCEPTED, SAMPLE_RUN_ACCEPTED, channel_flag};
+use crate::noise::settings::{BLOCK_ACCEPTED, SAMPLE_RUN_ACCEPTED, channel_flag};
 use crate::noise::stats::{lower_quartile, median};
 use crate::noise::temporal::{RHO_SIGMA_GATE, STATIC_GATE, TemporalNoiseSample, accepted_channel_indices};
 use crate::noise::tests::records::{BlockSpec, hashed_partials};

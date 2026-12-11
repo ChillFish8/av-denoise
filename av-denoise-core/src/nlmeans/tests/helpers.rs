@@ -5,9 +5,8 @@ use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nlmeans::ChannelMode;
 #[cfg(feature = "vulkan")]
 use crate::nlmeans::{DenoisingMode, NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
-use crate::noise::gpu::FrameGeometry;
-use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
-use crate::noise::{NOISE_CHANNELS, aggregate_temporal_noise_stats, temporal_stats_slot_len};
+use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+use crate::noise::{FrameGeometry, NOISE_CHANNELS, aggregate_temporal_noise_stats, temporal_stats_slot_len};
 pub(crate) use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, seeded_unit_gaussian};
 
 /// The sigma of the texture [panning_frames] slides.

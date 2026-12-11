@@ -1,29 +1,55 @@
-use super::select::GpuSelectBatch;
+use super::reading::SPECTRUM_BANDS;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::reading::{READING_WORDS, SPECTRUM_QUERIES, SPECTRUM_QUERY, SPECTRUM_TAGS};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::select::SelectBatch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::settings::frame_spectrum_lanes;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::{FrameGeometry, WORD_BYTES, check_bytes};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::shader_index::{NOISE_SPECTRUM_CELLS, NOISE_SPECTRUM_FINISH_256, NOISE_SPECTRUM_FINISH_1024};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch};
-use crate::noise::constants::{
-    SPECTRUM_CELL_WORDS,
-    SPECTRUM_CUBE_CELLS,
-    SPECTRUM_CUBE_THREADS,
-    spectrum_cells,
-};
-use crate::noise::reading::{READING_WORDS, SPECTRUM_QUERIES, SPECTRUM_QUERY, SPECTRUM_TAGS};
-use crate::noise::state::frame_spectrum_lanes;
+
+/// The side of one spectrum cell in pixels.
+pub(crate) const SPECTRUM_CELL: u32 = 8;
+
+/// The words each cell keeps, its AC energy then its energy in each band.
+pub(crate) const SPECTRUM_CELL_WORDS: u32 = SPECTRUM_BANDS + 1;
+
+/// Threads in one cube of `noise_spectrum_cells`, eight lanes per cell.
+pub(crate) const SPECTRUM_CUBE_THREADS: u32 = 256;
+
+/// Cells one cube of `noise_spectrum_cells` transforms.
+pub(crate) const SPECTRUM_CUBE_CELLS: u32 = SPECTRUM_CUBE_THREADS / SPECTRUM_CELL;
+
+/// The whole 8x8 cells of a `width` by `height` plane.
+pub(crate) const fn spectrum_cells(width: u32, height: u32) -> u32 {
+    let cells_x = width / SPECTRUM_CELL;
+    let cells_y = height / SPECTRUM_CELL;
+
+    cells_x * cells_y
+}
 
 /// The family name of the finish entries, used when no entry fits a workgroup size.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const FINISH_NAME: &str = "noise_spectrum_finish";
 
 /// Every finish entry, one per workgroup size production resolves with.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const FINISH_VARIANTS: [&KernelEntry; 2] = [&NOISE_SPECTRUM_FINISH_256, &NOISE_SPECTRUM_FINISH_1024];
 
 /// The bindings of each finish entry, which never reads the batch's queries or tag ranges.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const FINISH_BINDINGS: u32 = 4;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
     NOISE_SPECTRUM_CELLS.workgroup[0] == SPECTRUM_CUBE_THREADS,
     "noise_spectrum_cells runs eight lanes per cell of its workgroup"
 );
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = {
     let mut index = 0;
     while index < FINISH_VARIANTS.len() {
@@ -36,14 +62,16 @@ const _: () = {
 };
 
 /// A spectrum batch for `geometry`, as a luma state with the frame spectrum on builds it.
-pub fn spectrum_batch(client: &GpuClient, geometry: FrameGeometry) -> Result<GpuSelectBatch, GpuError> {
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub fn spectrum_batch(client: &GpuClient, geometry: FrameGeometry) -> Result<SelectBatch, GpuError> {
     let lanes = frame_spectrum_lanes(geometry.width, geometry.height);
     let min_counts = [0_u32; SPECTRUM_TAGS as usize];
 
-    GpuSelectBatch::new(client, lanes, &min_counts, &[SPECTRUM_QUERY])
+    SelectBatch::new(client, lanes, &min_counts, &[SPECTRUM_QUERY])
 }
 
 /// The bytes of the cell energies [queue_spectrum] writes for `geometry`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn spectrum_cells_bytes(geometry: FrameGeometry) -> u64 {
     let lanes = frame_spectrum_lanes(geometry.width, geometry.height);
     let words = u64::from(lanes) * u64::from(SPECTRUM_CELL_WORDS);
@@ -52,6 +80,7 @@ pub fn spectrum_cells_bytes(geometry: FrameGeometry) -> u64 {
 }
 
 /// The finish entry whose workgroup takes `cube_threads` threads.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn finish_kernel(cube_threads: u32) -> Result<&'static KernelEntry, GpuError> {
     let matching = FINISH_VARIANTS
         .into_iter()
@@ -75,6 +104,7 @@ pub(crate) fn finish_kernel(cube_threads: u32) -> Result<&'static KernelEntry, G
 /// `input` is a ring of single-channel frames. `cells` holds [spectrum_cells_bytes] bytes, and
 /// `select` is a [spectrum_batch] for `geometry`.
 /// The finish runs on `cube_threads` threads.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument mirrors one input of the kernel launch"
@@ -84,7 +114,7 @@ pub fn queue_spectrum(
     input: &GpuBuffer,
     cells: BufferRange<'_>,
     readings: BufferRange<'_>,
-    select: &GpuSelectBatch,
+    select: &SelectBatch,
     geometry: FrameGeometry,
     slot: u32,
     cube_threads: u32,
@@ -145,7 +175,8 @@ pub fn queue_spectrum(
 }
 
 /// Fails unless `select` is a spectrum batch of `lanes` lanes.
-fn check_batch(select: &GpuSelectBatch, lanes: u32) -> Result<(), GpuError> {
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn check_batch(select: &SelectBatch, lanes: u32) -> Result<(), GpuError> {
     let shape = BatchShape {
         len: select.len(),
         tag_count: select.tag_count(),
@@ -156,6 +187,7 @@ fn check_batch(select: &GpuSelectBatch, lanes: u32) -> Result<(), GpuError> {
 }
 
 /// The size of a select batch.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BatchShape {
     /// The elements in the batch.
@@ -167,6 +199,7 @@ pub(crate) struct BatchShape {
 }
 
 /// Fails unless `shape` is the shape of a spectrum batch of `lanes` lanes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn check_batch_shape(shape: BatchShape, lanes: u32) -> Result<(), GpuError> {
     let name = NOISE_SPECTRUM_CELLS.name;
 

@@ -12,14 +12,13 @@ use super::fold_reference::{
 use super::records::{hashed_unit, valid_channels};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::build_spatial_offset_lut;
-use crate::noise::derived::DerivedValues;
-use crate::noise::estimator::SIGMA_FLOOR;
+use crate::noise::derived::{DerivedValues, SIGMA_FLOOR};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
 use crate::noise::history::{NOISE_WINDOW_RADIUS, WindowBounds, history_capacity};
 use crate::noise::reading::ReadingRecord;
+use crate::noise::settings::ReadingSettings;
 use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale};
-use crate::noise::state::ReadingSettings;
 use crate::noise::temporal::TemporalNoiseSample;
 
 const WIDTH: u32 = 64;

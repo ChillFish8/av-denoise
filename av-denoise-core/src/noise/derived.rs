@@ -6,6 +6,12 @@ use crate::collab::constants::RECIPROCAL_FLOOR;
 #[cfg(test)]
 use crate::collab::constants::weight_scale;
 
+/// The smallest folded sigma, 0.1 in 8-bit terms.
+///
+/// An estimate near zero would send the derived strength to infinity.
+#[cfg(test)]
+pub(crate) const SIGMA_FLOOR: f32 = 0.1 / 255.0;
+
 /// The words of the band factors, the DC term then one per band.
 pub(crate) const SPECTRUM_FACTORS: u32 = SPECTRUM_BANDS + 1;
 

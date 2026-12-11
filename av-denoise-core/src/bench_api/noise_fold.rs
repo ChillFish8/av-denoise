@@ -1,6 +1,6 @@
 use crate::gpu::{GpuClient, GpuError};
-use crate::noise::gpu::fold::{GpuNoiseFold, fold_history};
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::fold::{NoiseFold, fold_history};
+use crate::noise::history::ReadingHistory;
 use crate::noise::{
     DerivedValues,
     FoldSettings,
@@ -35,8 +35,8 @@ impl HistoryWords {
 
 /// The rust-gpu history and fold buffers for benchmarking window folds.
 pub struct GpuWindowFold {
-    history: GpuReadingHistory,
-    fold: GpuNoiseFold,
+    history: ReadingHistory,
+    fold: NoiseFold,
 }
 
 impl GpuWindowFold {
@@ -49,12 +49,12 @@ impl GpuWindowFold {
         history: &HistoryWords,
     ) -> Result<Self, GpuError> {
         let gpu_history =
-            GpuReadingHistory::from_words(client, READING_RING_RADIUS, &history.records, &history.results)?;
+            ReadingHistory::from_words(client, READING_RING_RADIUS, &history.records, &history.results)?;
         let fold_settings = FoldSettings {
             offset_tables,
             ..FoldSettings::default()
         };
-        let fold = GpuNoiseFold::new(
+        let fold = NoiseFold::new(
             client,
             width,
             height,

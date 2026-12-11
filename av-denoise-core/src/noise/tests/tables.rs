@@ -6,11 +6,11 @@ use crate::gpu::{GpuBuffer, GpuClient};
 use crate::noise::correlation::{build_spatial_offset_lut, spatial_offset_index};
 use crate::noise::derived::{DerivedCoefficients, DerivedValues, SPECTRUM_FACTORS};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
-use crate::noise::gpu::state::GpuNoiseState;
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
+use crate::noise::settings::{NoiseShape, ReadingSettings};
 use crate::noise::spatial::RESULTS_PER_SLOT;
-use crate::noise::state::{NoiseShape, ReadingSettings};
+use crate::noise::state::NoiseState;
 use crate::noise::temporal::TemporalNoiseSample;
 use crate::testing::test_gpu_client;
 
@@ -270,7 +270,7 @@ fn fixed_values(noise_offset: f32, input_noise_offset: f32) -> DerivedValues {
 }
 
 /// Checks both tables of `state` bit for bit against the host tables of `derived` at a rho of 0.
-fn check_host_tables(client: &GpuClient, state: &GpuNoiseState, radius: u32, derived: DerivedValues) {
+fn check_host_tables(client: &GpuClient, state: &NoiseState, radius: u32, derived: DerivedValues) {
     let spatial = read_table(client, state.spatial_offsets());
     let pilot = read_table(client, state.pilot_offsets());
     let expected_spatial = build_spatial_offset_lut(radius, 0.0, derived.noise_offset);
@@ -292,13 +292,12 @@ fn a_fixed_state_builds_the_host_tables() {
 
     for radius in RADII {
         let derived = fixed_values(0.004, 0.006);
-        let state = GpuNoiseState::fixed(&client, shape, derived, Some(radius)).expect("fixed state");
+        let state = NoiseState::fixed(&client, shape, derived, Some(radius)).expect("fixed state");
 
         check_host_tables(&client, &state, radius, derived);
     }
 
-    let untabled =
-        GpuNoiseState::fixed(&client, shape, DerivedValues::default(), None).expect("untabled state");
+    let untabled = NoiseState::fixed(&client, shape, DerivedValues::default(), None).expect("untabled state");
     let spatial_absent = untabled.spatial_offsets().is_none();
     let pilot_absent = untabled.pilot_offsets().is_none();
     assert!(spatial_absent, "a state without tables has no spatial table");
@@ -310,7 +309,7 @@ fn new_fixed_values_and_a_new_radius_rebuild_the_host_tables() {
     let client = test_gpu_client();
     let shape = shape(&client, WIDTH, HEIGHT);
     let first = fixed_values(0.004, 0.006);
-    let mut state = GpuNoiseState::fixed(&client, shape, first, Some(2)).expect("fixed state");
+    let mut state = NoiseState::fixed(&client, shape, first, Some(2)).expect("fixed state");
 
     let replaced = fixed_values(0.0, 0.009);
     state.set_fixed(replaced).expect("set fixed");

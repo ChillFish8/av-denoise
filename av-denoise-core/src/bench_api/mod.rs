@@ -58,13 +58,16 @@ pub mod noise_gpu {
     pub use crate::gpu::BufferRange;
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
     pub const COLOUR_MEAN_FIELDS: u32 = crate::noise::colour::COLOUR_MEAN_FIELDS;
-    pub use crate::noise::gpu::FrameGeometry;
-    pub use crate::noise::gpu::history::{GpuReadingHistory, record_reading};
-    pub use crate::noise::gpu::select::GpuSelectBatch;
-    pub use crate::noise::gpu::slot::{
-        GpuReadingScratch,
-        GpuSampleScratch,
+    pub use crate::noise::FrameGeometry;
+    pub use crate::noise::history::{ReadingHistory, record_reading};
+    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
+    pub use crate::noise::scene::constants::COEFF_WORDS;
+    pub use crate::noise::scene::kernels::{run_cell_colour, run_map_predict};
+    pub use crate::noise::select::SelectBatch;
+    pub use crate::noise::slot::{
+        ReadingScratch,
         ReadingViews,
+        SampleScratch,
         partials_words,
         queue_block_accept,
         queue_block_derive,
@@ -72,14 +75,11 @@ pub mod noise_gpu {
         queue_sample_finish,
         records_words,
     };
-    pub use crate::noise::gpu::spatial::run_noise_estimate;
-    pub use crate::noise::gpu::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
-    pub use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
-    pub use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
-    use crate::noise::gpu::temporal_ring::zero_temporal_stats_slot;
-    pub use crate::noise::scene::cells::cell_fields::FIELDS as CELL_FIELDS;
-    pub use crate::noise::scene::constants::COEFF_WORDS;
-    pub use crate::noise::scene::gpu::{run_cell_colour, run_map_predict};
+    pub use crate::noise::spatial::run_noise_estimate;
+    pub use crate::noise::spectrum::{queue_spectrum, spectrum_batch, spectrum_cells_bytes};
+    pub use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+    pub use crate::noise::temporal_ring::zero_temporal_stats_on_cut;
+    use crate::noise::temporal_ring::zero_temporal_stats_slot;
 
     /// The `f32` words of one ring slot's reading.
     pub const READING_WORDS: u32 = crate::noise::READING_WORDS;

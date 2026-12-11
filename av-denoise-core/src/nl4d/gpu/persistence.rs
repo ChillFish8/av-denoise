@@ -12,7 +12,7 @@ use crate::nl4d::grain::consts::{
     PROJECTIONS,
     REDUCE_THREADS,
 };
-use crate::noise::gpu::check_bytes;
+use crate::noise::check_bytes;
 
 /// The pattern words the project kernel reads, two per projection.
 const PATTERN_WORDS: u64 = 2 * PROJECTIONS as u64;

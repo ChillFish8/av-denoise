@@ -13,7 +13,7 @@ use crate::motion::shared::SharedMotion;
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
 use crate::nlmeans::params::validate_dimensions;
-use crate::noise::gpu::colour_blocks::GpuColourSource;
+use crate::noise::colour_blocks::ColourSource;
 use crate::tune::{GpuEngineKernels, GpuKernelSelector};
 
 fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
@@ -321,7 +321,7 @@ impl GpuNlmeans {
         Some(scene.limits())
     }
 
-    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
         self.front.read_scene_colour(source);
     }
 }

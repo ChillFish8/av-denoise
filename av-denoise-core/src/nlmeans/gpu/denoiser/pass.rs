@@ -11,7 +11,7 @@ use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
 use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::shared::ModelRing;
 use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
-use crate::noise::gpu::state::resolve_gpu_cube_threads;
+use crate::noise::state::resolve_cube_threads;
 
 /// Centre slots the pass ring keeps beyond the frames a centre waits for its grouping.
 const RING_MARGIN: u32 = 2;
@@ -269,7 +269,7 @@ impl GpuFramePass {
         let depth = ring_depth(radius, lookahead);
         let params = PassParams::default();
         let recalc_k = params.recalc_k;
-        let cube_threads = resolve_gpu_cube_threads(client);
+        let cube_threads = resolve_cube_threads(client);
         let pass = MotionPass::new(
             client,
             self.width,

@@ -1,4 +1,4 @@
-use crate::noise::gpu::temporal_ring::zero_temporal_stats_on_cut;
+use crate::noise::temporal_ring::zero_temporal_stats_on_cut;
 use crate::testing::test_gpu_client;
 
 /// The word of the pair stats that holds the cut flag.

@@ -45,8 +45,8 @@ use crate::nl4d::grain::{
     persistence_partials_len,
 };
 use crate::nlmeans::gpu::cast::cast_slot_f16;
-use crate::noise::gpu::grain_autocov::launch_grain_autocov;
-use crate::noise::gpu::history::GpuReadingHistory;
+use crate::noise::grain_autocov::launch_grain_autocov;
+use crate::noise::history::ReadingHistory;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, READING_AVDS_WORDS, READING_WORDS, grain_lag_weights};
 use crate::tune::sites::SearchVariant;
 
@@ -620,7 +620,7 @@ impl GpuCollabPass {
         let conf_buf = self.client.upload_read_only(&inputs.confidence)?;
         let slots_buf = self.client.upload_read_only(&inputs.neighbour_slots)?;
         let derived_buf = self.client.upload_read_only(&inputs.derived_noise)?;
-        let history = GpuReadingHistory::from_words(
+        let history = ReadingHistory::from_words(
             &self.client,
             self.config.temporal_radius,
             &inputs.history_records,
@@ -814,7 +814,7 @@ impl GpuCollabPass {
         inputs: &PassFrameInputs,
         mv_buf: &GpuBuffer,
         conf_buf: &GpuBuffer,
-        history: &GpuReadingHistory,
+        history: &ReadingHistory,
         next_neighbour: Option<u32>,
     ) -> Result<(), GpuError> {
         let Some(grain) = self.grain.as_mut() else {

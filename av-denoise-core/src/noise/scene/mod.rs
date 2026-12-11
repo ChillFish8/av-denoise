@@ -2,12 +2,10 @@ pub(crate) mod cells;
 pub(crate) mod constants;
 pub(crate) mod fit;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu_state;
+pub(crate) mod kernels;
 pub(crate) mod map;
 mod nnls;
-mod state;
+pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 pub(crate) mod window;
