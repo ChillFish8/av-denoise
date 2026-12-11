@@ -1,12 +1,12 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::helpers::make_client;
 use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_clip, stays_inside};
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::gpu::luma_ring::{GpuLumaMotionRing, GpuRingRole};
+use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{LumaMotionRing, MotionCtx, RingRole, SharedMotion, Subsampling};
+use crate::motion::{MotionCtx, Subsampling};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::tune::tests::fixtures::noisy_field_over;
@@ -71,16 +71,16 @@ fn params(channels: ChannelMode) -> NlmParams {
     }
 }
 
-fn chroma_ctx(client: &Client) -> MotionCtx {
-    let align = StorageAlign::from_client(client);
+fn chroma_ctx(client: &GpuClient) -> MotionCtx {
+    let align = StorageAlign::from_gpu_client(client);
 
     fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align)
 }
 
-fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
+fn shared_motion(fitter: &ModelFitter, role: GpuRingRole) -> GpuSharedMotion {
     let motion = fitter.motion();
 
-    SharedMotion {
+    GpuSharedMotion {
         luma_motion: Some(role),
         ..motion
     }
@@ -91,10 +91,8 @@ struct ChromaMotion {
     window: Vec<i32>,
 }
 
-fn read_words(client: &Client, handle: &Handle) -> Vec<i32> {
-    let bytes = client.read_one(handle.clone()).expect("motion readback failed");
-
-    i32::from_bytes(&bytes).to_vec()
+fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<i32> {
+    client.read(buffer).expect("motion readback failed")
 }
 
 /// Streams a panning luma clip and a flat chroma clip through nlmeans, with the chroma pass
@@ -104,23 +102,28 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
     let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
-    let ring = LumaMotionRing::new(
+    let ring = GpuLumaMotionRing::new(
         &client,
         &chroma_ctx,
         TEMPORAL_RADIUS,
         FOUR_TWO_ZERO,
         reading_slots,
-    );
-    let mut luma = NlmDenoiser::new(&client, params(ChannelMode::Luma), WIDTH, HEIGHT);
-    let mut chroma = NlmDenoiser::new(&client, params(ChannelMode::Chroma), CHROMA_WIDTH, CHROMA_HEIGHT);
+    )
+    .expect("build luma motion ring");
+    let mut luma =
+        NlmDenoiser::new(&client, params(ChannelMode::Luma), WIDTH, HEIGHT).expect("build luma denoiser");
+    let mut chroma = NlmDenoiser::new(&client, params(ChannelMode::Chroma), CHROMA_WIDTH, CHROMA_HEIGHT)
+        .expect("build chroma denoiser");
 
     if shared {
-        let writer = RingRole::Writer(ring.clone());
-        let reader = RingRole::Reader(ring);
+        let writer = GpuRingRole::Writer(ring.clone());
+        let reader = GpuRingRole::Reader(ring);
         let luma_motion = shared_motion(&fitter, writer);
         let chroma_motion = shared_motion(&fitter, reader);
-        luma.set_shared_motion(luma_motion);
-        chroma.set_shared_motion(chroma_motion);
+        luma.set_shared_motion(luma_motion).expect("set luma motion");
+        chroma
+            .set_shared_motion(chroma_motion)
+            .expect("set chroma motion");
     }
 
     let luma_clip = panning_luma(WIDTH, HEIGHT, PAN, SIGMA, FRAMES);

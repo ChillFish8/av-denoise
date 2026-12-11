@@ -1,10 +1,10 @@
+use super::lookahead::{lookahead_depth_for, lookahead_frames};
 use super::noise::{measured_noise_shape, runs_motion_pass};
 use super::pass::gpu_motion_pass_sizes;
-use crate::engine::BufferSize;
+pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
 use crate::motion;
-use crate::nlmeans::denoiser::{lookahead_depth_for, lookahead_frames};
 use crate::nlmeans::params::NlmParams;
 use crate::noise::{
     IMMERKAER_BLOCK_X,
@@ -113,4 +113,16 @@ pub(crate) fn gpu_front_buffer_sizes(
     buffers.extend(pass_buffers);
 
     GpuFrontSizes { buffers }
+}
+
+/// Rejects the first buffer that would hold more than `u32::MAX` elements, naming it.
+pub(crate) fn check_u32_indexable(buffers: &[BufferSize]) -> Result<(), String> {
+    for (name, elements) in buffers {
+        let fits = elements.is_some_and(|elements| elements <= u64::from(u32::MAX));
+        if !fits {
+            return Err(format!("the {name} would hold more than u32::MAX elements"));
+        }
+    }
+
+    Ok(())
 }

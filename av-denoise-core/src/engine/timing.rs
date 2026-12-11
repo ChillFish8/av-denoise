@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};

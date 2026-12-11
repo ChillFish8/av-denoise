@@ -174,11 +174,11 @@ fn accept_kernel(channels: u32) -> &'static KernelEntry {
 /// The buffers one slot's temporal sample is built in.
 pub struct GpuSampleScratch {
     /// [BLOCK_FIELDS](crate::noise::state::BLOCK_FIELDS) values per block.
-    block_values: GpuBuffer,
+    pub(super) block_values: GpuBuffer,
     /// One flag word per block.
-    block_flags: GpuBuffer,
+    pub(super) block_flags: GpuBuffer,
     /// Each block's kept sigma and accepted flag per channel, plus its correlation.
-    batch: GpuSelectBatch,
+    pub(super) batch: GpuSelectBatch,
 }
 
 impl GpuSampleScratch {
@@ -223,9 +223,9 @@ pub struct GpuReadingScratch {
     channels: u32,
     /// Each Immerkær cube's sigmas and, with temporal stats, each candidate block's per-channel
     /// sigmas and texture.
-    immerkaer: GpuSelectBatch,
+    pub(super) immerkaer: GpuSelectBatch,
     /// The block scratch and the sample batch, when temporal stats are measured.
-    sample: Option<GpuSampleScratch>,
+    pub(super) sample: Option<GpuSampleScratch>,
     /// The fewest accepted blocks a sample needs to reach the static fraction.
     min_accepted: u32,
 }

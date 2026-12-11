@@ -1,11 +1,11 @@
 use super::GpuNlmDenoiser;
 use super::dispatch::pilot_h2_inv_norm;
+use super::lookahead::lookahead_frames;
 use crate::collab::constants::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::gpu_timing::{GpuDeviceTimed, GpuDeviceTimer};
 use crate::gpu::{GpuBuffer, GpuError};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
 #[cfg(test)]

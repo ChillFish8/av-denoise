@@ -11,12 +11,18 @@ use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::{FINE, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
 use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
-use crate::nlmeans::denoiser::{pass_window, ring_depth};
 use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::noise::gpu::state::resolve_gpu_cube_threads;
 
+/// Centre slots the pass ring keeps beyond the frames a centre waits for its grouping.
+const RING_MARGIN: u32 = 2;
 /// An affine model with no motion, `m00, m01, m10, m11, tx, ty`.
 const IDENTITY_AFFINE: [f32; AFFINE_WORDS as usize] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// The centre slots the pass ring of a front holds.
+pub(crate) fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
+    2 * temporal_radius + lookahead + RING_MARGIN
+}
 
 /// The neighbour fields a front with a `temporal_radius` window gathers, `None` for a front with
 /// no neighbours.
@@ -29,6 +35,17 @@ fn gathered_neighbours(temporal_radius: u32) -> Option<u32> {
 /// The last frame of the window the pass of `centre` wants.
 fn wanted_last(centre: u64, reach: u64) -> u64 {
     centre.max(reach) + reach
+}
+
+/// The first frame and frame count of the window the pass of `centre` runs over, once `added`
+/// frames have arrived.
+pub(crate) fn pass_window(centre: u64, reach: u64, added: u64) -> (u64, u32) {
+    let wanted = wanted_last(centre, reach);
+    let last = wanted.min(added - 1);
+    let first = last.saturating_sub(2 * reach);
+    let frames = (last + 1 - first) as u32;
+
+    (first, frames)
 }
 
 /// The camera models one centre's pass reads, for a window reaching `reach` frames either side.

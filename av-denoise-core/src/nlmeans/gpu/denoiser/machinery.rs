@@ -17,6 +17,7 @@ pub(crate) struct GpuRingView {
     /// Physical ring slot of the centre frame.
     pub centre_slot: u32,
     /// Physical ring slot of each neighbour in logical order, skipping the centre.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests inspecting ring layout"))]
     pub neighbour_slots: Vec<u32>,
     /// The neighbour slots as a device table, one u32 per neighbour.
     pub neighbour_slots_buf: GpuBuffer,

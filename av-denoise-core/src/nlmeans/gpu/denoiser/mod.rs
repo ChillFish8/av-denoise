@@ -1,8 +1,3 @@
-#![expect(
-    dead_code,
-    reason = "used by rust-gpu collaborative denoiser and planar engine"
-)]
-
 mod dispatch;
 mod dispatch_motion;
 mod lookahead;
@@ -15,12 +10,17 @@ mod ring;
 mod sizes;
 mod stages;
 
+#[cfg(test)]
+pub(in crate::nlmeans) use self::dispatch::pilot_h2_inv_norm;
 use self::lookahead::GpuLookAhead;
+pub(crate) use self::lookahead::{lookahead_depth_for, lookahead_frames};
 pub(crate) use self::machinery::GpuRingView;
-use self::noise::{measures_noise, noise_shape, reads_scene, runs_motion_pass};
+pub(crate) use self::noise::reads_scene;
+use self::noise::{measures_noise, noise_shape, runs_motion_pass};
 use self::pass::GpuFramePass;
+pub(crate) use self::pass::{pass_window, ring_depth};
 use self::pass_gather::GpuPassFields;
-pub(crate) use self::sizes::gpu_front_buffer_sizes;
+pub(crate) use self::sizes::{BufferSize, check_u32_indexable, gpu_front_buffer_sizes};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::gpu_io::{GpuIngestTarget, ingest};
@@ -30,7 +30,6 @@ use crate::motion::MotionCtx;
 use crate::motion::gpu::luma_ring::GpuRingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
 use crate::nlmeans::prefilter::PrefilterMode;
@@ -47,7 +46,7 @@ pub struct GpuNlmOutput {
 
 /// The stateful rust-gpu NLMeans denoiser that owns the GPU buffers.
 pub struct GpuNlmDenoiser {
-    pub(super) client: GpuClient,
+    pub(in crate::nlmeans) client: GpuClient,
     pub(crate) params: NlmParams,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -55,7 +54,7 @@ pub struct GpuNlmDenoiser {
     /// Frames pushed including duplicates, which modulo the window size picks the next slot.
     pub(super) ring_head: usize,
     /// Frames loaded so far, capped at the window size.
-    pub(super) frames_loaded: usize,
+    pub(in crate::nlmeans) frames_loaded: usize,
     /// Real frames the ring has taken in the current stream, not counting end duplicates.
     pub(super) real_pushes: usize,
     /// The stream frame each ring slot holds, where a duplicate holds the frame it copies.
@@ -64,13 +63,13 @@ pub struct GpuNlmDenoiser {
     pub(super) slot_pass_frames: Vec<u64>,
 
     /// The frame ring, one slot per frame in the window.
-    pub(super) input_buf: GpuBuffer,
+    pub(in crate::nlmeans) input_buf: GpuBuffer,
     /// The pushed frames waiting to enter the frame ring, present when the noise is measured.
-    pub(super) lookahead: Option<GpuLookAhead>,
+    pub(in crate::nlmeans) lookahead: Option<GpuLookAhead>,
     /// An f16 copy of `input_buf`, slot for slot, allocated by `enable_search_ring`.
     pub(super) search_buf: Option<GpuBuffer>,
     /// The prefiltered ring the `_ref` distance kernels read, shaped like `input_buf`.
-    pub(super) reference_buf: Option<GpuBuffer>,
+    pub(in crate::nlmeans) reference_buf: Option<GpuBuffer>,
     /// A 4-byte buffer bound for planes a kernel never reads.
     pub(super) placeholder: GpuBuffer,
     /// The weighted pixel sum, one entry per channel per pixel.
@@ -92,7 +91,7 @@ pub struct GpuNlmDenoiser {
     pub(super) next_output_slot: usize,
 
     /// Whether the patch radius takes the separable box path.
-    pub(super) use_separable: bool,
+    pub(in crate::nlmeans) use_separable: bool,
     pub(super) use_reference: bool,
     /// Picks the candidate each tunable launch runs.
     pub(super) kernels: GpuKernelSelector,
@@ -101,24 +100,24 @@ pub struct GpuNlmDenoiser {
     pub(super) neighbour_slots: Option<GpuMirroredBuffer>,
 
     /// The noise state, which measures the noise automatically or holds fixed values.
-    pub(super) noise: GpuNoiseState,
+    pub(in crate::nlmeans) noise: GpuNoiseState,
 
     /// The motion pass's fine block grid, present on an HQ front with a temporal window.
     pub(super) mc_ctx: Option<MotionCtx>,
     /// The motion-shifted input ring the temporal kernels read neighbours from.
-    pub(super) compensated_input_buf: Option<GpuBuffer>,
+    pub(in crate::nlmeans) compensated_input_buf: Option<GpuBuffer>,
     /// The motion-shifted reference ring.
     pub(super) compensated_reference_buf: Option<GpuBuffer>,
     /// The luma pyramid a front reading the luma pass's fields refines them on.
-    pub(super) pyramid_input: Option<GpuBuffer>,
+    pub(in crate::nlmeans) pyramid_input: Option<GpuBuffer>,
     /// The same pyramid built from the reference ring.
     pub(super) pyramid_reference: Option<GpuBuffer>,
     /// How this front shares its motion with the other pass, when it does.
     pub(super) luma_motion: Option<GpuRingRole>,
     /// The shared motion pass the window's motion and the scene reading come from.
-    pub(super) frame_pass: Option<GpuFramePass>,
+    pub(in crate::nlmeans) frame_pass: Option<GpuFramePass>,
     /// The fields the last window gathered from the motion pass.
-    pub(super) window_fields: Option<GpuPassFields>,
+    pub(in crate::nlmeans) window_fields: Option<GpuPassFields>,
     /// The scene reading that sets the luma sigma.
     pub(super) scene: Option<GpuSceneReading>,
 
@@ -465,6 +464,11 @@ impl GpuNlmDenoiser {
     /// Whether every ring slot holds a frame, so a pass can run at any centre.
     pub(crate) fn window_ready(&self) -> bool {
         self.frames_loaded >= self.params.total_frames() as usize
+    }
+
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn frames_loaded_for_test(&self) -> usize {
+        self.frames_loaded
     }
 
     /// The physical slot holding logical ring position `logical`, where 0 is the oldest frame.

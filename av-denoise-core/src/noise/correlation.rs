@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
+
 /// Correlation-correction points as `(rho, factor)`, sorted by `rho`.
 ///
 /// Calibrated on synthetic correlated-grain sweeps against the clean bench reference. Each factor

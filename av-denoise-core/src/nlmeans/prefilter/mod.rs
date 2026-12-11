@@ -1,10 +1,19 @@
-mod bilateral;
+/// The kernel radius for `sigma_s`.
+///
+/// Two sigma covers over 95% of the Gaussian's mass while keeping shared memory and register use
+/// bounded.
+pub fn bilateral_radius(sigma_s: f32) -> u32 {
+    ((2.0 * sigma_s).ceil() as u32).max(1)
+}
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-pub use self::bilateral::bilateral_radius;
-pub(crate) use self::bilateral::inv_two_sigma_sq;
+/// The bilateral Gaussian's normalisation factor `1 / (2 * sigma^2)`.
+///
+/// The spatial and range terms share it, and the kernel only multiplies by it. A tiny positive
+/// sigma can square to 0.0 in `f32` and make it infinite, so validation checks this value rather
+/// than the sigma alone.
+pub(crate) fn inv_two_sigma_sq(sigma: f32) -> f32 {
+    1.0 / (2.0 * sigma * sigma)
+}
 
 /// How each frame's reference image is produced.
 ///
@@ -84,36 +93,6 @@ pub fn parse_prefilter(value: &str) -> Result<PrefilterMode, anyhow::Error> {
     anyhow::bail!(
         "unknown prefilter '{value}', expected `none`, `nlm[:<strength_scale>]`, or `bilateral:<sigma_s>,<sigma_r>`"
     )
-}
-
-/// The inputs one prefilter dispatch needs.
-///
-/// It lives for one push, which makes the borrows on the denoiser's buffers sound.
-pub(crate) struct PrefilterCtx<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u32,
-    pub frame_count: u32,
-    pub frame: u32,
-    pub input_buf: &'a Handle,
-    pub reference_buf: &'a Handle,
-}
-
-/// Runs the GPU prefilter for the frame uploaded last.
-pub(crate) fn run_prefilter(
-    mode: PrefilterMode,
-    client: &Client,
-    ctx: &PrefilterCtx<'_>,
-) -> Result<(), anyhow::Error> {
-    match mode {
-        PrefilterMode::None => Ok(()),
-        // The pilot needs the accumulators and `h2_inv_norm`, which this context lacks, so the
-        // denoiser dispatches it directly.
-        PrefilterMode::NlmSpatial { .. } => Ok(()),
-        PrefilterMode::Bilateral { sigma_s, sigma_r } => {
-            bilateral::run_bilateral(client, ctx, sigma_s, sigma_r)
-        },
-    }
 }
 
 #[cfg(test)]

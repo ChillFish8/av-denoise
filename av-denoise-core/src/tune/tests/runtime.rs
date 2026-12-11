@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use cubecl::prelude::*;
 
 use crate::tune::Legality;
@@ -12,6 +14,7 @@ macro_rules! wgpu_only {
     };
 }
 
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) use wgpu_only;
 
 wgpu_only! {

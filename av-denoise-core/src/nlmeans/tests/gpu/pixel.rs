@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 use super::{gpu_sums, read_gpu_sums};
 use crate::gpu::parity::{
     FieldBound,
@@ -7,8 +5,6 @@ use crate::gpu::parity::{
     assert_fma_field_parity,
     assert_same_bits,
     assert_sum_parity,
-    cubecl_client,
-    read_cubecl,
 };
 use crate::gpu::shader_index::{
     NLM_ACCUMULATE_C1_32X8,
@@ -19,13 +15,11 @@ use crate::gpu::shader_index::{
 use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
 use crate::nlmeans::gpu::NlmGeometry;
 use crate::nlmeans::gpu::pixel::{AccumulateShape, run_accumulate, run_finish};
-use crate::nlmeans::kernels::nlm_finish;
 use crate::nlmeans::tests::reference::pixel::{host_accumulate, host_finish};
 use crate::nlmeans::tests::reference::{HostAccum, NLM_PARITY_SIZES, noisy_ring};
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{AccumOutputs, AccumulateCandidate, AccumulateSite};
-use crate::tune::tests::fixtures::upload;
-use crate::tune::{SiteCandidate, VariantSite};
+use crate::tune::SiteCandidate;
+use crate::tune::sites::AccumulateCandidate;
 
 /// Frame slots in each test ring.
 pub(super) const RING_SLOTS: u32 = 3;
@@ -44,9 +38,6 @@ pub(super) const PIXEL_OFFSETS: [(i32, i32); 3] = [(0, 0), (-2, 1), (3, -4)];
 
 /// The seed of the input ring.
 const RING_SEED: u64 = 0x5eed;
-
-/// The seed of the reference ring.
-const REFERENCE_SEED: u64 = 0x7ef;
 
 /// The seed of the weight map.
 const WEIGHT_SEED: u64 = 0x3e1;
@@ -80,14 +71,6 @@ const FINISH_HOST_BOUNDS: [FieldBound; 2] = [
     FieldBound::relative(1.0 / (1 << 20) as f32),
 ];
 
-/// A frame ring and the name its parity labels use.
-pub(super) struct NamedRing {
-    /// The ring's name in labels.
-    pub(super) name: &'static str,
-    /// The ring's frames, one slot after another.
-    pub(super) frames: Vec<f32>,
-}
-
 /// One per-pixel launch, a frame geometry and a search offset.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PixelCase {
@@ -117,12 +100,7 @@ impl PixelCase {
         cases
     }
 
-    /// Every size of [NLM_PARITY_SIZES] in luma and chroma at every offset.
-    pub(super) fn parity_cases() -> Vec<PixelCase> {
-        Self::cases(&NLM_PARITY_SIZES)
-    }
-
-    /// The parity cases without the largest size, which the host references run.
+    /// The cases that the host references run.
     pub(super) fn host_cases() -> Vec<PixelCase> {
         Self::cases(&NLM_PARITY_SIZES[1..])
     }
@@ -138,29 +116,6 @@ impl PixelCase {
             RING_SLOTS,
             RING_SEED,
         )
-    }
-
-    /// The input ring and a reference ring of other noise.
-    pub(super) fn rings(&self) -> [NamedRing; 2] {
-        let geometry = self.geometry;
-        let input = self.ring();
-        let reference = noisy_ring(
-            geometry.width,
-            geometry.height,
-            geometry.channels,
-            RING_SLOTS,
-            REFERENCE_SEED,
-        );
-
-        let input_ring = NamedRing {
-            name: "ring",
-            frames: input,
-        };
-        let reference_ring = NamedRing {
-            name: "reference",
-            frames: reference,
-        };
-        [input_ring, reference_ring]
     }
 
     /// One weight between 0 and 1 per pixel.
@@ -206,60 +161,6 @@ impl PixelCase {
 
         format!("{width}x{height} c{channels} {ring} offset {:?}", self.offset)
     }
-}
-
-/// The CubeCL grid of the 32x8 per-pixel kernels over a frame of `geometry`.
-pub(super) fn cubecl_pixel_grid(geometry: NlmGeometry) -> (CubeCount, CubeDim) {
-    let cubes_x = geometry.width.div_ceil(32);
-    let cubes_y = geometry.height.div_ceil(8);
-    let cube_count = CubeCount::new_2d(cubes_x, cubes_y);
-    let cube_dim = CubeDim::new_2d(32, 8);
-
-    (cube_count, cube_dim)
-}
-
-fn upload_sums(client: &Client, sums: &HostAccum) -> AccumOutputs {
-    AccumOutputs {
-        accum: upload(client, &sums.accum),
-        weight_sum: upload(client, &sums.weight_sum),
-        max_weight: upload(client, &sums.max_weight),
-        accum_len: sums.accum.len(),
-        pixels: sums.weight_sum.len(),
-    }
-}
-
-fn read_sums(client: &Client, outputs: AccumOutputs) -> HostAccum {
-    HostAccum {
-        accum: read_cubecl(client, outputs.accum),
-        weight_sum: read_cubecl(client, outputs.weight_sum),
-        max_weight: read_cubecl(client, outputs.max_weight),
-    }
-}
-
-fn cubecl_accumulate(client: &Client, candidate: AccumulateCandidate, case: &PixelCase) -> HostAccum {
-    let geometry = case.geometry;
-    let frames = case.ring();
-    let weight_values = case.weights();
-    let sums = case.sums();
-    let outputs = upload_sums(client, &sums);
-    let (q_x, q_y) = case.offset;
-
-    let site = AccumulateSite {
-        client: client.clone(),
-        input: upload(client, &frames),
-        ring_len: frames.len(),
-        weights: upload(client, &weight_values),
-        outputs: outputs.clone(),
-        frame: SLOT_T,
-        q_x,
-        q_y,
-        width: geometry.width,
-        height: geometry.height,
-        channels: geometry.channels,
-    };
-    site.launch(candidate, &outputs);
-
-    read_sums(client, outputs)
 }
 
 fn rust_gpu_accumulate(
@@ -351,46 +252,6 @@ impl FinishParts {
     }
 }
 
-fn cubecl_finish(client: &Client, case: &PixelCase) -> Vec<f32> {
-    let geometry = case.geometry;
-    let frames = case.ring();
-    let sums = case.finish_sums();
-    let outputs = upload_sums(client, &sums);
-    let output_len = (geometry.frame_words() * u64::from(OUTPUT_SLOTS)) as usize;
-    let unwritten = vec![UNWRITTEN; output_len];
-    let output = upload(client, &unwritten);
-    let input = upload(client, &frames);
-    let (cube_count, cube_dim) = cubecl_pixel_grid(geometry);
-
-    // SAFETY: every buffer holds the value count bound to it.
-    unsafe {
-        let input_arg = BufferArg::from_raw_parts(input, frames.len());
-        let output_arg = BufferArg::from_raw_parts(output.clone(), output_len);
-        let accum_arg = BufferArg::from_raw_parts(outputs.accum, outputs.accum_len);
-        let sum_arg = BufferArg::from_raw_parts(outputs.weight_sum, outputs.pixels);
-        let max_arg = BufferArg::from_raw_parts(outputs.max_weight, outputs.pixels);
-        nlm_finish::launch_unchecked(
-            client,
-            cube_count,
-            cube_dim,
-            geometry.channels as usize,
-            input_arg,
-            output_arg,
-            accum_arg,
-            sum_arg,
-            max_arg,
-            SLOT_T,
-            OUTPUT_SLOT,
-            WREF,
-            geometry.width,
-            geometry.height,
-            geometry.channels,
-        );
-    }
-
-    read_cubecl(client, output)
-}
-
 fn rust_gpu_finish(client: &GpuClient, case: &PixelCase) -> Result<Vec<f32>, GpuError> {
     let geometry = case.geometry;
     let frames = case.ring();
@@ -443,28 +304,6 @@ fn accumulate_shapes_map_onto_the_candidates() {
 }
 
 #[test]
-fn accumulate_matches_cubecl_for_every_shape() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for case in PixelCase::parity_cases() {
-        let channels = case.geometry.channels;
-
-        for &candidate in AccumulateCandidate::ALL {
-            let expected = cubecl_accumulate(&cubecl, candidate, &case);
-            let shape = AccumulateShape::from(candidate);
-            let accumulated = rust_gpu_accumulate(&gpu, shape, &case);
-            let got = accumulated.expect("the rust-gpu accumulate runs");
-
-            let ring_label = case.label("ring");
-            let label = format!("{ring_label} {}", candidate.name());
-            assert_sums_parity(api, &label, &expected, &got, channels);
-        }
-    }
-}
-
-#[test]
 fn accumulate_shapes_are_bit_identical() {
     let gpu = test_gpu_client();
 
@@ -503,33 +342,6 @@ fn accumulate_matches_host_reference() {
         let label = case.label("ring");
         let channels = case.geometry.channels;
         assert_sums_parity(api, &label, &expected, &got, channels);
-    }
-}
-
-#[test]
-fn finish_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for case in PixelCase::parity_cases() {
-        let geometry = case.geometry;
-        let cubecl_output = cubecl_finish(&cubecl, &case);
-        let expected = FinishParts::split(geometry, &cubecl_output);
-        let finished = rust_gpu_finish(&gpu, &case);
-        let rust_gpu_output = finished.expect("the rust-gpu finish runs");
-        let got = FinishParts::split(geometry, &rust_gpu_output);
-
-        let label = case.label("ring");
-        got.assert_exact_parts(&label, &expected);
-        let divided_label = format!("{label} divided pixels");
-        assert_field_parity(
-            api,
-            &divided_label,
-            &expected.divided,
-            &got.divided,
-            geometry.channels,
-        );
     }
 }
 

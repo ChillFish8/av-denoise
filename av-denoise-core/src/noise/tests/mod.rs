@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 mod colour;
 mod colour_fit;
 mod correlation;

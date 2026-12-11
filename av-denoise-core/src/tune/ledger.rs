@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

@@ -78,7 +78,7 @@ fn uniform_noise_low_chain_matches_median_chain() {
     let frame = make_noisy_gaussian_frame(width, height, CHROMA_CHANNELS, 0.5, &[sigma]);
 
     let params = chroma_params_k0();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     // The flush runs the pass the noise look-ahead holds back, and leaves its fold in place.
     denoiser.flush(|_| {}).unwrap();
@@ -117,7 +117,7 @@ fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
     let frame = block_heterogeneous_frame(width, height, 0.5, sigma_a, sigma_b);
 
     let params = chroma_params_k0();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     // The flush runs the pass the noise look-ahead holds back, and leaves its fold in place.
     denoiser.flush(|_| {}).unwrap();
@@ -170,7 +170,7 @@ fn the_history_keeps_each_frame_reading_until_it_folds() {
         temporal_radius: 2,
         ..auto_params_k0()
     };
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     let frame_low = make_noisy_gaussian_frame(width, height, 1, 0.5, &[sigma_low]);
     let frame_high_1 = make_noisy_gaussian_frame(width, height, 1, 0.5, &[sigma_high]);
@@ -242,7 +242,7 @@ fn temporal_only_chain_reads_the_median_block_sigma() {
         temporal_radius: 2,
         ..auto_params_k0()
     };
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     for seed in 0..8 {
         let frame = row_split_noisy_frame(width, height, 48, sigma_low, sigma_high, 300 + seed);

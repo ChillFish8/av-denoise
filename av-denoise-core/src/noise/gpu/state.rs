@@ -655,6 +655,96 @@ impl GpuNoiseState {
 
         (partials, sums, records)
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_spectrum(&self) -> bool {
+        self.measurement
+            .as_ref()
+            .is_some_and(|measurement| measurement.spectrum.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fixed_rho_for_test(&mut self, rho: f32) {
+        let measured = self.is_measured();
+        assert!(!measured, "a measured noise state's folds write its own tables");
+
+        let noise_offset = self.fixed_values.noise_offset;
+        let tables = self.fixed_tables.as_mut().expect("the state keeps offset tables");
+        let entries = build_spatial_offset_lut(tables.radius, rho, noise_offset);
+
+        tables.spatial = self.client.upload(&entries).expect("upload offset table");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn partials(&self) -> &GpuBuffer {
+        &self.measurement.as_ref().expect("noise is measured").partials
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> Option<&GpuBuffer> {
+        self.measurement
+            .as_ref()
+            .expect("noise is measured")
+            .stats
+            .as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&GpuBuffer>)> {
+        fn push_batch<'a>(
+            buffers: &mut Vec<(&'static str, Option<&'a GpuBuffer>)>,
+            names: [&'static str; 3],
+            batch: Option<&'a GpuSelectBatch>,
+        ) {
+            buffers.push((names[0], batch.map(|b| &b.keys)));
+            buffers.push((names[1], batch.map(|b| &b.tags)));
+            buffers.push((names[2], batch.map(|b| &b.histogram)));
+        }
+
+        let measurement = self.measurement.as_ref().expect("noise is measured");
+        let sample = measurement.scratch.sample.as_ref();
+        let mut buffers = vec![("noise readings", Some(&measurement.readings))];
+
+        push_batch(
+            &mut buffers,
+            [
+                "noise immerkaer keys",
+                "noise immerkaer tags",
+                "noise immerkaer histogram",
+            ],
+            Some(&measurement.scratch.immerkaer),
+        );
+
+        if self.shape.temporal {
+            buffers.push(("noise block values", sample.map(|s| &s.block_values)));
+            buffers.push(("noise block flags", sample.map(|s| &s.block_flags)));
+            push_batch(
+                &mut buffers,
+                ["noise sample keys", "noise sample tags", "noise sample histogram"],
+                sample.map(|s| &s.batch),
+            );
+        }
+
+        if self.shape.channels == 1 {
+            let spectrum = measurement.spectrum.as_ref();
+            buffers.push(("noise spectrum cells", spectrum.map(|s| &s.cells)));
+            push_batch(
+                &mut buffers,
+                [
+                    "noise spectrum keys",
+                    "noise spectrum tags",
+                    "noise spectrum histogram",
+                ],
+                spectrum.map(|s| &s.batch),
+            );
+        }
+
+        buffers.push(("noise stream state", Some(measurement.fold.state())));
+        buffers.push(("noise history records", Some(measurement.history.records())));
+        buffers.push(("noise history results", Some(measurement.history.results())));
+
+        buffers
+    }
 }
 
 /// The measurement buffers of a state for `shape` built with `settings`.

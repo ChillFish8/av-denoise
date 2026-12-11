@@ -18,8 +18,10 @@ pub(crate) use self::confidence::block_confidence_host;
 pub use self::cut::{CUT_UNITS, MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT, pass_cut_flags, pass_pool_quick};
 #[cfg(test)]
 pub(crate) use self::cut::{REPEAT_QUANTILE, REPEAT_SHARE};
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub use self::gather::{GATHER_WORDS, pass_gather_lags};
 pub use self::guide::{pass_downsample, pass_guide_cols, pass_guide_rows};
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub use self::plane::pass_frame_plane;
 pub use self::recalc::pass_recalculate;
 #[cfg(test)]

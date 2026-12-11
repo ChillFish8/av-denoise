@@ -420,13 +420,13 @@ pub(crate) fn check_a_frame_smaller_than_one_cell_writes_zero_bands(run: Spectru
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[test]
 fn a_plain_front_leaves_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = crate::testing::test_gpu_client();
     let params = NlmParams {
         temporal_radius: 1,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     };
-    let denoiser = NlmDenoiser::new(&client, params, 64, 48);
+    let denoiser = NlmDenoiser::new(&client, params, 64, 48).expect("build denoiser");
     let noise = denoiser.measured_noise().expect("the noise is measured");
 
     assert!(!noise.has_spectrum());

@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), expect(dead_code, reason = "CubeCL legacy removed in Wave 4"))]
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};

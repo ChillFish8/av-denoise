@@ -21,7 +21,7 @@ fn base_params() -> NlmParams {
 /// Asserts every output is finite and in range, and that each pushed frame produces one output.
 fn run_temporal_smoke(params: NlmParams, width: u32, height: u32) {
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     let frames: Vec<Vec<f32>> = (0..5)
         .map(|i| make_frame_with_noisy_region(width, height, 1, 0.5, 6 + i, 8, 2, 0.8))
@@ -65,7 +65,7 @@ fn hq_disabled_features_match_fast_mode() {
     let frame = make_frame_with_noisy_region(width, height, 1, 0.5, 8, 8, 3, 0.9);
 
     let fast_params = base_params();
-    let mut fast = NlmDenoiser::new(&client, fast_params, width, height);
+    let mut fast = NlmDenoiser::new(&client, fast_params, width, height).expect("build denoiser");
     fast.push_frame(&frame);
     let fast_out = fast.denoise().unwrap().unwrap();
 
@@ -79,7 +79,7 @@ fn hq_disabled_features_match_fast_mode() {
         }),
         ..base_params()
     };
-    let mut hq = NlmDenoiser::new(&client, hq_params, width, height);
+    let mut hq = NlmDenoiser::new(&client, hq_params, width, height).expect("build denoiser");
     hq.push_frame(&frame);
     let hq_out = hq.denoise().unwrap().unwrap();
 
@@ -102,7 +102,7 @@ fn hq_noise_floor_changes_output() {
     let frame = make_frame_with_noisy_region(width, height, 1, 0.5, 8, 8, 3, 0.9);
 
     let fast_params = base_params();
-    let mut fast = NlmDenoiser::new(&client, fast_params, width, height);
+    let mut fast = NlmDenoiser::new(&client, fast_params, width, height).expect("build denoiser");
     fast.push_frame(&frame);
     let fast_out = fast.denoise().unwrap().unwrap();
 
@@ -116,7 +116,7 @@ fn hq_noise_floor_changes_output() {
         }),
         ..base_params()
     };
-    let mut hq = NlmDenoiser::new(&client, hq_params, width, height);
+    let mut hq = NlmDenoiser::new(&client, hq_params, width, height).expect("build denoiser");
     hq.push_frame(&frame);
     let hq_out = hq.denoise().unwrap().unwrap();
 
@@ -148,7 +148,7 @@ fn hq_uniform_input_passthrough() {
         ..base_params()
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     let result = denoise_alone(&mut denoiser, &frame);
 
     for (i, &value) in result.iter().enumerate() {
@@ -235,7 +235,7 @@ fn hq_auto_sigma_denoises() {
         ..base_params()
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     let (index, result, _) = last_streamed_output(&mut denoiser, &frames);
     let frame = &frames[index];
 
@@ -283,7 +283,7 @@ fn hq_override_skips_estimation() {
         ..base_params()
     };
 
-    let denoiser = NlmDenoiser::new(&client, params, width, height);
+    let denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     assert!(
         !denoiser.noise.is_measured(),
@@ -310,7 +310,7 @@ fn hq_reset_clears_noise_state() {
         ..base_params()
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params.clone(), width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params.clone(), width, height).expect("build denoiser");
     denoiser.push_frame(&noisy);
     denoiser.denoise().unwrap();
 
@@ -318,7 +318,7 @@ fn hq_reset_clears_noise_state() {
     denoiser.push_frame(&low);
     denoiser.denoise().unwrap();
 
-    let mut fresh = NlmDenoiser::new(&client, params, width, height);
+    let mut fresh = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     fresh.push_frame(&low);
     fresh.denoise().unwrap();
 
@@ -375,11 +375,11 @@ fn hq_pilot_differs_from_unguided() {
     };
 
     let unguided_params = hq_params(PrefilterMode::None);
-    let mut unguided = NlmDenoiser::new(&client, unguided_params, width, height);
+    let mut unguided = NlmDenoiser::new(&client, unguided_params, width, height).expect("build denoiser");
     let (_, unguided_out, _) = last_streamed_output(&mut unguided, &frames);
 
     let piloted_params = hq_params(PrefilterMode::NlmSpatial { strength_scale: 1.0 });
-    let mut piloted = NlmDenoiser::new(&client, piloted_params, width, height);
+    let mut piloted = NlmDenoiser::new(&client, piloted_params, width, height).expect("build denoiser");
     let (_, piloted_out, _) = last_streamed_output(&mut piloted, &frames);
 
     let mut max_diff = 0.0f32;
@@ -481,7 +481,7 @@ fn hq_temporal_confidence_suppresses_mismatched_neighbour() {
 
     let run = |temporal_confidence: bool, previous: &[f32]| {
         let params = temporal_conf_params(temporal_confidence);
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
         denoiser.push_frame(previous);
         denoiser.push_frame(&centre);
         denoiser.push_frame(&centre);
@@ -542,7 +542,7 @@ fn hq_sigma_scale_multiplies_the_folded_estimate() {
             ..base_params()
         };
 
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
         let (_, _, snapshot) = last_streamed_output(&mut denoiser, &frames);
 
         let median = snapshot

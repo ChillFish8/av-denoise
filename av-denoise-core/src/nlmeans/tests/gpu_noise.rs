@@ -1,10 +1,8 @@
-use cubecl::prelude::*;
-
 use super::helpers::{make_client, seeded_unit_gaussian};
 use crate::bench_api::HostIo;
 use crate::collab::constants::weight_scale_with_g_max;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::dispatch::pilot_h2_inv_norm;
+use crate::nlmeans::denoiser::pilot_h2_inv_norm;
 use crate::nlmeans::params::sigma_eff;
 use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
@@ -157,7 +155,7 @@ fn the_coefficients_reproduce_the_host_formulas() {
 
     for params in coefficient_cases() {
         let front_params = params.clone();
-        let front = NlmDenoiser::new(&client, front_params, 64, 64);
+        let front = NlmDenoiser::new(&client, front_params, 64, 64).expect("build denoiser");
         let noise = front.measured_noise().expect("the front measures its noise");
         let coefficients = noise.settings().fold.coefficients;
         let count = params.channels.count() as usize;
@@ -203,14 +201,10 @@ fn the_coefficients_reproduce_the_host_formulas() {
 
 /// Reads back the derived values the front's kernels bind.
 fn bound_derived(front: &NlmDenoiser) -> DerivedValues {
-    let handle = front.derived_handle();
-    let bytes = front
-        .client
-        .read_one(handle)
-        .expect("the derived values read back");
-    let words = f32::from_bytes(&bytes);
+    let buffer = front.derived_buffer();
+    let words: Vec<f32> = front.client.read(&buffer).expect("the derived values read back");
 
-    DerivedValues::from_words(words)
+    DerivedValues::from_words(&words)
 }
 
 #[test]
@@ -333,11 +327,11 @@ fn nlmeans_hq_output_is_byte_identical_across_runs() {
 
     for params in gpu_noise_cases() {
         let first_params = params.clone();
-        let mut first = NlmDenoiser::new(&client, first_params, WIDTH, HEIGHT);
+        let mut first = NlmDenoiser::new(&client, first_params, WIDTH, HEIGHT).expect("build denoiser");
         let first_outputs = nlmeans_outputs(&mut first, &frames);
 
         let second_params = params.clone();
-        let mut second = NlmDenoiser::new(&client, second_params, WIDTH, HEIGHT);
+        let mut second = NlmDenoiser::new(&client, second_params, WIDTH, HEIGHT).expect("build denoiser");
         let second_outputs = nlmeans_outputs(&mut second, &frames);
 
         let first_bits = output_bits(&first_outputs);
@@ -477,7 +471,7 @@ fn a_pinned_front_binds_the_host_formula_values() {
         (with_pilot, "pinned nlmeans with the pilot"),
         (without_pilot, "pinned nlmeans without the pilot"),
     ] {
-        let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
+        let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
         for frame in &frames {
             denoiser.push_frame(frame);
             denoiser.denoise().expect("the submit runs");

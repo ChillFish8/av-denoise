@@ -1,23 +1,13 @@
-use cubecl::prelude::*;
-
-use crate::engine::align::StorageAlign;
-use crate::gpu::parity::{
-    FieldBound,
-    assert_fma_field_parity,
-    assert_sum_parity,
-    cubecl_client,
-    read_cubecl,
-};
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity};
 use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
 use crate::nlmeans::gpu::window::{WindowLaunch, WindowRadii, aligned_slot_words};
 use crate::nlmeans::gpu::{AccumBuffers, ConfidenceViews, NlmGeometry};
+use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostConfidence, HostWindowPair, host_window_pair};
-use crate::nlmeans::tests::reference::{NLM_PARITY_SIZES, noisy_ring};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{AccumOutputs, ConfidenceBinding, WindowCandidate, WindowPass, WindowSite};
-use crate::tune::tests::fixtures::upload;
-use crate::tune::{SiteCandidate, VariantSite};
+use crate::tune::SiteCandidate;
+use crate::tune::sites::WindowCandidate;
 
 /// Frame slots of a single-pair test ring.
 const SINGLE_PAIR_FRAMES: u32 = 4;
@@ -305,90 +295,6 @@ fn run_rust_gpu_pair(
     })
 }
 
-fn cubecl_confidence(client: &Client, data: Option<&PairConfidenceData>) -> ConfidenceBinding {
-    let Some(data) = data else {
-        let placeholder = client.empty(size_of::<f32>());
-        return ConfidenceBinding {
-            enabled: false,
-            forward: placeholder.clone(),
-            backward: placeholder,
-            len: 1,
-            step: 1,
-            blocks_x: 1,
-            blocks_y: 1,
-        };
-    };
-
-    let align = StorageAlign::from_client(client);
-    let slot_words = align.pad_elems::<f32>(data.forward.len());
-    let packed = data.pack_slots(slot_words);
-    let buffer = upload(client, &packed);
-    let second_offset = (slot_words * size_of::<f32>()) as u64;
-    let forward = buffer.clone().offset_start(0);
-    let backward = buffer.offset_start(second_offset);
-
-    ConfidenceBinding {
-        enabled: true,
-        forward,
-        backward,
-        len: data.forward.len(),
-        step: data.step,
-        blocks_x: data.blocks_x,
-        blocks_y: data.blocks_y,
-    }
-}
-
-fn run_cubecl_pair(
-    client: &Client,
-    case: &PairCase,
-    candidate: WindowCandidate,
-    inputs: &PairInputs,
-    frame_t: u32,
-    frames: (u32, u32),
-) -> HostAccum {
-    let geometry = case.geometry;
-    let pixels = geometry.pixels() as usize;
-    let outputs = AccumOutputs {
-        accum: upload(client, &inputs.start.accum),
-        weight_sum: upload(client, &inputs.start.weight_sum),
-        max_weight: upload(client, &inputs.start.max_weight),
-        accum_len: inputs.start.accum.len(),
-        pixels,
-    };
-    let confidence = cubecl_confidence(client, inputs.confidence.as_ref());
-    let (frame_fwd, frame_bwd) = frames;
-    let pass = WindowPass::Pair {
-        frame_fwd,
-        frame_bwd,
-        confidence,
-    };
-    let reference = inputs.reference.as_ref().map(|words| upload(client, words));
-
-    let site = WindowSite {
-        client: client.clone(),
-        pass,
-        input: upload(client, &inputs.input),
-        reference,
-        ring_len: inputs.input.len(),
-        outputs: outputs.clone(),
-        frame_t,
-        noise: upload(client, &inputs.noise),
-        h2_field: DERIVED_H2_INV_NORM,
-        width: geometry.width,
-        height: geometry.height,
-        channels: geometry.channels,
-        patch_radius: case.radii.patch_radius,
-        search_radius: case.radii.search_radius,
-    };
-    site.launch(candidate, &outputs);
-
-    HostAccum {
-        accum: read_cubecl(client, outputs.accum),
-        weight_sum: read_cubecl(client, outputs.weight_sum),
-        max_weight: read_cubecl(client, outputs.max_weight),
-    }
-}
-
 fn case_label(case: &PairCase, candidate: WindowCandidate) -> String {
     let geometry = case.geometry;
     let size = format!("{}x{} c{}", geometry.width, geometry.height, geometry.channels);
@@ -398,73 +304,9 @@ fn case_label(case: &PairCase, candidate: WindowCandidate) -> String {
     format!("{} {size} {radii} {flags}", candidate.name())
 }
 
-/// Compares every buffer of two runs bit for bit on Vulkan.
-fn assert_same_sums(api: GpuApi, label: &str, expected: &HostAccum, got: &HostAccum) {
-    let accum_label = format!("{label} accum");
-    assert_sum_parity(api, &accum_label, &expected.accum, &got.accum);
-    let weight_label = format!("{label} weight sum");
-    assert_sum_parity(api, &weight_label, &expected.weight_sum, &got.weight_sum);
-    let max_label = format!("{label} max weight");
-    assert_sum_parity(api, &max_label, &expected.max_weight, &got.max_weight);
-}
-
-fn assert_matches_cubecl(cubecl: &Client, gpu: &GpuClient, case: &PairCase, candidate: WindowCandidate) {
-    let inputs = PairInputs::with_varied_start(case, SINGLE_PAIR_FRAMES);
-    let label = case_label(case, candidate);
-    let frames = (FRAME_FWD, FRAME_BWD);
-
-    let expected = run_cubecl_pair(cubecl, case, candidate, &inputs, FRAME_T, frames);
-    let ran = run_rust_gpu_pair(gpu, case, candidate, &inputs, FRAME_T, frames);
-    let got = ran.unwrap_or_else(|error| panic!("{label}: {error}"));
-
-    assert_same_sums(gpu.api(), &label, &expected, &got);
-}
-
 #[test]
-fn pair_window_matches_cubecl_for_every_candidate() {
-    let cubecl = cubecl_client();
+fn large_bucket_pair_matches_host_reference() {
     let gpu = test_gpu_client();
-
-    for (width, height) in NLM_PARITY_SIZES {
-        for channels in [1, 2] {
-            for reference in [false, true] {
-                for confidence in [false, true] {
-                    let mut case = PairCase::new(width, height, channels);
-                    case.reference = reference;
-                    case.confidence = confidence;
-
-                    for &candidate in WindowCandidate::ALL {
-                        assert_matches_cubecl(&cubecl, &gpu, &case, candidate);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn parity_covers_every_window_bucket_pair() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let small_radii = [(4, 2), (4, 4), (5, 1), (6, 4), (8, 4)];
-
-    for (patch_radius, search_radius) in small_radii {
-        for (width, height) in [(96, 64), (7, 5)] {
-            let direct = PairCase::new(width, height, 1).with_radii(patch_radius, search_radius);
-            assert_matches_cubecl(&cubecl, &gpu, &direct, WindowCandidate::Block32x8);
-
-            let mut separable = PairCase::new(width, height, 2).with_radii(patch_radius, search_radius);
-            separable.reference = true;
-            separable.confidence = true;
-            assert_matches_cubecl(&cubecl, &gpu, &separable, WindowCandidate::Separable32x8);
-        }
-    }
-
-    // CubeCL unrolls search^2 offsets, so p8r16 compares against CubeCL at (8, 5) (reach 13) and
-    // checks (3, 8) and (8, 8) against the host reference.
-    let p8r16_cubecl = PairCase::new(7, 5, 1).with_radii(8, 5);
-    assert_matches_cubecl(&cubecl, &gpu, &p8r16_cubecl, WindowCandidate::Block32x8);
-
     let api = gpu.api();
     for (patch_radius, search_radius) in [(3, 8), (8, 8)] {
         let direct = PairCase::new(7, 5, 1).with_radii(patch_radius, search_radius);
@@ -503,7 +345,6 @@ fn parity_covers_every_window_bucket_pair() {
 
 #[test]
 fn pair_windows_accumulate_across_dispatches() {
-    let cubecl = cubecl_client();
     let gpu = test_gpu_client();
     let pairs = [(3_u32, 1_u32), (4_u32, 0_u32)];
 
@@ -514,66 +355,39 @@ fn pair_windows_accumulate_across_dispatches() {
             let inputs = PairInputs::with_varied_start(&case, TWO_PAIR_FRAMES);
             let label = format!("two_pairs c{channels} conf {confidence}");
 
-            let expected = run_cubecl_two_pairs(&cubecl, &case, &inputs, &pairs);
             let ran = run_rust_gpu_two_pairs(&gpu, &case, &inputs, &pairs);
             let got = ran.unwrap_or_else(|error| panic!("{label}: {error}"));
 
-            assert_same_sums(gpu.api(), &label, &expected, &got);
+            let mut expected = inputs.start.clone();
+            for (pair_index, &(frame_fwd, frame_bwd)) in pairs.iter().enumerate() {
+                let conf_data = case
+                    .confidence
+                    .then(|| PairConfidenceData::varied(case.geometry, CONF_STEP, pair_index as u32));
+                let conf = conf_data.as_ref().map(|data| HostConfidence {
+                    forward: &data.forward,
+                    backward: &data.backward,
+                    step: data.step,
+                    blocks_x: data.blocks_x,
+                    blocks_y: data.blocks_y,
+                });
+                let pair = HostWindowPair {
+                    input: &inputs.input,
+                    reference: None,
+                    geometry: case.geometry,
+                    patch_radius: case.radii.patch_radius,
+                    search_radius: case.radii.search_radius,
+                    frame_t: FRAME_T,
+                    frame_fwd,
+                    frame_bwd,
+                    h2_inv_norm: inputs.noise[DERIVED_H2_INV_NORM as usize],
+                    noise_offset: inputs.noise[DERIVED_NOISE_OFFSET as usize],
+                    confidence: conf,
+                };
+                expected = host_window_pair(&pair, &expected);
+            }
+
+            assert_within_host_bound(gpu.api(), &label, &expected, &got, channels);
         }
-    }
-}
-
-fn run_cubecl_two_pairs(
-    client: &Client,
-    case: &PairCase,
-    inputs: &PairInputs,
-    pairs: &[(u32, u32)],
-) -> HostAccum {
-    let geometry = case.geometry;
-    let pixels = geometry.pixels() as usize;
-    let outputs = AccumOutputs {
-        accum: upload(client, &inputs.start.accum),
-        weight_sum: upload(client, &inputs.start.weight_sum),
-        max_weight: upload(client, &inputs.start.max_weight),
-        accum_len: inputs.start.accum.len(),
-        pixels,
-    };
-    let input_handle = upload(client, &inputs.input);
-    let noise_handle = upload(client, &inputs.noise);
-
-    for (pair_index, &(frame_fwd, frame_bwd)) in pairs.iter().enumerate() {
-        let conf_data = case
-            .confidence
-            .then(|| PairConfidenceData::varied(geometry, CONF_STEP, pair_index as u32));
-        let confidence = cubecl_confidence(client, conf_data.as_ref());
-        let pass = WindowPass::Pair {
-            frame_fwd,
-            frame_bwd,
-            confidence,
-        };
-        let site = WindowSite {
-            client: client.clone(),
-            pass,
-            input: input_handle.clone(),
-            reference: None,
-            ring_len: inputs.input.len(),
-            outputs: outputs.clone(),
-            frame_t: FRAME_T,
-            noise: noise_handle.clone(),
-            h2_field: DERIVED_H2_INV_NORM,
-            width: geometry.width,
-            height: geometry.height,
-            channels: geometry.channels,
-            patch_radius: case.radii.patch_radius,
-            search_radius: case.radii.search_radius,
-        };
-        site.launch(WindowCandidate::Block32x8, &outputs);
-    }
-
-    HostAccum {
-        accum: read_cubecl(client, outputs.accum),
-        weight_sum: read_cubecl(client, outputs.weight_sum),
-        max_weight: read_cubecl(client, outputs.max_weight),
     }
 }
 

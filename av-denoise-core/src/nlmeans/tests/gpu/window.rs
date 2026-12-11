@@ -1,23 +1,14 @@
-use cubecl::prelude::*;
-
-use crate::gpu::parity::{
-    FieldBound,
-    assert_fma_field_parity,
-    assert_sum_parity,
-    cubecl_client,
-    read_cubecl,
-};
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_sum_parity};
 use crate::gpu::{GpuApi, GpuClient, GpuError};
 use crate::nlmeans::gpu::buckets::WindowBucket;
 use crate::nlmeans::gpu::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
 use crate::nlmeans::gpu::{AccumBuffers, NlmGeometry};
+use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostWindow, host_window_single};
-use crate::nlmeans::tests::reference::{NLM_PARITY_SIZES, noisy_ring};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{AccumOutputs, WindowCandidate, WindowPass, WindowSite, estimate_planes};
-use crate::tune::tests::fixtures::upload;
-use crate::tune::{Fidelity, PlaneDiff, SiteCandidate, VariantSite, diff_plane};
+use crate::tune::sites::{WindowCandidate, estimate_planes};
+use crate::tune::{Fidelity, PlaneDiff, SiteCandidate, diff_plane};
 
 /// Frame slots of each test ring.
 const RING_FRAMES: u32 = 2;
@@ -239,52 +230,6 @@ fn run_rust_gpu(
     })
 }
 
-fn run_cubecl(
-    client: &Client,
-    case: &SingleCase,
-    candidate: WindowCandidate,
-    inputs: &SingleInputs,
-) -> HostAccum {
-    let geometry = case.geometry;
-    let pixels = geometry.pixels() as usize;
-    let outputs = AccumOutputs {
-        accum: upload(client, &inputs.start.accum),
-        weight_sum: upload(client, &inputs.start.weight_sum),
-        max_weight: upload(client, &inputs.start.max_weight),
-        accum_len: inputs.start.accum.len(),
-        pixels,
-    };
-    let pass = WindowPass::Single {
-        offsets: upload(client, &inputs.offsets),
-        offsets_len: inputs.offsets.len(),
-    };
-    let reference = inputs.reference.as_ref().map(|words| upload(client, words));
-
-    let site = WindowSite {
-        client: client.clone(),
-        pass,
-        input: upload(client, &inputs.input),
-        reference,
-        ring_len: inputs.input.len(),
-        outputs: outputs.clone(),
-        frame_t: FRAME_T,
-        noise: upload(client, &inputs.noise),
-        h2_field: case.table.h2_field(),
-        width: geometry.width,
-        height: geometry.height,
-        channels: geometry.channels,
-        patch_radius: case.radii.patch_radius,
-        search_radius: case.radii.search_radius,
-    };
-    site.launch(candidate, &outputs);
-
-    HostAccum {
-        accum: read_cubecl(client, outputs.accum),
-        weight_sum: read_cubecl(client, outputs.weight_sum),
-        max_weight: read_cubecl(client, outputs.max_weight),
-    }
-}
-
 fn case_label(case: &SingleCase, candidate: WindowCandidate) -> String {
     let geometry = case.geometry;
     let size = format!("{}x{} c{}", geometry.width, geometry.height, geometry.channels);
@@ -302,58 +247,6 @@ fn assert_same_sums(api: GpuApi, label: &str, expected: &HostAccum, got: &HostAc
     assert_sum_parity(api, &weight_label, &expected.weight_sum, &got.weight_sum);
     let max_label = format!("{label} max weight");
     assert_sum_parity(api, &max_label, &expected.max_weight, &got.max_weight);
-}
-
-/// Runs `case` on both backends from the same varied sums and compares every buffer.
-fn assert_matches_cubecl(cubecl: &Client, gpu: &GpuClient, case: &SingleCase, candidate: WindowCandidate) {
-    let inputs = SingleInputs::with_varied_start(case);
-    let label = case_label(case, candidate);
-
-    let expected = run_cubecl(cubecl, case, candidate, &inputs);
-    let ran = run_rust_gpu(gpu, case, candidate, &inputs);
-    let got = ran.unwrap_or_else(|error| panic!("{label}: {error}"));
-
-    assert_same_sums(gpu.api(), &label, &expected, &got);
-}
-
-#[test]
-fn single_window_matches_cubecl_for_every_candidate() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in NLM_PARITY_SIZES {
-        for channels in [1, 2] {
-            for reference in [false, true] {
-                for table in [OffsetTable::Spatial, OffsetTable::Pilot] {
-                    let mut case = SingleCase::new(width, height, channels);
-                    case.reference = reference;
-                    case.table = table;
-
-                    for &candidate in WindowCandidate::ALL {
-                        assert_matches_cubecl(&cubecl, &gpu, &case, candidate);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn parity_covers_every_window_bucket() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let radii = [(4, 2), (4, 4), (5, 1), (6, 4), (8, 4), (3, 8), (8, 8)];
-
-    for (patch_radius, search_radius) in radii {
-        for (width, height) in [(96, 64), (7, 5)] {
-            let direct = SingleCase::new(width, height, 1).with_radii(patch_radius, search_radius);
-            assert_matches_cubecl(&cubecl, &gpu, &direct, WindowCandidate::Block32x8);
-
-            let mut separable = SingleCase::new(width, height, 2).with_radii(patch_radius, search_radius);
-            separable.reference = true;
-            assert_matches_cubecl(&cubecl, &gpu, &separable, WindowCandidate::Separable32x8);
-        }
-    }
 }
 
 /// The relative gap the host's `exp` may leave in each accum lane. The largest seen is 8.8e-7.

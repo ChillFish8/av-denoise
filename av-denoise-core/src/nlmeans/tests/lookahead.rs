@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
@@ -194,7 +192,7 @@ fn released_frames_are_bit_identical_to_pushed_frames() {
     let client = make_client();
     let params = hq_params(2);
     let total_frames = params.total_frames();
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser");
     let depth = denoiser.lookahead_depth();
     let expected_depth = lookahead_frames(2) as usize;
     assert_eq!(depth, expected_depth, "a measuring front looks ahead");
@@ -212,9 +210,8 @@ fn released_frames_are_bit_identical_to_pushed_frames() {
         assert_eq!(denoiser.real_pushes(), released + 1, "one release per push");
 
         let newest_slot = denoiser.ring_slot(total_frames - 1) as usize;
-        let ring = denoiser.input_ring().clone();
-        let ring_bytes = client.read_one(ring).expect("the ring reads back");
-        let ring_values = f32::from_bytes(&ring_bytes);
+        let ring = denoiser.input_ring();
+        let ring_values: Vec<f32> = client.read(ring).expect("the ring reads back");
         let start = newest_slot * frame_len;
         let stored = &ring_values[start..start + frame_len];
 
@@ -232,7 +229,7 @@ fn scene_front() -> NlmDenoiser {
     let client = make_client();
     let params = hq_params(2);
 
-    NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT)
+    NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser")
 }
 
 /// Pushes one scene and flushes it, returning every output in emit order.

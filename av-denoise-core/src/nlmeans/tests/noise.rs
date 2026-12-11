@@ -1,7 +1,8 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
-use crate::noise::{IMMERKAER_LANES, NoiseCtx, partials_len, run_noise_estimate, sigma_from_abs_sum};
+use crate::gpu::WORD_BYTES;
+use crate::noise::gpu::FrameGeometry;
+use crate::noise::gpu::spatial::run_noise_estimate;
+use crate::noise::{IMMERKAER_LANES, partials_len, sigma_from_abs_sum};
 
 /// Runs both noise-estimate stages over one frame in a one-slot ring.
 ///
@@ -9,29 +10,26 @@ use crate::noise::{IMMERKAER_LANES, NoiseCtx, partials_len, run_noise_estimate, 
 fn estimate_abs_sums(width: u32, height: u32, channels: u32, frame: &[f32]) -> Vec<f32> {
     let client = make_client();
 
-    let input_bytes = f32::as_bytes(frame);
-    let partials_bytes = partials_len(width, height) * size_of::<f32>();
-    let input_buf = client.create_from_slice(input_bytes);
-    let partials_buf = client.empty(partials_bytes);
+    let partials_bytes = partials_len(width, height) as u64 * WORD_BYTES;
     let results_len = IMMERKAER_LANES as usize;
-    let results_buf = client.empty(results_len * size_of::<f32>());
+    let results_bytes = results_len as u64 * WORD_BYTES;
+    let input_buf = client.upload(frame).expect("upload frame");
+    let partials_buf = client.alloc(partials_bytes).expect("alloc partials");
+    let results_buf = client.alloc(results_bytes).expect("alloc results");
 
-    let ctx = NoiseCtx {
-        width,
-        height,
+    let geometry = FrameGeometry { width, height };
+    run_noise_estimate(
+        &client,
+        &input_buf,
+        partials_buf.whole(),
+        results_buf.whole(),
+        geometry,
         channels,
-        frame_count: 1,
-        frame: 0,
-        slot: 0,
-        input_buf: &input_buf,
-        partials_buf: &partials_buf,
-        results_buf: &results_buf,
-    };
+        0,
+    )
+    .expect("noise estimate dispatch failed");
 
-    run_noise_estimate(&client, &ctx).expect("noise estimate dispatch failed");
-
-    let bytes = client.read_one(results_buf).expect("readback failed");
-    let data = f32::from_bytes(&bytes);
+    let data: Vec<f32> = client.read(&results_buf).expect("readback failed");
     data[..results_len].to_vec()
 }
 

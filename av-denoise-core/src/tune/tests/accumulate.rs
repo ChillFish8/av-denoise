@@ -1,11 +1,7 @@
 use super::engine::{nlmeans_outputs, noisy_frames};
-use super::equivalence::assert_candidates_match_baseline;
-use super::fixtures::{AccumulateSpec, accumulate_site};
-use super::runtime::test_client;
 use crate::nlmeans::{ChannelMode, DenoisingMode, NlmTuning, NlmeansAlgorithm, NlmeansOptions};
-use crate::tune::gpu::read_f32;
 use crate::tune::sites::{AccumulateCandidate, NLM_ACCUMULATE};
-use crate::tune::{KernelPlan, SiteCandidate, VariantSite};
+use crate::tune::{KernelPlan, SiteCandidate};
 
 #[test]
 fn accumulate_candidate_names_round_trip() {
@@ -16,51 +12,6 @@ fn accumulate_candidate_names_round_trip() {
     }
 
     assert_eq!(AccumulateCandidate::baseline(), AccumulateCandidate::Thin32x16);
-}
-
-#[test]
-fn accumulate_uses_no_shared_memory_and_keys_on_its_lanes() {
-    let client = test_client();
-    let spec = AccumulateSpec {
-        width: 640,
-        height: 360,
-        channels: ChannelMode::Chroma,
-        q_x: 1,
-        q_y: -1,
-    };
-    let site = accumulate_site(&client, &spec);
-
-    let key = site.key();
-
-    assert_eq!(site.shared_bytes(AccumulateCandidate::Thin32x16), 0);
-    assert_eq!(key.as_str(), "nlm_accumulate|w1024|h512|ch=2");
-}
-
-#[test]
-fn every_accumulate_shape_matches_the_baseline_bit_for_bit() {
-    let client = test_client();
-
-    for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-        for (width, height) in [(70u32, 45u32), (33, 17)] {
-            for (q_x, q_y) in [(1, 0), (-3, 2), (4, -4)] {
-                let spec = AccumulateSpec {
-                    width,
-                    height,
-                    channels,
-                    q_x,
-                    q_y,
-                };
-                let site = accumulate_site(&client, &spec);
-                let label = format!("{spec:?}");
-                let baseline = assert_candidates_match_baseline(&site, &label);
-
-                let weights =
-                    read_f32(&client, &baseline.weight_sum, baseline.pixels).expect("weights read back");
-                let has_signal = weights.iter().any(|&weight| weight > 0.0);
-                assert!(has_signal, "{label}: the baseline accumulated nothing");
-            }
-        }
-    }
 }
 
 /// A patch radius past the separable threshold sends NLMeans down the path that accumulates.

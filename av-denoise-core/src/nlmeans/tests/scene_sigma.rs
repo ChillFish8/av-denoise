@@ -91,7 +91,7 @@ fn assert_finite(outputs: &[Vec<f32>], case: &str) {
 fn nlm_outputs(frames: &[Vec<f32>], case: &str) -> Vec<Vec<f32>> {
     let client = make_client();
     let params = hq_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
     let mut outputs = Vec::new();
 
     for frame in frames {
@@ -168,7 +168,7 @@ fn nl4d_on_a_held_clip_stays_finite() {
 fn last_luma_sigma(frames: &[Vec<f32>], temporal_radius: u32) -> f32 {
     let client = make_client();
     let params = hq_params_at(temporal_radius);
-    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
     assert!(
         denoiser.scene().is_some(),
         "radius {temporal_radius}: the front reads the scene"

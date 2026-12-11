@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

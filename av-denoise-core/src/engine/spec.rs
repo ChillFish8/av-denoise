@@ -115,16 +115,14 @@ impl PassSpec {
     )]
     pub(crate) fn build_pass(
         &self,
-        client: &Client,
-        kernels: EngineKernels,
-        motion: Option<SharedMotion>,
-        guides_only: bool,
+        _client: &Client,
+        _kernels: EngineKernels,
+        _motion: Option<SharedMotion>,
+        _guides_only: bool,
     ) -> Result<Box<dyn CubeFramePass>, Error> {
         match *self {
-            PassSpec::Nlmeans { algorithm, geometry } => {
-                let engine =
-                    Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
-                Ok(Box::new(engine))
+            PassSpec::Nlmeans { .. } => {
+                unreachable!("CubeCL nlmeans was removed; use GpuPlanarEngine")
             },
             PassSpec::Nl4d { .. } => {
                 unreachable!("CubeCL nl4d was removed; use GpuPlanarEngine")

@@ -1,6 +1,5 @@
-use cubecl::prelude::Client;
-
 use super::{Sample, denoised_difference, lag1_horizontal_rect, lag1_vertical_rect, std_dev_rect};
+use crate::gpu::GpuClient as Client;
 use crate::nlmeans::tests::helpers::*;
 
 /// A rectangle as `(left, top, right, bottom)`, covering `left..right` by `top..bottom`.

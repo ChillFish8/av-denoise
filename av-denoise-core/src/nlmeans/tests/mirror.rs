@@ -1,9 +1,7 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::helpers::{correlated_noisy_frame, interleave_planes, make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
-use crate::nlmeans::mirror::MirroredBuffer;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::nlmeans::mirror::GpuMirroredBuffer;
 use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -11,20 +9,18 @@ use crate::noise::{DerivedValues, build_spatial_offset_lut};
 
 const SIZE: u32 = 64;
 
-fn read_floats(client: &Client, mirror: &MirroredBuffer) -> Vec<f32> {
-    let handle = mirror.handle().clone();
-    let bytes = client.read_one(handle).expect("the mirror reads back");
-    f32::from_bytes(&bytes).to_vec()
+fn read_floats(client: &GpuClient, mirror: &GpuMirroredBuffer) -> Vec<f32> {
+    client.read(mirror.buffer()).expect("the mirror reads back")
 }
 
 #[test]
 fn an_unchanged_update_uploads_nothing() {
     let client = make_client();
     let values = [0.5f32, 0.25, 0.125];
-    let bytes = f32::as_bytes(&values);
-    let mut mirror = MirroredBuffer::new(&client, bytes);
+    let bytes = bytemuck::cast_slice(&values);
+    let mut mirror = GpuMirroredBuffer::new(&client, bytes).expect("build mirror");
 
-    mirror.update(&client, bytes);
+    mirror.update(&client, bytes).expect("update mirror");
 
     let actual = read_floats(&client, &mirror);
     assert_eq!(mirror.uploads(), 1);
@@ -36,11 +32,11 @@ fn a_changed_update_reaches_the_buffer() {
     let client = make_client();
     let first = [0.5f32, 0.25, 0.125];
     let second = [1.0f32, 2.0, 3.0];
-    let first_bytes = f32::as_bytes(&first);
-    let second_bytes = f32::as_bytes(&second);
-    let mut mirror = MirroredBuffer::new(&client, first_bytes);
+    let first_bytes = bytemuck::cast_slice(&first);
+    let second_bytes = bytemuck::cast_slice(&second);
+    let mut mirror = GpuMirroredBuffer::new(&client, first_bytes).expect("build mirror");
 
-    mirror.update(&client, second_bytes);
+    mirror.update(&client, second_bytes).expect("update mirror");
 
     let actual = read_floats(&client, &mirror);
     assert_eq!(mirror.uploads(), 2);
@@ -53,11 +49,11 @@ fn a_resized_update_is_refused() {
     let client = make_client();
     let three = [0.0f32; 3];
     let four = [0.0f32; 4];
-    let three_bytes = f32::as_bytes(&three);
-    let four_bytes = f32::as_bytes(&four);
-    let mut mirror = MirroredBuffer::new(&client, three_bytes);
+    let three_bytes = bytemuck::cast_slice(&three);
+    let four_bytes = bytemuck::cast_slice(&four);
+    let mut mirror = GpuMirroredBuffer::new(&client, three_bytes).expect("build mirror");
 
-    mirror.update(&client, four_bytes);
+    let _ = mirror.update(&client, four_bytes);
 }
 
 fn hq_denoiser(prefilter: PrefilterMode, sigma_override: Option<f32>) -> NlmDenoiser {
@@ -77,7 +73,7 @@ fn hq_denoiser(prefilter: PrefilterMode, sigma_override: Option<f32>) -> NlmDeno
     };
     let client = make_client();
 
-    NlmDenoiser::new(&client, params, SIZE, SIZE)
+    NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser")
 }
 
 fn pilot_prefilter() -> PrefilterMode {
@@ -107,19 +103,18 @@ fn run_and_flush(denoiser: &mut NlmDenoiser, count: usize) {
     denoiser.flush(|_| {}).expect("flush");
 }
 
-fn read_table(denoiser: &NlmDenoiser, handle: Handle) -> Vec<f32> {
-    let bytes = denoiser.client.read_one(handle).expect("the table reads back");
-    f32::from_bytes(&bytes).to_vec()
+fn read_table(denoiser: &NlmDenoiser, buffer: &GpuBuffer) -> Vec<f32> {
+    denoiser.client.read(buffer).expect("the table reads back")
 }
 
 fn spatial_table(denoiser: &NlmDenoiser) -> Vec<f32> {
-    let handle = denoiser.spatial_offsets_handle();
-    read_table(denoiser, handle)
+    let buffer = denoiser.spatial_offsets_buffer();
+    read_table(denoiser, &buffer)
 }
 
 fn pilot_table(denoiser: &NlmDenoiser) -> Vec<f32> {
-    let handle = denoiser.pilot_offsets_handle();
-    read_table(denoiser, handle)
+    let buffer = denoiser.pilot_offsets_buffer();
+    read_table(denoiser, &buffer)
 }
 
 fn derived_values(denoiser: &NlmDenoiser) -> DerivedValues {
@@ -220,7 +215,7 @@ fn a_measured_separable_front_binds_a_spatial_table_that_follows_rho() {
         hq: Some(HqParams::default()),
     };
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
     let before = spatial_table(&denoiser);
 
     // A `[0.25, 0.5, 0.25]` blur scales the variance by 0.375 and correlates neighbours.
@@ -283,7 +278,7 @@ fn fast_temporal_nlm_never_reuploads_the_neighbour_table() {
         ..NlmParams::default()
     };
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
     run_frames(&mut denoiser, 6);
 
     let table = denoiser
@@ -304,7 +299,7 @@ fn the_motion_pass_keeps_the_neighbour_table_on_the_window() {
         ..NlmParams::default()
     };
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
     run_frames(&mut denoiser, 6);
 
     let center_t = denoiser.params.temporal_radius;
@@ -312,9 +307,10 @@ fn the_motion_pass_keeps_the_neighbour_table_on_the_window() {
     let table = denoiser
         .neighbour_slots_for_test()
         .expect("a temporal window has a neighbour-slot table");
-    let handle = table.handle().clone();
-    let bytes = denoiser.client.read_one(handle).expect("the table reads back");
-    let slots = u32::from_bytes(&bytes).to_vec();
+    let slots: Vec<u32> = denoiser
+        .client
+        .read(table.buffer())
+        .expect("the table reads back");
 
     assert!(table.uploads() > 1);
     assert_eq!(slots, expected);

@@ -36,11 +36,11 @@ fn rho_attenuation_changes_spatial_weighting_on_correlated_content() {
     let frame = correlated_noisy_frame(width, height, 0.5, sigma_pre, 7);
     let params = attenuation_params(sigma_marginal);
 
-    let mut rho_zero = NlmDenoiser::new(&client, params.clone(), width, height);
+    let mut rho_zero = NlmDenoiser::new(&client, params.clone(), width, height).expect("build denoiser");
     rho_zero.push_frame(&frame);
     let rho_zero_out = rho_zero.denoise().unwrap().unwrap();
 
-    let mut rho_high = NlmDenoiser::new(&client, params, width, height);
+    let mut rho_high = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     rho_high.noise.set_fixed_rho_for_test(0.65);
     rho_high.push_frame(&frame);
     let rho_high_out = rho_high.denoise().unwrap().unwrap();

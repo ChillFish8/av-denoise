@@ -24,6 +24,7 @@ use std::ops::Range;
 use cubecl::server::Handle;
 
 pub use self::frame::{ChromaLayout, ChromaSiting, Geometry};
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::io::{EgressSource, IngestTarget, copy_words_into, egress, ingest};
 pub(crate) use self::plane::PassGeometry;
 pub use self::plane::{CubePlane, DevicePlane, SampleFormat};

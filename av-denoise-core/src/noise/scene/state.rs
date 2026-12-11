@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;

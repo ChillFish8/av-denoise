@@ -3,7 +3,6 @@ use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::tests::models::{ModelFitter, PanShape, pan_clip};
 use crate::nlmeans::*;
-use crate::tune::gpu::read_f32;
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 128;
@@ -60,9 +59,9 @@ fn hq_compensates_a_pan_without_a_flag() {
     let frames = pan_clip(shape, FRAMES, 7);
     let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let params = pass_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
     let motion = fitter.motion();
-    denoiser.set_shared_motion(motion);
+    denoiser.set_shared_motion(motion).expect("set shared motion");
 
     let mut outputs = 0;
     for frame in &frames {
@@ -74,15 +73,13 @@ fn hq_compensates_a_pan_without_a_flag() {
 
     assert!(outputs > 0, "test premise: the window filled and denoised");
 
-    let total_frames = denoiser.params.total_frames() as usize;
     let plane_len = (WIDTH * HEIGHT) as usize;
     let compensated = denoiser
         .compensated_input_buf
         .as_ref()
         .expect("the pass compensates motion");
-    let ring = read_f32(&client, compensated, total_frames * plane_len).expect("the ring reads back");
-    let raw_ring =
-        read_f32(&client, &denoiser.input_buf, total_frames * plane_len).expect("the ring reads back");
+    let ring: Vec<f32> = client.read(compensated).expect("the ring reads back");
+    let raw_ring: Vec<f32> = client.read(&denoiser.input_buf).expect("the ring reads back");
 
     let centre_t = RADIUS as i32;
     let centre_slot = denoiser.phys_frame(centre_t) as usize;

@@ -1,7 +1,6 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::gpu::GpuClient;
 use crate::motion::neighbour_idx_for_k;
 use crate::nlmeans::*;
 
@@ -42,9 +41,9 @@ fn machinery_params() -> NlmParams {
 
 /// Pushes `2 * RADIUS + 1` frames of a world translating one pixel per frame, exactly filling the
 /// window.
-fn push_translating_sequence(client: &Client) -> NlmDenoiser {
+fn push_translating_sequence(client: &GpuClient) -> NlmDenoiser {
     let params = machinery_params();
-    let denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
+    let denoiser = NlmDenoiser::new(client, params, SIZE, SIZE).expect("build denoiser");
 
     push_translating_frames(denoiser)
 }
@@ -91,12 +90,10 @@ fn submit_machinery_reports_ring_view_with_correct_motion_and_confidence() {
 
     let neighbour_idx = neighbour_idx_for_k(RADIUS, 1);
     let mv_idx = (neighbour_idx * view.mv_stride + (block_y * motion.blocks_x + block_x) * 2) as usize;
-    let mv_field = view.mv_field.clone();
-    let mv_bytes = denoiser
-        .compute_client()
-        .read_one(mv_field)
+    let motion_vectors: Vec<i32> = denoiser
+        .gpu_client()
+        .read(&view.mv_field)
         .expect("mv_field readback failed");
-    let motion_vectors = i32::from_bytes(&mv_bytes);
 
     // The world shifts one pixel per frame, so the forward neighbour at k = 1 moved by exactly (1, 0).
     assert!(
@@ -111,12 +108,11 @@ fn submit_machinery_reports_ring_view_with_correct_motion_and_confidence() {
     );
 
     let confidence_idx = (neighbour_idx * view.conf_stride + (block_y * motion.blocks_x + block_x)) as usize;
-    let confidence_field = view.confidence.clone();
-    let confidence_bytes = denoiser
-        .compute_client()
-        .read_one(confidence_field)
+    let confidences: Vec<f32> = denoiser
+        .gpu_client()
+        .read(&view.confidence)
         .expect("confidence readback failed");
-    let confidence = f32::from_bytes(&confidence_bytes)[confidence_idx];
+    let confidence = confidences[confidence_idx];
 
     assert!(
         confidence.is_finite() && (0.0..=1.0).contains(&confidence),
@@ -172,7 +168,7 @@ fn submit_machinery_at_the_last_slot_lists_every_earlier_slot() {
 fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
     let client = make_client();
     let params = machinery_params();
-    let mut shifted = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut shifted = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
     shifted.set_shifted_edges(true);
     let mut denoiser = push_translating_frames(shifted);
     let far = 2 * RADIUS;
@@ -188,12 +184,10 @@ fn submit_machinery_at_centre_zero_finds_motion_at_the_far_offset() {
 
     let neighbour_idx = far - 1;
     let mv_idx = (neighbour_idx * view.mv_stride + (block_y * motion.blocks_x + block_x) * 2) as usize;
-    let mv_field = view.mv_field.clone();
-    let mv_bytes = denoiser
-        .compute_client()
-        .read_one(mv_field)
+    let motion_vectors: Vec<i32> = denoiser
+        .gpu_client()
+        .read(&view.mv_field)
         .expect("mv_field readback failed");
-    let motion_vectors = i32::from_bytes(&mv_bytes);
 
     assert!(
         (motion_vectors[mv_idx] - far as i32).abs() <= 1,
@@ -225,7 +219,7 @@ fn a_full_window_reads_the_pinned_sigma() {
 fn submit_machinery_none_while_window_is_filling() {
     let client = make_client();
     let params = machinery_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
 
     // Fewer than `2 * RADIUS + 1` pushes, so the window never fills.
     for frame_index in 0..RADIUS {

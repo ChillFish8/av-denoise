@@ -1,12 +1,12 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::helpers::make_client;
 use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::Subsampling;
+use crate::motion::gpu::luma_ring::{GpuLumaMotionRing, GpuRingRole};
+use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
-use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes, lookahead_frames};
+use crate::nlmeans::denoiser::{BufferSize, gpu_front_buffer_sizes, lookahead_frames};
 use crate::nlmeans::*;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
@@ -29,8 +29,8 @@ const PASS_BUFFERS: [&str; 9] = [
     "look-ahead reading confidence",
 ];
 
-fn allocated_elements(handle: Option<&Handle>) -> Option<u64> {
-    handle.map(|handle| handle.size_in_used() / 4)
+fn allocated_elements(buffer: Option<&GpuBuffer>) -> Option<u64> {
+    buffer.map(|buffer| buffer.bytes() / 4)
 }
 
 /// The front end's computed count for `name`, which must appear exactly once.
@@ -47,16 +47,16 @@ fn assert_sizes_match_allocations(params: NlmParams) {
     assert_front_sizes_match(&client, params, None);
 }
 
-fn assert_front_sizes_match(client: &Client, params: NlmParams, motion: Option<SharedMotion>) {
-    let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-    let sizes = front_buffer_sizes(client, &params, WIDTH, HEIGHT, reads_luma_motion);
-    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT);
+fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<GpuSharedMotion>) {
+    let reads_luma_motion = motion.as_ref().is_some_and(GpuSharedMotion::reads_luma_motion);
+    let sizes = gpu_front_buffer_sizes(client, &params, WIDTH, HEIGHT, reads_luma_motion);
+    let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
-        denoiser.set_shared_motion(motion);
+        denoiser.set_shared_motion(motion).expect("set shared motion");
     }
 
     // The sizes count the spectrum, which only this setting allocates.
-    denoiser.set_frame_spectrum(true);
+    denoiser.set_frame_spectrum(true).expect("set frame spectrum");
 
     let noise = denoiser.measured_noise();
     let partials = noise.map(|noise| noise.partials());
@@ -118,19 +118,20 @@ fn radius_three_motion_sizes_match_the_allocations() {
 fn luma_motion_reader_sizes_match_the_allocations() {
     let client = make_client();
     let params = hq_params(3);
-    let align = StorageAlign::from_client(&client);
+    let align = StorageAlign::from_gpu_client(&client);
     let grid = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
-    let ring = LumaMotionRing::new(
+    let ring = GpuLumaMotionRing::new(
         &client,
         &grid,
         params.temporal_radius,
         FOUR_TWO_ZERO,
         reading_slots,
-    );
+    )
+    .expect("build luma motion ring");
     let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
-    let shared = SharedMotion {
-        luma_motion: Some(RingRole::Reader(ring)),
+    let shared = GpuSharedMotion {
+        luma_motion: Some(GpuRingRole::Reader(ring)),
         ..fitter.motion()
     };
 

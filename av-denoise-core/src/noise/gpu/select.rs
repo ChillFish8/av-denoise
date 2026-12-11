@@ -105,9 +105,9 @@ pub(crate) fn histogram_kernel(tag_count: u32, query_count: u32) -> Result<&'sta
 /// Order statistics over one tagged key array, answered by three radix passes.
 pub struct GpuSelectBatch {
     /// The order key of each element.
-    keys: GpuBuffer,
+    pub(super) keys: GpuBuffer,
     /// The tag of each element, or [UNTAGGED](crate::noise::select::UNTAGGED).
-    tags: GpuBuffer,
+    pub(super) tags: GpuBuffer,
     /// The elements in the batch, at least 1.
     len: u32,
     /// The tag and rule of each query.
@@ -119,9 +119,9 @@ pub struct GpuSelectBatch {
     /// The queries the batch answers, each with one row in each of passes 1 and 2.
     query_count: u32,
     /// The tag rows, then one row per query for each of passes 1 and 2.
-    histogram: GpuBuffer,
+    pub(super) histogram: GpuBuffer,
     /// The slots the passes publish for each query.
-    state: GpuBuffer,
+    pub(super) state: GpuBuffer,
     /// The histogram entry sized for this batch's tags and queries.
     kernel: &'static KernelEntry,
 }

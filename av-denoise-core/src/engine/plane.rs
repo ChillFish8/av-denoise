@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "CubeCL legacy removed in Wave 4")]
+
 use cubecl::server::Handle;
 
 use crate::error::Error;

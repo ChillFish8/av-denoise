@@ -1,9 +1,8 @@
-use cubecl::prelude::*;
-
 use super::helpers::{correlated_noisy_frame, noisy_field_over};
-use crate::engine::{CubePlane, SampleFormat};
-use crate::motion::{PairModelProducer, SharedMotion};
-use crate::tune::tests::fixtures::upload;
+use crate::engine::SampleFormat;
+use crate::gpu::GpuClient;
+use crate::motion::gpu::producer::GpuPairModelProducer;
+use crate::motion::gpu::shared::{GpuModelRing, GpuSharedMotion};
 
 /// Model ring slots, enough for every test front's look-ahead and window.
 const RING_DEPTH: u32 = 32;
@@ -15,31 +14,28 @@ const TEXTURE_SIGMA: f32 = 24.0 / 255.0;
 ///
 /// It numbers frames from 0 as a stream starts, as the engine does.
 pub(crate) struct ModelFitter {
-    client: Client,
-    producer: PairModelProducer,
-    width: u32,
-    height: u32,
+    client: GpuClient,
+    producer: GpuPairModelProducer,
     next_frame: u32,
 }
 
 impl ModelFitter {
-    pub(crate) fn new(client: &Client, width: u32, height: u32) -> Self {
-        let producer = PairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH);
+    pub(crate) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
+        let producer = GpuPairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH)
+            .expect("build pair model producer");
 
         Self {
             client: client.clone(),
             producer,
-            width,
-            height,
             next_frame: 0,
         }
     }
 
     /// The models as a pass that searches luma motion reads them.
-    pub(crate) fn motion(&self) -> SharedMotion {
-        let ring = self.producer.ring().clone();
+    pub(crate) fn motion(&self) -> GpuSharedMotion {
+        let ring = GpuModelRing::from_buffer(self.producer.models().clone(), RING_DEPTH);
 
-        SharedMotion {
+        GpuSharedMotion {
             ring,
             luma_motion: None,
         }
@@ -47,11 +43,12 @@ impl ModelFitter {
 
     /// Fits the model of the pair ending at the next stream frame, whose luma plane is `luma`.
     pub(crate) fn fit(&mut self, luma: &[f32]) {
-        let handle = upload(&self.client, luma);
-        let plane = CubePlane::new(&handle, self.width, self.height);
+        let buffer = self.client.upload(luma).expect("upload luma plane");
         let frame = self.next_frame;
 
-        self.producer.push(&plane, frame).expect("the pair model fits");
+        self.producer
+            .push(&self.client, &buffer, frame)
+            .expect("the pair model fits");
         self.next_frame += 1;
     }
 }

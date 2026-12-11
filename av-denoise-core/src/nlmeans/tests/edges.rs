@@ -1,7 +1,6 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::gpu::GpuClient;
 use crate::nl4d::tests::helpers::textured_base;
 use crate::nlmeans::*;
 
@@ -22,9 +21,9 @@ fn edge_params() -> NlmParams {
     }
 }
 
-fn shifted_denoiser(client: &Client) -> NlmDenoiser {
+fn shifted_denoiser(client: &GpuClient) -> NlmDenoiser {
     let params = edge_params();
-    let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE).expect("build denoiser");
     denoiser.set_shifted_edges(true);
     denoiser
 }
@@ -145,7 +144,7 @@ fn fill_ring_with_last_frame_makes_a_short_stream_ready() {
 fn nlm_mode_keeps_the_leading_copies() {
     let client = make_client();
     let params = edge_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
 
     push_grain(&mut denoiser, 1);
 

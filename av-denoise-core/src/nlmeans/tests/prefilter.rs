@@ -1,23 +1,14 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
 
 /// Reads back the reference ring, which holds exactly one frame at `temporal_radius: 0`.
-///
-/// The single slot is the whole buffer, so the handle needs no byte-offset slicing.
 fn read_single_slot_reference(denoiser: &NlmDenoiser) -> Vec<f32> {
-    let handle = denoiser
+    let buffer = denoiser
         .reference_buf
         .as_ref()
-        .expect("reference buffer must exist for NlmSpatial")
-        .clone();
-    let bytes = denoiser
-        .client
-        .read_one(handle)
-        .expect("reference readback failed");
-    f32::from_bytes(&bytes).to_vec()
+        .expect("reference buffer must exist for NlmSpatial");
+    denoiser.client.read(buffer).expect("reference readback failed")
 }
 
 /// Mean absolute difference to the right and lower neighbours of a single-channel frame.
@@ -67,7 +58,7 @@ fn bilateral_uniform_image_passthrough() {
         hq: None,
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     let result = denoiser.denoise().unwrap().unwrap();
 
@@ -97,7 +88,7 @@ fn bilateral_noisy_image_finite() {
         hq: None,
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     let result = denoiser.denoise().unwrap().unwrap();
 
@@ -131,7 +122,7 @@ fn nlm_spatial_pilot_fills_reference() {
     let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[6.0 / 255.0]);
 
     let params = nlm_spatial_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
 
     let reference = read_single_slot_reference(&denoiser);
@@ -162,7 +153,7 @@ fn nlm_spatial_pilot_smooths() {
     let frame = make_noisy_gaussian_frame(width, height, 1, 0.5, &[10.0 / 255.0]);
 
     let params = nlm_spatial_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
 
     let reference = read_single_slot_reference(&denoiser);
@@ -184,7 +175,7 @@ fn nlm_spatial_pilot_uniform_passthrough() {
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
     let params = nlm_spatial_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
 
     let reference = read_single_slot_reference(&denoiser);
@@ -214,7 +205,7 @@ fn nlm_spatial_zeros_main_offset_but_keeps_input_offset() {
         "test setup: expected a nonzero noise floor"
     );
 
-    let denoiser = NlmDenoiser::new(&client, params, width, height);
+    let denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
     let derived = snapshot.derived;
 

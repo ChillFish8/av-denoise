@@ -407,20 +407,15 @@ pub mod tune_sites {
     pub use crate::tune::sites::*;
 }
 
-use anyhow::Context;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-pub use crate::engine::CubePlane;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::engine::SampleFormat;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::engine::gpu_io::{GpuEgressSource, egress as gpu_egress};
-use crate::engine::{EgressSource, SampleFormat, egress};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nl4d::gpu::denoiser::GpuNl4dDenoiser;
 pub use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
-pub use crate::nlmeans::denoiser::{GpuOutput, NlmDenoiser};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuNlmOutput};
 pub use crate::nlmeans::params::{ChannelMode, NlmParams};
@@ -609,135 +604,6 @@ fn read_gpu_frame(
     }
 
     let mut interleaved = Vec::with_capacity(pixels as usize * channel_count);
-    for pixel in 0..pixels as usize {
-        for samples in &plane_samples {
-            interleaved.push(samples[pixel]);
-        }
-    }
-
-    Ok(interleaved)
-}
-
-impl HostIo for NlmDenoiser {
-    fn push_frame(&mut self, frame: &[f32]) {
-        let (width, height, channels) = self.frame_shape();
-        let handles = upload_frame(self.compute_client(), frame, width, height, channels);
-        let planes = device_planes(&handles, width, height);
-
-        let pushed = self.push_planes(&planes, SampleFormat::F32);
-        pushed.expect("frame push failed");
-    }
-
-    fn denoise(&mut self) -> Result<Option<Vec<f32>>, anyhow::Error> {
-        let Some(output) = self.denoise_submit_gpu()? else {
-            return Ok(None);
-        };
-
-        let frame = self.read_back(&output.handle)?;
-        Ok(Some(frame))
-    }
-
-    fn flush(&mut self, mut sink: impl FnMut(&[f32])) -> Result<(), anyhow::Error> {
-        let target = self.flush_target();
-
-        for _ in 0..target {
-            let output = loop {
-                let step = self.flush_step_gpu()?;
-                if let Some(output) = step {
-                    break output;
-                }
-            };
-
-            let frame = self.read_back(&output.handle)?;
-            sink(&frame);
-        }
-
-        self.reset_stream_state();
-
-        Ok(())
-    }
-}
-
-impl NlmDenoiser {
-    fn read_back(&self, frame: &Handle) -> Result<Vec<f32>, anyhow::Error> {
-        let shape = self.frame_shape();
-        read_frame(self.compute_client(), self.placeholder(), frame, shape)
-    }
-}
-
-fn upload_frame(
-    client: &Client,
-    frame: &[f32],
-    width: u32,
-    height: u32,
-    channels: ChannelMode,
-) -> Vec<Handle> {
-    let channel_count = channels.count() as usize;
-    let expected = width as usize * height as usize * channel_count;
-
-    assert_eq!(
-        frame.len(),
-        expected,
-        "frame size mismatch: expected {expected}, got {}",
-        frame.len()
-    );
-
-    let mut handles = Vec::with_capacity(channel_count);
-
-    for channel in 0..channel_count {
-        let samples: Vec<f32> = frame
-            .iter()
-            .skip(channel)
-            .step_by(channel_count)
-            .copied()
-            .collect();
-        let bytes = f32::as_bytes(&samples);
-        let handle = client.create_from_slice(bytes);
-        handles.push(handle);
-    }
-
-    handles
-}
-
-fn device_planes(handles: &[Handle], width: u32, height: u32) -> Vec<CubePlane<'_>> {
-    handles
-        .iter()
-        .map(|handle| CubePlane::new(handle, width, height))
-        .collect()
-}
-
-fn read_frame(
-    client: &Client,
-    placeholder: &Handle,
-    frame: &Handle,
-    shape: (u32, u32, ChannelMode),
-) -> Result<Vec<f32>, anyhow::Error> {
-    let (width, height, channels) = shape;
-    let pixels = width * height;
-    let channel_count = channels.count() as usize;
-    let plane_bytes = pixels as usize * size_of::<f32>();
-
-    let handles: Vec<Handle> = (0..channel_count).map(|_| client.empty(plane_bytes)).collect();
-    let planes = device_planes(&handles, width, height);
-    let source = EgressSource {
-        frame,
-        pixels,
-        channels: channels.count(),
-        bias: channels.float_bias(),
-    };
-
-    egress(client, source, &planes, SampleFormat::F32, placeholder);
-
-    let mut plane_samples = Vec::with_capacity(channel_count);
-
-    for handle in handles {
-        let bytes = client.read_one(handle).context("plane readback failed")?;
-        let samples = f32::from_bytes(&bytes).to_vec();
-        plane_samples.push(samples);
-    }
-
-    let mut interleaved = Vec::with_capacity(pixels as usize * channel_count);
-
     for pixel in 0..pixels as usize {
         for samples in &plane_samples {
             interleaved.push(samples[pixel]);

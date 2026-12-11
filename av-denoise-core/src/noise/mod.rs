@@ -25,6 +25,7 @@ pub(crate) mod tests;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::correlation::{build_spatial_offset_lut, correlation_factor, spatial_offset_factor};
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::correlation::{spatial_offset_index, spatial_offset_lut_len};
 pub use self::derived::DerivedValues;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub(crate) use self::grain_autocov::{
     grain_lag_weights,
     launch_grain_autocov,
 };
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::history::{
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
@@ -82,30 +84,37 @@ pub(crate) use self::reading::{
 pub(crate) use self::snapshot::NoiseSnapshot;
 pub(crate) use self::spatial::IMMERKAER_LANES;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) use self::spatial::{NoiseCtx, run_noise_estimate};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::spatial::{partials_len, sigma_from_abs_sum};
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
+pub(crate) use self::state::NoiseState;
 pub(crate) use self::state::{
     NoiseShape,
-    NoiseState,
     ReadingSettings,
     SAMPLE_RUN_ACCEPTED,
     SAMPLE_RUN_RHO,
     reading_buffer_sizes,
     sample_lanes_per_block,
 };
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
+pub(crate) use self::temporal::StatsMotion;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::temporal::temporal_stats_slot_len;
 pub(crate) use self::temporal::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
     COMPENSATION_GAIN_MAX,
-    StatsMotion,
     TEMPORAL_NOISE_BLOCK,
     temporal_stats_blocks,
     temporal_stats_record_len,
 };
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) use self::temporal::{StillField, temporal_stats_buf_bytes};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[expect(unused_imports, reason = "CubeCL legacy removed in Wave 4")]
 pub(crate) use self::temporal::{TemporalStatsCtx, aggregate_temporal_noise_stats, run_temporal_noise_stats};
 
 /// The most channels a noise reading holds, which sizes every per-channel slot.

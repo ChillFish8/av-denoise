@@ -193,6 +193,7 @@ pub use self::search::{
     opens_family,
     search_candidates,
 };
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::selector::{EngineKernels, KernelSelector};
 pub use self::setup::build_engine;
 pub use self::site::{FitError, LaunchShape, SiteCandidate, VariantSite, fit_candidates, legal_candidates};

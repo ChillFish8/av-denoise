@@ -1,13 +1,39 @@
 use anyhow::Context;
 
 use super::GpuNlmDenoiser;
+use super::noise::measures_noise;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::gpu_io::{GpuIngestTarget, ingest};
 use crate::engine::gpu_timing::gpu_timed;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::gpu::pyramid::run_pyramid_build;
+use crate::motion::pass::ring::pass_reach;
 use crate::motion::{self, MotionCtx};
+use crate::nlmeans::params::NlmParams;
+use crate::noise::NOISE_WINDOW_RADIUS;
+
+/// The frames the look-ahead of a front with a `temporal_radius` window holds before releasing the
+/// oldest into the frame ring.
+pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
+    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius;
+    let pass_window = 2 * pass_reach(temporal_radius) + 1;
+    if pass_window > noise_window {
+        return pass_window;
+    }
+
+    noise_window
+}
+
+/// The frames a push waits in the look-ahead of a front built from `params`.
+pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
+    if measures_noise(params) {
+        let frames = lookahead_frames(params.temporal_radius);
+        frames as usize
+    } else {
+        0
+    }
+}
 
 /// A ring of the newest pushed frames, which the noise is read from before they enter the frame
 /// ring.
@@ -89,6 +115,14 @@ impl GpuLookAhead {
         }
 
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&GpuBuffer>)> {
+        vec![
+            ("noise look-ahead ring", Some(&self.input)),
+            ("look-ahead pyramid ring", self.pyramid.as_ref()),
+        ]
     }
 }
 

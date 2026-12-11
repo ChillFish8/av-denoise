@@ -1,7 +1,6 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
-use crate::bench_api::{GpuOutput, HostIo};
+use crate::bench_api::{GpuNlmOutput, HostIo};
+use crate::gpu::GpuClient;
 use crate::nlmeans::*;
 use crate::noise::NOISE_CHANNELS;
 
@@ -36,8 +35,8 @@ fn submit_gpu_matches_submit() {
 
     let readback_params = temporal_params(1);
     let gpu_params = temporal_params(1);
-    let mut via_readback = NlmDenoiser::new(&client, readback_params, width, height);
-    let mut via_gpu = NlmDenoiser::new(&client, gpu_params, width, height);
+    let mut via_readback = NlmDenoiser::new(&client, readback_params, width, height).expect("build denoiser");
+    let mut via_gpu = NlmDenoiser::new(&client, gpu_params, width, height).expect("build denoiser");
 
     let frames = distinct_frames(width, height, 5);
     for frame in frames {
@@ -50,8 +49,7 @@ fn submit_gpu_matches_submit() {
         match (expected, actual) {
             (None, None) => {},
             (Some(expected_frame), Some(output)) => {
-                let bytes = client.read_one(output.handle).expect("gpu readback failed");
-                let actual_frame = f32::from_bytes(&bytes);
+                let actual_frame: Vec<f32> = client.read(&output.buffer).expect("gpu readback failed");
 
                 assert_eq!(actual_frame.len(), expected_frame.len(), "frame length mismatch");
 
@@ -72,9 +70,8 @@ fn submit_gpu_matches_submit() {
     }
 }
 
-fn read_output(client: &Client, output: GpuOutput) -> Vec<f32> {
-    let bytes = client.read_one(output.handle).expect("gpu readback failed");
-    f32::from_bytes(&bytes).to_vec()
+fn read_output(client: &GpuClient, output: GpuNlmOutput) -> Vec<f32> {
+    client.read(&output.buffer).expect("gpu readback failed")
 }
 
 fn assert_frames_match(expected: &[Vec<f32>], actual: &[Vec<f32>]) {
@@ -110,8 +107,8 @@ fn compare_flush_paths(radius: u32, pushes: usize) {
 
     let flush_params = temporal_params(radius);
     let step_params = temporal_params(radius);
-    let mut via_flush = NlmDenoiser::new(&client, flush_params, width, height);
-    let mut via_step = NlmDenoiser::new(&client, step_params, width, height);
+    let mut via_flush = NlmDenoiser::new(&client, flush_params, width, height).expect("build denoiser");
+    let mut via_step = NlmDenoiser::new(&client, step_params, width, height).expect("build denoiser");
 
     let frames = distinct_frames(width, height, pushes);
     for frame in frames {
@@ -178,8 +175,8 @@ fn flush_step_gpu_emits_the_same_count_and_frames_mixed_phase_stream() {
 
     let flush_params = temporal_params(radius);
     let step_params = temporal_params(radius);
-    let mut via_flush = NlmDenoiser::new(&client, flush_params, width, height);
-    let mut via_step = NlmDenoiser::new(&client, step_params, width, height);
+    let mut via_flush = NlmDenoiser::new(&client, flush_params, width, height).expect("build denoiser");
+    let mut via_step = NlmDenoiser::new(&client, step_params, width, height).expect("build denoiser");
 
     let frames = distinct_frames(width, height, pushes);
     let mut during_pushes_flush = 0usize;
@@ -262,7 +259,7 @@ fn current_sigmas_reads_zero_on_the_fast_path() {
     let frame = make_frame_with_noisy_region(width, height, 1, 0.5, 8, 8, 3, 0.9);
 
     let params = temporal_params(0);
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     assert_eq!(denoiser.current_sigmas(), [0.0, 0.0]);
 
     denoiser.push_frame(&frame);
@@ -291,7 +288,7 @@ fn current_sigmas_broadcasts_a_pinned_sigma_override() {
         }),
         ..temporal_params(0)
     };
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     let pinned = [6.0 / 255.0; NOISE_CHANNELS as usize];
 
@@ -320,7 +317,7 @@ fn current_sigmas_matches_the_median_estimator_once_it_folds() {
         }),
         ..temporal_params(0)
     };
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     // The flush runs the pass the noise look-ahead holds back, and leaves its fold in place.
     denoiser.flush(|_| {}).expect("flush failed");

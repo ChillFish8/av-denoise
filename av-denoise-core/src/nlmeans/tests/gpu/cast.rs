@@ -1,11 +1,7 @@
-use cubecl::prelude::*;
 use half::f16;
 
-use crate::engine::{BLOCK_1D, MAX_GRID_1D};
 use crate::gpu::GpuClient;
-use crate::gpu::parity::cubecl_client;
 use crate::nlmeans::gpu::cast::cast_slot_f16;
-use crate::nlmeans::kernels::gpu_cast_f16;
 use crate::nlmeans::tests::reference::NLM_PARITY_SIZES;
 use crate::testing::test_gpu_client;
 
@@ -82,42 +78,6 @@ fn host_cast(cast: SlotCast, source: &[f32]) -> Vec<u16> {
         .collect()
 }
 
-/// Runs `cast` through CubeCL's `gpu_cast_f16` on the production grid and reads the f16 ring.
-fn run_cubecl(cast: SlotCast, source: &[f32]) -> Vec<u16> {
-    let client = cubecl_client();
-    let ring_len = cast.ring_len();
-    let offset = cast.offset();
-    let grid = cast.slot_len.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
-    let total_threads = grid * BLOCK_1D;
-    let cube_count = CubeCount::new_1d(grid);
-    let cube_dim = CubeDim::new_1d(BLOCK_1D);
-
-    let source_bytes = f32::as_bytes(source);
-    let source_handle = client.create_from_slice(source_bytes);
-    let sentinel = vec![SENTINEL; ring_len];
-    let target_bytes = f16::as_bytes(&sentinel);
-    let target_handle = client.create_from_slice(target_bytes);
-
-    unsafe {
-        let source_arg = BufferArg::from_raw_parts(source_handle, ring_len);
-        let target_arg = BufferArg::from_raw_parts(target_handle.clone(), ring_len);
-
-        gpu_cast_f16::launch_unchecked(
-            &client,
-            cube_count,
-            cube_dim,
-            source_arg,
-            target_arg,
-            offset,
-            cast.slot_len,
-            total_threads,
-        );
-    }
-
-    let read = client.read_one(target_handle).expect("read the cubecl ring");
-    bytemuck::pod_collect_to_vec(&read)
-}
-
 /// Runs `cast` through [cast_slot_f16] and reads the f16 ring.
 fn run_rust_gpu(client: &GpuClient, cast: SlotCast, source: &[f32]) -> Vec<u16> {
     let ring_len = cast.ring_len();
@@ -142,20 +102,15 @@ fn assert_same_halves(label: &str, expected: &[u16], got: &[u16]) {
     }
 }
 
-/// Checks `cast` writes the same bits as CubeCL and the host, untouched slots included.
+/// Checks `cast` writes the same bits as the host, untouched slots included.
 fn check_cast(client: &GpuClient, label: &str, cast: SlotCast) {
     let ring_len = cast.ring_len();
     let source = hashed_values(ring_len);
 
     let host = host_cast(cast, &source);
-    let expected = run_cubecl(cast, &source);
     let got = run_rust_gpu(client, cast, &source);
 
-    let cubecl_label = format!("{label} cubecl");
-    assert_same_halves(&cubecl_label, &expected, &got);
-
-    let host_label = format!("{label} host");
-    assert_same_halves(&host_label, &host, &got);
+    assert_same_halves(label, &host, &got);
 }
 
 /// Inputs on every rounding edge of an f32 to f16 cast.
@@ -180,7 +135,7 @@ fn rounding_inputs() -> Vec<f32> {
 }
 
 #[test]
-fn cast_f16_matches_cubecl() {
+fn cast_f16_matches_host() {
     let client = test_gpu_client();
 
     for (width, height) in NLM_PARITY_SIZES {
@@ -201,7 +156,7 @@ fn cast_f16_matches_cubecl() {
 }
 
 #[test]
-fn cast_f16_strided_grid_matches_cubecl() {
+fn cast_f16_strided_grid_matches_host() {
     let client = test_gpu_client();
     let cast = SlotCast {
         slot_len: STRIDED_SLOT_LEN,

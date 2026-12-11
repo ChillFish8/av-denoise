@@ -13,4 +13,5 @@ mod state;
 mod tests;
 pub(crate) mod window;
 
+#[cfg_attr(not(test), expect(unused_imports, reason = "CubeCL legacy removed in Wave 4"))]
 pub(crate) use self::state::{SceneReading, SceneShape};

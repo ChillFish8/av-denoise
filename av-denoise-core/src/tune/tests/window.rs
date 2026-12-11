@@ -1,10 +1,4 @@
-use cubecl::prelude::*;
-
 use super::engine::{nlmeans_outputs, noisy_frames, temporal_fast};
-use super::equivalence::assert_candidates_match_baseline;
-use super::fixtures::{H2_INV_NORM, NOISE_OFFSET, WindowSpec, upload, window_site};
-use super::probe::small_device_limits;
-use super::runtime::test_client;
 use crate::nlmeans::{
     ChannelMode,
     DEFAULT_PILOT_STRENGTH_SCALE,
@@ -14,17 +8,11 @@ use crate::nlmeans::{
     NlmeansOptions,
     PrefilterMode,
 };
-use crate::noise::DERIVED_H2_INV_NORM;
-use crate::noise::tests::nlm_noise_buffer;
-use crate::tune::gpu::read_f32;
 use crate::tune::sites::{
-    AccumOutputs,
     NLM_WINDOW,
     SEPARABLE_MAX_ABS,
     SEPARABLE_MIN_PSNR,
     WindowCandidate,
-    WindowSite,
-    compare_accum,
     estimate_planes,
 };
 use crate::tune::{
@@ -38,9 +26,7 @@ use crate::tune::{
     SiteKey,
     SiteRanking,
     TuneResult,
-    VariantSite,
     diff_plane,
-    fit_candidates,
 };
 
 #[test]
@@ -52,134 +38,6 @@ fn window_candidate_names_round_trip() {
     }
 
     assert_eq!(WindowCandidate::baseline(), WindowCandidate::Block32x8);
-}
-
-/// The pair kernel holds the expanded centre tile, a forward and a backward distance tile, and a
-/// placeholder row-sum buffer for each.
-#[test]
-fn window_shared_bytes_count_the_centre_tile_and_every_distance_tile() {
-    let client = test_client();
-    let mut pair = WindowSpec::pair(64, 48, ChannelMode::Chroma);
-    pair.patch_radius = 3;
-    pair.search_radius = 7;
-    let mut single = pair;
-    single.pair = false;
-
-    let pair_site = window_site(&client, &pair);
-    let single_site = window_site(&client, &single);
-
-    // Centre tile: (32 + 6 + 14) x (8 + 6 + 14) pixels of two f32 lanes = 11648 bytes.
-    // One distance tile: (32 + 6) x (8 + 6) f32 = 2128 bytes.
-    assert_eq!(
-        pair_site.shared_bytes(WindowCandidate::Block32x8),
-        11648 + 2 * 2128 + 2 * 4
-    );
-    assert_eq!(
-        single_site.shared_bytes(WindowCandidate::Block32x8),
-        11648 + 2128 + 4
-    );
-}
-
-#[test]
-fn window_keys_name_the_kernel_and_every_compiled_value() {
-    let client = test_client();
-    let mut spec = WindowSpec::pair(1920, 1080, ChannelMode::Chroma);
-    spec.reference = true;
-    spec.confidence = true;
-    let site = window_site(&client, &spec);
-
-    let key = site.key();
-
-    assert_eq!(
-        key.as_str(),
-        "nlm_window|w2048|h2048|kernel=pair|ref=1|conf=1|step=8|ch=2|pr=2|sr=3"
-    );
-}
-
-fn window_specs() -> Vec<WindowSpec> {
-    let mut specs = Vec::new();
-
-    for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-        for (width, height) in [(70u32, 45u32), (33, 17), (96, 64)] {
-            for pair in [false, true] {
-                for reference in [false, true] {
-                    let mut spec = WindowSpec::single(width, height, channels);
-                    spec.pair = pair;
-                    spec.reference = reference;
-                    spec.confidence = pair && width == 70;
-                    specs.push(spec);
-                }
-            }
-        }
-    }
-
-    for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-        for pair in [false, true] {
-            let mut spec = WindowSpec::single(70, 45, channels);
-            spec.patch_radius = 4;
-            spec.search_radius = 2;
-            spec.pair = pair;
-            spec.confidence = pair;
-            specs.push(spec);
-        }
-    }
-
-    specs
-}
-
-#[test]
-fn every_window_candidate_matches_the_baseline_within_its_fidelity() {
-    let client = test_client();
-
-    for spec in window_specs() {
-        let site = window_site(&client, &spec);
-        let label = format!("{spec:?}");
-        let baseline = assert_candidates_match_baseline(&site, &label);
-
-        let weights = read_f32(&client, &baseline.weight_sum, baseline.pixels).expect("weights read back");
-        let has_signal = weights.iter().any(|&weight| weight > 0.0);
-        assert!(has_signal, "{label}: the baseline accumulated nothing");
-    }
-}
-
-#[test]
-fn a_tall_cube_does_not_fit_a_32kb_device_at_wide_radii() {
-    let client = test_client();
-    let mut spec = WindowSpec::pair(64, 48, ChannelMode::Chroma);
-    spec.patch_radius = 7;
-    spec.search_radius = 8;
-    let site = window_site(&client, &spec);
-    let limits = small_device_limits();
-
-    let fitted = fit_candidates(&site, &limits).expect("the baseline fits");
-
-    // 32x16 needs 22816 + 2 * 5520 + 2 * 4 = 33864 bytes, and 41536 with separable sums.
-    // 16x16 needs 27968 with separable sums.
-    // 32x8 needs 26952, and 32576 with separable sums.
-    assert_eq!(site.shared_bytes(WindowCandidate::Block32x16), 33864);
-    assert_eq!(site.shared_bytes(WindowCandidate::Separable16x16), 27968);
-    assert_eq!(
-        fitted,
-        vec![
-            WindowCandidate::Block32x8,
-            WindowCandidate::Separable32x8,
-            WindowCandidate::Separable16x16,
-        ]
-    );
-}
-
-#[test]
-fn a_baseline_past_the_cap_is_a_fit_error() {
-    let client = test_client();
-    let mut spec = WindowSpec::pair(64, 48, ChannelMode::Chroma);
-    spec.patch_radius = 10;
-    spec.search_radius = 8;
-    let site = window_site(&client, &spec);
-    let limits = small_device_limits();
-
-    let result = fit_candidates(&site, &limits);
-
-    assert!(result.is_err());
 }
 
 fn assert_forced_shapes_match(algorithm: NlmeansAlgorithm, label: &str) {
@@ -248,105 +106,6 @@ fn separable_candidates_carry_the_rounding_bound() {
     assert_eq!(SEPARABLE_MIN_PSNR, 80.0);
     assert_eq!(SEPARABLE_MAX_ABS, 1.0e-3);
     assert_eq!(WindowCandidate::Separable32x8.name(), "32x8_separable");
-    const { assert!(<WindowSite as VariantSite>::PRESCREEN) };
-}
-
-/// Reads `outputs` back, lets `change` edit all three buffers, and uploads the result.
-fn edited_accum(
-    client: &Client,
-    outputs: &AccumOutputs,
-    change: impl Fn(&mut [f32], &mut [f32], &mut [f32]),
-) -> AccumOutputs {
-    let mut accum = read_f32(client, &outputs.accum, outputs.accum_len).expect("accum reads back");
-    let mut weight_sum = read_f32(client, &outputs.weight_sum, outputs.pixels).expect("weights read back");
-    let mut max_weight = read_f32(client, &outputs.max_weight, outputs.pixels).expect("maxima read back");
-    change(&mut accum, &mut weight_sum, &mut max_weight);
-
-    let accum_handle = upload(client, &accum);
-    let weight_sum_handle = upload(client, &weight_sum);
-    let max_weight_handle = upload(client, &max_weight);
-
-    AccumOutputs {
-        accum: accum_handle,
-        weight_sum: weight_sum_handle,
-        max_weight: max_weight_handle,
-        accum_len: outputs.accum_len,
-        pixels: outputs.pixels,
-    }
-}
-
-fn baseline_window_outputs(client: &Client) -> (WindowSite, AccumOutputs) {
-    let spec = WindowSpec::pair(70, 45, ChannelMode::Chroma);
-    let site = window_site(client, &spec);
-    let outputs = site.scratch_outputs();
-    site.launch(WindowCandidate::Block32x8, &outputs);
-
-    (site, outputs)
-}
-
-#[test]
-fn the_separable_check_compares_normalised_estimates_not_raw_sums() {
-    let client = test_client();
-    let (site, baseline) = baseline_window_outputs(&client);
-    let bound = WindowCandidate::Separable32x8.fidelity();
-    let scale_everything = |accum: &mut [f32], weight_sum: &mut [f32], max_weight: &mut [f32]| {
-        let all_values = accum
-            .iter_mut()
-            .chain(weight_sum.iter_mut())
-            .chain(max_weight.iter_mut());
-        for value in all_values {
-            *value *= 1.01;
-        }
-    };
-    let scaled = edited_accum(&client, &baseline, scale_everything);
-
-    let raw = compare_accum(&client, &baseline, &scaled, bound).expect("the outputs read back");
-    let normalised = site
-        .compare(&baseline, &scaled, bound)
-        .expect("the outputs read back");
-
-    assert!(!raw.passed(), "the raw sums should drift past the bound");
-    assert!(normalised.passed(), "{normalised:?}");
-}
-
-#[test]
-fn the_separable_check_rejects_an_estimate_past_the_bound() {
-    let client = test_client();
-    let (site, baseline) = baseline_window_outputs(&client);
-    let bound = WindowCandidate::Separable32x8.fidelity();
-    let shift_one_estimate = |accum: &mut [f32], weight_sum: &mut [f32], _max_weight: &mut [f32]| {
-        accum[0] += 0.01 * weight_sum[0];
-    };
-    let shifted = edited_accum(&client, &baseline, shift_one_estimate);
-
-    let verdict = site
-        .compare(&baseline, &shifted, bound)
-        .expect("the outputs read back");
-
-    assert!(!verdict.passed());
-}
-
-#[test]
-fn separable_sums_count_a_row_sum_buffer_per_distance_tile() {
-    let client = test_client();
-    let mut pair = WindowSpec::pair(64, 48, ChannelMode::Chroma);
-    pair.patch_radius = 3;
-    pair.search_radius = 7;
-    let mut single = pair;
-    single.pair = false;
-
-    let pair_site = window_site(&client, &pair);
-    let single_site = window_site(&client, &single);
-
-    // A row-sum buffer at 32x8 and patch radius 3 is (8 + 6) x 32 f32 = 1792 bytes.
-    assert_eq!(
-        pair_site.shared_bytes(WindowCandidate::Separable32x8),
-        11648 + 2 * 2128 + 2 * 1792
-    );
-    assert_eq!(
-        single_site.shared_bytes(WindowCandidate::Separable32x8),
-        11648 + 2128 + 1792
-    );
 }
 
 /// Splits every emitted frame into its planes and checks each against the separable bound.
@@ -478,9 +237,9 @@ fn a_deterministic_plan_never_picks_a_separable_window() {
 
 #[test]
 fn a_pixel_without_weight_reads_as_zero_in_every_estimate_plane() {
-    let accum = [2.0, 4.0, 3.0, 5.0];
-    let weight_sum = [2.0, 0.0];
-    let max_weight = [1.0, 0.5];
+    let accum = [2.0f32, 4.0, 9.0, 11.0];
+    let weight_sum = [2.0f32, 0.0];
+    let max_weight = [1.0f32, 0.5];
 
     let planes = estimate_planes(&accum, &weight_sum, &max_weight, 2);
 
@@ -489,11 +248,10 @@ fn a_pixel_without_weight_reads_as_zero_in_every_estimate_plane() {
 
 #[test]
 fn a_nan_weight_sum_fails_the_separable_bound() {
-    let accum = [2.0, 0.0];
-    let max_weight = [1.0, 0.0];
-    let baseline_weights = [2.0, 0.0];
-    let candidate_weights = [2.0, f32::NAN];
-    let bound = WindowCandidate::Separable32x8.fidelity();
+    let accum = [1.0f32, 2.0];
+    let baseline_weights = [1.0f32, 2.0];
+    let candidate_weights = [1.0f32, f32::NAN];
+    let max_weight = [0.5f32, 0.5];
 
     let expected = estimate_planes(&accum, &baseline_weights, &max_weight, 1);
     let actual = estimate_planes(&accum, &candidate_weights, &max_weight, 1);
@@ -502,87 +260,7 @@ fn a_nan_weight_sum_fails_the_separable_bound() {
         .zip(&actual)
         .map(|(expected_plane, actual_plane)| diff_plane(expected_plane, actual_plane))
         .collect();
-    let verdict = bound.judge(&diffs);
+    let verdict = WindowCandidate::Separable32x8.fidelity().judge(&diffs);
 
     assert!(!verdict.passed(), "{verdict:?}");
-}
-
-fn baseline_max_weights(client: &Client, spec: &WindowSpec) -> Vec<f32> {
-    let site = window_site(client, spec);
-    let outputs = site.scratch_outputs();
-    site.launch(WindowCandidate::Block32x8, &outputs);
-
-    read_f32(client, &outputs.max_weight, outputs.pixels).expect("maxima read back")
-}
-
-/// A wrong strength word gives infinite weights, and a wrong offset word zero weights.
-#[test]
-fn window_kernels_read_their_strength_and_offset_from_the_derived_words() {
-    let client = test_client();
-
-    for pair in [false, true] {
-        for reference in [false, true] {
-            let mut spec = WindowSpec::single(70, 45, ChannelMode::Luma);
-            spec.pair = pair;
-            spec.reference = reference;
-            let max_weights = baseline_max_weights(&client, &spec);
-
-            let all_in_range = max_weights
-                .iter()
-                .all(|weight| weight.is_finite() && (0.0..=1.0).contains(weight));
-            let has_signal = max_weights.iter().any(|&weight| weight > 0.0);
-            assert!(all_in_range, "{spec:?}: a weight left 0..=1");
-            assert!(has_signal, "{spec:?}: every weight is zero");
-        }
-    }
-}
-
-#[test]
-fn the_pilot_strength_word_gives_the_main_pass_weights() {
-    let client = test_client();
-
-    for reference in [false, true] {
-        let mut main = WindowSpec::single(70, 45, ChannelMode::Chroma);
-        main.reference = reference;
-        let mut pilot = main;
-        pilot.pilot = true;
-
-        let main_site = window_site(&client, &main);
-        let pilot_site = window_site(&client, &pilot);
-        let main_outputs = main_site.scratch_outputs();
-        let pilot_outputs = pilot_site.scratch_outputs();
-        main_site.launch(WindowCandidate::Block32x8, &main_outputs);
-        pilot_site.launch(WindowCandidate::Block32x8, &pilot_outputs);
-
-        let verdict = compare_accum(&client, &main_outputs, &pilot_outputs, Fidelity::Exact)
-            .expect("the outputs read back");
-        assert!(verdict.passed(), "{main:?}: {verdict:?}");
-    }
-}
-
-/// A larger offset raises every weight, while a kernel reading the offset word as its strength
-/// would see the weights fall.
-#[test]
-fn a_larger_pair_offset_raises_the_weights() {
-    let client = test_client();
-    let spec = WindowSpec::pair(70, 45, ChannelMode::Luma);
-    let mut weight_totals = Vec::new();
-
-    for noise_offset in [0.0f32, NOISE_OFFSET] {
-        let mut site = window_site(&client, &spec);
-        site.noise = nlm_noise_buffer(&client, DERIVED_H2_INV_NORM, H2_INV_NORM, noise_offset);
-        let outputs = site.scratch_outputs();
-        site.launch(WindowCandidate::Block32x8, &outputs);
-
-        let weights = read_f32(&client, &outputs.weight_sum, outputs.pixels).expect("weights read back");
-        let total: f32 = weights.iter().sum();
-        weight_totals.push(total);
-    }
-
-    let unshifted = weight_totals[0];
-    let shifted = weight_totals[1];
-    assert!(
-        shifted > unshifted,
-        "offset {NOISE_OFFSET}: {shifted} against {unshifted}"
-    );
 }

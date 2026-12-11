@@ -1,13 +1,16 @@
-#![expect(dead_code, reason = "used by rust-gpu planar engine")]
-
-use super::denoiser::{GpuNlmDenoiser, GpuNlmOutput, gpu_front_buffer_sizes};
+use super::denoiser::{
+    GpuNlmDenoiser,
+    GpuNlmOutput,
+    check_u32_indexable,
+    gpu_front_buffer_sizes,
+    lookahead_depth_for,
+};
 use crate::engine::gpu_io::{GpuEgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::gpu::shared::GpuSharedMotion;
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for};
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
 use crate::nlmeans::params::validate_dimensions;
 use crate::noise::gpu::colour_blocks::GpuColourSource;
@@ -56,6 +59,7 @@ pub(crate) struct GpuNlmeans {
 
 impl GpuNlmeans {
     /// Builds the engine using baseline kernels.
+    #[cfg(test)]
     pub(crate) fn new(
         client: &GpuClient,
         algorithm: NlmeansAlgorithm,
@@ -187,6 +191,7 @@ impl GpuNlmeans {
         held_frames(params.temporal_radius, lookahead)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
         self.front.set_selector(selector);
     }
@@ -303,6 +308,11 @@ impl GpuNlmeans {
 
     pub(crate) fn guides_only(&self) -> bool {
         self.front.guides_only()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
+        self.guard(Err(anyhow::anyhow!("injected gpu failure")))
     }
 
     pub(crate) fn measure_colour(&mut self, source: GpuColourSource) {

@@ -1,27 +1,11 @@
-use cubecl::prelude::*;
-
-use crate::gpu::parity::{
-    FieldBound,
-    assert_field_parity,
-    assert_fma_field_parity,
-    assert_same_bits,
-    cubecl_client,
-    read_cubecl,
-};
+use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_same_bits};
 use crate::gpu::{GpuClient, GpuError, WORD_BYTES};
 use crate::nlmeans::gpu::NlmGeometry;
 use crate::nlmeans::gpu::bilateral::run_bilateral;
-use crate::nlmeans::kernels::nlm_bilateral;
 use crate::nlmeans::prefilter::{bilateral_radius, inv_two_sigma_sq};
 use crate::nlmeans::tests::reference::bilateral::{BilateralShape, host_bilateral};
 use crate::nlmeans::tests::reference::{NLM_PARITY_SIZES, noisy_ring};
-use crate::nlmeans::{BLOCK_X, BLOCK_Y};
 use crate::testing::test_gpu_client;
-use crate::tune::gpu::bind;
-use crate::tune::tests::fixtures::upload;
-
-/// The radii the parity cases run, each bucket's edges and a radius inside each of several more.
-const PARITY_RADII: [u32; 7] = [1, 2, 3, 6, 7, 10, 22];
 
 /// The radii the host reference cases run.
 const REFERENCE_RADII: [u32; 3] = [1, 6, 10];
@@ -43,17 +27,6 @@ const RING_SEED: u64 = 0xB11A_7E4A;
 
 /// The value every output starts at, so a pixel the kernel skips or a slot it should leave shows.
 const UNWRITTEN: f32 = -7.0;
-
-/// The largest relative gap each lane may show against CubeCL at radius 1.
-///
-/// RADV fully unrolls the 3x3 loop and reorders the centre tap ahead of CubeCL's `weighted_sum +=
-/// neighbour * weight` accumulation, while rust-gpu's `NoContraction` `ffma` keeps loop order.
-/// Observed max relative error is 2.74e-7, so 2^-19 gives over 6x headroom. Radii 2..=22 stay
-/// bit-exact.
-const UNROLLED_R1_BOUNDS: [FieldBound; 2] = [
-    FieldBound::relative(1.0 / (1_u32 << 19) as f32),
-    FieldBound::relative(1.0 / (1_u32 << 19) as f32),
-];
 
 /// The largest relative gap each lane may show against the host filter.
 ///
@@ -126,82 +99,12 @@ fn rust_gpu_bilateral(gpu: &GpuClient, ring: &[f32], case: BilateralCase) -> Res
     gpu.read(&output)
 }
 
-/// The whole output ring of one CubeCL launch, every word starting at [UNWRITTEN].
-fn cubecl_bilateral(client: &Client, ring: &[f32], case: BilateralCase) -> Vec<f32> {
-    let geometry = case.geometry;
-    let shape = case.shape();
-    let channels = geometry.channels as usize;
-    let vectors = ring.len() / channels;
-    let unwritten = vec![UNWRITTEN; ring.len()];
-    let input = upload(client, ring);
-    let output = upload(client, &unwritten);
-    let input_arg = bind(&input, vectors);
-    let output_arg = bind(&output, vectors);
-    let cubes_x = geometry.width.div_ceil(BLOCK_X);
-    let cubes_y = geometry.height.div_ceil(BLOCK_Y);
-
-    unsafe {
-        nlm_bilateral::launch_unchecked(
-            client,
-            CubeCount::new_2d(cubes_x, cubes_y),
-            CubeDim::new_2d(BLOCK_X, BLOCK_Y),
-            channels,
-            input_arg,
-            output_arg,
-            FRAME,
-            shape.inv_two_sigma_s_sq,
-            shape.inv_two_sigma_r_sq,
-            geometry.width,
-            geometry.height,
-            geometry.channels,
-            case.radius,
-            BLOCK_X,
-            BLOCK_Y,
-        );
-    }
-
-    read_cubecl(client, output)
-}
-
 /// The words of [FRAME] in a ring of `geometry` frames.
 fn frame_words(geometry: NlmGeometry) -> std::ops::Range<usize> {
     let words = geometry.frame_words() as usize;
     let start = FRAME as usize * words;
 
     start..start + words
-}
-
-/// Radius 1 uses [UNROLLED_R1_BOUNDS] for the unrolled `weighted_sum` Fma site, while every
-/// larger radius matches CubeCL bit for bit on Vulkan.
-#[test]
-fn parity_covers_every_bilateral_bucket() {
-    let client = cubecl_client();
-    let gpu = test_gpu_client();
-
-    for (width, height) in NLM_PARITY_SIZES {
-        for channels in CHANNEL_COUNTS {
-            let geometry = NlmGeometry {
-                width,
-                height,
-                channels,
-            };
-            let ring = test_ring(geometry);
-
-            for radius in PARITY_RADII {
-                let case = BilateralCase { geometry, radius };
-                let label = case.label();
-                let expected = cubecl_bilateral(&client, &ring, case);
-                let got = rust_gpu_bilateral(&gpu, &ring, case).expect("run the rust-gpu bilateral");
-
-                if radius == 1 {
-                    let bounds = &UNROLLED_R1_BOUNDS[..channels as usize];
-                    assert_fma_field_parity(gpu.api(), &label, &expected, &got, bounds);
-                } else {
-                    assert_field_parity(gpu.api(), &label, &expected, &got, channels);
-                }
-            }
-        }
-    }
 }
 
 #[test]

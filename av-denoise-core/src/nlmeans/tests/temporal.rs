@@ -16,7 +16,7 @@ fn temporal_requires_full_window() {
     let height = 8;
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     // The leading-edge mirror fills the R past slots, so the window needs only R+1 real pushes.
     denoiser.push_frame(&frame);
@@ -52,7 +52,7 @@ fn temporal_denoise_uniform() {
 
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
@@ -87,7 +87,7 @@ fn temporal_with_noisy_center_frame() {
     let clean = make_uniform_frame(width, height, 1, 0.5);
     let noisy = make_frame_with_noisy_region(width, height, 1, 0.5, 8, 8, 1, 0.8);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&clean);
     denoiser.push_frame(&noisy);
     denoiser.push_frame(&clean);
@@ -128,7 +128,7 @@ fn temporal_asymmetric_frames_correct_weights() {
     let frame1 = vec![0.5f32; (width * height) as usize];
     let frame2 = vec![0.5f32; (width * height) as usize];
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame0);
     denoiser.push_frame(&frame1);
     denoiser.push_frame(&frame2);
@@ -156,7 +156,7 @@ fn flush_produces_remaining_frames() {
     let width = 8;
     let height = 8;
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     for _ in 0..4 {
         let frame = make_uniform_frame(width, height, 1, 0.5);
@@ -195,7 +195,7 @@ fn temporal_push_flush_frame_count_matches() {
             prefilter: PrefilterMode::None,
             ..NlmParams::default()
         };
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
         const PUSHES: usize = 10;
         let mut during_pushes = 0usize;
@@ -242,7 +242,7 @@ fn temporal_uniform_passthrough_search_5_and_6() {
             hq: None,
         };
 
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
         for _ in 0..5 {
             denoiser.push_frame(&frame);
         }

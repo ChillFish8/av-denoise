@@ -1,10 +1,6 @@
-use cubecl::prelude::*;
-
-use crate::engine::{BLOCK_1D, MAX_GRID_1D};
-use crate::gpu::parity::{assert_same_bits, cubecl_client, read_cubecl};
+use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::grain::consts::{CHUNK_FRAMES, colour_frame_len};
-use crate::nlmeans::kernels::gpu_copy;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
 use crate::testing::test_gpu_client;
@@ -141,44 +137,16 @@ fn hashed_values(count: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-/// Runs `shape` through CubeCL's `gpu_copy` on the production grid and reads the written buffer.
-fn run_cubecl(shape: CopyShape, source_values: &[f32], target_values: &[f32]) -> Vec<f32> {
-    let client = cubecl_client();
-    let length = shape.length as u32;
-    let grid = length.div_ceil(BLOCK_1D).min(MAX_GRID_1D);
-    let total_threads = grid * BLOCK_1D;
-    let cube_count = CubeCount::new_1d(grid);
-    let cube_dim = CubeDim::new_1d(BLOCK_1D);
-
-    let source_bytes = f32::as_bytes(source_values);
-    let source = client.create_from_slice(source_bytes);
-    let (target, target_len) = match shape.target {
-        CopyTarget::InPlace => (source.clone(), shape.source_len),
-        CopyTarget::Separate { len } => {
-            let target_bytes = f32::as_bytes(target_values);
-            let target = client.create_from_slice(target_bytes);
-            (target, len)
-        },
+/// Runs `shape` on the host as the reference output.
+fn run_host(shape: CopyShape, source_values: &[f32], target_values: &[f32]) -> Vec<f32> {
+    let mut output = match shape.target {
+        CopyTarget::InPlace => source_values.to_vec(),
+        CopyTarget::Separate { .. } => target_values.to_vec(),
     };
-
-    unsafe {
-        let source_arg = BufferArg::from_raw_parts(source.clone(), shape.source_len);
-        let target_arg = BufferArg::from_raw_parts(target.clone(), target_len);
-
-        gpu_copy::launch_unchecked(
-            &client,
-            cube_count,
-            cube_dim,
-            source_arg,
-            target_arg,
-            shape.source_offset as u32,
-            shape.target_offset as u32,
-            length,
-            total_threads,
-        );
-    }
-
-    read_cubecl(&client, target)
+    let src_end = shape.source_offset + shape.length;
+    let dst_end = shape.target_offset + shape.length;
+    output[shape.target_offset..dst_end].copy_from_slice(&source_values[shape.source_offset..src_end]);
+    output
 }
 
 /// Runs `shape` through [GpuClient::copy_range] and reads the written buffer.
@@ -204,7 +172,7 @@ fn run_rust_gpu(
     client.read::<f32>(&target).unwrap()
 }
 
-/// Checks `shape` writes the same bits on both backends, untouched values included.
+/// Checks `shape` writes the same bits as the host copy, untouched values included.
 fn check_copy_parity(client: &GpuClient, label: &str, shape: CopyShape) {
     let source_values = hashed_values(shape.source_len, 1);
     let target_values = match shape.target {
@@ -212,14 +180,14 @@ fn check_copy_parity(client: &GpuClient, label: &str, shape: CopyShape) {
         CopyTarget::Separate { len } => hashed_values(len, 2),
     };
 
-    let expected = run_cubecl(shape, &source_values, &target_values);
+    let expected = run_host(shape, &source_values, &target_values);
     let got = run_rust_gpu(client, shape, &source_values, &target_values);
 
     assert_same_bits(label, &expected, &got);
 }
 
 #[test]
-fn ring_slot_copy_matches_cubecl() {
+fn ring_slot_copy_matches_host() {
     let client = test_gpu_client();
 
     for case in FrameCase::all() {
@@ -236,7 +204,7 @@ fn ring_slot_copy_matches_cubecl() {
 }
 
 #[test]
-fn copy_last_frame_matches_cubecl() {
+fn copy_last_frame_matches_host() {
     let client = test_gpu_client();
 
     for case in FrameCase::all() {
@@ -253,7 +221,7 @@ fn copy_last_frame_matches_cubecl() {
 }
 
 #[test]
-fn motion_centre_copy_matches_cubecl() {
+fn motion_centre_copy_matches_host() {
     let client = test_gpu_client();
 
     for case in FrameCase::all() {
@@ -270,7 +238,7 @@ fn motion_centre_copy_matches_cubecl() {
 }
 
 #[test]
-fn scene_store_plane_matches_cubecl() {
+fn scene_store_plane_matches_host() {
     let client = test_gpu_client();
 
     for case in FrameCase::all() {
@@ -287,7 +255,7 @@ fn scene_store_plane_matches_cubecl() {
 }
 
 #[test]
-fn nl4d_snapshot_copy_matches_cubecl() {
+fn nl4d_snapshot_copy_matches_host() {
     let client = test_gpu_client();
     let chunk_frames = CHUNK_FRAMES as usize;
     let slot_lengths = [
@@ -310,7 +278,7 @@ fn nl4d_snapshot_copy_matches_cubecl() {
 }
 
 #[test]
-fn nl4d_snapshot_keep_matches_cubecl() {
+fn nl4d_snapshot_keep_matches_host() {
     let client = test_gpu_client();
     let reading_words = READING_WORDS as usize;
     let avds_words = READING_AVDS_WORDS as usize;

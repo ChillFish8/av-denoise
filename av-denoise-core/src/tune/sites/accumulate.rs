@@ -1,13 +1,7 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::{AccumOutputs, NLM_ACCUMULATE, allocate_accum, clear_accum, compare_accum};
-use crate::nlmeans::kernels::nlm_accumulate;
+use super::NLM_ACCUMULATE;
 use crate::tune::family::{Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::{CompareResult, Fidelity};
-use crate::tune::gpu::bind;
-use crate::tune::key::SiteKey;
-use crate::tune::site::{LaunchShape, SiteCandidate, VariantSite};
+use crate::tune::fidelity::Fidelity;
+use crate::tune::site::SiteCandidate;
 
 /// A cube shape for the per-pixel `nlm_accumulate` kernel, which has no shared-memory tile.
 ///
@@ -62,108 +56,5 @@ impl SiteCandidate for AccumulateCandidate {
 
     fn families() -> Families<Self> {
         Families::Flat(ACCUMULATE_FAMILIES)
-    }
-}
-
-/// One `nlm_accumulate` launch for the frame against itself at search offset `(q_x, q_y)`.
-///
-/// The weight map is symmetric there, so `weights` serves both the forward and backward lookups and
-/// both neighbours come from `frame`.
-#[derive(Clone)]
-pub struct AccumulateSite {
-    pub client: Client,
-    pub input: Handle,
-    /// Elements in `input`.
-    pub ring_len: usize,
-    pub weights: Handle,
-    pub outputs: AccumOutputs,
-    pub frame: u32,
-    pub q_x: i32,
-    pub q_y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub channels: u32,
-}
-
-impl VariantSite for AccumulateSite {
-    type Candidate = AccumulateCandidate;
-    type Outputs = AccumOutputs;
-
-    fn client(&self) -> &Client {
-        &self.client
-    }
-
-    fn key(&self) -> SiteKey {
-        SiteKey::builder(NLM_ACCUMULATE, self.width, self.height)
-            .param("ch", self.channels)
-            .build()
-    }
-
-    fn shape(&self, candidate: AccumulateCandidate) -> LaunchShape {
-        let (x, y) = candidate.block();
-        LaunchShape { x, y }
-    }
-
-    fn shared_bytes(&self, _candidate: AccumulateCandidate) -> usize {
-        0
-    }
-
-    fn output_handles(&self, outputs: &AccumOutputs) -> Vec<Handle> {
-        outputs.handles()
-    }
-
-    fn launch(&self, candidate: AccumulateCandidate, outputs: &AccumOutputs) {
-        let (block_x, block_y) = candidate.block();
-        let cubes_x = self.width.div_ceil(block_x);
-        let cubes_y = self.height.div_ceil(block_y);
-        let cube_count = CubeCount::new_2d(cubes_x, cubes_y);
-        let cube_dim = CubeDim::new_2d(block_x, block_y);
-        let vector_size = self.channels as usize;
-
-        let input = bind(&self.input, self.ring_len);
-        let accum = bind(&outputs.accum, outputs.accum_len);
-        let weight_sum = bind(&outputs.weight_sum, outputs.pixels);
-        let weights = bind(&self.weights, outputs.pixels);
-        let max_weight = bind(&outputs.max_weight, outputs.pixels);
-
-        unsafe {
-            nlm_accumulate::launch_unchecked(
-                &self.client,
-                cube_count,
-                cube_dim,
-                vector_size,
-                input,
-                accum,
-                weight_sum,
-                weights,
-                max_weight,
-                self.frame,
-                self.q_x,
-                self.q_y,
-                self.width,
-                self.height,
-            );
-        }
-    }
-
-    fn real_outputs(&self) -> AccumOutputs {
-        self.outputs.clone()
-    }
-
-    fn scratch_outputs(&self) -> AccumOutputs {
-        allocate_accum(&self.client, self.outputs.accum_len, self.outputs.pixels)
-    }
-
-    fn clear_outputs(&self, outputs: &AccumOutputs) {
-        clear_accum(&self.client, outputs);
-    }
-
-    fn compare(
-        &self,
-        baseline: &AccumOutputs,
-        candidate: &AccumOutputs,
-        fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        compare_accum(&self.client, baseline, candidate, fidelity)
     }
 }

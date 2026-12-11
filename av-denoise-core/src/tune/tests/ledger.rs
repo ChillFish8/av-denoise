@@ -1,10 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::fixtures::{AccumulateSpec, WindowSpec, accumulate_site, window_site};
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use super::runtime::test_client;
-use crate::nlmeans::ChannelMode;
 use crate::tests::compilation_cache::install_test_compilation_cache;
 use crate::tune::ledger::Observed;
 use crate::tune::precompile::CompileAccount;
@@ -102,14 +100,7 @@ fn an_idle_ledger_runs_its_seeded_plan() {
 #[test]
 fn a_census_times_each_key_and_counts_its_candidates() {
     let client = test_client();
-    let spec = AccumulateSpec {
-        width: 64,
-        height: 48,
-        channels: ChannelMode::Luma,
-        q_x: 1,
-        q_y: 0,
-    };
-    let site = accumulate_site(&client, &spec);
+    let site = ProbeSite::new(&client);
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Census);
     let selector = selector_for(&ledger);
@@ -120,7 +111,7 @@ fn a_census_times_each_key_and_counts_its_candidates() {
     let entry = census.get(&site.key()).expect("the key was timed");
 
     assert_eq!(entry.launches, 2);
-    assert_eq!(entry.candidates, 2);
+    assert_eq!(entry.candidates, 3);
     assert!(ledger.take_census().is_empty(), "taking the census clears it");
 }
 
@@ -220,23 +211,6 @@ fn only_one_caller_claims_the_target() {
     assert!(matches!(first, Observed::Tune { .. }));
     assert!(matches!(second, Observed::Idle));
     assert!(!ledger.target_settled());
-}
-
-#[test]
-fn deterministic_ledgers_count_only_exact_representatives() {
-    let client = test_client();
-    let spec = WindowSpec::pair(96, 64, ChannelMode::Luma);
-    let site = window_site(&client, &spec);
-    let deterministic = TuneLedger::new(true);
-    let rounding = TuneLedger::new(false);
-    let deterministic_selector = selector_for(&deterministic);
-    let rounding_selector = selector_for(&rounding);
-
-    deterministic_selector.run(&site).expect("the run succeeds");
-    rounding_selector.run(&site).expect("the run succeeds");
-
-    assert_eq!(deterministic.seen().get(&site.key()), Some(&1));
-    assert_eq!(rounding.seen().get(&site.key()), Some(&2));
 }
 
 #[test]

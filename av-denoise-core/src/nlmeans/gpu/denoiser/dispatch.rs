@@ -17,7 +17,7 @@ use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, spatial_offse
 use crate::tune::sites::{GpuAccumulateSite, GpuConfidenceBinding, GpuWindowPass, GpuWindowSite};
 
 /// The NLM pilot's `h2_inv_norm`, the main pass's strength scaled by `strength_scale`.
-pub(super) fn pilot_h2_inv_norm(h2_inv_norm: f32, strength_scale: f32) -> f32 {
+pub(in crate::nlmeans) fn pilot_h2_inv_norm(h2_inv_norm: f32, strength_scale: f32) -> f32 {
     h2_inv_norm / (strength_scale * strength_scale)
 }
 

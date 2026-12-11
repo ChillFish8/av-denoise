@@ -1,11 +1,5 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::gpu::parity::{cubecl_client, read_cubecl};
 use crate::gpu::{GpuApi, GpuClient, WORD_BYTES};
 use crate::motion::neighbour_idx_for_k;
-use crate::nlmeans::NlmDenoiser;
-use crate::nlmeans::denoiser::PassFields;
 use crate::nlmeans::gpu::NlmGeometry;
 use crate::nlmeans::gpu::chain::{
     ChainConfidence,
@@ -51,9 +45,6 @@ use crate::noise::{
 };
 use crate::testing::test_gpu_client;
 
-/// Frame sizes covered by the CubeCL chain parity tests.
-const CHAIN_PARITY_SIZES: [(u32, u32); 2] = [(1920, 1080), (641, 359)];
-
 /// Frame sizes covered by the host-reference chain tests.
 const HOST_CHAIN_SIZES: [(u32, u32); 2] = [(96, 64), (7, 5)];
 
@@ -93,21 +84,6 @@ const CHAIN_TAIL_THRESHOLD: f32 = 1.0e-6;
 /// Largest allowed fraction of samples differing by more than [CHAIN_TAIL_THRESHOLD].
 const CHAIN_MAX_TAIL_FRACTION: f64 = 0.001;
 
-/// Configuration for one CubeCL chain parity case.
-#[derive(Debug, Clone, Copy)]
-struct ChainCase {
-    /// Frame width in pixels.
-    width: u32,
-    /// Frame height in pixels.
-    height: u32,
-    /// Luma or chroma mode.
-    channels: ChannelMode,
-    /// Whether distances read a separate reference ring.
-    reference: bool,
-    /// Whether motion confidence scales temporal neighbour weights.
-    confidence: bool,
-}
-
 /// Host-side confidence buffers for all temporal neighbours of a chain.
 struct HostConfidencePlanes {
     /// One plane per neighbour in `neighbour_idx_for_k` order.
@@ -145,19 +121,6 @@ impl HostConfidencePlanes {
             blocks_x,
             blocks_y,
         }
-    }
-
-    fn upload_cubecl(&self, client: &Client, stride_words: usize) -> Handle {
-        let neighbours = self.planes.len();
-        let mut packed = vec![0.0_f32; neighbours * stride_words];
-        for (neighbour, plane) in self.planes.iter().enumerate() {
-            let start = neighbour * stride_words;
-            let end = start + plane.len();
-            packed[start..end].copy_from_slice(plane);
-        }
-
-        let bytes = f32::as_bytes(&packed);
-        client.create_from_slice(bytes)
     }
 
     fn upload_gpu(&self, gpu: &GpuClient) -> ChainConfidence {
@@ -303,214 +266,6 @@ fn assert_chain_parity(_api: GpuApi, label: &str, expected: &[f32], got: &[f32])
         tail_fraction * 100.0,
         CHAIN_MAX_TAIL_FRACTION * 100.0
     );
-}
-
-/// Populates a CubeCL `NlmDenoiser` and matching rust-gpu [ChainInputs] from the same host data.
-fn build_cubecl_and_gpu_inputs(
-    cubecl: &Client,
-    gpu: &GpuClient,
-    case: ChainCase,
-    patch_radius: u32,
-) -> (NlmDenoiser, ChainInputs, NlmParams) {
-    let params = chain_params(case.channels, patch_radius, case.reference, case.confidence);
-    let mut denoiser = NlmDenoiser::new(cubecl, params.clone(), case.width, case.height);
-    let channels = case.channels.count();
-    let total_frames = params.total_frames();
-
-    let input_data = noisy_ring(case.width, case.height, channels, total_frames, INPUT_SEED);
-    let input_bytes = f32::as_bytes(&input_data);
-    let input_handle = cubecl.create_from_slice(input_bytes);
-    denoiser.input_buf = input_handle.clone();
-    if denoiser.compensated_input_buf.is_some() {
-        denoiser.compensated_input_buf = Some(input_handle);
-    }
-
-    let mut gpu_reference = None;
-    if case.reference {
-        let ref_data = noisy_ring(case.width, case.height, channels, total_frames, REFERENCE_SEED);
-        let ref_bytes = f32::as_bytes(&ref_data);
-        let ref_handle = cubecl.create_from_slice(ref_bytes);
-        denoiser.reference_buf = Some(ref_handle.clone());
-        if denoiser.compensated_reference_buf.is_some() {
-            denoiser.compensated_reference_buf = Some(ref_handle);
-        }
-
-        let uploaded = gpu.upload(&ref_data).expect("upload reference ring");
-        gpu_reference = Some(uploaded);
-    }
-
-    let mut gpu_confidence = None;
-    if case.confidence {
-        let mc_ctx = denoiser
-            .mc_ctx
-            .as_ref()
-            .expect("confidence case allocates motion context");
-        let conf_planes =
-            HostConfidencePlanes::varied(case.width, case.height, params.temporal_radius, mc_ctx.step);
-        let stride = mc_ctx.conf_stride() as usize;
-        let conf_handle = conf_planes.upload_cubecl(cubecl, stride);
-        let fields = PassFields {
-            vectors: denoiser.placeholder.clone(),
-            confidence: conf_handle,
-        };
-        denoiser.window_fields = Some(fields);
-
-        let uploaded = conf_planes.upload_gpu(gpu);
-        gpu_confidence = Some(uploaded);
-    }
-
-    let derived_handle = denoiser.derived_handle();
-    let derived_words = read_cubecl(cubecl, derived_handle);
-    let spatial_handle = denoiser.spatial_offsets_handle();
-    let spatial_words = read_cubecl(cubecl, spatial_handle);
-    let pilot_handle = denoiser.pilot_offsets_handle();
-    let pilot_words = read_cubecl(cubecl, pilot_handle);
-
-    let geometry = NlmGeometry {
-        width: case.width,
-        height: case.height,
-        channels,
-    };
-    let input_ring = gpu.upload(&input_data).expect("upload input ring");
-    let noise = gpu.upload(&derived_words).expect("upload derived words");
-    let spatial_offsets = gpu.upload(&spatial_words).expect("upload spatial offsets");
-    let pilot_offsets = gpu.upload(&pilot_words).expect("upload pilot offsets");
-    let inputs = ChainInputs {
-        geometry,
-        input_ring,
-        reference_ring: gpu_reference,
-        noise,
-        spatial_offsets,
-        pilot_offsets,
-        confidence: gpu_confidence,
-        ring_start: 0,
-    };
-
-    (denoiser, inputs, params)
-}
-
-#[test]
-fn main_chain_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for (width, height) in CHAIN_PARITY_SIZES {
-        for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-            for reference in [false, true] {
-                for confidence in [false, true] {
-                    let case = ChainCase {
-                        width,
-                        height,
-                        channels,
-                        reference,
-                        confidence,
-                    };
-                    let (denoiser, inputs, params) =
-                        build_cubecl_and_gpu_inputs(&cubecl, &gpu, case, MAIN_PATCH_RADIUS);
-
-                    denoiser
-                        .run_windowed_kernels(0)
-                        .expect("cubecl main chain failed");
-                    let output_handle = denoiser.outputs[0].clone();
-                    let expected = read_cubecl(&cubecl, output_handle);
-
-                    let output = run_main_chain(&gpu, &inputs, &params).expect("rust-gpu main chain failed");
-                    let got = gpu.read(&output).expect("read rust-gpu main chain output");
-
-                    let label =
-                        format!("main_chain {width}x{height} {channels:?} ref={reference} conf={confidence}");
-                    assert_chain_parity(api, &label, &expected, &got);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn main_chain_with_pilot_reference_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for (width, height) in CHAIN_PARITY_SIZES {
-        for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-            let case = ChainCase {
-                width,
-                height,
-                channels,
-                reference: true,
-                confidence: false,
-            };
-            let (denoiser, mut inputs, params) =
-                build_cubecl_and_gpu_inputs(&cubecl, &gpu, case, MAIN_PATCH_RADIUS);
-            let total_frames = params.total_frames();
-
-            for slot in 0..total_frames {
-                denoiser
-                    .run_nlm_spatial_pilot(slot)
-                    .expect("cubecl pilot chain failed");
-            }
-            denoiser
-                .run_windowed_kernels(0)
-                .expect("cubecl main chain with pilot ref failed");
-            let output_handle = denoiser.outputs[0].clone();
-            let expected = read_cubecl(&cubecl, output_handle);
-
-            let ring_bytes = inputs.geometry.frame_words() * u64::from(total_frames) * WORD_BYTES;
-            let reference_ring = gpu.alloc(ring_bytes).expect("alloc pilot reference ring");
-            for slot in 0..total_frames {
-                run_pilot_chain(&gpu, &inputs, &params, slot, &reference_ring)
-                    .expect("rust-gpu pilot chain failed");
-            }
-            inputs.reference_ring = Some(reference_ring);
-
-            let output =
-                run_main_chain(&gpu, &inputs, &params).expect("rust-gpu main chain with pilot ref failed");
-            let got = gpu.read(&output).expect("read rust-gpu pilot+main output");
-
-            let label = format!("pilot_plus_main {width}x{height} {channels:?}");
-            assert_chain_parity(api, &label, &expected, &got);
-        }
-    }
-}
-
-#[test]
-fn separable_chain_matches_cubecl() {
-    let cubecl = cubecl_client();
-    let gpu = test_gpu_client();
-    let api = gpu.api();
-
-    for (width, height) in CHAIN_PARITY_SIZES {
-        for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
-            for (reference, confidence) in [(false, false), (true, true)] {
-                let case = ChainCase {
-                    width,
-                    height,
-                    channels,
-                    reference,
-                    confidence,
-                };
-                let (mut denoiser, inputs, params) =
-                    build_cubecl_and_gpu_inputs(&cubecl, &gpu, case, SEPARABLE_PATCH_RADIUS);
-
-                denoiser
-                    .run_separable_kernels(0)
-                    .expect("cubecl separable chain failed");
-                let output_handle = denoiser.outputs[0].clone();
-                let expected = read_cubecl(&cubecl, output_handle);
-
-                let output =
-                    run_separable_chain(&gpu, &inputs, &params).expect("rust-gpu separable chain failed");
-                let got = gpu.read(&output).expect("read rust-gpu separable chain output");
-
-                let label = format!(
-                    "separable_chain {width}x{height} {channels:?} ref={reference} conf={confidence}"
-                );
-                assert_chain_parity(api, &label, &expected, &got);
-            }
-        }
-    }
 }
 
 /// Composes the separable chain on the host from the per-kernel CPU references.

@@ -1,27 +1,23 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::gpu::WORD_BYTES;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
-use crate::noise::tests::read_temporal_stats_slot;
+use crate::noise::gpu::FrameGeometry;
+use crate::noise::gpu::spatial::run_noise_estimate;
+use crate::noise::gpu::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
     IMMERKAER_LANES,
-    NoiseCtx,
-    StillField,
     TEMPORAL_NOISE_BLOCK,
-    TemporalStatsCtx,
     aggregate_temporal_noise_stats,
     correlation_factor,
     partials_len,
-    run_noise_estimate,
-    run_temporal_noise_stats,
     sigma_from_abs_sum,
     temporal_stats_blocks,
-    temporal_stats_buf_bytes,
     temporal_stats_record_len,
+    temporal_stats_slot_len,
 };
 
 /// Runs the temporal-residual stats kernel on `previous` and `new` as ring slots 0 and 1.
@@ -39,40 +35,27 @@ fn run_temporal_stats(width: u32, height: u32, channels: u32, previous: &[f32], 
     ring[..frame_len].copy_from_slice(previous);
     ring[frame_len..].copy_from_slice(new);
 
-    let ring_bytes = f32::as_bytes(&ring);
-    let input_buf = client.create_from_slice(ring_bytes);
-    let align = test_align();
-    let stats_bytes = temporal_stats_buf_bytes(width, height, channels, frame_count, align);
-    let stats_fill = vec![-7.0f32; stats_bytes / size_of::<f32>()];
-    let stats_fill_bytes = f32::as_bytes(&stats_fill);
-    let stats_buf = client.create_from_slice(stats_fill_bytes);
+    let input_buf = client.upload(&ring).expect("upload ring");
+    let slot_words = temporal_stats_slot_len(width, height, channels);
+    let stats_fill = vec![-7.0f32; slot_words];
+    let stats_buf = client.upload(&stats_fill).expect("upload stats fill");
+    let mv_field = client.upload(&[0i32; 2]).expect("upload still mv field");
 
-    let still = StillField::new(&client);
-    let ctx = TemporalStatsCtx {
-        width,
-        height,
-        channels,
-        frame_count,
-        slot_new: 1,
-        slot_prev: 0,
-        input_buf: &input_buf,
-        stats_buf: &stats_buf,
-        align,
-        motion: still.motion(),
-    };
-    run_temporal_noise_stats(&client, &ctx).expect("temporal noise stats dispatch failed");
-
-    read_temporal_stats_slot(
+    let geometry = FrameGeometry { width, height };
+    let slots = StatsSlots { new: 1, prev: 0 };
+    run_temporal_noise_stats(
         &client,
-        &stats_buf,
-        width,
-        height,
+        &input_buf,
+        &mv_field,
+        stats_buf.whole(),
+        geometry,
         channels,
-        frame_count,
-        1,
-        align,
+        MotionFieldShape::STILL,
+        slots,
     )
-    .expect("readback failed")
+    .expect("temporal noise stats dispatch failed");
+
+    client.read(&stats_buf).expect("readback failed")
 }
 
 /// CPU oracle for `nlm_temporal_noise_stats`, written from scratch rather than from a closed form.
@@ -438,27 +421,25 @@ fn hq_temporal_folds_correlated_grain_above_immerkaer_alone() {
 
     // What Immerkær alone reads on this content, computed directly rather than through the denoiser.
     let immerkaer_only = {
-        let input_bytes = f32::as_bytes(&frames[0]);
-        let partials_bytes = partials_len(width, height) * size_of::<f32>();
-        let input_buf = client.create_from_slice(input_bytes);
-        let partials_buf = client.empty(partials_bytes);
+        let partials_bytes = partials_len(width, height) as u64 * WORD_BYTES;
         let results_len = IMMERKAER_LANES as usize;
-        let results_buf = client.empty(results_len * size_of::<f32>());
-        let ctx = NoiseCtx {
-            width,
-            height,
-            channels: 1,
-            frame_count: 1,
-            frame: 0,
-            slot: 0,
-            input_buf: &input_buf,
-            partials_buf: &partials_buf,
-            results_buf: &results_buf,
-        };
-        run_noise_estimate(&client, &ctx).expect("immerkaer dispatch failed");
+        let results_bytes = results_len as u64 * WORD_BYTES;
+        let input_buf = client.upload(&frames[0]).expect("upload frame");
+        let partials_buf = client.alloc(partials_bytes).expect("alloc partials");
+        let results_buf = client.alloc(results_bytes).expect("alloc results");
+        let geometry = FrameGeometry { width, height };
+        run_noise_estimate(
+            &client,
+            &input_buf,
+            partials_buf.whole(),
+            results_buf.whole(),
+            geometry,
+            1,
+            0,
+        )
+        .expect("immerkaer dispatch failed");
 
-        let bytes = client.read_one(results_buf).expect("immerkaer readback failed");
-        let data = f32::from_bytes(&bytes);
+        let data: Vec<f32> = client.read(&results_buf).expect("immerkaer readback failed");
         sigma_from_abs_sum(data[0], width, height)
     };
 
@@ -485,7 +466,7 @@ fn hq_temporal_folds_correlated_grain_above_immerkaer_alone() {
         }),
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     for frame in &frames {
         denoiser.push_frame(frame);
         let _ = denoiser.denoise().unwrap();
@@ -588,7 +569,7 @@ fn pan_reading_tracks_true_noise_nlmeans_hq() {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
     let params = hq_reading_params();
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser");
 
     for frame in &frames {
         denoiser.push_frame(frame);
@@ -605,7 +586,7 @@ fn copies_at_either_end_record_nothing() {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PUSHES, PAN_SIGMA, PAN_SEED);
     let params = hq_reading_params();
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser");
 
     for frame in &frames {
         denoiser.push_frame(frame);
