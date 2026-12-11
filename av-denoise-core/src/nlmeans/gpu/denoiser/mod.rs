@@ -16,10 +16,6 @@ mod sizes;
 mod stages;
 
 use self::lookahead::GpuLookAhead;
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "used by rust-gpu collaborative denoiser")
-)]
 pub(crate) use self::machinery::GpuRingView;
 use self::noise::{measures_noise, noise_shape, reads_scene, runs_motion_pass};
 use self::pass::GpuFramePass;

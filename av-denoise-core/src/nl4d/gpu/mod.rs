@@ -1,4 +1,8 @@
+pub(crate) mod denoiser;
+pub(crate) mod engine;
 pub(crate) mod grain;
+pub(crate) mod grain_export;
+pub(crate) mod grain_snapshot;
 #[cfg(test)]
 pub(crate) mod pass;
 pub(crate) mod persistence;

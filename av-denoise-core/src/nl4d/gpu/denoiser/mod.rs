@@ -1,0 +1,830 @@
+#![expect(dead_code, reason = "used by rust-gpu planar engine")]
+
+mod collab_pass;
+
+use super::grain_export::{GpuGrainExport, GpuLastFields};
+use super::grain_snapshot::GpuPassSources;
+use crate::collab::PATCH_SIZE;
+use crate::collab::constants::{
+    MEMBER_WORDS,
+    RECIPROCAL_FLOOR,
+    cross_frame_accum_scale,
+    dct_noise_profile,
+    kaiser_window,
+};
+use crate::collab::geometry::{cell_map_len, ref_count};
+use crate::collab::gpu::aggregate::{CollabAccumulators, CollabFrame};
+use crate::engine::align::StorageAlign;
+use crate::engine::gpu_timing::{GpuDeviceTimed, GpuDeviceTimer, gpu_timed};
+use crate::engine::{EngineTiming, SampleFormat};
+use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::motion::gpu::shared::GpuSharedMotion;
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::nl4d::denoiser::CompletedRegion;
+use crate::nl4d::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::nl4d::params::Nl4dParams;
+use crate::nl4d::snapshot::MotionSnapshot;
+use crate::nlmeans::denoiser::BufferSize;
+use crate::nlmeans::gpu::denoiser::{GpuNlmDenoiser, GpuRingView, gpu_front_buffer_sizes};
+use crate::nlmeans::gpu::zero::zero_words;
+use crate::nlmeans::{ChannelMode, PrefilterMode};
+#[cfg(test)]
+use crate::noise::NoiseSnapshot;
+use crate::noise::gpu::colour_blocks::GpuColourSource;
+use crate::noise::scene::gpu_state::GpuSceneReading;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
+use crate::tune::{GpuKernelSelector, PipelineProfile, check_plane_size};
+
+/// Which accumulator regions a pass zeroes before scattering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccumClear {
+    /// Every region, on a stream's first pass.
+    WholeRing,
+    /// Only the region about to be reused by the newest frame, unless normalise already zeroed it.
+    NewestRegion,
+    /// None, for edge passes whose regions already hold live contributions.
+    Nothing,
+}
+
+/// The luma noise map the filter reads.
+pub(super) enum GpuLumaNoiseMap {
+    /// The map the front's scene reading predicts, when the luma filter reads measured noise.
+    Scene,
+    /// A map with `NaN` in every cell.
+    Empty(GpuBuffer),
+}
+
+/// How the current stream began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamStart {
+    /// The stream starts a scene, so its first frames get off-centre head passes.
+    SceneStart,
+    /// The stream picks up mid-clip from priming pushes, so it runs no head passes.
+    Continuation,
+}
+
+/// Groups similar 8x8 patches across a motion-compensated window and denoises each group jointly
+/// on [GpuClient].
+pub struct GpuNl4dDenoiser {
+    pub(super) front: GpuNlmDenoiser,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) channels: ChannelMode,
+    /// Whether the threshold pools each coefficient with its neighbours.
+    pub(super) pooled_threshold: bool,
+    pub(super) temporal_radius: u32,
+    pub(super) spatial_radius: u32,
+    pub(super) lambda_ht: f32,
+    /// Whether thresholds scale by the colour gains the front fits, which only chroma takes.
+    pub(super) colour_gains: bool,
+    /// Whether the front pools grain into colour cells, for chroma gains or grain data.
+    pub(super) pools_colour: bool,
+    pub(super) c_min: f32,
+    /// Whether candidate distances read the f16 search ring.
+    pub(super) f16_search: bool,
+    /// Whether the fused kernel may run only its uniform walk.
+    pub(super) uniform_walk_only: bool,
+    /// Picks the candidate each tunable launch runs.
+    pub(super) kernels: GpuKernelSelector,
+    /// Fixed-point scale the cross-frame accumulator ring counts in.
+    pub(super) accum_scale: f32,
+    /// Groups the collab search writes and collab filter reads, allocated under
+    /// [PipelineProfile::SplitSearch].
+    pub(super) members: Option<GpuBuffer>,
+
+    pub(super) group_weight: GpuBuffer,
+    pub(super) dct_profile_buf: GpuBuffer,
+    /// Aggregation window's 8 taps, all ones when `kaiser_beta` is 0.
+    pub(super) kaiser_buf: GpuBuffer,
+    /// DCT lag weights the grain autocovariance derives from.
+    pub(super) grain_weights_buf: GpuBuffer,
+    /// Centre frame's grain autocovariance, rewritten before each luma pass that reads it.
+    pub(super) grain_table_buf: GpuBuffer,
+    pub(super) luma_map: GpuLumaNoiseMap,
+    /// Fixed-point accumulators the filter scatters into, one region per slot of the frame ring.
+    pub(super) accum: GpuBuffer,
+    pub(super) wsum: GpuBuffer,
+    /// Regions normalise has zeroed since the last pass scattered into the ring.
+    pub(super) zeroed_regions: Vec<bool>,
+    #[cfg(test)]
+    pub(super) region_clears: u64,
+    /// Two output buffers alternated across emitted frames.
+    outputs: [GpuBuffer; 2],
+    next_output_slot: usize,
+    /// Passes run for the current stream.
+    pub(super) passes_run: u32,
+    stream_start: StreamStart,
+    /// Field buffers the last pass handed the collaborative kernel.
+    pub(super) last_fields: Option<GpuLastFields>,
+    /// Present only with grain data enabled.
+    grain: Option<GpuGrainExport>,
+    /// Whether passes run only the front's motion and noise machinery and scatter nothing.
+    pub(super) guides_only: bool,
+}
+
+/// The element count of every geometry-sized buffer [GpuNl4dDenoiser::new] allocates beyond its
+/// frame rings.
+pub(crate) fn gpu_buffer_sizes(
+    client: &GpuClient,
+    params: &Nl4dParams,
+    width: u32,
+    height: u32,
+    reads_luma_motion: bool,
+) -> Vec<BufferSize> {
+    let mut nlm_params = params.nlm.clone();
+    nlm_params.temporal_radius = params.temporal_radius;
+
+    let front = gpu_front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
+    let mut buffers = front.buffers;
+
+    if params.grain_data {
+        let align = StorageAlign::from_gpu_client(client);
+        let grid = fine_motion_ctx(width, height, 0, align);
+        let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
+        let ring_frames = 1 + 2 * u64::from(params.temporal_radius);
+        let saved_mv = blocks.checked_mul(2 * ring_frames);
+        buffers.push(("grain saved vectors", saved_mv));
+    }
+
+    if let Some(planes) = grain_planes(params, nlm_params.channels) {
+        let (history, partials) = planes.buffer_lens(width, height);
+        buffers.push(("grain persistence history", Some(history)));
+        buffers.push(("grain persistence partials", Some(partials)));
+    }
+
+    buffers
+}
+
+/// The planes a pass over `channels` measures grain on, or `None` without grain data.
+fn grain_planes(params: &Nl4dParams, channels: ChannelMode) -> Option<MeasuredPlanes> {
+    if !params.grain_data {
+        return None;
+    }
+
+    let planes = match channels {
+        ChannelMode::Luma => MeasuredPlanes::Luma,
+        ChannelMode::Chroma => MeasuredPlanes::Chroma,
+    };
+
+    Some(planes)
+}
+
+/// Uploads a noise map for a `width` by `height` frame with `NaN` in every cell.
+fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer, GpuError> {
+    let len = cell_map_len(width, height);
+    let cells = vec![f32::NAN; len];
+
+    client.upload(&cells)
+}
+
+impl GpuDeviceTimed for GpuNl4dDenoiser {
+    fn gpu_device_timer(&mut self) -> &mut GpuDeviceTimer {
+        &mut self.front.device_timer
+    }
+}
+
+impl GpuNl4dDenoiser {
+    /// Builds the denoiser using baseline kernels.
+    pub fn new(client: &GpuClient, params: Nl4dParams, width: u32, height: u32) -> Result<Self, Error> {
+        let kernels = GpuKernelSelector::baseline(client);
+        Self::with_kernels(client, params, width, height, kernels, false)
+    }
+
+    /// Builds the denoiser with each launch site's candidate picked through `kernels`.
+    pub fn with_kernels(
+        client: &GpuClient,
+        mut params: Nl4dParams,
+        width: u32,
+        height: u32,
+        kernels: GpuKernelSelector,
+        guides_only: bool,
+    ) -> Result<Self, Error> {
+        params.validate().map_err(Error::InvalidOptions)?;
+
+        let limits = kernels.limits();
+        check_plane_size(limits).map_err(|error| Error::InvalidOptions(error.to_string()))?;
+
+        if width < PATCH_SIZE || height < PATCH_SIZE {
+            let message = format!(
+                "frame dimensions {width}x{height} must be at least {PATCH_SIZE}x{PATCH_SIZE} for \
+                 the collaborative filter's patch grid",
+            );
+            return Err(Error::InvalidOptions(message));
+        }
+
+        params.nlm.temporal_radius = params.temporal_radius;
+        params
+            .nlm
+            .validate()
+            .map_err(|error| Error::InvalidOptions(error.to_string()))?;
+
+        let nlm_params = params.nlm.clone();
+        let front_kernels = kernels.clone();
+        let mut front = GpuNlmDenoiser::with_kernels(client, nlm_params, width, height, front_kernels)?;
+        if guides_only {
+            front.set_guides_only();
+        }
+
+        let channels = params.nlm.channels;
+        let luma_filter = channels != ChannelMode::Chroma && !guides_only;
+        let apply_spectrum = params.frame_spectrum && luma_filter;
+        front.set_frame_spectrum(apply_spectrum)?;
+        let colour_gains = channels == ChannelMode::Chroma;
+
+        front.set_shifted_edges(true);
+
+        let pilot_prefilter = matches!(params.nlm.prefilter, PrefilterMode::NlmSpatial { .. });
+        front.set_offset_tables(pilot_prefilter)?;
+
+        let profile_allows_f16 = kernels.profile() != PipelineProfile::F32Search;
+        let legality = *kernels.legality();
+        let device_supports_f16 = limits.supports_f16_search();
+        let f16_search = device_supports_f16 && profile_allows_f16 && legality.f16_search && !guides_only;
+        if f16_search {
+            front.enable_search_ring()?;
+        }
+
+        let uniform_walk_only = legality.uniform_walk_only;
+
+        let channel_count = channels.count();
+        let refs = ref_count(width, height);
+        let pixels = (width * height) as usize;
+        let frame_len = pixels * channel_count as usize;
+
+        let filter_bytes = |bytes: u64| if guides_only { WORD_BYTES } else { bytes };
+
+        let group_weight_bytes = filter_bytes(refs as u64 * WORD_BYTES);
+        let group_weight = client.alloc(group_weight_bytes)?;
+
+        let split_search = kernels.profile() == PipelineProfile::SplitSearch && !guides_only;
+        let members = if split_search {
+            let member_bytes = refs as u64 * u64::from(MEMBER_WORDS) * WORD_BYTES;
+            let buffer = client.alloc(member_bytes)?;
+            Some(buffer)
+        } else {
+            None
+        };
+
+        let dct_profile = dct_noise_profile(0.0);
+        let dct_profile_buf = client.upload(&dct_profile)?;
+
+        let weight_g_max = dct_profile.iter().copied().fold(0.0f32, f32::max);
+        let consumer = NoiseConsumer {
+            weight_g_max,
+            weight_floor: RECIPROCAL_FLOOR,
+        };
+        front.set_noise_consumer(consumer)?;
+
+        let kaiser_taps = kaiser_window(params.kaiser_beta);
+        let kaiser_buf = client.upload(&kaiser_taps)?;
+
+        let grain_weights = grain_lag_weights();
+        let grain_weights_buf = client.upload(&grain_weights)?;
+        let grain_table_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
+        let grain_table_buf = client.alloc(grain_table_bytes)?;
+        zero_words(client, grain_table_buf.whole())?;
+
+        let reads_scene = front.scene().is_some();
+        let luma_map = if luma_filter && reads_scene {
+            front.set_scene_map();
+            GpuLumaNoiseMap::Scene
+        } else {
+            let empty = nan_cell_map(client, width, height)?;
+            GpuLumaNoiseMap::Empty(empty)
+        };
+
+        let ring_frames = 1 + 2 * params.temporal_radius;
+        let (accum_len, wsum_len) = accumulator_lens(pixels, channel_count, ring_frames);
+        let accum_bytes = filter_bytes(accum_len as u64 * WORD_BYTES);
+        let wsum_bytes = filter_bytes(wsum_len as u64 * WORD_BYTES);
+        let output_bytes = filter_bytes(frame_len as u64 * WORD_BYTES);
+        let accum = client.alloc(accum_bytes)?;
+        let wsum = client.alloc(wsum_bytes)?;
+        let output_0 = client.alloc(output_bytes)?;
+        let output_1 = client.alloc(output_bytes)?;
+        let outputs = [output_0, output_1];
+
+        let measured_planes = grain_planes(&params, channels).filter(|_| !guides_only);
+        let reads_noise = front.reading_history().is_some();
+        let grain = if let Some(planes) = measured_planes {
+            let parts = GrainParts {
+                planes,
+                noise: reads_noise,
+            };
+            let motion_ctx = front.grouping_ctx();
+            let geometry = GrainGeometry {
+                width,
+                height,
+                channels: channel_count,
+                blocks_x: motion_ctx.blocks_x,
+                blocks_y: motion_ctx.blocks_y,
+                step: motion_ctx.step,
+                ring_frames,
+            };
+            let export = GpuGrainExport::new(client, geometry, parts)?;
+            Some(export)
+        } else {
+            None
+        };
+
+        let pools_colour = colour_gains || grain.is_some();
+        let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
+
+        Ok(Self {
+            front,
+            width,
+            height,
+            channels,
+            pooled_threshold: params.pooled_threshold,
+            temporal_radius: params.temporal_radius,
+            spatial_radius: params.spatial_radius,
+            lambda_ht: params.lambda_ht,
+            colour_gains,
+            pools_colour,
+            c_min: params.c_min,
+            f16_search,
+            uniform_walk_only,
+            kernels,
+            accum_scale,
+            members,
+            group_weight,
+            dct_profile_buf,
+            kaiser_buf,
+            grain_weights_buf,
+            grain_table_buf,
+            luma_map,
+            accum,
+            wsum,
+            zeroed_regions: vec![false; ring_frames as usize],
+            #[cfg(test)]
+            region_clears: 0,
+            outputs,
+            next_output_slot: 0,
+            passes_run: 0,
+            stream_start: StreamStart::SceneStart,
+            last_fields: None,
+            grain,
+            guides_only,
+        })
+    }
+
+    /// Runs the grouping passes a submit owes and returns the region they completed.
+    pub(crate) fn submit_passes(&mut self) -> Result<Option<CompletedRegion>, anyhow::Error> {
+        if !self.front.window_ready() {
+            return Ok(None);
+        }
+
+        let radius = self.temporal_radius;
+        let opens_scene = self.passes_run == 0 && self.stream_start == StreamStart::SceneStart;
+        let mut clear = if self.passes_run == 0 {
+            AccumClear::WholeRing
+        } else {
+            AccumClear::NewestRegion
+        };
+
+        if opens_scene {
+            for centre in 0..radius {
+                let view = self.machinery_at(centre)?;
+                self.run_pass(&view, clear)?;
+                self.keep_pass_grain(view.centre_slot, centre, 2 * radius)?;
+                clear = AccumClear::Nothing;
+            }
+        }
+
+        let view = self.machinery_at(radius)?;
+        self.run_pass(&view, clear)?;
+        self.keep_pass_grain(view.centre_slot, radius, 2 * radius)?;
+
+        if self.passes_run <= radius {
+            return Ok(None);
+        }
+
+        let total_frames = 1 + 2 * radius;
+        let slot = (view.centre_slot + total_frames - radius) % total_frames;
+        let next_slot = self.front.ring_slot(1);
+        let next = Some(next_slot);
+
+        Ok(Some(CompletedRegion { slot, next }))
+    }
+
+    /// Normalises a finished region into the next output slot and returns that slot's buffer.
+    pub(crate) fn read_region(&mut self, region: CompletedRegion) -> Result<GpuBuffer, anyhow::Error> {
+        let client = self.front.gpu_client().clone();
+        let (buffer, output_slot) = gpu_timed(&client, self, move |denoiser| {
+            denoiser.normalise_region(region.slot)
+        })?;
+        self.measure_grain(region.slot, region.next, output_slot)?;
+
+        Ok(buffer)
+    }
+
+    pub(crate) fn push_planes(
+        &mut self,
+        planes: &[GpuBuffer],
+        format: SampleFormat,
+    ) -> Result<(), anyhow::Error> {
+        self.front.push_planes(planes, format)
+    }
+
+    /// The frames a push waits in the front's noise look-ahead before it enters the ring.
+    pub(crate) fn lookahead_depth(&self) -> usize {
+        self.front.lookahead_depth()
+    }
+
+    /// A 4-byte buffer to bind for planes a kernel never reads.
+    pub(crate) fn placeholder(&self) -> &GpuBuffer {
+        self.front.placeholder()
+    }
+
+    pub(crate) fn gpu_client(&self) -> &GpuClient {
+        self.front.gpu_client()
+    }
+
+    pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
+        (self.width, self.height, self.channels)
+    }
+
+    /// Replaces the kernel selector used for tunable dispatches.
+    pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
+        let front_selector = selector.clone();
+        self.front.set_selector(front_selector);
+        self.kernels = selector;
+    }
+
+    /// Device time this denoiser has spent.
+    pub(crate) fn timing(&mut self) -> EngineTiming {
+        self.front.timing()
+    }
+
+    pub(crate) fn sample_device_time(&mut self, every: u32) {
+        self.front.sample_device_time(every);
+    }
+
+    /// Marks the current stream as picking up mid-clip, so it runs no head passes.
+    pub(crate) fn mark_continuation(&mut self) {
+        if self.passes_run == 0 {
+            self.stream_start = StreamStart::Continuation;
+        }
+    }
+
+    /// Starts every motion search from the camera models in `motion`, before the first push.
+    pub(crate) fn set_shared_motion(&mut self, motion: GpuSharedMotion) -> Result<(), GpuError> {
+        self.front.set_shared_motion(motion)
+    }
+
+    /// Sets whether the frames use the full code range, before the first push.
+    pub(crate) fn set_full_range(&mut self, full_range: bool) {
+        self.front.set_full_range(full_range);
+    }
+
+    pub(crate) fn guides_only(&self) -> bool {
+        self.guides_only
+    }
+
+    /// Runs the front end's motion and noise machinery for a pass centred on logical position
+    /// `centre`.
+    fn machinery_at(&mut self, centre: u32) -> Result<GpuRingView, anyhow::Error> {
+        let view = self.front.submit_machinery(centre)?;
+        let view = view.expect("the ring is full whenever a pass runs");
+
+        Ok(view)
+    }
+
+    /// Releases frames the look-ahead holds, running their passes, until one completes a region.
+    pub(crate) fn drain_lookahead(&mut self) -> Result<Option<CompletedRegion>, anyhow::Error> {
+        self.front.device_timer.stop_sampling();
+
+        while self.front.release_held_frame()? {
+            let region = self.submit_passes()?;
+            if region.is_some() {
+                return Ok(region);
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// How many regions a stream's end owes through [Self::drain_lookahead] and
+    /// [Self::finish_passes].
+    pub(crate) fn finish_count(&self) -> usize {
+        let held = self.front.held_frames();
+        let released = self.front.real_pushes();
+        let radius = self.temporal_radius;
+        let passes = self.drained_pass_count(released, held);
+
+        let completed = passes.saturating_sub(radius);
+        let already_completed = self.passes_run.saturating_sub(radius);
+        let drained = (completed - already_completed) as usize;
+        let tail = self.tail_region_count(released + held, passes);
+
+        drained + tail
+    }
+
+    fn drained_pass_count(&self, released: usize, held: usize) -> u32 {
+        let radius = self.temporal_radius;
+        let total_frames = 1 + 2 * radius as usize;
+        let opens_scene = self.stream_start == StreamStart::SceneStart;
+        let mut passes = self.passes_run;
+
+        for taken in released + 1..=released + held {
+            if taken < total_frames {
+                continue;
+            }
+
+            if passes == 0 && opens_scene {
+                passes += radius;
+            }
+
+            passes += 1;
+        }
+
+        passes
+    }
+
+    /// Runs the passes a stream's end owes and returns the regions to read out in emit order.
+    pub(crate) fn finish_passes(&mut self) -> Result<Vec<CompletedRegion>, anyhow::Error> {
+        self.front.device_timer.stop_sampling();
+
+        let held = self.front.held_frames();
+        debug_assert_eq!(held, 0, "the look-ahead is drained before the tail passes");
+
+        let emit = self.flush_target() as u32;
+        if emit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let radius = self.temporal_radius;
+        let total_frames = 1 + 2 * radius;
+        let short_stream = self.front.real_pushes() < total_frames as usize;
+        if short_stream {
+            self.front.fill_ring_with_last_frame()?;
+        }
+
+        let last_real = if short_stream { emit - 1 } else { 2 * radius };
+        let first_region = last_real + 1 - emit;
+        let first_centre = if short_stream || self.passes_run == 0 {
+            first_region
+        } else {
+            radius + 1
+        };
+        let centres = first_centre..last_real + 1;
+
+        let mut clear = if short_stream || self.passes_run == 0 {
+            AccumClear::WholeRing
+        } else {
+            AccumClear::Nothing
+        };
+        for centre in centres {
+            let view = self.machinery_at(centre)?;
+            self.run_pass(&view, clear)?;
+            self.keep_pass_grain(view.centre_slot, centre, last_real)?;
+            clear = AccumClear::Nothing;
+        }
+
+        let mut regions = Vec::with_capacity(emit as usize);
+        for logical in first_region..=last_real {
+            let slot = self.front.ring_slot(logical);
+            let next = (logical < last_real).then(|| self.front.ring_slot(logical + 1));
+            regions.push(CompletedRegion { slot, next });
+        }
+
+        Ok(regions)
+    }
+
+    /// Drops the current stream and returns to a fresh denoiser's state, keeping allocations.
+    pub fn reset_stream(&mut self) {
+        self.front.reset_stream_state();
+        self.next_output_slot = 0;
+        self.passes_run = 0;
+        self.stream_start = StreamStart::SceneStart;
+        self.last_fields = None;
+        self.zeroed_regions.fill(false);
+
+        if let Some(grain) = self.grain.as_mut() {
+            grain.reset_stream();
+        }
+    }
+
+    /// Reads the motion field and confidence the last pass gave the collaborative kernel.
+    pub fn motion_snapshot(&self) -> Result<Option<MotionSnapshot>, GpuError> {
+        let Some(fields) = self.last_fields.as_ref() else {
+            return Ok(None);
+        };
+
+        let motion_ctx = self.front.grouping_ctx();
+        let client = self.front.gpu_client();
+        let blocks = (motion_ctx.blocks_x * motion_ctx.blocks_y) as usize;
+        let mv_values: Vec<i32> = client.read(&fields.mv_field)?;
+        let conf_values: Vec<f32> = client.read(&fields.confidence)?;
+        let radius = self.temporal_radius;
+
+        let mut offsets = Vec::with_capacity(fields.neighbours as usize);
+        let mut vectors = Vec::with_capacity(fields.neighbours as usize);
+        let mut confidence = Vec::with_capacity(fields.neighbours as usize);
+        for neighbour in 0..fields.neighbours {
+            let offset = if neighbour < radius {
+                neighbour as i32 - radius as i32
+            } else {
+                neighbour as i32 - radius as i32 + 1
+            };
+            offsets.push(offset);
+
+            let mv_base = (neighbour * fields.mv_stride) as usize;
+            let block_vectors = (0..blocks)
+                .map(|block| [mv_values[mv_base + 2 * block], mv_values[mv_base + 2 * block + 1]])
+                .collect();
+            vectors.push(block_vectors);
+
+            let conf_base = (neighbour * fields.conf_stride) as usize;
+            let block_confidence = conf_values[conf_base..conf_base + blocks].to_vec();
+            confidence.push(block_confidence);
+        }
+
+        Ok(Some(MotionSnapshot {
+            blocks_x: motion_ctx.blocks_x,
+            blocks_y: motion_ctx.blocks_y,
+            step: motion_ctx.step,
+            blksize: motion_ctx.blksize,
+            offsets,
+            vectors,
+            confidence,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn noise_snapshot(&self) -> Option<NoiseSnapshot> {
+        self.front.noise_snapshot()
+    }
+
+    /// Reads back the grain chunks measured since the last call.
+    pub fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, anyhow::Error> {
+        let Some(grain) = self.grain.as_mut() else {
+            return Ok(Vec::new());
+        };
+
+        grain.drain(self.front.gpu_client())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_grain_data(&self) -> bool {
+        self.grain.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grain_measured_with_entry(&self) -> u32 {
+        self.grain.as_ref().map_or(0, |grain| grain.measured_with_entry())
+    }
+
+    /// The front's scene reading, or `None` unless the front reads luma sigma from the scene.
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut GpuSceneReading> {
+        self.front.scene_mut()
+    }
+
+    /// The map the filter binds, which the front's scene reading predicts when active.
+    pub(super) fn luma_map_buffer(&self) -> GpuBuffer {
+        match &self.luma_map {
+            GpuLumaNoiseMap::Scene => {
+                let scene = self
+                    .front
+                    .scene()
+                    .expect("a scene map comes from the scene reading");
+                scene.map().clone()
+            },
+            GpuLumaNoiseMap::Empty(empty) => empty.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uses_f16_search(&self) -> bool {
+        self.f16_search
+    }
+
+    fn flush_target(&self) -> usize {
+        let real_pushes = self.front.real_pushes();
+        self.tail_region_count(real_pushes, self.passes_run)
+    }
+
+    fn tail_region_count(&self, pushes: usize, passes: u32) -> usize {
+        let radius = self.temporal_radius;
+        let unread = pushes.min(2 * radius as usize);
+        let context = if passes == 0 {
+            0
+        } else {
+            radius.saturating_sub(passes)
+        };
+
+        unread - context as usize
+    }
+
+    fn keep_pass_grain(&mut self, centre_slot: u32, centre: u32, last_real: u32) -> Result<(), GpuError> {
+        let Some(grain) = self.grain.as_mut() else {
+            return Ok(());
+        };
+
+        let fields = self
+            .last_fields
+            .as_ref()
+            .expect("a pass ran before its vectors are saved");
+        let next_neighbour = (centre < last_real).then_some(centre);
+        let client = self.front.gpu_client();
+        grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
+
+        let scene = self.front.scene();
+        let sources = GpuPassSources {
+            history: self.front.reading_history(),
+            centre_frame: self.front.slot_frame(centre_slot),
+            colour: self.front.colour_fit(),
+            scene_sigma: scene.map(GpuSceneReading::sigma_buffer),
+        };
+        grain.keep_snapshots(client, &sources, centre_slot)
+    }
+
+    /// Pools grain into colour cells with the block means `source` holds, and keeps each frame's
+    /// colour fit when grain is measured.
+    pub(crate) fn measure_colour(&mut self, source: GpuColourSource) -> Result<(), GpuError> {
+        let measures_chroma = self.channels == ChannelMode::Chroma;
+        if measures_chroma && let Some(grain) = self.grain.as_mut() {
+            let luma_source = source.clone();
+            grain.keep_luma_means(luma_source);
+        }
+
+        self.front.measure_colour(source)?;
+
+        let has_fit = self.front.colour_fit().is_some();
+        let client = self.front.gpu_client();
+        if let Some(grain) = self.grain.as_mut()
+            && has_fit
+        {
+            let planes = self.channels.count();
+            grain.keep_colour(client, planes)?;
+        }
+
+        Ok(())
+    }
+
+    fn measure_grain(
+        &mut self,
+        slot_t: u32,
+        slot_next: Option<u32>,
+        output_slot: usize,
+    ) -> Result<(), GpuError> {
+        let Some(grain) = self.grain.as_mut() else {
+            return Ok(());
+        };
+
+        let client = self.front.gpu_client();
+        let input = self.front.input_ring();
+        let stream_frame = self.front.slot_frame(slot_t);
+        grain.measure(
+            client,
+            input,
+            &self.outputs,
+            slot_t,
+            slot_next,
+            output_slot,
+            stream_frame,
+        )
+    }
+
+    fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {
+        let client = self.front.gpu_client();
+        let channels = self.channels.count();
+        let pixels = self.width * self.height;
+        let frame_offset = region_slot * pixels;
+
+        let slot = self.next_output_slot;
+        self.next_output_slot = (slot + 1) % self.outputs.len();
+        let accumulators = CollabAccumulators {
+            accum: &self.accum,
+            wsum: &self.wsum,
+        };
+        let frame = CollabFrame {
+            width: self.width,
+            height: self.height,
+            channels,
+        };
+
+        client.run_collab_normalise(
+            &accumulators,
+            &self.kaiser_buf,
+            &self.outputs[slot],
+            frame_offset,
+            frame,
+        )?;
+        client.run_collab_zero_accum(&accumulators, frame_offset, pixels, channels)?;
+
+        self.zeroed_regions[region_slot as usize] = true;
+
+        Ok((self.outputs[slot].clone(), slot))
+    }
+}
+
+/// The element counts of `accum` and `wsum` over a ring of `ring_frames` regions.
+pub(super) fn accumulator_lens(pixels: usize, channels: u32, ring_frames: u32) -> (usize, usize) {
+    let frames = ring_frames as usize;
+    let wsum_len = pixels * frames;
+    let accum_len = pixels * channels as usize * frames;
+
+    (accum_len, wsum_len)
+}
