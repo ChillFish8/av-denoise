@@ -5,7 +5,7 @@ use std::time::Duration;
 #[cfg(test)]
 use super::EngineTiming;
 use crate::gpu::{GpuClient, GpuError};
-use crate::tune::{GpuTuneLedger, TunePhase};
+use crate::tune::{TuneLedger, TunePhase};
 
 thread_local! {
     /// Whether this thread is currently inside a [GpuClient::profile] span.
@@ -43,7 +43,7 @@ pub(crate) struct DeviceTimer {
     every: u32,
     /// Whether the device supports GPU timestamp queries.
     has_timestamps: bool,
-    ledger: Option<Arc<GpuTuneLedger>>,
+    ledger: Option<Arc<TuneLedger>>,
     frames: u64,
     sampling: bool,
     /// Whether the current frame has recorded a device span yet.
@@ -88,7 +88,7 @@ impl DeviceTimer {
     }
 
     /// Attaches the tuning ledger whose phase gates every span.
-    pub(crate) fn set_ledger(&mut self, ledger: Option<Arc<GpuTuneLedger>>) {
+    pub(crate) fn set_ledger(&mut self, ledger: Option<Arc<TuneLedger>>) {
         self.ledger = ledger;
     }
 

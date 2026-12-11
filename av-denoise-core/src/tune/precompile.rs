@@ -13,8 +13,6 @@ use super::decide::{DecideLimits, median};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::fidelity::{CompareResult, Fidelity, PlaneDiff, diff_plane};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::gpu_sampler::TimestampSampler;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::key::SiteKey;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::ledger::TuneLedger;
@@ -22,6 +20,8 @@ use super::ledger::TuneLedger;
 use super::priority::PriorityTable;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::result::{CandidateRecord, CompileProgress, SiteRanking};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::sampler::TimestampSampler;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -248,7 +248,7 @@ impl BatchCounts {
 /// Tunes `site` in place for `key`, prebuilding batches through [Precompile] and recording
 /// candidate build failures in `ledger`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn tune_gpu_site_with_ledger<S: VariantSite>(
+pub(crate) fn tune_site_with_ledger<S: VariantSite>(
     site: &S,
     key: &SiteKey,
     allowed: &[S::Candidate],

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::engine::timing::DeviceTimer;
-use crate::tune::{GpuTuneLedger, TunePhase};
+use crate::tune::{TuneLedger, TunePhase};
 
 #[test]
 fn one_frame_in_every_n_is_sampled() {
@@ -83,7 +83,7 @@ fn stopping_sampling_lasts_until_the_next_frame() {
 
 #[test]
 fn a_ledger_out_of_idle_stops_sampling_within_a_frame() {
-    let ledger = GpuTuneLedger::new(false);
+    let ledger = TuneLedger::new(false);
     let mut timer = DeviceTimer::default();
     timer.set_every(1);
     timer.set_ledger(Some(ledger.clone()));

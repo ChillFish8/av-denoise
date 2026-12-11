@@ -1,10 +1,10 @@
-use super::gpu_planar::GpuPlanarEngine;
+use super::planar::PlanarEngine;
 use super::{ChromaLayout, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
 use crate::error::Error;
 use crate::gpu::GpuClient;
 use crate::nl4d::{Nl4d, Nl4dOptions};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
-use crate::tune::GpuEngineKernels;
+use crate::tune::EngineKernels;
 
 /// Which engine to build, and for what planes.
 #[derive(Debug, Clone, Copy)]
@@ -287,9 +287,9 @@ impl EngineSpec {
     pub(crate) fn build(
         &self,
         client: &GpuClient,
-        kernels: impl FnMut(&PassSpec) -> GpuEngineKernels,
+        kernels: impl FnMut(&PassSpec) -> EngineKernels,
     ) -> Result<Box<dyn Engine>, Error> {
-        let engine = GpuPlanarEngine::from_spec_with_kernels(client, self, kernels, true)?;
+        let engine = PlanarEngine::from_spec_with_kernels(client, self, kernels, true)?;
         Ok(Box::new(engine))
     }
 
@@ -297,9 +297,9 @@ impl EngineSpec {
     pub(crate) fn build_quiet(
         &self,
         client: &GpuClient,
-        kernels: impl FnMut(&PassSpec) -> GpuEngineKernels,
+        kernels: impl FnMut(&PassSpec) -> EngineKernels,
     ) -> Result<Box<dyn Engine>, Error> {
-        let engine = GpuPlanarEngine::from_spec_with_kernels(client, self, kernels, false)?;
+        let engine = PlanarEngine::from_spec_with_kernels(client, self, kernels, false)?;
         Ok(Box::new(engine))
     }
 }

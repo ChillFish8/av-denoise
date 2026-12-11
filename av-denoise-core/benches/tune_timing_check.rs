@@ -13,13 +13,13 @@ use av_denoise_core::bench_api::gpu_io::{GpuClient, WORD_BYTES};
 use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
 use av_denoise_core::bench_api::nlmeans_gpu::{AccumBuffers, NlmGeometry, WindowRadii};
 use av_denoise_core::bench_api::tune_sites::{
+    CollabInputs,
+    CollabOutputs,
     CollabShape,
+    CollabSite,
     CollabValues,
-    GpuCollabInputs,
-    GpuCollabOutputs,
-    GpuCollabSite,
-    GpuWindowPass,
-    GpuWindowSite,
+    WindowPass,
+    WindowSite,
 };
 use av_denoise_core::bench_api::tune_timing::{calibrate, gpu_sampler, rewarm, sync};
 use av_denoise_core::bench_api::{DERIVED_H2_INV_NORM, DerivedValues, Device, NOISE_CHANNELS, NlmParams};
@@ -27,7 +27,6 @@ use av_denoise_core::tune::{
     DeviceIdentity,
     DeviceLimits,
     DeviceProfile,
-    GpuVariantSite,
     HYSTERESIS,
     Legality,
     MIN_CANDIDATE_TIME,
@@ -35,6 +34,7 @@ use av_denoise_core::tune::{
     Sampler,
     Samples,
     SiteCandidate,
+    VariantSite,
     median,
 };
 use clap::Parser;
@@ -117,7 +117,7 @@ fn run_repeats(client: &GpuClient, repeats: usize) {
     println!("site comparisons that disagree: {disagreements}");
 }
 
-fn window_site(client: &GpuClient) -> GpuWindowSite {
+fn window_site(client: &GpuClient) -> WindowSite {
     let frame = synthetic_frame(WIDTH, HEIGHT);
     let input = client.upload(&frame).expect("upload frame");
     let geometry = NlmGeometry {
@@ -135,7 +135,7 @@ fn window_site(client: &GpuClient) -> GpuWindowSite {
         ..DerivedValues::default()
     };
     let noise = client.upload(&derived.to_words()).expect("upload noise");
-    let pass = GpuWindowPass::Pair {
+    let pass = WindowPass::Pair {
         frame_fwd: 0,
         frame_bwd: 0,
         confidence: None,
@@ -145,7 +145,7 @@ fn window_site(client: &GpuClient) -> GpuWindowSite {
         search_radius: 2,
     };
 
-    GpuWindowSite::new(
+    WindowSite::new(
         client.clone(),
         pass,
         input,
@@ -157,10 +157,10 @@ fn window_site(client: &GpuClient) -> GpuWindowSite {
         geometry,
         radii,
     )
-    .expect("build GpuWindowSite")
+    .expect("build WindowSite")
 }
 
-fn collab_site(client: &GpuClient) -> GpuCollabSite {
+fn collab_site(client: &GpuClient) -> CollabSite {
     let radius = 2u32;
     let spatial_radius = 9u32;
     let n_frames = 2 * radius + 1;
@@ -186,7 +186,7 @@ fn collab_site(client: &GpuClient) -> GpuCollabSite {
         ..DerivedValues::default()
     };
 
-    let inputs = GpuCollabInputs {
+    let inputs = CollabInputs {
         ring: client.upload_read_only(&ring_data).expect("upload ring"),
         search_ring: None,
         mv_field: client
@@ -251,7 +251,7 @@ fn collab_site(client: &GpuClient) -> GpuCollabSite {
     let pixels = (WIDTH * HEIGHT) as usize;
     let ring_len = pixels * n_frames as usize;
     let refs = ref_count(WIDTH, HEIGHT);
-    let outputs = GpuCollabOutputs {
+    let outputs = CollabOutputs {
         accum: client.alloc(ring_len as u64 * WORD_BYTES).expect("alloc accum"),
         wsum: client.alloc(ring_len as u64 * WORD_BYTES).expect("alloc wsum"),
         group_weight: client.alloc(refs as u64 * WORD_BYTES).expect("alloc gw"),
@@ -260,10 +260,10 @@ fn collab_site(client: &GpuClient) -> GpuCollabSite {
         refs,
     };
 
-    GpuCollabSite::new(client.clone(), inputs, values, shape, outputs).expect("build GpuCollabSite")
+    CollabSite::new(client.clone(), inputs, values, shape, outputs).expect("build CollabSite")
 }
 
-fn compare_site<S: GpuVariantSite>(site: &S, limits: &DeviceLimits, label: &str) -> usize {
+fn compare_site<S: VariantSite>(site: &S, limits: &DeviceLimits, label: &str) -> usize {
     let profile = DeviceProfile {
         identity: DeviceIdentity::from_gpu_client(site.client()),
         limits: *limits,
@@ -292,7 +292,7 @@ fn compare_site<S: GpuVariantSite>(site: &S, limits: &DeviceLimits, label: &str)
     print_table(label, &rows)
 }
 
-fn rank_with_tuner<S: GpuVariantSite>(site: &S, allowed: &[S::Candidate], outputs: &S::Outputs) -> Vec<f64> {
+fn rank_with_tuner<S: VariantSite>(site: &S, allowed: &[S::Candidate], outputs: &S::Outputs) -> Vec<f64> {
     rewarm(site, outputs).expect("re-warm failed");
     let launches = calibrate(site, outputs).expect("calibration failed");
     println!("  tuner sample: {launches} launches");
@@ -320,7 +320,7 @@ fn rank_with_tuner<S: GpuVariantSite>(site: &S, allowed: &[S::Candidate], output
         .collect()
 }
 
-fn rank_with_wall_clock<S: GpuVariantSite>(
+fn rank_with_wall_clock<S: VariantSite>(
     site: &S,
     allowed: &[S::Candidate],
     outputs: &S::Outputs,
@@ -369,11 +369,7 @@ fn rank_with_wall_clock<S: GpuVariantSite>(
         .collect()
 }
 
-fn calibrate_batch_launches<S: GpuVariantSite>(
-    site: &S,
-    candidate: S::Candidate,
-    outputs: &S::Outputs,
-) -> u32 {
+fn calibrate_batch_launches<S: VariantSite>(site: &S, candidate: S::Candidate, outputs: &S::Outputs) -> u32 {
     let client = site.client();
     let mut probes = Vec::with_capacity(PROBE_RUNS);
 

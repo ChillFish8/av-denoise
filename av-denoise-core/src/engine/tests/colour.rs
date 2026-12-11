@@ -1,4 +1,4 @@
-use crate::engine::gpu_planar::GpuPlanarEngine;
+use crate::engine::planar::PlanarEngine;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PlaneSource, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -48,7 +48,7 @@ fn client() -> GpuClient {
 }
 
 /// A radius 1 engine whose luma pass exports grain, so both passes pool colour cells.
-fn engine(client: &GpuClient) -> GpuPlanarEngine {
+fn engine(client: &GpuClient) -> PlanarEngine {
     let options = Nl4dOptions {
         temporal_radius: 1,
         ..Nl4dOptions::default()
@@ -72,7 +72,7 @@ fn engine(client: &GpuClient) -> GpuPlanarEngine {
         geometry,
     };
 
-    GpuPlanarEngine::from_spec(client, &spec).expect("the engine builds")
+    PlanarEngine::from_spec(client, &spec).expect("the engine builds")
 }
 
 /// A value between 0 and 1 from a hash of `seed` and `index`.
@@ -114,7 +114,7 @@ fn upload(client: &GpuClient, planes: &Planes) -> Vec<GpuBuffer> {
 }
 
 /// Writes out `ready` frames, discarding them.
-fn emit(engine: &mut GpuPlanarEngine, client: &GpuClient, ready: usize) {
+fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) {
     let dims = [
         (WIDTH, HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
@@ -133,13 +133,13 @@ fn emit(engine: &mut GpuPlanarEngine, client: &GpuClient, ready: usize) {
     }
 }
 
-fn push(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
     let buffers = upload(client, planes);
     let ready = engine.push(&buffers).expect("push");
     emit(engine, client, ready);
 }
 
-fn push_context(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push_context(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
     let buffers = upload(client, planes);
     engine.push_context(&buffers).expect("push_context");
 }
@@ -162,14 +162,14 @@ impl PlaneSource for Source<'_> {
     }
 }
 
-fn push_from(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push_from(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
     let mut source = Source { client, planes };
     let ready = engine.push_from(&mut source).expect("push_from");
     emit(engine, client, ready);
 }
 
 /// Both passes' colour cells.
-fn both_cells(engine: &GpuPlanarEngine) -> [&ColourCells; 2] {
+fn both_cells(engine: &PlanarEngine) -> [&ColourCells; 2] {
     engine
         .colour_cells_for_test()
         .map(|cells| cells.expect("both passes pool colour cells"))
@@ -192,7 +192,7 @@ fn frame_blocks(client: &GpuClient, cells: &ColourCells, frame: u32) -> i32 {
 }
 
 /// Both passes' log gain tables, luma's one zeroed plane and chroma's two.
-fn both_gains(client: &GpuClient, engine: &GpuPlanarEngine) -> [Vec<f32>; 2] {
+fn both_gains(client: &GpuClient, engine: &PlanarEngine) -> [Vec<f32>; 2] {
     let [luma, chroma] = engine
         .colour_gains_for_test()
         .map(|gains| gains.expect("both passes fit gains"));
@@ -257,7 +257,7 @@ fn every_push_path_pools_both_passes() {
 
 /// Runs a neutral stream, ends it with `end`, then pushes a coloured stream and checks its window
 /// holds only the coloured frames.
-fn assert_new_stream_window(end: impl FnOnce(&mut GpuPlanarEngine, &GpuClient)) {
+fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &GpuClient)) {
     let client = client();
     let mut engine = engine(&client);
     let (neutral, coloured) = neutral_and_coloured_cells();

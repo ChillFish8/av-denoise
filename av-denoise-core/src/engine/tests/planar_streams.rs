@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use crate::engine::gpu_planar::{GpuPlanarEngine, GpuPlaneSource};
 use crate::engine::passthrough::PassthroughRing;
-use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, SampleFormat};
+use crate::engine::planar::PlanarEngine;
+use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, PlaneSource, SampleFormat};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
@@ -10,7 +10,7 @@ use crate::nl4d::grain::GrainChunks;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{NLM_WINDOW, SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
-use crate::tune::{Fidelity, GpuEngineKernels, KernelPlan, PlaneDiff, SiteCandidate, diff_plane};
+use crate::tune::{EngineKernels, Fidelity, KernelPlan, PlaneDiff, SiteCandidate, diff_plane};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -224,13 +224,13 @@ fn read_gpu_frame(client: &GpuClient, buffers: &[GpuBuffer]) -> FrameBytes {
 fn run_gpu_planar_with_kernels(
     client: &GpuClient,
     spec: &EngineSpec,
-    kernels: impl FnMut(&PassSpec) -> GpuEngineKernels,
+    kernels: impl FnMut(&PassSpec) -> EngineKernels,
     context: &[FrameBytes],
     main: &[FrameBytes],
 ) -> PlanarRun {
     let geometry = spec.geometry();
-    let mut engine = GpuPlanarEngine::from_spec_with_kernels(client, spec, kernels, false)
-        .expect("build gpu planar engine");
+    let mut engine =
+        PlanarEngine::from_spec_with_kernels(client, spec, kernels, false).expect("build gpu planar engine");
     let mut frames = Vec::new();
     let mut grain = GrainChunks::default();
 
@@ -273,7 +273,7 @@ fn run_gpu_planar(
     context: &[FrameBytes],
     main: &[FrameBytes],
 ) -> PlanarRun {
-    run_gpu_planar_with_kernels(client, spec, |_| GpuEngineKernels::default(), context, main)
+    run_gpu_planar_with_kernels(client, spec, |_| EngineKernels::default(), context, main)
 }
 
 fn assert_valid_planar_output(
@@ -317,7 +317,7 @@ struct SlicePlaneSource<'a> {
     frame: &'a FrameBytes,
 }
 
-impl GpuPlaneSource for SlicePlaneSource<'_> {
+impl PlaneSource for SlicePlaneSource<'_> {
     fn upload(&mut self, planes: Range<usize>) -> Result<Vec<GpuBuffer>, Error> {
         let mut uploaded = Vec::with_capacity(planes.len());
 
@@ -384,7 +384,7 @@ fn rust_gpu_planar_push_from_matches_push_bit_for_bit() {
 
     for spec in specs {
         let direct = run_gpu_planar(&client, &spec, &[], &frames);
-        let mut engine = GpuPlanarEngine::from_spec(&client, &spec).expect("build gpu planar");
+        let mut engine = PlanarEngine::from_spec(&client, &spec).expect("build gpu planar");
         let mut staged_outputs = Vec::new();
 
         for frame in &frames {
@@ -433,9 +433,9 @@ fn rust_gpu_planar_forced_window_shapes_stay_within_separable_bound() {
 
     for &candidate in WindowCandidate::ALL {
         let plan = KernelPlan::baseline().with_site(NLM_WINDOW, candidate.name());
-        let kernels = GpuEngineKernels {
+        let kernels = EngineKernels {
             plan,
-            ..GpuEngineKernels::default()
+            ..EngineKernels::default()
         };
         let forced = run_gpu_planar_with_kernels(&client, &spec, |_| kernels.clone(), &[], &frames);
 
@@ -490,7 +490,7 @@ fn rust_gpu_planar_reset_and_reuse_matches_fresh_engine() {
 
     for spec in specs {
         let fresh = run_gpu_planar(&client, &spec, &[], &second);
-        let mut engine = GpuPlanarEngine::from_spec(&client, &spec).expect("build gpu planar");
+        let mut engine = PlanarEngine::from_spec(&client, &spec).expect("build gpu planar");
 
         for frame in &first {
             let buffers = upload_gpu_frame(&client, frame);
@@ -537,7 +537,7 @@ fn rust_gpu_planar_nl4d_yuv420_grain_context_and_timing() {
         geometry: geom,
     };
 
-    let mut engine = GpuPlanarEngine::from_spec(&client, &spec).expect("build gpu nl4d planar");
+    let mut engine = PlanarEngine::from_spec(&client, &spec).expect("build gpu nl4d planar");
     engine.sample_device_time(1);
 
     for frame in &all[..2] {

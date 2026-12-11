@@ -7,13 +7,13 @@ use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_PILOT_H2_I
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
     AccumulateCandidate,
-    GpuAccumulateSite,
-    GpuConfidenceBinding,
-    GpuWindowPass,
-    GpuWindowSite,
+    AccumulateSite,
+    ConfidenceBinding,
     WindowCandidate,
+    WindowPass,
+    WindowSite,
 };
-use crate::tune::{Fidelity, GpuVariantSite, PlaneDiff, SiteCandidate, compare_gpu_outputs, diff_plane};
+use crate::tune::{Fidelity, PlaneDiff, SiteCandidate, VariantSite, compare_outputs, diff_plane};
 
 fn upload_derived(client: &GpuClient, h2_field: u32, h2_inv_norm: f32, offset: f32) -> GpuBuffer {
     let mut words = vec![0.0_f32; DERIVED_WORDS as usize];
@@ -22,7 +22,7 @@ fn upload_derived(client: &GpuClient, h2_field: u32, h2_inv_norm: f32, offset: f
     client.upload_read_only(&words).expect("upload derived")
 }
 
-fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> GpuWindowSite {
+fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> WindowSite {
     let channels = spec.channels.count();
     let geometry = NlmGeometry {
         width: spec.width,
@@ -62,7 +62,7 @@ fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> GpuWindowSite {
             let forward = client.upload_read_only(&fwd_data).expect("upload fwd conf");
             let backward = client.upload_read_only(&bwd_data).expect("upload bwd conf");
             let bytes = count as u64 * WORD_BYTES;
-            Some(GpuConfidenceBinding {
+            Some(ConfidenceBinding {
                 forward,
                 forward_offset: 0,
                 backward,
@@ -76,7 +76,7 @@ fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> GpuWindowSite {
             None
         };
 
-        GpuWindowPass::Pair {
+        WindowPass::Pair {
             frame_fwd: 0,
             frame_bwd: 2,
             confidence,
@@ -86,10 +86,10 @@ fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> GpuWindowSite {
         let offsets_len = (side * side) as usize;
         let offsets_data: Vec<f32> = (0..offsets_len).map(|index| 0.25 * (index % 5) as f32).collect();
         let offsets = client.upload_read_only(&offsets_data).expect("upload offsets");
-        GpuWindowPass::Single { offsets }
+        WindowPass::Single { offsets }
     };
 
-    GpuWindowSite::new(
+    WindowSite::new(
         client.clone(),
         pass,
         input,
@@ -111,7 +111,7 @@ fn gpu_accumulate_site(
     channels: ChannelMode,
     q_x: i32,
     q_y: i32,
-) -> GpuAccumulateSite {
+) -> AccumulateSite {
     let geometry = NlmGeometry {
         width,
         height,
@@ -124,7 +124,7 @@ fn gpu_accumulate_site(
     let weights = client.upload_read_only(&weights_data).expect("upload weights");
     let outputs = AccumBuffers::alloc(client, geometry).expect("alloc accum");
 
-    GpuAccumulateSite {
+    AccumulateSite {
         client: client.clone(),
         input,
         weights,
@@ -136,7 +136,7 @@ fn gpu_accumulate_site(
     }
 }
 
-fn assert_gpu_candidates_match_baseline<S: GpuVariantSite>(site: &S, label: &str) -> S::Outputs {
+fn assert_gpu_candidates_match_baseline<S: VariantSite>(site: &S, label: &str) -> S::Outputs {
     let baseline = site.baseline();
     let baseline_outputs = site.scratch_outputs().expect("baseline scratch");
     site.launch(baseline, &baseline_outputs).expect("baseline launch");
@@ -152,8 +152,8 @@ fn assert_gpu_candidates_match_baseline<S: GpuVariantSite>(site: &S, label: &str
             .expect("candidate launch");
 
         let fidelity = candidate.fidelity();
-        let verdict = compare_gpu_outputs(site, &baseline_outputs, &candidate_outputs, fidelity)
-            .expect("compare outputs");
+        let verdict =
+            compare_outputs(site, &baseline_outputs, &candidate_outputs, fidelity).expect("compare outputs");
         let name = candidate.name();
         assert!(verdict.passed(), "{label} {name}: {verdict:?}");
     }
@@ -305,7 +305,7 @@ fn the_gpu_separable_check_compares_normalised_estimates_not_raw_sums() {
     let raw_diff = diff_plane(&base_accum, &scaled_accum);
     let raw_verdict = bound.judge(&[raw_diff]);
 
-    let normalised = compare_gpu_outputs(&site, &baseline, &scaled, bound).expect("compare");
+    let normalised = compare_outputs(&site, &baseline, &scaled, bound).expect("compare");
 
     assert!(!raw_verdict.passed(), "the raw sums should drift past the bound");
     assert!(normalised.passed(), "{normalised:?}");
@@ -325,7 +325,7 @@ fn the_gpu_separable_check_rejects_an_estimate_past_the_bound() {
         accum[0] += 0.01 * weight_sum[0];
     });
 
-    let verdict = compare_gpu_outputs(&site, &baseline, &shifted, bound).expect("compare");
+    let verdict = compare_outputs(&site, &baseline, &shifted, bound).expect("compare");
 
     assert!(!verdict.passed());
 }

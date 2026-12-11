@@ -1,4 +1,4 @@
-use crate::engine::gpu_planar::GpuPlanarEngine;
+use crate::engine::planar::PlanarEngine;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassSpec, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::global::MODEL_WORDS;
@@ -7,7 +7,7 @@ use crate::motion::shared::ModelRing;
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::testing::test_gpu_client;
-use crate::tune::GpuEngineKernels;
+use crate::tune::EngineKernels;
 use crate::tune::tests::fixtures::{hashed_unit, noisy_field_over};
 
 pub(crate) const WIDTH: u32 = 960;
@@ -668,13 +668,13 @@ fn f32_geometry(width: u32, height: u32) -> Geometry {
     }
 }
 
-fn default_kernels(_pass: &PassSpec) -> GpuEngineKernels {
-    GpuEngineKernels::default()
+fn default_kernels(_pass: &PassSpec) -> EngineKernels {
+    EngineKernels::default()
 }
 
-fn models_of(client: &GpuClient, spec: &EngineSpec) -> (GpuPlanarEngine, Option<ModelRing>) {
-    let engine = GpuPlanarEngine::from_spec_with_kernels(client, spec, default_kernels, false)
-        .expect("the spec builds");
+fn models_of(client: &GpuClient, spec: &EngineSpec) -> (PlanarEngine, Option<ModelRing>) {
+    let engine =
+        PlanarEngine::from_spec_with_kernels(client, spec, default_kernels, false).expect("the spec builds");
     let models = engine.models_for_test();
 
     (engine, models)
@@ -693,7 +693,7 @@ fn frame_planes(client: &GpuClient, camera: Similarity) -> Vec<GpuBuffer> {
 }
 
 /// Pushes a 4 px pan through `engine`, priming with `context` frames, and emits what it reports.
-fn drive_pan(client: &GpuClient, engine: &mut GpuPlanarEngine, context: u32, frames: u32) {
+fn drive_pan(client: &GpuClient, engine: &mut PlanarEngine, context: u32, frames: u32) {
     let geometry = f32_geometry(WIDTH, HEIGHT);
     let output = geometry
         .empty_planes(client, SampleFormat::F32)

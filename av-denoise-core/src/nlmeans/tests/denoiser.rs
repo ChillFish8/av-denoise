@@ -16,7 +16,7 @@ use crate::nlmeans::{
 };
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{NLM_WINDOW, SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
-use crate::tune::{GpuKernelSelector, SiteCandidate, diff_plane};
+use crate::tune::{KernelSelector, SiteCandidate, diff_plane};
 
 fn fast_algorithm(
     temporal_radius: u32,
@@ -135,9 +135,9 @@ fn run_gpu_engine(
     context_frames: &[Vec<Vec<f32>>],
     frames: &[Vec<Vec<f32>>],
     motion: Option<SharedMotion>,
-    selector: Option<GpuKernelSelector>,
+    selector: Option<KernelSelector>,
 ) -> Vec<Vec<Vec<f32>>> {
-    let kernels = crate::tune::GpuEngineKernels::default();
+    let kernels = crate::tune::EngineKernels::default();
     let mut engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, false)
         .expect("build gpu nlmeans");
     if let Some(selector) = selector {
@@ -194,7 +194,7 @@ fn rust_gpu_forced_window_shapes_match_baseline() {
         WindowCandidate::Separable16x16,
     ];
     for candidate in candidates {
-        let selector = GpuKernelSelector::baseline(&gpu).with_override(NLM_WINDOW, candidate.name());
+        let selector = KernelSelector::baseline(&gpu).with_override(NLM_WINDOW, candidate.name());
         let forced = run_gpu_engine(&gpu, algorithm, geometry, &[], &frames, None, Some(selector));
         assert_eq!(baseline.len(), forced.len());
 

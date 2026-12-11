@@ -1,4 +1,4 @@
-use crate::engine::gpu_planar::GpuPlanarEngine;
+use crate::engine::planar::PlanarEngine;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
@@ -51,7 +51,7 @@ fn hq_spec(full_range: bool) -> EngineSpec {
 /// The clip limits of the scene reading of an engine built from `spec`, once it takes a frame.
 fn limits_after_first_push(spec: EngineSpec) -> (f32, f32) {
     let client = test_gpu_client();
-    let mut engine = GpuPlanarEngine::from_spec(&client, &spec).expect("the engine builds");
+    let mut engine = PlanarEngine::from_spec(&client, &spec).expect("the engine builds");
 
     let samples = vec![512u16; (WIDTH * HEIGHT) as usize];
     let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();

@@ -1,4 +1,4 @@
-use crate::engine::gpu_planar::GpuPlanarEngine;
+use crate::engine::planar::PlanarEngine;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
@@ -27,7 +27,7 @@ fn client() -> GpuClient {
     crate::testing::test_gpu_client()
 }
 
-fn engine(client: &GpuClient) -> GpuPlanarEngine {
+fn engine(client: &GpuClient) -> PlanarEngine {
     let options = Nl4dOptions::default();
     let geometry = Geometry {
         width: WIDTH,
@@ -44,7 +44,7 @@ fn engine(client: &GpuClient) -> GpuPlanarEngine {
         geometry,
     };
 
-    GpuPlanarEngine::from_spec(client, &spec).expect("the engine builds")
+    PlanarEngine::from_spec(client, &spec).expect("the engine builds")
 }
 
 /// A value between -0.5 and 0.5 from a SplitMix64 hash of `seed` and `index`.
@@ -112,7 +112,7 @@ fn upload(client: &GpuClient, planes: &Planes) -> Vec<GpuBuffer> {
 }
 
 /// Writes out `ready` frames and reads them back.
-fn emit(engine: &mut GpuPlanarEngine, client: &GpuClient, ready: usize) -> Vec<Planes> {
+fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) -> Vec<Planes> {
     let mut outputs = Vec::with_capacity(ready);
     for _ in 0..ready {
         let buffers: Vec<GpuBuffer> = PLANE_DIMS
@@ -135,20 +135,20 @@ fn emit(engine: &mut GpuPlanarEngine, client: &GpuClient, ready: usize) -> Vec<P
     outputs
 }
 
-fn push(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) -> Vec<Planes> {
+fn push(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) -> Vec<Planes> {
     let buffers = upload(client, planes);
     let ready = engine.push(&buffers).expect("push");
 
     emit(engine, client, ready)
 }
 
-fn push_context(engine: &mut GpuPlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push_context(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
     let buffers = upload(client, planes);
     engine.push_context(&buffers).expect("push_context");
 }
 
 /// Every output of the whole clip, its flushed tail included.
-fn stream(engine: &mut GpuPlanarEngine, client: &GpuClient) -> Vec<Planes> {
+fn stream(engine: &mut PlanarEngine, client: &GpuClient) -> Vec<Planes> {
     let mut outputs = Vec::new();
     for index in 0..FRAMES {
         let planes = frame(index);
@@ -165,7 +165,7 @@ fn stream(engine: &mut GpuPlanarEngine, client: &GpuClient) -> Vec<Planes> {
 }
 
 /// The largest log gain in the chroma pass's tables.
-fn largest_chroma_log_gain(client: &GpuClient, engine: &GpuPlanarEngine) -> f32 {
+fn largest_chroma_log_gain(client: &GpuClient, engine: &PlanarEngine) -> f32 {
     let [_, chroma] = engine.colour_gains_for_test();
     let chroma = chroma.expect("the chroma pass fits gains");
     let gains: Vec<f32> = client.read(chroma).expect("the chroma gains read back");

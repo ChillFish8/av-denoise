@@ -6,7 +6,7 @@ use crate::nl4d::engine::Nl4d;
 use crate::nl4d::grain::GrainChunk;
 use crate::nlmeans::ChannelMode;
 use crate::testing::test_gpu_client;
-use crate::tune::{GpuEngineKernels, PipelineProfile};
+use crate::tune::{EngineKernels, PipelineProfile};
 
 /// Builds a deterministic noisy f32 plane of `width` by `height` with gentle spatial structure.
 fn synthetic_plane(width: u32, height: u32, frame: u32, base: f32, noise_amp: f32, seed: u32) -> Vec<f32> {
@@ -96,9 +96,9 @@ fn run_gpu_nl4d(
     frames: &[Vec<Vec<f32>>],
     motion: Option<SharedMotion>,
 ) -> StreamOutputs {
-    let kernels = GpuEngineKernels {
+    let kernels = EngineKernels {
         profile,
-        ..GpuEngineKernels::default()
+        ..EngineKernels::default()
     };
     let mut engine =
         Nl4d::with_kernels(client, options, geometry, kernels, motion, false).expect("build gpu nl4d");
@@ -174,9 +174,9 @@ fn rust_gpu_only_disable_f16_falls_back_to_f32() {
     let frames = synthetic_stream(64, 48, ChannelMode::Luma, 5, 0.04);
 
     for profile in [PipelineProfile::Baseline, PipelineProfile::SplitSearch] {
-        let kernels = GpuEngineKernels {
+        let kernels = EngineKernels {
             profile,
-            ..GpuEngineKernels::default()
+            ..EngineKernels::default()
         };
         let engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false)
             .expect("build gpu nl4d without f16");
@@ -231,7 +231,7 @@ fn rust_gpu_only_profiles_grain_and_guides() {
         &client,
         base_options(1),
         geometry,
-        GpuEngineKernels::default(),
+        EngineKernels::default(),
         None,
         true,
     )

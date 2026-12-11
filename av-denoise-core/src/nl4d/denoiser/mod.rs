@@ -29,7 +29,7 @@ use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
 use crate::noise::scene::state::SceneReading;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
-use crate::tune::{GpuKernelSelector, PipelineProfile, check_plane_size};
+use crate::tune::{KernelSelector, PipelineProfile, check_plane_size};
 
 /// A finished accumulator region and the ring slot of the frame after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub struct Nl4dDenoiser {
     /// Whether the fused kernel may run only its uniform walk.
     pub(super) uniform_walk_only: bool,
     /// Picks the candidate each tunable launch runs.
-    pub(super) kernels: GpuKernelSelector,
+    pub(super) kernels: KernelSelector,
     /// Fixed-point scale the cross-frame accumulator ring counts in.
     pub(super) accum_scale: f32,
     /// Groups the collab search writes and collab filter reads, allocated under
@@ -189,7 +189,7 @@ impl DeviceTimed for Nl4dDenoiser {
 impl Nl4dDenoiser {
     /// Builds the denoiser using baseline kernels.
     pub fn new(client: &GpuClient, params: Nl4dParams, width: u32, height: u32) -> Result<Self, Error> {
-        let kernels = GpuKernelSelector::baseline(client);
+        let kernels = KernelSelector::baseline(client);
         Self::with_kernels(client, params, width, height, kernels, false)
     }
 
@@ -199,7 +199,7 @@ impl Nl4dDenoiser {
         mut params: Nl4dParams,
         width: u32,
         height: u32,
-        kernels: GpuKernelSelector,
+        kernels: KernelSelector,
         guides_only: bool,
     ) -> Result<Self, Error> {
         params.validate().map_err(Error::InvalidOptions)?;

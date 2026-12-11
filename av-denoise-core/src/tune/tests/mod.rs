@@ -13,25 +13,17 @@ mod family;
 mod family_search;
 mod fidelity;
 pub(crate) mod fixtures;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_harness;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_ledger;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_precompile;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_selector;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_sites;
 mod group;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod harness;
 mod identity;
 mod key;
 mod ledger;
 mod legality;
 mod lock;
 mod plan;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod precompile;
 mod priority;
 pub(crate) mod probe;
 mod profile_key;
@@ -41,6 +33,8 @@ mod report;
 mod result;
 mod selector;
 mod setup;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod sites;
 mod store;
 mod warm_up;
 mod window;

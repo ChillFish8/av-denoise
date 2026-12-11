@@ -9,7 +9,7 @@ use super::key::SiteKey;
 use super::ledger::{LedgerChoice, Observed, TuneLedger};
 use super::legality::{DeviceClass, Legality};
 use super::plan::{KernelPlan, PipelineProfile};
-use super::precompile::tune_gpu_site_with_ledger;
+use super::precompile::tune_site_with_ledger;
 use super::priority::{PriorityTable, priority_for};
 use super::result::SiteRanking;
 use super::search::{SearchMode, SiteSearch, first_timed};
@@ -263,9 +263,8 @@ impl KernelSelector {
         let guard = TargetGuard::new(ledger, key);
         let priority = self.priority;
         let hash = entries_hash(site, allowed);
-        let attempt = AssertUnwindSafe(|| {
-            tune_gpu_site_with_ledger(site, key, allowed, deadline, ledger, priority, mode)
-        });
+        let attempt =
+            AssertUnwindSafe(|| tune_site_with_ledger(site, key, allowed, deadline, ledger, priority, mode));
         let outcome = catch_unwind(attempt);
 
         match outcome {

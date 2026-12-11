@@ -10,7 +10,7 @@ use super::config::{TuningConfig, TuningMode};
 use super::device::DeviceIdentity;
 use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
-use super::ledger::{TuneLedger as GpuTuneLedger, TunePhase};
+use super::ledger::{TuneLedger, TunePhase};
 use super::lock::{TuneLock, TuneLockOutcome};
 use super::profile_key::spec_profile_keys;
 use super::search::SearchMode;
@@ -127,7 +127,7 @@ pub fn tune_frames(
         return TuneReport::skipped_since(reason, started);
     }
 
-    let ledger = GpuTuneLedger::new(config.deterministic);
+    let ledger = TuneLedger::new(config.deterministic);
     let setup = KernelSetup {
         ledger: Some(ledger),
         profile_override: None,

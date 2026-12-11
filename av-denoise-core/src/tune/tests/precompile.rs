@@ -11,13 +11,13 @@ use crate::tune::{
     FamilyId,
     Fidelity,
     FlatFamily,
-    GpuPrecompile,
-    GpuTuneLedger,
-    GpuVariantSite,
     LaunchShape,
+    Precompile,
     SiteCandidate,
     SiteKey,
+    TuneLedger,
     TunePhase,
+    VariantSite,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl MockGpuSite {
     }
 }
 
-impl GpuVariantSite for MockGpuSite {
+impl VariantSite for MockGpuSite {
     type Candidate = MockCandidate;
     type Outputs = GpuBuffer;
 
@@ -177,8 +177,8 @@ fn prebuild_records_f16_and_backend_failures_without_poisoning_client() {
     let client = test_gpu_client_with(options);
     let site = MockGpuSite::new(client.clone());
     let key = site.key();
-    let ledger = GpuTuneLedger::new(false);
-    let precompiler = GpuPrecompile::for_ledger(&ledger, key.clone());
+    let ledger = TuneLedger::new(false);
+    let precompiler = Precompile::for_ledger(&ledger, key.clone());
     let outputs = site.scratch_outputs().expect("scratch outputs");
 
     let allowed = MockCandidate::ALL;
@@ -219,7 +219,7 @@ fn baseline_prebuild_failure_returns_error() {
     let mut site = MockGpuSite::new(client);
     site.fail_baseline = true;
     let key = site.key();
-    let precompiler = GpuPrecompile::new(key);
+    let precompiler = Precompile::new(key);
 
     let result = precompiler.prebuild_candidates(&site, MockCandidate::ALL, &[0, 3]);
     assert!(result.is_err());
@@ -230,7 +230,7 @@ fn zero_ceiling_skips_non_baseline_candidates() {
     let client = test_gpu_client();
     let site = MockGpuSite::new(client);
     let key = site.key();
-    let precompiler = GpuPrecompile::new(key).with_ceiling(Duration::ZERO);
+    let precompiler = Precompile::new(key).with_ceiling(Duration::ZERO);
 
     let precompiled = precompiler
         .prebuild_candidates(&site, MockCandidate::ALL, &[0, 3])
@@ -262,7 +262,7 @@ fn device_timer_samples_every_nth_frame_and_respects_ledger_and_timestamps() {
     }
     assert_eq!(sampled, [true, false, false, true, false, false, true]);
 
-    let ledger = GpuTuneLedger::new(false);
+    let ledger = TuneLedger::new(false);
     timer.set_every(1);
     timer.set_ledger(Some(ledger.clone()));
     timer.begin_frame();

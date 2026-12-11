@@ -49,11 +49,11 @@ fn unpack(word: u32) -> (u32, u32, u32) {
 fn last_grouping(frames: &[Plane]) -> Grouping {
     let client = make_client();
     let params = static_clip_params(RADIUS);
-    let engine_kernels = crate::tune::GpuEngineKernels {
+    let engine_kernels = crate::tune::EngineKernels {
         profile: PipelineProfile::SplitSearch,
-        ..crate::tune::GpuEngineKernels::default()
+        ..crate::tune::EngineKernels::default()
     };
-    let kernels = crate::tune::GpuKernelSelector::new(&client, engine_kernels);
+    let kernels = crate::tune::KernelSelector::new(&client, engine_kernels);
     let mut denoiser =
         Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, kernels, false).expect("valid params");
 

@@ -156,11 +156,11 @@ fn the_f32_search_profile_never_enables_the_f16_ring() {
     }
 
     let params = static_clip_params(RADIUS);
-    let kernels = crate::tune::GpuEngineKernels {
+    let kernels = crate::tune::EngineKernels {
         profile: PipelineProfile::F32Search,
-        ..crate::tune::GpuEngineKernels::default()
+        ..crate::tune::EngineKernels::default()
     };
-    let selector = crate::tune::GpuKernelSelector::new(&client, kernels);
+    let selector = crate::tune::KernelSelector::new(&client, kernels);
 
     let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
         .expect("construction failed");
@@ -184,11 +184,11 @@ fn slow_f16_devices_build_the_f32_search() {
         f16_search: false,
         ..Legality::default()
     };
-    let kernels = crate::tune::GpuEngineKernels {
+    let kernels = crate::tune::EngineKernels {
         legality,
-        ..crate::tune::GpuEngineKernels::default()
+        ..crate::tune::EngineKernels::default()
     };
-    let selector = crate::tune::GpuKernelSelector::new(&client, kernels);
+    let selector = crate::tune::KernelSelector::new(&client, kernels);
 
     let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
         .expect("construction failed");
@@ -204,11 +204,8 @@ fn nl4d_construction_fails_below_eight_lanes() {
     let params = static_clip_params(RADIUS);
     let mut limits = DeviceLimits::from_gpu_client(&client);
     limits.plane_size_min = 4;
-    let selector = crate::tune::GpuKernelSelector::with_limits(
-        &client,
-        crate::tune::GpuEngineKernels::default(),
-        limits,
-    );
+    let selector =
+        crate::tune::KernelSelector::with_limits(&client, crate::tune::EngineKernels::default(), limits);
 
     let built = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false);
     let error = built.err().expect("4-lane planes cannot run nl4d");

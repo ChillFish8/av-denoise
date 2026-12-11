@@ -17,12 +17,12 @@ use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::zero::zero_words as gpu_zero_words;
+use crate::nlmeans::zero::zero_words;
 use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
 use crate::tune::fidelity::Fidelity;
 use crate::tune::key::{SiteKey, SiteKeyBuilder};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::site::VariantSite as GpuVariantSite;
+use crate::tune::site::VariantSite;
 use crate::tune::site::{LaunchShape, SiteCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::{DeviceLimits, Legality};
@@ -337,7 +337,7 @@ pub(crate) fn collab_key_builder(site: &'static str, shape: &CollabShape) -> Sit
 /// The buffers a rust-gpu collab pass reads.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Clone)]
-pub struct GpuCollabInputs {
+pub struct CollabInputs {
     /// Interleaved f32 frame ring, `width * height * channels` words per slot.
     pub ring: GpuBuffer,
     /// Optional f16 copy of `ring` for half-precision search, or `None` for f32 search.
@@ -367,7 +367,7 @@ pub struct GpuCollabInputs {
 /// The fixed-point accumulator rings and group weights a rust-gpu collab pass writes.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Clone)]
-pub struct GpuCollabOutputs {
+pub struct CollabOutputs {
     /// Every region's fixed-point weighted values, `channels` words per pixel.
     pub accum: GpuBuffer,
     /// Every region's patch-weight map, one word per pixel.
@@ -385,30 +385,30 @@ pub struct GpuCollabOutputs {
 /// One `collab_fused` pass on [GpuClient](crate::gpu::GpuClient).
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Clone)]
-pub struct GpuCollabSite {
+pub struct CollabSite {
     /// The rust-gpu client the site launches on.
     pub client: GpuClient,
     /// Input buffers for the pass.
-    pub inputs: GpuCollabInputs,
+    pub inputs: CollabInputs,
     /// Runtime scalar parameters for the pass.
     pub values: CollabValues,
     /// Compile-time geometry and switches for the pass.
     pub shape: CollabShape,
     /// Output accumulator and group-weight buffers.
-    pub outputs: GpuCollabOutputs,
+    pub outputs: CollabOutputs,
     /// Radius bucket covering `shape.spatial_radius`.
     bucket: RadiusBucket,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl GpuCollabSite {
-    /// Validates `shape.spatial_radius` against the radius buckets and builds a [GpuCollabSite].
+impl CollabSite {
+    /// Validates `shape.spatial_radius` against the radius buckets and builds a [CollabSite].
     pub fn new(
         client: GpuClient,
-        inputs: GpuCollabInputs,
+        inputs: CollabInputs,
         values: CollabValues,
         shape: CollabShape,
-        outputs: GpuCollabOutputs,
+        outputs: CollabOutputs,
     ) -> Result<Self, GpuError> {
         let bucket = RadiusBucket::for_radius(shape.spatial_radius)?;
 
@@ -450,9 +450,9 @@ impl GpuCollabSite {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-impl GpuVariantSite for GpuCollabSite {
+impl VariantSite for CollabSite {
     type Candidate = CollabVariant;
-    type Outputs = GpuCollabOutputs;
+    type Outputs = CollabOutputs;
 
     const PRESCREEN: bool = true;
 
@@ -495,7 +495,7 @@ impl GpuVariantSite for GpuCollabSite {
         fused_spec(entry, &self.shape, candidate)
     }
 
-    fn launch(&self, candidate: CollabVariant, outputs: &GpuCollabOutputs) -> Result<(), GpuError> {
+    fn launch(&self, candidate: CollabVariant, outputs: &CollabOutputs) -> Result<(), GpuError> {
         let inputs = &self.inputs;
         let values = &self.values;
         let shape = &self.shape;
@@ -540,20 +540,20 @@ impl GpuVariantSite for GpuCollabSite {
         self.client.run_collab_fused(&launch, candidate)
     }
 
-    fn real_outputs(&self) -> GpuCollabOutputs {
+    fn real_outputs(&self) -> CollabOutputs {
         self.outputs.clone()
     }
 
-    fn scratch_outputs(&self) -> Result<GpuCollabOutputs, GpuError> {
-        scratch_gpu_collab_outputs(&self.client, &self.outputs)
+    fn scratch_outputs(&self) -> Result<CollabOutputs, GpuError> {
+        scratch_collab_outputs(&self.client, &self.outputs)
     }
 
-    fn clear_outputs(&self, outputs: &GpuCollabOutputs) -> Result<(), GpuError> {
-        clear_gpu_collab_outputs(&self.client, outputs)
+    fn clear_outputs(&self, outputs: &CollabOutputs) -> Result<(), GpuError> {
+        clear_collab_outputs(&self.client, outputs)
     }
 
-    fn read_planes(&self, outputs: &GpuCollabOutputs) -> Result<Vec<Vec<f32>>, GpuError> {
-        read_gpu_collab_planes(&self.client, outputs)
+    fn read_planes(&self, outputs: &CollabOutputs) -> Result<Vec<Vec<f32>>, GpuError> {
+        read_collab_planes(&self.client, outputs)
     }
 
     fn baseline(&self) -> CollabVariant {
@@ -578,45 +578,42 @@ impl GpuVariantSite for GpuCollabSite {
 
 /// Allocates zeroed collab accumulator and weight buffers shaped like `outputs`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn scratch_gpu_collab_outputs(
+pub(crate) fn scratch_collab_outputs(
     client: &GpuClient,
-    outputs: &GpuCollabOutputs,
-) -> Result<GpuCollabOutputs, GpuError> {
+    outputs: &CollabOutputs,
+) -> Result<CollabOutputs, GpuError> {
     let accum = client.alloc(outputs.accum_len as u64 * WORD_BYTES)?;
     let wsum = client.alloc(outputs.wsum_len as u64 * WORD_BYTES)?;
     let group_weight = client.alloc(outputs.refs as u64 * WORD_BYTES)?;
-    let scratch = GpuCollabOutputs {
+    let scratch = CollabOutputs {
         accum,
         wsum,
         group_weight,
         ..outputs.clone()
     };
 
-    clear_gpu_collab_outputs(client, &scratch)?;
+    clear_collab_outputs(client, &scratch)?;
     Ok(scratch)
 }
 
 /// Zeroes every word of `outputs` on the GPU.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn clear_gpu_collab_outputs(
-    client: &GpuClient,
-    outputs: &GpuCollabOutputs,
-) -> Result<(), GpuError> {
+pub(crate) fn clear_collab_outputs(client: &GpuClient, outputs: &CollabOutputs) -> Result<(), GpuError> {
     let accum = outputs.accum.whole();
     let wsum = outputs.wsum.whole();
     let group_weight = outputs.group_weight.whole();
-    gpu_zero_words(client, accum)?;
-    gpu_zero_words(client, wsum)?;
-    gpu_zero_words(client, group_weight)?;
+    zero_words(client, accum)?;
+    zero_words(client, wsum)?;
+    zero_words(client, group_weight)?;
 
     Ok(())
 }
 
 /// Reads `outputs` back as raw 32-bit word planes for exact bit comparison.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn read_gpu_collab_planes(
+pub(crate) fn read_collab_planes(
     client: &GpuClient,
-    outputs: &GpuCollabOutputs,
+    outputs: &CollabOutputs,
 ) -> Result<Vec<Vec<f32>>, GpuError> {
     let accum: Vec<f32> = client.read(&outputs.accum)?;
     let wsum: Vec<f32> = client.read(&outputs.wsum)?;

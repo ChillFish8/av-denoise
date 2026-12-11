@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use super::config::TuningConfig;
 use super::device::DeviceProfile;
 use super::frame::TuningFrame;
-use super::ledger::TuneLedger as GpuTuneLedger;
+use super::ledger::TuneLedger;
 use super::plan::PipelineProfile;
 use super::profile_key::{profile_key, spec_profile_keys};
 use super::setup::{KernelSetup, device_profile, engine_kernels};
@@ -19,7 +19,7 @@ pub(crate) struct EngineSet {
     specs: Vec<EngineSpec>,
     engines: Vec<Box<dyn Engine>>,
     scratch: Vec<Vec<GpuBuffer>>,
-    ledger: Option<Arc<GpuTuneLedger>>,
+    ledger: Option<Arc<TuneLedger>>,
 }
 
 impl EngineSet {
@@ -145,7 +145,7 @@ impl EngineSet {
         &self.profile
     }
 
-    pub(crate) fn ledger(&self) -> Option<&Arc<GpuTuneLedger>> {
+    pub(crate) fn ledger(&self) -> Option<&Arc<TuneLedger>> {
         self.ledger.as_ref()
     }
 

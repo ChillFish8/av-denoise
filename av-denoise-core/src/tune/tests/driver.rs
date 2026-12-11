@@ -17,13 +17,13 @@ use crate::tune::{
     DeviceIdentity,
     DeviceLimits,
     DeviceProfile,
-    GpuTuneLedger,
     KeyValue,
     MIN_SAMPLES,
     PROFILE_MIN_BLOCKS,
     PipelineProfile,
     SearchMode,
     SiteKey,
+    TuneLedger,
     TuneStore,
     TuningConfig,
     TuningFrame,
@@ -217,7 +217,7 @@ fn build_set(
 }
 
 fn tuning_set(client: &GpuClient, specs: &[EngineSpec], config: &TuningConfig) -> EngineSet {
-    let ledger = GpuTuneLedger::new(config.deterministic);
+    let ledger = TuneLedger::new(config.deterministic);
     let setup = KernelSetup {
         ledger: Some(ledger),
         profile_override: None,
@@ -546,7 +546,7 @@ fn a_spent_compile_ceiling_stops_before_the_next_key() {
     let clip = frames(&client, &specs, 2);
     let mut set = tuning_set(&client, &specs, &config);
     let mut cycle = FrameCycle::new(&clip);
-    let ledger = GpuTuneLedger::new(false);
+    let ledger = TuneLedger::new(false);
     let budget = Budget {
         total: Duration::from_secs(600),
         full: true,

@@ -615,7 +615,7 @@ pub mod tune_timing {
     use std::time::{Duration, Instant};
 
     use crate::gpu::{GpuClient, GpuError};
-    use crate::tune::{GpuVariantSite, Sampler, TimestampSampler, median};
+    use crate::tune::{Sampler, TimestampSampler, VariantSite, median};
 
     const REWARM: Duration = Duration::from_millis(500);
     const REWARM_BATCH: u32 = 8;
@@ -624,7 +624,7 @@ pub mod tune_timing {
     const MAX_LAUNCHES_PER_SAMPLE: u32 = 128;
 
     /// The tuner's sampler over `candidates`, `launches` launches per sample.
-    pub fn gpu_sampler<'a, S: GpuVariantSite>(
+    pub fn gpu_sampler<'a, S: VariantSite>(
         site: &'a S,
         candidates: &'a [S::Candidate],
         outputs: &'a S::Outputs,
@@ -639,7 +639,7 @@ pub mod tune_timing {
     }
 
     /// Runs the baseline for the tuner's re-warm time.
-    pub fn rewarm<S: GpuVariantSite>(site: &S, outputs: &S::Outputs) -> Result<(), GpuError> {
+    pub fn rewarm<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<(), GpuError> {
         let client = site.client();
         let baseline = site.baseline();
         let started = Instant::now();
@@ -656,7 +656,7 @@ pub mod tune_timing {
     }
 
     /// The launches per sample the tuner would pick for `site`.
-    pub fn calibrate<S: GpuVariantSite>(site: &S, outputs: &S::Outputs) -> Result<u32, GpuError> {
+    pub fn calibrate<S: VariantSite>(site: &S, outputs: &S::Outputs) -> Result<u32, GpuError> {
         let client = site.client();
         let baseline = site.baseline();
         let mut singles = Vec::with_capacity(CALIBRATION_SAMPLES);

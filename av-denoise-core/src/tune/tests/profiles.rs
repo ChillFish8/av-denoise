@@ -1,15 +1,15 @@
 use super::engine::{nl4d_outputs_with, noisy_frames};
 use crate::Nl4dOptions;
 use crate::nlmeans::ChannelMode;
-use crate::tune::{GpuEngineKernels, PipelineProfile};
+use crate::tune::{EngineKernels, PipelineProfile};
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
 
 fn outputs_under(profile: PipelineProfile, channels: ChannelMode, frames: &[Vec<Vec<f32>>]) -> Vec<Vec<f32>> {
-    let kernels = GpuEngineKernels {
+    let kernels = EngineKernels {
         profile,
-        ..GpuEngineKernels::default()
+        ..EngineKernels::default()
     };
     let options = Nl4dOptions::default();
 

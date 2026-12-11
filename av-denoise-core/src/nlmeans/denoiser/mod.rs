@@ -36,7 +36,7 @@ use crate::noise::DerivedValues;
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::state::SceneReading;
 use crate::noise::state::NoiseState;
-use crate::tune::GpuKernelSelector;
+use crate::tune::KernelSelector;
 
 /// A denoised frame still resident on the GPU.
 pub struct NlmOutput {
@@ -93,7 +93,7 @@ pub struct NlmDenoiser {
     pub(in crate::nlmeans) use_separable: bool,
     pub(super) use_reference: bool,
     /// Picks the candidate each tunable launch runs.
-    pub(super) kernels: GpuKernelSelector,
+    pub(super) kernels: KernelSelector,
 
     /// The physical ring slot of each neighbour of the last pass, in motion-field order.
     pub(super) neighbour_slots: Option<MirroredBuffer>,
@@ -132,7 +132,7 @@ pub struct NlmDenoiser {
 impl NlmDenoiser {
     /// Builds a new denoiser that runs every launch site's baseline.
     pub fn new(client: &GpuClient, params: NlmParams, width: u32, height: u32) -> Result<Self, GpuError> {
-        let kernels = GpuKernelSelector::baseline(client);
+        let kernels = KernelSelector::baseline(client);
         Self::with_kernels(client, params, width, height, kernels)
     }
 
@@ -142,7 +142,7 @@ impl NlmDenoiser {
         params: NlmParams,
         width: u32,
         height: u32,
-        kernels: GpuKernelSelector,
+        kernels: KernelSelector,
     ) -> Result<Self, GpuError> {
         params
             .validate()
@@ -313,7 +313,7 @@ impl NlmDenoiser {
 
     /// Replaces the kernel selector used for tunable dispatches.
     #[cfg(test)]
-    pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
+    pub(crate) fn set_selector(&mut self, selector: KernelSelector) {
         let ledger = selector.ledger().cloned();
         self.device_timer.set_ledger(ledger);
         self.kernels = selector;

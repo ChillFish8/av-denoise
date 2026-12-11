@@ -1,11 +1,11 @@
 pub(crate) mod align;
 mod frame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod gpu_planar;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod io;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod passthrough;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod planar;
 mod plane;
 mod spec;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

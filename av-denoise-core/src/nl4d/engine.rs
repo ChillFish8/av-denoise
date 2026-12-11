@@ -16,7 +16,7 @@ use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
 #[cfg(test)]
 use crate::noise::colour_fit::ColourFit;
-use crate::tune::{GpuEngineKernels, GpuKernelSelector};
+use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
 fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
@@ -76,7 +76,7 @@ impl Nl4d {
         options: Nl4dOptions,
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
-        let kernels = GpuEngineKernels::default();
+        let kernels = EngineKernels::default();
         Self::with_kernels(client, options, geometry, kernels, None, false)
     }
 
@@ -85,7 +85,7 @@ impl Nl4d {
         client: &GpuClient,
         options: Nl4dOptions,
         geometry: PassGeometry,
-        kernels: GpuEngineKernels,
+        kernels: EngineKernels,
         motion: Option<SharedMotion>,
         guides_only: bool,
     ) -> Result<Self, Error> {
@@ -122,7 +122,7 @@ impl Nl4d {
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
 
-        let selector = GpuKernelSelector::new(client, kernels);
+        let selector = KernelSelector::new(client, kernels);
         let mut inner = Nl4dDenoiser::with_kernels(
             client,
             params,

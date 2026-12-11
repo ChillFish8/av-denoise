@@ -30,8 +30,6 @@ mod engine_set;
 mod family;
 mod fidelity;
 mod frame;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_sampler;
 mod group;
 mod identity;
 mod key;
@@ -44,6 +42,8 @@ mod priority;
 mod profile_key;
 mod report;
 mod result;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod sampler;
 mod search;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod selector;
@@ -106,16 +106,11 @@ pub use self::fidelity::{
     diff_plane,
 };
 pub use self::frame::TuningFrame;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_sampler::TimestampSampler;
 pub use self::group::TunedGroup;
 pub use self::key::{SiteKey, SiteKeyBuilder};
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "only the tests name it through this module")
-)]
+#[cfg(test)]
 pub(crate) use self::ledger::CensusEntry;
-pub use self::ledger::{TuneLedger, TuneLedger as GpuTuneLedger, TunePhase};
+pub use self::ledger::{TuneLedger, TunePhase};
 pub use self::legality::{
     AMD_VENDOR_ID,
     APPLE_VENDOR_ID,
@@ -128,9 +123,9 @@ pub use self::legality::{
     check_plane_size,
 };
 pub use self::plan::{KernelPlan, PipelineProfile};
-pub use self::precompile::Precompiled;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::precompile::{Precompile, Precompile as GpuPrecompile};
+pub use self::precompile::Precompile;
+pub use self::precompile::Precompiled;
 pub use self::priority::{Basis, PriorityTable, SitePriority, family_order, priority_for, skipped};
 #[cfg(test)]
 pub(crate) use self::profile_key::profile_key;
@@ -146,6 +141,8 @@ pub use self::result::{
     choose,
     choose_profile,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::sampler::TimestampSampler;
 pub use self::search::{
     SearchMode,
     SearchOutcome,
@@ -159,32 +156,13 @@ pub use self::search::{
     search_candidates,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::selector::{
-    EngineKernels,
-    EngineKernels as GpuEngineKernels,
-    KernelSelector,
-    KernelSelector as GpuKernelSelector,
-};
+pub use self::selector::{EngineKernels, KernelSelector};
 pub use self::setup::build_engine;
 pub use self::site::{FitError, LaunchShape, SiteCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::site::{
-    VariantSite,
-    VariantSite as GpuVariantSite,
-    compare_gpu_outputs,
-    fit_candidates,
-    legal_candidates,
-    legal_candidates as gpu_legal_candidates,
-    tune_gpu_site,
-};
+pub use self::site::{VariantSite, compare_outputs, fit_candidates, legal_candidates, tune_site};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::store::entries_hash;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "only the tests read the remembered results directly"
-    )
-)]
+#[cfg(test)]
 pub(crate) use self::store::remembered;
 pub use self::store::{StoreError, TuneStore};

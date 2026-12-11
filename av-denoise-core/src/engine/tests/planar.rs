@@ -7,13 +7,13 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-use crate::engine::gpu_planar::{
+use crate::engine::planar::{
+    FramePass,
     GRAY_WARNING,
-    GpuFramePass,
     build_colour_blocks,
-    build_gpu_pass,
     build_luma_motion_ring,
     build_pair_model_producer,
+    build_pass,
     stream_warning,
 };
 use crate::engine::{
@@ -39,7 +39,7 @@ use crate::nlmeans::tests::models::{PanShape, pan_clip};
 use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::ColourBlocks;
-use crate::tune::GpuEngineKernels;
+use crate::tune::EngineKernels;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -161,8 +161,8 @@ fn motion_and_chroma_only_specs(geometry: Geometry) -> Vec<EngineSpec> {
     both.into_iter().chain(chroma_only).collect()
 }
 
-fn default_kernels(_pass: &PassSpec) -> GpuEngineKernels {
-    GpuEngineKernels::default()
+fn default_kernels(_pass: &PassSpec) -> EngineKernels {
+    EngineKernels::default()
 }
 
 fn build(client: &GpuClient, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error> {
@@ -173,7 +173,7 @@ fn build(client: &GpuClient, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error
 /// colour of the clip's frames, as the passes of a merged engine do.
 struct SeededPass {
     client: GpuClient,
-    pass: GpuFramePass,
+    pass: FramePass,
     producer: Option<PairModelProducer>,
     colour: Option<ColourBlocks>,
     /// The clip's planes, by stream frame.
@@ -211,8 +211,8 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
         let (luma_motion, _) = SharedMotion::pair(ring, None);
         luma_motion
     });
-    let kernels = GpuEngineKernels::default();
-    let mut pass = build_gpu_pass(client, &pass, kernels, motion, false).expect("build pass");
+    let kernels = EngineKernels::default();
+    let mut pass = build_pass(client, &pass, kernels, motion, false).expect("build pass");
 
     let colour = build_colour_blocks(client, spec).expect("colour blocks");
     if let Some(blocks) = colour.as_ref() {
@@ -887,8 +887,8 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
 
     let (_, chroma_pass) = spec.passes();
     let chroma_pass = chroma_pass.expect("the spec cleans chroma");
-    let kernels = GpuEngineKernels::default();
-    let pass_result = build_gpu_pass(&client, &chroma_pass, kernels, None, false);
+    let kernels = EngineKernels::default();
+    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false);
     let Err(Error::InvalidGeometry(expected)) = pass_result else {
         panic!("the chroma pass engine accepted a 7 sample wide plane");
     };

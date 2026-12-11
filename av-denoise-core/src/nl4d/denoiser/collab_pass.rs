@@ -13,14 +13,14 @@ use crate::noise::colour_blocks::ColourGainInputs;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
 use crate::tune::sites::{
+    CollabFilterSite,
+    CollabInputs,
+    CollabOutputs,
+    CollabSearchSite,
     CollabShape,
+    CollabSite,
     CollabValues,
-    GpuCollabFilterSite,
-    GpuCollabInputs,
-    GpuCollabOutputs,
-    GpuCollabSearchSite,
-    GpuCollabSite,
-    GpuSearchOutputs,
+    SearchOutputs,
 };
 
 /// The per-pass buffers and values a collaborative pass reads beside the denoiser's own state.
@@ -189,7 +189,7 @@ impl Nl4dDenoiser {
 
         let grain_autocov = pass.grain_matching.then(|| self.grain_table_buf.clone());
 
-        let inputs = GpuCollabInputs {
+        let inputs = CollabInputs {
             ring: view.input.clone(),
             search_ring,
             mv_field: pass.mv_field,
@@ -232,7 +232,7 @@ impl Nl4dDenoiser {
             grain_matching: pass.grain_matching,
             uniform_walk_only: self.uniform_walk_only,
         };
-        let outputs = GpuCollabOutputs {
+        let outputs = CollabOutputs {
             accum: self.accum.clone(),
             wsum: self.wsum.clone(),
             group_weight: self.group_weight.clone(),
@@ -242,13 +242,13 @@ impl Nl4dDenoiser {
         };
 
         if let Some(members) = &self.members {
-            let search_outputs = GpuSearchOutputs {
+            let search_outputs = SearchOutputs {
                 members: members.clone(),
                 refs,
             };
             let search_site =
-                GpuCollabSearchSite::new(client.clone(), inputs.clone(), values, shape, search_outputs)?;
-            let filter_site = GpuCollabFilterSite {
+                CollabSearchSite::new(client.clone(), inputs.clone(), values, shape, search_outputs)?;
+            let filter_site = CollabFilterSite {
                 client: client.clone(),
                 inputs,
                 members: members.clone(),
@@ -260,7 +260,7 @@ impl Nl4dDenoiser {
             self.kernels.run(&search_site)?;
             self.kernels.run(&filter_site)
         } else {
-            let site = GpuCollabSite::new(client.clone(), inputs, values, shape, outputs)?;
+            let site = CollabSite::new(client.clone(), inputs, values, shape, outputs)?;
 
             self.kernels.run(&site)
         }

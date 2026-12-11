@@ -24,7 +24,7 @@ use crate::tune::device::DeviceIdentity;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::frame::TuningFrame;
 use crate::tune::key::SiteKey;
-use crate::tune::ledger::{CensusEntry, TuneLedger as GpuTuneLedger, TunePhase};
+use crate::tune::ledger::{CensusEntry, TuneLedger, TunePhase};
 use crate::tune::result::TuneResult;
 use crate::tune::search::SearchMode;
 
@@ -62,7 +62,7 @@ impl<'a> FrameCycle<'a> {
 /// What every step of one pass reads.
 pub(super) struct PassInputs<'a> {
     pub(super) identity: &'a DeviceIdentity,
-    pub(super) ledger: &'a Arc<GpuTuneLedger>,
+    pub(super) ledger: &'a Arc<TuneLedger>,
     pub(super) frames: &'a [TuningFrame],
     pub(super) stored: &'a TuneResult,
     pub(super) config: &'a TuningConfig,
@@ -245,7 +245,7 @@ pub(crate) fn warm_up_overruns(request: BudgetRequest, spent: Duration) -> bool 
 /// Times every launch of one frame and returns each key's cost.
 pub(super) fn take_census(
     set: &mut EngineSet,
-    ledger: &GpuTuneLedger,
+    ledger: &TuneLedger,
     cycle: &mut FrameCycle<'_>,
 ) -> Result<BTreeMap<SiteKey, CensusEntry>, anyhow::Error> {
     ledger.set_phase(TunePhase::Census);
@@ -309,7 +309,7 @@ pub(super) fn known_keys(inputs: &PassInputs<'_>) -> TuneResult {
 /// A frame that fails ends tuning, keeping the keys ranked before it.
 pub(crate) fn tune_keys(
     set: &mut EngineSet,
-    ledger: &GpuTuneLedger,
+    ledger: &TuneLedger,
     cycle: &mut FrameCycle<'_>,
     order: &[KeyValue],
     budget: &Budget,
@@ -368,7 +368,7 @@ fn key_names(values: &[KeyValue]) -> Vec<String> {
 }
 
 /// The budget spent since `started`, leaving out the time spent compiling candidates.
-pub(super) fn budget_spent(ledger: &GpuTuneLedger, started: Instant) -> Duration {
+pub(super) fn budget_spent(ledger: &TuneLedger, started: Instant) -> Duration {
     let elapsed = started.elapsed();
     let compile = ledger.prebuild_time();
 
@@ -382,7 +382,7 @@ pub(super) fn budget_spent(ledger: &GpuTuneLedger, started: Instant) -> Duration
 /// frames never reach.
 fn drive_until_settled(
     set: &mut EngineSet,
-    ledger: &GpuTuneLedger,
+    ledger: &TuneLedger,
     cycle: &mut FrameCycle<'_>,
     frame_limit: usize,
     wait_limit: Duration,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::collab::constants::{
     ACCUM_SCALE,
@@ -25,15 +25,15 @@ use crate::nlmeans::ChannelMode;
 use crate::noise::{DerivedValues, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
+    CollabFilterSite,
+    CollabInputs,
+    CollabOutputs,
+    CollabSearchSite,
     CollabShape,
+    CollabSite,
     CollabValues,
     FilterCandidate,
-    GpuCollabFilterSite,
-    GpuCollabInputs,
-    GpuCollabOutputs,
-    GpuCollabSearchSite,
-    GpuCollabSite,
-    GpuSearchOutputs,
+    SearchOutputs,
     SearchVariant,
     tile_height,
     tile_width,
@@ -46,17 +46,80 @@ use crate::tune::{
     DeviceLimits,
     Fidelity,
     FidelityClass,
-    GpuVariantSite,
     Legality,
     PipelineProfile,
     SearchMode,
     SiteCandidate,
+    VariantSite,
     choose,
-    compare_gpu_outputs,
-    gpu_legal_candidates,
+    compare_outputs,
+    legal_candidates,
     priority_for,
-    tune_gpu_site,
+    tune_site,
 };
+
+#[test]
+fn collab_variant_names_round_trip_and_are_unique() {
+    let mut seen = HashSet::new();
+
+    for &variant in CollabVariant::ALL {
+        let name = variant.name();
+        let parsed = CollabVariant::from_name(name);
+        assert_eq!(parsed, Some(variant), "{name}");
+        assert!(seen.insert(name), "{name} names two variants");
+    }
+
+    assert_eq!(CollabVariant::baseline(), CollabVariant::BASELINE);
+    assert_eq!(CollabVariant::ALL[0], CollabVariant::BASELINE);
+    assert_eq!(CollabVariant::BASELINE.name(), "groups8_clipped");
+}
+
+#[test]
+fn the_listed_variants_cross_every_dimension() {
+    assert_eq!(CollabVariant::ALL.len(), 30);
+
+    for groups in [8u32, 4, 16] {
+        for walk in [Walk::Clipped, Walk::Uniform] {
+            for centre in [Centre::Global, Centre::Tiled, Centre::Sliding] {
+                for batched in [false, true] {
+                    let variant = CollabVariant {
+                        groups,
+                        walk,
+                        centre,
+                        batched,
+                    };
+                    let listed = CollabVariant::ALL.contains(&variant);
+                    let builds = !(centre == Centre::Sliding && batched);
+                    assert_eq!(listed, builds, "{variant:?}");
+                }
+            }
+        }
+    }
+
+    let everything = CollabVariant {
+        groups: 16,
+        walk: Walk::Uniform,
+        centre: Centre::Tiled,
+        batched: true,
+    };
+    assert_eq!(everything.name(), "groups16_uniform_tiled_batched");
+
+    let sliding = CollabVariant {
+        centre: Centre::Sliding,
+        ..CollabVariant::BASELINE
+    };
+    assert_eq!(sliding.name(), "groups8_clipped_sliding");
+}
+
+#[test]
+fn a_uniform_only_runtime_is_offered_half_the_variants() {
+    let uniform_only_count = CollabVariant::ALL
+        .iter()
+        .filter(|variant| variant.runs_where(true))
+        .count();
+
+    assert_eq!(uniform_only_count, 15);
+}
 
 /// Parameters for building a synthetic rust-gpu collab tuning site.
 struct SiteSpec {
@@ -96,7 +159,7 @@ impl SiteSpec {
     }
 }
 
-fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> GpuCollabSite {
+fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> CollabSite {
     let channels = spec.mode.count();
     let slots = 2 * spec.radius + 1;
     let centre_slot = spec.radius;
@@ -158,7 +221,7 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> GpuCollabSite {
         None
     };
 
-    let inputs = GpuCollabInputs {
+    let inputs = CollabInputs {
         ring,
         search_ring,
         mv_field,
@@ -182,7 +245,7 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> GpuCollabSite {
         .alloc(refs as u64 * WORD_BYTES)
         .expect("alloc group weight");
 
-    let outputs = GpuCollabOutputs {
+    let outputs = CollabOutputs {
         accum,
         wsum,
         group_weight,
@@ -222,13 +285,13 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> GpuCollabSite {
         uniform_walk_only: spec.uniform_walk_only,
     };
 
-    GpuCollabSite::new(client.clone(), inputs, collab_values, shape, outputs).expect("valid collab site")
+    CollabSite::new(client.clone(), inputs, collab_values, shape, outputs).expect("valid collab site")
 }
 
-fn make_gpu_split_sites(fused: &GpuCollabSite) -> (GpuCollabSearchSite, GpuCollabFilterSite) {
+fn make_gpu_split_sites(fused: &CollabSite) -> (CollabSearchSite, CollabFilterSite) {
     let search_outputs =
-        GpuSearchOutputs::zeroed(&fused.client, fused.outputs.refs).expect("zeroed search outputs");
-    let search = GpuCollabSearchSite::new(
+        SearchOutputs::zeroed(&fused.client, fused.outputs.refs).expect("zeroed search outputs");
+    let search = CollabSearchSite::new(
         fused.client.clone(),
         fused.inputs.clone(),
         fused.values,
@@ -237,7 +300,7 @@ fn make_gpu_split_sites(fused: &GpuCollabSite) -> (GpuCollabSearchSite, GpuColla
     )
     .expect("valid search site");
 
-    let filter = GpuCollabFilterSite {
+    let filter = CollabFilterSite {
         client: fused.client.clone(),
         inputs: fused.inputs.clone(),
         members: search_outputs.members,
@@ -249,13 +312,13 @@ fn make_gpu_split_sites(fused: &GpuCollabSite) -> (GpuCollabSearchSite, GpuColla
     (search, filter)
 }
 
-fn assert_all_legal_candidates_exact<S: GpuVariantSite>(
+fn assert_all_legal_candidates_exact<S: VariantSite>(
     site: &S,
     limits: &DeviceLimits,
     legality: &Legality,
     label: &str,
 ) {
-    let allowed = gpu_legal_candidates(site, limits, legality).expect("legal candidates");
+    let allowed = legal_candidates(site, limits, legality).expect("legal candidates");
     let baseline = site.baseline();
     let baseline_outputs = site.scratch_outputs().expect("baseline scratch");
     site.launch(baseline, &baseline_outputs).expect("baseline launch");
@@ -270,7 +333,7 @@ fn assert_all_legal_candidates_exact<S: GpuVariantSite>(
         site.launch(candidate, &candidate_outputs)
             .expect("candidate launch");
 
-        let verdict = compare_gpu_outputs(site, &baseline_outputs, &candidate_outputs, Fidelity::Exact)
+        let verdict = compare_outputs(site, &baseline_outputs, &candidate_outputs, Fidelity::Exact)
             .expect("compare outputs");
         let name = candidate.name();
         assert!(verdict.passed(), "{label} {name}: {verdict:?}");
@@ -378,7 +441,7 @@ fn tiled_g16_chroma_f32_is_illegal_above_radius_nine() {
     for spatial_radius in [10_u32, 16] {
         let spec = SiteSpec::new(64, 48, ChannelMode::Chroma, spatial_radius);
         let site = make_gpu_collab_site(&client, &spec);
-        let fitted = gpu_legal_candidates(&site, &generous, &legality).expect("baseline fits");
+        let fitted = legal_candidates(&site, &generous, &legality).expect("baseline fits");
 
         assert_eq!(fitted.len(), CollabVariant::ALL.len() - tiled_g16_variants.len());
         for &variant in &tiled_g16_variants {
@@ -430,20 +493,20 @@ fn f16_candidates_drop_without_f16() {
         assert!(!f16_fused.fits(variant, &no_f16, &legality));
         assert!(f16_fused.fits(variant, &with_f16, &legality));
     }
-    assert!(gpu_legal_candidates(&f16_fused, &no_f16, &legality).is_err());
+    assert!(legal_candidates(&f16_fused, &no_f16, &legality).is_err());
 
     for &variant in SearchVariant::ALL {
         assert!(!f16_search.fits(variant, &no_f16, &legality));
         assert!(f16_search.fits(variant, &with_f16, &legality));
     }
-    assert!(gpu_legal_candidates(&f16_search, &no_f16, &legality).is_err());
+    assert!(legal_candidates(&f16_search, &no_f16, &legality).is_err());
 
-    let filter_fitted = gpu_legal_candidates(&f16_filter, &no_f16, &legality).expect("filter uses f32");
+    let filter_fitted = legal_candidates(&f16_filter, &no_f16, &legality).expect("filter uses f32");
     assert_eq!(filter_fitted.len(), FilterCandidate::ALL.len());
 
     let f32_spec = SiteSpec::new(64, 48, ChannelMode::Luma, 9);
     let f32_fused = make_gpu_collab_site(&client, &f32_spec);
-    let f32_fitted = gpu_legal_candidates(&f32_fused, &no_f16, &legality).expect("f32 fits without f16");
+    let f32_fitted = legal_candidates(&f32_fused, &no_f16, &legality).expect("f32 fits without f16");
     assert_eq!(f32_fitted.len(), CollabVariant::ALL.len());
 
     let profiles_without_f16 = PipelineProfile::gpu_profiles(&no_f16, &legality);
@@ -550,7 +613,7 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
     let decide_limits = DecideLimits::exhaustive();
 
     let fused_ranking =
-        tune_gpu_site(&fused, priority, SearchMode::Families, &decide_limits).expect("tune fused");
+        tune_site(&fused, priority, SearchMode::Families, &decide_limits).expect("tune fused");
     assert!(!fused_ranking.candidates.is_empty());
     for record in &fused_ranking.candidates {
         assert_eq!(record.fidelity, FidelityClass::Exact);
@@ -559,7 +622,7 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
     assert!(CollabVariant::from_name(&fused_winner.name).is_some());
 
     let search_ranking =
-        tune_gpu_site(&search, priority, SearchMode::Families, &decide_limits).expect("tune search");
+        tune_site(&search, priority, SearchMode::Families, &decide_limits).expect("tune search");
     assert!(!search_ranking.candidates.is_empty());
     for record in &search_ranking.candidates {
         assert_eq!(record.fidelity, FidelityClass::Exact);
@@ -568,8 +631,8 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
     assert!(SearchVariant::from_name(&search_winner.name).is_some());
 
     let filter_ranking =
-        tune_gpu_site(&filter, priority, SearchMode::Exhaustive, &decide_limits).expect("tune filter");
-    let expected_filter = gpu_legal_candidates(&filter, &device_limits, &legality).expect("legal filter");
+        tune_site(&filter, priority, SearchMode::Exhaustive, &decide_limits).expect("tune filter");
+    let expected_filter = legal_candidates(&filter, &device_limits, &legality).expect("legal filter");
     let ranked_filter_names: BTreeSet<&str> = filter_ranking
         .candidates
         .iter()

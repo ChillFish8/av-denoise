@@ -5,7 +5,7 @@ use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4d;
 use crate::nlmeans::{ChannelMode, DenoisingMode, NlmTuning, Nlmeans, NlmeansAlgorithm, NlmeansOptions};
 use crate::testing::test_gpu_client;
-use crate::tune::{GpuEngineKernels, KernelPlan};
+use crate::tune::{EngineKernels, KernelPlan};
 
 /// `count` frames of a smooth ramp plus per-frame hashed noise, one `Vec` per plane.
 pub(crate) fn noisy_frames(width: u32, height: u32, planes: usize, count: usize) -> Vec<Vec<Vec<f32>>> {
@@ -112,9 +112,9 @@ pub(crate) fn nlmeans_outputs(
 ) -> Vec<Vec<f32>> {
     let client = test_gpu_client();
     let geometry = f32_geometry(width, height, channels);
-    let kernels = GpuEngineKernels {
+    let kernels = EngineKernels {
         plan,
-        ..GpuEngineKernels::default()
+        ..EngineKernels::default()
     };
     let mut engine =
         Nlmeans::with_kernels(&client, algorithm, geometry, kernels, None, false).expect("the engine builds");
@@ -189,7 +189,7 @@ pub(crate) fn nl4d_outputs_with(
     width: u32,
     height: u32,
     frames: &[Vec<Vec<f32>>],
-    kernels: GpuEngineKernels,
+    kernels: EngineKernels,
 ) -> Vec<Vec<f32>> {
     let client = test_gpu_client();
     let geometry = f32_geometry(width, height, channels);

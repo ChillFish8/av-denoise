@@ -8,7 +8,7 @@ use crate::nlmeans::ChannelMode;
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
 use crate::nlmeans::params::validate_dimensions;
 use crate::noise::colour_blocks::ColourSource;
-use crate::tune::{GpuEngineKernels, GpuKernelSelector};
+use crate::tune::{EngineKernels, KernelSelector};
 
 fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
     temporal_radius as usize + lookahead
@@ -59,7 +59,7 @@ impl Nlmeans {
         algorithm: NlmeansAlgorithm,
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
-        let kernels = GpuEngineKernels::default();
+        let kernels = EngineKernels::default();
         Self::with_kernels(client, algorithm, geometry, kernels, None, false)
     }
 
@@ -68,7 +68,7 @@ impl Nlmeans {
         client: &GpuClient,
         algorithm: NlmeansAlgorithm,
         geometry: PassGeometry,
-        kernels: GpuEngineKernels,
+        kernels: EngineKernels,
         motion: Option<SharedMotion>,
         guides_only: bool,
     ) -> Result<Self, Error> {
@@ -95,7 +95,7 @@ impl Nlmeans {
         let indexable = check_u32_indexable(&sizes.buffers);
         indexable.map_err(Error::InvalidGeometry)?;
 
-        let selector = GpuKernelSelector::new(client, kernels);
+        let selector = KernelSelector::new(client, kernels);
         let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector)?;
         front.set_full_range(geometry.full_range);
 
@@ -185,7 +185,7 @@ impl Nlmeans {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_selector(&mut self, selector: GpuKernelSelector) {
+    pub(crate) fn set_selector(&mut self, selector: KernelSelector) {
         self.front.set_selector(selector);
     }
 

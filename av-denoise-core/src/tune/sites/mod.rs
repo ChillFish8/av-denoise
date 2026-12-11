@@ -1,16 +1,14 @@
 mod accumulate;
 mod collab;
 mod collab_split;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_accumulate;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod gpu_window;
 mod window;
 
 pub use self::accumulate::AccumulateCandidate;
-pub use self::collab::{CollabShape, CollabValues};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::collab::{GpuCollabInputs, GpuCollabOutputs, GpuCollabSite};
+pub use self::accumulate::AccumulateSite;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::collab::{CollabInputs, CollabOutputs, CollabSite};
+pub use self::collab::{CollabShape, CollabValues};
 pub use self::collab_split::{
     COLLAB_FILTER,
     COLLAB_SEARCH,
@@ -20,13 +18,11 @@ pub use self::collab_split::{
     SearchVariant,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::collab_split::{GpuCollabFilterSite, GpuCollabSearchSite, GpuSearchOutputs};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_accumulate::GpuAccumulateSite;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::gpu_window::{GpuConfidenceBinding, GpuWindowPass, GpuWindowSite};
+pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::window::{ConfidenceBinding, WindowPass, WindowSite};
 pub use self::window::{SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
 pub use crate::collab::constants::{Centre, CollabVariant, Walk, tile_height, tile_width};
 use crate::tune::site::SiteCandidate;

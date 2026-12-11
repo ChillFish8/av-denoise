@@ -252,14 +252,14 @@ fn models_do_not_leak_across_reset() {
 
     for spec in [nlmeans, nl4d] {
         let mut reset_engine = spec
-            .build(&client, |_| crate::tune::GpuEngineKernels::default())
+            .build(&client, |_| crate::tune::EngineKernels::default())
             .expect("the spec builds");
         drive(&client, reset_engine.as_mut(), &before, false);
         reset_engine.reset();
         let after_reset = drive(&client, reset_engine.as_mut(), &after, true);
 
         let mut fresh_engine = spec
-            .build(&client, |_| crate::tune::GpuEngineKernels::default())
+            .build(&client, |_| crate::tune::EngineKernels::default())
             .expect("the spec builds");
         let fresh = drive(&client, fresh_engine.as_mut(), &after, true);
 

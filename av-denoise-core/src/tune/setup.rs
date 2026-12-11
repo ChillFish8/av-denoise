@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use super::config::{TuningConfig, TuningMode};
 use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
-use super::ledger::TuneLedger as GpuTuneLedger;
+use super::ledger::TuneLedger;
 use super::legality::{DeviceClass, Legality};
 use super::plan::PipelineProfile;
 use super::priority::{PriorityTable, priority_for};
 use super::profile_key::profile_key;
-use super::selector::EngineKernels as GpuEngineKernels;
+use super::selector::EngineKernels;
 use super::store::resolve;
 use crate::engine::{Engine, EngineSpec};
 use crate::error::Error;
@@ -17,7 +17,7 @@ use crate::gpu::GpuClient;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KernelSetup {
     /// Shared tuning state, present when the engines may tune in place.
-    pub ledger: Option<Arc<GpuTuneLedger>>,
+    pub ledger: Option<Arc<TuneLedger>>,
     /// A profile to build whatever the store says, used to compare profiles.
     pub profile_override: Option<PipelineProfile>,
 }
@@ -32,15 +32,15 @@ pub(crate) fn engine_kernels(
     config: &TuningConfig,
     profile_key: &str,
     device: &DeviceProfile,
-) -> GpuEngineKernels {
+) -> EngineKernels {
     let legality = Legality::for_device(device);
     let priority = device_priority(device);
 
     if config.mode == TuningMode::Off {
-        return GpuEngineKernels {
+        return EngineKernels {
             legality,
             priority,
-            ..GpuEngineKernels::default()
+            ..EngineKernels::default()
         };
     }
 
@@ -54,7 +54,7 @@ pub(crate) fn engine_kernels(
         ledger.seed(&plan);
     }
 
-    GpuEngineKernels {
+    EngineKernels {
         plan,
         profile,
         ledger,

@@ -13,8 +13,6 @@ use super::fidelity::Fidelity;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::fidelity::{CompareResult, FidelityClass, PlaneDiff, diff_plane};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::gpu_sampler::TimestampSampler;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::key::SiteKey;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::legality::Legality;
@@ -24,6 +22,8 @@ use super::precompile::Precompiled;
 use super::priority::PriorityTable;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::result::{CandidateRecord, CompileProgress, SiteRanking};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::sampler::TimestampSampler;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -223,7 +223,7 @@ pub fn fit_candidates<S: VariantSite>(
 
 /// Compares `baseline` and `candidate` outputs plane by plane under `fidelity`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub fn compare_gpu_outputs<S: VariantSite>(
+pub fn compare_outputs<S: VariantSite>(
     site: &S,
     baseline: &S::Outputs,
     candidate: &S::Outputs,
@@ -238,7 +238,7 @@ pub fn compare_gpu_outputs<S: VariantSite>(
 
 /// Tunes `site` on its [GpuClient](crate::gpu::GpuClient) and ranks every passing candidate.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub fn tune_gpu_site<S: VariantSite>(
+pub fn tune_site<S: VariantSite>(
     site: &S,
     priority: &PriorityTable,
     mode: SearchMode,

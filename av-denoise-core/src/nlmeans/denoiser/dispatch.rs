@@ -14,7 +14,7 @@ use crate::nlmeans::window::WindowRadii;
 use crate::nlmeans::zero::zero_accumulators;
 use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, spatial_offset_index};
-use crate::tune::sites::{GpuAccumulateSite, GpuConfidenceBinding, GpuWindowPass, GpuWindowSite};
+use crate::tune::sites::{AccumulateSite, ConfidenceBinding, WindowPass, WindowSite};
 
 /// The NLM pilot's `h2_inv_norm`, the main pass's strength scaled by `strength_scale`.
 pub(in crate::nlmeans) fn pilot_h2_inv_norm(h2_inv_norm: f32, strength_scale: f32) -> f32 {
@@ -79,7 +79,7 @@ impl NlmDenoiser {
     }
 
     /// Builds the confidence binding for the temporal pair at nonzero offset `q_k`.
-    fn confidence_binding(&self, q_k: i32) -> Option<GpuConfidenceBinding> {
+    fn confidence_binding(&self, q_k: i32) -> Option<ConfidenceBinding> {
         let weighs = self.weighs_confidence();
         let fields = self.window_fields.as_ref().filter(|_| weighs)?;
         let geometry = self.mc_ctx.as_ref()?;
@@ -92,7 +92,7 @@ impl NlmDenoiser {
         let backward_offset = confidence_byte_offset(geometry, backward_idx);
         let bytes = u64::from(geometry.blocks_x) * u64::from(geometry.blocks_y) * WORD_BYTES;
 
-        Some(GpuConfidenceBinding {
+        Some(ConfidenceBinding {
             forward: confidence_buf.clone(),
             forward_offset,
             backward: confidence_buf.clone(),
@@ -130,12 +130,12 @@ impl NlmDenoiser {
     /// Builds a windowed launch site over `input` that adds into the frame accumulators.
     fn window_site(
         &self,
-        pass: GpuWindowPass,
+        pass: WindowPass,
         input: GpuBuffer,
         reference: Option<GpuBuffer>,
         frame_t: u32,
         h2_field: u32,
-    ) -> Result<GpuWindowSite, anyhow::Error> {
+    ) -> Result<WindowSite, anyhow::Error> {
         let outputs = self.accum_buffers();
         let noise = self.derived_buffer();
         let geometry = self.geometry();
@@ -143,7 +143,7 @@ impl NlmDenoiser {
             patch_radius: self.params.patch_radius,
             search_radius: self.params.search_radius,
         };
-        let site = GpuWindowSite::new(
+        let site = WindowSite::new(
             self.client.clone(),
             pass,
             input,
@@ -165,7 +165,7 @@ impl NlmDenoiser {
         let frame_fwd = self.phys_frame(center_t as i32 + q_k);
         let frame_bwd = self.phys_frame(center_t as i32 - q_k);
         let confidence = self.confidence_binding(q_k);
-        let pass = GpuWindowPass::Pair {
+        let pass = WindowPass::Pair {
             frame_fwd,
             frame_bwd,
             confidence,
@@ -180,7 +180,7 @@ impl NlmDenoiser {
     /// The windowed fused step for the frame against itself.
     fn dispatch_fused_single_window_iter(&self, center_t: u32) -> Result<(), anyhow::Error> {
         let frame_t = self.phys_frame(center_t as i32);
-        let pass = GpuWindowPass::Single {
+        let pass = WindowPass::Single {
             offsets: self.spatial_offsets_buffer(),
         };
         let input = self.input_buf.clone();
@@ -299,7 +299,7 @@ impl NlmDenoiser {
         )?;
 
         let outputs = self.accum_buffers();
-        let site = GpuAccumulateSite {
+        let site = AccumulateSite {
             client: self.client.clone(),
             input: self.input_buf.clone(),
             weights: self.weight_buf.clone(),
@@ -354,7 +354,7 @@ impl NlmDenoiser {
     pub(super) fn run_nlm_spatial_pilot(&self, slot: u32) -> Result<(), anyhow::Error> {
         self.zero_accumulators()?;
 
-        let pass = GpuWindowPass::Single {
+        let pass = WindowPass::Single {
             offsets: self.pilot_offsets_buffer(),
         };
         let input = self.input_buf.clone();

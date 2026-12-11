@@ -13,11 +13,11 @@ use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
     AccumulateCandidate,
-    GpuAccumulateSite,
-    GpuWindowPass,
-    GpuWindowSite,
+    AccumulateSite,
     NLM_WINDOW,
     WindowCandidate,
+    WindowPass,
+    WindowSite,
 };
 use crate::tune::{
     CandidateRecord,
@@ -27,7 +27,6 @@ use crate::tune::{
     DeviceIdentity,
     DeviceLimits,
     FidelityClass,
-    GpuVariantSite,
     Legality,
     Sampler,
     SearchMode,
@@ -37,11 +36,12 @@ use crate::tune::{
     TimestampSampler,
     TuneResult,
     TuneStore,
+    VariantSite,
     choose,
     entries_hash,
-    gpu_legal_candidates,
+    legal_candidates,
     priority_for,
-    tune_gpu_site,
+    tune_site,
 };
 
 fn upload_derived(client: &GpuClient, h2_field: u32, h2_inv_norm: f32, offset: f32) -> GpuBuffer {
@@ -59,7 +59,7 @@ fn make_gpu_window_site(
     patch_radius: u32,
     search_radius: u32,
     pair: bool,
-) -> GpuWindowSite {
+) -> WindowSite {
     let geometry = NlmGeometry {
         width,
         height,
@@ -75,7 +75,7 @@ fn make_gpu_window_site(
     let outputs = AccumBuffers::alloc(client, geometry).expect("alloc accum");
 
     let pass = if pair {
-        GpuWindowPass::Pair {
+        WindowPass::Pair {
             frame_fwd: 0,
             frame_bwd: 2,
             confidence: None,
@@ -85,10 +85,10 @@ fn make_gpu_window_site(
         let offsets_len = (side * side) as usize;
         let offsets_data: Vec<f32> = (0..offsets_len).map(|index| 0.25 * (index % 5) as f32).collect();
         let offsets = client.upload_read_only(&offsets_data).expect("upload offsets");
-        GpuWindowPass::Single { offsets }
+        WindowPass::Single { offsets }
     };
 
-    GpuWindowSite::new(
+    WindowSite::new(
         client.clone(),
         pass,
         input,
@@ -103,7 +103,7 @@ fn make_gpu_window_site(
     .expect("valid radii")
 }
 
-fn make_gpu_accumulate_site(client: &GpuClient, width: u32, height: u32, channels: u32) -> GpuAccumulateSite {
+fn make_gpu_accumulate_site(client: &GpuClient, width: u32, height: u32, channels: u32) -> AccumulateSite {
     let geometry = NlmGeometry {
         width,
         height,
@@ -116,7 +116,7 @@ fn make_gpu_accumulate_site(client: &GpuClient, width: u32, height: u32, channel
     let weights = client.upload_read_only(&weights_data).expect("upload weights");
     let outputs = AccumBuffers::alloc(client, geometry).expect("alloc accum");
 
-    GpuAccumulateSite {
+    AccumulateSite {
         client: client.clone(),
         input,
         weights,
@@ -202,7 +202,7 @@ fn fit_uses_the_rust_gpu_shared_limit() {
     let limits = small_device_limits();
     let legality = Legality::default();
 
-    let fitted = gpu_legal_candidates(&site, &limits, &legality).expect("baseline fits");
+    let fitted = legal_candidates(&site, &limits, &legality).expect("baseline fits");
 
     assert!(fitted.contains(&WindowCandidate::Block32x8));
     assert!(!fitted.contains(&WindowCandidate::Separable32x16));
@@ -216,7 +216,7 @@ fn baseline_that_does_not_fit_is_a_fit_error() {
     limits.max_shared_bytes = 4096;
     let legality = Legality::default();
 
-    let result = gpu_legal_candidates(&site, &limits, &legality);
+    let result = legal_candidates(&site, &limits, &legality);
 
     assert!(result.is_err());
 }
@@ -246,11 +246,11 @@ fn tune_gpu_window_site_ranks_legal_candidates() {
     let site = make_gpu_window_site(&client, 641, 359, 2, 4, 2, true);
     let device_limits = DeviceLimits::from_gpu_client(&client);
     let legality = Legality::default();
-    let expected = gpu_legal_candidates(&site, &device_limits, &legality).expect("legal candidates");
+    let expected = legal_candidates(&site, &device_limits, &legality).expect("legal candidates");
 
     let priority = priority_for(DeviceClass::Unknown, "vulkan");
     let limits = DecideLimits::exhaustive();
-    let ranking = tune_gpu_site(&site, priority, SearchMode::Exhaustive, &limits).expect("tune site");
+    let ranking = tune_site(&site, priority, SearchMode::Exhaustive, &limits).expect("tune site");
 
     let ranked_names: BTreeSet<&str> = ranking
         .candidates
