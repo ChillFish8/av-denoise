@@ -2379,7 +2379,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfc7219adb24e3ab7,
+    source_hash: 0x4c800c95c36f6857,
 };
 
 #[cfg(test)]
@@ -2456,7 +2456,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x632393d0b43a5ffb,
+    source_hash: 0x7803966aeb1e3b5b,
 };
 
 pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
@@ -2481,7 +2481,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x40f08e98d2a7b5d1,
+    source_hash: 0x9fc5a0c38effd9ef,
 };
 
 #[cfg(test)]
@@ -2834,7 +2834,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xc90506f903623ad9,
+    source_hash: 0xbabec40e22908662,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
@@ -2935,7 +2935,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x5fa4199a15b89875,
+    source_hash: 0xdfd104647fcca144,
 };
 
 pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
@@ -3410,7 +3410,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV420: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4306c83156b9ed7d,
+    source_hash: 0xb04680e9f1b2b07d,
 };
 
 pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV422: KernelEntry = KernelEntry {
@@ -3435,7 +3435,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV422: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xcda3033b8ab5af45,
+    source_hash: 0x1ed3f9debee6ed85,
 };
 
 pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV444: KernelEntry = KernelEntry {
@@ -3460,7 +3460,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV444: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x20a4d6518c62c6f4,
+    source_hash: 0xa8a41eb71f240ef4,
 };
 
 pub(crate) const MC_MAP_LUMA_FIELDS_YUV420: KernelEntry = KernelEntry {
@@ -3538,6 +3538,81 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV444: KernelEntry = KernelEntry {
     source_hash: 0xd64b392ea15b1829,
 };
 
+pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV420: KernelEntry = KernelEntry {
+    name: "mc_map_luma_subpixel_yuv420",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_subpixel_yuv420",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv420.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv420",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv420.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xaeffc90b9c7c8d22,
+};
+
+pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV422: KernelEntry = KernelEntry {
+    name: "mc_map_luma_subpixel_yuv422",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_subpixel_yuv422",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv422.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv422",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv422.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xee018f61c0f1877c,
+};
+
+pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV444: KernelEntry = KernelEntry {
+    name: "mc_map_luma_subpixel_yuv444",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::chroma_map::mc_map_luma_subpixel_yuv444",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv444.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv444",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv444.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 0,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x8e8f0c450be73732,
+};
+
 pub(crate) const MC_MODEL_IDENTITY: KernelEntry = KernelEntry {
     name: "mc_model_identity",
     #[cfg(feature = "vulkan")]
@@ -3586,6 +3661,56 @@ pub(crate) const MC_WARP: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0xed1daf97287c6ea0,
+};
+
+pub(crate) const NL4D_STABILISE_BLEND: KernelEntry = KernelEntry {
+    name: "nl4d_stabilise_blend",
+    #[cfg(feature = "vulkan")]
+    entry: "nl4d::stabilise::nl4d_stabilise_blend",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nl4d_stabilise_blend.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "nl4d_stabilise_nl4d_stabilise_blend",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nl4d_stabilise_blend.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000010,
+    push_bytes: 4,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x88bd20dbeee3c60a,
+};
+
+pub(crate) const NL4D_STABILISE_WEIGHTS: KernelEntry = KernelEntry {
+    name: "nl4d_stabilise_weights",
+    #[cfg(feature = "vulkan")]
+    entry: "nl4d::stabilise::nl4d_stabilise_weights",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nl4d_stabilise_weights.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "nl4d_stabilise_nl4d_stabilise_weights",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nl4d_stabilise_weights.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000010,
+    push_bytes: 16,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x46d6f29e5f68b03e,
 };
 
 pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {
@@ -10588,6 +10713,31 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     source_hash: 0x62a88c212ab66320,
 };
 
+pub(crate) const PASS_GATHER_SUBPIXEL: KernelEntry = KernelEntry {
+    name: "pass_gather_subpixel",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::gather::pass_gather_subpixel",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_gather_subpixel.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_gather_pass_gather_subpixel",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_gather_subpixel.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1],
+    bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
+    push_bytes: 0,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xf270b5b2197a347a,
+};
+
 pub(crate) const PASS_GUIDE_COLS_ALL: KernelEntry = KernelEntry {
     name: "pass_guide_cols_all",
     #[cfg(feature = "vulkan")]
@@ -11703,8 +11853,13 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &MC_MAP_LUMA_FIELDS_YUV420,
     &MC_MAP_LUMA_FIELDS_YUV422,
     &MC_MAP_LUMA_FIELDS_YUV444,
+    &MC_MAP_LUMA_SUBPIXEL_YUV420,
+    &MC_MAP_LUMA_SUBPIXEL_YUV422,
+    &MC_MAP_LUMA_SUBPIXEL_YUV444,
     &MC_MODEL_IDENTITY,
     &MC_WARP,
+    &NL4D_STABILISE_BLEND,
+    &NL4D_STABILISE_WEIGHTS,
     &NLM_ACCUMULATE_C1_32X16,
     &NLM_ACCUMULATE_C1_32X8,
     &NLM_ACCUMULATE_C2_32X16,
@@ -11985,6 +12140,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_EXTRAPOLATE_SEEDS,
     &PASS_FRAME_PLANE,
     &PASS_GATHER_LAGS,
+    &PASS_GATHER_SUBPIXEL,
     &PASS_GUIDE_COLS_ALL,
     &PASS_GUIDE_COLS_R3,
     &PASS_GUIDE_COLS_R5,
