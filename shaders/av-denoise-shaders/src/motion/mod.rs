@@ -1,12 +1,20 @@
 pub mod block_match;
+#[cfg(feature = "core-motion")]
 pub mod block_match_coarse;
+#[cfg(feature = "core-motion")]
 pub mod block_match_fine;
 mod candidates;
+#[cfg(feature = "core-motion")]
 pub mod chroma_map;
+#[cfg(feature = "core-motion")]
 pub mod compensate;
+#[cfg(feature = "core-motion")]
 pub mod global;
+#[cfg(feature = "core-motion")]
 mod helpers;
+#[cfg(feature = "core-motion")]
 pub mod pass;
+#[cfg(feature = "core-motion")]
 pub mod pyramid;
 
 /// The `f32` words of one pair model in the model ring, `a, b, tx, ty, valid`.

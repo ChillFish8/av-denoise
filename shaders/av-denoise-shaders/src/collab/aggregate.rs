@@ -198,7 +198,7 @@ pub struct ZeroAccumParams {
 /// The `accum` region is `pixels * channels` words and the `wsum` region is `pixels` words.
 /// When `wsum_only` is non-zero, only `wsum` is cleared. Threads stride by `total_threads`, so a
 /// grid capped at the workgroup limit still covers it.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 #[spirv(compute(threads(256)))]
 pub fn collab_zero_accum(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -267,7 +267,7 @@ pub struct NormaliseParams {
 /// out-of-bounds thread returns, then gathers each pixel's 8x8 window weight using register-cached
 /// `kaiser` taps. `wsum` is left untouched. A zero weight returns the accumulator untouched rather
 /// than a NaN. `output` is one frame, `channels` words per pixel.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 #[spirv(compute(threads(32, 8)))]
 #[expect(
     clippy::too_many_arguments,
@@ -384,7 +384,7 @@ pub struct ScatterProbeParams {
 /// `patches` holds [SCATTER_PROBE_PATCH_WORDS] words per patch. `values` holds each patch's 64
 /// pixels per channel, channel by channel. Only the first channel's row 0 writes the weight, as the
 /// filter does.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 #[spirv(compute(threads(64)))]
 #[expect(
     clippy::too_many_arguments,

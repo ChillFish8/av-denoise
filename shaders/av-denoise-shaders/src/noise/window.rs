@@ -827,7 +827,7 @@ fn write_offset_tables(
 ///
 /// A `scene_sigma` of 0 or more is the luma sigma of the scene reading, which replaces channel 0's
 /// chains in the derived values. A negative one leaves them.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,

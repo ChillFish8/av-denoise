@@ -8,28 +8,36 @@ mod helpers;
 mod shared;
 mod sized;
 
-#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
+#[cfg(any(
+    feature = "core-collab",
+    feature = "collab-fused-f32",
+    feature = "collab-fused-f16"
+))]
 pub mod collab;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-misc")]
 pub mod engine;
-#[cfg(feature = "core")]
+#[cfg(any(feature = "core-motion", feature = "core-misc"))]
 pub mod motion;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-misc")]
 pub mod nl4d;
 #[cfg(any(
-    feature = "core",
+    feature = "core-nlmeans",
     feature = "nlmeans-window-single",
     feature = "nlmeans-window-pair"
 ))]
 pub mod nlmeans;
 #[cfg(any(
-    feature = "core",
+    feature = "core-noise",
+    feature = "core-motion",
+    feature = "core-nlmeans",
+    feature = "core-collab",
+    feature = "core-misc",
     feature = "nlmeans-window-pair",
     feature = "collab-fused-f32",
     feature = "collab-fused-f16"
 ))]
 pub mod noise;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-misc")]
 pub mod tests;
 
 /// The subgroup size each listed entry point requires, by entry name.

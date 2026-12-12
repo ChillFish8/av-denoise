@@ -149,7 +149,7 @@ fn merge_batches_sorts_entries_deterministically() {
             vec![("nlmeans::window::pair::b".to_string(), 2u32)],
         ),
         (
-            "core",
+            "core-noise",
             vec![
                 ("noise::stats::z".to_string(), 3u32),
                 ("collab::aggregate::a".to_string(), 1u32),
@@ -172,7 +172,7 @@ fn merge_batches_sorts_entries_deterministically() {
 #[test]
 fn merge_batches_rejects_duplicate_entry_across_slices() {
     let result = merge_batches([
-        ("core", vec![("engine::io::copy_words".to_string(), 1u32)]),
+        ("core-misc", vec![("engine::io::copy_words".to_string(), 1u32)]),
         (
             "nlmeans-window-single",
             vec![("engine::io::copy_words".to_string(), 2u32)],
@@ -181,7 +181,7 @@ fn merge_batches_rejects_duplicate_entry_across_slices() {
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains("engine::io::copy_words"), "{error}");
-    assert!(error.contains("core"), "{error}");
+    assert!(error.contains("core-misc"), "{error}");
     assert!(error.contains("nlmeans-window-single"), "{error}");
 }
 

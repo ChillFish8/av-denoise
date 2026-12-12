@@ -279,7 +279,7 @@ fn read_cell(window: &[f32], levels: &[f32], cell: u32) -> CellReading {
 ///
 /// `knot_step_bits` holds the codes between two knots and `ridge_bits` the ridge on the scaled
 /// normal equations, both as `f32` bits so the divides they feed stay divides.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -553,7 +553,7 @@ fn read_fit_record(fit_cells: &[f32], cell: u32) -> FitRecord {
 ///
 /// `knot_step_bits` and `chroma_step_bits` hold the codes between two knots and the chroma codes of
 /// one kernel unit as `f32` bits, so their divides stay divides.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -712,7 +712,7 @@ fn read_move_inputs(levels: &[f32], fit_cells: &[f32], bases: &[f32], plane: u32
 /// neighbours one step along brightness, saturation and hue, or 0 with none. A neutral cell's
 /// saturation neighbour is the mean of the populated cells of the first saturation level. Each
 /// centre's value is the base there plus its move.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -847,7 +847,7 @@ pub fn noise_colour_fit_table(
 /// Thread `i` takes cell `i` of the `cells` cells of every plane. A cell with no blocks keeps every
 /// block. `tau_bits` and `span_bits_*` hold the table lookup's divisors as `f32` bits, so their
 /// divides stay divides.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -923,7 +923,7 @@ fn histogram_share(
 ///
 /// `gain_min_bits` and `gain_max_bits` hold the gain bounds as `f32` bits, so the driver takes
 /// their logarithms.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,

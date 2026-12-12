@@ -1,24 +1,41 @@
-#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
+#[cfg(any(
+    feature = "core-noise",
+    feature = "core-collab",
+    feature = "core-misc",
+    feature = "collab-fused-f32",
+    feature = "collab-fused-f16"
+))]
 pub mod colour;
-#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
+#[cfg(any(
+    feature = "core-noise",
+    feature = "core-collab",
+    feature = "core-misc",
+    feature = "collab-fused-f32",
+    feature = "collab-fused-f16"
+))]
 pub mod colour_fit;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod grain_autocov;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod history;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod ring;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod sample;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod scene;
-#[cfg(feature = "core")]
+#[cfg(any(feature = "core-noise", feature = "core-motion"))]
 pub mod select;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod spectrum;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 pub mod stats;
-#[cfg(any(feature = "core", feature = "collab-fused-f32", feature = "collab-fused-f16"))]
+#[cfg(any(
+    feature = "core-noise",
+    feature = "core-collab",
+    feature = "collab-fused-f32",
+    feature = "collab-fused-f16"
+))]
 pub mod window;
 
 /// The pair stats word that is non-zero for a frame pair across a scene cut.

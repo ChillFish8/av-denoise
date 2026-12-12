@@ -81,7 +81,11 @@ pub struct CompiledEntry {
 /// compiler process, which spikes host RAM. Each slice must emit a disjoint, non-empty set of
 /// entry points.
 pub const SHADER_SLICES: &[&str] = &[
-    "core",
+    "core-motion",
+    "core-noise",
+    "core-nlmeans",
+    "core-collab",
+    "core-misc",
     "nlmeans-window-single",
     "nlmeans-window-pair",
     "collab-fused-f32",

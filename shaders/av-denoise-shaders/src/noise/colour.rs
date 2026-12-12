@@ -4,7 +4,7 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 use super::sample::{STATIC_GATE, record_len, residual_sigma};
 use super::{COLOUR_MEAN_FIELDS, NOISE_BLOCK};
 use crate::helpers::{
@@ -31,7 +31,7 @@ use crate::helpers::{
 const COLOUR_MEAN_THREADS: u32 = 64;
 
 /// Maximum subgroups in one block-mean workgroup, sized for 16-wide subgroups.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 const MAX_MEAN_SUBGROUPS: u32 = COLOUR_MEAN_THREADS / 16;
 
 /// The columns of a block-mean workgroup's thread grid, one block row wide.
@@ -337,7 +337,7 @@ fn rectangle_sum(plane: &[u32], rectangle: Rectangle, format: PlaneFormat, threa
 }
 
 /// Sums `planes` subgroup partials from `sums`.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[inline(always)]
 fn sum_mean_subgroups(sums: &[f32; MAX_MEAN_SUBGROUPS as usize], planes: u32) -> f32 {
     let mut total = 0.0_f32;
@@ -372,7 +372,7 @@ pub struct ColourMeansParams {
 /// the 8-bit scale, codes times `eight_bit_scale`, with chroma centred on 0. Float chroma is
 /// already centred, so `chroma_bias` lifts it back to the code scale first. The sums reduce in a
 /// fixed order, so the means are the same on every run.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(64)))]
 #[expect(
     clippy::too_many_arguments,
@@ -553,7 +553,7 @@ pub struct ColourAccumulateParams {
 /// channel `c`'s plane record past every channel's cells.
 ///
 /// `sqrt_2` and `tau` come from the host as `f32` bits, so their divides stay divides.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
@@ -653,7 +653,7 @@ pub struct ColourClearParams {
 }
 
 /// Zeroes the `words` words of one frame's cell sums, which start at word `slot_base` of `cells`.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_clear(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -686,7 +686,7 @@ pub struct ColourWindowParams {
 /// `i` takes word `i`. Fixed-point words decode back to their own units, so the window holds counts,
 /// log grain and colour on the 8-bit scale. Frames add from the oldest to the newest, so the same
 /// frames give the same sums whatever the stream read before them.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_window(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -741,7 +741,7 @@ pub fn noise_colour_window(
 /// mean log grain of the kept blocks, taken from the exact sum less the dropped blocks. Otherwise it
 /// is the median of the kept blocks' log grain, interpolated within its bin. Each cell writes its
 /// kept count, then its level, which is 0 when it keeps nothing.
-#[cfg(feature = "core")]
+#[cfg(feature = "core-noise")]
 #[spirv(compute(threads(256)))]
 pub fn noise_colour_levels(
     #[spirv(global_invocation_id)] global_id: UVec3,

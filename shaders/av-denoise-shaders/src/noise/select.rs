@@ -612,6 +612,7 @@ macro_rules! histogram_entries {
     };
 }
 
+#[cfg(feature = "core-noise")]
 histogram_entries!(
     (t1_q1, 1, 1),
     (t2_q4, 2, 4),

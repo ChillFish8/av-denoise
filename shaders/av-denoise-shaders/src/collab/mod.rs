@@ -13,14 +13,14 @@ pub mod group;
 pub mod motion_members;
 pub mod plane_ops;
 pub mod pooled;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 pub mod probe;
 pub mod search;
 pub mod sliding;
 pub mod sliding_box;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 pub mod split_filter;
-#[cfg(feature = "core")]
+#[cfg(feature = "core-collab")]
 pub mod split_search;
 pub mod strip_shared;
 pub mod tile;

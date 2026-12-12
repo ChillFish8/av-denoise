@@ -333,6 +333,7 @@ macro_rules! fine_entries {
 
 pub(crate) use fine_entries;
 
+#[cfg(feature = "core-motion")]
 fine_entries!((refine, 8, 1, false, false));
 
 /// Finds each block's motion on one pyramid level and seeds the fine grid with it.
