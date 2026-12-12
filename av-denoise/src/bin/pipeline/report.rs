@@ -178,7 +178,7 @@ pub fn format_report(summary: &RunSummary) -> String {
     push_line(&mut report, &legend);
 
     if let Some(accelerator) = accelerator {
-        let queue = if summary.per_worker_queues {
+        let queue = if summary.per_worker_queues && accelerator.shares_device_queue() {
             format!(
                 "On {accelerator} each worker submits to its own queue on the shared device (one queue \
                  when the GPU has no more), so GPU busy is the mean over the workers' queues."

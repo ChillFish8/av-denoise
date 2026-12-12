@@ -32,8 +32,10 @@ pub struct CommonArgs {
     ///
     /// Each worker uses its own GPU memory for the frame ring
     /// buffer, so higher values trade GPU memory for throughput.
-    /// On Vulkan with two or more workers, each worker also opens
-    /// its own device on the selected GPU (see `--shared-device`).
+    /// On Vulkan with two or more workers, workers share one device
+    /// with per-worker compute queues when the GPU exposes at least
+    /// two, and otherwise open separate devices unless
+    /// `--shared-device` is set.
     ///
     /// `1` is valid and useful for debugging. Defaults to 2 when unset.
     #[arg(short = 'W', long)]
@@ -87,11 +89,13 @@ pub struct CommonArgs {
     #[arg(long)]
     pub timing_report: bool,
 
-    /// Runs every worker on one shared GPU device instead of one each.
+    /// Forces every worker onto one shared GPU device.
     ///
-    /// Only matters on Vulkan with two or more workers, where separate
-    /// devices stop the workers waiting on each other's queued work.
-    /// Sharing saves about 30 MiB of GPU memory per extra worker.
+    /// On Vulkan GPUs with two or more compute queues, workers already
+    /// share one device with per-worker queues by default (unless
+    /// `--deterministic` is set). On single-queue GPUs, this flag
+    /// prevents extra workers from opening separate devices, saving
+    /// about 30 MiB of GPU memory per extra worker.
     #[arg(long)]
     pub shared_device: bool,
 

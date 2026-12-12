@@ -326,6 +326,27 @@ impl PlanarDenoiser {
         Self::create_placed(options, layout, &placement)
     }
 
+    /// [Self::create_on_lane], falling back to a dedicated device for workers after worker 0
+    /// when the GPU exposes only one compute queue and `deterministic` is unset.
+    ///
+    /// On GPUs with two or more compute queues, every worker shares one device with its own
+    /// queue lane. With `deterministic` set or `workers <= 1`, every worker stays on the single
+    /// shared queue.
+    pub fn create_on_lane_or_own(
+        options: &PlaneOptions,
+        layout: FrameLayout,
+        worker: usize,
+        workers: usize,
+    ) -> Result<Self, anyhow::Error> {
+        let placement = if options.deterministic || workers <= 1 {
+            DevicePlacement::shared_lane(worker, 1)
+        } else {
+            DevicePlacement::shared_lane_or_own(worker, workers)
+        };
+        let placement = Arc::new(placement);
+        Self::create_placed(options, layout, &placement)
+    }
+
     /// [Self::create] on the client `placement` gives.
     fn create_placed(
         options: &PlaneOptions,

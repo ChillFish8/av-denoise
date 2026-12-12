@@ -132,6 +132,22 @@ fn workers_on_a_shared_queue_share_one_busy_figure() {
     assert!(report.contains("25.0%"), "chroma busy over one queue: {report}");
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+fn workers_with_per_worker_queues_report_the_mean_busy_share() {
+    let mut measured = two_workers_on(Some(Accelerator::Vulkan));
+    measured.per_worker_queues = true;
+    let report = format_report(&measured);
+
+    assert!(report.starts_with("Timing report, 2 workers, "), "{report}");
+    assert!(report.contains("50.0%"), "luma busy per queue: {report}");
+    assert!(report.contains("12.5%"), "chroma busy per queue: {report}");
+    assert!(
+        report.contains("each worker submits to its own queue on the shared device"),
+        "{report}"
+    );
+}
+
 #[cfg(feature = "metal")]
 #[test]
 fn workers_on_separate_streams_report_the_mean_busy_share() {
@@ -199,7 +215,39 @@ fn the_timing_report_leaves_the_output_unchanged() {
     let clip = multi_scene_clip(30);
     let plain_clip = clip.clone();
     let (plain, _) = run_clip(plain_clip, 2, false);
-    let (reported, _) = run_clip(clip, 2, true);
+    let (reported, summary) = run_clip(clip, 2, true);
 
     assert_eq!(reported, plain);
+    assert!(summary.per_worker_queues);
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn deterministic_and_single_worker_runs_stay_on_one_queue() {
+    let clip = multi_scene_clip(10);
+    let (_, single_summary) = run_clip(clip.clone(), 1, false);
+    assert!(!single_summary.per_worker_queues);
+
+    let output = SharedBuffer::default();
+    let writer = output.clone();
+    let options = av_denoise::PlaneOptions {
+        deterministic: true,
+        ..temporal_opts()
+    };
+    let opener = move || {
+        let cursor = Cursor::new(clip);
+        let reader: Box<dyn Read> = Box::new(cursor);
+        open_y4m(reader)
+    };
+    let settings = RunSettings {
+        workers: 2,
+        frame_budget_bytes: 1 << 30,
+        visible: false,
+        avds: None,
+        timing_report: false,
+        shared_device: false,
+    };
+
+    let det_summary = run_with(&options, opener, settings, writer).expect("the run succeeds");
+    assert!(!det_summary.per_worker_queues);
 }

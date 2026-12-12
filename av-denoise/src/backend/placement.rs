@@ -15,9 +15,21 @@ type SharedKey = (GpuApi, Device, u32);
 static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, GpuClient>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// How a placement opens or shares its [GpuClient].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementMode {
+    /// Always use the process-wide shared client, binding `worker` to one of `queues` lanes.
+    Shared,
+    /// Prefer a shared client with per-worker lanes; if the device exposes only one compute queue
+    /// and `worker > 0`, open a dedicated client so extra workers do not serialize on one queue.
+    SharedOrOwn,
+    /// Always open a dedicated GPU client for this placement.
+    Own,
+}
+
 /// Whether a denoiser's engines share the process's client or open a device of their own.
 pub(crate) struct DevicePlacement {
-    own: bool,
+    mode: PlacementMode,
     /// The worker whose queue lane a shared client binds, and how many lanes the run opens.
     lane: (usize, u32),
     opened: OnceLock<GpuClient>,
@@ -29,7 +41,7 @@ impl std::fmt::Debug for DevicePlacement {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("DevicePlacement")
-            .field("own", &self.own)
+            .field("mode", &self.mode)
             .field("opened", &self.opened.get().is_some())
             .finish()
     }
@@ -38,24 +50,31 @@ impl std::fmt::Debug for DevicePlacement {
 impl DevicePlacement {
     /// Every engine shares the process-wide client for the selected `(accelerator, device)`.
     pub(crate) fn shared() -> Self {
-        Self::new(false, (0, 1))
+        Self::new(PlacementMode::Shared, (0, 1))
     }
 
     /// Like [Self::shared], but worker `worker` of `workers` gets its own queue lane on the
     /// shared device. One worker, or a device with one queue, is the same as [Self::shared].
     pub(crate) fn shared_lane(worker: usize, workers: usize) -> Self {
         let queues = workers.clamp(1, u32::MAX as usize) as u32;
-        Self::new(false, (worker, queues))
+        Self::new(PlacementMode::Shared, (worker, queues))
+    }
+
+    /// Like [Self::shared_lane], but when the device exposes only one compute queue, workers
+    /// after worker 0 open a dedicated device so they do not serialize on a single queue.
+    pub(crate) fn shared_lane_or_own(worker: usize, workers: usize) -> Self {
+        let queues = workers.clamp(1, u32::MAX as usize) as u32;
+        Self::new(PlacementMode::SharedOrOwn, (worker, queues))
     }
 
     /// Opens one dedicated GPU client for this placement and reuses it across its engines.
     pub(crate) fn own() -> Self {
-        Self::new(true, (0, 1))
+        Self::new(PlacementMode::Own, (0, 1))
     }
 
-    fn new(own: bool, lane: (usize, u32)) -> Self {
+    fn new(mode: PlacementMode, lane: (usize, u32)) -> Self {
         Self {
-            own,
+            mode,
             lane,
             opened: OnceLock::new(),
             #[cfg(test)]
@@ -67,12 +86,26 @@ impl DevicePlacement {
     pub(crate) fn open(&self, accelerator: Accelerator, device: Device) -> Result<GpuClient, GpuError> {
         let api = accelerator.gpu_api();
 
-        if !self.own {
-            let (worker, queues) = self.lane;
-            let client = open_shared(api, device, queues)?;
-            return Ok(client.for_worker(worker));
-        }
+        match self.mode {
+            PlacementMode::Shared => {
+                let (worker, queues) = self.lane;
+                let client = open_shared(api, device, queues)?;
+                Ok(client.for_worker(worker))
+            },
+            PlacementMode::SharedOrOwn => {
+                let (worker, queues) = self.lane;
+                let client = open_shared(api, device, queues)?;
+                if client.queue_count() >= 2 || worker == 0 {
+                    return Ok(client.for_worker(worker));
+                }
 
+                self.open_own(api, device)
+            },
+            PlacementMode::Own => self.open_own(api, device),
+        }
+    }
+
+    fn open_own(&self, api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
         if let Some(existing) = self.opened.get() {
             #[cfg(test)]
             self.handed_out.fetch_add(1, Ordering::Relaxed);

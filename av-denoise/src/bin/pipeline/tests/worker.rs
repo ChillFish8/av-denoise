@@ -10,9 +10,9 @@ use av_denoise::PlanarDenoiser;
 use super::{temporal_opts, tiny_layout, tiny_planes};
 #[cfg(feature = "vulkan")]
 use crate::pipeline::coordinator::OutputMsg;
-use crate::pipeline::worker::WorkerSettings;
 #[cfg(feature = "vulkan")]
 use crate::pipeline::worker::flush_worker;
+use crate::pipeline::worker::{WorkerPlacement, WorkerSettings};
 
 #[cfg(feature = "vulkan")]
 #[test]
@@ -41,16 +41,16 @@ fn flush_worker_errors_when_coordinator_has_disconnected() {
 }
 
 #[test]
-fn only_several_workers_without_shared_device_open_own_devices() {
+fn several_workers_default_to_shared_queues_with_own_device_fallback() {
     let several = WorkerSettings::for_run(2, false, false);
     let several_shared = WorkerSettings::for_run(2, false, true);
     let one = WorkerSettings::for_run(1, false, false);
     let timed = WorkerSettings::for_run(3, true, false);
 
-    assert!(several.own_device);
-    assert!(!several_shared.own_device);
-    assert!(!one.own_device);
-    assert!(timed.own_device);
+    assert_eq!(several.placement, WorkerPlacement::SharedQueuesOrOwnDevice);
+    assert_eq!(several_shared.placement, WorkerPlacement::SharedDevice);
+    assert_eq!(one.placement, WorkerPlacement::SharedDevice);
+    assert_eq!(timed.placement, WorkerPlacement::SharedQueuesOrOwnDevice);
     assert!(timed.device_timing);
     assert!(!several.device_timing);
 }
