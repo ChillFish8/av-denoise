@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::gpu::timing::checked_elapsed;
+use crate::gpu::checked_elapsed;
 
 #[test]
 fn checked_elapsed_scales_ticks_by_the_period() {

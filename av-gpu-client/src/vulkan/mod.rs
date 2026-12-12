@@ -14,34 +14,27 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 
-#[cfg(test)]
-pub(crate) use self::device::SubgroupControl;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::device::SubgroupControl;
 use self::device::VulkanDevice;
-#[cfg(test)]
-pub(crate) use self::memory::HeapBudget;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::memory::HeapBudget;
 use self::memory::{BufferMemory, query_budgets};
-pub(crate) use self::memory::{FitCheck, Intent};
+pub use self::memory::{FitCheck, Intent};
 use self::pipeline::{Pipelines, record_dispatch, record_dispatch_indirect};
-#[cfg(test)]
-pub(crate) use self::pipeline_cache::{
-    CacheIdentity,
-    ENVELOPE_BYTES,
-    cache_file,
-    is_stale_sibling,
-    seal,
-    unseal,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use self::pipeline_cache::{CacheIdentity, ENVELOPE_BYTES, cache_file, is_stale_sibling, seal, unseal};
 use self::queue::{QueueRole, QueueSet, Recorder, record_update_buffer};
-#[cfg(test)]
-pub(crate) use self::timestamps::elapsed_between;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::timestamps::elapsed_between;
 use self::timestamps::{AsyncTimestamps, Timestamps};
 pub(crate) use self::timestamps::{VulkanAsyncSpan, VulkanPendingSpan};
-#[cfg(test)]
-pub(crate) use self::transfer::RING_SLOTS;
+#[cfg(any(test, feature = "test-support"))]
+pub use self::transfer::RING_SLOTS;
 use self::transfer::{ReadbackPool, Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
-use crate::gpu::client::MAX_BINDINGS;
-use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{
+use crate::client::MAX_BINDINGS;
+use crate::shaders::KernelEntry;
+use crate::{
     BoundRange,
     CopyRegion,
     Device,
@@ -52,7 +45,7 @@ use crate::gpu::{
     Placement,
 };
 
-/// The Vulkan side of a [GpuClient](crate::gpu::GpuClient), bound to one queue lane.
+/// The Vulkan side of a [GpuClient](crate::GpuClient), bound to one queue lane.
 pub(crate) struct VulkanBackend {
     core: Arc<Core>,
 }
@@ -76,7 +69,7 @@ impl VulkanBuffer {
     }
 
     /// Whether the host can map the buffer's memory.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_host_visible(&self) -> bool {
         self.memory.as_ref().is_some_and(BufferMemory::is_host_visible)
     }
@@ -584,7 +577,7 @@ impl VulkanBackend {
     }
 
     /// Pipelines built since the client opened.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         self.core.pipelines.builds()
     }
@@ -695,7 +688,7 @@ impl VulkanBackend {
     }
 
     /// Bytes the transfer rings and one-off read slots hold.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn transfer_bytes(&self) -> u64 {
         let memory = lock(&self.core.memory);
         let heap = memory.fit.transfer_heap();
@@ -703,7 +696,7 @@ impl VulkanBackend {
     }
 
     /// Pipeline barriers emitted across all recorders so far.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn barriers_emitted(&self) -> u64 {
         let state = lock(&self.core.state);
         state.recorders.iter().map(Recorder::barriers_emitted).sum()

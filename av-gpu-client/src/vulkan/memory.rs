@@ -2,12 +2,15 @@ use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 use gpu_allocator::{AllocationError, MemoryLocation};
 
-use crate::gpu::{GpuError, Placement};
+use crate::{GpuError, Placement};
 
 /// How the host uses a new buffer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by memory placement tests"))]
-pub(crate) enum Intent {
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(dead_code, reason = "used by memory placement tests")
+)]
+pub enum Intent {
     HostWrite,
     HostRead,
     Device,
@@ -15,13 +18,13 @@ pub(crate) enum Intent {
 
 /// One heap's budget as `VK_EXT_memory_budget` reports it.
 #[derive(Debug, Copy, Clone)]
-pub(crate) struct HeapBudget {
+pub struct HeapBudget {
     pub budget: u64,
     pub usage: u64,
 }
 
 /// Decides where a buffer goes, checking that host-mapped device memory fits its heap.
-pub(crate) struct FitCheck {
+pub struct FitCheck {
     heap_sizes: Vec<u64>,
     /// The heap of the first host-visible device-local type, the one host-mapped uploads use.
     host_mapped_heap: Option<usize>,
@@ -37,7 +40,7 @@ pub(crate) struct FitCheck {
 }
 
 impl FitCheck {
-    pub(crate) fn new(memory: &vk::PhysicalDeviceMemoryProperties, budget_override: Option<u64>) -> FitCheck {
+    pub fn new(memory: &vk::PhysicalDeviceMemoryProperties, budget_override: Option<u64>) -> FitCheck {
         let heap_sizes: Vec<u64> = memory
             .memory_heaps_as_slice()
             .iter()
@@ -67,7 +70,7 @@ impl FitCheck {
         }
     }
 
-    pub(crate) fn set_budgets(&mut self, budgets: Vec<HeapBudget>) {
+    pub fn set_budgets(&mut self, budgets: Vec<HeapBudget>) {
         self.budgets = Some(budgets);
     }
 
@@ -75,7 +78,7 @@ impl FitCheck {
     ///
     /// A host write goes to host-visible device-local memory only when its heap has `bytes` left,
     /// otherwise it is staged into plain device memory.
-    pub(crate) fn choose(&self, bytes: u64, intent: Intent) -> Placement {
+    pub fn choose(&self, bytes: u64, intent: Intent) -> Placement {
         match intent {
             Intent::Device => Placement::Device,
             Intent::HostRead => Placement::DeviceWithStaging,
@@ -93,7 +96,7 @@ impl FitCheck {
         }
     }
 
-    pub(crate) fn track(&mut self, placement: Placement, bytes: u64) {
+    pub fn track(&mut self, placement: Placement, bytes: u64) {
         let heap = self.heap_of(placement);
         self.track_heap(heap, bytes);
     }
@@ -111,7 +114,7 @@ impl FitCheck {
     }
 
     /// Bytes this client holds in `heap`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn tracked_in(&self, heap: Option<usize>) -> u64 {
         heap.map_or(0, |heap| self.tracked[heap])
     }
@@ -257,7 +260,7 @@ impl BufferMemory {
         flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_host_visible(&self) -> bool {
         let flags = self.allocation.memory_properties();
         flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE)

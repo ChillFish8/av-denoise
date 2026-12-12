@@ -1,9 +1,8 @@
 use std::fs;
 
 use crate::engine::align::StorageAlign;
-use crate::gpu::client::GpuBuffer;
 use crate::gpu::shader_index::COPY_WORDS;
-use crate::gpu::{Device, GpuApi, GpuClient, GpuError, MirroredBuffer, OpenOptions};
+use crate::gpu::{Device, GpuApi, GpuBuffer, GpuClient, GpuError, MirroredBuffer, OpenOptions};
 use crate::testing::{test_gpu_client, test_gpu_client_with};
 
 #[test]

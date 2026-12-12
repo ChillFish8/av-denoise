@@ -24,7 +24,7 @@ use crate::collab::constants::{
 };
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::ref_count;
-use crate::collab::{MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
+use crate::collab::{CollabClientExt, MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};

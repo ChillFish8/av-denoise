@@ -7,7 +7,7 @@ use wgpu_hal::metal::Api;
 use wgpu_hal::{Adapter as _, ExposedAdapter, Instance as _, InstanceDescriptor};
 use wgpu_types::{DeviceType, Features, InstanceFlags, MemoryHints};
 
-use crate::gpu::{Device, DeviceProperties, EnumeratedDevice, GpuError};
+use crate::{Device, DeviceProperties, EnumeratedDevice, GpuError};
 
 /// The optional features the backend turns on when the device has them.
 const WANTED_FEATURES: [Features; 2] = [Features::SHADER_F16, Features::TIMESTAMP_QUERY];

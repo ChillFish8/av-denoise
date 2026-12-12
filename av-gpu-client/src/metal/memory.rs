@@ -2,7 +2,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 
-use crate::gpu::GpuError;
+use crate::GpuError;
 
 /// The smallest buffer the backend makes, as Metal has no empty buffers.
 const MIN_BUFFER_BYTES: u64 = 4;

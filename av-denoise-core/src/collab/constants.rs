@@ -134,27 +134,6 @@ impl CollabVariant {
     pub fn lanes(self) -> u32 {
         GROUP_LANES * self.groups
     }
-
-    /// Elements of the centre tile, one per channel per pixel.
-    ///
-    /// Centres other than [Centre::Tiled] keep a one-element placeholder, so every variant shares
-    /// one kernel body and one set of helper signatures.
-    pub fn tile_elements(self, spatial_radius: u32, channels: u32) -> u32 {
-        if self.centre != Centre::Tiled {
-            return 1;
-        }
-
-        let width = tile_width(self.groups, spatial_radius);
-        let height = tile_height(spatial_radius);
-        width * height * channels
-    }
-
-    /// Bytes of every shared-memory buffer the kernel allocates, with the tile holding values of
-    /// `search_bytes` bytes.
-    pub fn shared_bytes(self, spatial_radius: u32, channels: u32, search_bytes: usize) -> usize {
-        let tile_elements = self.tile_elements(spatial_radius, channels);
-        tile_elements as usize * search_bytes
-    }
 }
 
 /// The floor the filter passes to `safe_reciprocal` when turning a retained variance sum into a

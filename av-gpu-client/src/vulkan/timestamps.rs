@@ -6,7 +6,7 @@ use ash::vk;
 
 use super::queue::{QueueRole, backend_error};
 use super::{Core, VulkanBackend, lock};
-use crate::gpu::GpuError;
+use crate::GpuError;
 
 /// The queries one profile writes, its start and its end.
 const QUERIES: u32 = 2;
@@ -110,7 +110,7 @@ impl VulkanBackend {
     }
 
     /// Whether a profile's start timestamp is still waiting for a command to write it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn has_pending_start_stamp(&self) -> bool {
         let state = lock(&self.core.state);
         let lane = self.core.queues.lane(QueueRole::Compute);
@@ -177,7 +177,7 @@ impl Drop for VulkanTimer<'_> {
 ///
 /// A counter that wraps once between the two stamps still gives the right answer. Each tick lasts
 /// `period` nanoseconds.
-pub(crate) fn elapsed_between(start: u64, end: u64, valid_bits: u32, period: f32) -> Duration {
+pub fn elapsed_between(start: u64, end: u64, valid_bits: u32, period: f32) -> Duration {
     let mask = if valid_bits >= 64 {
         u64::MAX
     } else {

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use ash::vk;
 
-use crate::gpu::GpuError;
+use crate::GpuError;
 
 /// Commands recorded before the open command buffer is submitted.
 const COMMANDS_PER_SUBMIT: u32 = 256;
@@ -139,7 +139,7 @@ pub(super) struct Recorder {
     /// The compute pipeline currently bound in the open command buffer.
     bound_pipeline: Option<vk::Pipeline>,
     /// Pipeline barriers emitted on this recorder.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     barriers_emitted: u64,
 }
 
@@ -164,7 +164,7 @@ impl Recorder {
             needs_cross_submit_barrier: false,
             has_submitted: false,
             bound_pipeline: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             barriers_emitted: 0,
         })
     }
@@ -178,7 +178,7 @@ impl Recorder {
     }
 
     /// Pipeline barriers emitted on this recorder so far.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn barriers_emitted(&self) -> u64 {
         self.barriers_emitted
     }
@@ -286,7 +286,7 @@ impl Recorder {
                 );
             }
 
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.barriers_emitted += 1;
             }
@@ -315,7 +315,7 @@ impl Recorder {
                 );
             }
 
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.barriers_emitted += 1;
             }
@@ -365,7 +365,7 @@ impl Recorder {
     }
 
     /// Whether a timestamp [Recorder::stamp_next_command] asked for is still waiting for a command.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_start_stamp(&self) -> bool {
         self.start_stamp.is_some()
     }

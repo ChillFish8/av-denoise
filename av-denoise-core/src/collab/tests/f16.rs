@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use half::f16;
 
 use super::search::SearchCase;
+use crate::collab::CollabClientExt;
 use crate::collab::constants::{Centre, CollabVariant, MEMBER_WORDS, unpack_pos_host, unpack_t_host};
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
 use crate::collab::search::CollabSearchLaunch;

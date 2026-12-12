@@ -49,140 +49,137 @@ fn region_end_bytes(frame_offset: u32, pixels: u32, channels: u32) -> u64 {
     end_pixel * u64::from(channels) * WORD_BYTES
 }
 
-impl GpuClient {
-    /// Queues zeros over `pixels` pixels of both accumulators, starting `frame_offset` pixels in.
-    ///
-    /// The `accum` region is `pixels * channels` words and the `wsum` region is `pixels` words. The
-    /// grid is capped at the 65,535 workgroup limit and the kernel strides past it.
-    pub fn run_collab_zero_accum(
-        &self,
-        accumulators: &CollabAccumulators,
-        frame_offset: u32,
-        pixels: u32,
-        channels: u32,
-    ) -> Result<(), GpuError> {
-        let kernel = &COLLAB_ZERO_ACCUM;
-        check_channels(kernel, channels)?;
+/// Queues zeros over `pixels` pixels of both accumulators, starting `frame_offset` pixels in.
+///
+/// The `accum` region is `pixels * channels` words and the `wsum` region is `pixels` words. The
+/// grid is capped at the 65,535 workgroup limit and the kernel strides past it.
+pub(crate) fn run_collab_zero_accum(
+    client: &GpuClient,
+    accumulators: &CollabAccumulators,
+    frame_offset: u32,
+    pixels: u32,
+    channels: u32,
+) -> Result<(), GpuError> {
+    let kernel = &COLLAB_ZERO_ACCUM;
+    check_channels(kernel, channels)?;
 
-        let accum_bytes = region_end_bytes(frame_offset, pixels, channels);
-        let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
-        let accum_range = accumulators.accum.whole();
-        let wsum_range = accumulators.wsum.whole();
-        check_bytes(kernel.name, "accum bytes", accum_bytes, accum_range)?;
-        check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
+    let accum_bytes = region_end_bytes(frame_offset, pixels, channels);
+    let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
+    let accum_range = accumulators.accum.whole();
+    let wsum_range = accumulators.wsum.whole();
+    check_bytes(kernel.name, "accum bytes", accum_bytes, accum_range)?;
+    check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
 
-        if pixels == 0 {
-            return Ok(());
-        }
-
-        let words = pixels * channels;
-        let groups = words.div_ceil(ZERO_THREADS).min(MAX_GRID_1D);
-        let total_threads = groups * ZERO_THREADS;
-        let spec = [pixels, channels, total_threads];
-        let push = [frame_offset, 0_u32];
-        let bindings = [
-            accumulators.accum.range(0, accum_bytes),
-            accumulators.wsum.range(0, wsum_bytes),
-        ];
-        let launch = Launch {
-            kernel,
-            spec: &spec,
-            push: bytemuck::cast_slice(&push),
-            bindings: &bindings,
-            groups: [groups, 1, 1],
-        };
-
-        self.dispatch(&launch)
+    if pixels == 0 {
+        return Ok(());
     }
 
-    /// Queues zeros over `pixels` pixels of `wsum`, leaving `accum` untouched.
-    ///
-    /// Binds `wsum.whole()` and indexes `frame_offset` in the shader so odd frame sizes stay
-    /// aligned.
-    pub fn run_collab_zero_wsum(
-        &self,
-        accumulators: &CollabAccumulators,
-        frame_offset: u32,
-        pixels: u32,
-    ) -> Result<(), GpuError> {
-        let kernel = &COLLAB_ZERO_ACCUM;
-        let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
-        let wsum_range = accumulators.wsum.whole();
-        check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
+    let words = pixels * channels;
+    let groups = words.div_ceil(ZERO_THREADS).min(MAX_GRID_1D);
+    let total_threads = groups * ZERO_THREADS;
+    let spec = [pixels, channels, total_threads];
+    let push = [frame_offset, 0_u32];
+    let bindings = [
+        accumulators.accum.range(0, accum_bytes),
+        accumulators.wsum.range(0, wsum_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [groups, 1, 1],
+    };
 
-        if pixels == 0 {
-            return Ok(());
-        }
+    client.dispatch(&launch)
+}
 
-        let groups = pixels.div_ceil(ZERO_THREADS).min(MAX_GRID_1D);
-        let total_threads = groups * ZERO_THREADS;
-        let spec = [pixels, 1, total_threads];
-        let push = [frame_offset, 1_u32];
-        let bindings = [self.dummy_buffer().whole(), wsum_range];
-        let launch = Launch {
-            kernel,
-            spec: &spec,
-            push: bytemuck::cast_slice(&push),
-            bindings: &bindings,
-            groups: [groups, 1, 1],
-        };
+/// Queues zeros over `pixels` pixels of `wsum`, leaving `accum` untouched.
+///
+/// Binds `wsum.whole()` and indexes `frame_offset` in the shader so odd frame sizes stay
+/// aligned.
+pub(crate) fn run_collab_zero_wsum(
+    client: &GpuClient,
+    accumulators: &CollabAccumulators,
+    frame_offset: u32,
+    pixels: u32,
+) -> Result<(), GpuError> {
+    let kernel = &COLLAB_ZERO_ACCUM;
+    let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
+    let wsum_range = accumulators.wsum.whole();
+    check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
 
-        self.dispatch(&launch)
+    if pixels == 0 {
+        return Ok(());
     }
 
-    /// Queues the weighted mean of one accumulator region into `output`, then zeroes its `accum`.
-    ///
-    /// `frame_offset` is the region's first pixel. `kaiser` holds the 8 window taps the scatter
-    /// used. `output` receives one frame, `channels` words per pixel. The region's `wsum` is left
-    /// as it is, so the caller clears it with [run_collab_zero_wsum](Self::run_collab_zero_wsum)
-    /// afterwards.
-    pub fn run_collab_normalise(
-        &self,
-        accumulators: &CollabAccumulators,
-        kaiser: &GpuBuffer,
-        output: &GpuBuffer,
-        frame_offset: u32,
-        frame: CollabFrame,
-    ) -> Result<(), GpuError> {
-        let kernel = &COLLAB_NORMALISE;
-        check_channels(kernel, frame.channels)?;
+    let groups = pixels.div_ceil(ZERO_THREADS).min(MAX_GRID_1D);
+    let total_threads = groups * ZERO_THREADS;
+    let spec = [pixels, 1, total_threads];
+    let push = [frame_offset, 1_u32];
+    let bindings = [client.dummy_buffer().whole(), wsum_range];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [groups, 1, 1],
+    };
 
-        let pixels = frame.pixels();
-        let accum_bytes = region_end_bytes(frame_offset, pixels, frame.channels);
-        let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
-        let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
-        let output_bytes = region_end_bytes(0, pixels, frame.channels);
-        let accum_range = accumulators.accum.whole();
-        let wsum_range = accumulators.wsum.whole();
-        let kaiser_range = kaiser.whole();
-        let output_range = output.whole();
-        check_bytes(kernel.name, "accum bytes", accum_bytes, accum_range)?;
-        check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
-        check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
-        check_bytes(kernel.name, "output bytes", output_bytes, output_range)?;
+    client.dispatch(&launch)
+}
 
-        if pixels == 0 {
-            return Ok(());
-        }
+/// Queues the weighted mean of one accumulator region into `output`, then zeroes its `accum`.
+///
+/// `frame_offset` is the region's first pixel. `kaiser` holds the 8 window taps the scatter
+/// used. `output` receives one frame, `channels` words per pixel. The region's `wsum` is left
+/// as it is, so the caller clears it with [run_collab_zero_wsum] afterwards.
+pub(crate) fn run_collab_normalise(
+    client: &GpuClient,
+    accumulators: &CollabAccumulators,
+    kaiser: &GpuBuffer,
+    output: &GpuBuffer,
+    frame_offset: u32,
+    frame: CollabFrame,
+) -> Result<(), GpuError> {
+    let kernel = &COLLAB_NORMALISE;
+    check_channels(kernel, frame.channels)?;
 
-        let spec = [frame.width, frame.height, frame.channels];
-        let push = [frame_offset];
-        let bindings = [
-            accumulators.accum.range(0, accum_bytes),
-            accumulators.wsum.range(0, wsum_bytes),
-            kaiser.range(0, kaiser_bytes),
-            output.range(0, output_bytes),
-        ];
-        let groups_x = frame.width.div_ceil(BLOCK_X);
-        let groups_y = frame.height.div_ceil(BLOCK_Y);
-        let launch = Launch {
-            kernel,
-            spec: &spec,
-            push: bytemuck::cast_slice(&push),
-            bindings: &bindings,
-            groups: [groups_x, groups_y, 1],
-        };
+    let pixels = frame.pixels();
+    let accum_bytes = region_end_bytes(frame_offset, pixels, frame.channels);
+    let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
+    let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
+    let output_bytes = region_end_bytes(0, pixels, frame.channels);
+    let accum_range = accumulators.accum.whole();
+    let wsum_range = accumulators.wsum.whole();
+    let kaiser_range = kaiser.whole();
+    let output_range = output.whole();
+    check_bytes(kernel.name, "accum bytes", accum_bytes, accum_range)?;
+    check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
+    check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
+    check_bytes(kernel.name, "output bytes", output_bytes, output_range)?;
 
-        self.dispatch(&launch)
+    if pixels == 0 {
+        return Ok(());
     }
+
+    let spec = [frame.width, frame.height, frame.channels];
+    let push = [frame_offset];
+    let bindings = [
+        accumulators.accum.range(0, accum_bytes),
+        accumulators.wsum.range(0, wsum_bytes),
+        kaiser.range(0, kaiser_bytes),
+        output.range(0, output_bytes),
+    ];
+    let groups_x = frame.width.div_ceil(BLOCK_X);
+    let groups_y = frame.height.div_ceil(BLOCK_Y);
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [groups_x, groups_y, 1],
+    };
+
+    client.dispatch(&launch)
 }

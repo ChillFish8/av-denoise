@@ -20,7 +20,7 @@ use crate::collab::constants::{
 use crate::collab::filter::CollabFilterLaunch;
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
 use crate::collab::search::CollabSearchLaunch;
-use crate::collab::{MAX_K, STEP, grid_frames};
+use crate::collab::{CollabClientExt, MAX_K, STEP, grid_frames};
 use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::noise::{DerivedValues, GRAIN_AUTOCOV_WORDS, NOISE_CHANNELS};

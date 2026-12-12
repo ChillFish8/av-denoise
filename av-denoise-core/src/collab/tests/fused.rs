@@ -19,7 +19,7 @@ use crate::collab::filter::CollabFilterLaunch;
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count};
 use crate::collab::search::CollabSearchLaunch;
-use crate::collab::{PATCH_SIZE, grid_frames};
+use crate::collab::{CollabClientExt, PATCH_SIZE, grid_frames};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuError, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;

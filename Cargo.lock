@@ -271,13 +271,10 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "ash",
+ "av-gpu-client",
  "bytemuck",
  "clap",
- "etcetera",
- "gpu-allocator",
  "half",
- "objc2",
- "objc2-metal",
  "parquet",
  "serde",
  "serde_json",
@@ -286,10 +283,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
- "wgpu-hal",
- "wgpu-types",
  "y4m",
- "zstd",
 ]
 
 [[package]]
@@ -301,6 +295,23 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vapoursynth",
+]
+
+[[package]]
+name = "av-gpu-client"
+version = "0.7.0-alpha1"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "etcetera",
+ "gpu-allocator",
+ "objc2",
+ "objc2-metal",
+ "thiserror",
+ "tracing",
+ "wgpu-hal",
+ "wgpu-types",
+ "zstd",
 ]
 
 [[package]]

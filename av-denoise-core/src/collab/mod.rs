@@ -14,10 +14,119 @@ pub(crate) mod search;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use self::aggregate::{CollabAccumulators, CollabFrame};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use self::constants::{CollabVariant, FilterTranspose};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use self::filter::CollabFilterLaunch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use self::fused::CollabFusedLaunch;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use self::geometry::cell_map_len;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use self::search::CollabSearchLaunch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::sites::SearchVariant;
+
+/// Extension methods for launching collaborative denoising kernels on a [GpuClient].
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub trait CollabClientExt {
+    fn run_collab_zero_accum(
+        &self,
+        accumulators: &CollabAccumulators,
+        frame_offset: u32,
+        pixels: u32,
+        channels: u32,
+    ) -> Result<(), GpuError>;
+
+    fn run_collab_zero_wsum(
+        &self,
+        accumulators: &CollabAccumulators,
+        frame_offset: u32,
+        pixels: u32,
+    ) -> Result<(), GpuError>;
+
+    fn run_collab_normalise(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: &GpuBuffer,
+        frame_offset: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError>;
+
+    fn run_collab_fused(&self, launch: &CollabFusedLaunch, variant: CollabVariant) -> Result<(), GpuError>;
+
+    fn run_collab_search(&self, launch: &CollabSearchLaunch, variant: SearchVariant) -> Result<(), GpuError>;
+
+    #[cfg(any(test, feature = "bench-api"))]
+    fn run_collab_filter(&self, launch: &CollabFilterLaunch, groups: u32) -> Result<(), GpuError>;
+
+    fn run_collab_filter_with(
+        &self,
+        launch: &CollabFilterLaunch,
+        groups: u32,
+        transpose: FilterTranspose,
+    ) -> Result<(), GpuError>;
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl CollabClientExt for GpuClient {
+    fn run_collab_zero_accum(
+        &self,
+        accumulators: &CollabAccumulators,
+        frame_offset: u32,
+        pixels: u32,
+        channels: u32,
+    ) -> Result<(), GpuError> {
+        aggregate::run_collab_zero_accum(self, accumulators, frame_offset, pixels, channels)
+    }
+
+    fn run_collab_zero_wsum(
+        &self,
+        accumulators: &CollabAccumulators,
+        frame_offset: u32,
+        pixels: u32,
+    ) -> Result<(), GpuError> {
+        aggregate::run_collab_zero_wsum(self, accumulators, frame_offset, pixels)
+    }
+
+    fn run_collab_normalise(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: &GpuBuffer,
+        frame_offset: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError> {
+        aggregate::run_collab_normalise(self, accumulators, kaiser, output, frame_offset, frame)
+    }
+
+    fn run_collab_fused(&self, launch: &CollabFusedLaunch, variant: CollabVariant) -> Result<(), GpuError> {
+        fused::run_collab_fused(self, launch, variant)
+    }
+
+    fn run_collab_search(&self, launch: &CollabSearchLaunch, variant: SearchVariant) -> Result<(), GpuError> {
+        search::run_collab_search(self, launch, variant)
+    }
+
+    #[cfg(any(test, feature = "bench-api"))]
+    fn run_collab_filter(&self, launch: &CollabFilterLaunch, groups: u32) -> Result<(), GpuError> {
+        filter::run_collab_filter(self, launch, groups)
+    }
+
+    fn run_collab_filter_with(
+        &self,
+        launch: &CollabFilterLaunch,
+        groups: u32,
+        transpose: FilterTranspose,
+    ) -> Result<(), GpuError> {
+        filter::run_collab_filter_with(self, launch, groups, transpose)
+    }
+}
 
 /// Side length of a collaborative patch in pixels.
 pub const PATCH_SIZE: u32 = 8;

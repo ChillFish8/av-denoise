@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["av-denoise-core", "av-denoise", "av-denoise-vs"]
+members = ["av-gpu-client", "av-denoise-core", "av-denoise", "av-denoise-vs"]
 exclude = ["shaders"]
 
 [workspace.package]
@@ -20,6 +20,7 @@ strum_macros = "0.28"
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
 parquet = { version = "60.1.0", default-features = false, features = ["arrow", "zstd"] }
+av-gpu-client = { path = "av-gpu-client", version = "0.7.0-alpha1", default-features = false }
 av-denoise-core = { path = "av-denoise-core", version = "0.7.0-alpha1", default-features = false }
 av-denoise = { path = "av-denoise", version = "0.7.0-alpha1", default-features = false }
 

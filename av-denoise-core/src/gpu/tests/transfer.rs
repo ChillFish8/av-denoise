@@ -6,9 +6,8 @@ use std::time::Duration;
 use half::f16;
 
 use super::kernels::{dispatch_copy_words, hashed_words};
-use crate::gpu::client::MAX_WRITE_SMALL_BYTES;
 use crate::gpu::vulkan::RING_SLOTS;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, MAX_WRITE_SMALL_BYTES};
 use crate::testing::test_gpu_client;
 
 /// How long a test waits on another thread before calling it stuck.

@@ -11,10 +11,10 @@ use super::device::VulkanDevice;
 use super::lock;
 use super::pipeline_cache::DiskCache;
 use super::queue::backend_error;
-use crate::gpu::client::MAX_BINDINGS;
-use crate::gpu::launch::check_push_size;
-use crate::gpu::shaders::{KernelEntry, spirv_words};
-use crate::gpu::{GpuError, SubgroupSizes};
+use crate::client::MAX_BINDINGS;
+use crate::launch::check_push_size;
+use crate::shaders::{KernelEntry, spirv_words};
+use crate::{GpuError, SubgroupSizes};
 
 /// New pipelines built between saves of the disk cache.
 const PIPELINES_PER_SAVE: u64 = 32;

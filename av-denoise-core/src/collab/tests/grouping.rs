@@ -4,7 +4,7 @@ use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{ACCUM_SCALE, CollabVariant, dct_noise_profile, kaiser_window, weight_scale};
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::ref_count;
-use crate::collab::grid_frames;
+use crate::collab::{CollabClientExt, grid_frames};
 use crate::gpu::WORD_BYTES;
 use crate::noise::DerivedValues;
 use crate::testing::test_gpu_client;

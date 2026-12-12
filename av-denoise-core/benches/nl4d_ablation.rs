@@ -9,6 +9,7 @@ use std::time::Duration;
 use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count};
 use av_denoise_core::bench_api::collab::{
     CollabAccumulators,
+    CollabClientExt,
     CollabFrame,
     CollabFusedLaunch,
     CollabVariant,

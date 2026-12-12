@@ -34,9 +34,9 @@ use wgpu_hal::{
 use wgpu_types::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderRuntimeChecks, ShaderStages};
 
 use super::lock;
-use crate::gpu::GpuError;
-use crate::gpu::launch::check_push_size;
-use crate::gpu::shaders::{KernelEntry, msl_source};
+use crate::GpuError;
+use crate::launch::check_push_size;
+use crate::shaders::{KernelEntry, msl_source};
 
 /// The most push constant bytes a kernel takes, matching the `setBytes` limit.
 const MAX_PUSH_BYTES: u32 = 4096;
@@ -79,7 +79,7 @@ impl Pipelines {
     }
 
     /// Pipelines built since the set was created.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn builds(&self) -> u64 {
         self.builds.load(Ordering::Relaxed)
     }

@@ -18,6 +18,8 @@ use super::collab::{
     read_collab_planes,
     scratch_collab_outputs,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::CollabClientExt;
 use crate::collab::SEARCH_GROUPS;
 use crate::collab::constants::{Centre, CollabVariant, FilterTranspose, GROUP_LANES, MEMBER_WORDS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

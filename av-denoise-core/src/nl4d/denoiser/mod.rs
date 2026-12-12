@@ -1,3 +1,4 @@
+use crate::collab::CollabClientExt;
 mod collab_pass;
 
 use super::grain::export::{GrainExport, LastFields};

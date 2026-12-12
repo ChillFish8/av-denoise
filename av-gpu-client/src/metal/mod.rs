@@ -31,9 +31,9 @@ pub(crate) use self::readback::MetalPendingBatch;
 use self::readback::Readback;
 pub(crate) use self::timestamps::{MetalAsyncSpan, MetalPendingSpan};
 use self::timestamps::{StampWrite, Timestamps};
-use crate::gpu::client::MAX_BINDINGS;
-use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{
+use crate::client::MAX_BINDINGS;
+use crate::shaders::KernelEntry;
+use crate::{
     BoundRange,
     CopyRegion,
     Device,
@@ -50,12 +50,12 @@ const COMMANDS_PER_BATCH: u32 = 256;
 /// How long a wait for the GPU blocks before it checks for failed command buffers.
 const FAULT_POLL: Duration = Duration::from_millis(100);
 
-/// The Metal side of a [GpuClient](crate::gpu::GpuClient).
+/// The Metal side of a [GpuClient](crate::GpuClient).
 ///
 /// Commands are recorded into one command buffer, which is submitted once it holds
 /// [COMMANDS_PER_BATCH] commands or when the host waits on the GPU. Every buffer is hazard
 /// tracked, so Metal orders the commands that share one.
-pub(crate) struct MetalBackend {
+pub struct MetalBackend {
     core: Arc<Core>,
 }
 
@@ -275,7 +275,7 @@ impl MetalBackend {
         &self.core.device.properties
     }
 
-    pub(crate) fn has_timestamps(&self) -> bool {
+    pub fn has_timestamps(&self) -> bool {
         self.core.device.timestamps
     }
 
@@ -491,7 +491,7 @@ impl MetalBackend {
     }
 
     /// Pipelines built since the client opened.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         self.core.pipelines.builds()
     }
@@ -502,8 +502,8 @@ impl MetalBackend {
     }
 
     /// Dropped buffers waiting for the GPU to finish with them.
-    #[cfg(test)]
-    pub(crate) fn pending_frees(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending_frees(&self) -> usize {
         let state = lock(&self.core.state);
         state.retired.len()
     }

@@ -1,9 +1,8 @@
-use crate::gpu::GpuError;
 #[cfg(feature = "vulkan")]
 use crate::gpu::shader_index;
-use crate::gpu::shaders::prefix_spec_defines;
+use crate::gpu::{GpuError, prefix_spec_defines};
 #[cfg(feature = "vulkan")]
-use crate::gpu::shaders::{spirv_words, words_from_bytes};
+use crate::gpu::{spirv_words, words_from_bytes};
 
 #[cfg(feature = "vulkan")]
 const SPIRV_MAGIC: u32 = 0x0723_0203;

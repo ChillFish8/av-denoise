@@ -13,7 +13,7 @@ use crate::collab::constants::{
 };
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count};
-use crate::collab::grid_frames;
+use crate::collab::{CollabClientExt, grid_frames};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nlmeans::ChannelMode;

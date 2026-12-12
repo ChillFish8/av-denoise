@@ -154,133 +154,136 @@ pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::Coll
     kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
 }
 
-impl GpuClient {
-    /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
-    /// workgroup using subgroup-shuffle transposes.
-    pub fn run_collab_filter(&self, launch: &CollabFilterLaunch, groups: u32) -> Result<(), GpuError> {
-        self.run_collab_filter_with(launch, groups, FilterTranspose::Shuffle)
+/// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
+/// workgroup using subgroup-shuffle transposes.
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) fn run_collab_filter(
+    client: &GpuClient,
+    launch: &CollabFilterLaunch,
+    groups: u32,
+) -> Result<(), GpuError> {
+    run_collab_filter_with(client, launch, groups, FilterTranspose::Shuffle)
+}
+
+/// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
+/// workgroup and the chosen `transpose` implementation.
+pub(crate) fn run_collab_filter_with(
+    client: &GpuClient,
+    launch: &CollabFilterLaunch,
+    groups: u32,
+    transpose: FilterTranspose,
+) -> Result<(), GpuError> {
+    let kernel = filter_kernel(groups, launch.channels, transpose)?;
+    check_channels(kernel, launch.channels)?;
+
+    let valid_grid = (launch.grid_frames == 2) | (launch.grid_frames == 4);
+    if !valid_grid {
+        let variant = format!("grid_frames={}", launch.grid_frames);
+        return Err(GpuError::MissingVariant {
+            name: kernel.name,
+            variant,
+        });
     }
 
-    /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
-    /// workgroup and the chosen `transpose` implementation.
-    pub fn run_collab_filter_with(
-        &self,
-        launch: &CollabFilterLaunch,
-        groups: u32,
-        transpose: FilterTranspose,
-    ) -> Result<(), GpuError> {
-        let kernel = filter_kernel(groups, launch.channels, transpose)?;
-        check_channels(kernel, launch.channels)?;
+    let refs_x = refs_along(launch.width);
+    let refs_y = refs_along(launch.height);
+    let refs = ref_count(launch.width, launch.height) as u64;
+    let frame_pixels = u64::from(launch.width) * u64::from(launch.height);
+    let min_slots = u64::from(launch.centre_slot) + 1;
+    let channels = u64::from(launch.channels);
 
-        let valid_grid = (launch.grid_frames == 2) | (launch.grid_frames == 4);
-        if !valid_grid {
-            let variant = format!("grid_frames={}", launch.grid_frames);
-            return Err(GpuError::MissingVariant {
-                name: kernel.name,
-                variant,
-            });
-        }
+    let min_ring_bytes = min_slots * frame_pixels * channels * WORD_BYTES;
+    let members_bytes = refs * u64::from(MEMBER_WORDS) * WORD_BYTES;
+    let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+    let profile_bytes = 8 * WORD_BYTES;
+    let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
+    let min_accum_bytes = min_ring_bytes;
+    let min_wsum_bytes = min_slots * frame_pixels * WORD_BYTES;
+    let group_weight_bytes = refs * WORD_BYTES;
 
-        let refs_x = refs_along(launch.width);
-        let refs_y = refs_along(launch.height);
-        let refs = ref_count(launch.width, launch.height) as u64;
-        let frame_pixels = u64::from(launch.width) * u64::from(launch.height);
-        let min_slots = u64::from(launch.centre_slot) + 1;
-        let channels = u64::from(launch.channels);
+    let ring_range = launch.ring.whole();
+    let members_range = launch.members.whole();
+    let noise_range = launch.noise.whole();
+    let profile_range = launch.dct_profile.whole();
+    let kaiser_range = launch.kaiser.whole();
+    let accum_range = launch.accum.whole();
+    let wsum_range = launch.wsum.whole();
+    let weight_range = launch.group_weight.whole();
 
-        let min_ring_bytes = min_slots * frame_pixels * channels * WORD_BYTES;
-        let members_bytes = refs * u64::from(MEMBER_WORDS) * WORD_BYTES;
-        let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
-        let profile_bytes = 8 * WORD_BYTES;
-        let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
-        let min_accum_bytes = min_ring_bytes;
-        let min_wsum_bytes = min_slots * frame_pixels * WORD_BYTES;
-        let group_weight_bytes = refs * WORD_BYTES;
+    check_bytes(kernel.name, "ring bytes", min_ring_bytes, ring_range)?;
+    check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
+    check_bytes(kernel.name, "noise bytes", noise_bytes, noise_range)?;
+    check_bytes(kernel.name, "dct_profile bytes", profile_bytes, profile_range)?;
+    check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
+    check_bytes(kernel.name, "accum bytes", min_accum_bytes, accum_range)?;
+    check_bytes(kernel.name, "wsum bytes", min_wsum_bytes, wsum_range)?;
+    check_bytes(
+        kernel.name,
+        "group_weight bytes",
+        group_weight_bytes,
+        weight_range,
+    )?;
 
-        let ring_range = launch.ring.whole();
-        let members_range = launch.members.whole();
-        let noise_range = launch.noise.whole();
-        let profile_range = launch.dct_profile.whole();
-        let kaiser_range = launch.kaiser.whole();
-        let accum_range = launch.accum.whole();
-        let wsum_range = launch.wsum.whole();
-        let weight_range = launch.group_weight.whole();
+    let dummy = client.dummy_buffer();
+    let colour_gains_range = match launch.colour_gains {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
+    let colour_means_range = match launch.colour_means {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
+    let noise_map_range = match launch.noise_map {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
 
-        check_bytes(kernel.name, "ring bytes", min_ring_bytes, ring_range)?;
-        check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
-        check_bytes(kernel.name, "noise bytes", noise_bytes, noise_range)?;
-        check_bytes(kernel.name, "dct_profile bytes", profile_bytes, profile_range)?;
-        check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
-        check_bytes(kernel.name, "accum bytes", min_accum_bytes, accum_range)?;
-        check_bytes(kernel.name, "wsum bytes", min_wsum_bytes, wsum_range)?;
-        check_bytes(
-            kernel.name,
-            "group_weight bytes",
-            group_weight_bytes,
-            weight_range,
-        )?;
+    let colour_spec = colour_table_spec();
+    let spec = [
+        launch.grid_frames,
+        launch.width,
+        launch.height,
+        refs_x,
+        u32::from(launch.pooled),
+        colour_spec[0],
+        colour_spec[1],
+        colour_spec[2],
+        colour_spec[3],
+        colour_spec[4],
+        colour_spec[5],
+    ];
+    let push = FilterPush {
+        centre_slot: launch.centre_slot,
+        lambda_ht: launch.lambda_ht,
+        accum_scale: launch.accum_scale,
+        pool_ratio: launch.pool_ratio,
+        colour_scale: launch.colour_scale,
+        colour_on: u32::from(launch.colour_on),
+    };
+    let bindings = [
+        ring_range,
+        launch.members.range(0, members_bytes),
+        launch.neighbour_slots.whole(),
+        launch.noise.range(0, noise_bytes),
+        colour_gains_range,
+        colour_means_range,
+        noise_map_range,
+        launch.dct_profile.range(0, profile_bytes),
+        launch.kaiser.range(0, kaiser_bytes),
+        accum_range,
+        wsum_range,
+        launch.group_weight.range(0, group_weight_bytes),
+    ];
+    let groups_x = fused_cubes_x(launch.width, groups);
+    let (spec_buf, spec_len) = spec_values_stack(kernel, &spec)?;
+    let spec_slice = &spec_buf[..spec_len];
+    let dispatch = Launch {
+        kernel,
+        spec: spec_slice,
+        push: bytemuck::bytes_of(&push),
+        bindings: &bindings,
+        groups: [groups_x, refs_y, 1],
+    };
 
-        let dummy = self.dummy_buffer();
-        let colour_gains_range = match launch.colour_gains {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-        let colour_means_range = match launch.colour_means {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-        let noise_map_range = match launch.noise_map {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-
-        let colour_spec = colour_table_spec();
-        let spec = [
-            launch.grid_frames,
-            launch.width,
-            launch.height,
-            refs_x,
-            u32::from(launch.pooled),
-            colour_spec[0],
-            colour_spec[1],
-            colour_spec[2],
-            colour_spec[3],
-            colour_spec[4],
-            colour_spec[5],
-        ];
-        let push = FilterPush {
-            centre_slot: launch.centre_slot,
-            lambda_ht: launch.lambda_ht,
-            accum_scale: launch.accum_scale,
-            pool_ratio: launch.pool_ratio,
-            colour_scale: launch.colour_scale,
-            colour_on: u32::from(launch.colour_on),
-        };
-        let bindings = [
-            ring_range,
-            launch.members.range(0, members_bytes),
-            launch.neighbour_slots.whole(),
-            launch.noise.range(0, noise_bytes),
-            colour_gains_range,
-            colour_means_range,
-            noise_map_range,
-            launch.dct_profile.range(0, profile_bytes),
-            launch.kaiser.range(0, kaiser_bytes),
-            accum_range,
-            wsum_range,
-            launch.group_weight.range(0, group_weight_bytes),
-        ];
-        let groups_x = fused_cubes_x(launch.width, groups);
-        let (spec_buf, spec_len) = spec_values_stack(kernel, &spec)?;
-        let spec_slice = &spec_buf[..spec_len];
-        let dispatch = Launch {
-            kernel,
-            spec: spec_slice,
-            push: bytemuck::bytes_of(&push),
-            bindings: &bindings,
-            groups: [groups_x, refs_y, 1],
-        };
-
-        self.dispatch(&dispatch)
-    }
+    client.dispatch(&dispatch)
 }

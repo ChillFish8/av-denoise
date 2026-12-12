@@ -252,146 +252,144 @@ fn check_geometry(kernel: &KernelEntry, launch: &CollabSearchLaunch) -> Result<(
     Ok(())
 }
 
-impl GpuClient {
-    /// Queues `collab_search` for `variant`, writing each reference's members and group word.
-    pub fn run_collab_search(
-        &self,
-        launch: &CollabSearchLaunch,
-        variant: SearchVariant,
-    ) -> Result<(), GpuError> {
-        let search_type = if launch.search_ring.is_some() {
-            SearchType::F16
-        } else {
-            SearchType::F32
-        };
-        let kernel = search_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
-        check_geometry(kernel, launch)?;
+/// Queues `collab_search` for `variant`, writing each reference's members and group word.
+pub(crate) fn run_collab_search(
+    client: &GpuClient,
+    launch: &CollabSearchLaunch,
+    variant: SearchVariant,
+) -> Result<(), GpuError> {
+    let search_type = if launch.search_ring.is_some() {
+        SearchType::F16
+    } else {
+        SearchType::F32
+    };
+    let kernel = search_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
+    check_geometry(kernel, launch)?;
 
-        let pixels = u64::from(launch.width) * u64::from(launch.height);
-        let frame_bytes = pixels * u64::from(launch.channels) * WORD_BYTES;
-        let ring_min_bytes = u64::from(launch.centre_slot + 1) * frame_bytes;
-        let neighbours = u64::from(launch.radius) * 2;
-        let mv_bytes = neighbours * u64::from(launch.mv_stride) * WORD_BYTES;
-        let conf_bytes = neighbours * u64::from(launch.conf_stride) * WORD_BYTES;
-        let slots_bytes = neighbours * WORD_BYTES;
-        let refs = ref_count(launch.width, launch.height) as u64;
-        let members_bytes = refs * u64::from(MEMBER_WORDS) * WORD_BYTES;
+    let pixels = u64::from(launch.width) * u64::from(launch.height);
+    let frame_bytes = pixels * u64::from(launch.channels) * WORD_BYTES;
+    let ring_min_bytes = u64::from(launch.centre_slot + 1) * frame_bytes;
+    let neighbours = u64::from(launch.radius) * 2;
+    let mv_bytes = neighbours * u64::from(launch.mv_stride) * WORD_BYTES;
+    let conf_bytes = neighbours * u64::from(launch.conf_stride) * WORD_BYTES;
+    let slots_bytes = neighbours * WORD_BYTES;
+    let refs = ref_count(launch.width, launch.height) as u64;
+    let members_bytes = refs * u64::from(MEMBER_WORDS) * WORD_BYTES;
 
-        let ring_range = launch.ring.whole();
-        let mv_range = launch.mv_field.whole();
-        let conf_range = launch.confidence.whole();
-        let slots_range = launch.neighbour_slots.whole();
-        let members_range = launch.members.whole();
+    let ring_range = launch.ring.whole();
+    let mv_range = launch.mv_field.whole();
+    let conf_range = launch.confidence.whole();
+    let slots_range = launch.neighbour_slots.whole();
+    let members_range = launch.members.whole();
 
-        check_bytes(kernel.name, "ring bytes", ring_min_bytes, ring_range)?;
-        check_bytes(kernel.name, "mv_field bytes", mv_bytes, mv_range)?;
-        check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
-        check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
-        check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
+    check_bytes(kernel.name, "ring bytes", ring_min_bytes, ring_range)?;
+    check_bytes(kernel.name, "mv_field bytes", mv_bytes, mv_range)?;
+    check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
+    check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
+    check_bytes(kernel.name, "members bytes", members_bytes, members_range)?;
 
-        let search_range = match launch.search_ring {
-            Some(buffer) => {
-                let half_frame_bytes = pixels * u64::from(launch.channels) * HALF_BYTES;
-                let search_min_bytes = u64::from(launch.centre_slot + 1) * half_frame_bytes;
-                let range = buffer.whole();
-                check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
-                Some(range)
-            },
-            None => None,
-        };
+    let search_range = match launch.search_ring {
+        Some(buffer) => {
+            let half_frame_bytes = pixels * u64::from(launch.channels) * HALF_BYTES;
+            let search_min_bytes = u64::from(launch.centre_slot + 1) * half_frame_bytes;
+            let range = buffer.whole();
+            check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
+            Some(range)
+        },
+        None => None,
+    };
 
-        let grain_range = match launch.grain_autocov {
-            Some(buffer) => {
-                let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
-                let range = buffer.whole();
-                check_bytes(kernel.name, "grain_autocov bytes", grain_bytes, range)?;
-                buffer.range(0, grain_bytes)
-            },
-            None => self.dummy_buffer().whole(),
-        };
+    let grain_range = match launch.grain_autocov {
+        Some(buffer) => {
+            let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
+            let range = buffer.whole();
+            check_bytes(kernel.name, "grain_autocov bytes", grain_bytes, range)?;
+            buffer.range(0, grain_bytes)
+        },
+        None => client.dummy_buffer().whole(),
+    };
 
-        let refs_x = refs_along(launch.width);
-        let refs_y = refs_along(launch.height);
-        let groups = if variant.0.centre == Centre::SlidingBox {
-            let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
-            let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
-            [cubes_x, cubes_y, 1]
-        } else {
-            let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
-            [cubes_x, refs_y, 1]
-        };
+    let refs_x = refs_along(launch.width);
+    let refs_y = refs_along(launch.height);
+    let groups = if variant.0.centre == Centre::SlidingBox {
+        let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
+        let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
+        [cubes_x, cubes_y, 1]
+    } else {
+        let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+        [cubes_x, refs_y, 1]
+    };
 
-        let all_spec = [
-            launch.radius,
-            launch.grid_frames,
-            launch.mv_stride,
-            launch.conf_stride,
-            launch.blk_step,
-            launch.blksize,
-            launch.blocks_x,
-            launch.blocks_y,
-            launch.width,
-            launch.height,
-            refs_x,
-            launch.spatial_radius,
-            walk_code(variant.0.walk),
-            centre_code(variant.0.centre),
-            u32::from(variant.0.batched),
-            u32::from(launch.grain_autocov.is_some()),
-            refs_y,
-        ];
-        let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
-        let spec = &spec_buf[..spec_len];
+    let all_spec = [
+        launch.radius,
+        launch.grid_frames,
+        launch.mv_stride,
+        launch.conf_stride,
+        launch.blk_step,
+        launch.blksize,
+        launch.blocks_x,
+        launch.blocks_y,
+        launch.width,
+        launch.height,
+        refs_x,
+        launch.spatial_radius,
+        walk_code(variant.0.walk),
+        centre_code(variant.0.centre),
+        u32::from(variant.0.batched),
+        u32::from(launch.grain_autocov.is_some()),
+        refs_y,
+    ];
+    let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
+    let spec = &spec_buf[..spec_len];
 
-        let push = SearchPush {
-            centre_slot: launch.centre_slot,
-            c_min: launch.c_min,
-        };
-        let push_bytes = bytemuck::bytes_of(&push);
+    let push = SearchPush {
+        centre_slot: launch.centre_slot,
+        c_min: launch.c_min,
+    };
+    let push_bytes = bytemuck::bytes_of(&push);
 
-        let mv_bound = launch.mv_field.range(0, mv_bytes);
-        let conf_bound = launch.confidence.range(0, conf_bytes);
-        let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
-        let members_bound = launch.members.range(0, members_bytes);
+    let mv_bound = launch.mv_field.range(0, mv_bytes);
+    let conf_bound = launch.confidence.range(0, conf_bytes);
+    let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
+    let members_bound = launch.members.range(0, members_bytes);
 
-        match search_range {
-            Some(search_bound) => {
-                let bindings = [
-                    ring_range,
-                    search_bound,
-                    mv_bound,
-                    conf_bound,
-                    slots_bound,
-                    grain_range,
-                    members_bound,
-                ];
-                let dispatch = Launch {
-                    kernel,
-                    spec,
-                    push: push_bytes,
-                    bindings: &bindings,
-                    groups,
-                };
-                self.dispatch(&dispatch)
-            },
-            None => {
-                let bindings = [
-                    ring_range,
-                    mv_bound,
-                    conf_bound,
-                    slots_bound,
-                    grain_range,
-                    members_bound,
-                ];
-                let dispatch = Launch {
-                    kernel,
-                    spec,
-                    push: push_bytes,
-                    bindings: &bindings,
-                    groups,
-                };
-                self.dispatch(&dispatch)
-            },
-        }
+    match search_range {
+        Some(search_bound) => {
+            let bindings = [
+                ring_range,
+                search_bound,
+                mv_bound,
+                conf_bound,
+                slots_bound,
+                grain_range,
+                members_bound,
+            ];
+            let dispatch = Launch {
+                kernel,
+                spec,
+                push: push_bytes,
+                bindings: &bindings,
+                groups,
+            };
+            client.dispatch(&dispatch)
+        },
+        None => {
+            let bindings = [
+                ring_range,
+                mv_bound,
+                conf_bound,
+                slots_bound,
+                grain_range,
+                members_bound,
+            ];
+            let dispatch = Launch {
+                kernel,
+                spec,
+                push: push_bytes,
+                bindings: &bindings,
+                groups,
+            };
+            client.dispatch(&dispatch)
+        },
     }
 }

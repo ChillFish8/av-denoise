@@ -2,6 +2,7 @@ use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count};
 use av_denoise_core::bench_api::collab::{
     Centre,
     CollabAccumulators,
+    CollabClientExt,
     CollabFilterLaunch,
     CollabFrame,
     CollabFusedLaunch,

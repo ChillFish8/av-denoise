@@ -6,22 +6,22 @@ use super::{GpuBuffer, GpuClient, GpuError};
 /// The host keeps the bytes it last wrote. An update with the same bytes keeps the current buffer
 /// and uploads nothing. Small word-aligned changes write in place via [GpuClient::write_small].
 /// Larger or unaligned changes upload into a fresh buffer of the same size.
-pub(crate) struct MirroredBuffer {
+pub struct MirroredBuffer {
     buffer: GpuBuffer,
     contents: Vec<u8>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     uploads: u64,
 }
 
 impl MirroredBuffer {
-    pub(crate) fn new(client: &GpuClient, bytes: &[u8]) -> Result<Self, GpuError> {
+    pub fn new(client: &GpuClient, bytes: &[u8]) -> Result<Self, GpuError> {
         let buffer = client.upload(bytes)?;
         let contents = bytes.to_vec();
 
         Ok(Self {
             buffer,
             contents,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             uploads: 1,
         })
     }
@@ -31,7 +31,7 @@ impl MirroredBuffer {
     /// # Panics
     ///
     /// Panics if `bytes` is not the size the buffer was built with.
-    pub(crate) fn update(&mut self, client: &GpuClient, bytes: &[u8]) -> Result<(), GpuError> {
+    pub fn update(&mut self, client: &GpuClient, bytes: &[u8]) -> Result<(), GpuError> {
         assert_eq!(
             bytes.len(),
             self.contents.len(),
@@ -52,7 +52,7 @@ impl MirroredBuffer {
         }
         self.contents.copy_from_slice(bytes);
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.uploads += 1;
         }
@@ -60,13 +60,13 @@ impl MirroredBuffer {
         Ok(())
     }
 
-    pub(crate) fn buffer(&self) -> &GpuBuffer {
+    pub fn buffer(&self) -> &GpuBuffer {
         &self.buffer
     }
 
     /// How many times the buffer was uploaded, the first upload included.
-    #[cfg(test)]
-    pub(crate) fn uploads(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn uploads(&self) -> u64 {
         self.uploads
     }
 }

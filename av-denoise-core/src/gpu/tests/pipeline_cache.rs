@@ -1,10 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::gpu::launch::check_push_size;
 use crate::gpu::shader_index::COPY_WORDS;
 use crate::gpu::vulkan::{CacheIdentity, ENVELOPE_BYTES, cache_file, is_stale_sibling, seal, unseal};
-use crate::gpu::{GpuClient, GpuError, Launch, OpenOptions};
+use crate::gpu::{GpuClient, GpuError, Launch, OpenOptions, check_push_size};
 use crate::testing::test_gpu_client_with;
 
 const IDENTITY: CacheIdentity = CacheIdentity {

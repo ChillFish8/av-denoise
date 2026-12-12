@@ -18,7 +18,7 @@ use crate::collab::constants::{
 };
 use crate::collab::filter::CollabFilterLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count, ref_pos, refs_along};
-use crate::collab::{PATCH_SIZE, grid_frames};
+use crate::collab::{CollabClientExt, PATCH_SIZE, grid_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nlmeans::ChannelMode;

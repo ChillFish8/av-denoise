@@ -3,7 +3,7 @@ use std::fmt::Display;
 
 use ash::vk;
 
-use crate::gpu::{Device, DeviceProperties, EnumeratedDevice, GpuError, SubgroupSizes};
+use crate::{Device, DeviceProperties, EnumeratedDevice, GpuError, SubgroupSizes};
 
 /// The subgroup operations every shader module declares.
 const SUBGROUP_OPERATIONS: &[(vk::SubgroupFeatureFlags, &str)] = &[
@@ -452,7 +452,7 @@ impl Support {
 
 /// How far pipelines on a device can control their subgroups.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SubgroupControl {
+pub struct SubgroupControl {
     /// Whether the device has the `subgroupSizeControl` feature.
     pub size_control: bool,
     /// Whether the device has the `computeFullSubgroups` feature.
@@ -467,7 +467,7 @@ pub(crate) struct SubgroupControl {
 
 impl SubgroupControl {
     /// The subgroup sizes a compute pipeline can require, or `None` when it cannot require one.
-    pub(crate) fn pinnable_sizes(&self) -> Option<SubgroupSizes> {
+    pub fn pinnable_sizes(&self) -> Option<SubgroupSizes> {
         let compute = self.stages.contains(vk::ShaderStageFlags::COMPUTE);
         if !(self.size_control && compute) {
             return None;

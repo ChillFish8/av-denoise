@@ -14,10 +14,10 @@ use super::aggregate_math::{
     check_zero_accum_clears_every_slot_of_a_buffer_past_the_grid_clamp,
 };
 use super::helpers::noisy_flat_field;
-use crate::collab::PATCH_SIZE;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{ACCUM_SCALE, WEIGHT_GAIN, kaiser_window, spread_weight_map};
 use crate::collab::geometry::{ref_pos, refs_along};
+use crate::collab::{CollabClientExt, PATCH_SIZE};
 use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::shader_index::COLLAB_SCATTER_PROBE;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};

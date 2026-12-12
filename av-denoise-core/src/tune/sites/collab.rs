@@ -1,6 +1,8 @@
 use std::sync::LazyLock;
 
 use super::COLLAB_FUSED;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::CollabClientExt;
 use crate::collab::constants::{Centre, CollabVariant, GROUP_LANES, Walk};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::entries::{

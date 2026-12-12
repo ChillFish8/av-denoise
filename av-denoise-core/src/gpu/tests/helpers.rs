@@ -14,8 +14,7 @@ use crate::gpu::shader_index::{
     SUBGROUP_PROBE_FULL,
     SUBGROUP_PROBE_PARTIAL,
 };
-use crate::gpu::shaders::{KernelEntry, spirv_words};
-use crate::gpu::{GpuClient, Launch};
+use crate::gpu::{GpuClient, KernelEntry, Launch, spirv_words};
 use crate::testing::{PROBE_SUBGROUP_SIZE, probe_runs_pinned, test_gpu_client};
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.

@@ -6,10 +6,10 @@ use ash::vk;
 
 use super::lock;
 use super::memory::BufferMemory;
-use crate::gpu::GpuError;
+use crate::GpuError;
 
 /// Pooled slots in the readback ring.
-pub(crate) const RING_SLOTS: usize = 8;
+pub const RING_SLOTS: usize = 8;
 
 /// Slots in the upload staging ring.
 pub(super) const STAGING_SLOTS: usize = 12;

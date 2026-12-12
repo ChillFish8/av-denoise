@@ -9,11 +9,33 @@ use wgpu_hal::{CommandEncoder as _, Device as _, PassTimestampWrites, Queue as _
 use wgpu_types::{QuerySetDescriptor, QueryType};
 
 use super::memory::MetalMemory;
-use super::pipeline::Binding;
 use super::{Core, MetalBackend, backend_error, lock};
-use crate::gpu::GpuError;
-use crate::gpu::shader_index::COPY_WORDS;
-use crate::gpu::timing::checked_elapsed;
+use crate::GpuError;
+use crate::shaders::KernelEntry;
+use crate::timing::checked_elapsed;
+
+/// Minimal no-op compute kernel used to anchor Metal pass timestamps.
+const STAMP_NOOP: KernelEntry = KernelEntry {
+    name: "metal_stamp_noop",
+    #[cfg(feature = "vulkan")]
+    entry: "",
+    #[cfg(feature = "vulkan")]
+    spirv: &[],
+    #[cfg(feature = "vulkan")]
+    spirv_dict: None,
+    msl_entry: "stamp_noop",
+    msl: b"#include <metal_stdlib>\nusing namespace metal;\nkernel void stamp_noop() {}\n",
+    msl_dict: None,
+    spec_ids: &[],
+    bindings: &[],
+    writable_bindings: 0,
+    push_bytes: 0,
+    workgroup: [1, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0,
+};
 
 /// The queries one profile writes, its start and its end.
 const QUERIES: u32 = 2;
@@ -137,8 +159,8 @@ impl MetalBackend {
     }
 
     /// Profiles timed by GPU stamps rather than the host clock.
-    #[cfg(test)]
-    pub(crate) fn gpu_profiles(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gpu_profiles(&self) -> u64 {
         self.core.timestamps.gpu_profiles.load(Ordering::Relaxed)
     }
 }
@@ -249,8 +271,8 @@ impl Core {
 
     /// Records a pass of its own that writes the stamps it is given at its start and end.
     ///
-    /// The pass runs `copy_words` over zero words on one workgroup, so it is never empty and
-    /// writes nothing. An end stamp's pass waits on the GPU for everything recorded before it.
+    /// The pass runs a one-thread no-op kernel so it is never empty and writes nothing. An end
+    /// stamp's pass waits on the GPU for everything recorded before it.
     fn record_stamp(&self, set: &StampSet, start: Option<u32>, end: Option<u32>) -> Result<(), GpuError> {
         let writes = PassTimestampWrites {
             query_set: &set.queries,
@@ -261,15 +283,7 @@ impl Core {
             writes,
             after_queued: end.is_some(),
         };
-        let push = [0_u32, COPY_WORDS.workgroup[0]];
-        let push_bytes = bytemuck::cast_slice(&push);
-        let resolved = Binding {
-            buffer: &set.resolved.hal,
-            offset: 0,
-            bytes: set.resolved.length,
-        };
-        let bindings = [resolved, resolved];
 
-        self.dispatch(&COPY_WORDS, &[], push_bytes, &bindings, [1, 1, 1], Some(stamp))
+        self.dispatch(&STAMP_NOOP, &[], &[], &[], [1, 1, 1], Some(stamp))
     }
 }

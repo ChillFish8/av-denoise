@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::collab::PATCH_SIZE;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{WEIGHT_GAIN, kaiser_window};
+use crate::collab::{CollabClientExt, PATCH_SIZE};
 use crate::gpu::shader_index::COLLAB_NORMALISE;
 use crate::gpu::{WORD_BYTES, spirv_words};
 use crate::testing::test_gpu_client;

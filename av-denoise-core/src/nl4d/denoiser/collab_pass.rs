@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
-use crate::collab::grid_frames;
+use crate::collab::{CollabClientExt, grid_frames};
 use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
 use crate::nl4d::grain::export::LastFields;

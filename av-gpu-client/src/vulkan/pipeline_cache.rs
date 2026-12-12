@@ -7,7 +7,7 @@ use etcetera::base_strategy::{BaseStrategy, choose_base_strategy};
 
 use super::device::VulkanDevice;
 use super::queue::backend_error;
-use crate::gpu::{DeviceProperties, GpuError};
+use crate::{DeviceProperties, GpuError};
 
 /// Bytes in a `VkPipelineCacheHeaderVersionOne`.
 const HEADER_BYTES: usize = 32;
@@ -17,14 +17,14 @@ const ENVELOPE_MAGIC: [u8; 8] = *b"AVDPIPE1";
 
 /// Bytes before the driver's data in a sealed file. They hold the magic, the data length and the
 /// FNV-1a hash of the data.
-pub(crate) const ENVELOPE_BYTES: usize = 24;
+pub const ENVELOPE_BYTES: usize = 24;
 
 /// Numbers each save in this process, so concurrent saves write different temporary files.
 static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
 
 /// The identity a pipeline cache header carries.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub(crate) struct CacheIdentity {
+pub struct CacheIdentity {
     pub vendor_id: u32,
     pub device_id: u32,
     pub uuid: [u8; vk::UUID_SIZE],
@@ -32,7 +32,7 @@ pub(crate) struct CacheIdentity {
 
 impl CacheIdentity {
     /// Whether `data` starts with a version one header naming this identity.
-    pub(crate) fn matches(&self, data: &[u8]) -> bool {
+    pub fn matches(&self, data: &[u8]) -> bool {
         if data.len() < HEADER_BYTES {
             return false;
         }
@@ -81,7 +81,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// Wraps driver cache data in an envelope holding its length and hash.
-pub(crate) fn seal(data: &[u8]) -> Vec<u8> {
+pub fn seal(data: &[u8]) -> Vec<u8> {
     let length = data.len() as u64;
     let hash = fnv1a(data);
 
@@ -94,7 +94,7 @@ pub(crate) fn seal(data: &[u8]) -> Vec<u8> {
 }
 
 /// The driver cache data inside a sealed file, when its magic, length and hash all match.
-pub(crate) fn unseal(file: &[u8]) -> Option<&[u8]> {
+pub fn unseal(file: &[u8]) -> Option<&[u8]> {
     if file.len() < ENVELOPE_BYTES || file[..8] != ENVELOPE_MAGIC {
         return None;
     }
@@ -110,7 +110,7 @@ pub(crate) fn unseal(file: &[u8]) -> Option<&[u8]> {
 }
 
 /// The file the pipeline cache for `properties` is kept in, inside `dir`.
-pub(crate) fn cache_file(dir: &Path, properties: &DeviceProperties) -> PathBuf {
+pub fn cache_file(dir: &Path, properties: &DeviceProperties) -> PathBuf {
     let name = format!(
         "{:04x}-{:04x}-{:08x}.bin",
         properties.vendor_id, properties.device_id, properties.driver_version
@@ -122,7 +122,7 @@ pub(crate) fn cache_file(dir: &Path, properties: &DeviceProperties) -> PathBuf {
 ///
 /// Only names of the exact `<vendor>-<device>-<driver>.bin` form with the same vendor and device
 /// count.
-pub(crate) fn is_stale_sibling(name: &str, current: &str) -> bool {
+pub fn is_stale_sibling(name: &str, current: &str) -> bool {
     if name == current {
         return false;
     }

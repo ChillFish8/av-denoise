@@ -1,0 +1,37 @@
+[package]
+name = "av-gpu-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared Vulkan and Metal compute client for av-denoise and related video tools"
+categories = ["multimedia::video"]
+keywords = ["gpu", "vulkan", "metal", "compute"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+bytemuck = { version = "1", optional = true, features = ["derive", "extern_crate_alloc"] }
+zstd = { version = "0.14", optional = true }
+
+ash = { version = "0.38", optional = true }
+gpu-allocator = { version = "0.28", optional = true, default-features = false, features = ["std", "vulkan"] }
+etcetera = { version = "0.11", optional = true }
+wgpu-hal = { version = "31", optional = true, features = ["metal"] }
+wgpu-types = { version = "31", optional = true, default-features = false, features = ["std"] }
+objc2 = { version = "0.6", optional = true }
+objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLBuffer", "MTLCommandBuffer", "MTLDevice", "MTLEvent", "MTLResource"] }
+
+[features]
+default = []
+vulkan = ["dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator", "dep:etcetera"]
+metal = [
+    "dep:zstd",
+    "dep:bytemuck",
+    "dep:wgpu-hal",
+    "dep:wgpu-types",
+    "dep:objc2",
+    "dep:objc2-metal",
+]
+# Exposes internal inspection hooks for integration tests in downstream crates.
+test-support = []

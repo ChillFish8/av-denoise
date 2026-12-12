@@ -27,6 +27,8 @@ mod tests;
 
 pub mod collab {
     #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub use crate::collab::CollabClientExt;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
     pub use crate::collab::constants::{
         Centre,

@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::Pod;
 
 #[cfg(feature = "metal")]
-use crate::gpu::metal::{MetalBackend, MetalBuffer, MetalPendingBatch};
+use crate::metal::{MetalBackend, MetalBuffer, MetalPendingBatch};
 #[cfg(feature = "vulkan")]
-use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer, VulkanPendingBatch};
-use crate::gpu::{
+use crate::vulkan::{VulkanBackend, VulkanBuffer, VulkanPendingBatch};
+use crate::{
     BoundRange,
     BufferRange,
     CopyRegion,
@@ -198,7 +198,7 @@ const DUMMY_BYTES: u64 = 4;
 pub(super) const MAX_BINDINGS: usize = 16;
 
 /// Maximum bytes [GpuClient::write_small] accepts in one inline update.
-pub(super) const MAX_WRITE_SMALL_BYTES: usize = 65_536;
+pub const MAX_WRITE_SMALL_BYTES: usize = 65_536;
 
 /// Byte size of one indirect compute dispatch argument (`[u32; 3]`).
 const INDIRECT_ARGS_BYTES: u64 = 3 * size_of::<u32>() as u64;
@@ -675,7 +675,7 @@ impl GpuClient {
     ///
     /// The byte length must be a multiple of 4, at most 65,536 bytes, and fit inside `target`. An
     /// empty slice does nothing.
-    pub(crate) fn write_small<T: Pod>(&self, target: &GpuBuffer, data: &[T]) -> Result<(), GpuError> {
+    pub fn write_small<T: Pod>(&self, target: &GpuBuffer, data: &[T]) -> Result<(), GpuError> {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         if bytes.is_empty() {
             return Ok(());
@@ -780,7 +780,7 @@ impl GpuClient {
     /// highest binding the kernel reads, so a list that is shorter or longer is a launch mismatch.
     ///
     /// A kernel that needs f16 on a device without it fails before its pipeline is built.
-    pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
+    pub fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
         self.check_dispatch_inputs(kernel, launch.spec, launch.push, launch.bindings)?;
 
@@ -842,7 +842,7 @@ impl GpuClient {
 
     /// Queues one indirect dispatch of `launch.kernel` reading `[x, y, z]` group counts from
     /// `launch.indirect` at `launch.indirect_offset`.
-    pub(crate) fn dispatch_indirect(&self, launch: &IndirectLaunch<'_>) -> Result<(), GpuError> {
+    pub fn dispatch_indirect(&self, launch: &IndirectLaunch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
         self.check_dispatch_inputs(kernel, launch.spec, launch.push, launch.bindings)?;
 
@@ -919,7 +919,7 @@ impl GpuClient {
     }
 
     /// Builds the compute pipeline for `kernel` and `spec` without queueing a dispatch.
-    pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
+    pub fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
         let supports_f16 = self.properties().supports_f16;
         if kernel.needs_f16 && !supports_f16 {
             return Err(GpuError::MissingFeature {
@@ -945,8 +945,8 @@ impl GpuClient {
     }
 
     /// Pipelines this client has built, one per kernel and set of spec values.
-    #[cfg(test)]
-    pub(crate) fn pipeline_builds(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pipeline_builds(&self) -> u64 {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.pipeline_builds(),
@@ -956,8 +956,8 @@ impl GpuClient {
     }
 
     /// Bytes the client holds for moving data to and from the host.
-    #[cfg(test)]
-    pub(crate) fn transfer_bytes(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn transfer_bytes(&self) -> u64 {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.transfer_bytes(),
@@ -967,8 +967,8 @@ impl GpuClient {
     }
 
     /// Whether a profile's start timestamp is still waiting for a command, which only Vulkan defers.
-    #[cfg(test)]
-    pub(crate) fn has_pending_start_stamp(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_pending_start_stamp(&self) -> bool {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.has_pending_start_stamp(),
@@ -978,8 +978,8 @@ impl GpuClient {
     }
 
     /// Pipeline barriers emitted on this client so far, which only Vulkan tracks explicitly.
-    #[cfg(test)]
-    pub(crate) fn barriers_emitted(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn barriers_emitted(&self) -> u64 {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.barriers_emitted(),
@@ -989,8 +989,8 @@ impl GpuClient {
     }
 
     /// The Metal backend under the client, if it runs on Metal.
-    #[cfg(all(test, feature = "metal"))]
-    pub(crate) fn metal_backend(&self) -> Option<&MetalBackend> {
+    #[cfg(all(any(test, feature = "test-support"), feature = "metal"))]
+    pub fn metal_backend(&self) -> Option<&MetalBackend> {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(_) => None,
@@ -1043,8 +1043,8 @@ impl GpuBuffer {
     }
 
     /// Whether another clone of this buffer is alive.
-    #[cfg(test)]
-    pub(crate) fn is_shared(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_shared(&self) -> bool {
         Arc::strong_count(&self.memory) > 1
     }
 
@@ -1063,8 +1063,8 @@ impl GpuBuffer {
     }
 
     /// Whether the host can map the buffer's memory.
-    #[cfg(test)]
-    pub(crate) fn is_host_visible(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_host_visible(&self) -> bool {
         match &*self.memory {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.is_host_visible(),

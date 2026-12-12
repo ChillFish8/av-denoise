@@ -10,7 +10,7 @@ use crate::collab::constants::{
 };
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::{ref_count, refs_along};
-use crate::collab::{MAX_K, PATCH_AREA, STEP, grid_frames, nan_cell_map};
+use crate::collab::{CollabClientExt, MAX_K, PATCH_AREA, STEP, grid_frames, nan_cell_map};
 use crate::gpu::WORD_BYTES;
 use crate::motion::neighbour_idx_for_k;
 use crate::noise::DerivedValues;

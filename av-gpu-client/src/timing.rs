@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use crate::gpu::client::Backend;
+use crate::client::Backend;
 #[cfg(feature = "metal")]
-use crate::gpu::metal::{MetalAsyncSpan, MetalPendingSpan};
+use crate::metal::{MetalAsyncSpan, MetalPendingSpan};
 #[cfg(feature = "vulkan")]
-use crate::gpu::vulkan::{VulkanAsyncSpan, VulkanPendingSpan};
-use crate::gpu::{GpuClient, GpuError};
+use crate::vulkan::{VulkanAsyncSpan, VulkanPendingSpan};
+use crate::{GpuClient, GpuError};
 
 /// An active non-blocking GPU timestamp span.
-pub(crate) struct AsyncSpan {
+pub struct AsyncSpan {
     inner: AsyncSpanInner,
 }
 
@@ -21,7 +21,7 @@ enum AsyncSpanInner {
 
 impl AsyncSpan {
     /// Ends the span without flushing or waiting and returns a [PendingSpan].
-    pub(crate) fn end(self) -> Result<PendingSpan, GpuError> {
+    pub fn end(self) -> Result<PendingSpan, GpuError> {
         let inner = match self.inner {
             #[cfg(feature = "vulkan")]
             AsyncSpanInner::Vulkan(span) => PendingSpanInner::Vulkan(span.end()?),
@@ -34,7 +34,7 @@ impl AsyncSpan {
 }
 
 /// An ended non-blocking GPU timestamp span waiting for GPU completion.
-pub(crate) struct PendingSpan {
+pub struct PendingSpan {
     inner: PendingSpanInner,
 }
 
@@ -47,7 +47,7 @@ enum PendingSpanInner {
 
 impl PendingSpan {
     /// Returns the measured duration once the GPU finishes, without blocking.
-    pub(crate) fn try_finish(&mut self) -> Result<Option<Duration>, GpuError> {
+    pub fn try_finish(&mut self) -> Result<Option<Duration>, GpuError> {
         match &mut self.inner {
             #[cfg(feature = "vulkan")]
             PendingSpanInner::Vulkan(span) => span.try_finish(),
@@ -57,7 +57,7 @@ impl PendingSpan {
     }
 
     /// Flushes if needed, waits for the GPU, and returns the measured duration.
-    pub(crate) fn finish(self) -> Result<Duration, GpuError> {
+    pub fn finish(self) -> Result<Duration, GpuError> {
         match self.inner {
             #[cfg(feature = "vulkan")]
             PendingSpanInner::Vulkan(span) => span.finish(),
@@ -69,7 +69,7 @@ impl PendingSpan {
 
 impl GpuClient {
     /// Starts a non-blocking GPU timestamp span, or returns `None` when every slot is busy.
-    pub(crate) fn begin_async_span(&self) -> Result<Option<AsyncSpan>, GpuError> {
+    pub fn begin_async_span(&self) -> Result<Option<AsyncSpan>, GpuError> {
         let inner = match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => vulkan.begin_async_span()?.map(AsyncSpanInner::Vulkan),
@@ -88,7 +88,7 @@ impl GpuClient {
     /// measures the host time between waits for the GPU before and after `work` instead.
     ///
     /// Profiles on different threads take turns, and a profile inside another on the same thread
-    /// fails with [GpuError::NestedProfile](crate::gpu::GpuError::NestedProfile). `work` must not
+    /// fails with [GpuError::NestedProfile](crate::GpuError::NestedProfile). `work` must not
     /// wait on another thread that calls `profile`, as that thread blocks until this profile ends.
     pub fn profile<R>(
         &self,
@@ -118,11 +118,7 @@ impl GpuClient {
 /// A stamp of zero or `u64::MAX` was never written, as Metal writes `u64::MAX` for a sample it
 /// could not take. An end before its start is also rejected. Each tick lasts `period`
 /// nanoseconds.
-#[cfg_attr(
-    not(any(test, feature = "metal")),
-    expect(dead_code, reason = "used by Metal timing and tests")
-)]
-pub(crate) fn checked_elapsed(start: u64, end: u64, period: f32) -> Option<Duration> {
+pub fn checked_elapsed(start: u64, end: u64, period: f32) -> Option<Duration> {
     let unwritten = |stamp: u64| stamp == 0 || stamp == u64::MAX;
     if unwritten(start) || unwritten(end) || end < start {
         return None;

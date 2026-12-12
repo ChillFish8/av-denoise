@@ -1,11 +1,11 @@
-use crate::gpu::shaders::KernelEntry;
-use crate::gpu::{GpuBuffer, GpuError};
+use crate::shaders::KernelEntry;
+use crate::{GpuBuffer, GpuError};
 
 /// The bytes of one `f32`, `u32` or `i32` word.
 pub const WORD_BYTES: u64 = size_of::<f32>() as u64;
 
-/// One dispatch of a kernel, passed to [GpuClient::dispatch](crate::gpu::GpuClient::dispatch).
-pub(crate) struct Launch<'a> {
+/// One dispatch of a kernel, passed to [GpuClient::dispatch](crate::GpuClient::dispatch).
+pub struct Launch<'a> {
     pub kernel: &'static KernelEntry,
     /// One value per spec id of the kernel, in ascending id order.
     pub spec: &'a [u32],
@@ -15,7 +15,7 @@ pub(crate) struct Launch<'a> {
     /// binding order.
     ///
     /// A stripped binding number below that one takes
-    /// [GpuClient::dummy_buffer](crate::gpu::GpuClient::dummy_buffer), which the kernel never
+    /// [GpuClient::dummy_buffer](crate::GpuClient::dummy_buffer), which the kernel never
     /// reads.
     pub bindings: &'a [BufferRange<'a>],
     /// Workgroups on each axis.
@@ -23,8 +23,8 @@ pub(crate) struct Launch<'a> {
 }
 
 /// One indirect dispatch of a kernel, passed to
-/// [GpuClient::dispatch_indirect](crate::gpu::GpuClient::dispatch_indirect).
-pub(crate) struct IndirectLaunch<'a> {
+/// [GpuClient::dispatch_indirect](crate::GpuClient::dispatch_indirect).
+pub struct IndirectLaunch<'a> {
     pub kernel: &'static KernelEntry,
     /// One value per spec id of the kernel, in ascending id order.
     pub spec: &'a [u32],
@@ -43,7 +43,7 @@ pub(crate) struct IndirectLaunch<'a> {
 ///
 /// As a kernel binding, a window covering the whole buffer is always valid. Any other window needs
 /// an offset on the device's
-/// [storage offset alignment](crate::gpu::DeviceProperties::storage_offset_alignment), a non-zero
+/// [storage offset alignment](crate::DeviceProperties::storage_offset_alignment), a non-zero
 /// size in whole 4-byte words, and an end inside the buffer. A copy needs only whole words inside
 /// the buffer.
 #[derive(Clone, Copy)]
@@ -155,7 +155,7 @@ pub(crate) struct BoundRange<'a, B> {
 }
 
 /// Fails unless `channels` is one or two, the only counts the interleaved kernels handle.
-pub(crate) fn check_channels(kernel: &KernelEntry, channels: u32) -> Result<(), GpuError> {
+pub fn check_channels(kernel: &KernelEntry, channels: u32) -> Result<(), GpuError> {
     if (1..=2).contains(&channels) {
         return Ok(());
     }
@@ -167,11 +167,7 @@ pub(crate) fn check_channels(kernel: &KernelEntry, channels: u32) -> Result<(), 
 }
 
 /// Fails when a kernel's push constants do not fit the device's push constant space.
-pub(crate) fn check_push_size(
-    name: &'static str,
-    push_bytes: u32,
-    max_push_bytes: u32,
-) -> Result<(), GpuError> {
+pub fn check_push_size(name: &'static str, push_bytes: u32, max_push_bytes: u32) -> Result<(), GpuError> {
     if push_bytes <= max_push_bytes {
         return Ok(());
     }

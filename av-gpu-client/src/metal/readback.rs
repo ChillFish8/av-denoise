@@ -7,7 +7,7 @@ use wgpu_hal::{BufferCopy, CommandEncoder as _};
 
 use super::memory::MetalMemory;
 use super::{Core, MetalBackend, MetalBuffer, State, lock};
-use crate::gpu::{BoundRange, GpuError};
+use crate::{BoundRange, GpuError};
 
 /// Slots in the readback pool.
 const READ_SLOTS: usize = 8;
@@ -157,7 +157,7 @@ impl Readback {
     }
 
     /// Bytes the pool's free slots hold.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn held_bytes(&self) -> u64 {
         let state = lock(&self.state);
         state.free.iter().map(ReadSlot::capacity).sum()
@@ -173,7 +173,7 @@ impl Readback {
 
 impl MetalBackend {
     /// Bytes the readback slots hold.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn transfer_bytes(&self) -> u64 {
         self.core.readback.held_bytes()
     }

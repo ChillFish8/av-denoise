@@ -283,200 +283,198 @@ fn check_geometry(kernel: &KernelEntry, launch: &CollabFusedLaunch) -> Result<()
     Ok(())
 }
 
-impl GpuClient {
-    /// Queues `collab_fused` for `variant`, searching, filtering and scattering every group in one
-    /// dispatch.
-    pub fn run_collab_fused(
-        &self,
-        launch: &CollabFusedLaunch,
-        variant: CollabVariant,
-    ) -> Result<(), GpuError> {
-        let search_type = if launch.search_ring.is_some() {
-            SearchType::F16
-        } else {
-            SearchType::F32
-        };
-        let kernel = fused_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
-        check_geometry(kernel, launch)?;
+/// Queues `collab_fused` for `variant`, searching, filtering and scattering every group in one
+/// dispatch.
+pub(crate) fn run_collab_fused(
+    client: &GpuClient,
+    launch: &CollabFusedLaunch,
+    variant: CollabVariant,
+) -> Result<(), GpuError> {
+    let search_type = if launch.search_ring.is_some() {
+        SearchType::F16
+    } else {
+        SearchType::F32
+    };
+    let kernel = fused_kernel(launch.channels, launch.spatial_radius, search_type, variant)?;
+    check_geometry(kernel, launch)?;
 
-        let pixels = u64::from(launch.width) * u64::from(launch.height);
-        let min_slots = u64::from(launch.centre_slot) + 1;
-        let channels = u64::from(launch.channels);
-        let frame_bytes = pixels * channels * WORD_BYTES;
-        let min_ring_bytes = min_slots * frame_bytes;
-        let min_wsum_bytes = min_slots * pixels * WORD_BYTES;
-        let neighbours = u64::from(launch.radius) * 2;
-        let mv_bytes = neighbours * u64::from(launch.mv_stride) * WORD_BYTES;
-        let conf_bytes = neighbours * u64::from(launch.conf_stride) * WORD_BYTES;
-        let slots_bytes = neighbours * WORD_BYTES;
-        let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
-        let profile_bytes = 8 * WORD_BYTES;
-        let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
-        let refs = ref_count(launch.width, launch.height) as u64;
-        let weight_bytes = refs * WORD_BYTES;
+    let pixels = u64::from(launch.width) * u64::from(launch.height);
+    let min_slots = u64::from(launch.centre_slot) + 1;
+    let channels = u64::from(launch.channels);
+    let frame_bytes = pixels * channels * WORD_BYTES;
+    let min_ring_bytes = min_slots * frame_bytes;
+    let min_wsum_bytes = min_slots * pixels * WORD_BYTES;
+    let neighbours = u64::from(launch.radius) * 2;
+    let mv_bytes = neighbours * u64::from(launch.mv_stride) * WORD_BYTES;
+    let conf_bytes = neighbours * u64::from(launch.conf_stride) * WORD_BYTES;
+    let slots_bytes = neighbours * WORD_BYTES;
+    let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+    let profile_bytes = 8 * WORD_BYTES;
+    let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
+    let refs = ref_count(launch.width, launch.height) as u64;
+    let weight_bytes = refs * WORD_BYTES;
 
-        let ring_range = launch.ring.whole();
-        let mv_range = launch.mv_field.whole();
-        let conf_range = launch.confidence.whole();
-        let slots_range = launch.neighbour_slots.whole();
-        let noise_range = launch.noise.whole();
-        let profile_range = launch.dct_profile.whole();
-        let kaiser_range = launch.kaiser.whole();
-        let accum_range = launch.accum.whole();
-        let wsum_range = launch.wsum.whole();
-        let weight_range = launch.group_weight.whole();
+    let ring_range = launch.ring.whole();
+    let mv_range = launch.mv_field.whole();
+    let conf_range = launch.confidence.whole();
+    let slots_range = launch.neighbour_slots.whole();
+    let noise_range = launch.noise.whole();
+    let profile_range = launch.dct_profile.whole();
+    let kaiser_range = launch.kaiser.whole();
+    let accum_range = launch.accum.whole();
+    let wsum_range = launch.wsum.whole();
+    let weight_range = launch.group_weight.whole();
 
-        check_bytes(kernel.name, "ring bytes", min_ring_bytes, ring_range)?;
-        check_bytes(kernel.name, "mv_field bytes", mv_bytes, mv_range)?;
-        check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
-        check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
-        check_bytes(kernel.name, "noise bytes", noise_bytes, noise_range)?;
-        check_bytes(kernel.name, "dct_profile bytes", profile_bytes, profile_range)?;
-        check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
-        check_bytes(kernel.name, "accum bytes", min_ring_bytes, accum_range)?;
-        check_bytes(kernel.name, "wsum bytes", min_wsum_bytes, wsum_range)?;
-        check_bytes(kernel.name, "group_weight bytes", weight_bytes, weight_range)?;
+    check_bytes(kernel.name, "ring bytes", min_ring_bytes, ring_range)?;
+    check_bytes(kernel.name, "mv_field bytes", mv_bytes, mv_range)?;
+    check_bytes(kernel.name, "confidence bytes", conf_bytes, conf_range)?;
+    check_bytes(kernel.name, "neighbour_slots bytes", slots_bytes, slots_range)?;
+    check_bytes(kernel.name, "noise bytes", noise_bytes, noise_range)?;
+    check_bytes(kernel.name, "dct_profile bytes", profile_bytes, profile_range)?;
+    check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
+    check_bytes(kernel.name, "accum bytes", min_ring_bytes, accum_range)?;
+    check_bytes(kernel.name, "wsum bytes", min_wsum_bytes, wsum_range)?;
+    check_bytes(kernel.name, "group_weight bytes", weight_bytes, weight_range)?;
 
-        let search_range = match launch.search_ring {
-            Some(buffer) => {
-                let half_frame_bytes = pixels * channels * HALF_BYTES;
-                let search_min_bytes = min_slots * half_frame_bytes;
-                let range = buffer.whole();
-                check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
-                Some(range)
-            },
-            None => None,
-        };
+    let search_range = match launch.search_ring {
+        Some(buffer) => {
+            let half_frame_bytes = pixels * channels * HALF_BYTES;
+            let search_min_bytes = min_slots * half_frame_bytes;
+            let range = buffer.whole();
+            check_bytes(kernel.name, "search_ring bytes", search_min_bytes, range)?;
+            Some(range)
+        },
+        None => None,
+    };
 
-        let dummy = self.dummy_buffer();
-        let colour_gains_range = match launch.colour_gains {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-        let colour_means_range = match launch.colour_means {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-        let noise_map_range = match launch.noise_map {
-            Some(buffer) => buffer.whole(),
-            None => dummy.whole(),
-        };
-        let grain_range = match launch.grain_autocov {
-            Some(buffer) => {
-                let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
-                let range = buffer.whole();
-                check_bytes(kernel.name, "grain_autocov bytes", grain_bytes, range)?;
-                buffer.range(0, grain_bytes)
-            },
-            None => dummy.whole(),
-        };
+    let dummy = client.dummy_buffer();
+    let colour_gains_range = match launch.colour_gains {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
+    let colour_means_range = match launch.colour_means {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
+    let noise_map_range = match launch.noise_map {
+        Some(buffer) => buffer.whole(),
+        None => dummy.whole(),
+    };
+    let grain_range = match launch.grain_autocov {
+        Some(buffer) => {
+            let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
+            let range = buffer.whole();
+            check_bytes(kernel.name, "grain_autocov bytes", grain_bytes, range)?;
+            buffer.range(0, grain_bytes)
+        },
+        None => dummy.whole(),
+    };
 
-        let refs_x = refs_along(launch.width);
-        let refs_y = refs_along(launch.height);
-        let cubes_x = fused_cubes_x(launch.width, variant.groups);
-        let colour_spec = colour_table_spec();
+    let refs_x = refs_along(launch.width);
+    let refs_y = refs_along(launch.height);
+    let cubes_x = fused_cubes_x(launch.width, variant.groups);
+    let colour_spec = colour_table_spec();
 
-        let all_spec = [
-            launch.radius,
-            launch.grid_frames,
-            launch.mv_stride,
-            launch.conf_stride,
-            launch.blk_step,
-            launch.blksize,
-            launch.blocks_x,
-            launch.blocks_y,
-            launch.width,
-            launch.height,
-            refs_x,
-            launch.spatial_radius,
-            walk_code(variant.walk),
-            centre_code(variant.centre),
-            u32::from(variant.batched),
-            u32::from(launch.grain_autocov.is_some()),
-            u32::from(launch.pooled),
-            colour_spec[0],
-            colour_spec[1],
-            colour_spec[2],
-            colour_spec[3],
-            colour_spec[4],
-            colour_spec[5],
-        ];
-        let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
-        let spec = &spec_buf[..spec_len];
+    let all_spec = [
+        launch.radius,
+        launch.grid_frames,
+        launch.mv_stride,
+        launch.conf_stride,
+        launch.blk_step,
+        launch.blksize,
+        launch.blocks_x,
+        launch.blocks_y,
+        launch.width,
+        launch.height,
+        refs_x,
+        launch.spatial_radius,
+        walk_code(variant.walk),
+        centre_code(variant.centre),
+        u32::from(variant.batched),
+        u32::from(launch.grain_autocov.is_some()),
+        u32::from(launch.pooled),
+        colour_spec[0],
+        colour_spec[1],
+        colour_spec[2],
+        colour_spec[3],
+        colour_spec[4],
+        colour_spec[5],
+    ];
+    let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
+    let spec = &spec_buf[..spec_len];
 
-        let push = FusedPush {
-            centre_slot: launch.centre_slot,
-            c_min: launch.c_min,
-            lambda_ht: launch.lambda_ht,
-            accum_scale: launch.accum_scale,
-            colour_scale: launch.colour_scale,
-            colour_on: u32::from(launch.colour_on),
-            pool_ratio: launch.pool_ratio,
-        };
-        let push_bytes = bytemuck::bytes_of(&push);
+    let push = FusedPush {
+        centre_slot: launch.centre_slot,
+        c_min: launch.c_min,
+        lambda_ht: launch.lambda_ht,
+        accum_scale: launch.accum_scale,
+        colour_scale: launch.colour_scale,
+        colour_on: u32::from(launch.colour_on),
+        pool_ratio: launch.pool_ratio,
+    };
+    let push_bytes = bytemuck::bytes_of(&push);
 
-        let mv_bound = launch.mv_field.range(0, mv_bytes);
-        let conf_bound = launch.confidence.range(0, conf_bytes);
-        let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
-        let noise_bound = launch.noise.range(0, noise_bytes);
-        let profile_bound = launch.dct_profile.range(0, profile_bytes);
-        let kaiser_bound = launch.kaiser.range(0, kaiser_bytes);
-        let weight_bound = launch.group_weight.range(0, weight_bytes);
+    let mv_bound = launch.mv_field.range(0, mv_bytes);
+    let conf_bound = launch.confidence.range(0, conf_bytes);
+    let slots_bound = launch.neighbour_slots.range(0, slots_bytes);
+    let noise_bound = launch.noise.range(0, noise_bytes);
+    let profile_bound = launch.dct_profile.range(0, profile_bytes);
+    let kaiser_bound = launch.kaiser.range(0, kaiser_bytes);
+    let weight_bound = launch.group_weight.range(0, weight_bytes);
 
-        match search_range {
-            Some(search_bound) => {
-                let bindings = [
-                    ring_range,
-                    search_bound,
-                    mv_bound,
-                    conf_bound,
-                    slots_bound,
-                    noise_bound,
-                    colour_gains_range,
-                    colour_means_range,
-                    noise_map_range,
-                    profile_bound,
-                    kaiser_bound,
-                    grain_range,
-                    accum_range,
-                    wsum_range,
-                    weight_bound,
-                ];
-                let dispatch = Launch {
-                    kernel,
-                    spec,
-                    push: push_bytes,
-                    bindings: &bindings,
-                    groups: [cubes_x, refs_y, 1],
-                };
-                self.dispatch(&dispatch)
-            },
-            None => {
-                let bindings = [
-                    ring_range,
-                    mv_bound,
-                    conf_bound,
-                    slots_bound,
-                    noise_bound,
-                    colour_gains_range,
-                    colour_means_range,
-                    noise_map_range,
-                    profile_bound,
-                    kaiser_bound,
-                    grain_range,
-                    accum_range,
-                    wsum_range,
-                    weight_bound,
-                ];
-                let dispatch = Launch {
-                    kernel,
-                    spec,
-                    push: push_bytes,
-                    bindings: &bindings,
-                    groups: [cubes_x, refs_y, 1],
-                };
-                self.dispatch(&dispatch)
-            },
-        }
+    match search_range {
+        Some(search_bound) => {
+            let bindings = [
+                ring_range,
+                search_bound,
+                mv_bound,
+                conf_bound,
+                slots_bound,
+                noise_bound,
+                colour_gains_range,
+                colour_means_range,
+                noise_map_range,
+                profile_bound,
+                kaiser_bound,
+                grain_range,
+                accum_range,
+                wsum_range,
+                weight_bound,
+            ];
+            let dispatch = Launch {
+                kernel,
+                spec,
+                push: push_bytes,
+                bindings: &bindings,
+                groups: [cubes_x, refs_y, 1],
+            };
+            client.dispatch(&dispatch)
+        },
+        None => {
+            let bindings = [
+                ring_range,
+                mv_bound,
+                conf_bound,
+                slots_bound,
+                noise_bound,
+                colour_gains_range,
+                colour_means_range,
+                noise_map_range,
+                profile_bound,
+                kaiser_bound,
+                grain_range,
+                accum_range,
+                wsum_range,
+                weight_bound,
+            ];
+            let dispatch = Launch {
+                kernel,
+                spec,
+                push: push_bytes,
+                bindings: &bindings,
+                groups: [cubes_x, refs_y, 1],
+            };
+            client.dispatch(&dispatch)
+        },
     }
 }
