@@ -12,7 +12,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
 use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::clear::clear_slice;
-use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel_cell_aligned};
+use crate::motion::pass::fine::{FineInputs, RecalcScratch, run_recalculate, run_subpixel_cell_aligned};
 use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 pub use crate::motion::pass::guide::{LevelGuide, run_downsample};
@@ -498,6 +498,8 @@ pub struct BenchFine {
     ring_stats: GpuBuffer,
     /// Where each lag sits in the ring.
     layout: RingLayout,
+    /// Worklist and indirect dispatch arguments for fine recalculation.
+    recalc_scratch: RecalcScratch,
 }
 
 impl BenchFine {
@@ -527,6 +529,7 @@ impl BenchFine {
             ring_costs: client.alloc(cost_bytes)?,
             ring_stats: client.upload(&ring_words.stats)?,
             layout,
+            recalc_scratch: RecalcScratch::new(client, data.width, data.height)?,
         })
     }
 
@@ -549,7 +552,9 @@ impl BenchFine {
         };
 
         match self.row {
-            FineRow::Recalculate => run_recalculate(client, &fine, &ring, 0, FINE_ROW_LAG),
+            FineRow::Recalculate => {
+                run_recalculate(client, &fine, &self.recalc_scratch, &ring, 0, FINE_ROW_LAG)
+            },
             FineRow::Subpixel => run_subpixel_cell_aligned(client, &fine, &ring, 0, FINE_ROW_LAG),
             FineRow::Unrelated => self.run_unrelated(client),
         }

@@ -1,6 +1,6 @@
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::PassRingBuffers;
-use crate::motion::pass::fine::{FineInputs, run_fine, run_recalculate, run_subpixel};
+use crate::motion::pass::fine::{FineInputs, RecalcScratch, run_fine, run_recalculate, run_subpixel};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
 use crate::motion::pass::params::{COARSE, FINE, LEVEL3, LEVELS, LevelSpec, PassParams};
@@ -28,7 +28,8 @@ use crate::motion::pass::tests::fine_checks::{
     check_subpixel_offset_recovers_a_fractional_pan,
     slice_words,
 };
-use crate::motion::pass::tests::reference::{Plane, VectorField};
+use crate::motion::pass::tests::fixtures::fbm_frames;
+use crate::motion::pass::tests::reference::{Plane, VectorField, host_recalculate};
 use crate::motion::pass::tests::stats::camera_models;
 use crate::motion::tests::gpu_align;
 use crate::testing::test_gpu_client;
@@ -343,8 +344,9 @@ fn fine_on_rust_gpu(case: &FineCase) -> FineRun {
         height,
         params,
     };
+    let recalc_scratch = RecalcScratch::new(&client, width, height).expect("allocate the recalc scratch");
     let ring_buffers = ring.buffers();
-    let fine_queued = run_fine(&client, &inputs, &ring_buffers, CENTRE_SLOT, LAG);
+    let fine_queued = run_fine(&client, &inputs, &recalc_scratch, &ring_buffers, CENTRE_SLOT, LAG);
     fine_queued.expect("the fine level queues");
 
     let blocks = fine_grid.blocks() as usize;
@@ -411,9 +413,10 @@ fn a_recalculation_radius_without_an_entry_is_refused_on_rust_gpu() {
         height,
         params,
     };
+    let recalc_scratch = RecalcScratch::new(&gpu, width, height).expect("allocate the recalc scratch");
     let ring_buffers = ring.buffers();
 
-    let queued = run_recalculate(&gpu, &inputs, &ring_buffers, CENTRE_SLOT, LAG);
+    let queued = run_recalculate(&gpu, &inputs, &recalc_scratch, &ring_buffers, CENTRE_SLOT, LAG);
 
     assert!(
         matches!(queued, Err(GpuError::MissingVariant { .. })),
@@ -445,4 +448,65 @@ fn a_lag_past_the_ring_is_refused_on_rust_gpu() {
         matches!(queued, Err(GpuError::LaunchMismatch { .. })),
         "lag {past} lies past a ring reaching {RING_REACH} frames, got {queued:?}"
     );
+}
+
+#[test]
+fn recalculation_handles_zero_failing_blocks_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let (width, height) = (128, 96);
+    let params = PassParams::default();
+    let fine_grid = PassGrid::for_level(width, height, &FINE);
+    let level3_grid = PassGrid::for_level(width, height, &LEVEL3);
+    let plate = fbm_frames(width, height, &[(0, 0)]).remove(0);
+    let guide = gpu.upload_read_only(&plate.samples).expect("upload the guide");
+
+    let parent_blocks = level3_grid.blocks() as usize;
+    let parent_words = vec![0_i32; parent_blocks * 2];
+    let parent = gpu.upload_read_only(&parent_words).expect("upload the parent");
+    let parent_field = VectorField::from_words(level3_grid.blocks_x, level3_grid.blocks_y, &parent_words);
+
+    let layout = ring_layout(&gpu, width, height);
+    let vector_words = (layout.vector_bytes() / WORD_BYTES) as usize;
+    let stats_words = (layout.stats_bytes() / WORD_BYTES) as usize;
+    let vectors = vec![-99_i32; vector_words];
+    let mut stats = vec![FILLER; stats_words];
+    let stats_start = layout.stats_offset(CENTRE_SLOT, LAG) / size_of::<f32>();
+    let v = 1.0e-4_f32;
+    let area = 1.0_f32;
+    stats[stats_start + LEVEL3_V_WORD] = v;
+    stats[stats_start + LEVEL3_AREA_WORD] = area;
+    let ring = GpuRing::filled(&gpu, layout, &vectors, &stats);
+
+    let inputs = FineInputs {
+        parent: &parent,
+        centre: &guide,
+        neighbour: &guide,
+        width,
+        height,
+        params,
+    };
+    let recalc_scratch = RecalcScratch::new(&gpu, width, height).expect("allocate the recalc scratch");
+    let ring_buffers = ring.buffers();
+    let queued = run_recalculate(&gpu, &inputs, &recalc_scratch, &ring_buffers, CENTRE_SLOT, LAG);
+    queued.expect("the recalculation queues");
+
+    let indirect: Vec<u32> = gpu
+        .read(&recalc_scratch.indirect)
+        .expect("read the indirect args");
+    assert_eq!(indirect, [0, 1, 1, 0], "zero blocks should fail the gate");
+
+    let blocks = fine_grid.blocks() as usize;
+    let outputs = ring.read_slice(&gpu, blocks);
+    let field_words: Vec<i32> = outputs.vectors.iter().map(|word| *word as i32).collect();
+    let field = VectorField::from_words(fine_grid.blocks_x, fine_grid.blocks_y, &field_words);
+    let host = host_recalculate(&plate, &plate, &parent_field, v, area, &params);
+
+    assert_eq!(field, host.field);
+    assert!(host.searched.iter().all(|searched| !searched));
+    for (index, (gpu_cost, host_cost)) in outputs.costs.iter().zip(&host.costs).enumerate() {
+        assert!(
+            (gpu_cost - host_cost).abs() <= 1e-6,
+            "block {index}: gpu cost {gpu_cost} host {host_cost}"
+        );
+    }
 }

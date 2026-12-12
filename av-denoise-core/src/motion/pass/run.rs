@@ -4,7 +4,7 @@ use super::PassRingBuffers;
 use super::clear::clear_slice;
 use super::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use super::cut::{self, CutOutputs, CutWindow, run_cut_flags};
-use super::fine::{FineInputs, run_fine_cell_aligned};
+use super::fine::{FineInputs, RecalcScratch, run_fine_cell_aligned};
 use super::grid::PassGrid;
 use super::guide::{LevelGuide, coarse_dims, run_downsample};
 use super::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
@@ -353,6 +353,8 @@ pub(crate) struct MotionPass {
     steps: StepCache,
     /// The per-block arrays of the grain stats.
     stats_scratch: StatsScratch,
+    /// Worklist and indirect dispatch arguments for fine recalculation.
+    recalc_scratch: RecalcScratch,
     /// Each level's vectors, two `i32` words per block.
     level_vectors: Vec<GpuBuffer>,
     /// Each level's costs, one word per block.
@@ -395,6 +397,7 @@ impl MotionPass {
         let first_blocks = first_grid.blocks();
         let step_cache = StepCache::new(client, first_blocks, steps, align)?;
         let stats_scratch = StatsScratch::new(client, width, height, cube_threads)?;
+        let recalc_scratch = RecalcScratch::new(client, width, height)?;
 
         let mut level_vectors = Vec::with_capacity(LEVELS.len());
         let mut level_costs = Vec::with_capacity(LEVELS.len());
@@ -421,6 +424,7 @@ impl MotionPass {
             guides,
             steps: step_cache,
             stats_scratch,
+            recalc_scratch,
             level_vectors,
             level_costs,
             coarse_vectors: client.alloc(coarse_blocks * 2 * WORD_BYTES)?,
@@ -641,7 +645,7 @@ impl MotionPass {
             params: self.params,
         };
         let ring = self.ring.buffers();
-        run_fine_cell_aligned(client, &fine, &ring, slot, lag)?;
+        run_fine_cell_aligned(client, &fine, &self.recalc_scratch, &ring, slot, lag)?;
 
         Ok(())
     }

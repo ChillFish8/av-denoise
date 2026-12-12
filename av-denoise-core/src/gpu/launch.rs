@@ -24,10 +24,6 @@ pub(crate) struct Launch<'a> {
 
 /// One indirect dispatch of a kernel, passed to
 /// [GpuClient::dispatch_indirect](crate::gpu::GpuClient::dispatch_indirect).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by indirect compute passes and gpu tests")
-)]
 pub(crate) struct IndirectLaunch<'a> {
     pub kernel: &'static KernelEntry,
     /// One value per spec id of the kernel, in ascending id order.

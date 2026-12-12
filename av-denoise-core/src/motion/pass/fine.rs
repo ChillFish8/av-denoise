@@ -1,32 +1,58 @@
-use super::constants::{LK_UNITS, SEARCH_UNITS};
+use super::constants::LK_UNITS;
 use super::grid::PassGrid;
 use super::params::{FINE, LEVEL3, PassParams};
 use super::ring::PAIR_STATS_WORDS;
 use super::search::SSD_LOOP_BASE;
 use super::{PassRingBuffers, check_centre_slot, check_lag, check_ring_blocks};
-use crate::gpu::shader_index::{PASS_RECALCULATE, PASS_SUBPIXEL};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
+use crate::gpu::shader_index::{PASS_RECALCULATE_GATE, PASS_RECALCULATE_SEARCH, PASS_SUBPIXEL};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch, KernelEntry, Launch, WORD_BYTES};
 
-/// The binding slots of `pass_recalculate`.
-const RECALC_SLOTS: u32 = 6;
+/// Threads in one workgroup of `pass_recalculate_gate`.
+const RECALC_GATE_UNITS: u32 = 256;
+
+/// Fine blocks evaluated by one workgroup of `pass_recalculate_gate`.
+const RECALC_GATE_BLOCKS_PER_WG: u32 = 32;
+
+/// The binding slots of `pass_recalculate_gate`.
+const RECALC_GATE_SLOTS: u32 = 8;
+
+/// Threads in one workgroup of `pass_recalculate_search`.
+const RECALC_SEARCH_UNITS: u32 = 64;
+
+/// The binding slots of `pass_recalculate_search`.
+const RECALC_SEARCH_SLOTS: u32 = 7;
+
+/// The words of the indirect dispatch buffer `[x, y, z, count]`.
+const RECALC_INDIRECT_WORDS: u64 = 4;
+
+/// Initial indirect dispatch arguments before `pass_recalculate_gate` accumulates failing blocks.
+const RECALC_INDIRECT_RESET: [u32; 4] = [0, 1, 1, 0];
 
 /// The binding slots of `pass_subpixel`.
 const SUBPIXEL_SLOTS: u32 = 5;
 
-/// The only radius `pass_recalculate` searches, in pixels.
+/// The only radius `pass_recalculate_search` searches, in pixels.
 const RECALC_RADIUS: u32 = 2;
 
 const _: () = assert!(
-    PASS_RECALCULATE.workgroup[0] == SEARCH_UNITS,
-    "pass_recalculate runs the search kernel's units"
+    PASS_RECALCULATE_GATE.workgroup[0] == RECALC_GATE_UNITS,
+    "pass_recalculate_gate runs 256 threads per workgroup"
+);
+const _: () = assert!(
+    PASS_RECALCULATE_GATE.binding_slots() == RECALC_GATE_SLOTS,
+    "pass_recalculate_gate binds its eight slots"
+);
+const _: () = assert!(
+    PASS_RECALCULATE_SEARCH.workgroup[0] == RECALC_SEARCH_UNITS,
+    "pass_recalculate_search runs 64 threads per workgroup"
+);
+const _: () = assert!(
+    PASS_RECALCULATE_SEARCH.binding_slots() == RECALC_SEARCH_SLOTS,
+    "pass_recalculate_search binds its seven slots"
 );
 const _: () = assert!(
     PASS_SUBPIXEL.workgroup[0] == LK_UNITS,
     "pass_subpixel runs the Lucas-Kanade units"
-);
-const _: () = assert!(
-    PASS_RECALCULATE.binding_slots() == RECALC_SLOTS,
-    "pass_recalculate binds its six slots"
 );
 const _: () = assert!(
     PASS_SUBPIXEL.binding_slots() == SUBPIXEL_SLOTS,
@@ -40,6 +66,26 @@ const _: () = assert!(
     LEVEL3.block == 16 && LEVEL3.step == 8,
     "pass_recalculate inherits from 16 px blocks 8 px apart"
 );
+
+/// Reusable scratch buffers for the two-pass fine recalculation.
+pub(crate) struct RecalcScratch {
+    /// Compacted fine block indices that failed the inheritance gate.
+    pub(crate) worklist: GpuBuffer,
+    /// Indirect dispatch arguments `[x, y, z, count]` for `pass_recalculate_search`.
+    pub(crate) indirect: GpuBuffer,
+}
+
+impl RecalcScratch {
+    /// Allocates recalculation scratch buffers for a `width` by `height` frame.
+    pub(crate) fn new(client: &GpuClient, width: u32, height: u32) -> Result<Self, GpuError> {
+        let grid = PassGrid::for_level(width, height, &FINE);
+        let blocks = grid.blocks();
+        let worklist = client.alloc(blocks * WORD_BYTES)?;
+        let indirect = client.alloc(RECALC_INDIRECT_WORDS * WORD_BYTES)?;
+
+        Ok(Self { worklist, indirect })
+    }
+}
 
 /// What the fine level reads.
 pub(crate) struct FineInputs<'a> {
@@ -113,11 +159,12 @@ impl FineSlice {
 pub(crate) fn run_fine(
     client: &GpuClient,
     inputs: &FineInputs,
+    scratch: &RecalcScratch,
     ring: &PassRingBuffers<'_>,
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
-    run_recalculate(client, inputs, ring, centre_slot, lag)?;
+    run_recalculate(client, inputs, scratch, ring, centre_slot, lag)?;
     run_subpixel(client, inputs, ring, centre_slot, lag)
 }
 
@@ -127,40 +174,43 @@ pub(crate) fn run_fine(
 pub(crate) fn run_fine_cell_aligned(
     client: &GpuClient,
     inputs: &FineInputs,
+    scratch: &RecalcScratch,
     ring: &PassRingBuffers<'_>,
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
-    run_recalculate(client, inputs, ring, centre_slot, lag)?;
+    run_recalculate(client, inputs, scratch, ring, centre_slot, lag)?;
     run_subpixel_cell_aligned(client, inputs, ring, centre_slot, lag)
 }
 
-/// Queues the recalculation of the level-3 field on the fine grid into the ring's vectors and
-/// costs.
+/// Queues the two-pass recalculation of the level-3 field on the fine grid into the ring's vectors
+/// and costs.
 ///
 /// A search radius other than [RECALC_RADIUS] is refused. So is a slot or lag past the ring, or a
 /// ring too small for the frame.
 pub(crate) fn run_recalculate(
     client: &GpuClient,
     inputs: &FineInputs,
+    scratch: &RecalcScratch,
     ring: &PassRingBuffers<'_>,
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
-    let kernel = &PASS_RECALCULATE;
+    let gate_kernel = &PASS_RECALCULATE_GATE;
+    let search_kernel = &PASS_RECALCULATE_SEARCH;
     let params = inputs.params;
     if params.recalc_radius != RECALC_RADIUS {
         let radius = params.recalc_radius;
         let variant = format!("a recalculation {radius} px either side");
         return Err(GpuError::MissingVariant {
-            name: kernel.name,
+            name: search_kernel.name,
             variant,
         });
     }
 
     let width = inputs.width;
     let height = inputs.height;
-    let slice = FineSlice::new(kernel, ring, (width, height), centre_slot, lag)?;
+    let slice = FineSlice::new(gate_kernel, ring, (width, height), centre_slot, lag)?;
     let grid = PassGrid::for_level(width, height, &FINE);
     let parent_grid = PassGrid::for_level(width, height, &LEVEL3);
     let guide_bytes = u64::from(width * height) * WORD_BYTES;
@@ -168,33 +218,67 @@ pub(crate) fn run_recalculate(
     let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
     let vector_bytes = slice.vector_bytes();
     let cost_bytes = slice.cost_bytes();
+    let worklist_bytes = slice.blocks * WORD_BYTES;
 
-    let push = [
+    client.write_small(&scratch.indirect, &RECALC_INDIRECT_RESET)?;
+
+    let gate_push = [
         width,
         height,
-        params.lambda_flat.to_bits(),
-        params.ratio_knee.to_bits(),
-        params.lambda_min.to_bits(),
+        grid.blocks_x,
+        grid.blocks_y,
         params.recalc_k.to_bits(),
         SSD_LOOP_BASE,
     ];
-    let bindings = [
+    let gate_bindings = [
         inputs.centre.range(0, guide_bytes),
         inputs.neighbour.range(0, guide_bytes),
         inputs.parent.range(0, parent_bytes),
         ring.stats.range(slice.stats_offset, stats_bytes),
         ring.vectors.range(slice.vector_offset, vector_bytes),
         ring.costs.range(slice.cost_offset, cost_bytes),
+        scratch.worklist.range(0, worklist_bytes),
+        scratch.indirect.whole(),
     ];
-    let launch = Launch {
-        kernel,
+    let gate_groups = (slice.blocks as u32).div_ceil(RECALC_GATE_BLOCKS_PER_WG);
+    let gate_launch = Launch {
+        kernel: gate_kernel,
         spec: &[],
-        push: bytemuck::cast_slice(&push),
-        bindings: &bindings,
-        groups: [grid.blocks_x, grid.blocks_y, 1],
+        push: bytemuck::cast_slice(&gate_push),
+        bindings: &gate_bindings,
+        groups: [gate_groups, 1, 1],
+    };
+    client.dispatch(&gate_launch)?;
+
+    let search_push = [
+        width,
+        height,
+        grid.blocks_x,
+        grid.blocks_y,
+        params.lambda_flat.to_bits(),
+        params.ratio_knee.to_bits(),
+        params.lambda_min.to_bits(),
+        SSD_LOOP_BASE,
+    ];
+    let search_bindings = [
+        inputs.centre.range(0, guide_bytes),
+        inputs.neighbour.range(0, guide_bytes),
+        inputs.parent.range(0, parent_bytes),
+        ring.stats.range(slice.stats_offset, stats_bytes),
+        scratch.worklist.range(0, worklist_bytes),
+        ring.vectors.range(slice.vector_offset, vector_bytes),
+        ring.costs.range(slice.cost_offset, cost_bytes),
+    ];
+    let search_launch = IndirectLaunch {
+        kernel: search_kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&search_push),
+        bindings: &search_bindings,
+        indirect: &scratch.indirect,
+        indirect_offset: 0,
     };
 
-    client.dispatch(&launch)
+    client.dispatch_indirect(&search_launch)
 }
 
 /// Queues the sub-pixel offsets of the ring's fine vectors into the ring's offsets.

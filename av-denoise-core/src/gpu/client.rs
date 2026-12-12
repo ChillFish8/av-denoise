@@ -763,10 +763,6 @@ impl GpuClient {
 
     /// Queues one indirect dispatch of `launch.kernel` reading `[x, y, z]` group counts from
     /// `launch.indirect` at `launch.indirect_offset`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by indirect compute passes and gpu tests")
-    )]
     pub(crate) fn dispatch_indirect(&self, launch: &IndirectLaunch<'_>) -> Result<(), GpuError> {
         let kernel = launch.kernel;
         self.check_dispatch_inputs(kernel, launch.spec, launch.push, launch.bindings)?;

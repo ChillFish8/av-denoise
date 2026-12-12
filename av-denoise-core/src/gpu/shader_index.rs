@@ -9006,7 +9006,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x891845ac53107068,
+    source_hash: 0x85b01e84c051076b,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
@@ -9027,7 +9027,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x43d99c14b6470f63,
+    source_hash: 0x95e9fc49093ff8fe,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
@@ -9048,7 +9048,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd9afd68e8c25506a,
+    source_hash: 0x5a899c23fe8315fe,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -9069,7 +9069,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe2c9370f8ab9a72c,
+    source_hash: 0xa89a7b4365f33c90,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -9156,25 +9156,46 @@ pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
     source_hash: 0xd3647702363041bc,
 };
 
-pub(crate) const PASS_RECALCULATE: KernelEntry = KernelEntry {
-    name: "pass_recalculate",
+pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
+    name: "pass_recalculate_gate",
     #[cfg(feature = "vulkan")]
-    entry: "motion::pass::recalc::pass_recalculate",
+    entry: "motion::pass::recalc::pass_recalculate_gate",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate.spv.zst"),
+    spirv: include_bytes!("../../shaders/pass_recalculate_gate.spv.zst"),
     #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_recalc_pass_recalculate",
+    msl_entry: "motion_pass_recalc_pass_recalculate_gate",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate.msl.zst"),
+    msl: include_bytes!("../../shaders/pass_recalculate_gate.msl.zst"),
     spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5],
-    writable_bindings: 0x00000030,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x000000f0,
+    push_bytes: 24,
+    workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb89f240d87b45546,
+    source_hash: 0xfb8294f355d90cf8,
+};
+
+pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
+    name: "pass_recalculate_search",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::recalc::pass_recalculate_search",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_recalculate_search.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_recalc_pass_recalculate_search",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_recalculate_search.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
+    push_bytes: 32,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xf89918b47ef51f51,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
@@ -9990,7 +10011,8 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_LEVEL_SEARCH_LEVEL3,
     &PASS_POOL_QUICK,
     &PASS_QUICK_SEARCH,
-    &PASS_RECALCULATE,
+    &PASS_RECALCULATE_GATE,
+    &PASS_RECALCULATE_SEARCH,
     &PASS_RESIDUAL_STATS_AREA,
     &PASS_RESIDUAL_STATS_LEVEL3,
     &PASS_STATS_FINISH_LEVEL3_1024,
