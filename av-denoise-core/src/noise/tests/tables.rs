@@ -43,6 +43,7 @@ fn shape(client: &GpuClient, width: u32, height: u32) -> NoiseShape {
         frames: FRAMES,
         ring_radius: FRAMES / 2,
         temporal: true,
+        scene_driven: false,
         align: StorageAlign::from_gpu_client(client),
     }
 }

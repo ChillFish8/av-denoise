@@ -1,20 +1,11 @@
 use super::helpers::*;
-use crate::bench_api::HostIo;
-use crate::gpu::WORD_BYTES;
-use crate::nlmeans::denoiser::lookahead_frames;
-use crate::nlmeans::*;
-use crate::noise::spatial::run_noise_estimate;
 use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::{
     BLOCK_MOVED_LANE,
     BLOCK_TEXTURE_LANE,
     FrameGeometry,
-    IMMERKAER_LANES,
     TEMPORAL_NOISE_BLOCK,
     aggregate_temporal_noise_stats,
-    correlation_factor,
-    partials_len,
-    sigma_from_abs_sum,
     temporal_stats_blocks,
     temporal_stats_record_len,
     temporal_stats_slot_len,
@@ -279,14 +270,6 @@ fn kernel_ragged_block_dims() {
     }
 }
 
-fn assert_relative(actual: f32, expected: f32, tolerance: f32, message: &str) {
-    let rel_err = (actual - expected).abs() / expected.abs().max(1e-8);
-    assert!(
-        rel_err <= tolerance,
-        "{message}: got {actual}, expected {expected} (rel err {rel_err})"
-    );
-}
-
 /// A textured frame with a small, pixel-varying residual.
 fn textured_pair(width: u32, height: u32) -> (Vec<f32>, Vec<f32>) {
     let mut new = vec![0.0f32; (width * height) as usize];
@@ -402,91 +385,6 @@ fn moving_content_pair_mostly_non_static() {
     );
 }
 
-/// Immerkær alone reads several times lower on the same correlated grain.
-///
-/// The blur's lag-1 correlation is two thirds, from the same taps that give the 0.375 variance scale.
-#[test]
-fn hq_temporal_folds_correlated_grain_above_immerkaer_alone() {
-    let client = make_client();
-    let width = 128;
-    let height = 128;
-    let sigma_marginal = 8.0 / 255.0;
-    let sigma_pre = sigma_marginal / 0.375f32.sqrt();
-    let base = 0.5f32;
-
-    let frame_count = 14;
-    let frames: Vec<Vec<f32>> = (0..frame_count)
-        .map(|i| correlated_noisy_frame(width, height, base, sigma_pre, 100 + i as u32))
-        .collect();
-
-    // What Immerkær alone reads on this content, computed directly rather than through the denoiser.
-    let immerkaer_only = {
-        let partials_bytes = partials_len(width, height) as u64 * WORD_BYTES;
-        let results_len = IMMERKAER_LANES as usize;
-        let results_bytes = results_len as u64 * WORD_BYTES;
-        let input_buf = client.upload(&frames[0]).expect("upload frame");
-        let partials_buf = client.alloc(partials_bytes).expect("alloc partials");
-        let results_buf = client.alloc(results_bytes).expect("alloc results");
-        let geometry = FrameGeometry { width, height };
-        run_noise_estimate(
-            &client,
-            &input_buf,
-            partials_buf.whole(),
-            results_buf.whole(),
-            geometry,
-            1,
-            0,
-        )
-        .expect("immerkaer dispatch failed");
-
-        let data: Vec<f32> = client.read(&results_buf).expect("immerkaer readback failed");
-        sigma_from_abs_sum(data[0], width, height)
-    };
-
-    assert!(
-        immerkaer_only < sigma_marginal * 0.5,
-        "expected Immerkær alone to read well below the marginal truth {sigma_marginal} \
-         on correlated grain, got {immerkaer_only}"
-    );
-
-    let params = NlmParams {
-        temporal_radius: 2,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        hq: Some(HqParams {
-            auto_strength: true,
-            noise_floor: true,
-            sigma_override: None,
-            temporal_confidence: false,
-            sigma_scale: 1.0,
-        }),
-    };
-
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
-    for frame in &frames {
-        denoiser.push_frame(frame);
-        let _ = denoiser.denoise().unwrap();
-    }
-
-    let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
-    let median = snapshot
-        .median
-        .expect("estimator should hold a value after several full-window submits");
-    let folded = median[0];
-
-    let expected = sigma_marginal * correlation_factor(2.0 / 3.0);
-    let rel_err = (folded - expected).abs() / expected;
-    assert!(
-        rel_err <= 0.25,
-        "folded sigma {folded} vs corrected truth {expected} (rel err {rel_err:.3}), \
-         versus Immerkær-alone {immerkaer_only}"
-    );
-}
-
 /// The top half is static flat content and the bottom half is fine texture panning a few pixels, both
 /// under the same noise.
 ///
@@ -541,76 +439,5 @@ fn moving_texture_pair_near_zero_mean_residual_recovers_true_sigma() {
         rel_err <= 0.25,
         "estimated sigma {} vs true static-half sigma {true_sigma} (rel err {rel_err:.3})",
         sample.sigma[0]
-    );
-}
-
-const PAN_WIDTH: u32 = 256;
-const PAN_HEIGHT: u32 = 192;
-const PAN_SHIFT: u32 = 3;
-const PAN_FRAMES: usize = lookahead_frames(2) as usize + 4;
-const PAN_SIGMA: f32 = 2.0 / 255.0;
-const PAN_SEED: u32 = 7;
-
-fn hq_reading_params() -> NlmParams {
-    NlmParams {
-        temporal_radius: 2,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        hq: Some(HqParams::default()),
-    }
-}
-
-#[test]
-fn pan_reading_tracks_true_noise_nlmeans_hq() {
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let params = hq_reading_params();
-    let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser");
-
-    for frame in &frames {
-        denoiser.push_frame(frame);
-        denoiser.denoise().expect("denoise failed");
-    }
-
-    let sigmas = denoiser.current_sigmas_temporal_only();
-    assert_relative(sigmas[0], PAN_SIGMA, 0.10, "folded pan sigma");
-}
-
-#[test]
-fn copies_at_either_end_record_nothing() {
-    const PUSHES: usize = 6;
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PUSHES, PAN_SIGMA, PAN_SEED);
-    let params = hq_reading_params();
-    let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("build denoiser");
-
-    for frame in &frames {
-        denoiser.push_frame(frame);
-        denoiser.denoise().expect("denoise failed");
-    }
-
-    // The steps of a flush without its closing reset, which release the held frames and then copy
-    // the last frame forward.
-    let target = denoiser.flush_target();
-    let mut emitted = 0;
-    while emitted < target {
-        let step = denoiser.flush_step().expect("the flush step failed");
-        emitted += usize::from(step.is_some());
-    }
-
-    let noise = denoiser.measured_noise().expect("the noise is measured");
-    let recorded = noise.stream_frame_count();
-    assert_eq!(recorded, PUSHES as u32, "one recorded frame per real push");
-
-    // A copy recorded over the last real frame would drop the sample the look-ahead read.
-    let last = recorded - 1;
-    let (reading, _) = noise.read_history_frame(last);
-    assert!(
-        reading.sample.is_some(),
-        "the last real frame keeps its compensated sample"
     );
 }

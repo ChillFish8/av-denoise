@@ -230,6 +230,12 @@ fn skipping_legacy_stats_matches_grain_data_bit_for_bit() {
     );
     assert!(!plain_sampled, "plain luma skips legacy temporal readings");
     assert_eq!(plain_sum, 0.0, "plain luma skips legacy immerkaer stats");
-    assert!(grain_sampled, "grain_data keeps legacy temporal readings");
-    assert!(grain_sum > 0.0, "grain_data keeps legacy immerkaer stats");
+    assert!(
+        !grain_sampled,
+        "grain_data luma also skips legacy temporal readings"
+    );
+    assert_eq!(
+        grain_sum, 0.0,
+        "grain_data luma also skips legacy immerkaer stats"
+    );
 }

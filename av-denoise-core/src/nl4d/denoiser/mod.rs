@@ -291,7 +291,8 @@ impl Nl4dDenoiser {
         zero_words(client, grain_table_buf.whole())?;
 
         let reads_scene = front.scene().is_some();
-        let luma_map = if luma_filter && reads_scene {
+        let measured_planes = grain_planes(&params, channels).filter(|_| !guides_only);
+        let luma_map = if (luma_filter || measured_planes.is_some()) && reads_scene {
             front.set_scene_map();
             LumaNoiseMap::Scene
         } else {
@@ -310,12 +311,12 @@ impl Nl4dDenoiser {
         let output_1 = client.alloc(output_bytes)?;
         let outputs = [output_0, output_1];
 
-        let measured_planes = grain_planes(&params, channels).filter(|_| !guides_only);
         let reads_noise = front.reading_history().is_some();
         let grain = if let Some(planes) = measured_planes {
             let parts = GrainParts {
                 planes,
-                noise: reads_noise,
+                noise: reads_noise && !reads_scene,
+                scene: reads_scene,
             };
             let motion_ctx = front.grouping_ctx();
             let geometry = GrainGeometry {
@@ -333,9 +334,7 @@ impl Nl4dDenoiser {
             None
         };
 
-        let pools_colour = colour_gains || grain.is_some();
-        let skip_legacy_stats = reads_scene && grain.is_none() && !pilot_prefilter;
-        front.set_skip_legacy_noise_stats(skip_legacy_stats);
+        let pools_colour = colour_gains;
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
         Ok(Self {
@@ -740,6 +739,7 @@ impl Nl4dDenoiser {
             centre_frame: self.front.slot_frame(centre_slot),
             colour: self.front.colour_fit(),
             scene_sigma: scene.map(SceneReading::sigma_buffer),
+            scene_map: scene.map(SceneReading::map),
         };
         grain.keep_snapshots(client, &sources, centre_slot)
     }

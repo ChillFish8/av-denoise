@@ -32,7 +32,7 @@ pub(crate) use self::correlation::spatial_offset_index;
 #[cfg(test)]
 pub(crate) use self::correlation::spatial_offset_lut_len;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::correlation::{build_spatial_offset_lut, correlation_factor, spatial_offset_factor};
+pub(crate) use self::correlation::{build_spatial_offset_lut, spatial_offset_factor};
 pub use self::derived::DerivedValues;
 pub(crate) use self::derived::{
     DERIVED_H2_INV_NORM,
@@ -57,7 +57,9 @@ pub(crate) use self::reading::{
     READING_SAMPLE_VALID_BASE,
     READING_STATIC_FRACTION,
 };
-pub(crate) use self::reading::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
+pub(crate) use self::reading::{READING_AVDS_WORDS, READING_WORDS};
+#[cfg(any(test, feature = "avds"))]
+pub(crate) use self::reading::{READING_SIGMA, READING_SIGMA_LOW};
 #[cfg(all(feature = "avds", any(test, feature = "bench-api")))]
 pub(crate) use self::reading::{TAG_ACCEPTED, TAG_RHO, sample_queries, sample_tags};
 pub(crate) use self::settings::{NoiseShape, ReadingSettings, reading_buffer_sizes};

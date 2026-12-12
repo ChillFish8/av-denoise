@@ -1,6 +1,5 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
-use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
@@ -9,26 +8,8 @@ use crate::noise::NOISE_WINDOW_RADIUS;
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;
 const PAN_SHIFT: u32 = 3;
-const PAN_FRAMES: usize = 12;
 const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
-
-/// Each pan frame's sigma read along its own motion against the frame before it, and frame 0's
-/// against frame 1, the reference the look-ahead readings match.
-const PASS_TIME_SIGMAS: [f32; PAN_FRAMES] = [
-    0.007815467,
-    0.007805687,
-    0.007863555,
-    0.007839382,
-    0.0077624097,
-    0.007782205,
-    0.007812833,
-    0.0077841855,
-    0.007855936,
-    0.007838592,
-    0.007886594,
-    0.007867605,
-];
 
 fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
     let defaults = Nl4dParams::default();
@@ -85,68 +66,6 @@ fn assert_within(value: f32, reference: f32, tolerance: f32, label: &str) {
     assert!(
         rel_err <= tolerance,
         "{label}: {value} vs {reference} (rel err {rel_err:.4})"
-    );
-}
-
-/// Each frame reads against the frame after it, so frame `f` matches the reference of the pair
-/// that ends at frame `f + 1`. The stream's last frames wait for the motion pass and stay unread.
-#[test]
-fn lookahead_readings_match_pass_time_readings() {
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-
-    for radius in [2, 3] {
-        let params = nl4d_pan_params(radius);
-        let denoiser = run_nl4d(params, &frames);
-        let front = denoiser.front_for_test();
-        let reach = pass_reach(radius) as usize;
-        let read_frames = PAN_FRAMES - reach;
-
-        for frame in 0..read_frames {
-            let sigma = history_sigma(front, frame as u32).expect("a pan frame has a sample");
-            let reference = PASS_TIME_SIGMAS[frame + 1];
-            let frame_label = format!("radius {radius} frame {frame}");
-            assert_within(sigma, reference, 0.02, &frame_label);
-        }
-    }
-}
-
-#[test]
-fn scene_first_frame_reads_against_the_next_frame() {
-    let params = nl4d_pan_params(2);
-    let reach = pass_reach(params.temporal_radius) as usize;
-    let first_pass_frames = 2 * reach + 1;
-    let frames = panning_frames(
-        PAN_WIDTH,
-        PAN_HEIGHT,
-        PAN_SHIFT,
-        first_pass_frames,
-        PAN_SIGMA,
-        PAN_SEED,
-    );
-    let gpu_client = crate::testing::test_gpu_client();
-    let mut denoiser =
-        Nl4dDenoiser::new(&gpu_client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
-
-    for frame in &frames[..first_pass_frames - 1] {
-        denoiser.push_frame(frame);
-    }
-
-    let front = denoiser.front_for_test();
-    let waiting = history_sigma(front, 0);
-    assert_eq!(waiting, None, "the first frame waits for the first pass");
-
-    let last = &frames[first_pass_frames - 1];
-    denoiser.push_frame(last);
-    let front = denoiser.front_for_test();
-    let first = history_sigma(front, 0).expect("the first frame has a sample");
-    assert_within(first, PASS_TIME_SIGMAS[0], 0.02, "first frame");
-
-    let raw = raw_reading_sigma(&frames[1], &frames[0], PAN_WIDTH, PAN_HEIGHT, 1)
-        .expect("the raw reading has a sample");
-    assert!(
-        first <= 0.5 * raw[0],
-        "the first frame read {first}, not well below the uncompensated {}",
-        raw[0]
     );
 }
 

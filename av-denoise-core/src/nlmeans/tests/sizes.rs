@@ -59,7 +59,7 @@ fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Optio
     denoiser.set_frame_spectrum(true).expect("set frame spectrum");
 
     let noise = denoiser.measured_noise();
-    let partials = noise.map(|noise| noise.partials());
+    let partials = noise.and_then(|noise| noise.partials());
     let stats = noise.and_then(|noise| noise.stats());
     let reading_buffers = noise.map(|noise| noise.buffers_for_test()).unwrap_or_default();
 
@@ -158,6 +158,16 @@ fn fast_temporal_sizes_match_the_allocations() {
 #[test]
 fn spatial_sizes_match_the_allocations() {
     let params = hq_params(0);
+
+    assert_sizes_match_allocations(params);
+}
+
+#[test]
+fn chroma_motion_sizes_match_the_allocations() {
+    let params = NlmParams {
+        channels: ChannelMode::Chroma,
+        ..hq_params(2)
+    };
 
     assert_sizes_match_allocations(params);
 }

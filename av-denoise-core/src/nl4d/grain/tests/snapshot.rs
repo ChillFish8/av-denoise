@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::bench_api::HostIo;
+use crate::collab::geometry::cell_map_len;
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, PassGeometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nl4d::grain::GrainChunk;
@@ -11,12 +12,11 @@ use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourGrid};
 use crate::noise::colour_blocks::ColourBlocks;
 use crate::noise::colour_fit::ColourFit;
-use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS, history_capacity};
+use crate::noise::{READING_AVDS_WORDS, history_capacity};
 use crate::testing::test_gpu_client;
 
 pub(super) const WIDTH: u32 = 128;
@@ -24,9 +24,6 @@ pub(super) const HEIGHT: u32 = 96;
 const RADIUS: u32 = 2;
 /// Fewer frames than the reading history holds, so it still holds every frame at the end.
 const FRAMES: usize = 18;
-/// The frames whose fit the colour test sees as they are filtered, those a push's middle pass
-/// centres on.
-const OBSERVED_FRAMES: usize = FRAMES - lookahead_frames(RADIUS) as usize - 2 * RADIUS as usize;
 
 fn options() -> Nl4dOptions {
     Nl4dOptions {
@@ -263,7 +260,7 @@ fn the_documented_frame_lengths_hold() {
 }
 
 #[test]
-fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
+fn a_grain_data_run_keeps_scene_sigma_and_noise_map_per_frame() {
     assert!(FRAMES <= history_capacity(RADIUS) as usize);
 
     let client = test_gpu_client();
@@ -288,27 +285,21 @@ fn a_grain_data_run_keeps_a_noise_reading_per_frame() {
     }
 
     let chunks = denoiser.drain_grain_chunks().expect("drain");
-    let noise = denoiser
-        .front_for_test()
-        .measured_noise()
-        .expect("the noise is measured");
-    let history = noise.reading_history().expect("a measured state keeps a history");
-    let records = read_words(&client, history.records());
-    let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
-    let reading_words = READING_WORDS as usize;
-    let kept_words = READING_AVDS_WORDS as usize;
+    let frame_sigma = joined(&chunks, |chunk| &chunk.frame_sigma);
+    let frame_noise_map = joined(&chunks, |chunk| &chunk.frame_noise_map);
+    let map_len = cell_map_len(WIDTH, HEIGHT);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert_eq!(frame_noise.len(), FRAMES * kept_words);
+    assert_eq!(frame_sigma, scene_sigmas);
+    assert_eq!(frame_noise_map.len(), FRAMES * map_len);
+    assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
+    assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
     for frame in 0..FRAMES {
-        let slot = frame % history.capacity() as usize;
-        let recorded_start = slot * reading_words;
-        let mut recorded = records[recorded_start..recorded_start + kept_words].to_vec();
-        recorded[READING_SIGMA as usize] = scene_sigmas[frame];
-        recorded[READING_SIGMA_LOW as usize] = scene_sigmas[frame];
-
-        let kept = &frame_noise[frame * kept_words..(frame + 1) * kept_words];
-        assert_eq!(kept, recorded.as_slice(), "frame {frame}");
+        let map = &frame_noise_map[frame * map_len..(frame + 1) * map_len];
+        assert!(
+            map.iter().all(|value| value.is_finite() && *value > 0.0),
+            "frame {frame} noise map holds invalid values"
+        );
     }
 }
 
@@ -332,37 +323,28 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
     let chunks = denoiser.drain_grain_chunks().expect("drain");
 
     assert_eq!(frame_count(&chunks), 9);
+    assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
+    assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
     assert!(chunks.iter().all(|chunk| !chunk.frame_tables.is_empty()));
 }
 
 #[test]
-fn a_grain_data_run_keeps_the_colour_fit_per_frame() {
+fn a_luma_grain_data_run_never_pools_colour_fit() {
     let mut run = ColourRun::new(options(), ChannelMode::Luma);
     let chunks = run.drive();
-    let frame_colour = joined(&chunks, |chunk| &chunk.frame_colour);
-    let frame_len = colour_frame_len(1);
+    let map_len = cell_map_len(WIDTH, HEIGHT);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert_eq!(frame_colour.len(), FRAMES * frame_len);
-    assert_each_frame_filled(&frame_colour, frame_len, "the colour fit");
-    assert_eq!(run.observed.len(), OBSERVED_FRAMES);
-
-    let mut fits_differ = false;
-    let mut previous: Option<&Vec<f32>> = None;
-    let mut observed: Vec<_> = run.observed.iter().collect();
-    observed.sort_by_key(|(frame, _)| **frame);
-    for (&frame, words) in observed {
-        let start = frame as usize * frame_len;
-        let kept = &frame_colour[start..start + frame_len];
-        assert_eq!(kept, words.as_slice(), "frame {frame}");
-
-        fits_differ |= previous.is_some_and(|previous| previous != words);
-        previous = Some(words);
-    }
-
-    assert!(fits_differ, "the fit should change between frames");
+    assert!(run.observed.is_empty(), "luma never allocates or fits ColourFit");
+    assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
+    assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
+    assert_eq!(joined(&chunks, |chunk| &chunk.frame_sigma).len(), FRAMES);
+    assert_eq!(
+        joined(&chunks, |chunk| &chunk.frame_noise_map).len(),
+        FRAMES * map_len
+    );
 }
 
 #[test]

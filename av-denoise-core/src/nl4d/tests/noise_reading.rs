@@ -1,4 +1,4 @@
-use super::helpers::{GpuModelFitter, RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params};
+use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
@@ -16,9 +16,6 @@ const PAN_FRAMES: usize = 12 + LOOKAHEAD;
 const LOOKAHEAD: usize = lookahead_frames(2) as usize;
 const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
-/// Past the 12 px an unseeded search reaches at the default block search.
-const FAST_PAN_SHIFT: u32 = 30;
-
 fn reading_params(channels: ChannelMode) -> Nl4dParams {
     let defaults = Nl4dParams::default();
     let nlm = NlmParams {
@@ -94,9 +91,10 @@ fn run_reads(
     }
 }
 
+/// The luma sigma the last fold derived, which is the scene reading's frame sigma.
 fn folded_temporal_sigma(denoiser: &Nl4dDenoiser) -> f32 {
-    let sigmas = denoiser.front_for_test().current_sigmas_temporal_only();
-    sigmas[0]
+    let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
+    snapshot.derived.sigma[0]
 }
 
 /// The temporal sample sigma the history holds for stream frame `frame`.
@@ -132,24 +130,6 @@ pub(super) fn moved_share(denoiser: &Nl4dDenoiser, frame: usize, channels: u32) 
     moved as f32 / blocks as f32
 }
 
-/// The share of motion blocks the last pass's search gave a non-zero vector against the frame
-/// before its centre, `None` before the first pass.
-///
-/// The last pass's centre trails the frame just pushed by the ring and look-ahead latency.
-fn searched_moved_share(denoiser: &Nl4dDenoiser) -> Option<f32> {
-    let snapshot = denoiser.motion_snapshot().expect("snapshot")?;
-    let previous = snapshot
-        .offsets
-        .iter()
-        .position(|&offset| offset == -1)
-        .expect("the window holds the previous frame");
-    let vectors = &snapshot.vectors[previous];
-    let moved = vectors.iter().filter(|&&vector| vector != [0, 0]).count();
-
-    let share = moved as f32 / vectors.len() as f32;
-    Some(share)
-}
-
 fn assert_tracks_pan_sigma(params: Nl4dParams, label: &str) {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
     let denoiser = run_stream(params, PAN_WIDTH, PAN_HEIGHT, &frames, |_, _| {});
@@ -159,53 +139,6 @@ fn assert_tracks_pan_sigma(params: Nl4dParams, label: &str) {
     assert!(
         rel_err <= 0.10,
         "{label}: folded sigma {sigma} vs true {PAN_SIGMA} (rel err {rel_err:.3})"
-    );
-}
-
-/// The folded sigma after a stream fed with its camera models fitted alongside, when `seeded`.
-fn seeded_pan_sigma(params: Nl4dParams, frames: &[Vec<f32>], seeded: bool) -> f32 {
-    let client = make_client();
-    let mut fitter = GpuModelFitter::new(&client, PAN_WIDTH, PAN_HEIGHT);
-    let mut denoiser =
-        Nl4dDenoiser::new(&client, params, PAN_WIDTH, PAN_HEIGHT).expect("construction failed");
-    if seeded {
-        let motion = fitter.motion();
-        denoiser.set_shared_motion(motion).expect("set motion");
-    }
-
-    for frame in frames {
-        fitter.fit(frame);
-        denoiser.push_frame(frame);
-        denoiser.denoise().expect("denoise failed");
-    }
-
-    folded_temporal_sigma(&denoiser)
-}
-
-#[test]
-fn the_pan_noise_reading_stays_near_truth() {
-    let frames = panning_frames(
-        PAN_WIDTH,
-        PAN_HEIGHT,
-        FAST_PAN_SHIFT,
-        PAN_FRAMES,
-        PAN_SIGMA,
-        PAN_SEED,
-    );
-    let params = reading_params(ChannelMode::Luma);
-
-    let unseeded = seeded_pan_sigma(params.clone(), &frames, false);
-    let unseeded_err = (unseeded - PAN_SIGMA).abs() / PAN_SIGMA;
-    assert!(
-        unseeded_err > 0.10,
-        "test premise: an unseeded search over-reads the pan, got {unseeded} vs {PAN_SIGMA}"
-    );
-
-    let sigma = seeded_pan_sigma(params, &frames, true);
-    let rel_err = (sigma - PAN_SIGMA).abs() / PAN_SIGMA;
-    assert!(
-        rel_err <= 0.10,
-        "folded sigma {sigma} vs true {PAN_SIGMA} (rel err {rel_err:.3})"
     );
 }
 
@@ -223,36 +156,6 @@ fn pan_reading_tracks_true_noise_nl4d_at_radius_3() {
 }
 
 #[test]
-fn static_stream_reading_is_unchanged() {
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, 0, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let params = reading_params(ChannelMode::Luma);
-
-    let mut searched_shares = Vec::new();
-    let mut followed_shares = Vec::new();
-    run_reads(params, PAN_WIDTH, PAN_HEIGHT, &frames, |frame, denoiser| {
-        let reading = frame_sigma(denoiser, frame).expect("a static frame has a sample");
-        let reference = raw_reading_sigma(&frames[frame + 1], &frames[frame], PAN_WIDTH, PAN_HEIGHT, 1)
-            .expect("the raw reference has a sample");
-
-        let ratio = reading[0] / reference[0];
-        assert!(
-            (0.97..=1.03).contains(&ratio),
-            "frame {frame}: reading {} vs raw reference {} (ratio {ratio:.4})",
-            reading[0],
-            reference[0]
-        );
-
-        let searched = searched_moved_share(denoiser);
-        let followed = moved_share(denoiser, frame, 1);
-        searched_shares.extend(searched);
-        followed_shares.push(followed);
-    });
-
-    eprintln!("static stream searched non-zero vector share per pass centre: {searched_shares:?}");
-    eprintln!("static stream followed share per read frame: {followed_shares:?}");
-}
-
-#[test]
 fn cut_inside_window_keeps_previous_estimate() {
     let cut_at = PAN_FRAMES / 2;
     let before = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, PAN_SEED);
@@ -267,32 +170,6 @@ fn cut_inside_window_keeps_previous_estimate() {
             "centre {centre}: folded sigma {sigma} fell below 0.9x the true {PAN_SIGMA}"
         );
     });
-}
-
-/// The stream is not split at the cut, so only the motion pass's cut flag tells the reading of the
-/// last frame before it not to difference against the first frame after it.
-#[test]
-fn the_frame_before_a_cut_inside_a_stream_keeps_no_temporal_sample() {
-    let cut_at = PAN_FRAMES / 2;
-    let before = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, PAN_SEED);
-    let after = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, cut_at, PAN_SIGMA, 99);
-    let frames: Vec<Vec<f32>> = before.into_iter().chain(after).collect();
-    let params = reading_params(ChannelMode::Luma);
-    let last_before = cut_at - 1;
-
-    let mut checked = false;
-    run_reads(params, PAN_WIDTH, PAN_HEIGHT, &frames, |frame, denoiser| {
-        let sigma = frame_sigma(denoiser, frame);
-        if frame == last_before {
-            assert!(sigma.is_none(), "frame {frame} read across the cut as {sigma:?}");
-            checked = true;
-            return;
-        }
-
-        assert!(sigma.is_some(), "frame {frame} lost its temporal sample");
-    });
-
-    assert!(checked, "the frame before the cut was never read");
 }
 
 #[test]
@@ -387,37 +264,6 @@ fn chroma_only_mode_reads_cb_and_cr_independently() {
     assert_eq!(temporal[0], low_unboosted[0], "Cb's temporal value falls back");
     assert_eq!(sigma[0], low_unboosted[0], "Cb's sigma falls back");
     assert!(sigma[1].is_finite() && sigma[1] > 0.0, "Cr folds to {}", sigma[1]);
-}
-
-#[test]
-fn static_flat_noise_map_clip_reads_as_raw() {
-    let frames = ramp_clip(1);
-    let mut params = ramp_params(ChannelMode::Luma, 1.0);
-    params.grain_data = true;
-
-    let mut searched_shares = Vec::new();
-    let mut followed_shares = Vec::new();
-    run_reads(params, RAMP_WIDTH, RAMP_HEIGHT, &frames, |frame, denoiser| {
-        let reading = frame_sigma(denoiser, frame).expect("a static frame has a sample");
-        let reference = raw_reading_sigma(&frames[frame + 1], &frames[frame], RAMP_WIDTH, RAMP_HEIGHT, 1)
-            .expect("the raw reference has a sample");
-
-        let ratio = reading[0] / reference[0];
-        assert!(
-            (0.97..=1.03).contains(&ratio),
-            "frame {frame}: reading {} vs raw reference {} (ratio {ratio:.4})",
-            reading[0],
-            reference[0]
-        );
-
-        let searched = searched_moved_share(denoiser);
-        let followed = moved_share(denoiser, frame, 1);
-        searched_shares.extend(searched);
-        followed_shares.push(followed);
-    });
-
-    eprintln!("static flat clip searched non-zero vector share per pass centre: {searched_shares:?}");
-    eprintln!("static flat clip followed share per read frame: {followed_shares:?}");
 }
 
 /// The synthetic quiet stream reads about 5% above its true sigma once settled, so the first
@@ -516,39 +362,4 @@ fn a_panning_continuation_folds_only_compensated_samples() {
             );
         }
     }
-}
-
-/// The mean temporal sample sigma of every frame the look-ahead reads on a clip shifting `shift`
-/// pixels per frame.
-fn mean_read_sigma(shift: u32) -> f32 {
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, shift, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
-    let params = reading_params(ChannelMode::Luma);
-
-    let mut sigmas = Vec::new();
-    run_reads(params, PAN_WIDTH, PAN_HEIGHT, &frames, |frame, denoiser| {
-        let sigma = frame_sigma(denoiser, frame).expect("a grain frame has a sample");
-        sigmas.push(sigma[0]);
-    });
-
-    assert!(!sigmas.is_empty(), "no frame was read");
-    let total: f32 = sigmas.iter().sum();
-
-    total / sigmas.len() as f32
-}
-
-/// The pan is held to the still clip's error against the true sigma, or to 2% when the still clip
-/// reads closer than that.
-#[test]
-fn a_panning_grain_clip_reads_like_the_still_clip() {
-    let still = mean_read_sigma(0);
-    let pan = mean_read_sigma(PAN_SHIFT);
-    let still_error = (still - PAN_SIGMA).abs() / PAN_SIGMA;
-    let pan_error = (pan - PAN_SIGMA).abs() / PAN_SIGMA;
-    let allowed_error = still_error.max(0.02);
-
-    assert!(
-        pan_error <= allowed_error,
-        "the pan reads {pan} (error {pan_error:.4}) against the still clip's {still} (error \
-         {still_error:.4}), true {PAN_SIGMA}"
-    );
 }

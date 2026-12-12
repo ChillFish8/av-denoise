@@ -191,6 +191,7 @@ impl GpuStateFold {
             frames: setup.ring_frames,
             ring_radius: setup.temporal_radius(),
             temporal: true,
+            scene_driven: false,
             align: StorageAlign::from_gpu_client(&client),
         };
         let state = NoiseState::new(&client, shape, setup.settings, setup.initial).expect("gpu state");

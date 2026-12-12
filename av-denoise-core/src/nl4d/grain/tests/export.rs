@@ -68,6 +68,7 @@ const DIRECT_RING_FRAMES: u32 = 3;
 const LUMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Luma,
     noise: false,
+    scene: false,
 };
 const BANDED_SIZE: u32 = 128;
 /// The height of each luma band, four cell rows.
@@ -90,6 +91,7 @@ const LONE_FRAME: u32 = 3;
 const CHROMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Chroma,
     noise: false,
+    scene: false,
 };
 /// The Cr grain std of a direct chroma stream, twice the Cb grain.
 const CR_SIGMA: f32 = 2.0 * SIGMA;

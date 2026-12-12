@@ -231,8 +231,10 @@ impl MeasuredPlanes {
 pub(crate) struct GrainParts {
     /// The planes the pass measures.
     pub planes: MeasuredPlanes,
-    /// Whether each frame keeps the noise reading it was filtered with.
+    /// Whether each frame keeps the legacy noise reading it was filtered with.
     pub noise: bool,
+    /// Whether each frame keeps the scene frame sigma and cell noise map.
+    pub scene: bool,
 }
 
 /// The geometry a grain export is built for.

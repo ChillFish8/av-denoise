@@ -36,6 +36,7 @@ use super::persistence::{
 };
 use super::snapshot::{GpuSnapshotChunk, GpuSnapshotMeasure, PassSources};
 use super::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::collab::geometry::cell_map_len;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour_blocks::ColourSource;
@@ -96,6 +97,7 @@ struct FrameLens {
     record: usize,
     noise: usize,
     colour: usize,
+    noise_map: usize,
 }
 
 /// Computes the geometric std bucket edges, one more than the bucket count.
@@ -460,7 +462,8 @@ impl GrainExport {
     ) -> Result<Self, GpuError> {
         let table = GpuTableMeasure::new(client, &geometry, parts.planes)?;
         let persistence = GpuPersistenceMeasure::new(client, &geometry, parts.planes)?;
-        let snapshots = GpuSnapshotMeasure::new(client, geometry.ring_frames, parts.noise)?;
+        let scene_map_len = parts.scene.then(|| cell_map_len(geometry.width, geometry.height));
+        let snapshots = GpuSnapshotMeasure::new(client, geometry.ring_frames, parts.noise, scene_map_len)?;
 
         Ok(Self {
             geometry,
@@ -587,6 +590,7 @@ impl GrainExport {
             record: self.persistence.frame_record_len(),
             noise: self.snapshots.noise_len(),
             colour: self.snapshots.colour_len(),
+            noise_map: self.snapshots.noise_map_len(),
         };
 
         let mut chunks = Vec::with_capacity(buffers.len());
@@ -621,6 +625,14 @@ fn read_chunk(
 
     if let Some(colour) = buffer.snapshots.colour.as_ref() {
         chunk.frame_colour = read_frames(client, colour, frames, lens.colour, "colour snapshot")?;
+    }
+
+    if let Some(frame_sigma) = buffer.snapshots.frame_sigma.as_ref() {
+        chunk.frame_sigma = read_frames(client, frame_sigma, frames, 1, "frame sigma snapshot")?;
+    }
+
+    if let Some(noise_map) = buffer.snapshots.noise_map.as_ref() {
+        chunk.frame_noise_map = read_frames(client, noise_map, frames, lens.noise_map, "noise map snapshot")?;
     }
 
     Ok(chunk)

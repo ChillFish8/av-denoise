@@ -85,6 +85,7 @@ fn luma_shape(client: &GpuClient, plane: Plane) -> NoiseShape {
         frames: 1,
         ring_radius: 1,
         temporal: false,
+        scene_driven: false,
         align: StorageAlign::from_gpu_client(client),
     }
 }

@@ -43,7 +43,7 @@ pub fn read_avds_groups<R: ChunkReader + 'static>(
         anyhow::bail!("the grain data file holds {row_count} rows but its metadata says {frames} frames");
     }
 
-    let all_columns = columns();
+    let all_columns = columns(meta.width, meta.height);
     let schema = builder.schema();
     check_columns(schema, &all_columns)?;
 
@@ -63,7 +63,7 @@ pub fn read_avds_groups<R: ChunkReader + 'static>(
     let mut rows = Vec::new();
     for batch in batches {
         let batch = batch.context("unable to read rows of the grain data file")?;
-        let batch_rows = rows_of(&batch, &columns)?;
+        let batch_rows = rows_of(&batch, &columns, meta.width, meta.height)?;
         for row in batch_rows {
             let expected = rows.len() as u64;
             let frame = row.frame;
@@ -141,7 +141,12 @@ fn type_matches(actual: &DataType, column: &Column) -> bool {
     *size as usize == column.indices.len() && item.data_type() == &item_type
 }
 
-fn rows_of(batch: &RecordBatch, columns: &[Column]) -> Result<Vec<AvdsFrame>, anyhow::Error> {
+fn rows_of(
+    batch: &RecordBatch,
+    columns: &[Column],
+    width: u32,
+    height: u32,
+) -> Result<Vec<AvdsFrame>, anyhow::Error> {
     let frames = identity_column::<UInt64Type>(batch, FRAME_COLUMN)?;
     let scenes = identity_column::<UInt64Type>(batch, SCENE_COLUMN)?;
     let firsts = batch
@@ -170,10 +175,21 @@ fn rows_of(batch: &RecordBatch, columns: &[Column]) -> Result<Vec<AvdsFrame>, an
         let first_of_group = !seen_groups.contains(&group);
         seen_groups.push(group);
 
+        if group == AvdsGroup::FrameSigma {
+            let values = array.as_primitive_opt::<Float32Type>().with_context(|| {
+                format!("the grain data file's {} column has the wrong type", column.name)
+            })?;
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.frame_sigma = values.is_valid(index).then(|| values.value(index));
+            }
+            continue;
+        }
+
         let read = ColumnRead {
             array,
             column,
             first_of_group,
+            group_len: group.len(width, height),
         };
         match column.value {
             Value::Count => {
@@ -212,6 +228,8 @@ struct ColumnRead<'a> {
     column: &'a Column,
     /// Whether this is the first column of its group, which decides where the group is present.
     first_of_group: bool,
+    /// Values in one frame of the column's group.
+    group_len: usize,
 }
 
 impl ColumnRead<'_> {
@@ -224,7 +242,7 @@ impl ColumnRead<'_> {
     ) -> Result<(), anyhow::Error> {
         let view = self.view::<T>()?;
         let group = self.column.group;
-        let group_len = group.len();
+        let group_len = self.group_len;
 
         for (index, row) in rows.iter_mut().enumerate() {
             let frame = row.frame;

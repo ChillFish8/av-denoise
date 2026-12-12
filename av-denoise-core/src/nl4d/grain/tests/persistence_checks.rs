@@ -51,6 +51,7 @@ const MOTION_STEP: u32 = 8;
 const LUMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Luma,
     noise: false,
+    scene: false,
 };
 const SQUARE: Plane = Plane {
     width: SIZE,
@@ -854,6 +855,7 @@ fn records_land_at_each_frames_offset_across_a_chunk_boundary() {
 const CHROMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Chroma,
     noise: false,
+    scene: false,
 };
 const CB_GRAIN_CODES: f64 = 2.0;
 const CR_GRAIN_CODES: f64 = 4.0;

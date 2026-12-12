@@ -68,7 +68,9 @@ pub(crate) fn front_buffer_sizes(
         let frame_len = times(pixels, u64::from(channels));
         let lookahead = times(frame_len, lookahead_count);
         buffers.push(("noise look-ahead ring", lookahead));
+    }
 
+    if noise_shape.is_some_and(|shape| !shape.scene_driven) {
         let cubes_x = u64::from(width.div_ceil(IMMERKAER_BLOCK_X));
         let cubes_y = u64::from(height.div_ceil(IMMERKAER_BLOCK_Y));
         let lanes = u64::from(IMMERKAER_LANES);
@@ -78,7 +80,7 @@ pub(crate) fn front_buffer_sizes(
         buffers.push(("noise partials ring", ring));
     }
 
-    if noise_shape.is_some_and(|shape| shape.temporal) {
+    if noise_shape.is_some_and(|shape| shape.temporal && !shape.scene_driven) {
         let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
         let blocks = u64::from(blocks_x).checked_mul(u64::from(blocks_y));
         let record_len = u64::from(temporal_stats_record_len(channels));

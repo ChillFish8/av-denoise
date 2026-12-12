@@ -31,6 +31,8 @@ pub(crate) struct NoiseShape {
     pub ring_radius: u32,
     /// Whether temporal statistics are measured, which needs a temporal radius of at least 1.
     pub temporal: bool,
+    /// Whether a scene reading supplies the sigma, skipping legacy spatial and temporal stats.
+    pub scene_driven: bool,
     pub align: StorageAlign,
 }
 
@@ -163,20 +165,22 @@ pub(crate) fn reading_buffer_sizes(shape: NoiseShape) -> Vec<BufferSize> {
     let readings = frames.checked_mul(u64::from(READING_WORDS));
     buffers.push((READINGS, readings));
 
-    let immerkaer_lane_count =
-        frame_immerkaer_lanes(shape.width, shape.height, shape.channels, shape.temporal);
-    let immerkaer_len = u64::from(immerkaer_lane_count);
-    let immerkaer_tags = frame_immerkaer_tags(shape.channels, shape.temporal);
-    let immerkaer_queries = immerkaer_queries(shape.temporal, shape.channels).len() as u32;
-    push_batch_sizes(
-        &mut buffers,
-        &IMMERKAER_BATCH,
-        Some(immerkaer_len),
-        immerkaer_tags,
-        immerkaer_queries,
-    );
+    if !shape.scene_driven {
+        let immerkaer_lane_count =
+            frame_immerkaer_lanes(shape.width, shape.height, shape.channels, shape.temporal);
+        let immerkaer_len = u64::from(immerkaer_lane_count);
+        let immerkaer_tags = frame_immerkaer_tags(shape.channels, shape.temporal);
+        let immerkaer_queries = immerkaer_queries(shape.temporal, shape.channels).len() as u32;
+        push_batch_sizes(
+            &mut buffers,
+            &IMMERKAER_BATCH,
+            Some(immerkaer_len),
+            immerkaer_tags,
+            immerkaer_queries,
+        );
+    }
 
-    if shape.temporal {
+    if shape.temporal && !shape.scene_driven {
         let values = blocks.checked_mul(u64::from(BLOCK_FIELDS));
         buffers.push((BLOCK_VALUES, values));
         buffers.push((BLOCK_FLAGS, Some(blocks)));

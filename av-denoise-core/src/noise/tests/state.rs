@@ -49,6 +49,7 @@ fn luma_shape(client: &GpuClient, temporal: bool) -> NoiseShape {
         frames: FRAMES,
         ring_radius: FRAMES / 2,
         temporal,
+        scene_driven: false,
         align: StorageAlign::from_gpu_client(client),
     }
 }
@@ -269,6 +270,7 @@ fn stream_luma_shape(align: StorageAlign) -> NoiseShape {
         frames: STREAM_FRAMES,
         ring_radius: STREAM_FRAMES / 2,
         temporal: true,
+        scene_driven: false,
         align,
     }
 }
@@ -281,6 +283,7 @@ fn chroma_shape(align: StorageAlign) -> NoiseShape {
         frames: STREAM_FRAMES,
         ring_radius: STREAM_FRAMES / 2,
         temporal: true,
+        scene_driven: false,
         align,
     }
 }

@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::Write;
 
 use super::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
+use crate::collab::geometry::cell_map_len;
 use crate::nl4d::grain::consts::{
     CHROMA_RECORD_LEN,
     CHUNK_FRAMES,
@@ -17,27 +18,30 @@ use crate::nl4d::grain::consts::{
 use crate::noise::READING_AVDS_WORDS;
 use crate::{ChromaLayout, ChromaSiting, GrainChunk, SceneGrain};
 
+pub(super) const SAMPLE_WIDTH: u32 = 64;
+pub(super) const SAMPLE_HEIGHT: u32 = 48;
+
 /// Which groups a test scene measures.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Measured {
     pub persistence: bool,
-    pub noise: bool,
-    pub colour: bool,
+    pub frame_sigma: bool,
+    pub noise_map: bool,
     pub chroma: bool,
 }
 
 impl Measured {
     pub(super) const ALL: Measured = Measured {
         persistence: true,
-        noise: true,
-        colour: true,
+        frame_sigma: true,
+        noise_map: true,
         chroma: true,
     };
 
     pub(super) const TABLE_ONLY: Measured = Measured {
         persistence: false,
-        noise: false,
-        colour: false,
+        frame_sigma: false,
+        noise_map: false,
         chroma: false,
     };
 }
@@ -46,8 +50,8 @@ pub(super) fn sample_meta(frames: u64) -> AvdsMeta {
     AvdsMeta {
         writer: "av-denoise test".to_owned(),
         frame_rate: (24000, 1001),
-        width: 64,
-        height: 48,
+        width: SAMPLE_WIDTH,
+        height: SAMPLE_HEIGHT,
         bit_depth: Some(10),
         subsampling: ChromaLayout::Yuv420,
         chroma_siting: ChromaSiting::Left,
@@ -107,12 +111,13 @@ fn luma_chunk(first_frame: u64, frames: u32, measured: Measured) -> GrainChunk {
         chunk.frame_records = double_values(first_frame, frames, FRAME_RECORD_LEN, 1.0);
     }
 
-    if measured.noise {
-        chunk.frame_noise = float_values(first_frame, frames, READING_AVDS_WORDS as usize, 2.0);
+    if measured.frame_sigma {
+        chunk.frame_sigma = float_values(first_frame, frames, 1, 2.0);
     }
 
-    if measured.colour {
-        chunk.frame_colour = float_values(first_frame, frames, colour_frame_len(1), 3.0);
+    if measured.noise_map {
+        let map_len = cell_map_len(SAMPLE_WIDTH, SAMPLE_HEIGHT);
+        chunk.frame_noise_map = float_values(first_frame, frames, map_len, 3.0);
     }
 
     chunk

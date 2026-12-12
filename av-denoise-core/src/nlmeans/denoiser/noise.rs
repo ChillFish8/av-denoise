@@ -70,6 +70,7 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
         frames: lookahead_frames(params.temporal_radius),
         ring_radius: params.temporal_radius,
         temporal: params.temporal_radius >= 1,
+        scene_driven: reads_scene(params),
         align,
     }
 }
@@ -125,17 +126,6 @@ impl NlmDenoiser {
             settings.reading.frame_spectrum = on;
             settings.fold.spectrum = on;
         })
-    }
-
-    /// Sets whether the look-ahead skips legacy per-frame spatial, temporal, cut-gate, and
-    /// radix-select stats when the scene reading overrides luma's sigma and nothing consumes them.
-    pub(crate) fn set_skip_legacy_noise_stats(&mut self, on: bool) {
-        self.skip_legacy_noise_stats = on;
-    }
-
-    /// Whether the look-ahead skips legacy per-frame noise stats on this front.
-    pub(super) fn skips_legacy_noise_stats(&self) -> bool {
-        self.skip_legacy_noise_stats && self.scene.is_some() && self.noise.colour_fit().is_none()
     }
 
     #[cfg(test)]

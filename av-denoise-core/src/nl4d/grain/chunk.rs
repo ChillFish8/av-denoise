@@ -19,10 +19,14 @@ pub struct GrainChunk {
     /// Each frame's persistence sums in frame order, 24 values per luma frame and 6 per chroma
     /// frame.
     pub frame_records: Vec<f64>,
-    /// Each frame's noise reading, 30 values per frame, empty when the reading is off.
+    /// Each frame's scene sigma, 1 value per luma frame, empty when not measured.
+    pub frame_sigma: Vec<f32>,
+    /// Each frame's scene cell noise map, empty when not measured.
+    pub frame_noise_map: Vec<f32>,
+    /// Each frame's noise reading, 11 values per chroma frame, empty when the reading is off.
     pub frame_noise: Vec<f32>,
-    /// Each frame's colour fit, 1974 values per plane per frame, empty when the colour model is
-    /// off.
+    /// Each frame's colour fit, 1974 values per chroma plane per frame, empty when the colour model
+    /// is off.
     ///
     /// Each plane holds its log grain table, its log gain table and its fit header in turn.
     pub frame_colour: Vec<f32>,
@@ -56,6 +60,8 @@ impl GrainChunk {
             frames: 0,
             frame_tables: Vec::new(),
             frame_records: Vec::new(),
+            frame_sigma: Vec::new(),
+            frame_noise_map: Vec::new(),
             frame_noise: Vec::new(),
             frame_colour: Vec::new(),
         }

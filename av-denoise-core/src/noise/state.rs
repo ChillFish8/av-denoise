@@ -68,11 +68,11 @@ pub(super) struct SpectrumScratch {
 }
 
 pub(super) struct Measurement {
-    pub(super) partials: GpuBuffer,
+    pub(super) partials: Option<GpuBuffer>,
     pub(super) results: GpuBuffer,
     pub(super) stats: Option<GpuBuffer>,
     pub(super) readings: GpuBuffer,
-    pub(super) scratch: ReadingScratch,
+    pub(super) scratch: Option<ReadingScratch>,
     pub(super) spectrum: Option<SpectrumScratch>,
     pub(super) fold: NoiseFold,
     pub(super) history: ReadingHistory,
@@ -302,19 +302,20 @@ impl NoiseState {
             return Ok(());
         };
 
-        let geometry = self.geometry();
-        let partials = self.partials_range(slot);
-        let results = measurement.results.whole();
-        run_noise_estimate(
-            &self.client,
-            input,
-            partials,
-            results,
-            geometry,
-            self.shape.channels,
-            slot,
-        )
-        .context("noise estimate dispatch failed")?;
+        if let Some(partials) = self.partials_range(slot) {
+            let geometry = self.geometry();
+            let results = measurement.results.whole();
+            run_noise_estimate(
+                &self.client,
+                input,
+                partials,
+                results,
+                geometry,
+                self.shape.channels,
+                slot,
+            )
+            .context("noise estimate dispatch failed")?;
+        }
 
         self.queue_spectrum(input, slot)?;
 
@@ -431,8 +432,15 @@ impl NoiseState {
             return Ok(0);
         };
 
-        let views = self.reading_views(slot);
-        let launches = queue_reading(&self.client, &measurement.scratch, views, slot, self.cube_threads)
+        let Some(scratch) = measurement.scratch.as_ref() else {
+            return Ok(0);
+        };
+
+        let Some(views) = self.reading_views(slot) else {
+            return Ok(0);
+        };
+
+        let launches = queue_reading(&self.client, scratch, views, slot, self.cube_threads)
             .context("noise reading dispatch failed")?;
 
         Ok(launches)
@@ -547,30 +555,26 @@ impl NoiseState {
         Some(stats_buf.range(offset, bytes))
     }
 
-    fn partials_range(&self, slot: u32) -> BufferRange<'_> {
-        let measurement = self
-            .measurement
-            .as_ref()
-            .expect("a fixed noise state has no measurement buffers");
+    fn partials_range(&self, slot: u32) -> Option<BufferRange<'_>> {
+        let measurement = self.measurement.as_ref()?;
+        let partials_buf = measurement.partials.as_ref()?;
         let shape = self.shape;
         let stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
         let offset = u64::from(slot) * stride;
         let bytes = partials_words(self.geometry()) as u64 * WORD_BYTES;
 
-        measurement.partials.range(offset, bytes)
+        Some(partials_buf.range(offset, bytes))
     }
 
-    fn reading_views(&self, slot: u32) -> ReadingViews<'_> {
-        let measurement = self
-            .measurement
-            .as_ref()
-            .expect("a fixed noise state has no measurement buffers");
+    fn reading_views(&self, slot: u32) -> Option<ReadingViews<'_>> {
+        let measurement = self.measurement.as_ref()?;
+        let partials = self.partials_range(slot)?;
 
-        ReadingViews {
-            partials: self.partials_range(slot),
+        Some(ReadingViews {
+            partials,
             records: self.records_range(slot),
             readings: measurement.readings.whole(),
-        }
+        })
     }
 
     fn geometry(&self) -> FrameGeometry {
@@ -643,13 +647,19 @@ impl NoiseState {
     #[cfg(test)]
     pub(crate) fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>) {
         let measurement = self.measurement.as_ref().expect("noise is measured");
-        let partials_all: Vec<f32> = self.client.read(&measurement.partials).expect("read partials");
-        let partials_stride =
-            noise_partials_slot_stride_bytes(self.shape.width, self.shape.height, self.shape.align) as usize
-                / size_of::<f32>();
-        let partials_start = slot as usize * partials_stride;
-        let partials_len = super::partials_len(self.shape.width, self.shape.height);
-        let partials = partials_all[partials_start..partials_start + partials_len].to_vec();
+        let partials = match measurement.partials.as_ref() {
+            Some(partials_buf) => {
+                let partials_all: Vec<f32> = self.client.read(partials_buf).expect("read partials");
+                let partials_stride =
+                    noise_partials_slot_stride_bytes(self.shape.width, self.shape.height, self.shape.align)
+                        as usize
+                        / size_of::<f32>();
+                let partials_start = slot as usize * partials_stride;
+                let partials_len = super::partials_len(self.shape.width, self.shape.height);
+                partials_all[partials_start..partials_start + partials_len].to_vec()
+            },
+            None => Vec::new(),
+        };
 
         let results_all: Vec<f32> = self.client.read(&measurement.results).expect("read results");
         let results_start = slot as usize * RESULTS_PER_SLOT;
@@ -698,8 +708,12 @@ impl NoiseState {
     }
 
     #[cfg(test)]
-    pub(crate) fn partials(&self) -> &GpuBuffer {
-        &self.measurement.as_ref().expect("noise is measured").partials
+    pub(crate) fn partials(&self) -> Option<&GpuBuffer> {
+        self.measurement
+            .as_ref()
+            .expect("noise is measured")
+            .partials
+            .as_ref()
     }
 
     #[cfg(test)]
@@ -724,20 +738,23 @@ impl NoiseState {
         }
 
         let measurement = self.measurement.as_ref().expect("noise is measured");
-        let sample = measurement.scratch.sample.as_ref();
+        let scratch = measurement.scratch.as_ref();
+        let sample = scratch.and_then(|scratch| scratch.sample.as_ref());
         let mut buffers = vec![("noise readings", Some(&measurement.readings))];
 
-        push_batch(
-            &mut buffers,
-            [
-                "noise immerkaer keys",
-                "noise immerkaer tags",
-                "noise immerkaer histogram",
-            ],
-            Some(&measurement.scratch.immerkaer),
-        );
+        if !self.shape.scene_driven {
+            push_batch(
+                &mut buffers,
+                [
+                    "noise immerkaer keys",
+                    "noise immerkaer tags",
+                    "noise immerkaer histogram",
+                ],
+                scratch.map(|scratch| &scratch.immerkaer),
+            );
+        }
 
-        if self.shape.temporal {
+        if self.shape.temporal && !self.shape.scene_driven {
             buffers.push(("noise block values", sample.map(|s| &s.block_values)));
             buffers.push(("noise block flags", sample.map(|s| &s.block_flags)));
             push_batch(
@@ -781,15 +798,20 @@ fn measurement_buffers(
         height: shape.height,
     };
     let frames = u64::from(shape.frames);
-    let partials_stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
-    let partials_bytes = (partials_stride * frames).max(WORD_BYTES);
-    let partials = client.alloc(partials_bytes)?;
+    let partials = if !shape.scene_driven {
+        let partials_stride = noise_partials_slot_stride_bytes(shape.width, shape.height, shape.align);
+        let partials_bytes = (partials_stride * frames).max(WORD_BYTES);
+        let partials = client.alloc(partials_bytes)?;
+        Some(partials)
+    } else {
+        None
+    };
 
     let results_len = shape.frames as usize * RESULTS_PER_SLOT;
     let results_zeros = vec![0.0_f32; results_len];
     let results = client.upload(&results_zeros)?;
 
-    let stats = if shape.temporal {
+    let stats = if shape.temporal && !shape.scene_driven {
         let stats_bytes = temporal_stats_buf_bytes(
             shape.width,
             shape.height,
@@ -807,7 +829,12 @@ fn measurement_buffers(
     let reading_zeros = vec![0.0_f32; readings_len];
     let readings = client.upload(&reading_zeros)?;
 
-    let scratch = ReadingScratch::new(client, geometry, shape.channels, shape.temporal)?;
+    let scratch = if !shape.scene_driven {
+        let scratch = ReadingScratch::new(client, geometry, shape.channels, shape.temporal)?;
+        Some(scratch)
+    } else {
+        None
+    };
     let spectrum = spectrum_scratch(client, shape, settings.reading)?;
     let fold = NoiseFold::new(
         client,
