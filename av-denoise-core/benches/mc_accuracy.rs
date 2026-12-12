@@ -48,7 +48,13 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
     })
 }
 
-fn run_clip(client: &GpuClient, params: Nl4dParams, clip: &Clip) -> Score {
+fn run_clip(client: &GpuClient, mut params: Nl4dParams, clip: &Clip, sigma: f32) -> Score {
+    // Pin sigma so synthetic clips do not stall in the scene noise look-ahead, letting the
+    // `2 * temporal_radius + 1` frame clip run a full motion pass centred on `temporal_radius`.
+    if let Some(hq) = params.nlm.hq.as_mut() {
+        hq.sigma_override.get_or_insert(sigma);
+    }
+
     let mut denoiser =
         Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
@@ -90,8 +96,9 @@ fn run_all(client: &GpuClient, stills: &[NamedStill]) {
             for class in MotionClass::ALL {
                 for grain in GRAIN {
                     let params = (arm.params)();
-                    let clip = synthesise(&still.still, class, params.temporal_radius, grain / 255.0, 7);
-                    let clip_score = run_clip(client, params, &clip);
+                    let sigma = grain / 255.0;
+                    let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
+                    let clip_score = run_clip(client, params, &clip, sigma);
                     let class_label = class.label();
 
                     println!("  {:<10} {:<9} grain {grain:>4.0}", still.name, class_label);
