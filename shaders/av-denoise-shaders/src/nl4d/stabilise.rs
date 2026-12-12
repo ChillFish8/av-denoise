@@ -310,6 +310,7 @@ pub fn nl4d_stabilise_blend(
 
     let mut acc = [0.0_f32; 2];
     let mut win_sum = 0.0_f32;
+    let mut total_weight = 0.0_f32;
     let fx_base = px as f32;
     let fy_base = py as f32;
 
@@ -360,6 +361,7 @@ pub fn nl4d_stabilise_blend(
                 }
             }
 
+            total_weight += weight_sum;
             let w_centre = fmax(1.0 - weight_sum, 0.0);
             unroll!(LANE in 0..2 => {
                 if LANE < channels {
@@ -389,7 +391,11 @@ pub fn nl4d_stabilise_blend(
     let out_pixel = (py * width + px) * channels;
     unroll!(LANE in 0..2 => {
         if LANE < channels {
-            let val = read_unchecked(&acc, LANE) * inv_win;
+            let val = if total_weight > 0.0 {
+                read_unchecked(&acc, LANE) * inv_win
+            } else {
+                read_unchecked(&centre_val, LANE)
+            };
             write_unchecked(output, out_pixel + LANE, val);
         }
     });

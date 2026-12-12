@@ -3685,7 +3685,7 @@ pub(crate) const NL4D_STABILISE_BLEND: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x88bd20dbeee3c60a,
+    source_hash: 0x4e1cf549fb88175a,
 };
 
 pub(crate) const NL4D_STABILISE_WEIGHTS: KernelEntry = KernelEntry {
