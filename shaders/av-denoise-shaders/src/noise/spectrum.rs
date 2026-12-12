@@ -3,9 +3,18 @@ use spirv_std::spirv;
 
 use super::select::{clear_batch, order_key, out_words, resolve_queries, select_result};
 use super::{LAST_ROW_PASS, READING_BANDS, READING_FLAT_CUT, READING_WORDS, SPECTRUM_BANDS};
-use crate::helpers::{fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{
+    fsqrt,
+    plane_shuffle_xor,
+    read_unchecked,
+    sync_cube,
+    udiv_unchecked,
+    unroll,
+    urem_unchecked,
+    write_unchecked,
+};
 use crate::shared::dct8::dct8_reg_fwd;
-use crate::shared::transpose::{TRANSPOSE_REGION, transpose8};
+use crate::shared::transpose::transpose8_shuffle;
 use crate::sized::sized_entries;
 
 /// The side of one spectrum cell in pixels.
@@ -20,8 +29,10 @@ const SPECTRUM_CUBE_THREADS: u32 = 256;
 /// Cells one [noise_spectrum_cells] workgroup transforms.
 const SPECTRUM_CUBE_CELLS: u32 = SPECTRUM_CUBE_THREADS / SPECTRUM_CELL;
 
-/// Shared floats of [noise_spectrum_cells], one transpose region per cell.
-const TRANSPOSE_FLOATS: usize = (SPECTRUM_CUBE_CELLS * TRANSPOSE_REGION) as usize;
+const _: () = assert!(
+    SPECTRUM_CELL == 8,
+    "the bit shifts and 8-lane shuffles assume 8x8 cells"
+);
 
 /// Threads of the finish that sum the selected cells.
 const SPECTRUM_SUM_THREADS: u32 = 256;
@@ -58,7 +69,7 @@ pub struct SpectrumParams {
 #[spirv(compute(threads(256)))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin, a spec constant or a shared array"
+    reason = "every argument is a binding, a builtin or a spec constant"
 )]
 pub fn noise_spectrum_cells(
     #[spirv(workgroup_id)] workgroup_id: UVec3,
@@ -72,10 +83,11 @@ pub fn noise_spectrum_cells(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] tags: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] histogram: &mut [i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] state: &mut [u32],
-    #[spirv(workgroup)] transpose: &mut [f32; TRANSPOSE_FLOATS],
 ) {
-    let cells_x = (width / SPECTRUM_CELL).max(1);
-    let cell_count = (width / SPECTRUM_CELL) * (height / SPECTRUM_CELL);
+    let raw_cells_x = width >> 3;
+    let cells_x = raw_cells_x.max(1);
+    let cells_y = height >> 3;
+    let cell_count = raw_cells_x * cells_y;
     let lanes = cell_count.max(1);
     let workgroups = lanes.div_ceil(SPECTRUM_CUBE_CELLS);
 
@@ -83,12 +95,14 @@ pub fn noise_spectrum_cells(
     let first = workgroup_id.x * SPECTRUM_CUBE_THREADS + thread_id;
     clear_batch::<SPECTRUM_TAGS, SPECTRUM_QUERIES>(histogram, state, first, stride);
 
-    let group = thread_id / SPECTRUM_CELL;
-    let sub = thread_id % SPECTRUM_CELL;
+    let group = thread_id >> 3;
+    let sub = thread_id & (SPECTRUM_CELL - 1);
     let cell = workgroup_id.x * SPECTRUM_CUBE_CELLS + group;
     let in_frame = cell < cell_count;
-    let column = (cell % cells_x) * SPECTRUM_CELL + sub;
-    let first_row = (cell / cells_x) * SPECTRUM_CELL;
+    let cell_x = urem_unchecked(cell, cells_x);
+    let cell_y = udiv_unchecked(cell, cells_x);
+    let column = cell_x * SPECTRUM_CELL + sub;
+    let first_row = cell_y * SPECTRUM_CELL;
 
     let mut values = [0.0_f32; SPECTRUM_CELL as usize];
     unroll!(ROW in 0..8 => {
@@ -100,30 +114,49 @@ pub fn noise_spectrum_cells(
     });
 
     dct8_reg_fwd(&mut values);
-    transpose8(transpose, &mut values, sub, group);
+    transpose8_shuffle(&mut values, sub);
     dct8_reg_fwd(&mut values);
 
-    let region_start = group * TRANSPOSE_REGION;
-
+    let mut sq0 = [0.0_f32; 8];
     unroll!(I in 0..8 => {
         let coefficient = values[I as usize];
-        let square = coefficient * coefficient;
-        write_unchecked(transpose, region_start + sub * SPECTRUM_CELL + I, square);
+        sq0[I as usize] = coefficient * coefficient;
     });
 
-    sync_cube();
+    // Fold anti-diagonal band sums `sub + i` across the 8-lane cell with 3 XOR stages.
+    let mut sq1 = [0.0_f32; 9];
+    sq1[0] = sq0[0];
+    unroll!(I in 0..7 => {
+        let partner = plane_shuffle_xor(sq0[I as usize], 1);
+        sq1[(I + 1) as usize] = sq0[(I + 1) as usize] + partner;
+    });
+    sq1[8] = plane_shuffle_xor(sq0[7], 1);
+
+    let mut sq2 = [0.0_f32; 11];
+    sq2[0] = sq1[0];
+    sq2[1] = sq1[1];
+    unroll!(I in 0..7 => {
+        let partner = plane_shuffle_xor(sq1[I as usize], 2);
+        sq2[(I + 2) as usize] = sq1[(I + 2) as usize] + partner;
+    });
+    sq2[9] = plane_shuffle_xor(sq1[7], 2);
+    sq2[10] = plane_shuffle_xor(sq1[8], 2);
+
+    let mut bands = [0.0_f32; SPECTRUM_CELL_WORDS as usize];
+    bands[0] = sq2[0];
+    bands[1] = sq2[1];
+    bands[2] = sq2[2];
+    bands[3] = sq2[3];
+    unroll!(I in 0..7 => {
+        let partner = plane_shuffle_xor(sq2[I as usize], 4);
+        bands[(I + 4) as usize] = sq2[(I + 4) as usize] + partner;
+    });
+    bands[11] = plane_shuffle_xor(sq2[7], 4);
+    bands[12] = plane_shuffle_xor(sq2[8], 4);
+    bands[13] = plane_shuffle_xor(sq2[9], 4);
+    bands[14] = plane_shuffle_xor(sq2[10], 4);
 
     if in_frame & (sub == 0) {
-        let mut bands = [0.0_f32; SPECTRUM_CELL_WORDS as usize];
-
-        // Each lane wrote its coefficients at `(sub, i)`, and the band of either order is `sub + i`.
-        unroll!(LANE in 0..8 => {
-            unroll!(I in 0..8 => {
-                let energy = read_unchecked(transpose, region_start + LANE * SPECTRUM_CELL + I);
-                bands[(LANE + I) as usize] += energy;
-            });
-        });
-
         let base = cell * SPECTRUM_CELL_WORDS;
         let mut ac = 0.0_f32;
 

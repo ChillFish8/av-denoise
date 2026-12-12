@@ -16,22 +16,34 @@ use crate::helpers::{
     fmax,
     fround,
     fsqrt,
+    plane_sum,
     read_unchecked,
     sync_cube,
     to_i32_fast,
     to_u32_fast,
+    udiv_unchecked,
     unroll,
+    urem_unchecked,
     write_unchecked,
 };
 
 /// The threads of one block-mean workgroup, each summing a stride of the block's pixels.
 const COLOUR_MEAN_THREADS: u32 = 64;
 
+/// Maximum subgroups in one block-mean workgroup, sized for 16-wide subgroups.
+#[cfg(feature = "core")]
+const MAX_MEAN_SUBGROUPS: u32 = COLOUR_MEAN_THREADS / 16;
+
 /// The columns of a block-mean workgroup's thread grid, one block row wide.
 const MEAN_COLUMNS: u32 = NOISE_BLOCK;
 
 /// The rows of a block-mean workgroup's thread grid.
 const MEAN_ROWS: u32 = COLOUR_MEAN_THREADS / MEAN_COLUMNS;
+
+const _: () = assert!(
+    MEAN_COLUMNS == 16 && COLOUR_MEAN_THREADS == 64,
+    "the bit shifts and subgroup scratch assume 16 columns and 64 threads"
+);
 
 /// The brightness bins of the cell table.
 pub(crate) const COLOUR_BRIGHTNESS_BINS: u32 = 16;
@@ -272,14 +284,16 @@ impl Rectangle {
 #[inline(always)]
 fn read_sample(plane: &[u32], index: u32, format: PlaneFormat) -> f32 {
     let samples_per_word = format.samples_per_word;
-    let bits = 32 / samples_per_word;
+    let bits = udiv_unchecked(32, samples_per_word);
     let mask = u32::MAX >> (32 - bits);
-    let word = read_unchecked(plane, index / samples_per_word);
+    let word_index = udiv_unchecked(index, samples_per_word);
+    let word = read_unchecked(plane, word_index);
 
     if format.float {
         f32::from_bits(word)
     } else {
-        let shift = (index % samples_per_word) * bits;
+        let lane = urem_unchecked(index, samples_per_word);
+        let shift = lane * bits;
         let code = (word >> shift) & mask;
         code as f32
     }
@@ -288,12 +302,12 @@ fn read_sample(plane: &[u32], index: u32, format: PlaneFormat) -> f32 {
 /// The sum of the samples of `plane` inside `rectangle`, taken by every thread of the workgroup.
 ///
 /// The threads hold a grid of [MEAN_COLUMNS] columns by [MEAN_ROWS] rows, which steps over the
-/// rectangle row by row. The caller combines the sums in shared memory.
+/// rectangle row by row. The caller combines the sums across subgroups.
 #[inline(always)]
 fn rectangle_sum(plane: &[u32], rectangle: Rectangle, format: PlaneFormat, thread_id: u32) -> f32 {
     let mut sum = 0.0;
-    let first_x = rectangle.left + thread_id % MEAN_COLUMNS;
-    let mut y = rectangle.top + thread_id / MEAN_COLUMNS;
+    let first_x = rectangle.left + (thread_id & (MEAN_COLUMNS - 1));
+    let mut y = rectangle.top + (thread_id >> 4);
 
     let covers = (y < rectangle.bottom) & (first_x < rectangle.right);
     if !covers {
@@ -320,6 +334,24 @@ fn rectangle_sum(plane: &[u32], rectangle: Rectangle, format: PlaneFormat, threa
     }
 
     sum
+}
+
+/// Sums `planes` subgroup partials from `sums`.
+#[cfg(feature = "core")]
+#[inline(always)]
+fn sum_mean_subgroups(sums: &[f32; MAX_MEAN_SUBGROUPS as usize], planes: u32) -> f32 {
+    let mut total = 0.0_f32;
+    let mut index = 0_u32;
+    loop {
+        total += read_unchecked(sums, index);
+        index += 1;
+
+        if index >= planes {
+            break;
+        }
+    }
+
+    total
 }
 
 /// Push constants for [noise_colour_means].
@@ -349,6 +381,8 @@ pub struct ColourMeansParams {
 pub fn noise_colour_means(
     #[spirv(workgroup_id)] workgroup_id: UVec3,
     #[spirv(local_invocation_index)] thread_id: u32,
+    #[spirv(subgroup_size)] plane_dim: u32,
+    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
     #[spirv(push_constant)] params: &ColourMeansParams,
     #[spirv(spec_constant(id = 0))] width: u32,
     #[spirv(spec_constant(id = 1))] height: u32,
@@ -361,18 +395,18 @@ pub fn noise_colour_means(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] cr: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] luma_means: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] chroma_means: &mut [f32],
-    #[spirv(workgroup)] luma_sums: &mut [f32; COLOUR_MEAN_THREADS as usize],
-    #[spirv(workgroup)] cb_sums: &mut [f32; COLOUR_MEAN_THREADS as usize],
-    #[spirv(workgroup)] cr_sums: &mut [f32; COLOUR_MEAN_THREADS as usize],
+    #[spirv(workgroup)] luma_sums: &mut [f32; MAX_MEAN_SUBGROUPS as usize],
+    #[spirv(workgroup)] cb_sums: &mut [f32; MAX_MEAN_SUBGROUPS as usize],
+    #[spirv(workgroup)] cr_sums: &mut [f32; MAX_MEAN_SUBGROUPS as usize],
 ) {
     let step_x = 1 << shift_x;
     let step_y = 1 << shift_y;
-    let chroma_width = width.div_ceil(step_x);
-    let chroma_height = height.div_ceil(step_y);
-    let luma_blocks_x = width.div_ceil(NOISE_BLOCK);
-    let luma_blocks_y = height.div_ceil(NOISE_BLOCK);
-    let chroma_blocks_x = chroma_width.div_ceil(NOISE_BLOCK);
-    let chroma_blocks_y = chroma_height.div_ceil(NOISE_BLOCK);
+    let chroma_width = (width + step_x - 1) >> shift_x;
+    let chroma_height = (height + step_y - 1) >> shift_y;
+    let luma_blocks_x = (width + NOISE_BLOCK - 1) >> 4;
+    let luma_blocks_y = (height + NOISE_BLOCK - 1) >> 4;
+    let chroma_blocks_x = (chroma_width + NOISE_BLOCK - 1) >> 4;
+    let chroma_blocks_y = (chroma_height + NOISE_BLOCK - 1) >> 4;
 
     let in_luma_grid = workgroup_id.y < luma_blocks_y;
     let block_x = workgroup_id.x;
@@ -449,46 +483,36 @@ pub fn noise_colour_means(
         stride: chroma_width,
     };
 
-    write_unchecked(luma_sums, thread_id, 0.0);
-    write_unchecked(cb_sums, thread_id, 0.0);
-    write_unchecked(cr_sums, thread_id, 0.0);
-
+    let mut luma_part = 0.0_f32;
+    let mut cb_part = 0.0_f32;
+    let mut cr_part = 0.0_f32;
     if active {
-        let luma_sum = rectangle_sum(luma, luma_rectangle, luma_format, thread_id);
-        write_unchecked(luma_sums, thread_id, luma_sum);
-        let cb_sum = rectangle_sum(cb, chroma_rectangle, chroma_format, thread_id);
-        write_unchecked(cb_sums, thread_id, cb_sum);
-        let cr_sum = rectangle_sum(cr, chroma_rectangle, chroma_format, thread_id);
-        write_unchecked(cr_sums, thread_id, cr_sum);
+        luma_part = rectangle_sum(luma, luma_rectangle, luma_format, thread_id);
+        cb_part = rectangle_sum(cb, chroma_rectangle, chroma_format, thread_id);
+        cr_part = rectangle_sum(cr, chroma_rectangle, chroma_format, thread_id);
+    }
+
+    let raw_planes = udiv_unchecked(COLOUR_MEAN_THREADS, plane_dim);
+    let planes = raw_planes.max(1);
+    let subgroup = udiv_unchecked(thread_id, plane_dim);
+    let luma_plane = plane_sum(luma_part);
+    let cb_plane = plane_sum(cb_part);
+    let cr_plane = plane_sum(cr_part);
+
+    if plane_lane == 0 {
+        write_unchecked(luma_sums, subgroup, luma_plane);
+        write_unchecked(cb_sums, subgroup, cb_plane);
+        write_unchecked(cr_sums, subgroup, cr_plane);
     }
 
     sync_cube();
 
-    // Six halving rounds fold the 64 sums into the first slot.
-    unroll!(ROUND in 0..6 => {
-        let half = (COLOUR_MEAN_THREADS / 2) >> ROUND;
-        if thread_id < half {
-            let partner = thread_id + half;
-            let luma_own = read_unchecked(luma_sums, thread_id);
-            let luma_partner = read_unchecked(luma_sums, partner);
-            let cb_own = read_unchecked(cb_sums, thread_id);
-            let cb_partner = read_unchecked(cb_sums, partner);
-            let cr_own = read_unchecked(cr_sums, thread_id);
-            let cr_partner = read_unchecked(cr_sums, partner);
-            write_unchecked(luma_sums, thread_id, luma_own + luma_partner);
-            write_unchecked(cb_sums, thread_id, cb_own + cb_partner);
-            write_unchecked(cr_sums, thread_id, cr_own + cr_partner);
-        }
-
-        sync_cube();
-    });
-
     if active & (thread_id == 0) {
         let luma_pixels = luma_rectangle.pixels() as f32;
         let chroma_pixels = chroma_rectangle.pixels() as f32;
-        let luma_sum = read_unchecked(luma_sums, 0);
-        let cb_sum = read_unchecked(cb_sums, 0);
-        let cr_sum = read_unchecked(cr_sums, 0);
+        let luma_sum = sum_mean_subgroups(luma_sums, planes);
+        let cb_sum = sum_mean_subgroups(cb_sums, planes);
+        let cr_sum = sum_mean_subgroups(cr_sums, planes);
         let mean_luma = luma_sum / luma_pixels * params.eight_bit_scale;
         let raw_cb = cb_sum / chroma_pixels + params.chroma_bias;
         let raw_cr = cr_sum / chroma_pixels + params.chroma_bias;
