@@ -552,13 +552,13 @@ fn window_span_is_doubled_and_looks_ahead_on_both_sides_for_nl4d() {
 
     let span = denoiser.window_span();
 
-    // Twice the radius, plus the 8 frames and the radius the noise look-ahead holds.
+    // Twice the radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
     assert_eq!(
-        span.behind, 17,
+        span.behind, 18,
         "behind should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 17,
+        span.ahead, 18,
         "ahead should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Shifted);
@@ -577,13 +577,13 @@ fn window_span_adds_the_lookahead_for_nlmeans_hq() {
 
     let span = denoiser.window_span();
 
-    // The radius, plus the 8 frames and the radius the noise look-ahead holds.
+    // The radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
     assert_eq!(
-        span.behind, 14,
+        span.behind, 15,
         "behind should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 14,
+        span.ahead, 15,
         "ahead should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Repeat);

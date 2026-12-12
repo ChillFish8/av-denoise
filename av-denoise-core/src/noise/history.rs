@@ -29,8 +29,11 @@ const _: () = assert!(
 );
 
 /// The history slots a stream with `temporal_radius` keeps.
+///
+/// Covers the full window around a centre even after `release_held_frame` records every remaining
+/// look-ahead frame (`lookahead_frames + temporal_radius + NOISE_WINDOW_RADIUS` slots).
 pub(crate) fn history_capacity(temporal_radius: u32) -> u32 {
-    NOISE_WINDOW_LEN + temporal_radius
+    NOISE_WINDOW_LEN + 2 * temporal_radius
 }
 
 /// The stream frames one window fold reads, inclusive at both ends.

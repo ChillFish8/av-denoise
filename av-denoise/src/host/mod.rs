@@ -372,10 +372,24 @@ impl HostDenoiser {
         }
 
         let tail = self.engine.finish()?;
+        let mut emitted = 0;
 
-        for _ in 0..tail {
-            let pending = self.emit_into_slot(0)?;
-            let planes = self.wait_for_output(pending)?;
+        while emitted < tail {
+            while emitted < tail && self.pending.len() < MAX_PENDING {
+                let slot = self.next_output;
+                self.next_output = (slot + 1) % OUTPUT_SETS;
+
+                let pending = self.emit_into_slot(slot)?;
+                self.pending.push_back(pending);
+                emitted += 1;
+            }
+
+            if let Some(planes) = self.recv_inner()? {
+                self.hand_to_sink(&mut sink, planes);
+            }
+        }
+
+        while let Some(planes) = self.recv_inner()? {
             self.hand_to_sink(&mut sink, planes);
         }
 

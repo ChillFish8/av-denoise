@@ -1,10 +1,11 @@
+use super::client::MAX_WRITE_SMALL_BYTES;
 use super::{GpuBuffer, GpuClient, GpuError};
 
 /// A small GPU buffer the host rewrites only when its contents change.
 ///
 /// The host keeps the bytes it last wrote. An update with the same bytes keeps the current buffer
-/// and uploads nothing. Changed bytes upload into a fresh buffer of the same size, and kernels
-/// already queued keep reading the old one.
+/// and uploads nothing. Small word-aligned changes write in place via [GpuClient::write_small];
+/// larger or unaligned changes upload into a fresh buffer of the same size.
 pub(crate) struct MirroredBuffer {
     buffer: GpuBuffer,
     contents: Vec<u8>,
@@ -41,8 +42,14 @@ impl MirroredBuffer {
             return Ok(());
         }
 
-        let buffer = client.upload(bytes)?;
-        self.buffer = buffer;
+        let byte_len = bytes.len();
+        let fits_inline = byte_len <= MAX_WRITE_SMALL_BYTES && byte_len.is_multiple_of(4);
+        if fits_inline {
+            client.write_small(&self.buffer, bytes)?;
+        } else {
+            let buffer = client.upload(bytes)?;
+            self.buffer = buffer;
+        }
         self.contents.copy_from_slice(bytes);
 
         #[cfg(test)]

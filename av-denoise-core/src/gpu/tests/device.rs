@@ -167,7 +167,7 @@ fn gpu_mirrored_buffer_skips_duplicate_uploads_and_updates_on_change() {
 
     mirror.update(&client, second_bytes).unwrap();
     assert_eq!(mirror.uploads(), 2);
-    assert_ne!(mirror.buffer().id(), initial_id);
+    assert_eq!(mirror.buffer().id(), initial_id);
 
     let updated = client.read::<f32>(mirror.buffer()).unwrap();
     assert_eq!(updated, second);
