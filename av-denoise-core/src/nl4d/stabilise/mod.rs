@@ -6,10 +6,6 @@ mod state;
 mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "wired into Nl4dDenoiser in Task 5")
-)]
 pub(crate) use self::state::{stabilise_buffer_sizes, Stabiliser};
 
 /// Strength preset for post-denoising temporal stabilisation.

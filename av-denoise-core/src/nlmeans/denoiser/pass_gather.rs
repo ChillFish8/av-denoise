@@ -155,7 +155,6 @@ impl NlmDenoiser {
     }
 
     /// Enables or disables gathering per-neighbour sub-pixel motion fields on this front.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by NL4D stabilisation"))]
     pub(crate) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
         self.subpixel_fields = enabled;
         self.sync_subpixel_fields()
@@ -166,8 +165,7 @@ impl NlmDenoiser {
             self.luma_motion.as_ref(),
             Some(RingRole::Writer(ring)) if ring.has_subpixel()
         );
-        let needs_own_subpixel =
-            !self.reads_pass_fields() && (self.subpixel_fields || writer_needs_subpixel);
+        let needs_own_subpixel = !self.reads_pass_fields() && (self.subpixel_fields || writer_needs_subpixel);
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.set_subpixel(&self.client, needs_own_subpixel)?;
         }

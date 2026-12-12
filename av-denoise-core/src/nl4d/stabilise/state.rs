@@ -14,7 +14,6 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 
 /// Computes the element counts of every geometry-sized GPU buffer [Stabiliser::new] allocates.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into Nl4dDenoiser in Task 5"))]
 pub(crate) fn stabilise_buffer_sizes(
     width: u32,
     height: u32,
@@ -45,7 +44,6 @@ pub(crate) fn stabilise_buffer_sizes(
 }
 
 /// Manages the denoised-frame ring, saved motion-field rings, and temporal stabilisation passes.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into Nl4dDenoiser in Task 5"))]
 pub(crate) struct Stabiliser {
     geom: StabiliseGeometry,
     preset: StabilisePreset,
@@ -64,7 +62,6 @@ pub(crate) struct Stabiliser {
     resident_range: Option<(u32, u32)>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into Nl4dDenoiser in Task 5"))]
 impl Stabiliser {
     /// Allocates the denoised ring, saved field rings, weight scratch, and alternating outputs.
     pub(crate) fn new(

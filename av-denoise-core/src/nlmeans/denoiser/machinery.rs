@@ -14,7 +14,6 @@ pub(crate) struct RingView {
     /// Motion fields, one per neighbour.
     pub mv_field: GpuBuffer,
     /// Per-block sub-pixel motion fields, one per neighbour, when enabled.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by NL4D stabilisation"))]
     pub subpixel_mv: Option<GpuBuffer>,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: GpuBuffer,

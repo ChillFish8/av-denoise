@@ -63,6 +63,14 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
+        if let Some(stabiliser) = self.stabiliser.as_ref() {
+            let subpixel_mv = view
+                .subpixel_mv
+                .as_ref()
+                .expect("stabilisation enables subpixel motion fields");
+            stabiliser.save_fields(&client, centre_frame, subpixel_mv, &view.confidence)?;
+        }
+
         let colour = if self.colour_gains {
             self.front.colour_gain_inputs(centre_frame)?
         } else {
