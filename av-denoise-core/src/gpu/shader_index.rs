@@ -8883,6 +8883,27 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     source_hash: 0x7a5ac0a5dfe69b04,
 };
 
+pub(crate) const PASS_GUIDE_COLS_ALL: KernelEntry = KernelEntry {
+    name: "pass_guide_cols_all",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_cols_all",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_cols_all.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_cols_all",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_cols_all.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000070,
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x14b7c494fd5d6e73,
+};
+
 pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
     name: "pass_guide_cols_r3",
     #[cfg(feature = "vulkan")]
@@ -8944,6 +8965,27 @@ pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0x035e20c0d814fc66,
+};
+
+pub(crate) const PASS_GUIDE_ROWS_ALL: KernelEntry = KernelEntry {
+    name: "pass_guide_rows_all",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::guide::pass_guide_rows_all",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_guide_rows_all.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_guide_pass_guide_rows_all",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_guide_rows_all.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x0000001c,
+    push_bytes: 8,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x8ecc739d3e4f089a,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
@@ -10061,9 +10103,11 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_EXTRAPOLATE_SEEDS,
     &PASS_FRAME_PLANE,
     &PASS_GATHER_LAGS,
+    &PASS_GUIDE_COLS_ALL,
     &PASS_GUIDE_COLS_R3,
     &PASS_GUIDE_COLS_R5,
     &PASS_GUIDE_COLS_R6,
+    &PASS_GUIDE_ROWS_ALL,
     &PASS_GUIDE_ROWS_R3,
     &PASS_GUIDE_ROWS_R5,
     &PASS_GUIDE_ROWS_R6,

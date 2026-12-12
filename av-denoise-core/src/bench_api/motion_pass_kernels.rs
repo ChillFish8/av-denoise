@@ -15,7 +15,7 @@ use crate::motion::pass::clear::clear_slice;
 use crate::motion::pass::fine::{FineInputs, RecalcScratch, run_recalculate, run_subpixel_cell_aligned};
 use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
-pub use crate::motion::pass::guide::{LevelGuide, run_downsample};
+pub use crate::motion::pass::guide::{FusedGuides, LevelGuide, run_downsample};
 use crate::motion::pass::params::{FINE, LEVEL3, LEVELS, PassParams};
 pub use crate::motion::pass::plane::run_frame_plane;
 pub use crate::motion::pass::pool::apply_pooled;
@@ -48,6 +48,11 @@ pub fn pass_guide(client: &GpuClient, level_index: usize) -> Result<LevelGuide, 
     let level = LEVELS[level_index];
 
     LevelGuide::new(client, &level)
+}
+
+/// The fused guide builder covering all three motion pass levels (`r=6`, `r=5`, `r=3`).
+pub fn pass_fused_guides(client: &GpuClient) -> Result<FusedGuides, GpuError> {
+    FusedGuides::new(client, &LEVELS)
 }
 
 /// The storage alignment of `client`.

@@ -1,5 +1,5 @@
 use crate::gpu::{GpuClient, GpuError};
-use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
+use crate::motion::pass::guide::{FusedGuides, LevelGuide, coarse_dims, run_downsample};
 use crate::motion::pass::params::{LEVELS, LevelSpec};
 use crate::motion::pass::tests::levels_checks::{
     CoarseGuides,
@@ -80,5 +80,67 @@ fn a_blur_without_a_sized_entry_is_refused_on_rust_gpu() {
     assert!(
         matches!(built, Err(GpuError::MissingVariant { .. })),
         "a blur of 0.5 has a radius of 2, which no entry is sized for"
+    );
+}
+
+#[test]
+fn fused_guides_match_separate_level_guides_bit_for_bit() {
+    let gpu = test_gpu_client();
+    let width = 73u32;
+    let height = 51u32;
+    let count = (width * height) as usize;
+    let plane: Vec<f32> = (0..count)
+        .map(|index| {
+            let raw = ((index * 7919 + 104_729) % 4096) as f32;
+            raw / 4095.0
+        })
+        .collect();
+
+    let fused = FusedGuides::new(&gpu, &LEVELS).expect("build fused guides");
+    let source = gpu.upload_read_only(&plane).expect("upload plane");
+    let unwritten = vec![UNWRITTEN; count];
+    let scratch_0 = gpu.upload(&unwritten).expect("upload scratch 0");
+    let scratch_1 = gpu.upload(&unwritten).expect("upload scratch 1");
+    let scratch_2 = gpu.upload(&unwritten).expect("upload scratch 2");
+    let guide_0 = gpu.upload(&unwritten).expect("upload guide 0");
+    let guide_1 = gpu.upload(&unwritten).expect("upload guide 1");
+    let guide_2 = gpu.upload(&unwritten).expect("upload guide 2");
+
+    let scratch = [&scratch_0, &scratch_1, &scratch_2];
+    let guides = [&guide_0, &guide_1, &guide_2];
+    let queued = fused.run(&gpu, &source, width, height, scratch, guides);
+    queued.expect("fused guides queue");
+
+    let fused_outputs: [Vec<f32>; 3] = [
+        gpu.read(&guide_0).expect("read fused guide 0"),
+        gpu.read(&guide_1).expect("read fused guide 1"),
+        gpu.read(&guide_2).expect("read fused guide 2"),
+    ];
+
+    for (level_index, level) in LEVELS.iter().enumerate() {
+        let separate = rust_gpu_guide(&gpu, &plane, width, height, level);
+        let actual = &fused_outputs[level_index];
+        assert_eq!(actual.len(), separate.len());
+        for (pixel, (&got, &expected)) in actual.iter().zip(&separate).enumerate() {
+            assert_eq!(
+                got.to_bits(),
+                expected.to_bits(),
+                "level {level_index} pixel {pixel} differed: got {got} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fused_guides_refuse_unexpected_radii() {
+    let gpu = test_gpu_client();
+    let mut bad_levels = LEVELS;
+    bad_levels[1].blur = 0.5;
+
+    let built = FusedGuides::new(&gpu, &bad_levels);
+
+    assert!(
+        matches!(built, Err(GpuError::MissingVariant { .. })),
+        "fused guides require tap radii [6, 5, 3]"
     );
 }

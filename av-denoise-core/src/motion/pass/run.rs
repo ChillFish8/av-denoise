@@ -6,7 +6,7 @@ use super::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use super::cut::{self, CutOutputs, CutWindow, run_cut_flags};
 use super::fine::{FineInputs, RecalcScratch, run_fine_cell_aligned};
 use super::grid::PassGrid;
-use super::guide::{LevelGuide, coarse_dims, run_downsample};
+use super::guide::{FusedGuides, coarse_dims, run_downsample};
 use super::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
 use super::pool::apply_pooled;
 use super::ring::{PAIR_STATS_WORDS, RingLayout, lag_slice, pass_reach, window_lags};
@@ -84,10 +84,10 @@ struct GuideSlot {
 
 /// The guides of the window's frames, kept by frame so each frame is blurred once.
 struct GuideCache {
-    /// One guide builder per level of [LEVELS].
-    builders: Vec<LevelGuide>,
-    /// The plane between a guide's row and column blurs.
-    scratch: GpuBuffer,
+    /// The fused guide builder covering all three levels of [LEVELS].
+    builder: FusedGuides,
+    /// One row-blurred scratch plane per level between the fused row and column passes.
+    scratch: [GpuBuffer; LEVELS.len()],
     /// One slot per frame of the widest window.
     slots: Vec<GuideSlot>,
 }
@@ -98,11 +98,7 @@ impl GuideCache {
         let (coarse_width, coarse_height) = coarse_dims(width, height);
         let coarse_bytes = u64::from(coarse_width * coarse_height) * WORD_BYTES;
 
-        let mut builders = Vec::with_capacity(LEVELS.len());
-        for level in &LEVELS {
-            let builder = LevelGuide::new(client, level)?;
-            builders.push(builder);
-        }
+        let builder = FusedGuides::new(client, &LEVELS)?;
 
         let mut slots = Vec::with_capacity(depth as usize);
         for _ in 0..depth {
@@ -118,10 +114,13 @@ impl GuideCache {
             slots.push(slot);
         }
 
-        let scratch = client.alloc(plane_bytes)?;
+        let scratch_0 = client.alloc(plane_bytes)?;
+        let scratch_1 = client.alloc(plane_bytes)?;
+        let scratch_2 = client.alloc(plane_bytes)?;
+        let scratch = [scratch_0, scratch_1, scratch_2];
 
         Ok(Self {
-            builders,
+            builder,
             scratch,
             slots,
         })
@@ -146,9 +145,13 @@ impl GuideCache {
             return Ok(());
         }
 
-        for (builder, guide) in self.builders.iter().zip(&slot.guides.levels) {
-            builder.run(client, plane, width, height, &self.scratch, guide)?;
-        }
+        let scratch = [&self.scratch[0], &self.scratch[1], &self.scratch[2]];
+        let guides = [
+            &slot.guides.levels[0],
+            &slot.guides.levels[1],
+            &slot.guides.levels[2],
+        ];
+        self.builder.run(client, plane, width, height, scratch, guides)?;
 
         let level1 = &slot.guides.levels[0];
         run_downsample(client, level1, width, height, &slot.guides.coarse)?;

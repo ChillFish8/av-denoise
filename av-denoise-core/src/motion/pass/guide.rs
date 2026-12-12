@@ -4,9 +4,11 @@ use super::params::LevelSpec;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::shader_index::{
     PASS_DOWNSAMPLE,
+    PASS_GUIDE_COLS_ALL,
     PASS_GUIDE_COLS_R3,
     PASS_GUIDE_COLS_R5,
     PASS_GUIDE_COLS_R6,
+    PASS_GUIDE_ROWS_ALL,
     PASS_GUIDE_ROWS_R3,
     PASS_GUIDE_ROWS_R5,
     PASS_GUIDE_ROWS_R6,
@@ -43,6 +45,11 @@ const _: () = assert!(
 const _: () = assert!(
     runs_on_tile(&PASS_GUIDE_ROWS_R3) && runs_on_tile(&PASS_GUIDE_COLS_R3),
     "the radius 3 guide blurs run one thread per pixel of a square tile"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    runs_on_tile(&PASS_GUIDE_ROWS_ALL) && runs_on_tile(&PASS_GUIDE_COLS_ALL),
+    "the fused guide blurs run one thread per pixel of a square tile"
 );
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
@@ -190,6 +197,119 @@ impl LevelGuide {
         ];
         let launch = Launch {
             kernel,
+            spec: &[],
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: image_groups(width, height),
+        };
+
+        client.dispatch(&launch)
+    }
+}
+
+/// The tap radii expected by the fused multi-output guide kernels, coarsest first.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FUSED_GUIDE_RADII: [u32; 3] = [6, 5, 3];
+
+/// Builds all three motion-pass guide planes (`r=6`, `r=5`, `r=3`) in one fused row pass and
+/// one fused column pass.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct FusedGuides {
+    /// The normalised Gaussian taps of all three levels packed consecutively (`13 + 11 + 7` words).
+    weights: GpuBuffer,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl FusedGuides {
+    /// Uploads the packed Gaussian taps of `levels` to `client`.
+    ///
+    /// Refuses levels whose tap radii do not match `[6, 5, 3]`.
+    pub(crate) fn new(client: &GpuClient, levels: &[LevelSpec; 3]) -> Result<Self, GpuError> {
+        let mut packed = Vec::new();
+        for (level, &expected_radius) in levels.iter().zip(&FUSED_GUIDE_RADII) {
+            let weights = gaussian_weights(level.blur);
+            let radius = (weights.len() / 2) as u32;
+            if radius != expected_radius {
+                return Err(GpuError::MissingVariant {
+                    name: "pass_guide_rows_all",
+                    variant: format!("a tap radius of {radius} (expected {expected_radius})"),
+                });
+            }
+            packed.extend_from_slice(&weights);
+        }
+
+        let weights = client.upload_read_only(&packed)?;
+
+        Ok(Self { weights })
+    }
+
+    /// Queues the fused row and column blurs of the `width` by `height` `plane` into `guides`,
+    /// using `scratch` for the three intermediate row-blurred planes.
+    pub fn run(
+        &self,
+        client: &GpuClient,
+        plane: &GpuBuffer,
+        width: u32,
+        height: u32,
+        scratch: [&GpuBuffer; 3],
+        guides: [&GpuBuffer; 3],
+    ) -> Result<(), GpuError> {
+        self.run_rows(client, plane, width, height, scratch)?;
+
+        self.run_cols(client, scratch, width, height, guides)
+    }
+
+    /// Queues the fused row blur of the `width` by `height` `plane` into the three `rows` planes.
+    pub fn run_rows(
+        &self,
+        client: &GpuClient,
+        plane: &GpuBuffer,
+        width: u32,
+        height: u32,
+        rows: [&GpuBuffer; 3],
+    ) -> Result<(), GpuError> {
+        let plane_bytes = u64::from(width) * u64::from(height) * WORD_BYTES;
+        let push = [width, height];
+        let bindings = [
+            plane.range(0, plane_bytes),
+            self.weights.whole(),
+            rows[0].range(0, plane_bytes),
+            rows[1].range(0, plane_bytes),
+            rows[2].range(0, plane_bytes),
+        ];
+        let launch = Launch {
+            kernel: &PASS_GUIDE_ROWS_ALL,
+            spec: &[],
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: image_groups(width, height),
+        };
+
+        client.dispatch(&launch)
+    }
+
+    /// Queues the fused column blur of the three row-blurred `rows` planes into `guides`.
+    pub fn run_cols(
+        &self,
+        client: &GpuClient,
+        rows: [&GpuBuffer; 3],
+        width: u32,
+        height: u32,
+        guides: [&GpuBuffer; 3],
+    ) -> Result<(), GpuError> {
+        let plane_bytes = u64::from(width) * u64::from(height) * WORD_BYTES;
+        let push = [width, height];
+        let bindings = [
+            rows[0].range(0, plane_bytes),
+            rows[1].range(0, plane_bytes),
+            rows[2].range(0, plane_bytes),
+            self.weights.whole(),
+            guides[0].range(0, plane_bytes),
+            guides[1].range(0, plane_bytes),
+            guides[2].range(0, plane_bytes),
+        ];
+        let launch = Launch {
+            kernel: &PASS_GUIDE_COLS_ALL,
             spec: &[],
             push: bytemuck::cast_slice(&push),
             bindings: &bindings,

@@ -13,6 +13,7 @@ use av_denoise_core::bench_api::motion_pass_kernels::{
     apply_pooled,
     gather_lags,
     gather_strides,
+    pass_fused_guides,
     pass_guide,
     run_downsample,
     run_frame_plane,
@@ -54,6 +55,15 @@ pub fn run_all(gpu: &GpuClient) {
             let launch = guide_launch(gpu, level_index, stage);
             measure_or_report(&name, gpu, launch);
         }
+    }
+
+    for stage in [GuideStage::Rows, GuideStage::Cols] {
+        let name = match stage {
+            GuideStage::Rows => "pass_guide_rows/fused",
+            GuideStage::Cols => "pass_guide_cols/fused",
+        };
+        let launch = fused_guide_launch(gpu, stage);
+        measure_or_report(name, gpu, launch);
     }
 
     let launch = downsample_launch(gpu);
@@ -121,6 +131,35 @@ fn guide_launch(
     let launch = move |gpu: &GpuClient| match stage {
         GuideStage::Rows => guide.run_rows(gpu, &source, WIDTH, HEIGHT, &target),
         GuideStage::Cols => guide.run_cols(gpu, &source, WIDTH, HEIGHT, &target),
+    };
+
+    Ok(launch)
+}
+
+fn fused_guide_launch(
+    gpu: &GpuClient,
+    stage: GuideStage,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let guide = pass_fused_guides(gpu)?;
+    let plane = make_synthetic_frame(WIDTH, HEIGHT, 1);
+    let source = gpu.upload(&plane)?;
+    let row_0 = gpu.upload(&plane)?;
+    let row_1 = gpu.upload(&plane)?;
+    let row_2 = gpu.upload(&plane)?;
+    let target_bytes = plane_words() as u64 * WORD_BYTES;
+    let out_0 = gpu.alloc(target_bytes)?;
+    let out_1 = gpu.alloc(target_bytes)?;
+    let out_2 = gpu.alloc(target_bytes)?;
+
+    let launch = move |gpu: &GpuClient| match stage {
+        GuideStage::Rows => guide.run_rows(gpu, &source, WIDTH, HEIGHT, [&out_0, &out_1, &out_2]),
+        GuideStage::Cols => guide.run_cols(
+            gpu,
+            [&row_0, &row_1, &row_2],
+            WIDTH,
+            HEIGHT,
+            [&out_0, &out_1, &out_2],
+        ),
     };
 
     Ok(launch)
