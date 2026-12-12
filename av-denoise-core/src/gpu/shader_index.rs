@@ -9027,7 +9027,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa4e0768757da3f48,
+    source_hash: 0x4676722d2caf5fa9,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
@@ -9048,7 +9048,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x994af57419f10d45,
+    source_hash: 0xd1c4ac722b26dffa,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
@@ -9069,7 +9069,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x22b8a90aba4cdce6,
+    source_hash: 0x96a5cacec02726bb,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -9090,7 +9090,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb4122b72671cdfd9,
+    source_hash: 0xc7a9fc47dad75b7e,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -9111,7 +9111,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x97be16d892171538,
+    source_hash: 0xb8faae0eec69e532,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
@@ -9132,7 +9132,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x230ceaa7d2c9000a,
+    source_hash: 0xacd51535e36c7eca,
 };
 
 pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
@@ -9426,7 +9426,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x56500a4abd11855d,
+    source_hash: 0xd4c67d35d75e8b5d,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {

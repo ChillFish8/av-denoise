@@ -8,6 +8,7 @@ mod quantile;
 pub mod recalc;
 pub mod search;
 mod search_fine_levels;
+mod search_wide_levels;
 pub mod seed;
 pub mod stats;
 pub mod subpixel;
