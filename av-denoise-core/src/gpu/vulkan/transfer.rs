@@ -8,8 +8,11 @@ use super::lock;
 use super::memory::BufferMemory;
 use crate::gpu::GpuError;
 
-/// Slots in each transfer ring.
-pub(crate) const RING_SLOTS: usize = 4;
+/// Pooled slots in the readback ring.
+pub(crate) const RING_SLOTS: usize = 8;
+
+/// Slots in the upload staging ring.
+pub(super) const STAGING_SLOTS: usize = 12;
 
 /// One mapped buffer in a [Ring].
 #[derive(Default)]
@@ -53,7 +56,7 @@ fn unmapped_slot() -> GpuError {
 
 /// Mapped transfer buffers used in turn, each grown to the largest transfer seen.
 pub(super) struct Ring {
-    slots: [Mutex<Slot>; RING_SLOTS],
+    slots: [Mutex<Slot>; STAGING_SLOTS],
     next: AtomicUsize,
     largest: AtomicU64,
 }
@@ -71,8 +74,8 @@ impl Ring {
     pub fn try_free_slot(&self) -> Option<MutexGuard<'_, Slot>> {
         let turn = self.next.fetch_add(1, Ordering::Relaxed);
 
-        (0..RING_SLOTS).find_map(|offset| {
-            let index = (turn + offset) % RING_SLOTS;
+        (0..STAGING_SLOTS).find_map(|offset| {
+            let index = (turn + offset) % STAGING_SLOTS;
             let attempt = self.slots[index].try_lock();
             match attempt {
                 Ok(slot) => Some(slot),
@@ -89,7 +92,7 @@ impl Ring {
         }
 
         let turn = self.next.fetch_add(1, Ordering::Relaxed);
-        let index = turn % RING_SLOTS;
+        let index = turn % STAGING_SLOTS;
         lock(&self.slots[index])
     }
 

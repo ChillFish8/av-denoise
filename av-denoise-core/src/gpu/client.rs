@@ -227,6 +227,16 @@ enum PendingBatchInner {
 }
 
 impl PendingBatchRead {
+    /// Whether the GPU has finished copying every slice without blocking.
+    pub fn is_ready(&self) -> Result<bool, GpuError> {
+        match &self.inner {
+            #[cfg(feature = "vulkan")]
+            PendingBatchInner::Vulkan(batch) => batch.is_ready(),
+            #[cfg(feature = "metal")]
+            PendingBatchInner::Metal(batch) => batch.is_ready(),
+        }
+    }
+
     /// Blocks until the readback finishes and runs `reader` over every slice in order.
     pub fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
         match self.inner {
@@ -441,6 +451,35 @@ impl GpuClient {
         };
 
         Ok(GpuBuffer::new(memory))
+    }
+
+    /// Copies `data` into the start of an existing buffer.
+    ///
+    /// Fails with [GpuError::BindingRange] when `data` is larger than `target`.
+    pub fn upload_into<T: Pod>(&self, target: &GpuBuffer, data: &[T]) -> Result<(), GpuError> {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        let byte_len = bytes.len() as u64;
+        let target_bytes = target.bytes();
+        if byte_len > target_bytes {
+            return Err(GpuError::BindingRange {
+                offset: 0,
+                bytes: byte_len,
+                size: target_bytes,
+            });
+        }
+
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => {
+                let memory = target.memory.vulkan()?;
+                vulkan.upload_into(memory, bytes)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let memory = target.memory.metal()?;
+                metal.upload_into(memory, bytes)
+            },
+        }
     }
 
     /// Allocates a buffer of `bytes`. Its contents are undefined.

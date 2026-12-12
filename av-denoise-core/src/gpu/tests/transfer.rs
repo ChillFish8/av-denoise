@@ -443,3 +443,175 @@ fn read_async_batch_handles_empty_and_zero_length_ranges() {
     assert_eq!(slices[1], bytemuck::cast_slice::<u32, u8>(&words));
     assert!(slices[2].is_empty());
 }
+
+#[test]
+fn pending_batch_is_ready_tracks_completion() {
+    let client = test_gpu_client();
+
+    let empty = client.read_async_batch(&[]).unwrap();
+    assert!(empty.is_ready().unwrap());
+    let empty_slices = empty.finish_bytes().unwrap();
+    assert!(empty_slices.is_empty());
+
+    let words = hashed_words(1 << 16);
+    let source = client.upload(&words).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+    dispatch_copy_words(&client, &source, &target, 16).unwrap();
+
+    let pending = client.read_async_batch(&[target.whole()]).unwrap();
+    let _initial_ready = pending.is_ready().unwrap();
+
+    client.sync().unwrap();
+    assert!(pending.is_ready().unwrap());
+
+    let slices = pending.finish_bytes().unwrap();
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0], bytemuck::cast_slice::<u32, u8>(&words));
+}
+
+#[test]
+fn upload_into_reuses_device_buffer_across_four_three_plane_frames() {
+    let client = test_gpu_client();
+    let plane_byte_lengths = [1024_usize, 513_usize, 255_usize];
+    let device_bytes: Vec<usize> = plane_byte_lengths
+        .iter()
+        .map(|&length| length.next_multiple_of(4))
+        .collect();
+
+    let input_sets: Vec<Vec<GpuBuffer>> = (0..4)
+        .map(|_| {
+            device_bytes
+                .iter()
+                .map(|&bytes| client.alloc(bytes as u64).unwrap())
+                .collect()
+        })
+        .collect();
+
+    let mut expected_frames: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut output_frames: Vec<Vec<GpuBuffer>> = Vec::new();
+
+    for frame_index in 0..8_usize {
+        let slot = frame_index % input_sets.len();
+        let mut frame_expected = Vec::with_capacity(3);
+        let mut frame_outputs = Vec::with_capacity(3);
+
+        for plane_index in 0..3_usize {
+            let raw_len = plane_byte_lengths[plane_index];
+            let padded_len = device_bytes[plane_index];
+            let mut payload: Vec<u8> = (0..raw_len)
+                .map(|i| ((i + frame_index * 31 + plane_index * 17) & 0xFF) as u8)
+                .collect();
+            payload.resize(padded_len, 0);
+
+            let target = &input_sets[slot][plane_index];
+            client.upload_into(target, &payload).unwrap();
+
+            let output = client.alloc(padded_len as u64).unwrap();
+            let groups = (padded_len as u32 / 4).div_ceil(super::kernels::BLOCK_1D);
+            dispatch_copy_words(&client, target, &output, groups).unwrap();
+
+            frame_expected.push(payload);
+            frame_outputs.push(output);
+        }
+
+        expected_frames.push(frame_expected);
+        output_frames.push(frame_outputs);
+    }
+
+    for (frame_outputs, frame_expected) in output_frames.iter().zip(&expected_frames) {
+        for (output, expected) in frame_outputs.iter().zip(frame_expected) {
+            let actual = client.read::<u8>(output).unwrap();
+            assert_eq!(&actual, expected);
+        }
+    }
+
+    let small = client.alloc(16).unwrap();
+    client.upload_into::<u8>(&small, &[]).unwrap();
+    let oversized = client.upload_into(&small, &[0_u8; 20]);
+    let error = oversized.unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
+}
+
+#[test]
+fn async_timestamp_spans_measure_without_mid_stream_sync_and_survive_concurrent_overlapping_spans() {
+    let client = test_gpu_client();
+    if !client.has_timestamps() {
+        eprintln!("skipped, the device has no timestamps");
+        return;
+    }
+
+    let words = hashed_words(1 << 18);
+    let source = client.upload(&words).unwrap();
+    let target_a = client.alloc(source.bytes()).unwrap();
+    let target_b = client.alloc(source.bytes()).unwrap();
+    let groups = ((source.bytes() / 4) as u32).div_ceil(super::kernels::BLOCK_1D);
+
+    // Two overlapping async spans without touching recorder.start_stamp or flushing mid-stream.
+    let span_a = client.begin_async_span().unwrap().expect("slot for span_a");
+    assert!(!client.has_pending_start_stamp());
+    dispatch_copy_words(&client, &source, &target_a, groups).unwrap();
+
+    let span_b = client.begin_async_span().unwrap().expect("slot for span_b");
+    assert!(!client.has_pending_start_stamp());
+    dispatch_copy_words(&client, &source, &target_b, groups).unwrap();
+
+    let pending_a = span_a.end().unwrap();
+    dispatch_copy_words(&client, &source, &target_b, groups).unwrap();
+    let pending_b = span_b.end().unwrap();
+
+    // Neither span flushed explicitly; finish() must flush the unsubmitted CB and never hang.
+    let elapsed_a = pending_a.finish().unwrap();
+    let elapsed_b = pending_b.finish().unwrap();
+    assert!(elapsed_a > Duration::ZERO, "elapsed_a={elapsed_a:?}");
+    assert!(elapsed_b > Duration::ZERO, "elapsed_b={elapsed_b:?}");
+
+    // Unwind/Drop must return slots cleanly so >64 dropped spans never exhaust the ring.
+    for round in 0..70 {
+        let dropped = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = client.begin_async_span().unwrap();
+            if round % 2 == 0 {
+                panic!("simulated unwind before end");
+            }
+        }));
+        if round % 2 == 0 {
+            assert!(dropped.is_err());
+        }
+        if round == 63 {
+            client.sync().unwrap();
+        }
+    }
+
+    client.sync().unwrap();
+    let after_unwind = client
+        .begin_async_span()
+        .unwrap()
+        .expect("slot reclaimed after unwind");
+    dispatch_copy_words(&client, &source, &target_a, groups).unwrap();
+    let pending_after = after_unwind.end().unwrap();
+    let elapsed_after = pending_after.finish().unwrap();
+    assert!(elapsed_after > Duration::ZERO, "elapsed_after={elapsed_after:?}");
+
+    // DeviceTimer::settle() must flush an unsubmitted CB and collect async spans.
+    struct TimerHarness {
+        timer: crate::engine::timing::DeviceTimer,
+    }
+
+    impl crate::engine::timing::DeviceTimed for TimerHarness {
+        fn device_timer(&mut self) -> &mut crate::engine::timing::DeviceTimer {
+            &mut self.timer
+        }
+    }
+
+    let mut harness = TimerHarness {
+        timer: crate::engine::timing::DeviceTimer::for_client(&client),
+    };
+    harness.timer.set_every(1);
+    harness.timer.begin_frame();
+    crate::engine::timing::timed(&client, &mut harness, |_| {
+        dispatch_copy_words(&client, &source, &target_a, groups).unwrap();
+    });
+
+    let (total, samples) = harness.timer.settle();
+    assert_eq!(samples, 1);
+    assert!(total > Duration::ZERO, "total={total:?}");
+}

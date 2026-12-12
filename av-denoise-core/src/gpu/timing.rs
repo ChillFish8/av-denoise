@@ -1,9 +1,85 @@
 use std::time::Duration;
 
 use crate::gpu::client::Backend;
+#[cfg(feature = "metal")]
+use crate::gpu::metal::{MetalAsyncSpan, MetalPendingSpan};
+#[cfg(feature = "vulkan")]
+use crate::gpu::vulkan::{VulkanAsyncSpan, VulkanPendingSpan};
 use crate::gpu::{GpuClient, GpuError};
 
+/// An active non-blocking GPU timestamp span.
+pub(crate) struct AsyncSpan {
+    inner: AsyncSpanInner,
+}
+
+enum AsyncSpanInner {
+    #[cfg(feature = "vulkan")]
+    Vulkan(VulkanAsyncSpan),
+    #[cfg(feature = "metal")]
+    Metal(MetalAsyncSpan),
+}
+
+impl AsyncSpan {
+    /// Ends the span without flushing or waiting and returns a [PendingSpan].
+    pub(crate) fn end(self) -> Result<PendingSpan, GpuError> {
+        let inner = match self.inner {
+            #[cfg(feature = "vulkan")]
+            AsyncSpanInner::Vulkan(span) => PendingSpanInner::Vulkan(span.end()?),
+            #[cfg(feature = "metal")]
+            AsyncSpanInner::Metal(span) => PendingSpanInner::Metal(span.end()?),
+        };
+
+        Ok(PendingSpan { inner })
+    }
+}
+
+/// An ended non-blocking GPU timestamp span waiting for GPU completion.
+pub(crate) struct PendingSpan {
+    inner: PendingSpanInner,
+}
+
+enum PendingSpanInner {
+    #[cfg(feature = "vulkan")]
+    Vulkan(VulkanPendingSpan),
+    #[cfg(feature = "metal")]
+    Metal(MetalPendingSpan),
+}
+
+impl PendingSpan {
+    /// Returns the measured duration once the GPU finishes, without blocking.
+    pub(crate) fn try_finish(&mut self) -> Result<Option<Duration>, GpuError> {
+        match &mut self.inner {
+            #[cfg(feature = "vulkan")]
+            PendingSpanInner::Vulkan(span) => span.try_finish(),
+            #[cfg(feature = "metal")]
+            PendingSpanInner::Metal(span) => span.try_finish(),
+        }
+    }
+
+    /// Flushes if needed, waits for the GPU, and returns the measured duration.
+    pub(crate) fn finish(self) -> Result<Duration, GpuError> {
+        match self.inner {
+            #[cfg(feature = "vulkan")]
+            PendingSpanInner::Vulkan(span) => span.finish(),
+            #[cfg(feature = "metal")]
+            PendingSpanInner::Metal(span) => span.finish(),
+        }
+    }
+}
+
 impl GpuClient {
+    /// Starts a non-blocking GPU timestamp span, or returns `None` when every slot is busy.
+    pub(crate) fn begin_async_span(&self) -> Result<Option<AsyncSpan>, GpuError> {
+        let inner = match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.begin_async_span()?.map(AsyncSpanInner::Vulkan),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.begin_async_span()?.map(AsyncSpanInner::Metal),
+        };
+
+        Ok(inner.map(|inner| AsyncSpan { inner }))
+    }
+
     /// Runs `work` and returns its result with the time between two GPU timestamps around it.
     ///
     /// Every command queued before the call finishes before the first stamp. The time covers every

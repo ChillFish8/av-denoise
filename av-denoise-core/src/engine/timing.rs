@@ -1,10 +1,11 @@
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
 use super::EngineTiming;
-use crate::gpu::{GpuClient, GpuError};
+use crate::gpu::{GpuClient, GpuError, PendingSpan};
 use crate::tune::{TuneLedger, TunePhase};
 
 thread_local! {
@@ -34,10 +35,10 @@ impl Drop for ProfileGuard {
 
 /// Samples the device time of one frame in every few on [GpuClient].
 ///
-/// A sampled frame runs its GPU work inside synchronous GPU timestamp spans. A device without
-/// timestamp queries samples nothing and never substitutes host wall-clock time. Nothing is
-/// sampled while an attached tuning ledger is out of its idle phase or while an outer profile
-/// span is already active on this thread.
+/// A sampled frame records non-blocking GPU timestamp spans and drains them as the GPU completes.
+/// A device without timestamp queries samples nothing and never substitutes host wall-clock time.
+/// Nothing is sampled while an attached tuning ledger is out of its idle phase or while an outer
+/// timed span is already active on this thread.
 pub(crate) struct DeviceTimer {
     /// One frame in this many is sampled. Zero samples none.
     every: u32,
@@ -50,6 +51,8 @@ pub(crate) struct DeviceTimer {
     frame_recorded: bool,
     total: Duration,
     sampled_frames: u64,
+    /// Ended async spans waiting for GPU completion.
+    pending: VecDeque<PendingSpan>,
 }
 
 impl Default for DeviceTimer {
@@ -63,6 +66,7 @@ impl Default for DeviceTimer {
             frame_recorded: false,
             total: Duration::ZERO,
             sampled_frames: 0,
+            pending: VecDeque::new(),
         }
     }
 }
@@ -92,8 +96,10 @@ impl DeviceTimer {
         self.ledger = ledger;
     }
 
-    /// Starts a frame and decides whether its work is sampled.
+    /// Starts a frame, drains completed async spans, and decides whether its work is sampled.
     pub(crate) fn begin_frame(&mut self) {
+        self.drain_ready();
+
         let every = u64::from(self.every);
         let due = self.every > 0 && self.frames.is_multiple_of(every);
         self.sampling = due && self.has_timestamps;
@@ -123,21 +129,61 @@ impl DeviceTimer {
     }
 
     /// Keeps one device-timestamp span of the current frame's work.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, duration: Duration) {
         if !self.has_timestamps {
             return;
         }
 
+        self.mark_frame_recorded();
+        self.total += duration;
+    }
+
+    /// Queues an ended async timestamp span for deferred collection.
+    pub(crate) fn push_pending(&mut self, span: PendingSpan) {
+        if !self.has_timestamps {
+            return;
+        }
+
+        self.mark_frame_recorded();
+        self.pending.push_back(span);
+    }
+
+    fn mark_frame_recorded(&mut self) {
         if !self.frame_recorded {
             self.frame_recorded = true;
             self.sampled_frames += 1;
         }
-
-        self.total += duration;
     }
 
-    /// Returns the accumulated device time and sampled frame count.
+    /// Collects any leading pending spans that have already finished on the GPU.
+    fn drain_ready(&mut self) {
+        while let Some(front) = self.pending.front_mut() {
+            match front.try_finish() {
+                Ok(Some(duration)) => {
+                    self.total += duration;
+                    self.pending.pop_front();
+                },
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "reading an async GPU timestamp failed");
+                    self.pending.pop_front();
+                },
+            }
+        }
+    }
+
+    /// Flushes and waits for every pending span, then returns total device time and sampled frames.
     pub(crate) fn settle(&mut self) -> (Duration, u64) {
+        while let Some(span) = self.pending.pop_front() {
+            match span.finish() {
+                Ok(duration) => self.total += duration,
+                Err(error) => {
+                    tracing::warn!(%error, "settling an async GPU timestamp failed");
+                },
+            }
+        }
+
         (self.total, self.sampled_frames)
     }
 
@@ -177,28 +223,27 @@ where
         return work(target);
     };
 
-    let mut pending_work = Some(work);
-    let mut outcome = None;
-    let profiled = client.profile(|_| {
-        let run = pending_work.take().expect("the profiled work runs once");
-        let result = run(target);
-        outcome = Some(result);
-        Ok(())
-    });
-
-    if let Some(run) = pending_work.take() {
-        let result = run(target);
-        outcome = Some(result);
-    }
-
-    match profiled {
-        Ok(((), duration)) => target.device_timer().record(duration),
-        Err(GpuError::TimestampsUnsupported) => target.device_timer().set_has_timestamps(false),
-        Err(GpuError::NestedProfile) => {},
+    let span = match client.begin_async_span() {
+        Ok(Some(span)) => span,
+        Ok(None) => return work(target),
+        Err(GpuError::TimestampsUnsupported) => {
+            target.device_timer().set_has_timestamps(false);
+            return work(target);
+        },
         Err(error) => {
-            tracing::warn!(%error, "timing a GPU frame segment failed");
+            tracing::warn!(%error, "starting an async GPU timestamp span failed");
+            return work(target);
+        },
+    };
+
+    let outcome = work(target);
+
+    match span.end() {
+        Ok(pending) => target.device_timer().push_pending(pending),
+        Err(error) => {
+            tracing::warn!(%error, "ending an async GPU timestamp span failed");
         },
     }
 
-    outcome.expect("the work ran")
+    outcome
 }

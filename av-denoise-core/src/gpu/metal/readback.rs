@@ -10,7 +10,7 @@ use super::{Core, MetalBackend, MetalBuffer, State, lock};
 use crate::gpu::{BoundRange, GpuError};
 
 /// Slots in the readback pool.
-const READ_SLOTS: usize = 4;
+const READ_SLOTS: usize = 8;
 
 /// The largest slot kept for later reads. A bigger one is freed once its read finishes.
 const MAX_KEPT_SLOT_BYTES: u64 = 64 << 20;
@@ -62,6 +62,16 @@ pub(crate) struct MetalPendingBatch {
 }
 
 impl MetalPendingBatch {
+    /// Whether the readback blit has finished on the GPU without blocking.
+    pub(crate) fn is_ready(&self) -> Result<bool, GpuError> {
+        if self.fence_value == 0 {
+            return Ok(true);
+        }
+
+        let completed = self.core.completed_fence_value()?;
+        Ok(completed >= self.fence_value)
+    }
+
     /// Waits for the readback blit and runs `reader` over every packed slice in order.
     pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
         if self.fence_value > 0 {

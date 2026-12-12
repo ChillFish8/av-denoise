@@ -4,6 +4,8 @@ use av_denoise_core::{GpuBuffer, GpuClient, GpuError};
 pub(crate) trait PlaneIo: Send {
     fn upload(&self, bytes: &[u8]) -> Result<GpuBuffer, GpuError>;
 
+    fn upload_into(&self, target: &GpuBuffer, bytes: &[u8]) -> Result<(), GpuError>;
+
     fn allocate(&self, bytes: usize) -> Result<GpuBuffer, GpuError>;
 }
 
@@ -20,6 +22,10 @@ impl ClientIo {
 impl PlaneIo for ClientIo {
     fn upload(&self, bytes: &[u8]) -> Result<GpuBuffer, GpuError> {
         self.client.upload(bytes)
+    }
+
+    fn upload_into(&self, target: &GpuBuffer, bytes: &[u8]) -> Result<(), GpuError> {
+        self.client.upload_into(target, bytes)
     }
 
     fn allocate(&self, bytes: usize) -> Result<GpuBuffer, GpuError> {

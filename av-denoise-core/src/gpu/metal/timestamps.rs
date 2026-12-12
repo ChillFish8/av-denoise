@@ -127,6 +127,15 @@ impl MetalBackend {
         Ok(timer)
     }
 
+    /// Starts a non-blocking GPU timestamp span.
+    pub(crate) fn begin_async_span(&self) -> Result<Option<MetalAsyncSpan>, GpuError> {
+        if !self.core.device.timestamps {
+            return Err(GpuError::TimestampsUnsupported);
+        }
+
+        Ok(None)
+    }
+
     /// Whether the device writes GPU timestamps.
     #[cfg(test)]
     pub(crate) fn has_timestamps(&self) -> bool {
@@ -186,6 +195,28 @@ impl MetalTimer<'_> {
             tracing::warn!("the Metal device wrote no usable timestamps, profiles time the host instead");
         });
         Ok(host_elapsed)
+    }
+}
+
+/// Placeholder async timestamp span for Metal.
+pub(crate) struct MetalAsyncSpan;
+
+impl MetalAsyncSpan {
+    pub(crate) fn end(self) -> Result<MetalPendingSpan, GpuError> {
+        Ok(MetalPendingSpan)
+    }
+}
+
+/// Placeholder pending timestamp span for Metal.
+pub(crate) struct MetalPendingSpan;
+
+impl MetalPendingSpan {
+    pub(crate) fn try_finish(&mut self) -> Result<Option<Duration>, GpuError> {
+        Ok(Some(Duration::ZERO))
+    }
+
+    pub(crate) fn finish(self) -> Result<Duration, GpuError> {
+        Ok(Duration::ZERO)
     }
 }
 

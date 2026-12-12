@@ -36,6 +36,9 @@ pub const MAX_PENDING: usize = 2;
 /// How many output frames a [HostDenoiser] rotates through, each holding every plane.
 const OUTPUT_SETS: usize = 2;
 
+/// How many input frames a [HostDenoiser] rotates through, each holding every plane.
+const INPUT_SETS: usize = 4;
+
 /// Each frame in flight reads its own output set, so a set is never rewritten before its readback lands.
 const _: () = assert!(OUTPUT_SETS >= MAX_PENDING);
 
@@ -130,6 +133,9 @@ pub struct HostDenoiser {
     /// Output plane sets, one per frame in flight, allocated on first use.
     outputs: Vec<Vec<GpuBuffer>>,
     next_output: usize,
+    /// Input plane sets rotated across pushes, allocated on first use.
+    inputs: Vec<Vec<GpuBuffer>>,
+    next_input: usize,
     pending: VecDeque<Pending>,
     /// Set once a call fails with an error that [DenoiserError::poisons_stream].
     poisoned: bool,
@@ -216,6 +222,8 @@ impl HostDenoiser {
             device_plane_bytes,
             outputs: Vec::with_capacity(OUTPUT_SETS),
             next_output: 0,
+            inputs: Vec::with_capacity(INPUT_SETS),
+            next_input: 0,
             pending: VecDeque::with_capacity(MAX_PENDING),
             poisoned: false,
             call_time: Duration::ZERO,
@@ -263,10 +271,23 @@ impl HostDenoiser {
     }
 
     fn push_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
-        let mut source = WireFrame {
+        let input_slot = self.next_input;
+        self.next_input = (input_slot + 1) % INPUT_SETS;
+
+        while self.inputs.len() <= input_slot {
+            let mut set = Vec::with_capacity(self.device_plane_bytes.len());
+            for &bytes in &self.device_plane_bytes {
+                let buffer = self.io.allocate(bytes).map_err(av_denoise_core::Error::from)?;
+                set.push(buffer);
+            }
+            self.inputs.push(set);
+        }
+
+        let mut source = ReusableWireFrame {
             io: self.io.as_ref(),
             planes,
             device_plane_bytes: &self.device_plane_bytes,
+            targets: &self.inputs[input_slot],
         };
         let ready = self.engine.push_from(&mut source)?;
 
@@ -527,6 +548,38 @@ impl PlaneSource for WireFrame<'_> {
                 self.io.upload(&padded)?
             };
             buffers.push(buffer);
+        }
+
+        Ok(buffers)
+    }
+}
+
+/// A frame of wire bytes that uploads its planes into preallocated device buffers.
+struct ReusableWireFrame<'a> {
+    io: &'a dyn PlaneIo,
+    planes: &'a [&'a [u8]],
+    /// The bytes each device plane takes up, rounded up to whole words.
+    device_plane_bytes: &'a [usize],
+    targets: &'a [GpuBuffer],
+}
+
+impl PlaneSource for ReusableWireFrame<'_> {
+    /// Uploads each plane in `planes` into its reusable buffer, padded to whole words.
+    fn upload(&mut self, planes: Range<usize>) -> Result<Vec<GpuBuffer>, av_denoise_core::Error> {
+        let mut buffers = Vec::with_capacity(planes.len());
+
+        for index in planes {
+            let plane = self.planes[index];
+            let device_bytes = self.device_plane_bytes[index];
+            let target = &self.targets[index];
+            if plane.len() == device_bytes {
+                self.io.upload_into(target, plane)?;
+            } else {
+                let mut padded = plane.to_vec();
+                padded.resize(device_bytes, 0);
+                self.io.upload_into(target, &padded)?;
+            }
+            buffers.push(target.clone());
         }
 
         Ok(buffers)

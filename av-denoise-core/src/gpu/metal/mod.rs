@@ -29,6 +29,7 @@ use self::memory::{MetalMemory, PushPage, check_fit};
 use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch, record_dispatch_indirect};
 pub(crate) use self::readback::MetalPendingBatch;
 use self::readback::Readback;
+pub(crate) use self::timestamps::{MetalAsyncSpan, MetalPendingSpan};
 use self::timestamps::{StampWrite, Timestamps};
 use crate::gpu::client::MAX_BINDINGS;
 use crate::gpu::shaders::KernelEntry;
@@ -290,6 +291,32 @@ impl MetalBackend {
     /// Same as [MetalBackend::upload], as every Metal buffer lives in shared memory.
     pub(crate) fn upload_read_only(&self, data: &[u8]) -> Result<MetalBuffer, GpuError> {
         self.upload(data)
+    }
+
+    /// Copies `data` into the start of `target` through a fresh staging buffer and blit copy.
+    pub(crate) fn upload_into(&self, target: &MetalBuffer, data: &[u8]) -> Result<(), GpuError> {
+        self.check_owned(target)?;
+
+        let bytes = data.len() as u64;
+        if bytes > target.bytes {
+            return Err(GpuError::BindingRange {
+                offset: 0,
+                bytes,
+                size: target.bytes,
+            });
+        }
+
+        if bytes == 0 {
+            return Ok(());
+        }
+
+        let staging = self.upload(data)?;
+        let region = CopyRegion {
+            source_offset: 0,
+            target_offset: 0,
+            bytes,
+        };
+        self.copy_range(&staging, target, &region)
     }
 
     /// Allocates a buffer of `bytes`. Its contents are undefined.
@@ -810,13 +837,18 @@ impl Core {
         self.reclaim_locked(&mut state)
     }
 
+    /// Latest fence value the GPU has reached.
+    pub(super) fn completed_fence_value(&self) -> Result<u64, GpuError> {
+        // SAFETY: the fence belongs to this device.
+        let completed = unsafe { self.device.device.get_fence_value(&self.fence) };
+        completed.map_err(|error| backend_error("read the fence", error))
+    }
+
     /// Frees every retired buffer and command buffer the GPU has finished with, without blocking.
     ///
     /// Fails after freeing when a command buffer has failed on the GPU.
     fn reclaim_locked(&self, state: &mut State) -> Result<(), GpuError> {
-        // SAFETY: the fence belongs to this device.
-        let completed = unsafe { self.device.device.get_fence_value(&self.fence) };
-        let completed = completed.map_err(|error| backend_error("read the fence", error))?;
+        let completed = self.completed_fence_value()?;
 
         let (finished, fault) = {
             let mut submissions = lock(&self.submissions);

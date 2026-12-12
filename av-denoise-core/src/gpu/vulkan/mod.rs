@@ -31,9 +31,10 @@ pub(crate) use self::pipeline_cache::{
     unseal,
 };
 use self::queue::{QueueRole, QueueSet, Recorder, record_update_buffer};
-use self::timestamps::Timestamps;
 #[cfg(test)]
 pub(crate) use self::timestamps::elapsed_between;
+use self::timestamps::{AsyncTimestamps, Timestamps};
+pub(crate) use self::timestamps::{VulkanAsyncSpan, VulkanPendingSpan};
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{ReadbackPool, Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
@@ -109,6 +110,16 @@ pub(crate) struct VulkanPendingBatch {
 }
 
 impl VulkanPendingBatch {
+    /// Whether the readback copy has finished on the GPU without blocking.
+    pub(crate) fn is_ready(&self) -> Result<bool, GpuError> {
+        if self.timeline_value == 0 {
+            return Ok(true);
+        }
+
+        let completed = self.core.queues.completed(&self.core.device.device)?;
+        Ok(completed >= self.timeline_value)
+    }
+
     /// Waits for the readback copy and runs `reader` over every packed slice in order.
     pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
         if self.timeline_value > 0 {
@@ -153,6 +164,7 @@ struct Core {
     readback: ReadbackPool,
     pipelines: Pipelines,
     timestamps: Timestamps,
+    async_timestamps: AsyncTimestamps,
     state: Mutex<State>,
 }
 
@@ -249,6 +261,7 @@ impl VulkanBackend {
             readback: ReadbackPool::new(),
             pipelines,
             timestamps: Timestamps::new(),
+            async_timestamps: AsyncTimestamps::new(),
             state: Mutex::new(state),
         };
 
@@ -295,6 +308,47 @@ impl VulkanBackend {
         }
 
         self.upload_staged(data)
+    }
+
+    /// Copies `data` into the start of `target` through the staging ring.
+    pub(crate) fn upload_into(&self, target: &VulkanBuffer, data: &[u8]) -> Result<(), GpuError> {
+        self.check_owned(target)?;
+
+        let bytes = data.len() as u64;
+        if bytes > target.bytes {
+            return Err(GpuError::BindingRange {
+                offset: 0,
+                bytes,
+                size: target.bytes,
+            });
+        }
+
+        if bytes == 0 {
+            return Ok(());
+        }
+
+        let mut slot = self.core.staging.next_slot();
+        let grown = self.core.staging.grown_size(bytes);
+        self.core.prepare_slot(&mut slot, bytes, grown)?;
+        let staged = slot.mapped_mut(data.len())?;
+        staged.copy_from_slice(data);
+        let slot_buffer = slot.buffer();
+
+        let device = &self.core.device.device;
+        let mut state = lock(&self.core.state);
+        let last_use = self.core.record(
+            &mut state,
+            QueueRole::Upload,
+            &[slot_buffer],
+            &[target.buffer],
+            vk::PipelineStageFlags::TRANSFER,
+            |command_buffer, _| {
+                record_copy(device, command_buffer, slot_buffer, target.buffer, bytes);
+            },
+        )?;
+        slot.last_use = last_use;
+
+        Ok(())
     }
 
     /// Allocates a device buffer of `bytes`. Its contents are undefined.
@@ -711,31 +765,7 @@ impl VulkanBackend {
     fn upload_staged(&self, data: &[u8]) -> Result<VulkanBuffer, GpuError> {
         let bytes = data.len() as u64;
         let buffer = self.allocate(bytes, Placement::DeviceWithStaging)?;
-        if bytes == 0 {
-            return Ok(buffer);
-        }
-
-        let mut slot = self.core.staging.next_slot();
-        let grown = self.core.staging.grown_size(bytes);
-        self.core.prepare_slot(&mut slot, bytes, grown)?;
-        let staged = slot.mapped_mut(data.len())?;
-        staged.copy_from_slice(data);
-        let slot_buffer = slot.buffer();
-
-        let device = &self.core.device.device;
-        let mut state = lock(&self.core.state);
-        let last_use = self.core.record(
-            &mut state,
-            QueueRole::Upload,
-            &[slot_buffer],
-            &[buffer.buffer],
-            vk::PipelineStageFlags::TRANSFER,
-            |command_buffer, _| {
-                record_copy(device, command_buffer, slot_buffer, buffer.buffer, bytes);
-            },
-        )?;
-        slot.last_use = last_use;
-
+        self.upload_into(&buffer, data)?;
         Ok(buffer)
     }
 
@@ -983,6 +1013,7 @@ impl Drop for Core {
         self.pipelines.save_if_changed(device);
         self.pipelines.destroy(device);
         self.timestamps.destroy(device);
+        self.async_timestamps.destroy(device);
 
         let state = self.state.get_mut();
         let state = state.unwrap_or_else(PoisonError::into_inner);
