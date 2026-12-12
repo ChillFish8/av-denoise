@@ -58,7 +58,6 @@ struct BestCandidate {
     cost: f32,
     deviation: u32,
     index: u32,
-    ssd: f32,
 }
 
 /// Geometry and scoring context for one start window.
@@ -163,7 +162,6 @@ pub(super) fn pass_level_search_coarse_tiled<
         cost: UNSEARCHED_COST,
         deviation: UNSEARCHED_INDEX,
         index: UNSEARCHED_INDEX,
-        ssd: 0.0_f32,
     };
 
     stage_neighbour_tile_full::<TILE_SIDE, TILE_STRIDE, TILE_PIXELS, UNITS>(
@@ -235,11 +233,17 @@ pub(super) fn pass_level_search_coarse_tiled<
         );
     }
 
-    reduce_planes_coarse(
+    reduce_planes_coarse::<UNITS>(
         subgroup,
         best,
         distinct * window,
         start0,
+        origin_x,
+        origin_y,
+        width,
+        height,
+        centre,
+        neighbour,
         block_index,
         out_vectors,
         out_costs,
@@ -862,21 +866,92 @@ fn consider_candidate(
         best.cost = cost;
         best.deviation = deviation;
         best.index = orig_index;
-        best.ssd = ssd;
     }
 }
 
-/// Reduces subgroup winners through coarse shared scratch and writes the winning vector and cost.
+/// Computes this thread's partial exact 32x32 SSD for the winning coarse vector.
 #[expect(
     clippy::too_many_arguments,
-    reason = "carries subgroup state, window geometry, outputs and scratch"
+    reason = "takes both planes, both origins and plane dimensions"
 )]
 #[inline(always)]
-fn reduce_planes_coarse(
+fn exact_coarse_ssd<const UNITS: u32>(
+    unit: u32,
+    centre: &[f32],
+    neighbour: &[f32],
+    origin_x: i32,
+    origin_y: i32,
+    moved_x: i32,
+    moved_y: i32,
+    width: u32,
+    height: u32,
+) -> f32 {
+    let block_pixels = SAMPLE_PIXELS as u32;
+    let block_i32 = BLOCK_SIDE as i32;
+    let width_i32 = width as i32;
+    let height_i32 = height as i32;
+    let centre_inside = (origin_x >= 0)
+        & (origin_y >= 0)
+        & (origin_x + block_i32 <= width_i32)
+        & (origin_y + block_i32 <= height_i32);
+    let moved_inside = (moved_x >= 0)
+        & (moved_y >= 0)
+        & (moved_x + block_i32 <= width_i32)
+        & (moved_y + block_i32 <= height_i32);
+    let inside = centre_inside & moved_inside;
+    let mut local_ssd = 0.0_f32;
+    let mut pixel = unit;
+
+    if inside {
+        let base_cx = origin_x as u32;
+        let base_cy = origin_y as u32;
+        let base_mx = moved_x as u32;
+        let base_my = moved_y as u32;
+        while pixel < block_pixels {
+            let px = pixel & (BLOCK_SIDE - 1);
+            let py = pixel >> 5;
+            let c = read_unchecked(centre, (base_cy + py) * width + base_cx + px);
+            let m = read_unchecked(neighbour, (base_my + py) * width + base_mx + px);
+            let diff = m - c;
+            local_ssd = ffma(diff, diff, local_ssd);
+            pixel += UNITS;
+        }
+    } else {
+        while pixel < block_pixels {
+            let px = (pixel & (BLOCK_SIDE - 1)) as i32;
+            let py = (pixel >> 5) as i32;
+            let cx = clamp_position(origin_x + px, width);
+            let cy = clamp_position(origin_y + py, height);
+            let mx = clamp_position(moved_x + px, width);
+            let my = clamp_position(moved_y + py, height);
+            let c = read_unchecked(centre, cy * width + cx);
+            let m = read_unchecked(neighbour, my * width + mx);
+            let diff = m - c;
+            local_ssd = ffma(diff, diff, local_ssd);
+            pixel += UNITS;
+        }
+    }
+
+    local_ssd
+}
+
+/// Reduces subgroup winners, re-scores the winning vector's exact SSD, and writes outputs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries subgroup state, window geometry, planes, outputs and scratch"
+)]
+#[inline(always)]
+fn reduce_planes_coarse<const UNITS: u32>(
     subgroup: SubgroupInfo,
     best: BestCandidate,
     candidates: u32,
     ctx: StartWindow,
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+    centre: &[f32],
+    neighbour: &[f32],
     block_index: u32,
     out_vectors: &mut [i32],
     out_costs: &mut [f32],
@@ -898,60 +973,81 @@ fn reduce_planes_coarse(
     };
     let plane_index = plane_min_u32(cand_index);
 
-    let has_winner = plane_index != UNSEARCHED_INDEX;
-    let is_winner = has_winner & (best.index == plane_index);
-    let write_empty = !has_winner & (subgroup.plane_lane == 0);
-    if is_winner | write_empty {
+    if subgroup.plane_lane == 0 {
         write_unchecked(scratch.costs, subgroup.plane, plane_cost);
         write_unchecked(scratch.deviations, subgroup.plane, plane_deviation);
         write_unchecked(scratch.indices, subgroup.plane, plane_index);
-        write_unchecked(scratch.ssds, subgroup.plane, best.ssd);
+    }
+
+    sync_cube();
+
+    let mut win_cost = read_unchecked(scratch.costs, 0);
+    let mut win_deviation = read_unchecked(scratch.deviations, 0);
+    let mut win_index = read_unchecked(scratch.indices, 0);
+    let mut other = 1_u32;
+
+    while other < subgroup.planes {
+        let other_cost = read_unchecked(scratch.costs, other);
+        let other_deviation = read_unchecked(scratch.deviations, other);
+        let other_index = read_unchecked(scratch.indices, other);
+        let cheaper = other_cost < win_cost;
+        let same_cost = other_cost == win_cost;
+        let closer = other_deviation < win_deviation;
+        let same_deviation = other_deviation == win_deviation;
+        let earlier = other_index < win_index;
+        let breaks_tie = closer | (same_deviation & earlier);
+
+        if cheaper | (same_cost & breaks_tie) {
+            win_cost = other_cost;
+            win_deviation = other_deviation;
+            win_index = other_index;
+        }
+
+        other += 1;
+    }
+
+    let found = win_index < candidates;
+    let vector = if found {
+        let start = win_index / ctx.window;
+        let offset = win_index % ctx.window;
+        let window_x = if start == 0 { ctx.predictor.dx } else { 0 };
+        let window_y = if start == 0 { ctx.predictor.dy } else { 0 };
+        LevelVector {
+            dx: window_x + (offset % ctx.side) as i32 - ctx.reach,
+            dy: window_y + (offset / ctx.side) as i32 - ctx.reach,
+        }
+    } else {
+        ctx.predictor
+    };
+
+    let local_ssd = if found {
+        exact_coarse_ssd::<UNITS>(
+            subgroup.unit,
+            centre,
+            neighbour,
+            origin_x,
+            origin_y,
+            origin_x + vector.dx,
+            origin_y + vector.dy,
+            width,
+            height,
+        )
+    } else {
+        0.0_f32
+    };
+    let subgroup_ssd = plane_sum(local_ssd);
+    if subgroup.plane_lane == 0 {
+        write_unchecked(scratch.ssds, subgroup.plane, subgroup_ssd);
     }
 
     sync_cube();
 
     if subgroup.unit == 0 {
-        let mut win_cost = read_unchecked(scratch.costs, 0);
-        let mut win_deviation = read_unchecked(scratch.deviations, 0);
-        let mut win_index = read_unchecked(scratch.indices, 0);
-        let mut win_ssd = read_unchecked(scratch.ssds, 0);
-        let mut other = 1_u32;
-
-        while other < subgroup.planes {
-            let other_cost = read_unchecked(scratch.costs, other);
-            let other_deviation = read_unchecked(scratch.deviations, other);
-            let other_index = read_unchecked(scratch.indices, other);
-            let cheaper = other_cost < win_cost;
-            let same_cost = other_cost == win_cost;
-            let closer = other_deviation < win_deviation;
-            let same_deviation = other_deviation == win_deviation;
-            let earlier = other_index < win_index;
-            let breaks_tie = closer | (same_deviation & earlier);
-
-            if cheaper | (same_cost & breaks_tie) {
-                win_cost = other_cost;
-                win_deviation = other_deviation;
-                win_index = other_index;
-                win_ssd = read_unchecked(scratch.ssds, other);
-            }
-
-            other += 1;
-        }
-
-        let found = win_index < candidates;
-        let vector = if found {
-            let start = win_index / ctx.window;
-            let offset = win_index % ctx.window;
-            let window_x = if start == 0 { ctx.predictor.dx } else { 0 };
-            let window_y = if start == 0 { ctx.predictor.dy } else { 0 };
-            LevelVector {
-                dx: window_x + (offset % ctx.side) as i32 - ctx.reach,
-                dy: window_y + (offset / ctx.side) as i32 - ctx.reach,
-            }
+        let cost = if found {
+            sum_planes_coarse(scratch.ssds, subgroup.planes)
         } else {
-            ctx.predictor
+            NO_MATCH_COST
         };
-        let cost = if found { win_ssd } else { NO_MATCH_COST };
         let vector_index = block_index * 2;
         write_unchecked(out_vectors, vector_index, vector.dx);
         write_unchecked(out_vectors, vector_index + 1, vector.dy);
