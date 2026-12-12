@@ -16,6 +16,9 @@ use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launc
 /// The threads in one block-match workgroup.
 pub const BLOCK_MATCH_THREADS: u32 = 32;
 
+/// The threads in one fine SAD block-match workgroup (`sad` and `sad_model`).
+pub const FINE_SAD_THREADS: u32 = 64;
+
 /// How many horizontally adjacent candidate offsets one thread scores together.
 const OFFSETS_PER_THREAD: u32 = 3;
 
@@ -214,14 +217,24 @@ const fn coarse_slots(variant: &CoarseVariant) -> u32 {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+const fn fine_threads(variant: &FineVariant) -> u32 {
+    if variant.write_sad {
+        FINE_SAD_THREADS
+    } else {
+        BLOCK_MATCH_THREADS
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = {
     let mut index = 0;
     while index < FINE_VARIANTS.len() {
         let variant = &FINE_VARIANTS[index];
         let slots = fine_slots(variant);
+        let threads = fine_threads(variant);
         assert!(
-            variant.kernel.workgroup[0] == BLOCK_MATCH_THREADS,
-            "every fine entry runs the block-match workgroup"
+            variant.kernel.workgroup[0] == threads,
+            "every fine entry runs the workgroup for its output mode"
         );
         assert!(
             variant.kernel.binds_densely(slots),

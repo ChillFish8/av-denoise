@@ -3,6 +3,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::block_match::{
     BLOCK_MATCH_THREADS,
     CoarseSearch,
+    FINE_SAD_THREADS,
     FineGeometry,
     FineSearch,
     MatchTargets,
@@ -146,6 +147,11 @@ pub fn match_geometry(
     let mv_words = neighbours as usize * fine.mv_stride as usize;
     let sad_words = 2 * neighbours as usize * fine.conf_stride as usize;
 
+    let fine_threads = if entry.writes_sad() {
+        FINE_SAD_THREADS
+    } else {
+        BLOCK_MATCH_THREADS
+    };
     let geometry = MatchGeometry {
         level_width: fine.width,
         level_height: fine.height,
@@ -163,7 +169,7 @@ pub fn match_geometry(
         mv_stride: fine.mv_stride,
         conf_stride: fine.conf_stride,
         use_seed: 1,
-        threads: BLOCK_MATCH_THREADS,
+        threads: fine_threads,
         pyramid_words,
         mv_words,
         sad_words,

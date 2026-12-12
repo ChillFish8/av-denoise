@@ -2397,43 +2397,43 @@ pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
 pub(crate) const MC_BLOCK_MATCH_FINE_SAD: KernelEntry = KernelEntry {
     name: "mc_block_match_fine_sad",
     #[cfg(feature = "vulkan")]
-    entry: "motion::block_match::mc_block_match_fine_sad",
+    entry: "motion::block_match_fine::mc_block_match_fine_sad",
     #[cfg(feature = "vulkan")]
     spirv: include_bytes!("../../shaders/mc_block_match_fine_sad.spv.zst"),
     #[cfg(feature = "metal")]
-    msl_entry: "motion_block_match_mc_block_match_fine_sad",
+    msl_entry: "motion_block_match_fine_mc_block_match_fine_sad",
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/mc_block_match_fine_sad.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
     push_bytes: 8,
-    workgroup: [32, 1, 1],
+    workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
+    subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x3a9ced93a0d2c97b,
+    source_hash: 0xf0e43fd43270fc05,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
     name: "mc_block_match_fine_sad_model",
     #[cfg(feature = "vulkan")]
-    entry: "motion::block_match::mc_block_match_fine_sad_model",
+    entry: "motion::block_match_fine::mc_block_match_fine_sad_model",
     #[cfg(feature = "vulkan")]
     spirv: include_bytes!("../../shaders/mc_block_match_fine_sad_model.spv.zst"),
     #[cfg(feature = "metal")]
-    msl_entry: "motion_block_match_mc_block_match_fine_sad_model",
+    msl_entry: "motion_block_match_fine_mc_block_match_fine_sad_model",
     #[cfg(feature = "metal")]
     msl: include_bytes!("../../shaders/mc_block_match_fine_sad_model.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000c,
     push_bytes: 8,
-    workgroup: [32, 1, 1],
+    workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
+    subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xbfb911f494ddfd77,
+    source_hash: 0x1feb7710a26a7646,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
@@ -2601,7 +2601,7 @@ pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5ff2f873c7f3bcab,
+    source_hash: 0xbabea421d1e632f7,
 };
 
 pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
@@ -9069,7 +9069,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9fb81d36bb77f46a,
+    source_hash: 0x6162dfbcedffef2a,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
@@ -9090,7 +9090,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x12eff9113f846dde,
+    source_hash: 0x11f3c458bdad8a2a,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -9111,7 +9111,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc25bd20155b0b713,
+    source_hash: 0x5f7234653a6f831b,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry {
@@ -9132,7 +9132,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0xa035bf492d2fde0c,
+    source_hash: 0xc4b360d8ef3a7e88,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -9153,7 +9153,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf2bfb4c6a1c96a63,
+    source_hash: 0x55a8bf2c4109ddc7,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
@@ -9174,7 +9174,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6476a064c8e0b49d,
+    source_hash: 0xfa3a22504abb66c4,
 };
 
 pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {

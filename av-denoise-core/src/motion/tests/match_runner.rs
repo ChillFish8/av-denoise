@@ -1,6 +1,6 @@
 use super::gpu_align;
 use crate::engine::align::StorageAlign;
-use crate::gpu::parity::assert_sum_parity;
+use crate::gpu::parity::{assert_sum_parity, assert_within};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 use crate::motion::block_match::{
     CoarseLevel,
@@ -253,8 +253,17 @@ impl MatchRunner for Runner {
     }
 
     fn assert_sad_parity(&self, label: &str, expected: &[f32], got: &[f32]) {
-        let api = self.client.api();
-        assert_sum_parity(api, label, expected, got);
+        if self.fine_entry.is_some() {
+            let api = self.client.api();
+            assert_sum_parity(api, label, expected, got);
+            return;
+        }
+
+        // The 64-thread fine matcher splits even and odd rows across two lanes before adding them,
+        // so its f32 sum rounds within a few ULPs of the sequential 16-row CPU sum.
+        let largest = expected.iter().copied().fold(0.0_f32, f32::max);
+        let tolerance = (largest * 1.0e-5).max(1.0e-6);
+        assert_within(label, expected, got, tolerance);
     }
 }
 

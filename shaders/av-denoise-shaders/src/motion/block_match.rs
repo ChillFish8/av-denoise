@@ -17,27 +17,27 @@ use crate::sized::sized_entries;
 pub(crate) const FINE_THREADS: u32 = 32;
 
 /// How many horizontally adjacent candidate offsets one thread scores together.
-const OFFSETS_PER_THREAD: u32 = 3;
+pub(super) const OFFSETS_PER_THREAD: u32 = 3;
 
 /// Planes one block-match workgroup may span, which covers 256 threads at a plane width of 8.
 pub(crate) const ARGMIN_MAX_PLANES: usize = 32;
 
 /// The widest block any entry matches.
-const MAX_BLKSIZE: u32 = 16;
+pub(super) const MAX_BLKSIZE: u32 = 16;
 
 /// The longest window row one work item holds in registers.
-const MAX_ROW_SPAN: usize = (MAX_BLKSIZE + OFFSETS_PER_THREAD - 1) as usize;
+pub(super) const MAX_ROW_SPAN: usize = (MAX_BLKSIZE + OFFSETS_PER_THREAD - 1) as usize;
 
 /// The index [parallel_argmin] returns when no SAD is below [UNSEARCHED_SAD].
-const NO_CANDIDATE: u32 = u32::MAX;
+pub(super) const NO_CANDIDATE: u32 = u32::MAX;
 
 /// The SAD every search starts from, above any real SAD.
-const UNSEARCHED_SAD: f32 = 1.0e30;
+pub(super) const UNSEARCHED_SAD: f32 = 1.0e30;
 
 /// The row stride of the staged search window.
 ///
 /// It is wide enough for the last group of offsets in a row to read a full register row.
-const fn window_stride(blksize: u32, radius: u32) -> u32 {
+pub(super) const fn window_stride(blksize: u32, radius: u32) -> u32 {
     let window_side = 2 * radius + 1;
     let groups_per_row = window_side.div_ceil(OFFSETS_PER_THREAD);
     let last_read = groups_per_row * OFFSETS_PER_THREAD + blksize - 1;
@@ -81,41 +81,41 @@ pub struct CoarseMatchParams {
 
 /// Where one block sits and which frames it matches.
 #[derive(Copy, Clone)]
-struct BlockSite {
+pub(super) struct BlockSite {
     /// Where the centre frame starts in the pyramid.
-    centre_base: u32,
+    pub(super) centre_base: u32,
     /// Where the neighbour frame starts in the pyramid.
-    neighbour_base: u32,
+    pub(super) neighbour_base: u32,
     /// The block's left column.
-    origin_x: i32,
+    pub(super) origin_x: i32,
     /// The block's top row.
-    origin_y: i32,
+    pub(super) origin_y: i32,
     /// The thread's index in the workgroup.
-    thread_id: u32,
+    pub(super) thread_id: u32,
 }
 
 /// The level a search reads and the subgroup it runs on.
 #[derive(Copy, Clone)]
-struct SearchLevel {
+pub(super) struct SearchLevel {
     /// The level's width in pixels.
-    width: u32,
+    pub(super) width: u32,
     /// The level's height in pixels.
-    height: u32,
+    pub(super) height: u32,
     /// The subgroup's width.
-    plane_dim: u32,
+    pub(super) plane_dim: u32,
     /// The thread's lane in its subgroup.
-    plane_lane: u32,
+    pub(super) plane_lane: u32,
     /// `1 / candidates`, the window mean's reciprocal.
-    inverse_candidates: f32,
+    pub(super) inverse_candidates: f32,
 }
 
 /// The two search centres of a block, the incumbent first.
 #[derive(Copy, Clone)]
-struct CentrePair {
+pub(super) struct CentrePair {
     /// The incumbent, the seed or no motion.
-    first: BlockVector,
+    pub(super) first: BlockVector,
     /// The camera model's centre, searched only when it differs from `first`.
-    second: BlockVector,
+    pub(super) second: BlockVector,
 }
 
 /// Refines each block's motion at full resolution.
@@ -333,11 +333,7 @@ macro_rules! fine_entries {
 
 pub(crate) use fine_entries;
 
-fine_entries!(
-    (sad, 16, 4, true, false),
-    (sad_model, 16, 4, true, true),
-    (refine, 8, 1, false, false),
-);
+fine_entries!((refine, 8, 1, false, false));
 
 /// Finds each block's motion on one pyramid level and seeds the fine grid with it.
 ///
@@ -702,7 +698,7 @@ fn search_candidates<
 
 /// Loads the block's own pixels into `centre_smem`, clamped to the level.
 #[inline(always)]
-fn stage_centre<const BLKSIZE: u32, const THREADS: u32, const BLOCK_PIXELS: usize>(
+pub(super) fn stage_centre<const BLKSIZE: u32, const THREADS: u32, const BLOCK_PIXELS: usize>(
     pyramid: &[f32],
     centre_smem: &mut [f32; BLOCK_PIXELS],
     site: &BlockSite,

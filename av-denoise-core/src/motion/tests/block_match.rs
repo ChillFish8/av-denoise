@@ -280,6 +280,91 @@ fn block_match_fine_flat_region_tie_resolves_to_zero_motion_on_rust_gpu() {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[test]
+fn block_match_fine_flat_block_with_seed_resolves_to_centre_and_zero_mean_on_rust_gpu() {
+    let runner = Runner::new();
+    let pixels = (BLKSIZE * BLKSIZE) as usize;
+    let centre = vec![0.4f32; pixels];
+    let neighbour = vec![0.4f32; pixels];
+    let frames = pair_frames(&centre, &neighbour);
+    let field = [3i32, -2i32];
+    let sad = [f32::NAN; 2];
+    let job = FineJob {
+        shape: FineShape {
+            width: BLKSIZE,
+            height: BLKSIZE,
+            blksize: BLKSIZE,
+            step: BLKSIZE,
+            search_radius: SEARCH_RADIUS,
+        },
+        frames: &frames,
+        slot_pixels: pixels as u32,
+        centre_slot: 0,
+        neighbour_slots: &PAIR_SLOTS,
+        mv_stride: 2,
+        conf_stride: 1,
+        field: &field,
+        use_seed: true,
+        predictions: None,
+        write_sad: true,
+        sad: Some(&sad),
+    };
+
+    let output = runner.fine(&job);
+    assert_eq!(
+        (output.vectors[0], output.vectors[1]),
+        (3, -2),
+        "a flat block with a non-zero seed must resolve exact ties to the seed centre"
+    );
+    assert_eq!(output.sad[0], 0.0, "winning SAD on a flat block must be 0");
+    assert_eq!(
+        output.sad[1], 0.0,
+        "online window mean SAD on a flat block must be 0"
+    );
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[test]
+fn block_match_fine_online_window_mean_matches_uniform_mismatch_on_rust_gpu() {
+    let runner = Runner::new();
+    let mismatch = 0.1f32;
+    let pixels = (BLKSIZE * BLKSIZE) as usize;
+    let centre = vec![0.25f32; pixels];
+    let neighbour = vec![0.25f32 + mismatch; pixels];
+    let frames = pair_frames(&centre, &neighbour);
+    let field = [0i32; 2];
+    let sad = [f32::NAN; 2];
+    let job = FineJob {
+        shape: FineShape {
+            width: BLKSIZE,
+            height: BLKSIZE,
+            blksize: BLKSIZE,
+            step: BLKSIZE,
+            search_radius: SEARCH_RADIUS,
+        },
+        frames: &frames,
+        slot_pixels: pixels as u32,
+        centre_slot: 0,
+        neighbour_slots: &PAIR_SLOTS,
+        mv_stride: 2,
+        conf_stride: 1,
+        field: &field,
+        use_seed: false,
+        predictions: None,
+        write_sad: true,
+        sad: Some(&sad),
+    };
+
+    let output = runner.fine(&job);
+    let expected_sad = pixels as f32 * mismatch;
+    let measured_mean = output.sad[1];
+    assert!(
+        (measured_mean - expected_sad).abs() < expected_sad * 1.0e-4,
+        "uniform |Δ|={mismatch} should give window mean ≈ {expected_sad}, got {measured_mean}",
+    );
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[test]
 fn block_match_coarse_flat_region_tie_resolves_to_zero_motion_on_rust_gpu() {
     let runner = Runner::new();
     check_coarse_flat_region_tie_resolves_to_zero_motion(&runner);
