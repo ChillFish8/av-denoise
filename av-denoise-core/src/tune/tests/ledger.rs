@@ -10,6 +10,7 @@ use crate::testing::test_gpu_client;
 use crate::tune::sites::{
     AccumulateCandidate,
     CollabVariant,
+    Level3Candidate,
     SubpixelCandidate,
     WindowCandidate,
     candidate_known,
@@ -56,6 +57,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
+    assert_all_known::<Level3Candidate>();
     assert_all_known::<SubpixelCandidate>();
 }
 

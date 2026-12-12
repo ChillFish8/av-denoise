@@ -59,14 +59,12 @@ impl<'a> OwnedBufferRange<'a> {
 
 /// Output buffers of one pyramid level search.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 pub(crate) struct MotionSearchOutputs<'a> {
     pub(crate) vectors: OwnedBufferRange<'a>,
     pub(crate) costs: OwnedBufferRange<'a>,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 impl<'a> MotionSearchOutputs<'a> {
     pub(crate) fn borrowed(vectors: BufferRange<'a>, costs: BufferRange<'a>) -> Self {
         Self {
@@ -120,7 +118,6 @@ pub(crate) enum PredictorSource<'a> {
 
 /// GPU inputs needed to verify candidate search outputs against a baseline.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 pub(crate) struct MotionVerifyContext<'a> {
     pub(crate) client: &'a GpuClient,
     pub(crate) centre: &'a GpuBuffer,
@@ -137,7 +134,10 @@ pub(crate) struct MotionVerifyContext<'a> {
 }
 
 /// Tolerances for verifying a motion search candidate against its baseline.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MotionVerifyPolicy {
     pub(crate) fidelity: Fidelity,
@@ -148,7 +148,10 @@ pub(crate) struct MotionVerifyPolicy {
 }
 
 /// Host-resident predictor data for CPU verification.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 enum HostPredictor<'a> {
     Camera {
         camera: &'a [f32],
@@ -163,7 +166,10 @@ enum HostPredictor<'a> {
 }
 
 /// Host-resident guide planes and stats used when a candidate picks different vectors.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 struct HostVerifyData<'a> {
     centre: &'a [f32],
     neighbour: &'a [f32],
@@ -183,7 +189,6 @@ struct HostVerifyData<'a> {
 /// block picks a different vector, the guide planes are read once to verify both the candidate's
 /// reported SSD and its penalized objective.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 pub(crate) fn verify_motion_search_outputs(
     context: &MotionVerifyContext<'_>,
     policy: &MotionVerifyPolicy,
@@ -321,7 +326,10 @@ pub(crate) fn verify_motion_search_outputs(
     Ok(verdict)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn verify_fast_path(
     baseline_vecs: &[i32],
     baseline_costs: &[f32],
@@ -390,7 +398,10 @@ fn verify_fast_path(
     None
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn verify_differing_blocks(
     baseline_vecs: &[i32],
     baseline_costs: &[f32],
@@ -496,7 +507,10 @@ fn verify_differing_blocks(
     CompareResult::Pass
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn check_normalized_costs(baseline: &[f32], candidate: &[f32], fidelity: Fidelity) -> CompareResult {
     let max_base = baseline.iter().copied().map(f32::abs).fold(0.0_f32, f32::max);
     let scale = max_base.max(1.0);
@@ -509,7 +523,10 @@ fn check_normalized_costs(baseline: &[f32], candidate: &[f32], fidelity: Fidelit
     fidelity.judge(&[diff])
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn clamp_coord(value: i32, limit: u32) -> usize {
     let last = limit as i32 - 1;
     value.clamp(0, last) as usize
@@ -519,7 +536,10 @@ fn clamp_coord(value: i32, limit: u32) -> usize {
     clippy::too_many_arguments,
     reason = "computes exact block SSD from guide planes, geometry, and motion vector"
 )]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn block_ssd(
     centre: &[f32],
     neighbour: &[f32],
@@ -551,7 +571,10 @@ fn block_ssd(
     ssd as f32
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn block_energy(centre: &[f32], width: u32, height: u32, block: u32, origin_x: i32, origin_y: i32) -> f32 {
     let stride = width as usize;
     let pixels = f64::from(block * block);
@@ -584,7 +607,10 @@ fn block_energy(centre: &[f32], width: u32, height: u32, block: u32, origin_x: i
     energy as f32
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn compute_penalty_weight(block: u32, energy: f32, quick_v: f32, quick_area: f32, params: PassParams) -> f32 {
     let pixels = (block * block) as f32;
     let noise_energy = (quick_v * pixels).max(MIN_NOISE_ENERGY);
@@ -595,7 +621,10 @@ fn compute_penalty_weight(block: u32, energy: f32, quick_v: f32, quick_area: f32
     lambda * quick_v * spread
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn predictor_for_block(
     source: &HostPredictor<'_>,
     block_x: u32,
@@ -635,7 +664,10 @@ fn predictor_for_block(
     clippy::too_many_arguments,
     reason = "mirrors the shader scaled_camera_vector signature"
 )]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn scaled_camera_vector(
     camera: &[f32],
     camera_index: u32,
@@ -684,7 +716,10 @@ fn scaled_camera_vector(
     (rounded_dx, rounded_dy)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn parent_median(
     parent: &[i32],
     parent_x: u32,
@@ -711,7 +746,10 @@ fn parent_median(
     (values_x[4], values_y[4])
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 fn l1_distance(dx: i32, dy: i32, pred_x: i32, pred_y: i32) -> i64 {
     (i64::from(dx) - i64::from(pred_x)).abs() + (i64::from(dy) - i64::from(pred_y)).abs()
 }

@@ -36,7 +36,7 @@ use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::tune::KernelSelector;
-use crate::tune::sites::MotionSubpixelSite;
+use crate::tune::sites::{MotionLevel3Site, MotionSubpixelSite};
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;
@@ -923,7 +923,7 @@ impl MotionPass {
     fn search_level(
         &self,
         client: &GpuClient,
-        _kernels: Option<&KernelSelector>,
+        kernels: Option<&KernelSelector>,
         search: &PairSearch,
         index: usize,
         lane: &LagScratch,
@@ -961,7 +961,14 @@ impl MotionPass {
             costs,
         };
 
-        run_level_search(client, level, &inputs, &outputs)?;
+        if index == 2
+            && let Some(kernels) = kernels
+        {
+            let site = MotionLevel3Site::new(client, &inputs, &outputs)?;
+            kernels.run(&site)?;
+        } else {
+            run_level_search(client, level, &inputs, &outputs)?;
+        }
 
         Ok(())
     }

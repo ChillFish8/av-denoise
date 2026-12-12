@@ -3085,7 +3085,7 @@ pub(crate) const MC_FIT_BANDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2b6e8cd254861c7e,
+    source_hash: 0xd5dbed594459e969,
 };
 
 pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
@@ -3110,7 +3110,7 @@ pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x752482fb483a35f6,
+    source_hash: 0x18266ed6097c2199,
 };
 
 pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
@@ -3235,7 +3235,7 @@ pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdfe8e81212d0367c,
+    source_hash: 0x0f86fdebd1dc3d88,
 };
 
 pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
@@ -3260,7 +3260,7 @@ pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4bddac31c4951956,
+    source_hash: 0x6fc9e4bdbb5327ba,
 };
 
 pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
@@ -3285,7 +3285,7 @@ pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa03a9c816842ea21,
+    source_hash: 0x78931bafe880a725,
 };
 
 pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
@@ -3310,7 +3310,7 @@ pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xef88f1526943fe27,
+    source_hash: 0x58f3a2d6ddc24d87,
 };
 
 pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
@@ -3335,7 +3335,7 @@ pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7ed5178515ed91c8,
+    source_hash: 0x7be05c6ca356e4d4,
 };
 
 pub(crate) const MC_FIT_SUMS_WEIGH: KernelEntry = KernelEntry {
@@ -10960,7 +10960,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf6972c3e24e39ce4,
+    source_hash: 0x469b3a1f768a5ca0,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
@@ -10985,7 +10985,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x76898c9981b0b7b1,
+    source_hash: 0x88b6a2a999648bf6,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
@@ -11010,7 +11010,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x94b20ae40e28b3ff,
+    source_hash: 0x0b2c908218675e18,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
@@ -11035,7 +11035,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0xd019a47bf03ef1ab,
+    source_hash: 0x940582ee5fd75a6d,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -11060,7 +11060,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xcfc9bdcc48af4d68,
+    source_hash: 0x9fcf98a1985f118d,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry {
@@ -11085,7 +11085,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0xc39e96f6f3ecb743,
+    source_hash: 0x1630c01ecef6496d,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -11110,7 +11110,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xadfe56abe510b348,
+    source_hash: 0xb3aac7c6c89db774,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
@@ -11135,7 +11135,82 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf5c9928ae4b07cdf,
+    source_hash: 0x6cdf3c883786c612,
+};
+
+pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE: KernelEntry = KernelEntry {
+    name: "pass_level_search_level3_w32_2blk_5wide",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_2blk_5wide",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_2blk_5wide.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_2blk_5wide",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_2blk_5wide.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
+    push_bytes: 28,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x8408a55e4ccd3481,
+};
+
+pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE: KernelEntry = KernelEntry {
+    name: "pass_level_search_level3_w32_4blk_5wide",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_4blk_5wide",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_5wide.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_4blk_5wide",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_5wide.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x02e15b4621a310ac,
+};
+
+pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25: KernelEntry = KernelEntry {
+    name: "pass_level_search_level3_w32_4blk_c25",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_4blk_c25",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_c25.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_4blk_c25",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_c25.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(32),
+    needs_f16: false,
+    source_hash: 0x94d19e7c4f0d363e,
 };
 
 pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
@@ -11185,7 +11260,7 @@ pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe69acef96bf597c5,
+    source_hash: 0xee506d2f90f1cda4,
 };
 
 pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
@@ -11210,7 +11285,7 @@ pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0479d8d5bf9835f1,
+    source_hash: 0x65ff2a4028d73409,
 };
 
 pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
@@ -11235,7 +11310,7 @@ pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe724bea79a36e45b,
+    source_hash: 0x9c84b364c909751d,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
@@ -11260,7 +11335,7 @@ pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x215d560f7d6dd1fb,
+    source_hash: 0x4c1644418f369cc8,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
@@ -11285,7 +11360,7 @@ pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf6d8634ed5a7f9f8,
+    source_hash: 0xb1be315b9a11aa72,
 };
 
 pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
@@ -11560,7 +11635,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8f1102922def57c3,
+    source_hash: 0x1f53b2e936462688,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -12232,6 +12307,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16,
     &PASS_LEVEL_SEARCH_LEVEL2,
     &PASS_LEVEL_SEARCH_LEVEL3,
+    &PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE,
+    &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE,
+    &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25,
     &PASS_POOL_QUICK,
     &PASS_QUICK_SEARCH,
     &PASS_RECALCULATE_GATE,

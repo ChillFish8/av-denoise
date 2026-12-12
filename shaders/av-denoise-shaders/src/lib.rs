@@ -134,4 +134,7 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("pass_subpixel_t128", 32),
     ("pass_subpixel_t64", 32),
     ("pass_subpixel_t32", 32),
+    ("pass_level_search_level3_w32_4blk_5wide", 32),
+    ("pass_level_search_level3_w32_2blk_5wide", 32),
+    ("pass_level_search_level3_w32_4blk_c25", 32),
 ];
