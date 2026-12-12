@@ -9,13 +9,42 @@ use crate::helpers::{
     ffma,
     fround,
     read_unchecked,
+    sync_cube,
     to_i32_fast,
+    udiv_unchecked,
     unroll,
     write_unchecked,
 };
 
 /// The words of one [collab_scatter_probe] patch record, its x, y, frame slot and weight bits.
 pub const SCATTER_PROBE_PATCH_WORDS: u32 = 4;
+
+/// Columns covered by one [collab_normalise] workgroup.
+const NORMALISE_BLOCK_X: u32 = 32;
+
+/// Rows covered by one [collab_normalise] workgroup.
+const NORMALISE_BLOCK_Y: u32 = 8;
+
+/// Threads in one [collab_normalise] workgroup.
+const NORMALISE_THREADS: u32 = NORMALISE_BLOCK_X * NORMALISE_BLOCK_Y;
+
+/// Halo pixels up and left of a workgroup needed by the 8x8 window.
+const NORMALISE_HALO: u32 = 7;
+
+/// Columns of the staged `wsum` tile.
+const TILE_COLS: u32 = NORMALISE_BLOCK_X + NORMALISE_HALO;
+
+/// Rows of the staged `wsum` tile.
+const TILE_ROWS: u32 = NORMALISE_BLOCK_Y + NORMALISE_HALO;
+
+/// Row stride of the staged `wsum` tile, padded to avoid bank conflicts.
+const TILE_STRIDE: u32 = 40;
+
+/// Active entries in the staged `wsum` tile.
+const TILE_ELEMENTS: u32 = TILE_COLS * TILE_ROWS;
+
+/// Total floats in the staged `wsum` workgroup array.
+const TILE_LEN: usize = (TILE_STRIDE * TILE_ROWS) as usize;
 
 /// Where one member patch lands in the accumulators.
 #[derive(Copy, Clone)]
@@ -212,22 +241,21 @@ pub struct NormaliseParams {
 /// Writes `accum / weight` for one region of the accumulators into `output`, then zeroes the
 /// region's `accum`.
 ///
-/// A pixel's weight gathers every patch origin within 7 pixels up and left of it from `wsum`,
-/// through the `kaiser` tap at its offset. `wsum` is left as it is, since neighbouring pixels read
-/// the same origins. A zero weight returns the accumulator untouched rather than a NaN. `output`
-/// is one frame, `channels` words per pixel.
+/// The workgroup stages the surrounding patch origins from `wsum` into workgroup memory before any
+/// out-of-bounds thread returns, then gathers each pixel's 8x8 window weight using register-cached
+/// `kaiser` taps. `wsum` is left untouched. A zero weight returns the accumulator untouched rather
+/// than a NaN. `output` is one frame, `channels` words per pixel.
 #[cfg(feature = "core")]
 #[spirv(compute(threads(32, 8)))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a spec constant"
-)]
-#[expect(
-    clippy::absurd_extreme_comparisons,
-    reason = "the unrolled row and column 0 keep CubeCL's comparison"
+    reason = "every argument is a binding, a builtin, workgroup memory or a spec constant"
 )]
 pub fn collab_normalise(
     #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(workgroup_id)] workgroup_id: UVec3,
+    #[spirv(local_invocation_id)] local_id: UVec3,
+    #[spirv(local_invocation_index)] tid: u32,
     #[spirv(push_constant)] params: &NormaliseParams,
     #[spirv(spec_constant(id = 0))] width: u32,
     #[spirv(spec_constant(id = 1))] height: u32,
@@ -236,7 +264,35 @@ pub fn collab_normalise(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] wsum: &[i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] kaiser: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f32],
+    #[spirv(workgroup)] tile_wsum: &mut [f32; TILE_LEN],
 ) {
+    let frame_offset = params.frame_offset;
+    let base_x = workgroup_id.x * NORMALISE_BLOCK_X;
+    let base_y = workgroup_id.y * NORMALISE_BLOCK_Y;
+
+    unroll!(STEP in 0..3 => {
+        let flat = tid + STEP * NORMALISE_THREADS;
+        if flat < TILE_ELEMENTS {
+            let tile_y = udiv_unchecked(flat, TILE_COLS);
+            let tile_x = flat - tile_y * TILE_COLS;
+            let origin_x = (base_x + tile_x).wrapping_sub(NORMALISE_HALO);
+            let origin_y = (base_y + tile_y).wrapping_sub(NORMALISE_HALO);
+            let in_bounds = (origin_x < width) & (origin_y < height);
+
+            let mut origin = 0.0_f32;
+            if in_bounds {
+                let wsum_index = frame_offset + origin_y * width + origin_x;
+                let origin_weight = read_unchecked(wsum, wsum_index);
+                origin = origin_weight as f32;
+            }
+
+            let tile_index = tile_y * TILE_STRIDE + tile_x;
+            write_unchecked(tile_wsum, tile_index, origin);
+        }
+    });
+
+    sync_cube();
+
     let x = global_id.x;
     let y = global_id.y;
     let outside = (x >= width) | (y >= height);
@@ -244,28 +300,31 @@ pub fn collab_normalise(
         return;
     }
 
-    let frame_offset = params.frame_offset;
-    let local_pixel = y * width + x;
-    let pixel = frame_offset + local_pixel;
-
-    let mut weight_total = 0.0_f32;
-    unroll!(ROW in 0..8 => {
-        if y >= ROW {
-            let line = frame_offset + (y - ROW) * width;
-            let tap_row = read_unchecked(kaiser, ROW);
-
-            unroll!(COL in 0..8 => {
-                if x >= COL {
-                    let origin_weight = read_unchecked(wsum, line + x - COL);
-                    let tap_col = read_unchecked(kaiser, COL);
-                    let tap = tap_row * tap_col;
-                    let origin = origin_weight as f32;
-                    weight_total = ffma(origin, tap, weight_total);
-                }
-            });
-        }
+    let mut taps = [0.0_f32; 8];
+    unroll!(TAP in 0..8 => {
+        let tap_value = read_unchecked(kaiser, TAP);
+        taps[TAP as usize] = tap_value;
     });
 
+    let origin_row = local_id.y + NORMALISE_HALO;
+    let origin_col = local_id.x + NORMALISE_HALO;
+    let mut weight_total = 0.0_f32;
+    unroll!(ROW in 0..8 => {
+        let row_base = (origin_row - ROW) * TILE_STRIDE;
+        let tap_row = taps[ROW as usize];
+
+        unroll!(COL in 0..8 => {
+            let tile_col = origin_col - COL;
+            let tile_index = row_base + tile_col;
+            let origin = read_unchecked(tile_wsum, tile_index);
+            let tap_col = taps[COL as usize];
+            let tap = tap_row * tap_col;
+            weight_total = ffma(origin, tap, weight_total);
+        });
+    });
+
+    let local_pixel = y * width + x;
+    let pixel = frame_offset + local_pixel;
     let has_weight = weight_total != 0.0;
     let accum_start = pixel * channels;
     let output_start = local_pixel * channels;

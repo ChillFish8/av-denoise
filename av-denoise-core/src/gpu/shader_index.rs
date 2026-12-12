@@ -1259,7 +1259,7 @@ pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf92c9ac7a838de2f,
+    source_hash: 0xca663f05b056d88e,
 };
 
 pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
@@ -1319,7 +1319,7 @@ pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x36c72bc905838c28,
+    source_hash: 0x6e495ae0849a8de8,
 };
 
 pub(crate) const COLLAB_SEARCH_C1_F16_R16: KernelEntry = KernelEntry {
