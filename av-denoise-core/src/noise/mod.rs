@@ -46,7 +46,9 @@ pub(crate) use self::derived::{
 pub(crate) use self::derived::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE, SIGMA_FLOOR, SPECTRUM_FACTORS};
 pub(crate) use self::fold::{FoldSettings, NoiseSettings};
 pub(crate) use self::grain_autocov::{GRAIN_AUTOCOV_WORDS, GRAIN_LAGS, grain_lag_weights};
-pub(crate) use self::history::{NOISE_WINDOW_LEN, NOISE_WINDOW_RADIUS, WindowBounds, history_capacity};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::history::{NOISE_WINDOW_LEN, history_capacity};
+pub(crate) use self::history::{NOISE_WINDOW_RADIUS, WindowBounds};
 #[cfg(feature = "avds")]
 pub(crate) use self::reading::{
     READING_ACCEPTED,
@@ -55,24 +57,12 @@ pub(crate) use self::reading::{
     READING_SAMPLE_VALID_BASE,
     READING_STATIC_FRACTION,
 };
-pub(crate) use self::reading::{
-    READING_AVDS_WORDS,
-    READING_SIGMA,
-    READING_SIGMA_LOW,
-    READING_WORDS,
-    TAG_ACCEPTED,
-    TAG_RHO,
-    sample_queries,
-    sample_tags,
-};
-pub(crate) use self::settings::{
-    NoiseShape,
-    ReadingSettings,
-    SAMPLE_RUN_ACCEPTED,
-    SAMPLE_RUN_RHO,
-    reading_buffer_sizes,
-    sample_lanes_per_block,
-};
+pub(crate) use self::reading::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
+#[cfg(all(feature = "avds", any(test, feature = "bench-api")))]
+pub(crate) use self::reading::{TAG_ACCEPTED, TAG_RHO, sample_queries, sample_tags};
+pub(crate) use self::settings::{NoiseShape, ReadingSettings, reading_buffer_sizes};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::settings::{SAMPLE_RUN_ACCEPTED, SAMPLE_RUN_RHO, sample_lanes_per_block};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::snapshot::NoiseSnapshot;
 pub(crate) use self::spatial::IMMERKAER_LANES;

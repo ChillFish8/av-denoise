@@ -18,6 +18,7 @@ pub(crate) use self::machinery::RingView;
 pub(crate) use self::noise::reads_scene;
 use self::noise::{measures_noise, noise_shape, runs_motion_pass};
 use self::pass::FramePass;
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) use self::pass::{pass_window, ring_depth};
 use self::pass_gather::PassFields;
 pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
@@ -134,6 +135,7 @@ pub struct NlmDenoiser {
 
 impl NlmDenoiser {
     /// Builds a new denoiser that runs every launch site's baseline.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn new(client: &GpuClient, params: NlmParams, width: u32, height: u32) -> Result<Self, GpuError> {
         let kernels = KernelSelector::baseline(client);
         Self::with_kernels(client, params, width, height, kernels)

@@ -522,6 +522,7 @@ pub struct MotionFieldShape {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 impl MotionFieldShape {
     /// A field of one zero vector, which reads a pair of frames as held still.
+    #[cfg(any(test, feature = "bench-api"))]
     pub const STILL: MotionFieldShape = MotionFieldShape {
         offset: 0,
         step: 1,

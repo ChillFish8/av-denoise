@@ -12,16 +12,16 @@ pub use self::compose::NO_PAIR;
 pub use self::compose::{AFFINE_WORDS, compose_gaps};
 #[cfg(test)]
 pub use self::fit::MAX_ROLL_TAN;
+#[cfg(any(test, feature = "bench-api"))]
 pub use self::fit::{
     FIT_INLIER_CAP,
-    FIT_LANES,
     FIT_STAGE_GATE,
     FIT_STAGE_POLISH,
     FIT_STAGE_SCORE,
     FIT_STAGE_SOLVE,
     FIT_STAGE_WEIGH,
-    FIT_THREADS,
 };
+pub use self::fit::{FIT_LANES, FIT_THREADS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::producer::HIGH_PASS_TILE;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]

@@ -12,6 +12,7 @@ pub(crate) mod denoiser;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod engine;
 pub mod grain;
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) mod harness;
 mod options;
 pub(crate) mod params;
@@ -29,4 +30,6 @@ pub(crate) use self::options::nl4d_default_lambda_ht;
 pub(crate) use self::options::nl4d_pool_ratio;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::options::resolve_params;
-pub(crate) use self::params::{MotionSnapshot, Nl4dParams};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::params::MotionSnapshot;
+pub(crate) use self::params::Nl4dParams;

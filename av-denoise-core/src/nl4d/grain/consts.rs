@@ -154,7 +154,7 @@ const fn ar_offset_table() -> [(i32, i32); AR_COEFFS] {
 }
 
 /// The projection patterns split into words, the low 32 bits of each pattern first.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by grain tests"))]
+#[cfg(test)]
 pub(crate) fn pattern_words() -> Vec<u32> {
     let mut words = Vec::with_capacity(2 * PROJECTIONS);
     for pattern in PATTERNS {

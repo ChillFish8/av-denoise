@@ -220,7 +220,7 @@ pub fn dct_noise_profile(rho: f32) -> [f32; 8] {
 ///
 /// A cross-frame ring uses [cross_frame_accum_scale] instead. Either scale cancels in
 /// `collab_normalise`, which divides one accumulator by the other.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
+#[cfg(test)]
 pub const ACCUM_SCALE: f32 = 524_288.0;
 
 /// The headroom `cross_frame_accum_scale` leaves under `i32::MAX`, matching the two-fold margin
@@ -276,6 +276,7 @@ pub const ACCUM_CLAMP: f32 = 5.0;
 /// on. A group of 512 coefficients sums to at most `512 * sigma^2 * g_max^2`, so the weight lies
 /// between `1/512` and 1. Below [RECIPROCAL_FLOOR] every weight saturates at
 /// `1 / RECIPROCAL_FLOOR`, so taking the larger of the two keeps the bound of 1.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn weight_scale(sigma: f32, dct_profile: &[f32; 8]) -> f32 {
     let g_max = dct_profile.iter().copied().fold(0.0f32, f32::max);
     weight_scale_with_g_max(sigma, g_max)

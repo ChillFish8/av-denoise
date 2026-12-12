@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "used by GPU arena tests"))]
-
 use std::collections::{HashMap, VecDeque};
 
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};

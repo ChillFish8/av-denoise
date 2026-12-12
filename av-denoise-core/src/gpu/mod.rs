@@ -1,4 +1,5 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(test)]
 mod arena;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod client;

@@ -2,6 +2,7 @@ use super::NlmDenoiser;
 #[cfg(test)]
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+#[cfg(any(test, feature = "bench-api"))]
 use crate::nlmeans::params::ChannelMode;
 
 /// Buffers and geometry a collaborative stage needs to read the ring.
@@ -107,6 +108,7 @@ impl NlmDenoiser {
         self.search_buf.as_ref()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
         (self.width, self.height, self.params.channels)
     }

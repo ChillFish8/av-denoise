@@ -14,24 +14,25 @@ pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::block_match::coarse_level;
-pub(crate) use self::chroma_map::{FieldLayout, Subsampling};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::chroma_map::FieldLayout;
+pub(crate) use self::chroma_map::Subsampling;
 pub(crate) use self::context::{MotionCtx, confidence_byte_offset, neighbour_idx_for_k};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::global::HIGH_PASS_RADIUS;
+pub use self::global::{AFFINE_WORDS, FIT_LANES, FIT_THREADS, MODEL_WORDS, compose_gaps};
+#[cfg(any(test, feature = "bench-api"))]
 pub use self::global::{
-    AFFINE_WORDS,
     FIT_INLIER_CAP,
-    FIT_LANES,
     FIT_STAGE_GATE,
     FIT_STAGE_POLISH,
     FIT_STAGE_SCORE,
     FIT_STAGE_SOLVE,
     FIT_STAGE_WEIGH,
-    FIT_THREADS,
-    MODEL_WORDS,
-    compose_gaps,
 };
-pub(crate) use self::global::{HIGH_PASS_RADIUS, PRODUCER_BLKSIZE, PRODUCER_STEP};
+pub(crate) use self::global::{PRODUCER_BLKSIZE, PRODUCER_STEP};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::pyramid::level_dims;

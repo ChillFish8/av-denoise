@@ -580,7 +580,7 @@ impl VulkanBackend {
     }
 
     /// Pipelines built since the client opened.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by pipeline cache tests"))]
+    #[cfg(test)]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         self.core.pipelines.builds()
     }

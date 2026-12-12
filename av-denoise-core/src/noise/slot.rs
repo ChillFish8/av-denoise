@@ -200,14 +200,17 @@ impl SampleScratch {
         })
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn block_values(&self) -> &GpuBuffer {
         &self.block_values
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn block_flags(&self) -> &GpuBuffer {
         &self.block_flags
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn batch(&self) -> &SelectBatch {
         &self.batch
     }
@@ -268,10 +271,12 @@ impl ReadingScratch {
         })
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn immerkaer(&self) -> &SelectBatch {
         &self.immerkaer
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn sample(&self) -> Option<&SampleScratch> {
         self.sample.as_ref()
     }
@@ -328,6 +333,7 @@ pub fn queue_reading(
 
 /// Queues the Immerkær cube lanes, with temporal stats every block's derived values, and the clear
 /// of every batch, returning how many launches that took.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn queue_block_derive(
     client: &GpuClient,
     scratch: &ReadingScratch,
@@ -403,6 +409,7 @@ fn dispatch_block_derive(
 /// Queues the outlier ceiling and the sample batch's lanes, returning how many launches that took.
 ///
 /// Without temporal stats it queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn queue_block_accept(
     client: &GpuClient,
     scratch: &ReadingScratch,

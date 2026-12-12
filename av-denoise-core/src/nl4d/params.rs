@@ -14,6 +14,7 @@ pub const MAX_KAISER_BETA: f32 = 8.0;
 /// This exists for measurement tooling. It is not a stable interface.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
+#[cfg(any(test, feature = "bench-api"))]
 pub struct MotionSnapshot {
     pub blocks_x: u32,
     pub blocks_y: u32,

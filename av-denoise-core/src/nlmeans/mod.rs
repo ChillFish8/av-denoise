@@ -16,6 +16,7 @@ pub(crate) mod buffers;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod cast;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) mod chain;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod denoiser;

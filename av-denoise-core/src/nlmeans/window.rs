@@ -44,6 +44,7 @@ impl WindowWriteMode {
 }
 
 /// Rounds `words` up so the next slot's byte offset meets `alignment_bytes`.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn aligned_slot_words(words: u32, alignment_bytes: u64) -> u32 {
     let words_per_boundary = alignment_bytes.div_ceil(WORD_BYTES).max(1) as u32;
 
@@ -154,6 +155,7 @@ impl WindowLaunch<'_> {
     ///
     /// `offsets` holds one noise floor offset per window offset, row-major over the window, as the
     /// spatial or the pilot table does. The zero offset is skipped.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn single(
         &self,
         client: &GpuClient,
@@ -326,6 +328,7 @@ impl WindowLaunch<'_> {
     ///
     /// `frames` holds `(frame_fwd, frame_bwd)`. When `confidence` is `None`, both confidence
     /// bindings take the client's dummy buffer and confidence weighting is disabled.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn pair(
         &self,
         client: &GpuClient,

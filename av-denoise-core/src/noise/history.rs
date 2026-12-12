@@ -109,6 +109,7 @@ impl ReadingHistory {
     /// # Panics
     ///
     /// Panics when a buffer does not hold exactly one entry per slot.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn from_words(
         client: &GpuClient,
         temporal_radius: u32,

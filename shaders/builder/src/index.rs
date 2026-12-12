@@ -43,6 +43,7 @@ pub fn subgroup_sizes(names: &[&str], table: &[(&str, u32)]) -> anyhow::Result<V
 ///
 /// Entries are sorted by name and spec ids ascend, so the same inputs always give the same text.
 /// SPIR-V items are gated on the `vulkan` feature and MSL items on `metal`.
+/// Probe entries are gated on `test`.
 pub fn render(entries: &[EntryInfo]) -> String {
     let mut sorted: Vec<&EntryInfo> = entries.iter().collect();
     sorted.sort_by(|left, right| left.name.cmp(&right.name));
@@ -68,7 +69,10 @@ pub(crate) const MSL_DICTIONARY: &[u8] = include_bytes!(\"../../shaders/{MSL_DIC
 
     let references: Vec<String> = sorted
         .iter()
-        .map(|entry| format!("&{}", const_name(entry)))
+        .map(|entry| {
+            let gate = if is_probe(entry) { "#[cfg(test)] " } else { "" };
+            format!("{gate}&{}", const_name(entry))
+        })
         .collect();
     let all = references.join(", ");
     let all_entries = format!("\npub(crate) const ALL: &[&KernelEntry] = &[{all}];\n");
@@ -95,9 +99,10 @@ fn render_entry(index: &mut String, entry: &EntryInfo) {
         None => "None".to_string(),
     };
 
+    let gate = if is_probe(entry) { "#[cfg(test)]\n" } else { "" };
     let block = format!(
         "
-pub(crate) const {const_name}: KernelEntry = KernelEntry {{
+{gate}pub(crate) const {const_name}: KernelEntry = KernelEntry {{
     name: \"{name}\",
     #[cfg(feature = \"vulkan\")]
     entry: \"{spirv_entry}\",
@@ -126,6 +131,11 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
         source_hash = layout.source_hash,
     );
     index.push_str(&block);
+}
+
+/// Whether the entry is a test-only probe, which production builds leave out.
+fn is_probe(entry: &EntryInfo) -> bool {
+    entry.name.ends_with("_probe") || entry.name.contains("_probe_")
 }
 
 fn const_name(entry: &EntryInfo) -> String {

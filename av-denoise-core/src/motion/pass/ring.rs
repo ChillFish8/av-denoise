@@ -114,6 +114,7 @@ impl RingLayout {
     }
 
     /// The bytes of all four buffers, with the offsets sized like the vectors.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn memory_bytes(&self) -> u64 {
         let vectors_and_offsets = 2 * self.vector_bytes();
 

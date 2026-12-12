@@ -25,6 +25,7 @@ pub const FIT_THREADS: u32 = 256;
 pub const FIT_LANES: u32 = 8;
 
 /// The `f32` words of the fit's running state.
+#[cfg(any(test, feature = "bench-api"))]
 pub const FIT_STATE_WORDS: u32 = 8;
 
 /// The stage that weighs each block and measures the mean SAD.
@@ -54,6 +55,7 @@ pub const FIT_SCALES: [f32; 4] = [16.0, 8.0, 4.0, 2.0];
 
 /// The residual, in luma pixels, within which a block counts as an inlier when polishing and
 /// scoring.
+#[cfg(any(test, feature = "bench-api"))]
 pub const FIT_INLIER_CAP: f32 = 2.0;
 
 /// The tangent of the largest roll a model may carry, 15 degrees.
@@ -184,8 +186,10 @@ pub(crate) struct FitScratch {
     /// Each block's base weight.
     pub weights: GpuBuffer,
     /// The fit's running state.
+    #[cfg(any(test, feature = "bench-api"))]
     pub state: GpuBuffer,
     /// Each sums workgroup's lane totals.
+    #[cfg(any(test, feature = "bench-api"))]
     pub partials: GpuBuffer,
 }
 
@@ -195,10 +199,12 @@ impl FitScratch {
     pub(crate) fn new(client: &GpuClient, blocks_x: u32, blocks_y: u32) -> Result<Self, GpuError> {
         let blocks = u64::from(blocks_x * blocks_y);
         let line_words = u64::from(blocks_x + blocks_y);
+        #[cfg(any(test, feature = "bench-api"))]
         let threads = u64::from(FIT_THREADS);
-        let partial_count = blocks.div_ceil(threads);
-        let partial_words = partial_count * u64::from(FIT_LANES);
         let band_bytes = u64::from(FIT_BAND_WORDS) * WORD_BYTES;
+        #[cfg(any(test, feature = "bench-api"))]
+        let partial_words = blocks.div_ceil(threads) * u64::from(FIT_LANES);
+        #[cfg(any(test, feature = "bench-api"))]
         let state_bytes = u64::from(FIT_STATE_WORDS) * WORD_BYTES;
 
         Ok(Self {
@@ -207,12 +213,15 @@ impl FitScratch {
             bands: client.alloc(band_bytes)?,
             lines: client.alloc(line_words * WORD_BYTES)?,
             weights: client.alloc(blocks * WORD_BYTES)?,
+            #[cfg(any(test, feature = "bench-api"))]
             state: client.alloc(state_bytes)?,
+            #[cfg(any(test, feature = "bench-api"))]
             partials: client.alloc(partial_words * WORD_BYTES)?,
         })
     }
 
     /// The sums workgroups one stage launches, one per [FIT_THREADS] blocks.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn partial_count(&self) -> u32 {
         let blocks = self.blocks_x * self.blocks_y;
         blocks.div_ceil(FIT_THREADS)
@@ -467,6 +476,7 @@ impl FitLaunch<'_> {
     }
 
     /// Queues the per-workgroup sums of `stage` at residual scale `scale`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn sums(&self, stage: u32, scale: f32) -> Result<(), GpuError> {
         let kernel = FIT_STAGES[stage as usize].sums;
         let values = self.spec();
@@ -496,6 +506,7 @@ impl FitLaunch<'_> {
     }
 
     /// Queues the one-workgroup reduction and update of `stage`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn finish(&self, stage: u32) -> Result<(), GpuError> {
         let kernel = FIT_STAGES[stage as usize].finish;
         let values = self.spec();

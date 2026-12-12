@@ -8,6 +8,7 @@ pub(crate) const SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/spirv.d
 #[cfg(feature = "metal")]
 pub(crate) const MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/msl.dict");
 
+#[cfg(test)]
 pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
     name: "collab_cell_map_probe",
     #[cfg(feature = "vulkan")]
@@ -29,6 +30,7 @@ pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x5bddd7aea5b3db1c,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_DIVERGENT_SHUFFLE_PROBE: KernelEntry = KernelEntry {
     name: "collab_divergent_shuffle_probe",
     #[cfg(feature = "vulkan")]
@@ -302,6 +304,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
     source_hash: 0x75ee4883569377ad,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_FMA_F16_PROBE: KernelEntry = KernelEntry {
     name: "collab_fma_f16_probe",
     #[cfg(feature = "vulkan")]
@@ -1218,6 +1221,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
     source_hash: 0x5daa5c01a85f43bc,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
     name: "collab_grain_distance_probe",
     #[cfg(feature = "vulkan")]
@@ -1239,6 +1243,7 @@ pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
     source_hash: 0xa28e4abffe702161,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     name: "collab_grid_probe",
     #[cfg(feature = "vulkan")]
@@ -1260,6 +1265,7 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x29f2e56729d5450f,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_GROUP_PROBE: KernelEntry = KernelEntry {
     name: "collab_group_probe",
     #[cfg(feature = "vulkan")]
@@ -1281,6 +1287,7 @@ pub(crate) const COLLAB_GROUP_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x607d0f222333e670,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_INSERT_PROBE: KernelEntry = KernelEntry {
     name: "collab_insert_probe",
     #[cfg(feature = "vulkan")]
@@ -1323,6 +1330,7 @@ pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     source_hash: 0xca663f05b056d88e,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     name: "collab_pooled_probe",
     #[cfg(feature = "vulkan")]
@@ -1344,6 +1352,7 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     source_hash: 0xfcb2171762405205,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_REDUCE_PROBE: KernelEntry = KernelEntry {
     name: "collab_reduce_probe",
     #[cfg(feature = "vulkan")]
@@ -1365,6 +1374,7 @@ pub(crate) const COLLAB_REDUCE_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x6f9dea1fb1341f97,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     name: "collab_scatter_probe",
     #[cfg(feature = "vulkan")]
@@ -1848,6 +1858,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F32_R9: KernelEntry = KernelEntry {
     source_hash: 0xc8f0d7ba745b984c,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     name: "collab_transform_probe",
     #[cfg(feature = "vulkan")]
@@ -1869,6 +1880,7 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     source_hash: 0x80b4d676ba3bcc74,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
     name: "collab_transpose_probe",
     #[cfg(feature = "vulkan")]
@@ -1890,6 +1902,7 @@ pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
     source_hash: 0xa5b2cef2c001e239,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_VOTE_PROBE_32: KernelEntry = KernelEntry {
     name: "collab_vote_probe_32",
     #[cfg(feature = "vulkan")]
@@ -1911,6 +1924,7 @@ pub(crate) const COLLAB_VOTE_PROBE_32: KernelEntry = KernelEntry {
     source_hash: 0xc046dbd055f748fa,
 };
 
+#[cfg(test)]
 pub(crate) const COLLAB_VOTE_PROBE_64: KernelEntry = KernelEntry {
     name: "collab_vote_probe_64",
     #[cfg(feature = "vulkan")]
@@ -1953,6 +1967,7 @@ pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
     source_hash: 0x247c935684935584,
 };
 
+#[cfg(test)]
 pub(crate) const COLOUR_GAIN_PROBE: KernelEntry = KernelEntry {
     name: "colour_gain_probe",
     #[cfg(feature = "vulkan")]
@@ -1995,6 +2010,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     source_hash: 0xfc7219adb24e3ab7,
 };
 
+#[cfg(test)]
 pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     name: "dct8_basis_probe",
     #[cfg(feature = "vulkan")]
@@ -2016,6 +2032,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     source_hash: 0xab5ed0a4d4975db4,
 };
 
+#[cfg(test)]
 pub(crate) const DCT8_PROBE: KernelEntry = KernelEntry {
     name: "dct8_probe",
     #[cfg(feature = "vulkan")]
@@ -2079,6 +2096,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     source_hash: 0x92eb741b653b40ae,
 };
 
+#[cfg(test)]
 pub(crate) const GAP_PROBE: KernelEntry = KernelEntry {
     name: "gap_probe",
     #[cfg(feature = "vulkan")]
@@ -2247,6 +2265,7 @@ pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     source_hash: 0x3a64f0384664d77e,
 };
 
+#[cfg(test)]
 pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     name: "helper_probe",
     #[cfg(feature = "vulkan")]
@@ -2352,6 +2371,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_REFIT: KernelEntry = KernelEntry {
     source_hash: 0xfbefd3004154562f,
 };
 
+#[cfg(test)]
 pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     name: "mc_block_match_coarse_serial_probe",
     #[cfg(feature = "vulkan")]
@@ -2436,6 +2456,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
     source_hash: 0x1feb7710a26a7646,
 };
 
+#[cfg(test)]
 pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     name: "mc_block_match_fine_serial_probe",
     #[cfg(feature = "vulkan")]
@@ -9576,6 +9597,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     source_hash: 0x22e8f144b8ffbb83,
 };
 
+#[cfg(test)]
 pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     name: "sized_probe_narrow",
     #[cfg(feature = "vulkan")]
@@ -9597,6 +9619,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     source_hash: 0xf39f57925bc73e06,
 };
 
+#[cfg(test)]
 pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     name: "sized_probe_tile",
     #[cfg(feature = "vulkan")]
@@ -9618,6 +9641,7 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     source_hash: 0x8c902af6b7fc8d07,
 };
 
+#[cfg(test)]
 pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
     name: "subgroup_probe_full",
     #[cfg(feature = "vulkan")]
@@ -9639,6 +9663,7 @@ pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
     source_hash: 0x6520c0f0bbe93ec9,
 };
 
+#[cfg(test)]
 pub(crate) const SUBGROUP_PROBE_PARTIAL: KernelEntry = KernelEntry {
     name: "subgroup_probe_partial",
     #[cfg(feature = "vulkan")]
@@ -9682,7 +9707,9 @@ pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
 };
 
 pub(crate) const ALL: &[&KernelEntry] = &[
+    #[cfg(test)]
     &COLLAB_CELL_MAP_PROBE,
+    #[cfg(test)]
     &COLLAB_DIVERGENT_SHUFFLE_PROBE,
     &COLLAB_FILTER_G16_C1,
     &COLLAB_FILTER_G16_C2,
@@ -9696,6 +9723,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_FILTER_LDS_G4_C2,
     &COLLAB_FILTER_LDS_G8_C1,
     &COLLAB_FILTER_LDS_G8_C2,
+    #[cfg(test)]
     &COLLAB_FMA_F16_PROBE,
     &COLLAB_FUSED_G16_C1_F16_R16,
     &COLLAB_FUSED_G16_C1_F16_R9,
@@ -9738,13 +9766,20 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_FUSED_TILED_G8_C2_F16_R9,
     &COLLAB_FUSED_TILED_G8_C2_F32_R16,
     &COLLAB_FUSED_TILED_G8_C2_F32_R9,
+    #[cfg(test)]
     &COLLAB_GRAIN_DISTANCE_PROBE,
+    #[cfg(test)]
     &COLLAB_GRID_PROBE,
+    #[cfg(test)]
     &COLLAB_GROUP_PROBE,
+    #[cfg(test)]
     &COLLAB_INSERT_PROBE,
     &COLLAB_NORMALISE,
+    #[cfg(test)]
     &COLLAB_POOLED_PROBE,
+    #[cfg(test)]
     &COLLAB_REDUCE_PROBE,
+    #[cfg(test)]
     &COLLAB_SCATTER_PROBE,
     &COLLAB_SEARCH_BOX_C1_F16,
     &COLLAB_SEARCH_BOX_C1_F32,
@@ -9768,17 +9803,25 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_SEARCH_TILED_C2_F16_R9,
     &COLLAB_SEARCH_TILED_C2_F32_R16,
     &COLLAB_SEARCH_TILED_C2_F32_R9,
+    #[cfg(test)]
     &COLLAB_TRANSFORM_PROBE,
+    #[cfg(test)]
     &COLLAB_TRANSPOSE_PROBE,
+    #[cfg(test)]
     &COLLAB_VOTE_PROBE_32,
+    #[cfg(test)]
     &COLLAB_VOTE_PROBE_64,
     &COLLAB_ZERO_ACCUM,
+    #[cfg(test)]
     &COLOUR_GAIN_PROBE,
     &COPY_WORDS,
+    #[cfg(test)]
     &DCT8_BASIS_PROBE,
+    #[cfg(test)]
     &DCT8_PROBE,
     &EGRESS_F32,
     &EGRESS_WORDS,
+    #[cfg(test)]
     &GAP_PROBE,
     &GRAIN_AUTOCOV,
     &GRAIN_MEASURE,
@@ -9787,15 +9830,18 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &GRAIN_PROJECT,
     &GRAIN_REDUCE_PARTIALS,
     &GRAIN_SAVE_VECTORS,
+    #[cfg(test)]
     &HELPER_PROBE,
     &INGEST_F32,
     &INGEST_WORDS,
     &MC_BLOCK_MATCH_COARSE_DEEP,
     &MC_BLOCK_MATCH_COARSE_REFIT,
+    #[cfg(test)]
     &MC_BLOCK_MATCH_COARSE_SERIAL_PROBE,
     &MC_BLOCK_MATCH_FINE_REFINE,
     &MC_BLOCK_MATCH_FINE_SAD,
     &MC_BLOCK_MATCH_FINE_SAD_MODEL,
+    #[cfg(test)]
     &MC_BLOCK_MATCH_FINE_SERIAL_PROBE,
     &MC_BLOCK_MEANS,
     &MC_BOX_ROWS,
@@ -10136,9 +10182,13 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &SCENE_CELL_COLOUR,
     &SCENE_CELL_READINGS,
     &SCENE_MAP_PREDICT,
+    #[cfg(test)]
     &SIZED_PROBE_NARROW,
+    #[cfg(test)]
     &SIZED_PROBE_TILE,
+    #[cfg(test)]
     &SUBGROUP_PROBE_FULL,
+    #[cfg(test)]
     &SUBGROUP_PROBE_PARTIAL,
     &ZERO_WORDS,
 ];

@@ -905,7 +905,7 @@ impl GpuClient {
     }
 
     /// Pipelines this client has built, one per kernel and set of spec values.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by pipeline cache tests"))]
+    #[cfg(test)]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         match &*self.backend {
             #[cfg(feature = "vulkan")]
@@ -1003,7 +1003,7 @@ impl GpuBuffer {
     }
 
     /// Whether another clone of this buffer is alive.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by arena tests"))]
+    #[cfg(test)]
     pub(crate) fn is_shared(&self) -> bool {
         Arc::strong_count(&self.memory) > 1
     }

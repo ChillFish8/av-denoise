@@ -9,24 +9,23 @@ pub use self::accumulate::AccumulateSite;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab::{CollabInputs, CollabOutputs, CollabSite};
 pub use self::collab::{CollabShape, CollabValues};
-pub use self::collab_split::{
-    COLLAB_FILTER,
-    COLLAB_SEARCH,
-    FilterCandidate,
-    SEARCH_VARIANT_COUNT,
-    SEARCH_VARIANTS,
-    SearchVariant,
-};
+pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, SearchVariant};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::collab_split::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
+#[cfg(any(test, feature = "bench-api"))]
+pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
+pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::window::{ConfidenceBinding, WindowPass, WindowSite};
-pub use self::window::{SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
-pub use crate::collab::constants::{Centre, CollabVariant, Walk, tile_height, tile_width};
+#[cfg(any(test, feature = "bench-api"))]
+pub use self::window::{SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR};
+pub use crate::collab::constants::CollabVariant;
+#[cfg(any(test, feature = "bench-api"))]
+pub use crate::collab::constants::{Centre, Walk, tile_height, tile_width};
 use crate::tune::site::SiteCandidate;
 
 /// The fused windowed NLM kernels, one launch per temporal offset.

@@ -4,6 +4,7 @@
 
 #[cfg(feature = "avds")]
 pub mod avds;
+#[cfg(any(test, feature = "bench-api"))]
 #[doc(hidden)]
 pub mod bench_api;
 mod collab;

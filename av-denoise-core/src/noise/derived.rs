@@ -75,7 +75,7 @@ impl Default for DerivedValues {
 }
 
 impl DerivedValues {
-    pub fn to_words(&self) -> [f32; DERIVED_WORDS as usize] {
+    pub fn to_words(self) -> [f32; DERIVED_WORDS as usize] {
         let mut words = [0.0f32; DERIVED_WORDS as usize];
         let sigma_start = DERIVED_SIGMA as usize;
 
@@ -95,6 +95,7 @@ impl DerivedValues {
         words
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn from_words(words: &[f32]) -> Self {
         let word_count = words.len();
         assert_eq!(word_count, DERIVED_WORDS as usize, "the derived buffer's words");

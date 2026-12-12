@@ -3,7 +3,9 @@ mod collab_pass;
 use super::grain::export::{GrainExport, LastFields};
 use super::grain::snapshot::PassSources;
 use super::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
-use super::params::{MotionSnapshot, Nl4dParams};
+#[cfg(any(test, feature = "bench-api"))]
+use super::params::MotionSnapshot;
+use super::params::Nl4dParams;
 use crate::collab::PATCH_SIZE;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
@@ -188,6 +190,7 @@ impl DeviceTimed for Nl4dDenoiser {
 
 impl Nl4dDenoiser {
     /// Builds the denoiser using baseline kernels.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn new(client: &GpuClient, params: Nl4dParams, width: u32, height: u32) -> Result<Self, Error> {
         let kernels = KernelSelector::baseline(client);
         Self::with_kernels(client, params, width, height, kernels, false)
@@ -441,10 +444,12 @@ impl Nl4dDenoiser {
         self.front.placeholder()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn client(&self) -> &GpuClient {
         self.front.client()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
         (self.width, self.height, self.channels)
     }
@@ -604,6 +609,7 @@ impl Nl4dDenoiser {
     }
 
     /// Reads the motion field and confidence the last pass gave the collaborative kernel.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn motion_snapshot(&self) -> Result<Option<MotionSnapshot>, GpuError> {
         let Some(fields) = self.last_fields.as_ref() else {
             return Ok(None);
@@ -674,6 +680,7 @@ impl Nl4dDenoiser {
     }
 
     /// The front's scene reading, or `None` unless the front reads luma sigma from the scene.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.front.scene_mut()
     }

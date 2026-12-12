@@ -304,6 +304,7 @@ impl NlmDenoiser {
         self.scene.as_ref()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.scene.as_mut()
     }

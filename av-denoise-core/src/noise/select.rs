@@ -190,6 +190,7 @@ pub(crate) fn assert_batch_shape(len: u32, tag_count: u32, query_count: u32) {
 }
 
 /// The pass whose rows pass `pass` reads, which is pass 2 for pass 0, since it reads none.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn read_pass(pass: u32) -> u32 {
     if pass == 0 { 2 } else { pass - 1 }
 }
@@ -255,6 +256,7 @@ pub fn tag_table(queries: &[SelectQuery], min_counts: &[u32]) -> Vec<u32> {
 }
 
 /// The order key of `value`, which sorts as the float does.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn order_key_host(value: f32) -> u32 {
     let bits = value.to_bits();
 
@@ -393,17 +395,22 @@ impl SelectBatch {
         &self.state
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn query_table(&self) -> &GpuBuffer {
         &self.query_table
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn tag_table(&self) -> &GpuBuffer {
         &self.tag_table
     }
 
-    #[expect(
-        clippy::len_without_is_empty,
-        reason = "a batch always holds at least one element"
+    #[cfg_attr(
+        any(test, feature = "bench-api"),
+        expect(
+            clippy::len_without_is_empty,
+            reason = "a batch always holds at least one element"
+        )
     )]
     pub fn len(&self) -> u32 {
         self.len

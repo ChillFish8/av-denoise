@@ -76,6 +76,7 @@ impl WindowBucket {
     }
 
     /// The entry name suffix, such as `p4r6`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn suffix(self) -> &'static str {
         match self {
             WindowBucket::P4R6 => "p4r6",
@@ -152,6 +153,7 @@ impl BilateralBucket {
     }
 
     /// The entry name suffix, such as `r6`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn suffix(self) -> &'static str {
         match self {
             BilateralBucket::R2 => "r2",
@@ -207,6 +209,7 @@ impl SeparableBucket {
     }
 
     /// The entry name suffix, such as `p12`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn suffix(self) -> &'static str {
         match self {
             SeparableBucket::P12 => "p12",

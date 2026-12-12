@@ -199,6 +199,10 @@ fn warn_unreadable_window() {
 
 /// What one fit gave, kept when tracing.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg_attr(
+    not(any(test, feature = "bench-api")),
+    expect(dead_code, reason = "read only by tests and benches")
+)]
 pub(crate) struct FitTrace {
     pub centre: u64,
     /// The frame sigma, normalised so 1 is 255 codes.
@@ -381,11 +385,13 @@ impl SceneReading {
     }
 
     /// Keeps a [SceneTrace] of every fit and cut flag from now on.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn start_trace(&mut self) {
         self.trace = Some(SceneTrace::default());
     }
 
     /// What was traced since [Self::start_trace], emptying the trace.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn take_trace(&mut self) -> SceneTrace {
         let _ = self.drain_all_reads();
         let trace = self.trace.as_mut().map(std::mem::take);
@@ -649,6 +655,7 @@ impl SceneReading {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     fn drain_all_reads(&mut self) -> Result<(), GpuError> {
         while let Some(pending) = self.pending_reads.pop_front() {
             self.finish_pending_read(pending)?;
