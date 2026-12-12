@@ -4,6 +4,7 @@ use super::helpers::noisy_flat_field;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
     ACCUM_SCALE,
+    FilterTranspose,
     GROUP_SIZE_MASK,
     LOCAL_RAISE_HI,
     LOCAL_RAISE_LO,
@@ -68,6 +69,7 @@ struct PureFilterCase {
     channels: u32,
     pooled: bool,
     groups: u32,
+    transpose: FilterTranspose,
 }
 
 /// Outputs of a standalone rust-gpu filter + normalise run.
@@ -141,7 +143,8 @@ fn run_pure_filter(gpu: &GpuClient, case: &PureFilterCase) -> PureFilterOutput {
         pooled: case.pooled,
     };
 
-    gpu.run_collab_filter(&launch, case.groups).expect("filter");
+    gpu.run_collab_filter_with(&launch, case.groups, case.transpose)
+        .expect("filter");
 
     let accum: Vec<i32> = gpu.read(&gpu_accum).expect("read accum");
     let wsum: Vec<i32> = gpu.read(&gpu_wsum).expect("read wsum");
@@ -370,6 +373,7 @@ fn base_luma_case(frame: Vec<f32>, width: u32, height: u32, sigma: f32) -> PureF
         channels: 1,
         pooled: false,
         groups: 8,
+        transpose: FilterTranspose::Shuffle,
     }
 }
 
@@ -514,6 +518,7 @@ fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
             channels: 2,
             pooled: false,
             groups: 8,
+            transpose: FilterTranspose::Shuffle,
         };
         run_pure_filter(&gpu, &case)
     };
@@ -619,6 +624,7 @@ fn each_chroma_channel_thresholds_with_its_own_sigma_on_rust_gpu() {
             channels: 2,
             pooled: false,
             groups: 8,
+            transpose: FilterTranspose::Shuffle,
         };
         run_pure_filter(&gpu, &case)
     };
@@ -740,4 +746,86 @@ fn the_aggregation_window_reweights_the_blend_on_rust_gpu() {
         "expected the taper to move a real share of the plane, only {moved} of {} moved",
         uniform.plane.len(),
     );
+}
+
+#[test]
+fn shuffle_and_stride9_lds_filter_variants_match_bit_for_bit() {
+    let gpu = test_gpu_client();
+    let luma = noisy_flat_field(GRAIN_SIDE, GRAIN_SIDE, 0.5, 0.03);
+    let chroma = half_coloured_chroma();
+    let members = synthetic_local_members(GRAIN_SIDE, GRAIN_SIDE);
+
+    for pooled in [false, true] {
+        let mut luma_ref_case = base_luma_case(luma.clone(), GRAIN_SIDE, GRAIN_SIDE, 0.03);
+        luma_ref_case.pooled = pooled;
+        let luma_ref = run_pure_filter(&gpu, &luma_ref_case);
+
+        for groups in [4, 8, 16] {
+            for transpose in [FilterTranspose::Shuffle, FilterTranspose::Lds] {
+                let mut case = base_luma_case(luma.clone(), GRAIN_SIDE, GRAIN_SIDE, 0.03);
+                case.pooled = pooled;
+                case.groups = groups;
+                case.transpose = transpose;
+                let got = run_pure_filter(&gpu, &case);
+
+                assert_eq!(
+                    got.accum, luma_ref.accum,
+                    "luma pooled={pooled} groups={groups} transpose={transpose:?}: accum"
+                );
+                assert_eq!(
+                    got.wsum, luma_ref.wsum,
+                    "luma pooled={pooled} groups={groups} transpose={transpose:?}: wsum"
+                );
+                assert_eq!(
+                    got.group_weight, luma_ref.group_weight,
+                    "luma pooled={pooled} groups={groups} transpose={transpose:?}: group_weight"
+                );
+            }
+        }
+
+        let chroma_case = |groups: u32, transpose: FilterTranspose| PureFilterCase {
+            ring: chroma.clone(),
+            members: members.clone(),
+            neighbour_slots: vec![0; 4],
+            noise: derived_noise(CHANNEL_SIGMAS, UNIT_SPECTRUM, 0.0),
+            colour_gains: None,
+            colour_means: None,
+            noise_map: None,
+            kaiser_beta: 2.0,
+            centre_slot: 0,
+            lambda_ht: 2.7,
+            pool_ratio: nl4d_pool_ratio(ChannelMode::Chroma),
+            colour_scale: 0.0,
+            colour_on: false,
+            grid_frames: grid_frames(2),
+            width: GRAIN_SIDE,
+            height: GRAIN_SIDE,
+            channels: 2,
+            pooled,
+            groups,
+            transpose,
+        };
+        let chroma_ref_case = chroma_case(8, FilterTranspose::Shuffle);
+        let chroma_ref = run_pure_filter(&gpu, &chroma_ref_case);
+
+        for groups in [4, 8, 16] {
+            for transpose in [FilterTranspose::Shuffle, FilterTranspose::Lds] {
+                let case = chroma_case(groups, transpose);
+                let got = run_pure_filter(&gpu, &case);
+
+                assert_eq!(
+                    got.accum, chroma_ref.accum,
+                    "chroma pooled={pooled} groups={groups} transpose={transpose:?}: accum"
+                );
+                assert_eq!(
+                    got.wsum, chroma_ref.wsum,
+                    "chroma pooled={pooled} groups={groups} transpose={transpose:?}: wsum"
+                );
+                assert_eq!(
+                    got.group_weight, chroma_ref.group_weight,
+                    "chroma pooled={pooled} groups={groups} transpose={transpose:?}: group_weight"
+                );
+            }
+        }
+    }
 }

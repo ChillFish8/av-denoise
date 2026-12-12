@@ -72,11 +72,11 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             ],
             skip: &[],
         },
-        // groups8 0%, groups4 0..+10%, groups16 +6..+10%
+        // No timings, expected order
         SitePriority {
             site: COLLAB_FILTER,
-            basis: Basis::Measured,
-            order: &[FamilyId("groups8"), FamilyId("groups4"), FamilyId("groups16")],
+            basis: Basis::Expected,
+            order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
         // separable -52..-44%, direct 0%
@@ -137,11 +137,11 @@ const NVIDIA: PriorityTable = PriorityTable {
             ],
             skip: &[],
         },
-        // groups8 0%, groups16 +2%, groups4 +17% on luma
+        // No timings, expected order
         SitePriority {
             site: COLLAB_FILTER,
-            basis: Basis::Measured,
-            order: &[FamilyId("groups8"), FamilyId("groups16"), FamilyId("groups4")],
+            basis: Basis::Expected,
+            order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
         NVIDIA_WINDOW,
@@ -205,7 +205,7 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
         SitePriority {
             site: COLLAB_FILTER,
             basis: Basis::Expected,
-            order: &[FamilyId("groups16"), FamilyId("groups8"), FamilyId("groups4")],
+            order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
         // No timings, expected order
@@ -266,11 +266,11 @@ const APPLE: PriorityTable = PriorityTable {
             ],
             skip: &[],
         },
-        // groups8 0%, groups16 +0.5%, groups4 +4.0% on luma
+        // No timings, expected order
         SitePriority {
             site: COLLAB_FILTER,
-            basis: Basis::Measured,
-            order: &[FamilyId("groups8"), FamilyId("groups16"), FamilyId("groups4")],
+            basis: Basis::Expected,
+            order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
         // No timings, expected order
@@ -332,7 +332,7 @@ const INTEL: PriorityTable = PriorityTable {
         SitePriority {
             site: COLLAB_FILTER,
             basis: Basis::Expected,
-            order: &[FamilyId("groups4"), FamilyId("groups8"), FamilyId("groups16")],
+            order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
         // No timings, expected order

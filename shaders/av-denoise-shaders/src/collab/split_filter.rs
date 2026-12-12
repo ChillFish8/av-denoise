@@ -10,18 +10,11 @@ use super::filter::{
     filter_group,
     load_reference_column,
 };
-use super::{
-    GROUP_LANES,
-    GROUP_SIZE_MASK,
-    GROUP_USES_GRID,
-    MAX_K,
-    MEMBER_WORDS,
-    PATCH_SIZE,
-    STEP,
-    TRANSPOSE_REGION_FLOATS,
-};
-use crate::helpers::{read_unchecked, unroll};
+use super::plane_ops::group_base;
+use super::{GROUP_LANES, GROUP_SIZE_MASK, GROUP_USES_GRID, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
+use crate::helpers::{plane_shuffle_u32, read_unchecked, unroll};
 use crate::noise::colour_fit::ColourTableDivisors;
+use crate::shared::transpose::TRANSPOSE_STRIDE9_PINGPONG;
 use crate::sized::sized_entries;
 
 /// Push constants for the split collab filter entries.
@@ -42,20 +35,26 @@ pub struct FilterParams {
     pub colour_on: u32,
 }
 
-/// The transpose region floats for `GROUPS` 8-lane groups.
-const fn transpose_floats(groups: u32) -> usize {
-    (groups * TRANSPOSE_REGION_FLOATS) as usize
+/// The stride-9 ping-pong transpose floats for `groups` 8-lane groups.
+const fn transpose_lds_floats(groups: u32) -> usize {
+    (groups * TRANSPOSE_STRIDE9_PINGPONG) as usize
 }
 
-/// The split filter body shared by all six `collab_filter_g{4,8,16}_c{1,2}` entries.
+/// The split filter body shared by all shuffle and stride-9 LDS filter entries.
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
     reason = "every argument is a binding, a builtin, a push constant or a spec constant"
 )]
-fn collab_filter<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: usize>(
+fn collab_filter_body<
+    const GROUPS: u32,
+    const CHANNELS: u32,
+    const TRANSPOSE: usize,
+    const USE_LDS_TRANSPOSE: bool,
+>(
     workgroup_id: UVec3,
     local_id: UVec3,
+    subgroup_lane: u32,
     transpose_buf: &mut [f32; TRANSPOSE],
     params: &FilterParams,
     grid_frames: u32,
@@ -85,6 +84,7 @@ fn collab_filter<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: usize>
     let thread_id = local_id.x;
     let group = thread_id / GROUP_LANES;
     let sub = thread_id % GROUP_LANES;
+    let base = group_base(subgroup_lane);
 
     let max_x = width - PATCH_SIZE;
     let max_y = height - PATCH_SIZE;
@@ -101,12 +101,18 @@ fn collab_filter<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: usize>
     let ref_idx = workgroup_id.y * refs_x + ref_x_clamped;
     let first_word = ref_idx * MEMBER_WORDS;
 
+    let own_member = read_unchecked(members, first_word + sub);
     let mut member_pos = [0_u32; 8];
     unroll!(M in 0..8 => {
-        member_pos[M as usize] = read_unchecked(members, first_word + M);
+        member_pos[M as usize] = plane_shuffle_u32(own_member, base + M);
     });
 
-    let group_word = read_unchecked(members, first_word + MAX_K);
+    let own_group_word = if sub == 0 {
+        read_unchecked(members, first_word + MAX_K)
+    } else {
+        0_u32
+    };
+    let group_word = plane_shuffle_u32(own_group_word, base);
     let stored_k_use = group_word & GROUP_SIZE_MASK;
     let k_use = stored_k_use.min(MAX_K);
     let use_grid = (group_word & GROUP_USES_GRID) != 0;
@@ -158,12 +164,153 @@ fn collab_filter<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: usize>
         colour_divisors,
     };
 
-    filter_group::<CHANNELS, TRANSPOSE>(&mut buffers, transpose_buf, &member_pos, info, config);
+    filter_group::<CHANNELS, TRANSPOSE, USE_LDS_TRANSPOSE>(
+        &mut buffers,
+        transpose_buf,
+        &member_pos,
+        &current,
+        info,
+        config,
+    );
 }
 
-const TRANSPOSE_4: usize = transpose_floats(4);
-const TRANSPOSE_8: usize = transpose_floats(8);
-const TRANSPOSE_16: usize = transpose_floats(16);
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, a builtin, a push constant or a spec constant"
+)]
+fn collab_filter<const GROUPS: u32, const CHANNELS: u32>(
+    workgroup_id: UVec3,
+    local_id: UVec3,
+    subgroup_lane: u32,
+    params: &FilterParams,
+    grid_frames: u32,
+    width: u32,
+    height: u32,
+    refs_x: u32,
+    pooled: u32,
+    tau_bits: u32,
+    span_1_bits: u32,
+    span_2_bits: u32,
+    span_3_bits: u32,
+    span_4_bits: u32,
+    span_5_bits: u32,
+    ring: &[f32],
+    members: &[u32],
+    neighbour_slots: &[u32],
+    noise: &[f32],
+    colour_gains: &[f32],
+    colour_means: &[f32],
+    noise_map: &[f32],
+    dct_profile: &[f32],
+    kaiser: &[f32],
+    accum: &mut [i32],
+    wsum: &mut [i32],
+    group_weight: &mut [f32],
+) {
+    let mut unused_transpose = [0.0_f32; 1];
+    collab_filter_body::<GROUPS, CHANNELS, 1, false>(
+        workgroup_id,
+        local_id,
+        subgroup_lane,
+        &mut unused_transpose,
+        params,
+        grid_frames,
+        width,
+        height,
+        refs_x,
+        pooled,
+        tau_bits,
+        span_1_bits,
+        span_2_bits,
+        span_3_bits,
+        span_4_bits,
+        span_5_bits,
+        ring,
+        members,
+        neighbour_slots,
+        noise,
+        colour_gains,
+        colour_means,
+        noise_map,
+        dct_profile,
+        kaiser,
+        accum,
+        wsum,
+        group_weight,
+    );
+}
+
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, a builtin, a push constant or a spec constant"
+)]
+fn collab_filter_lds<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: usize>(
+    workgroup_id: UVec3,
+    local_id: UVec3,
+    subgroup_lane: u32,
+    transpose_buf: &mut [f32; TRANSPOSE],
+    params: &FilterParams,
+    grid_frames: u32,
+    width: u32,
+    height: u32,
+    refs_x: u32,
+    pooled: u32,
+    tau_bits: u32,
+    span_1_bits: u32,
+    span_2_bits: u32,
+    span_3_bits: u32,
+    span_4_bits: u32,
+    span_5_bits: u32,
+    ring: &[f32],
+    members: &[u32],
+    neighbour_slots: &[u32],
+    noise: &[f32],
+    colour_gains: &[f32],
+    colour_means: &[f32],
+    noise_map: &[f32],
+    dct_profile: &[f32],
+    kaiser: &[f32],
+    accum: &mut [i32],
+    wsum: &mut [i32],
+    group_weight: &mut [f32],
+) {
+    collab_filter_body::<GROUPS, CHANNELS, TRANSPOSE, true>(
+        workgroup_id,
+        local_id,
+        subgroup_lane,
+        transpose_buf,
+        params,
+        grid_frames,
+        width,
+        height,
+        refs_x,
+        pooled,
+        tau_bits,
+        span_1_bits,
+        span_2_bits,
+        span_3_bits,
+        span_4_bits,
+        span_5_bits,
+        ring,
+        members,
+        neighbour_slots,
+        noise,
+        colour_gains,
+        colour_means,
+        noise_map,
+        dct_profile,
+        kaiser,
+        accum,
+        wsum,
+        group_weight,
+    );
+}
+
+const TRANSPOSE_LDS_4: usize = transpose_lds_floats(4);
+const TRANSPOSE_LDS_8: usize = transpose_lds_floats(8);
+const TRANSPOSE_LDS_16: usize = transpose_lds_floats(16);
 
 sized_entries!(
     #[expect(
@@ -173,7 +320,7 @@ sized_entries!(
     collab_filter(
         #[spirv(workgroup_id)] workgroup_id: UVec3,
         #[spirv(local_invocation_id)] local_id: UVec3,
-        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_4],
+        #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
         #[spirv(push_constant)] params: &FilterParams,
         #[spirv(spec_constant(id = 0))] grid_frames: u32,
         #[spirv(spec_constant(id = 1))] width: u32,
@@ -200,8 +347,12 @@ sized_entries!(
         #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] group_weight: &mut [f32],
     ),
     [
-        (g4_c1, 32, 4, 1, TRANSPOSE_4),
-        (g4_c2, 32, 4, 2, TRANSPOSE_4),
+        (g4_c1, 32, 4, 1),
+        (g4_c2, 32, 4, 2),
+        (g8_c1, 64, 8, 1),
+        (g8_c2, 64, 8, 2),
+        (g16_c1, 128, 16, 1),
+        (g16_c2, 128, 16, 2),
     ],
 );
 
@@ -210,10 +361,11 @@ sized_entries!(
         clippy::too_many_arguments,
         reason = "every argument is a binding, a builtin, a push constant or a spec constant"
     )]
-    collab_filter(
+    collab_filter_lds(
         #[spirv(workgroup_id)] workgroup_id: UVec3,
         #[spirv(local_invocation_id)] local_id: UVec3,
-        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_8],
+        #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
+        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_LDS_4],
         #[spirv(push_constant)] params: &FilterParams,
         #[spirv(spec_constant(id = 0))] grid_frames: u32,
         #[spirv(spec_constant(id = 1))] width: u32,
@@ -240,8 +392,8 @@ sized_entries!(
         #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] group_weight: &mut [f32],
     ),
     [
-        (g8_c1, 64, 8, 1, TRANSPOSE_8),
-        (g8_c2, 64, 8, 2, TRANSPOSE_8),
+        (g4_c1, 32, 4, 1, TRANSPOSE_LDS_4),
+        (g4_c2, 32, 4, 2, TRANSPOSE_LDS_4),
     ],
 );
 
@@ -250,10 +402,11 @@ sized_entries!(
         clippy::too_many_arguments,
         reason = "every argument is a binding, a builtin, a push constant or a spec constant"
     )]
-    collab_filter(
+    collab_filter_lds(
         #[spirv(workgroup_id)] workgroup_id: UVec3,
         #[spirv(local_invocation_id)] local_id: UVec3,
-        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_16],
+        #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
+        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_LDS_8],
         #[spirv(push_constant)] params: &FilterParams,
         #[spirv(spec_constant(id = 0))] grid_frames: u32,
         #[spirv(spec_constant(id = 1))] width: u32,
@@ -280,7 +433,48 @@ sized_entries!(
         #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] group_weight: &mut [f32],
     ),
     [
-        (g16_c1, 128, 16, 1, TRANSPOSE_16),
-        (g16_c2, 128, 16, 2, TRANSPOSE_16),
+        (g8_c1, 64, 8, 1, TRANSPOSE_LDS_8),
+        (g8_c2, 64, 8, 2, TRANSPOSE_LDS_8),
+    ],
+);
+
+sized_entries!(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is a binding, a builtin, a push constant or a spec constant"
+    )]
+    collab_filter_lds(
+        #[spirv(workgroup_id)] workgroup_id: UVec3,
+        #[spirv(local_invocation_id)] local_id: UVec3,
+        #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
+        #[spirv(workgroup)] transpose_buf: &mut [f32; TRANSPOSE_LDS_16],
+        #[spirv(push_constant)] params: &FilterParams,
+        #[spirv(spec_constant(id = 0))] grid_frames: u32,
+        #[spirv(spec_constant(id = 1))] width: u32,
+        #[spirv(spec_constant(id = 2))] height: u32,
+        #[spirv(spec_constant(id = 3))] refs_x: u32,
+        #[spirv(spec_constant(id = 4))] pooled: u32,
+        #[spirv(spec_constant(id = 5))] tau_bits: u32,
+        #[spirv(spec_constant(id = 6))] span_1_bits: u32,
+        #[spirv(spec_constant(id = 7))] span_2_bits: u32,
+        #[spirv(spec_constant(id = 8))] span_3_bits: u32,
+        #[spirv(spec_constant(id = 9))] span_4_bits: u32,
+        #[spirv(spec_constant(id = 10))] span_5_bits: u32,
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] members: &[u32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] noise: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] colour_gains: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] colour_means: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] noise_map: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] dct_profile: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] kaiser: &[f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] accum: &mut [i32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] wsum: &mut [i32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] group_weight: &mut [f32],
+    ),
+    [
+        (g16_c1, 128, 16, 1, TRANSPOSE_LDS_16),
+        (g16_c2, 128, 16, 2, TRANSPOSE_LDS_16),
     ],
 );

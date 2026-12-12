@@ -88,14 +88,48 @@ pub(crate) fn scatter_patch(
     channel: u32,
     layout: AccumLayout,
 ) {
+    let tap_row = read_unchecked(kaiser, row);
+    let tap_col = read_unchecked(kaiser, col);
+    let window = tap_row * tap_col;
+    scatter_patch_windowed(
+        accum,
+        wsum,
+        window,
+        value,
+        weight,
+        target,
+        row,
+        col,
+        write_weight,
+        channel,
+        layout,
+    );
+}
+
+/// Adds this thread's pixel of one filtered patch to the accumulators with a precomputed `window`.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, a value or a layout the kernel already holds"
+)]
+pub(crate) fn scatter_patch_windowed(
+    accum: &mut [i32],
+    wsum: &mut [i32],
+    window: f32,
+    value: f32,
+    weight: f32,
+    target: ScatterTarget,
+    row: u32,
+    col: u32,
+    write_weight: bool,
+    channel: u32,
+    layout: AccumLayout,
+) {
     let line = target.patch_y + row;
     let local_pixel = line * layout.width + target.patch_x + col;
     let region = target.frame_slot * layout.frame_pixels;
     let pixel = region + local_pixel;
 
-    let tap_row = read_unchecked(kaiser, row);
-    let tap_col = read_unchecked(kaiser, col);
-    let window = tap_row * tap_col;
     let windowed_weight = weight * window;
     let weighted = value * windowed_weight;
     let accum_fixed = to_fixed(weighted, layout.accum_scale);

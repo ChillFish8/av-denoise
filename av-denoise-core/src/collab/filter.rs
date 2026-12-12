@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::PATCH_SIZE;
-use super::constants::MEMBER_WORDS;
+use super::constants::{FilterTranspose, MEMBER_WORDS};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use crate::gpu::shader_index::{
     COLLAB_FILTER_G4_C1,
@@ -10,6 +10,12 @@ use crate::gpu::shader_index::{
     COLLAB_FILTER_G8_C2,
     COLLAB_FILTER_G16_C1,
     COLLAB_FILTER_G16_C2,
+    COLLAB_FILTER_LDS_G4_C1,
+    COLLAB_FILTER_LDS_G4_C2,
+    COLLAB_FILTER_LDS_G8_C1,
+    COLLAB_FILTER_LDS_G8_C2,
+    COLLAB_FILTER_LDS_G16_C1,
+    COLLAB_FILTER_LDS_G16_C2,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::colour_fit::colour_table_spec;
@@ -77,16 +83,26 @@ pub struct CollabFilterLaunch<'a> {
     pub pooled: bool,
 }
 
-pub(crate) fn filter_kernel(groups: u32, channels: u32) -> Result<&'static KernelEntry, GpuError> {
-    match (groups, channels) {
-        (4, 1) => Ok(&COLLAB_FILTER_G4_C1),
-        (4, 2) => Ok(&COLLAB_FILTER_G4_C2),
-        (8, 1) => Ok(&COLLAB_FILTER_G8_C1),
-        (8, 2) => Ok(&COLLAB_FILTER_G8_C2),
-        (16, 1) => Ok(&COLLAB_FILTER_G16_C1),
-        (16, 2) => Ok(&COLLAB_FILTER_G16_C2),
+pub(crate) fn filter_kernel(
+    groups: u32,
+    channels: u32,
+    transpose: FilterTranspose,
+) -> Result<&'static KernelEntry, GpuError> {
+    match (transpose, groups, channels) {
+        (FilterTranspose::Shuffle, 4, 1) => Ok(&COLLAB_FILTER_G4_C1),
+        (FilterTranspose::Shuffle, 4, 2) => Ok(&COLLAB_FILTER_G4_C2),
+        (FilterTranspose::Shuffle, 8, 1) => Ok(&COLLAB_FILTER_G8_C1),
+        (FilterTranspose::Shuffle, 8, 2) => Ok(&COLLAB_FILTER_G8_C2),
+        (FilterTranspose::Shuffle, 16, 1) => Ok(&COLLAB_FILTER_G16_C1),
+        (FilterTranspose::Shuffle, 16, 2) => Ok(&COLLAB_FILTER_G16_C2),
+        (FilterTranspose::Lds, 4, 1) => Ok(&COLLAB_FILTER_LDS_G4_C1),
+        (FilterTranspose::Lds, 4, 2) => Ok(&COLLAB_FILTER_LDS_G4_C2),
+        (FilterTranspose::Lds, 8, 1) => Ok(&COLLAB_FILTER_LDS_G8_C1),
+        (FilterTranspose::Lds, 8, 2) => Ok(&COLLAB_FILTER_LDS_G8_C2),
+        (FilterTranspose::Lds, 16, 1) => Ok(&COLLAB_FILTER_LDS_G16_C1),
+        (FilterTranspose::Lds, 16, 2) => Ok(&COLLAB_FILTER_LDS_G16_C2),
         _ => {
-            let variant = format!("groups={groups} channels={channels}");
+            let variant = format!("transpose={transpose:?} groups={groups} channels={channels}");
             Err(GpuError::MissingVariant {
                 name: "collab_filter",
                 variant,
@@ -140,9 +156,20 @@ pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::Coll
 
 impl GpuClient {
     /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
-    /// workgroup.
+    /// workgroup using subgroup-shuffle transposes.
     pub fn run_collab_filter(&self, launch: &CollabFilterLaunch, groups: u32) -> Result<(), GpuError> {
-        let kernel = filter_kernel(groups, launch.channels)?;
+        self.run_collab_filter_with(launch, groups, FilterTranspose::Shuffle)
+    }
+
+    /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
+    /// workgroup and the chosen `transpose` implementation.
+    pub fn run_collab_filter_with(
+        &self,
+        launch: &CollabFilterLaunch,
+        groups: u32,
+        transpose: FilterTranspose,
+    ) -> Result<(), GpuError> {
+        let kernel = filter_kernel(groups, launch.channels, transpose)?;
         check_channels(kernel, launch.channels)?;
 
         let valid_grid = (launch.grid_frames == 2) | (launch.grid_frames == 4);

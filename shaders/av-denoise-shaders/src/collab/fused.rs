@@ -18,7 +18,6 @@ use super::{
     MAX_K,
     PATCH_SIZE,
     STEP,
-    TRANSPOSE_REGION_FLOATS,
     channel_scale,
     grain_rows_words,
     tile_words,
@@ -47,11 +46,6 @@ pub struct FusedPush {
     pub pool_ratio: f32,
 }
 
-/// The transpose region floats for `groups` 8-lane groups.
-const fn transpose_floats(groups: u32) -> usize {
-    (groups * TRANSPOSE_REGION_FLOATS) as usize
-}
-
 /// Shared body for every `collab_fused` entry point.
 #[inline(always)]
 #[expect(
@@ -62,7 +56,6 @@ fn collab_fused_body<
     S: Search,
     const GROUPS: u32,
     const CHANNELS: u32,
-    const TRANSPOSE: usize,
     const TILE: usize,
     const GRAIN: usize,
     const TILED: bool,
@@ -85,7 +78,6 @@ fn collab_fused_body<
     accum: &mut [i32],
     wsum: &mut [i32],
     group_weight: &mut [f32],
-    transpose_buf: &mut [f32; TRANSPOSE],
     tile: &mut [S::Elem; TILE],
     grain_rows: &mut [f32; GRAIN],
     push: &FusedPush,
@@ -265,7 +257,15 @@ fn collab_fused_body<
         colour_divisors,
     };
 
-    filter_group::<CHANNELS, TRANSPOSE>(&mut buffers, transpose_buf, &member_pos, info, config);
+    let mut unused_transpose = [0.0_f32; 1];
+    filter_group::<CHANNELS, 1, false>(
+        &mut buffers,
+        &mut unused_transpose,
+        &member_pos,
+        &current,
+        info,
+        config,
+    );
 }
 
 #[inline(always)]
@@ -276,7 +276,6 @@ fn collab_fused_body<
 fn collab_fused<
     const GROUPS: u32,
     const CHANNELS: u32,
-    const TRANSPOSE: usize,
     const TILE: usize,
     const GRAIN: usize,
     const TILED: bool,
@@ -298,7 +297,6 @@ fn collab_fused<
     accum: &mut [i32],
     wsum: &mut [i32],
     group_weight: &mut [f32],
-    transpose_buf: &mut [f32; TRANSPOSE],
     tile: &mut [f32; TILE],
     grain_rows: &mut [f32; GRAIN],
     push: &FusedPush,
@@ -326,7 +324,7 @@ fn collab_fused<
     span_4_bits: u32,
     span_5_bits: u32,
 ) {
-    collab_fused_body::<F32Search, GROUPS, CHANNELS, TRANSPOSE, TILE, GRAIN, TILED>(
+    collab_fused_body::<F32Search, GROUPS, CHANNELS, TILE, GRAIN, TILED>(
         local_id,
         workgroup_id,
         subgroup_lane,
@@ -345,7 +343,6 @@ fn collab_fused<
         accum,
         wsum,
         group_weight,
-        transpose_buf,
         tile,
         grain_rows,
         push,
@@ -377,7 +374,7 @@ fn collab_fused<
 
 /// Emits one f32 `collab_fused` compute entry point via `sized_entries!`.
 macro_rules! f32_fused_entry {
-    ($suffix:ident, $threads:literal, $groups:literal, $channels:literal, $transpose:ident, $tile:ident, $grain:ident, $tiled:literal) => {
+    ($suffix:ident, $threads:literal, $groups:literal, $channels:literal, $tile:ident, $grain:ident, $tiled:literal) => {
         sized_entries!(
             #[cfg(feature = "collab-fused-f32")]
             #[expect(
@@ -402,7 +399,6 @@ macro_rules! f32_fused_entry {
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] accum: &mut [i32],
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] wsum: &mut [i32],
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 13)] group_weight: &mut [f32],
-                #[spirv(workgroup)] transpose_buf: &mut [f32; $transpose],
                 #[spirv(workgroup)] tile: &mut [f32; $tile],
                 #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
                 #[spirv(push_constant)] push: &FusedPush,
@@ -430,14 +426,14 @@ macro_rules! f32_fused_entry {
                 #[spirv(spec_constant(id = 21, default = 0))] span_4_bits: u32,
                 #[spirv(spec_constant(id = 22, default = 0))] span_5_bits: u32,
             ),
-            [($suffix, $threads, $groups, $channels, $transpose, $tile, $grain, $tiled)],
+            [($suffix, $threads, $groups, $channels, $tile, $grain, $tiled)],
         );
     };
 }
 
 /// Emits one f16 `collab_fused` compute entry point.
 macro_rules! f16_fused_entry {
-    ($name:ident, $search:ty, $elem:ty, $threads:literal, $groups:literal, $channels:literal, $transpose:ident, $tile:ident, $grain:ident, $tiled:literal) => {
+    ($name:ident, $search:ty, $elem:ty, $threads:literal, $groups:literal, $channels:literal, $tile:ident, $grain:ident, $tiled:literal) => {
         #[cfg(feature = "collab-fused-f16")]
         #[expect(
             clippy::too_many_arguments,
@@ -463,7 +459,6 @@ macro_rules! f16_fused_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] accum: &mut [i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 13)] wsum: &mut [i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 14)] group_weight: &mut [f32],
-            #[spirv(workgroup)] transpose_buf: &mut [f32; $transpose],
             #[spirv(workgroup)] tile: &mut [$elem; $tile],
             #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
             #[spirv(push_constant)] push: &FusedPush,
@@ -491,7 +486,7 @@ macro_rules! f16_fused_entry {
             #[spirv(spec_constant(id = 21, default = 0))] span_4_bits: u32,
             #[spirv(spec_constant(id = 22, default = 0))] span_5_bits: u32,
         ) {
-            collab_fused_body::<$search, $groups, $channels, $transpose, $tile, $grain, $tiled>(
+            collab_fused_body::<$search, $groups, $channels, $tile, $grain, $tiled>(
                 local_id,
                 workgroup_id,
                 subgroup_lane,
@@ -510,7 +505,6 @@ macro_rules! f16_fused_entry {
                 accum,
                 wsum,
                 group_weight,
-                transpose_buf,
                 tile,
                 grain_rows,
                 push,
@@ -543,9 +537,6 @@ macro_rules! f16_fused_entry {
 }
 
 const ONE: usize = 1;
-const TRANSPOSE_4: usize = transpose_floats(4);
-const TRANSPOSE_8: usize = transpose_floats(8);
-const TRANSPOSE_16: usize = transpose_floats(16);
 
 const GRAIN_R9: usize = grain_rows_words(9) as usize;
 const GRAIN_R16: usize = grain_rows_words(16) as usize;
@@ -565,129 +556,30 @@ const TILE_G16_C1_R16: usize = tile_words(16, 16, 1) as usize;
 const TILE_G16_C2_R9: usize = tile_words(16, 9, 2) as usize;
 
 // Non-tiled luma f32 (6)
-f32_fused_entry!(g4_c1_f32_r9, 32, 4, 1, TRANSPOSE_4, ONE, GRAIN_R9, false);
-f32_fused_entry!(g4_c1_f32_r16, 32, 4, 1, TRANSPOSE_4, ONE, GRAIN_R16, false);
-f32_fused_entry!(g8_c1_f32_r9, 64, 8, 1, TRANSPOSE_8, ONE, GRAIN_R9, false);
-f32_fused_entry!(g8_c1_f32_r16, 64, 8, 1, TRANSPOSE_8, ONE, GRAIN_R16, false);
-f32_fused_entry!(g16_c1_f32_r9, 128, 16, 1, TRANSPOSE_16, ONE, GRAIN_R9, false);
-f32_fused_entry!(g16_c1_f32_r16, 128, 16, 1, TRANSPOSE_16, ONE, GRAIN_R16, false);
+f32_fused_entry!(g4_c1_f32_r9, 32, 4, 1, ONE, GRAIN_R9, false);
+f32_fused_entry!(g4_c1_f32_r16, 32, 4, 1, ONE, GRAIN_R16, false);
+f32_fused_entry!(g8_c1_f32_r9, 64, 8, 1, ONE, GRAIN_R9, false);
+f32_fused_entry!(g8_c1_f32_r16, 64, 8, 1, ONE, GRAIN_R16, false);
+f32_fused_entry!(g16_c1_f32_r9, 128, 16, 1, ONE, GRAIN_R9, false);
+f32_fused_entry!(g16_c1_f32_r16, 128, 16, 1, ONE, GRAIN_R16, false);
 
 // Non-tiled chroma f32 (3)
-f32_fused_entry!(g4_c2_f32, 32, 4, 2, TRANSPOSE_4, ONE, ONE, false);
-f32_fused_entry!(g8_c2_f32, 64, 8, 2, TRANSPOSE_8, ONE, ONE, false);
-f32_fused_entry!(g16_c2_f32, 128, 16, 2, TRANSPOSE_16, ONE, ONE, false);
+f32_fused_entry!(g4_c2_f32, 32, 4, 2, ONE, ONE, false);
+f32_fused_entry!(g8_c2_f32, 64, 8, 2, ONE, ONE, false);
+f32_fused_entry!(g16_c2_f32, 128, 16, 2, ONE, ONE, false);
 
 // Tiled f32 (11; g16_c2_f32_r16 is omitted because it exceeds 32 KB LDS)
-f32_fused_entry!(
-    tiled_g4_c1_f32_r9,
-    32,
-    4,
-    1,
-    TRANSPOSE_4,
-    TILE_G4_C1_R9,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g4_c1_f32_r16,
-    32,
-    4,
-    1,
-    TRANSPOSE_4,
-    TILE_G4_C1_R16,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g4_c2_f32_r9,
-    32,
-    4,
-    2,
-    TRANSPOSE_4,
-    TILE_G4_C2_R9,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g4_c2_f32_r16,
-    32,
-    4,
-    2,
-    TRANSPOSE_4,
-    TILE_G4_C2_R16,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g8_c1_f32_r9,
-    64,
-    8,
-    1,
-    TRANSPOSE_8,
-    TILE_G8_C1_R9,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g8_c1_f32_r16,
-    64,
-    8,
-    1,
-    TRANSPOSE_8,
-    TILE_G8_C1_R16,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g8_c2_f32_r9,
-    64,
-    8,
-    2,
-    TRANSPOSE_8,
-    TILE_G8_C2_R9,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g8_c2_f32_r16,
-    64,
-    8,
-    2,
-    TRANSPOSE_8,
-    TILE_G8_C2_R16,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g16_c1_f32_r9,
-    128,
-    16,
-    1,
-    TRANSPOSE_16,
-    TILE_G16_C1_R9,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g16_c1_f32_r16,
-    128,
-    16,
-    1,
-    TRANSPOSE_16,
-    TILE_G16_C1_R16,
-    ONE,
-    true
-);
-f32_fused_entry!(
-    tiled_g16_c2_f32_r9,
-    128,
-    16,
-    2,
-    TRANSPOSE_16,
-    TILE_G16_C2_R9,
-    ONE,
-    true
-);
+f32_fused_entry!(tiled_g4_c1_f32_r9, 32, 4, 1, TILE_G4_C1_R9, ONE, true);
+f32_fused_entry!(tiled_g4_c1_f32_r16, 32, 4, 1, TILE_G4_C1_R16, ONE, true);
+f32_fused_entry!(tiled_g4_c2_f32_r9, 32, 4, 2, TILE_G4_C2_R9, ONE, true);
+f32_fused_entry!(tiled_g4_c2_f32_r16, 32, 4, 2, TILE_G4_C2_R16, ONE, true);
+f32_fused_entry!(tiled_g8_c1_f32_r9, 64, 8, 1, TILE_G8_C1_R9, ONE, true);
+f32_fused_entry!(tiled_g8_c1_f32_r16, 64, 8, 1, TILE_G8_C1_R16, ONE, true);
+f32_fused_entry!(tiled_g8_c2_f32_r9, 64, 8, 2, TILE_G8_C2_R9, ONE, true);
+f32_fused_entry!(tiled_g8_c2_f32_r16, 64, 8, 2, TILE_G8_C2_R16, ONE, true);
+f32_fused_entry!(tiled_g16_c1_f32_r9, 128, 16, 1, TILE_G16_C1_R9, ONE, true);
+f32_fused_entry!(tiled_g16_c1_f32_r16, 128, 16, 1, TILE_G16_C1_R16, ONE, true);
+f32_fused_entry!(tiled_g16_c2_f32_r9, 128, 16, 2, TILE_G16_C2_R9, ONE, true);
 
 // Non-tiled luma f16 (6)
 f16_fused_entry!(
@@ -697,7 +589,6 @@ f16_fused_entry!(
     32,
     4,
     1,
-    TRANSPOSE_4,
     ONE,
     GRAIN_R9,
     false
@@ -709,7 +600,6 @@ f16_fused_entry!(
     32,
     4,
     1,
-    TRANSPOSE_4,
     ONE,
     GRAIN_R16,
     false
@@ -721,7 +611,6 @@ f16_fused_entry!(
     64,
     8,
     1,
-    TRANSPOSE_8,
     ONE,
     GRAIN_R9,
     false
@@ -733,7 +622,6 @@ f16_fused_entry!(
     64,
     8,
     1,
-    TRANSPOSE_8,
     ONE,
     GRAIN_R16,
     false
@@ -745,7 +633,6 @@ f16_fused_entry!(
     128,
     16,
     1,
-    TRANSPOSE_16,
     ONE,
     GRAIN_R9,
     false
@@ -757,7 +644,6 @@ f16_fused_entry!(
     128,
     16,
     1,
-    TRANSPOSE_16,
     ONE,
     GRAIN_R16,
     false
@@ -771,7 +657,6 @@ f16_fused_entry!(
     32,
     4,
     2,
-    TRANSPOSE_4,
     ONE,
     ONE,
     false
@@ -783,7 +668,6 @@ f16_fused_entry!(
     64,
     8,
     2,
-    TRANSPOSE_8,
     ONE,
     ONE,
     false
@@ -795,7 +679,6 @@ f16_fused_entry!(
     128,
     16,
     2,
-    TRANSPOSE_16,
     ONE,
     ONE,
     false
@@ -809,7 +692,6 @@ f16_fused_entry!(
     32,
     4,
     1,
-    TRANSPOSE_4,
     TILE_G4_C1_R9,
     ONE,
     true
@@ -821,7 +703,6 @@ f16_fused_entry!(
     32,
     4,
     1,
-    TRANSPOSE_4,
     TILE_G4_C1_R16,
     ONE,
     true
@@ -833,7 +714,6 @@ f16_fused_entry!(
     32,
     4,
     2,
-    TRANSPOSE_4,
     TILE_G4_C1_R9,
     ONE,
     true
@@ -845,7 +725,6 @@ f16_fused_entry!(
     32,
     4,
     2,
-    TRANSPOSE_4,
     TILE_G4_C1_R16,
     ONE,
     true
@@ -857,7 +736,6 @@ f16_fused_entry!(
     64,
     8,
     1,
-    TRANSPOSE_8,
     TILE_G8_C1_R9,
     ONE,
     true
@@ -869,7 +747,6 @@ f16_fused_entry!(
     64,
     8,
     1,
-    TRANSPOSE_8,
     TILE_G8_C1_R16,
     ONE,
     true
@@ -881,7 +758,6 @@ f16_fused_entry!(
     64,
     8,
     2,
-    TRANSPOSE_8,
     TILE_G8_C1_R9,
     ONE,
     true
@@ -893,7 +769,6 @@ f16_fused_entry!(
     64,
     8,
     2,
-    TRANSPOSE_8,
     TILE_G8_C1_R16,
     ONE,
     true
@@ -905,7 +780,6 @@ f16_fused_entry!(
     128,
     16,
     1,
-    TRANSPOSE_16,
     TILE_G16_C1_R9,
     ONE,
     true
@@ -917,7 +791,6 @@ f16_fused_entry!(
     128,
     16,
     1,
-    TRANSPOSE_16,
     TILE_G16_C1_R16,
     ONE,
     true
@@ -929,7 +802,6 @@ f16_fused_entry!(
     128,
     16,
     2,
-    TRANSPOSE_16,
     TILE_G16_C1_R9,
     ONE,
     true
@@ -941,7 +813,6 @@ f16_fused_entry!(
     128,
     16,
     2,
-    TRANSPOSE_16,
     TILE_G16_C1_R16,
     ONE,
     true

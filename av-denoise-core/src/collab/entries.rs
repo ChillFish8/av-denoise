@@ -1,5 +1,5 @@
 use super::SEARCH_GROUPS;
-use super::constants::{TRANSPOSE_REGION_FLOATS, tile_height, tile_width};
+use super::constants::{TRANSPOSE_STRIDE9_PINGPONG_FLOATS, tile_height, tile_width};
 use crate::gpu::GpuError;
 use crate::noise::GRAIN_LAGS;
 
@@ -41,8 +41,10 @@ pub(crate) enum CollabKind {
     Fused,
     /// The search alone, writing each reference's members.
     Search,
-    /// The filter alone, reading the members the search wrote.
+    /// The filter alone with subgroup-shuffle transpose, reading the members the search wrote.
     Filter,
+    /// The filter alone with stride-9 LDS transpose, reading the members the search wrote.
+    FilterLds,
 }
 
 /// The type the candidate search reads the frame ring as.
@@ -192,6 +194,13 @@ const FILTER: [[&str; 2]; 3] = [
     ["collab_filter_g16_c1", "collab_filter_g16_c2"],
 ];
 
+/// Stride-9 LDS filter entries, by group count and channels.
+const FILTER_LDS: [[&str; 2]; 3] = [
+    ["collab_filter_lds_g4_c1", "collab_filter_lds_g4_c2"],
+    ["collab_filter_lds_g8_c1", "collab_filter_lds_g8_c2"],
+    ["collab_filter_lds_g16_c1", "collab_filter_lds_g16_c2"],
+];
+
 /// The name of the collab entry `key` picks.
 ///
 /// A key no entry matches is an error. That covers an unknown group count or channel count, a
@@ -201,7 +210,8 @@ pub(crate) fn collab_entry_name(key: CollabEntryKey) -> Result<&'static str, Gpu
     let name = match key.kind {
         CollabKind::Fused => fused_name(key),
         CollabKind::Search => search_name(key),
-        CollabKind::Filter => filter_name(key),
+        CollabKind::Filter => filter_name(key, &FILTER),
+        CollabKind::FilterLds => filter_name(key, &FILTER_LDS),
     };
 
     name.ok_or_else(|| missing_entry(key))
@@ -254,7 +264,7 @@ fn search_name(key: CollabEntryKey) -> Option<&'static str> {
 
 /// The filter reads the f32 ring and has no tile, so only an untiled f32 key without a bucket
 /// names one.
-fn filter_name(key: CollabEntryKey) -> Option<&'static str> {
+fn filter_name(key: CollabEntryKey, table: &[[&'static str; 2]; 3]) -> Option<&'static str> {
     let plain = (key.search == SearchType::F32) & !key.tiled & key.bucket.is_none();
     if !plain {
         return None;
@@ -262,7 +272,7 @@ fn filter_name(key: CollabEntryKey) -> Option<&'static str> {
 
     let groups = groups_index(key.groups)?;
     let channels = channels_index(key.channels)?;
-    Some(FILTER[groups][channels])
+    Some(table[groups][channels])
 }
 
 fn groups_index(groups: u32) -> Option<usize> {
@@ -308,14 +318,13 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
     };
 
     let transpose_bytes = match key.kind {
-        CollabKind::Fused | CollabKind::Filter => {
-            (key.groups * TRANSPOSE_REGION_FLOATS) as usize * word_bytes
-        },
-        CollabKind::Search => 0,
+        CollabKind::FilterLds => (key.groups * TRANSPOSE_STRIDE9_PINGPONG_FLOATS) as usize * word_bytes,
+        CollabKind::Fused | CollabKind::Filter | CollabKind::Search => 0,
     };
 
+    let is_filter = matches!(key.kind, CollabKind::Filter | CollabKind::FilterLds);
     let radius_max = key.bucket.map_or(0, RadiusBucket::max_radius);
-    let tile_bytes = if key.tiled && key.kind != CollabKind::Filter {
+    let tile_bytes = if key.tiled && !is_filter {
         let width = tile_width(key.groups, radius_max);
         let height = tile_height(radius_max);
         (width * height * key.channels) as usize * search_bytes
@@ -323,7 +332,7 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
         0
     };
 
-    let grain_bytes = if !key.tiled && key.channels == 1 && key.kind != CollabKind::Filter {
+    let grain_bytes = if !key.tiled && key.channels == 1 && !is_filter {
         let words = (2 * radius_max + 1) * GRAIN_LAGS;
         words as usize * word_bytes
     } else {
@@ -338,6 +347,7 @@ fn missing_entry(key: CollabEntryKey) -> GpuError {
         CollabKind::Fused => "collab_fused",
         CollabKind::Search => "collab_search",
         CollabKind::Filter => "collab_filter",
+        CollabKind::FilterLds => "collab_filter_lds",
     };
 
     let variant = format!("{key:?}");

@@ -19,7 +19,7 @@ use super::collab::{
     scratch_collab_outputs,
 };
 use crate::collab::SEARCH_GROUPS;
-use crate::collab::constants::{Centre, CollabVariant, GROUP_LANES, MEMBER_WORDS};
+use crate::collab::constants::{Centre, CollabVariant, FilterTranspose, GROUP_LANES, MEMBER_WORDS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::entries::{
     CollabEntryKey,
@@ -142,46 +142,66 @@ impl SiteCandidate for SearchVariant {
     }
 }
 
-/// How many reference patches one filter cube handles.
+/// How many reference patches one filter cube handles and how it transposes 8x8 blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterCandidate {
     Groups8,
     Groups4,
     Groups16,
+    Groups8Lds,
+    Groups4Lds,
+    Groups16Lds,
 }
 
 impl FilterCandidate {
     pub fn groups(self) -> u32 {
         match self {
-            FilterCandidate::Groups8 => 8,
-            FilterCandidate::Groups4 => 4,
-            FilterCandidate::Groups16 => 16,
+            FilterCandidate::Groups8 | FilterCandidate::Groups8Lds => 8,
+            FilterCandidate::Groups4 | FilterCandidate::Groups4Lds => 4,
+            FilterCandidate::Groups16 | FilterCandidate::Groups16Lds => 16,
+        }
+    }
+
+    pub fn transpose(self) -> FilterTranspose {
+        match self {
+            FilterCandidate::Groups8 | FilterCandidate::Groups4 | FilterCandidate::Groups16 => {
+                FilterTranspose::Shuffle
+            },
+            FilterCandidate::Groups8Lds | FilterCandidate::Groups4Lds | FilterCandidate::Groups16Lds => {
+                FilterTranspose::Lds
+            },
         }
     }
 }
 
-const FILTER_CANDIDATES: [FilterCandidate; 3] = [
+const FILTER_CANDIDATES: [FilterCandidate; 6] = [
     FilterCandidate::Groups8,
     FilterCandidate::Groups4,
     FilterCandidate::Groups16,
+    FilterCandidate::Groups8Lds,
+    FilterCandidate::Groups4Lds,
+    FilterCandidate::Groups16Lds,
 ];
 
-/// One family per group count.
+/// Two transpose families, each grouping its three workgroup sizes.
 const FILTER_FAMILIES: &[FlatFamily<FilterCandidate>] = &[
     FlatFamily {
-        id: FamilyId("groups8"),
+        id: FamilyId("shuffle"),
         representative: FilterCandidate::Groups8,
-        members: &[FilterCandidate::Groups8],
+        members: &[
+            FilterCandidate::Groups8,
+            FilterCandidate::Groups4,
+            FilterCandidate::Groups16,
+        ],
     },
     FlatFamily {
-        id: FamilyId("groups4"),
-        representative: FilterCandidate::Groups4,
-        members: &[FilterCandidate::Groups4],
-    },
-    FlatFamily {
-        id: FamilyId("groups16"),
-        representative: FilterCandidate::Groups16,
-        members: &[FilterCandidate::Groups16],
+        id: FamilyId("lds"),
+        representative: FilterCandidate::Groups8Lds,
+        members: &[
+            FilterCandidate::Groups8Lds,
+            FilterCandidate::Groups4Lds,
+            FilterCandidate::Groups16Lds,
+        ],
     },
 ];
 
@@ -194,6 +214,9 @@ impl SiteCandidate for FilterCandidate {
             FilterCandidate::Groups8 => "groups8",
             FilterCandidate::Groups4 => "groups4",
             FilterCandidate::Groups16 => "groups16",
+            FilterCandidate::Groups8Lds => "groups8_lds",
+            FilterCandidate::Groups4Lds => "groups4_lds",
+            FilterCandidate::Groups16Lds => "groups16_lds",
         }
     }
 
@@ -453,8 +476,12 @@ impl VariantSite for CollabFilterSite {
     }
 
     fn shared_bytes(&self, candidate: FilterCandidate) -> usize {
+        let kind = match candidate.transpose() {
+            FilterTranspose::Shuffle => CollabKind::Filter,
+            FilterTranspose::Lds => CollabKind::FilterLds,
+        };
         let key = CollabEntryKey {
-            kind: CollabKind::Filter,
+            kind,
             groups: candidate.groups(),
             channels: self.shape.channels,
             search: SearchType::F32,
@@ -470,7 +497,7 @@ impl VariantSite for CollabFilterSite {
     }
 
     fn entry(&self, candidate: FilterCandidate) -> &'static KernelEntry {
-        let found = filter_kernel(candidate.groups(), self.shape.channels);
+        let found = filter_kernel(candidate.groups(), self.shape.channels, candidate.transpose());
         found.expect("legal collab_filter candidate has an emitted entry")
     }
 
@@ -509,7 +536,8 @@ impl VariantSite for CollabFilterSite {
             pooled: shape.pooled,
         };
 
-        self.client.run_collab_filter(&launch, candidate.groups())
+        self.client
+            .run_collab_filter_with(&launch, candidate.groups(), candidate.transpose())
     }
 
     fn real_outputs(&self) -> CollabOutputs {

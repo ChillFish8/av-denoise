@@ -88,7 +88,7 @@ fn run_filter_rows(gpu: &GpuClient) {
         for &candidate in FilterCandidate::ALL {
             let candidate_name = candidate.name();
             let name = format!("collab_filter/{candidate_name}/1080p_{channel_name}");
-            let launch = filter_launch(gpu, channels, candidate.groups());
+            let launch = filter_launch(gpu, channels, candidate);
             measure_or_report(&name, gpu, launch);
         }
     }
@@ -245,7 +245,7 @@ fn fused_launch(
 fn filter_launch(
     gpu: &GpuClient,
     channels: u32,
-    groups: u32,
+    candidate: FilterCandidate,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
     let ring_data = synthetic_ring(channels);
     let blocks_x = WIDTH.div_ceil(BLK_STEP);
@@ -343,7 +343,7 @@ fn filter_launch(
             channels,
             pooled: false,
         };
-        gpu.run_collab_filter(&params, groups)
+        gpu.run_collab_filter_with(&params, candidate.groups(), candidate.transpose())
     };
 
     Ok(launch)

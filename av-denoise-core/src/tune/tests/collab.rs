@@ -4,7 +4,7 @@ use crate::collab::constants::{
     ACCUM_SCALE,
     Centre,
     CollabVariant,
-    TRANSPOSE_REGION_FLOATS,
+    TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
     Walk,
     dct_noise_profile,
     kaiser_window,
@@ -541,22 +541,20 @@ fn fit_uses_entry_shared_bytes() {
         centre: Centre::Tiled,
         ..baseline
     };
-    let expected_transpose = (8 * TRANSPOSE_REGION_FLOATS) as usize * size_of::<f32>();
+    let expected_lds_transpose = (8 * TRANSPOSE_STRIDE9_PINGPONG_FLOATS) as usize * size_of::<f32>();
     let expected_grain_r9 = ((2 * 9 + 1) * GRAIN_LAGS) as usize * size_of::<f32>();
     let expected_tile_r9 = (tile_width(8, 9) * tile_height(9)) as usize * size_of::<f32>();
     let runtime_tile_r5 = (tile_width(8, 5) * tile_height(5)) as usize * size_of::<f32>();
 
-    assert_eq!(
-        fused.shared_bytes(baseline),
-        expected_transpose + expected_grain_r9
-    );
-    assert_eq!(
-        fused.shared_bytes(tiled_g8),
-        expected_transpose + expected_tile_r9
-    );
+    assert_eq!(fused.shared_bytes(baseline), expected_grain_r9);
+    assert_eq!(fused.shared_bytes(tiled_g8), expected_tile_r9);
     assert_eq!(search.shared_bytes(SearchVariant(baseline)), expected_grain_r9);
     assert_eq!(search.shared_bytes(SearchVariant(tiled_g8)), expected_tile_r9);
-    assert_eq!(filter.shared_bytes(FilterCandidate::Groups8), expected_transpose);
+    assert_eq!(filter.shared_bytes(FilterCandidate::Groups8), 0);
+    assert_eq!(
+        filter.shared_bytes(FilterCandidate::Groups8Lds),
+        expected_lds_transpose
+    );
 
     let key = CollabEntryKey {
         kind: CollabKind::Fused,
@@ -569,7 +567,7 @@ fn fit_uses_entry_shared_bytes() {
     assert_eq!(fused.shared_bytes(tiled_g8), collab_entry_shared_bytes(key));
 
     let mut tight = small_device_limits();
-    tight.max_shared_bytes = expected_transpose + runtime_tile_r5 + 256;
+    tight.max_shared_bytes = runtime_tile_r5 + 256;
     assert!(tight.max_shared_bytes < fused.shared_bytes(tiled_g8));
     assert!(fused.fits(baseline, &tight, &legality));
     assert!(!fused.fits(tiled_g8, &tight, &legality));

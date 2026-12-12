@@ -4,8 +4,17 @@ use super::{MAX_K, PATCH_SIZE, STEP};
 /// Lanes in one group, one per patch column.
 pub const GROUP_LANES: u32 = 8;
 
-/// Floats in each group's transpose region, one past 64 so lanes never collide on a bank.
-pub const TRANSPOSE_REGION_FLOATS: u32 = 65;
+/// Floats in each group's stride-9 ping-pong transpose region.
+pub const TRANSPOSE_STRIDE9_PINGPONG_FLOATS: u32 = 144;
+
+/// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterTranspose {
+    /// Subgroup XOR shuffles with no shared memory or barriers.
+    Shuffle,
+    /// Bank-conflict-free stride-9 ping-pong shared memory with subgroup barriers.
+    Lds,
+}
 
 /// Words per reference in the member buffer, the eight members and the group word.
 pub const MEMBER_WORDS: u32 = MAX_K + 1;
@@ -125,12 +134,8 @@ impl CollabVariant {
     /// Bytes of every shared-memory buffer the kernel allocates, with the tile holding values of
     /// `search_bytes` bytes.
     pub fn shared_bytes(self, spatial_radius: u32, channels: u32, search_bytes: usize) -> usize {
-        let transpose_floats = self.groups * TRANSPOSE_REGION_FLOATS;
-        let transpose = transpose_floats as usize * size_of::<f32>();
         let tile_elements = self.tile_elements(spatial_radius, channels);
-        let tile = tile_elements as usize * search_bytes;
-
-        transpose + tile
+        tile_elements as usize * search_bytes
     }
 }
 

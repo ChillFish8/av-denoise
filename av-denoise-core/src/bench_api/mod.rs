@@ -31,6 +31,7 @@ pub mod collab {
     pub use crate::collab::constants::{
         Centre,
         CollabVariant,
+        FilterTranspose,
         MEMBER_WORDS,
         cross_frame_accum_scale,
         dct_noise_profile,
