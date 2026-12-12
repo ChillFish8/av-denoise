@@ -409,6 +409,8 @@ fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() 
     scene
         .queue_frame(&gpu, &ring, 0, radius, &[], Some(gpu_no_cut.whole()))
         .expect("out-of-order queue_frame must succeed");
+    gpu.sync().expect("sync out of order");
+    scene.drain_ready_for_test().expect("drain out of order");
     assert!(
         scene.prefetched_for_test().is_none(),
         "incomplete window must not start a prefetch"
@@ -427,6 +429,9 @@ fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() 
             .expect("queue sequential");
     }
 
+    gpu.sync().expect("sync sequential");
+    scene.drain_ready_for_test().expect("drain sequential");
+
     let prefetched = scene
         .prefetched_for_test()
         .expect("steady-state queue_frame should prefetch centre 0");
@@ -439,8 +444,220 @@ fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() 
     scene
         .queue_frame(&gpu, &ring, 0, radius, &[], Some(gpu_no_cut.whole()))
         .expect("re-queue frame");
+    gpu.sync().expect("sync re-queue");
+    scene.drain_ready_for_test().expect("drain re-queue");
     assert!(
         scene.prefetched_for_test().is_none(),
         "already-fitted window must not be prefetched again"
+    );
+}
+
+#[test]
+fn gpu_scene_reading_steady_state_nl4d_pattern_never_clobbers_prefetch() {
+    let gpu = test_gpu_client();
+    let shape = test_shape();
+    let mut streamed = SceneReading::new(&gpu, shape).expect("streamed scene reading");
+    streamed.write_map();
+
+    let grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
+    let layout = RingLayout::new(&grid, REACH, RING_SLOTS, device_align(&gpu));
+    let word = WORD_BYTES as usize;
+    let vector_words = layout.vector_bytes() as usize / word;
+    let stats_words = layout.stats_bytes() as usize / word;
+    let vectors = gpu
+        .upload_read_only(&vec![0_i32; vector_words])
+        .expect("gpu vectors");
+    let offsets = gpu
+        .upload_read_only(&vec![0.0_f32; vector_words])
+        .expect("gpu offsets");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; stats_words])
+        .expect("gpu stats");
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        stats: &stats,
+        layout: &layout,
+    };
+    let no_cut_words = [0_u32; PAIR_STATS_WORDS as usize];
+    let gpu_no_cut = gpu.upload_read_only(&no_cut_words).expect("gpu no cut");
+
+    let steady_frames = 20_u64;
+    let lookahead = 10_u64;
+    let total_queued = steady_frames + lookahead;
+    let mut plane_buffers = Vec::with_capacity(total_queued as usize);
+    for frame in 0..total_queued {
+        let seed = 900 + frame as u32 * 53;
+        let plane = noisy_plane(WIDTH, HEIGHT, seed, 0.03);
+        let uploaded = gpu.upload_read_only(&plane).expect("upload frame");
+        plane_buffers.push(uploaded);
+    }
+
+    // Prime frames 0..=9 before the first steady-state fit at centre 0.
+    for frame in 0..lookahead {
+        streamed
+            .store_plane(&gpu, &plane_buffers[frame as usize], 0, frame)
+            .expect("store prime plane");
+        let held: Vec<i32> = if frame == 0 {
+            Vec::new()
+        } else if frame == 1 {
+            vec![-1]
+        } else {
+            vec![-2, -1]
+        };
+        let pair = (frame > 0).then(|| gpu_no_cut.whole());
+        streamed
+            .queue_frame(&gpu, &ring, 0, frame, &held, pair)
+            .expect("queue prime frame");
+    }
+
+    let mut streamed_results = Vec::with_capacity(steady_frames as usize);
+    for step in 0..steady_frames {
+        let queue_idx = step + lookahead;
+        let centre = step;
+
+        gpu.sync().expect("sync before steady queue");
+        streamed
+            .store_plane(&gpu, &plane_buffers[queue_idx as usize], 0, queue_idx)
+            .expect("store steady plane");
+        streamed
+            .queue_frame(&gpu, &ring, 0, queue_idx, &[-2, -1], Some(gpu_no_cut.whole()))
+            .expect("queue steady frame");
+
+        let sigma = streamed
+            .fit_centre(&gpu, centre, queue_idx)
+            .expect("fit steady centre");
+        let map = gpu.read::<f32>(streamed.map()).expect("read steady map");
+        streamed_results.push((sigma, map));
+    }
+
+    assert_eq!(
+        streamed.stale_prefetch_discards_for_test(),
+        0,
+        "steady-state streaming must never discard a prefetched fit"
+    );
+    assert_eq!(
+        streamed.prefetch_hits_for_test(),
+        steady_frames,
+        "every steady-state fit_centre should hit the prefetch worker"
+    );
+
+    // Compare bit-identically against spot fits with no prefetch reuse.
+    let radius = u64::from(NOISE_WINDOW_RADIUS);
+    for (step, (streamed_sigma, streamed_map)) in streamed_results.iter().enumerate() {
+        let centre = step as u64;
+        let newest = centre + lookahead;
+        let first = centre.saturating_sub(radius);
+        let last = newest.min(centre + radius);
+
+        let mut spot = SceneReading::new(&gpu, shape).expect("spot scene reading");
+        spot.write_map();
+        let store_first = first.saturating_sub(2);
+        for frame in store_first..=last {
+            spot.store_plane(&gpu, &plane_buffers[frame as usize], 0, frame)
+                .expect("store spot plane");
+            if frame >= first {
+                let held: Vec<i32> = if frame == 0 {
+                    Vec::new()
+                } else if frame == 1 {
+                    vec![-1]
+                } else {
+                    vec![-2, -1]
+                };
+                let pair = (frame > 0).then(|| gpu_no_cut.whole());
+                spot.queue_frame(&gpu, &ring, 0, frame, &held, pair)
+                    .expect("queue spot frame");
+            }
+        }
+
+        let spot_sigma = spot.fit_centre(&gpu, centre, newest).expect("spot fit");
+        let spot_map = gpu.read::<f32>(spot.map()).expect("read spot map");
+
+        assert_eq!(
+            streamed_sigma.to_bits(),
+            spot_sigma.to_bits(),
+            "sigma mismatch at centre {centre}"
+        );
+        assert_eq!(
+            streamed_map.len(),
+            spot_map.len(),
+            "map length mismatch at centre {centre}"
+        );
+        for (index, (got, want)) in streamed_map.iter().zip(&spot_map).enumerate() {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "map mismatch at centre {centre} cell {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gpu_scene_reading_drain_reads_through_handles_non_monotonic_inserts() {
+    let gpu = test_gpu_client();
+    let shape = test_shape();
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+    scene.start_trace();
+
+    let grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
+    let layout = RingLayout::new(&grid, REACH, RING_SLOTS, device_align(&gpu));
+    let word = WORD_BYTES as usize;
+    let vector_words = layout.vector_bytes() as usize / word;
+    let stats_words = layout.stats_bytes() as usize / word;
+    let vectors = gpu
+        .upload_read_only(&vec![0_i32; vector_words])
+        .expect("gpu vectors");
+    let offsets = gpu
+        .upload_read_only(&vec![0.0_f32; vector_words])
+        .expect("gpu offsets");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; stats_words])
+        .expect("gpu stats");
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        stats: &stats,
+        layout: &layout,
+    };
+    let mut cut_words = [0_u32; PAIR_STATS_WORDS as usize];
+    cut_words[STATS_CUT as usize] = 1;
+    let no_cut_words = [0_u32; PAIR_STATS_WORDS as usize];
+    let gpu_cut = gpu.upload_read_only(&cut_words).expect("gpu cut");
+    let gpu_no_cut = gpu.upload_read_only(&no_cut_words).expect("gpu no cut");
+
+    let plane = noisy_plane(WIDTH, HEIGHT, 123, 0.03);
+    let plane_buf = gpu.upload_read_only(&plane).expect("gpu plane");
+
+    // Queue a higher-numbered frame ahead of 0..=4 to exercise non-monotonic pending_reads.
+    let order = [5_u64, 0, 1, 2, 3, 4];
+    for frame in order {
+        scene
+            .store_plane(&gpu, &plane_buf, 0, frame)
+            .expect("store non-monotonic");
+        let pair = if frame == 4 {
+            Some(gpu_cut.whole())
+        } else if frame > 0 {
+            Some(gpu_no_cut.whole())
+        } else {
+            None
+        };
+        scene
+            .queue_frame(&gpu, &ring, 0, frame, &[], pair)
+            .expect("queue non-monotonic");
+    }
+
+    let sigma = scene
+        .fit_centre(&gpu, 0, 2)
+        .expect("fit centre 0 through frame 2");
+    assert!(sigma.is_finite());
+
+    // take_trace drains any remaining queued reads so frame 4's cut flag is included.
+    let trace = scene.take_trace();
+    assert_eq!(scene.pending_reads_len_for_test(), 0);
+    assert!(
+        trace.cuts.contains(&(4, true)),
+        "expected frame 4 cut in trace: {:?}",
+        trace.cuts
     );
 }

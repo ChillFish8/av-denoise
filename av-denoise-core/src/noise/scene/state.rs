@@ -1,4 +1,6 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+use std::collections::VecDeque;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::sync::{Once, mpsc};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::thread::JoinHandle;
@@ -21,7 +23,7 @@ use super::window::{CellHistory, CutHistory, window_samples};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, PendingBatchRead, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::pass::constants::STATS_CUT;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -59,6 +61,17 @@ struct ReadingSlot {
     frame: Option<u64>,
     readings: GpuBuffer,
     pair_stats: GpuBuffer,
+}
+
+/// One queued frame's in-flight async readback of cell readings and pair stats.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+struct PendingFrameRead {
+    frame: u64,
+    has_readings: bool,
+    has_pair_stats: bool,
+    batch: PendingBatchRead,
+    _readings: GpuBuffer,
+    _pair_stats: GpuBuffer,
 }
 
 /// Inputs of one prefetched window fit.
@@ -205,9 +218,9 @@ pub(crate) struct SceneTrace {
 
 /// The tracked cell readings, scene fits and luma map of one stream.
 ///
-/// Each frame's cells are read once the motion pass holds its stack, and read back synchronously
-/// on the caller thread. The fit of a centre reads every frame within [NOISE_WINDOW_RADIUS] of it
-/// that shares its scene, so it is a pure function of the frames in its window.
+/// Each frame's cells are read once the motion pass holds its stack and copied back asynchronously
+/// before its window is fitted. The fit of a centre reads every frame within [NOISE_WINDOW_RADIUS]
+/// of it that shares its scene, so it is a pure function of the frames in its window.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) struct SceneReading {
     shape: SceneShape,
@@ -226,12 +239,20 @@ pub(crate) struct SceneReading {
     /// The last frame sigma, normalised, in one device word.
     sigma: MirroredBuffer,
     trace: Option<SceneTrace>,
+    /// Queued frame readbacks still in flight on the device.
+    pending_reads: VecDeque<PendingFrameRead>,
+    /// The highest frame index whose cell readings have been recorded on the host.
+    highest_recorded: Option<u64>,
     /// The persistent worker that runs prefetched fits.
     prefetch_worker: Option<PrefetchWorker>,
     /// The fit of the next centre, started on the prefetch worker.
     prefetched: Option<PrefetchedFit>,
     /// The window of the last fit and the frame sigma it gave.
     fitted: Option<FittedCentre>,
+    #[cfg(test)]
+    prefetch_hits: u64,
+    #[cfg(test)]
+    stale_prefetch_discards: u64,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -287,9 +308,15 @@ impl SceneReading {
             writes_map: false,
             sigma,
             trace: None,
+            pending_reads: VecDeque::new(),
+            highest_recorded: None,
             prefetch_worker: None,
             prefetched: None,
             fitted: None,
+            #[cfg(test)]
+            prefetch_hits: 0,
+            #[cfg(test)]
+            stale_prefetch_discards: 0,
         })
     }
 
@@ -330,6 +357,29 @@ impl SceneReading {
         Some((prefetched.centre, prefetched.last, prefetched.thread_id))
     }
 
+    #[cfg(test)]
+    pub(crate) fn drain_ready_for_test(&mut self) -> Result<(), GpuError> {
+        self.drain_ready_reads()?;
+        self.maybe_prefetch_steady_state();
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prefetch_hits_for_test(&self) -> u64 {
+        self.prefetch_hits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stale_prefetch_discards_for_test(&self) -> u64 {
+        self.stale_prefetch_discards
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_reads_len_for_test(&self) -> usize {
+        self.pending_reads.len()
+    }
+
     /// Keeps a [SceneTrace] of every fit and cut flag from now on.
     pub(crate) fn start_trace(&mut self) {
         self.trace = Some(SceneTrace::default());
@@ -337,6 +387,7 @@ impl SceneReading {
 
     /// What was traced since [Self::start_trace], emptying the trace.
     pub(crate) fn take_trace(&mut self) -> SceneTrace {
+        let _ = self.drain_all_reads();
         let trace = self.trace.as_mut().map(std::mem::take);
         trace.unwrap_or_default()
     }
@@ -362,9 +413,17 @@ impl SceneReading {
         }
 
         self.join_prefetched();
+        self.pending_reads.clear();
+        self.highest_recorded = None;
         self.fitted = None;
         self.cells = cell_history(self.shape, self.history_frames);
         self.cuts = CutHistory::new(self.history_frames);
+
+        #[cfg(test)]
+        {
+            self.prefetch_hits = 0;
+            self.stale_prefetch_discards = 0;
+        }
     }
 
     /// Copies stream frame `frame`'s luma plane from `source` at element `offset`.
@@ -400,7 +459,7 @@ impl SceneReading {
         (frame % self.slots.len() as u64) as usize
     }
 
-    /// Reads the cells of stream frame `frame` and copies the summary back synchronously.
+    /// Reads the cells of stream frame `frame` and queues an async readback of its summary.
     ///
     /// The frame's pass sits in `ring` slot `centre_slot` and holds the lags in `held`. Its stack
     /// takes the four held lags nearest it whose planes are kept. `pair_stats`, when the pass
@@ -415,6 +474,8 @@ impl SceneReading {
         held: &[i32],
         pair_stats: Option<BufferRange<'_>>,
     ) -> Result<(), anyhow::Error> {
+        self.drain_ready_reads()?;
+
         let centre = self
             .plane(frame)
             .with_context(|| format!("the plane of stream frame {frame} is not kept"))?
@@ -472,28 +533,126 @@ impl SceneReading {
         self.slots[index].frame = Some(frame);
 
         let readings_len = cell_readings_len(self.shape.width, self.shape.height);
-        let (host_readings, cut) = if readings_len > 0 && pair_stats.is_some() {
-            let batch = [readings.whole(), slot_stats.whole()];
-            let pending = client.read_async_batch(&batch)?;
-            pending.finish_with(|slices| {
-                let reading_words: &[f32] = bytemuck::cast_slice(slices[0]);
-                let stats_words: &[u32] = bytemuck::cast_slice(slices[1]);
-                let cut = stats_words[STATS_CUT as usize] != 0;
-                (reading_words.to_vec(), Some(cut))
-            })?
-        } else if readings_len > 0 {
-            let host_readings = client.read::<f32>(&readings)?;
-            (host_readings, None)
-        } else if pair_stats.is_some() {
-            let stats = client.read::<u32>(&slot_stats)?;
-            let cut = stats[STATS_CUT as usize] != 0;
-            (Vec::new(), Some(cut))
+        let has_readings = readings_len > 0;
+        let has_pair_stats = pair_stats.is_some();
+
+        if has_readings && has_pair_stats {
+            let ranges = [readings.whole(), slot_stats.whole()];
+            let batch = client.read_async_batch(&ranges)?;
+            let pending = PendingFrameRead {
+                frame,
+                has_readings,
+                has_pair_stats,
+                batch,
+                _readings: readings,
+                _pair_stats: slot_stats,
+            };
+            self.pending_reads.push_back(pending);
+        } else if has_readings {
+            let ranges = [readings.whole()];
+            let batch = client.read_async_batch(&ranges)?;
+            let pending = PendingFrameRead {
+                frame,
+                has_readings,
+                has_pair_stats,
+                batch,
+                _readings: readings,
+                _pair_stats: slot_stats,
+            };
+            self.pending_reads.push_back(pending);
+        } else if has_pair_stats {
+            let ranges = [slot_stats.whole()];
+            let batch = client.read_async_batch(&ranges)?;
+            let pending = PendingFrameRead {
+                frame,
+                has_readings,
+                has_pair_stats,
+                batch,
+                _readings: readings,
+                _pair_stats: slot_stats,
+            };
+            self.pending_reads.push_back(pending);
         } else {
-            (Vec::new(), None)
-        };
+            self.take_frame(frame, Vec::new(), None);
+        }
+
+        self.maybe_prefetch_steady_state();
+
+        Ok(())
+    }
+
+    fn finish_pending_read(&mut self, pending: PendingFrameRead) -> Result<(), GpuError> {
+        let PendingFrameRead {
+            frame,
+            has_readings,
+            has_pair_stats,
+            batch,
+            ..
+        } = pending;
+
+        let (host_readings, cut) = batch.finish_with(|slices| {
+            let mut cursor = 0usize;
+            let host_readings = if has_readings {
+                let reading_words: &[f32] = bytemuck::cast_slice(slices[cursor]);
+                cursor += 1;
+                reading_words.to_vec()
+            } else {
+                Vec::new()
+            };
+
+            let cut = if has_pair_stats {
+                let stats_words: &[u32] = bytemuck::cast_slice(slices[cursor]);
+                let is_cut = stats_words[STATS_CUT as usize] != 0;
+                Some(is_cut)
+            } else {
+                None
+            };
+
+            (host_readings, cut)
+        })?;
 
         self.take_frame(frame, host_readings, cut);
-        self.maybe_prefetch_steady_state(frame);
+
+        Ok(())
+    }
+
+    fn drain_ready_reads(&mut self) -> Result<(), GpuError> {
+        while let Some(front) = self.pending_reads.front() {
+            if !front.batch.is_ready()? {
+                break;
+            }
+
+            let pending = self.pending_reads.pop_front().expect("pending read front exists");
+            self.finish_pending_read(pending)?;
+        }
+
+        Ok(())
+    }
+
+    fn drain_reads_through(&mut self, last: u64) -> Result<(), GpuError> {
+        let Some(end) = self
+            .pending_reads
+            .iter()
+            .rposition(|pending| pending.frame <= last)
+        else {
+            return Ok(());
+        };
+
+        for _ in 0..=end {
+            let pending = self
+                .pending_reads
+                .pop_front()
+                .expect("pending read within bounds exists");
+            self.finish_pending_read(pending)?;
+        }
+
+        Ok(())
+    }
+
+    fn drain_all_reads(&mut self) -> Result<(), GpuError> {
+        while let Some(pending) = self.pending_reads.pop_front() {
+            self.finish_pending_read(pending)?;
+        }
 
         Ok(())
     }
@@ -501,6 +660,10 @@ impl SceneReading {
     /// Records stream frame `frame`'s cell `readings` and the `cut` flag of the pair ending at it.
     fn take_frame(&mut self, frame: u64, readings: Vec<f32>, cut: Option<bool>) {
         self.cells.record(frame, readings);
+        let highest = self
+            .highest_recorded
+            .map_or(frame, |previous| previous.max(frame));
+        self.highest_recorded = Some(highest);
 
         let Some(cut) = cut else {
             return;
@@ -546,19 +709,26 @@ impl SceneReading {
     ) -> Result<f32, anyhow::Error> {
         let radius = u64::from(NOISE_WINDOW_RADIUS);
         let last = newest.min(centre + radius);
+        self.drain_reads_through(last)?;
+        self.drain_ready_reads()?;
         self.check_window(centre, last)?;
 
         let refit = self
             .fitted
             .filter(|fitted| fitted.centre == centre && fitted.last == last);
         if let Some(fitted) = refit {
-            self.prefetch(centre + 1, newest)?;
+            let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
+            self.prefetch(centre + 1, prefetch_newest)?;
             return Ok(fitted.sigma);
         }
 
         let prefetched = self.prefetched.take();
         let fitted = match prefetched {
             Some(prefetched) if prefetched.centre == centre && prefetched.last == last => {
+                #[cfg(test)]
+                {
+                    self.prefetch_hits += 1;
+                }
                 let worker = self
                     .prefetch_worker
                     .as_ref()
@@ -566,6 +736,10 @@ impl SceneReading {
                 worker.wait(prefetched.centre)?
             },
             Some(stale) => {
+                #[cfg(test)]
+                {
+                    self.stale_prefetch_discards += 1;
+                }
                 if let Some(worker) = self.prefetch_worker.as_ref() {
                     let _ = worker.wait(stale.centre);
                 }
@@ -595,7 +769,8 @@ impl SceneReading {
         }
 
         self.fitted = Some(FittedCentre { centre, last, sigma });
-        self.prefetch(centre + 1, newest)?;
+        let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
+        self.prefetch(centre + 1, prefetch_newest)?;
 
         Ok(sigma)
     }
@@ -624,34 +799,34 @@ impl SceneReading {
         (first..=last).all(|frame| self.cells.readings(frame).is_some())
     }
 
-    /// Starts a steady-state prefetch for `frame - NOISE_WINDOW_RADIUS` when its window is complete.
-    fn maybe_prefetch_steady_state(&mut self, frame: u64) {
-        let radius = u64::from(NOISE_WINDOW_RADIUS);
-        if frame < radius {
+    /// Starts a steady-state prefetch for the next centre once its full window is recorded.
+    fn maybe_prefetch_steady_state(&mut self) {
+        if self.prefetched.is_some() {
             return;
         }
 
-        let candidate = frame - radius;
+        let Some(newest_recorded) = self.highest_recorded else {
+            return;
+        };
+
+        let candidate = self.fitted.map_or(0, |fitted| fitted.centre + 1);
+        let needed_last = candidate + u64::from(NOISE_WINDOW_RADIUS);
+        if needed_last > newest_recorded {
+            return;
+        }
+
         let already_fitted = self
             .fitted
-            .is_some_and(|fitted| fitted.centre == candidate && fitted.last == frame);
+            .is_some_and(|fitted| fitted.centre == candidate && fitted.last == needed_last);
         if already_fitted {
             return;
         }
 
-        let already_prefetched = self
-            .prefetched
-            .as_ref()
-            .is_some_and(|fit| fit.centre == candidate && fit.last == frame);
-        if already_prefetched {
+        if !self.has_window(candidate, needed_last) {
             return;
         }
 
-        if !self.has_window(candidate, frame) {
-            return;
-        }
-
-        let _ = self.prefetch(candidate, frame);
+        let _ = self.prefetch(candidate, newest_recorded);
     }
 
     /// Fits the window of `centre` on this thread.
@@ -683,7 +858,13 @@ impl SceneReading {
         }
 
         self.check_window(centre, last)?;
-        self.join_prefetched();
+        if self.prefetched.is_some() {
+            #[cfg(test)]
+            {
+                self.stale_prefetch_discards += 1;
+            }
+            self.join_prefetched();
+        }
 
         let samples = window_samples(centre, &self.cells, &self.cuts, NOISE_WINDOW_RADIUS);
         let centre_readings = self.cells.readings(centre).expect("the centre is recorded");
