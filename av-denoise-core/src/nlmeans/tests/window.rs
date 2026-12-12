@@ -4,9 +4,16 @@ use crate::nlmeans::buckets::WindowBucket;
 use crate::nlmeans::pixel::run_finish;
 use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostWindow, host_window_single};
-use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, WindowWriteMode, window_entry};
-use crate::nlmeans::{AccumBuffers, NlmGeometry};
-use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
+use crate::nlmeans::window::{
+    WindowKind,
+    WindowLaunch,
+    WindowRadii,
+    WindowWriteMode,
+    aligned_slot_words,
+    window_entry,
+};
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
+use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{WindowCandidate, estimate_planes};
 use crate::tune::{Fidelity, PlaneDiff, SiteCandidate, diff_plane};
@@ -698,6 +705,104 @@ fn single_window_finish_matches_unfused_pilot_on_odd_sizes() {
             let end = start + frame_words;
             let label = format!("single_finish {width}x{height} c{channels}");
             assert_sum_parity(api, &label, &unfused_all[start..end], &fused_all[start..end]);
+        }
+    }
+}
+
+/// Regression test for `nlmeans-hq --tune auto` rejecting `nlm_window/32x8_separable` on pair
+/// passes when motion confidence is negative (occluded blocks in `[-1, 1]`).
+#[test]
+fn pair_window_separable_matches_baseline_with_signed_motion_confidence() {
+    let gpu = test_gpu_client();
+    let alignment = gpu.properties().storage_offset_alignment;
+    let hq_h2_inv_norm = 60.0_f32;
+    let hq_noise_offset = 0.06_f32;
+    let conf_step = 4_u32;
+
+    for (width, height, channels) in [(1920_u32, 1080_u32, 1_u32), (960, 540, 2)] {
+        let geometry = NlmGeometry {
+            width,
+            height,
+            channels,
+        };
+        let ring = noisy_ring(width, height, channels, 3, INPUT_SEED);
+        let input = gpu.upload(&ring).expect("upload input");
+
+        let mut derived = vec![0.0_f32; DERIVED_WORDS as usize];
+        derived[DERIVED_H2_INV_NORM as usize] = hq_h2_inv_norm;
+        derived[DERIVED_NOISE_OFFSET as usize] = hq_noise_offset;
+        let noise = gpu.upload(&derived).expect("upload noise");
+
+        let blocks_x = width.div_ceil(conf_step);
+        let blocks_y = height.div_ceil(conf_step);
+        let blocks = (blocks_x * blocks_y) as usize;
+        let slot_words = aligned_slot_words(blocks as u32, alignment) as usize;
+        let mut packed_conf = vec![0.0_f32; slot_words * 2];
+        for index in 0..blocks {
+            // Mix positive and negative confidences (as `pass_gather_lags` emits in [-1, 1]),
+            // including opposite-sign pairs whose weights would cancel if negative confidence were
+            // not clamped to zero.
+            let forward = if index % 3 == 0 { 0.85_f32 } else { -0.90_f32 };
+            let backward = if index % 3 == 0 { -0.85_f32 } else { 0.80_f32 };
+            packed_conf[index] = forward;
+            packed_conf[slot_words + index] = backward;
+        }
+        let conf_buf = gpu.upload(&packed_conf).expect("upload confidence");
+        let block_bytes = blocks as u64 * WORD_BYTES;
+        let bwd_offset = slot_words as u64 * WORD_BYTES;
+
+        for write_mode in [WindowWriteMode::Overwrite, WindowWriteMode::Accumulate] {
+            let start = zero_accum(geometry);
+            let run_candidate = |candidate: WindowCandidate| -> HostAccum {
+                let accum = AccumBuffers {
+                    accum: gpu.upload(&start.accum).expect("upload accum"),
+                    weight_sum: gpu.upload(&start.weight_sum).expect("upload weight_sum"),
+                    max_weight: gpu.upload(&start.max_weight).expect("upload max_weight"),
+                };
+                let views = ConfidenceViews {
+                    forward: conf_buf.range(0, block_bytes),
+                    backward: conf_buf.range(bwd_offset, block_bytes),
+                    step: conf_step,
+                    blocks_x,
+                    blocks_y,
+                };
+                let launch = WindowLaunch {
+                    candidate,
+                    geometry,
+                    radii: BASE_RADII,
+                    input: &input,
+                    reference: None,
+                    noise: &noise,
+                    frame_t: 1,
+                    h2_field: DERIVED_H2_INV_NORM,
+                };
+                launch
+                    .pair_mode(&gpu, (2, 0), Some(views), &accum, write_mode)
+                    .expect("pair launch");
+
+                HostAccum {
+                    accum: gpu.read(&accum.accum).expect("read accum"),
+                    weight_sum: gpu.read(&accum.weight_sum).expect("read weight_sum"),
+                    max_weight: gpu.read(&accum.max_weight).expect("read max_weight"),
+                }
+            };
+
+            let baseline = run_candidate(WindowCandidate::Block32x8);
+            let separable = run_candidate(WindowCandidate::Separable32x8);
+
+            let label = format!("pair signed-conf {width}x{height} c{channels} {write_mode:?}");
+            let has_negative_weight = baseline.weight_sum.iter().any(|&weight| weight < 0.0);
+            assert!(
+                !has_negative_weight,
+                "{label}: baseline produced negative weight_sum from signed motion confidence"
+            );
+            assert_rounding_fidelity(
+                &label,
+                &baseline,
+                &separable,
+                WindowCandidate::Separable32x8,
+                channels,
+            );
         }
     }
 }

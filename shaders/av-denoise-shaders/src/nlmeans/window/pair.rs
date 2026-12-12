@@ -5,7 +5,7 @@ use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, read_tile_li
 use super::single::{WINDOW_MODE_OVERWRITE, WindowPixel, WindowSums, check_array_sizes, distance};
 use super::sums::{patch_sum, row_sums};
 use super::window_pair_entries;
-use crate::helpers::{read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
+use crate::helpers::{fmax, read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
 use crate::nlmeans::helpers::{read_clamped_line, welsch_weight};
 use crate::noise::DERIVED_NOISE_OFFSET;
 use crate::sized::sized_entries;
@@ -108,8 +108,10 @@ fn pair_weights<const BX: u32, const SEPARABLE: bool, const TILE: usize, const R
         let block_col = raw_col.min(grid.blocks_x - 1);
         let block_row = raw_row.min(grid.blocks_y - 1);
         let block_index = block_row * grid.blocks_x + block_col;
-        let scale_fwd = read_unchecked(conf_fwd, block_index);
-        let scale_bwd = read_unchecked(conf_bwd, block_index);
+        let raw_fwd = read_unchecked(conf_fwd, block_index);
+        let raw_bwd = read_unchecked(conf_bwd, block_index);
+        let scale_fwd = fmax(raw_fwd, 0.0);
+        let scale_bwd = fmax(raw_bwd, 0.0);
         weight_fwd *= scale_fwd;
         weight_bwd *= scale_bwd;
     }

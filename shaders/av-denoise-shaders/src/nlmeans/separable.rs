@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::helpers::{NeighbourPair, accumulate_pair, clamp_coord, welsch_weight};
-use crate::helpers::{ffma, read_unchecked, sync_cube, udiv_unchecked, unroll, write_unchecked};
+use crate::helpers::{ffma, fmax, read_unchecked, sync_cube, udiv_unchecked, unroll, write_unchecked};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET};
 use crate::sized::sized_entries;
 
@@ -503,8 +503,10 @@ fn nlm_vweight_pair_accumulate<const CH: u32, const WORDS: usize>(
         let block_col = column.min(blocks_x - 1);
         let block_row = row.min(blocks_y - 1);
         let block = block_row * blocks_x + block_col;
-        let scale_fwd = read_unchecked(conf_fwd, block);
-        let scale_bwd = read_unchecked(conf_bwd, block);
+        let raw_fwd = read_unchecked(conf_fwd, block);
+        let raw_bwd = read_unchecked(conf_bwd, block);
+        let scale_fwd = fmax(raw_fwd, 0.0);
+        let scale_bwd = fmax(raw_bwd, 0.0);
         weight_fwd = ffma(weight_fwd, scale_fwd, 0.0);
         weight_bwd = ffma(weight_bwd, scale_bwd, 0.0);
     }

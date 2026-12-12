@@ -201,8 +201,10 @@ fn pair_pixel_sums(window: &HostWindowPair, x: u32, y: u32) -> PixelSums {
                 let block_col = (x / confidence.step).min(confidence.blocks_x - 1);
                 let block_row = (y / confidence.step).min(confidence.blocks_y - 1);
                 let block_index = (block_row * confidence.blocks_x + block_col) as usize;
-                weight_fwd *= confidence.forward[block_index];
-                weight_bwd *= confidence.backward[block_index];
+                let scale_fwd = confidence.forward[block_index].max(0.0);
+                let scale_bwd = confidence.backward[block_index].max(0.0);
+                weight_fwd *= scale_fwd;
+                weight_bwd *= scale_bwd;
             }
 
             let fwd_x = x as i32 + q_x;

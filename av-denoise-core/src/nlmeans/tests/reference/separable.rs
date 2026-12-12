@@ -163,8 +163,10 @@ pub(crate) fn host_vweight_pair_accumulate(launch: &PairLaunch) -> HostAccum {
             let mut weight_bwd = host_welsch_weight(sum_bwd, h2_inv_norm, noise_offset);
             if let Some(grid) = launch.confidence {
                 let block = grid.block(x as u32, y as u32);
-                weight_fwd *= grid.forward[block];
-                weight_bwd *= grid.backward[block];
+                let scale_fwd = grid.forward[block].max(0.0);
+                let scale_bwd = grid.backward[block].max(0.0);
+                weight_fwd *= scale_fwd;
+                weight_bwd *= scale_bwd;
             }
 
             let fwd_pixel = host_read_clamped(launch.ring, geometry, x + q_x, y + q_y, frame_fwd);
