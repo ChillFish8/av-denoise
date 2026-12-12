@@ -127,6 +127,17 @@ impl NlmDenoiser {
         })
     }
 
+    /// Sets whether the look-ahead skips legacy per-frame spatial, temporal, cut-gate, and
+    /// radix-select stats when the scene reading overrides luma's sigma and nothing consumes them.
+    pub(crate) fn set_skip_legacy_noise_stats(&mut self, on: bool) {
+        self.skip_legacy_noise_stats = on;
+    }
+
+    /// Whether the look-ahead skips legacy per-frame noise stats on this front.
+    pub(super) fn skips_legacy_noise_stats(&self) -> bool {
+        self.skip_legacy_noise_stats && self.scene.is_some() && self.noise.colour_fit().is_none()
+    }
+
     #[cfg(test)]
     fn snapshot_for_test(&self) -> NoiseSnapshot {
         self.noise.snapshot().expect("the GPU noise state reads back")

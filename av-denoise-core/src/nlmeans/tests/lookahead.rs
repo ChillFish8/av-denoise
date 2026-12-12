@@ -40,6 +40,7 @@ fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
     Nl4dParams {
         nlm,
         temporal_radius,
+        grain_data: true,
         ..defaults
     }
 }

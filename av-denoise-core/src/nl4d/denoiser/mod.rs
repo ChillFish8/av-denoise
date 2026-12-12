@@ -331,6 +331,8 @@ impl Nl4dDenoiser {
         };
 
         let pools_colour = colour_gains || grain.is_some();
+        let skip_legacy_stats = reads_scene && grain.is_none() && !pilot_prefilter;
+        front.set_skip_legacy_noise_stats(skip_legacy_stats);
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
         Ok(Self {

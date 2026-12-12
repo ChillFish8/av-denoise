@@ -127,6 +127,9 @@ pub struct NlmDenoiser {
     pub(super) shifted_edges: bool,
     /// Whether each submit runs only the noise and motion stages and cleans nothing.
     pub(super) guides_only: bool,
+    /// Whether the look-ahead skips legacy per-frame noise stats because the scene reading
+    /// supplies luma's sigma and nothing exports or pools those stats.
+    pub(super) skip_legacy_noise_stats: bool,
 }
 
 impl NlmDenoiser {
@@ -295,6 +298,7 @@ impl NlmDenoiser {
             device_timer,
             shifted_edges: false,
             guides_only: false,
+            skip_legacy_noise_stats: false,
         };
 
         front.init_noise(auto_noise)?;

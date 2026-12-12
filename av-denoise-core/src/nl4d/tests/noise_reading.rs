@@ -26,7 +26,11 @@ fn reading_params(channels: ChannelMode) -> Nl4dParams {
         ..defaults.nlm
     };
 
-    Nl4dParams { nlm, ..defaults }
+    Nl4dParams {
+        nlm,
+        grain_data: channels == ChannelMode::Luma,
+        ..defaults
+    }
 }
 
 /// Pushes and submits every frame, calling `after_pass` with the centre frame's index in the
@@ -388,7 +392,8 @@ fn chroma_only_mode_reads_cb_and_cr_independently() {
 #[test]
 fn static_flat_noise_map_clip_reads_as_raw() {
     let frames = ramp_clip(1);
-    let params = ramp_params(ChannelMode::Luma, 1.0);
+    let mut params = ramp_params(ChannelMode::Luma, 1.0);
+    params.grain_data = true;
 
     let mut searched_shares = Vec::new();
     let mut followed_shares = Vec::new();

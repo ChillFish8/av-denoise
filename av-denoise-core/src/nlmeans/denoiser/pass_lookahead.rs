@@ -108,6 +108,18 @@ impl NlmDenoiser {
         let input = lookahead.input.clone();
         let slot = lookahead.slot(frame);
 
+        if self.skips_legacy_noise_stats() {
+            if let Some(neighbour) = neighbour
+                && matches!(self.luma_motion, Some(RingRole::Writer(_)))
+            {
+                self.follow_reading_motion(frame, neighbour)?;
+            }
+
+            self.noise.queue_spectrum(&input, slot)?;
+            self.noise.record_reading(slot, frame)?;
+            return self.queue_scene_cells(frame);
+        }
+
         let Some(neighbour) = neighbour else {
             self.noise.queue_lone_stats(&input, slot)?;
             self.noise.queue_reading(slot)?;
