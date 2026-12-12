@@ -28,8 +28,8 @@ use crate::motion::pass::tests::fine_checks::{
     check_subpixel_offset_recovers_a_fractional_pan,
     slice_words,
 };
-use crate::motion::pass::tests::fixtures::fbm_frames;
-use crate::motion::pass::tests::reference::{Plane, VectorField, host_recalculate};
+use crate::motion::pass::tests::fixtures::{fbm_frames, fbm_frames_at};
+use crate::motion::pass::tests::reference::{Plane, VectorField, host_recalculate, host_subpixel};
 use crate::motion::pass::tests::stats::camera_models;
 use crate::motion::tests::gpu_align;
 use crate::testing::test_gpu_client;
@@ -508,5 +508,89 @@ fn recalculation_handles_zero_failing_blocks_on_rust_gpu() {
             (gpu_cost - host_cost).abs() <= 1e-6,
             "block {index}: gpu cost {gpu_cost} host {host_cost}"
         );
+    }
+}
+
+#[test]
+fn subpixel_round_zero_tile_and_global_fallback_match_host_reference_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    let (width, height) = (128, 96);
+    let fine_grid = PassGrid::for_level(width, height, &FINE);
+    let blocks = fine_grid.blocks() as usize;
+    let shifts = [(0.0, 0.0), (2.35, -1.25)];
+    let mut plates = fbm_frames_at(width, height, &shifts);
+    let neighbour_plate = plates.pop().expect("two plates");
+    let centre_plate = plates.pop().expect("two plates");
+    let centre = gpu
+        .upload_read_only(&centre_plate.samples)
+        .expect("upload the centre");
+    let neighbour = gpu
+        .upload_read_only(&neighbour_plate.samples)
+        .expect("upload the neighbour");
+
+    let mut field_vectors = Vec::with_capacity(blocks);
+    for _block_y in 0..fine_grid.blocks_y {
+        for block_x in 0..fine_grid.blocks_x {
+            let vector = if block_x < fine_grid.blocks_x / 2 {
+                [2, -1]
+            } else {
+                [-1, 2]
+            };
+            field_vectors.push(vector);
+        }
+    }
+
+    let field = VectorField {
+        blocks_x: fine_grid.blocks_x,
+        blocks_y: fine_grid.blocks_y,
+        vectors: field_vectors,
+    };
+    let layout = ring_layout(&gpu, width, height);
+    let vector_words = (layout.vector_bytes() / WORD_BYTES) as usize;
+    let stats_words = (layout.stats_bytes() / WORD_BYTES) as usize;
+    let vector_start = layout.vector_offset(CENTRE_SLOT, LAG) / size_of::<i32>();
+    let stats_start = layout.stats_offset(CENTRE_SLOT, LAG) / size_of::<f32>();
+    let v = 1.0e-4_f32;
+    let mut vectors = vec![0_i32; vector_words];
+    for (index, vector) in field.vectors.iter().enumerate() {
+        vectors[vector_start + index * 2] = vector[0];
+        vectors[vector_start + index * 2 + 1] = vector[1];
+    }
+
+    let mut stats = vec![FILLER; stats_words];
+    stats[stats_start + LEVEL3_V_WORD] = v;
+
+    let cases = [(1_u32, 1.5_f32), (3_u32, 1.5_f32), (3_u32, 2.5_f32)];
+    for (lk_rounds, lk_clip) in cases {
+        let params = PassParams {
+            lk_rounds,
+            lk_clip,
+            ..PassParams::default()
+        };
+        let case_layout = layout.clone();
+        let ring = GpuRing::filled(&gpu, case_layout, &vectors, &stats);
+        let inputs = FineInputs {
+            parent: &centre,
+            centre: &centre,
+            neighbour: &neighbour,
+            width,
+            height,
+            params,
+        };
+        let ring_buffers = ring.buffers();
+        let queued = run_subpixel(&gpu, &inputs, &ring_buffers, CENTRE_SLOT, LAG);
+        queued.expect("the subpixel pass queues");
+
+        let outputs = ring.read_slice(&gpu, blocks);
+        let (gpu_offsets, _) = outputs.offsets.as_chunks::<2>();
+        let host_offsets = host_subpixel(&centre_plate, &neighbour_plate, &field, v, &params);
+        for (index, (gpu_offset, host_offset)) in gpu_offsets.iter().zip(&host_offsets).enumerate() {
+            let gap_x = (gpu_offset[0] - host_offset[0]).abs();
+            let gap_y = (gpu_offset[1] - host_offset[1]).abs();
+            assert!(
+                gap_x <= 1e-4 && gap_y <= 1e-4,
+                "rounds={lk_rounds} clip={lk_clip} block {index}: gpu {gpu_offset:?} host {host_offset:?}"
+            );
+        }
     }
 }

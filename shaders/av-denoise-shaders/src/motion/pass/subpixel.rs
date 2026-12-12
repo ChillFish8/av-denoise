@@ -64,19 +64,37 @@ const WIDE_TILE_RECIP: u32 = 1821;
 /// Fixed-point reciprocal for dividing indices below `20 * 20` by 20.
 const NARROW_TILE_RECIP: u32 = 3277;
 
-/// Fixed-point reciprocal for dividing indices below `30 * 30` by 30.
-const WIDE_INNER_RECIP: u32 = 2185;
+/// Rows covered by one workgroup pass over [LK_WIDE].
+const WIDE_ROW_STEP: u32 = LK_UNITS >> WIDE_SHIFT;
 
-/// Fixed-point reciprocal for dividing indices below `14 * 14` by 14.
-const NARROW_INNER_RECIP: u32 = 4682;
+/// Workgroup passes needed to cover all rows of [LK_WIDE].
+const WIDE_ROWS: u32 = LK_WIDE / WIDE_ROW_STEP;
+
+/// Neighbour tile side for [LK_WIDE].
+const WIDE_TILE_SIDE: u32 = LK_WIDE + TILE_PAD;
+
+/// Neighbour tile side for [LK_NARROW].
+const NARROW_TILE_SIDE: u32 = LK_NARROW + TILE_PAD;
+
+/// Offset in `tile` where the narrow neighbour tile is staged alongside the narrow centre window.
+const NARROW_TILE_OFFSET: u32 = LK_NARROW * LK_NARROW;
+
+const _: () = assert!(
+    NARROW_TILE_OFFSET + NARROW_TILE_SIDE * NARROW_TILE_SIDE <= MAX_TILE_PIXELS as u32,
+    "narrow centre window and neighbour tile fit side by side in tile"
+);
 
 const _: () = assert!(
     LK_UNITS <= MAX_SUBGROUPS as u32 * 16,
     "subgroup partial sums fit in MAX_SUBGROUPS at 16-wide subgroups"
 );
 const _: () = assert!(
-    LK_NARROW * LK_NARROW >= LK_UNITS,
-    "every unit stages at least one sample of either window"
+    LK_NARROW * LK_NARROW == LK_UNITS,
+    "narrow window maps one pixel per unit"
+);
+const _: () = assert!(
+    WIDE_ROWS * WIDE_ROW_STEP == LK_WIDE,
+    "wide window divides evenly across unit rows"
 );
 const _: () = assert!(
     LK_WIDE.is_power_of_two() && LK_NARROW.is_power_of_two(),
@@ -97,22 +115,6 @@ const _: () = assert!(
         && (((19 * 20) * NARROW_TILE_RECIP) >> RECIP_SHIFT) == 19
         && (((20 * 20 - 1) * NARROW_TILE_RECIP) >> RECIP_SHIFT) == 19,
     "NARROW_TILE_RECIP is exact over 0..400"
-);
-const _: () = assert!(
-    ((29 * WIDE_INNER_RECIP) >> RECIP_SHIFT) == 0
-        && ((30 * WIDE_INNER_RECIP) >> RECIP_SHIFT) == 1
-        && (((29 * 30 - 1) * WIDE_INNER_RECIP) >> RECIP_SHIFT) == 28
-        && (((29 * 30) * WIDE_INNER_RECIP) >> RECIP_SHIFT) == 29
-        && (((30 * 30 - 1) * WIDE_INNER_RECIP) >> RECIP_SHIFT) == 29,
-    "WIDE_INNER_RECIP is exact over 0..900"
-);
-const _: () = assert!(
-    ((13 * NARROW_INNER_RECIP) >> RECIP_SHIFT) == 0
-        && ((14 * NARROW_INNER_RECIP) >> RECIP_SHIFT) == 1
-        && (((13 * 14 - 1) * NARROW_INNER_RECIP) >> RECIP_SHIFT) == 12
-        && (((13 * 14) * NARROW_INNER_RECIP) >> RECIP_SHIFT) == 13
-        && (((14 * 14 - 1) * NARROW_INNER_RECIP) >> RECIP_SHIFT) == 13,
-    "NARROW_INNER_RECIP is exact over 0..196"
 );
 
 /// Push constants for [pass_subpixel].
@@ -180,9 +182,7 @@ pub fn pass_subpixel(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] vectors: &[i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] guide_stats: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_offsets: &mut [f32],
-    #[spirv(workgroup)] target: &mut [f32; 1024],
-    #[spirv(workgroup)] moving: &mut [f32; 1024],
-    #[spirv(workgroup)] neighbour_tile: &mut [f32; MAX_TILE_PIXELS],
+    #[spirv(workgroup)] tile: &mut [f32; MAX_TILE_PIXELS],
     #[spirv(workgroup)] sum_xx: &mut [f32; MAX_SUBGROUPS],
     #[spirv(workgroup)] sum_yy: &mut [f32; MAX_SUBGROUPS],
     #[spirv(workgroup)] sum_xy: &mut [f32; MAX_SUBGROUPS],
@@ -223,16 +223,18 @@ pub fn pass_subpixel(
     if rounds > 0 {
         let mut largest = 0_u32;
         unroll!(NEIGHBOUR in 0..9 => {
-            let column = block_x as i32 + (NEIGHBOUR % 3) as i32 - 1;
-            let row = block_y as i32 + (NEIGHBOUR / 3) as i32 - 1;
-            let clamped_column = clamp_coord(column, last_block_x);
-            let clamped_row = clamp_coord(row, last_block_y);
-            let index = (clamped_row * blocks_x + clamped_column) * 2;
-            let other_x = read_unchecked(vectors, index);
-            let other_y = read_unchecked(vectors, index + 1);
-            let gap_x = (other_x - own_x).unsigned_abs();
-            let gap_y = (other_y - own_y).unsigned_abs();
-            largest = largest.max(gap_x + gap_y);
+            if NEIGHBOUR != 4 {
+                let column = block_x as i32 + (NEIGHBOUR % 3) as i32 - 1;
+                let row = block_y as i32 + (NEIGHBOUR / 3) as i32 - 1;
+                let clamped_column = clamp_coord(column, last_block_x);
+                let clamped_row = clamp_coord(row, last_block_y);
+                let index = (clamped_row * blocks_x + clamped_column) * 2;
+                let other_x = read_unchecked(vectors, index);
+                let other_y = read_unchecked(vectors, index + 1);
+                let gap_x = (other_x - own_x).unsigned_abs();
+                let gap_y = (other_y - own_y).unsigned_abs();
+                largest = largest.max(gap_x + gap_y);
+            }
         });
 
         let narrow = largest >= params.edge_px;
@@ -240,18 +242,6 @@ pub fn pass_subpixel(
         let window_shift = if narrow { NARROW_SHIFT } else { WIDE_SHIFT };
         let window_mask = window - 1;
         let window_pixels = window * window;
-        let tile_side = window + TILE_PAD;
-        let tile_pixels = tile_side * tile_side;
-        let tile_recip = if narrow {
-            NARROW_TILE_RECIP
-        } else {
-            WIDE_TILE_RECIP
-        };
-        let inner_recip = if narrow {
-            NARROW_INNER_RECIP
-        } else {
-            WIDE_INNER_RECIP
-        };
 
         let margin = ((BLOCK - STEP) / 2) as i32;
         let pad = (window - BLOCK) as i32 / 2;
@@ -260,43 +250,58 @@ pub fn pass_subpixel(
         let moved_x = window_x + own_x;
         let moved_y = window_y + own_y;
 
-        // Every window holds at least [LK_UNITS] samples, so each unit stages at least one.
-        let mut pixel = unit;
-        loop {
-            let pixel_x = (pixel & window_mask) as i32;
-            let pixel_y = (pixel >> window_shift) as i32;
+        let use_tile = clip < TILE_CLIP_LIMIT;
+        let bounds = (width, last_x, last_y);
+        let tile_origin = (moved_x - TILE_MARGIN as i32, moved_y - TILE_MARGIN as i32);
+        let tile_stride = if narrow { NARROW_TILE_SIDE } else { WIDE_TILE_SIDE };
+        let tile_offset = if narrow && use_tile { NARROW_TILE_OFFSET } else { 0 };
+
+        let target_samples = if narrow {
+            let pixel_x = (unit & (LK_NARROW - 1)) as i32;
+            let pixel_y = (unit >> NARROW_SHIFT) as i32;
             let sample_x = clamp_coord(window_x + pixel_x, last_x);
             let sample_y = clamp_coord(window_y + pixel_y, last_y);
-            let sample = read_unchecked(centre, sample_y * width + sample_x);
-            write_unchecked(target, pixel, sample);
-            pixel += LK_UNITS;
+            let centre_sample = read_unchecked(centre, sample_y * width + sample_x);
+            write_unchecked(tile, unit, centre_sample);
 
-            if pixel >= window_pixels {
-                break;
+            if use_tile {
+                let spec = (NARROW_TILE_OFFSET, NARROW_TILE_SIDE, NARROW_TILE_RECIP);
+                stage_tile(unit, neighbour, tile, spec, tile_origin, bounds);
             }
-        }
 
-        let use_tile = clip < TILE_CLIP_LIMIT;
-        if use_tile {
-            let tile_origin_x = moved_x - TILE_MARGIN as i32;
-            let tile_origin_y = moved_y - TILE_MARGIN as i32;
-            let mut tile_index = unit;
-            loop {
-                let tile_y = (tile_index * tile_recip) >> RECIP_SHIFT;
-                let tile_x = tile_index - tile_y * tile_side;
-                let sample_x = clamp_coord(tile_origin_x + tile_x as i32, last_x);
-                let sample_y = clamp_coord(tile_origin_y + tile_y as i32, last_y);
-                let sample = read_unchecked(neighbour, sample_y * width + sample_x);
-                write_unchecked(neighbour_tile, tile_index, sample);
-                tile_index += LK_UNITS;
+            sync_cube();
 
-                if tile_index >= tile_pixels {
-                    break;
-                }
+            let extracted = extract_target_samples(unit, tile, true);
+            if !use_tile {
+                sync_cube();
             }
-        }
 
-        sync_cube();
+            extracted
+        } else {
+            let pixel_x = (unit & (LK_WIDE - 1)) as i32;
+            let pixel_y_base = (unit >> WIDE_SHIFT) as i32;
+            let sample_x = clamp_coord(window_x + pixel_x, last_x);
+            unroll!(ROW in 0..4 => {
+                let pixel_y = pixel_y_base + (ROW * WIDE_ROW_STEP) as i32;
+                let sample_y = clamp_coord(window_y + pixel_y, last_y);
+                let sample = read_unchecked(centre, sample_y * width + sample_x);
+                write_unchecked(tile, unit + ROW * LK_UNITS, sample);
+            });
+
+            sync_cube();
+
+            let extracted = extract_target_samples(unit, tile, false);
+
+            sync_cube();
+
+            if use_tile {
+                let spec = (0, WIDE_TILE_SIDE, WIDE_TILE_RECIP);
+                stage_tile(unit, neighbour, tile, spec, tile_origin, bounds);
+                sync_cube();
+            }
+
+            extracted
+        };
 
         let v = read_unchecked(guide_stats, STATS_V);
         let inner = window - 2;
@@ -308,57 +313,45 @@ pub fn pass_subpixel(
 
         let mut round = 0;
         loop {
-            let floor_x = ffloor(offset_x);
-            let floor_y = ffloor(offset_y);
-            let fraction_x = offset_x - floor_x;
-            let fraction_y = offset_y - floor_y;
-            let whole_offset_x = to_i32_fast(floor_x);
-            let whole_offset_y = to_i32_fast(floor_y);
-
-            if use_tile {
-                let tile_base_x = (whole_offset_x + TILE_MARGIN as i32) as u32;
-                let tile_base_y = (whole_offset_y + TILE_MARGIN as i32) as u32;
-                let mut pixel = unit;
-                loop {
-                    let pixel_x = pixel & window_mask;
-                    let pixel_y = pixel >> window_shift;
-                    let sample = bilinear_tile(
-                        neighbour_tile,
-                        tile_side,
-                        tile_base_x + pixel_x,
-                        tile_base_y + pixel_y,
-                        fraction_x,
-                        fraction_y,
-                    );
-                    write_unchecked(moving, pixel, sample);
-                    pixel += LK_UNITS;
-
-                    if pixel >= window_pixels {
-                        break;
-                    }
-                }
+            let partials = if use_tile && round == 0 {
+                let view = (tile_offset, TILE_MARGIN, TILE_MARGIN, tile_stride);
+                round_partials::<false>(unit, &target_samples, tile, narrow, view, 0.0, 0.0)
             } else {
-                let base_x = moved_x + whole_offset_x;
-                let base_y = moved_y + whole_offset_y;
-                let mut pixel = unit;
-                loop {
-                    let whole_x = base_x + (pixel & window_mask) as i32;
-                    let whole_y = base_y + (pixel >> window_shift) as i32;
-                    let sample = bilinear_global(
-                        neighbour, whole_x, whole_y, fraction_x, fraction_y, width, last_x, last_y,
-                    );
-                    write_unchecked(moving, pixel, sample);
-                    pixel += LK_UNITS;
+                let floor_x = ffloor(offset_x);
+                let floor_y = ffloor(offset_y);
+                let fraction_x = offset_x - floor_x;
+                let fraction_y = offset_y - floor_y;
+                let whole_offset_x = to_i32_fast(floor_x);
+                let whole_offset_y = to_i32_fast(floor_y);
 
-                    if pixel >= window_pixels {
-                        break;
+                if use_tile {
+                    let base_x = (whole_offset_x + TILE_MARGIN as i32) as u32;
+                    let base_y = (whole_offset_y + TILE_MARGIN as i32) as u32;
+                    let view = (tile_offset, base_x, base_y, tile_stride);
+                    round_partials::<true>(unit, &target_samples, tile, narrow, view, fraction_x, fraction_y)
+                } else {
+                    let base_x = moved_x + whole_offset_x;
+                    let base_y = moved_y + whole_offset_y;
+                    let mut pixel = unit;
+                    loop {
+                        let whole_x = base_x + (pixel & window_mask) as i32;
+                        let whole_y = base_y + (pixel >> window_shift) as i32;
+                        let sample =
+                            bilinear_global(neighbour, whole_x, whole_y, fraction_x, fraction_y, bounds);
+                        write_unchecked(tile, pixel, sample);
+                        pixel += LK_UNITS;
+
+                        if pixel >= window_pixels {
+                            break;
+                        }
                     }
+
+                    sync_cube();
+
+                    let view = (0, 0, 0, window);
+                    round_partials::<false>(unit, &target_samples, tile, narrow, view, 0.0, 0.0)
                 }
-            }
-
-            sync_cube();
-
-            let partials = round_partials(unit, target, moving, window, inner_recip);
+            };
             let plane_xx = plane_sum(partials.xx);
             let plane_yy = plane_sum(partials.yy);
             let plane_xy = plane_sum(partials.xy);
@@ -438,20 +431,101 @@ fn clamp_coord(value: i32, last: i32) -> u32 {
     clamped as u32
 }
 
-/// One unit's share of a round's normal equations, over the window interior's pixels from `unit`
-/// on.
-#[inline(always)]
-fn round_partials(
-    unit: u32,
-    target: &[f32; 1024],
-    moving: &[f32; 1024],
-    window: u32,
-    inner_recip: u32,
-) -> LkPartials {
-    let inner = window - 2;
-    let inner_pixels = inner * inner;
-    let row = window;
+/// Pixel value and central-difference gradients at one interior pixel.
+#[derive(Copy, Clone)]
+struct PixelGrad {
+    here: f32,
+    dx: f32,
+    dy: f32,
+}
 
+/// Extracts cached target values and half gradients from the staged centre window in `tile`.
+#[inline(always)]
+fn extract_target_samples(
+    unit: u32,
+    tile: &[f32; MAX_TILE_PIXELS],
+    narrow: bool,
+) -> [PixelGrad; WIDE_ROWS as usize] {
+    let mut samples = [PixelGrad {
+        here: 0.0,
+        dx: 0.0,
+        dy: 0.0,
+    }; WIDE_ROWS as usize];
+
+    if narrow {
+        let pixel_x = unit & (LK_NARROW - 1);
+        let pixel_y = unit >> NARROW_SHIFT;
+        if pixel_x > 0 && pixel_x < LK_NARROW - 1 && pixel_y > 0 && pixel_y < LK_NARROW - 1 {
+            let grad = read_direct_grad(tile, pixel_y * LK_NARROW + pixel_x, LK_NARROW);
+            samples[0] = PixelGrad {
+                here: grad.here,
+                dx: grad.dx * 0.5,
+                dy: grad.dy * 0.5,
+            };
+        }
+    } else {
+        let pixel_x = unit & (LK_WIDE - 1);
+        let pixel_y_base = unit >> WIDE_SHIFT;
+        if pixel_x > 0 && pixel_x < LK_WIDE - 1 {
+            unroll!(ROW in 0..4 => {
+                let pixel_y = pixel_y_base + ROW * WIDE_ROW_STEP;
+                if pixel_y > 0 && pixel_y < LK_WIDE - 1 {
+                    let grad = read_direct_grad(tile, pixel_y * LK_WIDE + pixel_x, LK_WIDE);
+                    samples[ROW as usize] = PixelGrad {
+                        here: grad.here,
+                        dx: grad.dx * 0.5,
+                        dy: grad.dy * 0.5,
+                    };
+                }
+            });
+        }
+    }
+
+    samples
+}
+
+/// Stages a square neighbour tile described by `spec` `(offset, side, recip)` into `tile`.
+#[inline(always)]
+fn stage_tile(
+    unit: u32,
+    neighbour: &[f32],
+    tile: &mut [f32; MAX_TILE_PIXELS],
+    spec: (u32, u32, u32),
+    origin: (i32, i32),
+    bounds: (u32, i32, i32),
+) {
+    let (dest_offset, tile_side, tile_recip) = spec;
+    let (width, last_x, last_y) = bounds;
+    let tile_pixels = tile_side * tile_side;
+    let mut tile_index = unit;
+    loop {
+        let tile_y = (tile_index * tile_recip) >> RECIP_SHIFT;
+        let tile_x = tile_index - tile_y * tile_side;
+        let sample_x = clamp_coord(origin.0 + tile_x as i32, last_x);
+        let sample_y = clamp_coord(origin.1 + tile_y as i32, last_y);
+        let sample = read_unchecked(neighbour, sample_y * width + sample_x);
+        write_unchecked(tile, dest_offset + tile_index, sample);
+        tile_index += LK_UNITS;
+
+        if tile_index >= tile_pixels {
+            break;
+        }
+    }
+}
+
+/// One unit's share of a round's normal equations over the 2D interior of `target_samples` and
+/// `tile`, addressed by `view` `(offset, base_x, base_y, stride)`.
+#[inline(always)]
+fn round_partials<const BILINEAR: bool>(
+    unit: u32,
+    target_samples: &[PixelGrad; WIDE_ROWS as usize],
+    tile: &[f32; MAX_TILE_PIXELS],
+    narrow: bool,
+    view: (u32, u32, u32, u32),
+    fraction_x: f32,
+    fraction_y: f32,
+) -> LkPartials {
+    let (offset, base_x, base_y, stride) = view;
     let mut partials = LkPartials {
         xx: 0.0,
         yy: 0.0,
@@ -459,99 +533,131 @@ fn round_partials(
         rhs_x: 0.0,
         rhs_y: 0.0,
     };
-    let mut interior = unit;
-    if interior < inner_pixels {
-        loop {
-            let inner_y = (interior * inner_recip) >> RECIP_SHIFT;
-            let inner_x = interior - inner_y * inner;
-            let pixel_x = inner_x + 1;
-            let pixel_y = inner_y + 1;
-            let index = pixel_y * window + pixel_x;
-            let moving_right = read_unchecked(moving, index + 1);
-            let moving_left = read_unchecked(moving, index - 1);
-            let target_right = read_unchecked(target, index + 1);
-            let target_left = read_unchecked(target, index - 1);
-            let moving_below = read_unchecked(moving, index + row);
-            let moving_above = read_unchecked(moving, index - row);
-            let target_below = read_unchecked(target, index + row);
-            let target_above = read_unchecked(target, index - row);
-            let moving_here = read_unchecked(moving, index);
-            let target_here = read_unchecked(target, index);
 
-            let moving_dx = moving_right - moving_left;
-            let target_dx = target_right - target_left;
-            let target_x = target_dx * 0.5;
-            let moving_dy = moving_below - moving_above;
-            let target_dy = target_below - target_above;
-            let target_y = target_dy * 0.5;
-
-            // Each gradient takes the moving window's half difference in one fused step.
-            let summed_x = ffma(moving_dx, 0.5, target_x);
-            let summed_y = ffma(moving_dy, 0.5, target_y);
-            let gradient_x = summed_x * 0.5;
-            let gradient_y = summed_y * 0.5;
-            let error = moving_here - target_here;
-            let negative_x = -gradient_x;
-            let negative_y = -gradient_y;
-
-            partials.xx = ffma(gradient_x, gradient_x, partials.xx);
-            partials.yy = ffma(gradient_y, gradient_y, partials.yy);
-            partials.xy = ffma(gradient_x, gradient_y, partials.xy);
-            partials.rhs_x = ffma(negative_x, error, partials.rhs_x);
-            partials.rhs_y = ffma(negative_y, error, partials.rhs_y);
-            interior += LK_UNITS;
-
-            if interior >= inner_pixels {
-                break;
-            }
+    if narrow {
+        let pixel_x = unit & (LK_NARROW - 1);
+        let pixel_y = unit >> NARROW_SHIFT;
+        if pixel_x > 0 && pixel_x < LK_NARROW - 1 && pixel_y > 0 && pixel_y < LK_NARROW - 1 {
+            let tile_index = offset + (base_y + pixel_y) * stride + (base_x + pixel_x);
+            let moving = read_moving_grad::<BILINEAR>(tile, tile_index, stride, fraction_x, fraction_y);
+            accumulate_grad(&mut partials, target_samples[0], moving);
+        }
+    } else {
+        let pixel_x = unit & (LK_WIDE - 1);
+        let pixel_y_base = unit >> WIDE_SHIFT;
+        if pixel_x > 0 && pixel_x < LK_WIDE - 1 {
+            unroll!(ROW in 0..4 => {
+                let pixel_y = pixel_y_base + ROW * WIDE_ROW_STEP;
+                if pixel_y > 0 && pixel_y < LK_WIDE - 1 {
+                    let tile_index = (base_y + pixel_y) * stride + (base_x + pixel_x);
+                    let moving =
+                        read_moving_grad::<BILINEAR>(tile, tile_index, stride, fraction_x, fraction_y);
+                    accumulate_grad(&mut partials, target_samples[ROW as usize], moving);
+                }
+            });
         }
     }
 
     partials
 }
 
-/// Bilinearly interpolates `tile` at `(tile_x, tile_y)` plus a fractional offset.
+/// Reads a moving pixel and its full central differences directly or bilinearly from `tile`.
 #[inline(always)]
-fn bilinear_tile(
+fn read_moving_grad<const BILINEAR: bool>(
     tile: &[f32; MAX_TILE_PIXELS],
-    tile_side: u32,
-    tile_x: u32,
-    tile_y: u32,
+    index: u32,
+    stride: u32,
     fraction_x: f32,
     fraction_y: f32,
-) -> f32 {
-    let top = tile_y * tile_side + tile_x;
-    let bottom = top + tile_side;
-    let top_left = read_unchecked(tile, top);
-    let top_right = read_unchecked(tile, top + 1);
-    let bottom_left = read_unchecked(tile, bottom);
-    let bottom_right = read_unchecked(tile, bottom + 1);
-    let upper_span = top_right - top_left;
-    let upper = ffma(upper_span, fraction_x, top_left);
-    let lower_span = bottom_right - bottom_left;
-    let lower = ffma(lower_span, fraction_x, bottom_left);
-    let vertical_span = lower - upper;
+) -> PixelGrad {
+    if BILINEAR {
+        let top_here = read_unchecked(tile, index - stride);
+        let top_right = read_unchecked(tile, index - stride + 1);
+        let x_m1 = lerp_f32(top_here, top_right, fraction_x);
+        let (x_0, dx_0) = read_bilinear_row(tile, index, fraction_x);
+        let (x_1, dx_1) = read_bilinear_row(tile, index + stride, fraction_x);
+        let bot_here = read_unchecked(tile, index + stride * 2);
+        let bot_right = read_unchecked(tile, index + stride * 2 + 1);
+        let x_2 = lerp_f32(bot_here, bot_right, fraction_x);
 
-    ffma(vertical_span, fraction_y, upper)
+        PixelGrad {
+            here: lerp_f32(x_0, x_1, fraction_y),
+            dx: lerp_f32(dx_0, dx_1, fraction_y),
+            dy: lerp_f32(x_1 - x_m1, x_2 - x_0, fraction_y),
+        }
+    } else {
+        read_direct_grad(tile, index, stride)
+    }
+}
+
+/// Reads a pixel value and its full central differences directly from `tile`.
+#[inline(always)]
+fn read_direct_grad(tile: &[f32; MAX_TILE_PIXELS], index: u32, stride: u32) -> PixelGrad {
+    let here = read_unchecked(tile, index);
+    let left = read_unchecked(tile, index - 1);
+    let right = read_unchecked(tile, index + 1);
+    let above = read_unchecked(tile, index - stride);
+    let below = read_unchecked(tile, index + stride);
+
+    PixelGrad {
+        here,
+        dx: right - left,
+        dy: below - above,
+    }
+}
+
+/// Computes the horizontal bilinear value and central difference for one tile row at `index`.
+#[inline(always)]
+fn read_bilinear_row(tile: &[f32; MAX_TILE_PIXELS], index: u32, fraction_x: f32) -> (f32, f32) {
+    let left = read_unchecked(tile, index - 1);
+    let here = read_unchecked(tile, index);
+    let right = read_unchecked(tile, index + 1);
+    let far = read_unchecked(tile, index + 2);
+    let value = lerp_f32(here, right, fraction_x);
+    let dx = lerp_f32(right - left, far - here, fraction_x);
+
+    (value, dx)
+}
+
+/// Linearly interpolates between `start` and `end` by `fraction`.
+#[inline(always)]
+fn lerp_f32(start: f32, end: f32, fraction: f32) -> f32 {
+    let span = end - start;
+
+    ffma(span, fraction, start)
+}
+
+/// Adds one interior pixel's central-difference gradient and error terms to `partials`.
+#[inline(always)]
+fn accumulate_grad(partials: &mut LkPartials, target: PixelGrad, moving: PixelGrad) {
+    // Each gradient takes the moving window's half difference in one fused step.
+    let summed_x = ffma(moving.dx, 0.5, target.dx);
+    let summed_y = ffma(moving.dy, 0.5, target.dy);
+    let gradient_x = summed_x * 0.5;
+    let gradient_y = summed_y * 0.5;
+    let error = moving.here - target.here;
+    let negative_x = -gradient_x;
+    let negative_y = -gradient_y;
+
+    partials.xx = ffma(gradient_x, gradient_x, partials.xx);
+    partials.yy = ffma(gradient_y, gradient_y, partials.yy);
+    partials.xy = ffma(gradient_x, gradient_y, partials.xy);
+    partials.rhs_x = ffma(negative_x, error, partials.rhs_x);
+    partials.rhs_y = ffma(negative_y, error, partials.rhs_y);
 }
 
 /// The sample of `plane` at a whole pixel plus a fraction, interpolated bilinearly and clamped to
 /// the plane.
 #[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "holds the plane, coordinates, fractions and precomputed bounds"
-)]
 fn bilinear_global(
     plane: &[f32],
     whole_x: i32,
     whole_y: i32,
     fraction_x: f32,
     fraction_y: f32,
-    width: u32,
-    last_x: i32,
-    last_y: i32,
+    bounds: (u32, i32, i32),
 ) -> f32 {
+    let (width, last_x, last_y) = bounds;
     let left = clamp_coord(whole_x, last_x);
     let right = clamp_coord(whole_x + 1, last_x);
     let top_row = clamp_coord(whole_y, last_y);
@@ -562,11 +668,8 @@ fn bilinear_global(
     let top_right = read_unchecked(plane, top + right);
     let bottom_left = read_unchecked(plane, bottom + left);
     let bottom_right = read_unchecked(plane, bottom + right);
-    let upper_span = top_right - top_left;
-    let upper = ffma(upper_span, fraction_x, top_left);
-    let lower_span = bottom_right - bottom_left;
-    let lower = ffma(lower_span, fraction_x, bottom_left);
-    let vertical_span = lower - upper;
+    let upper = lerp_f32(top_left, top_right, fraction_x);
+    let lower = lerp_f32(bottom_left, bottom_right, fraction_x);
 
-    ffma(vertical_span, fraction_y, upper)
+    lerp_f32(upper, lower, fraction_y)
 }
