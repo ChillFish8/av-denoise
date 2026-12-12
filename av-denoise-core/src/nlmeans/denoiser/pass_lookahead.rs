@@ -1,18 +1,18 @@
 use anyhow::Context;
-use cubecl::server::Handle;
 
 use super::NlmDenoiser;
-use crate::engine::copy_words_into;
+use super::dispatch_motion::MAPPED_REFINE_RADIUS;
+use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
-use crate::motion::pass::kernels::STATS_CUT;
-use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::motion::{FieldLayout, MatchTargets, MotionCtx, RingRole, map_luma_fields, run_seeded_refine};
-use crate::nlmeans::dispatch::MAPPED_REFINE_RADIUS;
-use crate::noise::StatsMotion;
+use crate::gpu::GpuBuffer;
+use crate::motion::MotionCtx;
+use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::luma_ring::RingRole;
+use crate::motion::pass::constants::STATS_CUT;
+use crate::noise::scene::kernels::PassRing;
+use crate::noise::temporal::MotionFieldShape;
 
 /// The frame stream frame `frame` is read against, when `pushed` frames have arrived.
-///
-/// It is the frame after it, or the frame before it for the last frame of a stream.
 fn reading_neighbour(frame: u32, pushed: u32) -> Option<u32> {
     let next = frame + 1;
     if next < pushed {
@@ -23,22 +23,19 @@ fn reading_neighbour(frame: u32, pushed: u32) -> Option<u32> {
 }
 
 impl NlmDenoiser {
-    /// Counts stream frame `frame` as pushed into the look-ahead of a front on the motion pass, and
-    /// reads every frame whose motion is ready.
-    ///
-    /// A front that refines the luma pass's motion also builds the frame's pyramid.
+    /// Counts stream frame `frame` as pushed into the look-ahead of a front on the motion pass,
+    /// and reads every frame whose motion is ready.
     pub(super) fn push_onto_pass_lookahead(&mut self, frame: u32) -> Result<(), anyhow::Error> {
-        let client = self.client.clone();
-        timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
+        if self.lookahead().has_pyramid() {
+            let client = self.client.clone();
+            timed(&client, self, move |front| front.build_reading_pyramid(frame))?;
+        }
         self.lookahead_mut().pushed += 1;
 
         self.read_pass_frames(None)
     }
 
-    /// Reads every held frame up to stream frame `last` on a front on the motion pass, running the
-    /// pass through `last` with the frames there are.
-    ///
-    /// It does nothing on a front off the pass, which reads each frame as it is pushed.
+    /// Reads every held frame up to stream frame `last` on a front on the motion pass.
     pub(super) fn read_pass_frames_through(&mut self, last: u32) -> Result<(), anyhow::Error> {
         if !self.groups_on_motion_pass() {
             return Ok(());
@@ -87,8 +84,6 @@ impl NlmDenoiser {
     }
 
     /// Whether the motion the noise reading of stream frame `frame` follows is ready.
-    ///
-    /// It is once the frame's own pass has run, or once the luma front has shared its motion.
     fn reading_ready(&self, frame: u32) -> bool {
         if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
             && self.reads_pass_fields()
@@ -101,28 +96,35 @@ impl NlmDenoiser {
             .frame_pass
             .as_ref()
             .expect("only a front on the motion pass reads along it");
-
         let centre = pass.pass_frame(frame);
 
         pass.ran_centre(centre)
     }
 
-    /// Reads and records the noise of stream frame `frame` against stream frame `neighbour`, along
-    /// the pass's motion between the two.
-    ///
-    /// A stream of one frame has no neighbour, and a pair the pass flags as crossing a scene cut has
-    /// no use, so either frame keeps only its Immerkær values. Each reading also pools into the
-    /// colour cells, on a front that measures them.
+    /// Reads and records the noise of stream frame `frame` against stream frame `neighbour`,
+    /// along the pass's motion between the two.
     fn read_pass_frame(&mut self, frame: u32, neighbour: Option<u32>) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let input = lookahead.input.clone();
         let slot = lookahead.slot(frame);
 
+        if self.scene.is_some() || self.guides_only {
+            if let Some(neighbour) = neighbour
+                && matches!(self.luma_motion, Some(RingRole::Writer(_)))
+            {
+                self.follow_reading_motion(frame, neighbour)?;
+            }
+
+            self.noise.queue_spectrum(&input, slot)?;
+            self.noise.record_reading(slot, frame)?;
+            return self.queue_scene_cells(frame);
+        }
+
         let Some(neighbour) = neighbour else {
             self.noise.queue_lone_stats(&input, slot)?;
             self.noise.queue_reading(slot)?;
             self.noise.queue_colour_cells(slot, frame)?;
-            self.noise.record_reading(slot, frame);
+            self.noise.record_reading(slot, frame)?;
             return self.queue_scene_cells(frame);
         };
 
@@ -134,10 +136,8 @@ impl NlmDenoiser {
             .as_ref()
             .expect("only a front on the motion pass reads along it");
         let grid = &pass.grid;
-        let motion = StatsMotion {
-            mv_field: &pass.reading_vectors,
-            mv_len: grid.mv_stride() as usize,
-            mv_offset: 0,
+        let field = MotionFieldShape {
+            offset: 0,
             step: grid.step,
             blocks_x: grid.blocks_x,
             blocks_y: grid.blocks_y,
@@ -145,19 +145,16 @@ impl NlmDenoiser {
 
         self.noise.queue_spatial_stats(&input, slot)?;
         self.noise
-            .queue_compensated_stats(&input, slot, neighbour_slot, motion)?;
-        self.noise.queue_cut_gate(slot, &pair_stats, STATS_CUT);
+            .queue_compensated_stats(&input, slot, neighbour_slot, &pass.reading_vectors, field)?;
+        self.noise.queue_cut_gate(slot, &pair_stats, STATS_CUT)?;
         self.noise.queue_reading(slot)?;
         self.noise.queue_colour_cells(slot, frame)?;
-        self.noise.record_reading(slot, frame);
+        self.noise.record_reading(slot, frame)?;
 
         self.queue_scene_cells(frame)
     }
 
     /// Reads the cells of stream frame `frame` along its pass, on a front with a scene reading.
-    ///
-    /// The cut flag of the pair ending at the frame comes from the frame's own lag to the frame
-    /// before it.
     fn queue_scene_cells(&mut self, frame: u32) -> Result<(), anyhow::Error> {
         let Some(scene) = self.scene.as_mut() else {
             return Ok(());
@@ -168,30 +165,31 @@ impl NlmDenoiser {
             .as_ref()
             .expect("a front with a scene reading runs the motion pass");
         let centre = pass.pass_frame(frame);
-        let (ring, centre_slot, held) = pass.held_lags(centre);
+        let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
+        let scene_ring = PassRing {
+            vectors: ring_buffers.vectors,
+            offsets: ring_buffers.offsets,
+            stats: ring_buffers.stats,
+            layout: ring_buffers.layout,
+        };
 
-        // The stream's first frame has no frame before it, only the pass's copies of itself.
         let follows_a_frame = frame > 0 && held.contains(&-1);
-        let pair_stats = follows_a_frame.then(|| pass.reading_pair_stats(centre, centre - 1));
+        let pair_stats = follows_a_frame.then(|| pass.reading_pair_stats_range(centre, centre - 1));
 
         let stream_frame = u64::from(frame);
         scene.queue_frame(
             &self.client,
-            ring,
+            &scene_ring,
             centre_slot,
             stream_frame,
             &held,
-            pair_stats.as_ref(),
+            pair_stats,
         )
     }
 
     /// Writes the motion from stream frame `frame` to `neighbour` into the pass's reading vectors,
-    /// and returns the pass's stats words for the pair.
-    ///
-    /// A front running its own pass copies the lag from the frame's pass, and shares it and the
-    /// stats with the chroma front when it writes the luma ring. A front reading the luma pass
-    /// refines the shared lag on its own frames.
-    fn follow_reading_motion(&mut self, frame: u32, neighbour: u32) -> Result<Handle, anyhow::Error> {
+    /// and returns the pass's stats buffer for the pair.
+    fn follow_reading_motion(&mut self, frame: u32, neighbour: u32) -> Result<GpuBuffer, anyhow::Error> {
         if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
             && self.reads_pass_fields()
         {
@@ -199,7 +197,7 @@ impl NlmDenoiser {
             let shared = shared.with_context(|| {
                 format!("the luma pass has not shared the reading motion of stream frame {frame}")
             })?;
-            self.refine_reading_motion(frame, neighbour, &shared.motion);
+            self.refine_reading_motion(frame, neighbour, &shared.motion)?;
 
             return Ok(shared.pair_stats);
         }
@@ -212,27 +210,13 @@ impl NlmDenoiser {
         let centre = pass.pass_frame(frame);
         let neighbour = pass.pass_frame(neighbour);
         pass.gather_reading(&client, centre, neighbour)?;
-        let pair_stats = pass.reading_pair_stats(centre, neighbour);
+        let pair_stats = pass.copy_reading_pair_stats(&client, centre, neighbour)?;
 
         let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() else {
             return Ok(pair_stats);
         };
 
-        let luma = FieldLayout::window(&pass.grid);
-        let chroma = ring.window_layout();
-        let shared = ring.reading_slot(frame);
-        map_luma_fields(
-            &client,
-            &pass.reading_vectors,
-            luma,
-            &shared.motion,
-            chroma,
-            ring.subsampling(),
-            1,
-        );
-
-        let stats_words = PAIR_STATS_WORDS as usize;
-        copy_words_into(&client, &pair_stats, &shared.pair_stats, stats_words);
+        ring.share_reading(&client, &pass.reading_vectors, &pair_stats, &pass.grid, frame)?;
 
         Ok(pair_stats)
     }
@@ -261,15 +245,20 @@ impl NlmDenoiser {
     }
 
     /// Refines the luma pass's `mapped` motion from stream frame `frame` to `neighbour` by one
-    /// sample around each vector on the front's own frames, into the pass's reading vectors.
-    fn refine_reading_motion(&self, frame: u32, neighbour: u32, mapped: &Handle) {
+    /// sample around each vector on the front's own frames.
+    fn refine_reading_motion(
+        &self,
+        frame: u32,
+        neighbour: u32,
+        mapped: &GpuBuffer,
+    ) -> Result<(), anyhow::Error> {
         let refine_ctx = self.mapped_refine_ctx();
         let pass = self
             .frame_pass
             .as_ref()
             .expect("only a front on the motion pass reads along it");
         let mv_len = refine_ctx.mv_stride() as usize;
-        copy_words_into(&self.client, mapped, &pass.reading_vectors, mv_len);
+        copy_words_into(&self.client, mapped, &pass.reading_vectors, mv_len)?;
 
         let lookahead = self.lookahead();
         let centre_slot = lookahead.slot(frame);
@@ -293,6 +282,8 @@ impl NlmDenoiser {
             self.height,
             &targets,
             MAPPED_REFINE_RADIUS,
-        );
+        )?;
+
+        Ok(())
     }
 }

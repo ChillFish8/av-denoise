@@ -1,352 +1,48 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::fixtures::{CollabSpec, collab_site};
-use super::probe::{ProbeCandidate, ProbeSite};
-use super::runtime::{test_client, test_legality};
-use crate::nlmeans::ChannelMode;
-use crate::tune::gpu::{bind, profile_launches, sync, zero_words};
-use crate::tune::precompile::{CompileLimits, SLOW_LOAD, fits_in_one_batch, precompile};
-use crate::tune::sites::{CollabOutputs, CollabSite, CollabVariant};
+use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
+use crate::gpu::shader_index::{COLLAB_FMA_F16_PROBE, ZERO_WORDS};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, OpenOptions};
+use crate::nlmeans::zero::zero_words;
+use crate::testing::{test_gpu_client, test_gpu_client_with};
 use crate::tune::{
-    CompareResult,
-    DeviceLimits,
     Families,
     FamilyId,
     Fidelity,
     FlatFamily,
     LaunchShape,
+    Precompile,
     SiteCandidate,
     SiteKey,
+    TuneLedger,
+    TunePhase,
     VariantSite,
-    legal_candidates,
 };
 
-/// A compile allowance no test runs out of.
-const NO_CEILING: Duration = Duration::MAX;
-
-/// Limits for a stage no earlier run compiled any of.
-pub(super) fn compile_limits(allowance: Duration, estimate: Duration) -> CompileLimits {
-    CompileLimits {
-        allowance,
-        estimate,
-        compiled_before: Vec::new(),
-    }
-}
-
-#[test]
-fn precompiling_launches_each_candidate_once_in_order() {
-    let client = test_client();
-    let site = ProbeSite::new(&client);
-    let allowed = ProbeCandidate::ALL;
-
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2], &(), &limits, &[]);
-    let launches = site.launches();
-
-    assert_eq!(precompiled.kept, vec![0, 1, 2]);
-    assert!(precompiled.dropped.is_empty());
-    assert!(precompiled.skipped.is_empty());
-    assert_eq!(
-        launches,
-        vec![
-            ProbeCandidate::Small,
-            ProbeCandidate::Medium,
-            ProbeCandidate::Wide
-        ]
-    );
-}
-
-#[test]
-fn a_candidate_whose_launch_panics_is_dropped_with_a_reason() {
-    let client = test_client();
-    let mut site = ProbeSite::new(&client);
-    site.panicking = vec![ProbeCandidate::Medium];
-    let allowed = ProbeCandidate::ALL;
-
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2], &(), &limits, &[]);
-    let reason = precompiled
-        .reason_for(1)
-        .expect("the medium candidate was dropped");
-
-    assert_eq!(precompiled.kept, vec![0, 2]);
-    assert!(reason.contains("medium"), "{reason}");
-}
-
-#[test]
-fn a_spent_compile_ceiling_compiles_only_the_baseline() {
-    let client = test_client();
-    let site = ProbeSite::new(&client);
-    let allowed = ProbeCandidate::ALL;
-
-    let limits = compile_limits(Duration::ZERO, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2], &(), &limits, &[]);
-    let launches = site.launches();
-
-    assert_eq!(precompiled.kept, vec![0]);
-    assert_eq!(precompiled.skipped, vec![1, 2]);
-    assert!(precompiled.dropped.is_empty());
-    assert_eq!(launches, vec![ProbeCandidate::Small]);
-}
-
-#[test]
-fn a_later_stage_past_the_compile_ceiling_compiles_nothing() {
-    let client = test_client();
-    let site = ProbeSite::new(&client);
-    let allowed = ProbeCandidate::ALL;
-
-    let limits = compile_limits(Duration::ZERO, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[1, 2], &(), &limits, &[]);
-
-    assert!(precompiled.kept.is_empty());
-    assert_eq!(precompiled.skipped, vec![1, 2]);
-    assert!(site.launches().is_empty());
-}
-
-/// Each launch takes 200 ms, so the ceiling runs out after the second.
-#[test]
-fn the_compile_ceiling_skips_the_candidates_left_once_it_runs_out() {
-    let client = test_client();
-    let mut site = ProbeSite::new(&client);
-    site.launch_delay = Duration::from_millis(200);
-    let allowed = ProbeCandidate::ALL;
-    let allowance = Duration::from_millis(300);
-
-    let limits = compile_limits(allowance, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2], &(), &limits, &[]);
-
-    assert_eq!(precompiled.kept, vec![0, 1]);
-    assert_eq!(precompiled.skipped, vec![2]);
-    assert!(precompiled.spent >= Duration::from_millis(400));
-}
-
-/// The batch spends 400 ms before the medium launch panics, and the one-by-one retry of the
-/// baseline spends the rest of the ceiling.
-#[test]
-fn the_compile_ceiling_also_cuts_the_one_by_one_retry_short() {
-    let client = test_client();
-    let mut site = ProbeSite::new(&client);
-    site.launch_delay = Duration::from_millis(200);
-    site.panicking = vec![ProbeCandidate::Medium];
-    let allowed = ProbeCandidate::ALL;
-    let allowance = Duration::from_millis(500);
-
-    let limits = compile_limits(allowance, Duration::ZERO);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2], &(), &limits, &[]);
-
-    assert_eq!(precompiled.kept, vec![0]);
-    assert_eq!(precompiled.skipped, vec![1, 2]);
-    assert!(precompiled.dropped.is_empty());
-}
-
-#[test]
-fn a_ceiling_that_covers_every_estimated_compile_compiles_in_one_batch() {
-    let client = test_client();
-    let site = ProbeSite::new(&client);
-    let allowed = ProbeCandidate::ALL;
-    let allowance = Duration::from_secs(10);
-    let estimate = Duration::from_secs(2);
-
-    let limits = compile_limits(allowance, estimate);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-
-    assert_eq!(precompiled.kept, vec![0, 1, 2, 3]);
-    assert!(!precompiled.one_by_one);
-}
-
-/// Each launch takes 200 ms against a 500 ms ceiling, so the third launch is the last to start.
-#[test]
-fn a_short_compile_ceiling_compiles_one_candidate_at_a_time_and_stops_within_one_compile() {
-    let client = test_client();
-    let mut site = ProbeSite::new(&client);
-    let launch_delay = Duration::from_millis(200);
-    site.launch_delay = launch_delay;
-    let allowed = ProbeCandidate::ALL;
-    let allowance = Duration::from_millis(500);
-    let slack = Duration::from_millis(100);
-
-    let limits = compile_limits(allowance, launch_delay);
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-
-    assert!(precompiled.one_by_one);
-    assert_eq!(precompiled.kept, vec![0, 1, 2]);
-    assert_eq!(precompiled.skipped, vec![3]);
-    assert!(
-        precompiled.spent < allowance + launch_delay + slack,
-        "{:?}",
-        precompiled.spent
-    );
-}
-
-/// A probe whose candidates compile in `cold_delay` the first time `cache` sees them.
-fn cached_probe(client: &Client, cache: &Arc<Mutex<Vec<ProbeCandidate>>>, cold_delay: Duration) -> ProbeSite {
-    let mut site = ProbeSite::new(client);
-    site.cache = Some(cache.clone());
-    site.cold_delay = cold_delay;
-    site
-}
-
-/// Each cold compile takes 400 ms against a 600 ms ceiling, so a run compiles two new candidates.
-#[test]
-fn a_later_run_keeps_what_an_earlier_run_compiled_and_compiles_more_within_the_same_ceiling() {
-    let client = test_client();
-    let cache = Arc::new(Mutex::new(Vec::new()));
-    let cold_delay = Duration::from_millis(400);
-    let allowance = Duration::from_millis(600);
-    let allowed = ProbeCandidate::ALL;
-    let indices = [0, 1, 2, 3];
-
-    let first_site = cached_probe(&client, &cache, cold_delay);
-    let first_limits = compile_limits(allowance, cold_delay);
-    let first = precompile(&first_site, allowed, &indices, &(), &first_limits, &[]);
-
-    let second_site = cached_probe(&client, &cache, cold_delay);
-    let second_limits = CompileLimits {
-        compiled_before: first.kept.clone(),
-        ..first_limits
-    };
-    let second = precompile(&second_site, allowed, &indices, &(), &second_limits, &[]);
-
-    assert_eq!(first.kept, vec![0, 1]);
-    assert_eq!(first.skipped, vec![2, 3]);
-    assert_eq!(second.kept, vec![0, 1, 2, 3]);
-    assert_eq!(second.reused, 2);
-}
-
-#[test]
-fn candidates_an_earlier_run_compiled_still_load_once_the_ceiling_is_spent() {
-    let client = test_client();
-    let cached = vec![ProbeCandidate::Small, ProbeCandidate::Medium];
-    let cache = Arc::new(Mutex::new(cached));
-    let site = cached_probe(&client, &cache, Duration::from_secs(5));
-    let allowed = ProbeCandidate::ALL;
-    let limits = CompileLimits {
-        allowance: Duration::ZERO,
-        estimate: Duration::from_secs(5),
-        compiled_before: vec![0, 1],
-    };
-
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-    let launches = site.launches();
-
-    assert_eq!(precompiled.kept, vec![0, 1]);
-    assert_eq!(precompiled.skipped, vec![2, 3]);
-    assert_eq!(launches, vec![ProbeCandidate::Small, ProbeCandidate::Medium]);
-}
-
-/// The medium candidate should load from the cache but compiles from cold, so the wide one, which
-/// should load too, is skipped.
-#[test]
-fn a_slow_load_past_the_ceiling_stops_the_candidates_an_earlier_run_compiled_from_loading() {
-    let client = test_client();
-    let cache = Arc::new(Mutex::new(Vec::new()));
-    let cold_delay = SLOW_LOAD + Duration::from_millis(100);
-    let site = cached_probe(&client, &cache, cold_delay);
-    let allowed = ProbeCandidate::ALL;
-    let limits = CompileLimits {
-        allowance: Duration::ZERO,
-        estimate: cold_delay,
-        compiled_before: vec![1, 2],
-    };
-
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-
-    assert_eq!(precompiled.kept, vec![0, 1]);
-    assert_eq!(precompiled.skipped, vec![2, 3]);
-}
-
-#[test]
-fn candidates_an_earlier_run_compiled_load_first_and_the_cold_rest_batches() {
-    let client = test_client();
-    let site = ProbeSite::new(&client);
-    let allowed = ProbeCandidate::ALL;
-    let limits = CompileLimits {
-        allowance: Duration::from_secs(30),
-        estimate: Duration::from_secs(10),
-        compiled_before: vec![1, 3],
-    };
-
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-    let launches = site.launches();
-
-    assert_eq!(precompiled.kept, vec![0, 1, 2, 3]);
-    assert_eq!(precompiled.reused, 2);
-    assert!(!precompiled.one_by_one);
-    assert_eq!(
-        launches,
-        vec![
-            ProbeCandidate::Medium,
-            ProbeCandidate::Huge,
-            ProbeCandidate::Small,
-            ProbeCandidate::Wide
-        ]
-    );
-}
-
-/// Every seeded candidate misses the cache, so the first slow load stops the rest. A batch would
-/// have compiled the whole stage past the ceiling.
-#[test]
-fn seeded_candidates_that_miss_the_cache_never_batch_past_the_ceiling() {
-    let client = test_client();
-    let cache = Arc::new(Mutex::new(Vec::new()));
-    let cold_delay = SLOW_LOAD + Duration::from_millis(100);
-    let site = cached_probe(&client, &cache, cold_delay);
-    let allowed = ProbeCandidate::ALL;
-    let limits = CompileLimits {
-        allowance: Duration::from_millis(100),
-        estimate: Duration::from_secs(10),
-        compiled_before: vec![0, 1, 2, 3],
-    };
-
-    let precompiled = precompile(&site, allowed, &[0, 1, 2, 3], &(), &limits, &[]);
-
-    assert_eq!(precompiled.kept, vec![0]);
-    assert_eq!(precompiled.skipped, vec![1, 2, 3]);
-}
-
-#[test]
-fn a_stage_batches_only_while_the_ceiling_outlasts_every_estimated_compile() {
-    let estimate = Duration::from_secs(2);
-
-    assert!(fits_in_one_batch(Duration::from_secs(9), estimate, 4));
-    assert!(!fits_in_one_batch(Duration::from_secs(8), estimate, 4));
-    assert!(fits_in_one_batch(Duration::MAX, estimate, usize::MAX));
-    assert!(!fits_in_one_batch(Duration::ZERO, Duration::ZERO, 4));
-}
-
-/// Asks for a shared-memory buffer of this many floats, and adds into its output.
-#[cube(launch_unchecked)]
-fn shared_probe(output: &mut [f32], #[comptime] floats: u32) {
-    let mut scratch = Shared::<[f32]>::new_slice(floats as usize);
-    let lane = UNIT_POS as usize;
-    scratch[lane] = 1.0;
-    sync_cube();
-    output[lane] += scratch[lane];
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SharedProbe {
-    Fits,
-    Oversized,
-    /// Fits like [SharedProbe::Fits], with a buffer one float larger.
-    AlsoFits,
+enum MockCandidate {
+    Baseline,
+    F16Probe,
+    BackendError,
+    Healthy,
 }
 
-impl SiteCandidate for SharedProbe {
-    const SITE: &'static str = "shared_probe";
-    const ALL: &'static [Self] = &[SharedProbe::Fits, SharedProbe::Oversized, SharedProbe::AlsoFits];
+impl SiteCandidate for MockCandidate {
+    const SITE: &'static str = "gpu_precompile_probe";
+    const ALL: &'static [Self] = &[
+        MockCandidate::Baseline,
+        MockCandidate::F16Probe,
+        MockCandidate::BackendError,
+        MockCandidate::Healthy,
+    ];
 
     fn name(self) -> &'static str {
         match self {
-            SharedProbe::Fits => "fits",
-            SharedProbe::Oversized => "oversized",
-            SharedProbe::AlsoFits => "also_fits",
+            MockCandidate::Baseline => "baseline",
+            MockCandidate::F16Probe => "f16_probe",
+            MockCandidate::BackendError => "backend_error",
+            MockCandidate::Healthy => "healthy",
         }
     }
 
@@ -357,198 +53,264 @@ impl SiteCandidate for SharedProbe {
     fn families() -> Families<Self> {
         Families::Flat(&[
             FlatFamily {
-                id: FamilyId("fits"),
-                representative: SharedProbe::Fits,
-                members: &[SharedProbe::Fits],
+                id: FamilyId("baseline"),
+                representative: MockCandidate::Baseline,
+                members: &[MockCandidate::Baseline],
             },
             FlatFamily {
-                id: FamilyId("oversized"),
-                representative: SharedProbe::Oversized,
-                members: &[SharedProbe::Oversized],
+                id: FamilyId("f16_probe"),
+                representative: MockCandidate::F16Probe,
+                members: &[MockCandidate::F16Probe],
             },
             FlatFamily {
-                id: FamilyId("also_fits"),
-                representative: SharedProbe::AlsoFits,
-                members: &[SharedProbe::AlsoFits],
+                id: FamilyId("backend_error"),
+                representative: MockCandidate::BackendError,
+                members: &[MockCandidate::BackendError],
+            },
+            FlatFamily {
+                id: FamilyId("healthy"),
+                representative: MockCandidate::Healthy,
+                members: &[MockCandidate::Healthy],
             },
         ])
     }
 }
 
-/// Floats in the shared probe's output and in its fitting candidate's shared buffer.
-const SHARED_PROBE_LANES: u32 = 64;
-
-/// A site whose second candidate asks for more shared memory than the device has.
-///
-/// It reports no shared memory, so the fit check lets the oversized candidate through to the compiler.
-#[derive(Clone)]
-pub(super) struct SharedSite {
-    client: Client,
-    oversized_floats: u32,
+struct MockGpuSite {
+    client: GpuClient,
+    fail_baseline: bool,
+    prebuild_calls: Arc<Mutex<Vec<MockCandidate>>>,
 }
 
-impl SharedSite {
-    pub(super) fn new(client: &Client) -> Self {
-        let limits = DeviceLimits::from_client(client);
-        let device_floats = limits.max_shared_bytes / size_of::<f32>();
-        let oversized_floats = (device_floats + 1024) as u32;
-
+impl MockGpuSite {
+    fn new(client: GpuClient) -> Self {
         Self {
-            client: client.clone(),
-            oversized_floats,
+            client,
+            fail_baseline: false,
+            prebuild_calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn prebuild_calls(&self) -> Vec<MockCandidate> {
+        self.prebuild_calls.lock().expect("lock").clone()
     }
 }
 
-impl VariantSite for SharedSite {
-    type Candidate = SharedProbe;
-    type Outputs = Handle;
+impl VariantSite for MockGpuSite {
+    type Candidate = MockCandidate;
+    type Outputs = GpuBuffer;
 
-    fn client(&self) -> &Client {
+    fn client(&self) -> &GpuClient {
         &self.client
     }
 
     fn key(&self) -> SiteKey {
-        SiteKey::builder(SharedProbe::SITE, SHARED_PROBE_LANES, 1).build()
+        SiteKey::builder(MockCandidate::SITE, 64, 1).build()
     }
 
-    fn shape(&self, _candidate: SharedProbe) -> LaunchShape {
-        LaunchShape {
-            x: SHARED_PROBE_LANES,
-            y: 1,
-        }
+    fn shape(&self, _candidate: MockCandidate) -> LaunchShape {
+        LaunchShape { x: 64, y: 1 }
     }
 
-    fn shared_bytes(&self, _candidate: SharedProbe) -> usize {
+    fn shared_bytes(&self, _candidate: MockCandidate) -> usize {
         0
     }
 
-    fn output_handles(&self, outputs: &Handle) -> Vec<Handle> {
-        vec![outputs.clone()]
-    }
-
-    fn launch(&self, candidate: SharedProbe, outputs: &Handle) {
-        let floats = match candidate {
-            SharedProbe::Fits => SHARED_PROBE_LANES,
-            SharedProbe::Oversized => self.oversized_floats,
-            SharedProbe::AlsoFits => SHARED_PROBE_LANES + 1,
-        };
-        let output = bind(outputs, SHARED_PROBE_LANES as usize);
-        let cube_count = CubeCount::new_single();
-        let cube_dim = CubeDim::new_1d(SHARED_PROBE_LANES);
-
-        // SAFETY: the output holds one float per lane, and each lane writes only its own.
-        unsafe {
-            shared_probe::launch_unchecked(&self.client, cube_count, cube_dim, output, floats);
+    fn entry(&self, candidate: MockCandidate) -> &'static KernelEntry {
+        match candidate {
+            MockCandidate::F16Probe => &COLLAB_FMA_F16_PROBE,
+            MockCandidate::Baseline | MockCandidate::BackendError | MockCandidate::Healthy => &ZERO_WORDS,
         }
     }
 
-    fn real_outputs(&self) -> Handle {
-        self.scratch_outputs()
+    fn spec(&self, candidate: MockCandidate) -> Vec<u32> {
+        match candidate {
+            MockCandidate::F16Probe => Vec::new(),
+            MockCandidate::Baseline | MockCandidate::BackendError | MockCandidate::Healthy => vec![64, 256],
+        }
     }
 
-    fn scratch_outputs(&self) -> Handle {
-        let bytes = SHARED_PROBE_LANES as usize * size_of::<f32>();
-        let output = self.client.empty(bytes);
-        zero_words(&self.client, &output, SHARED_PROBE_LANES as usize);
+    fn prebuild(&self, candidate: MockCandidate) -> Result<(), GpuError> {
+        self.prebuild_calls.lock().expect("lock").push(candidate);
 
-        output
+        if self.fail_baseline && candidate == MockCandidate::Baseline {
+            return Err(GpuError::Backend("baseline build failed".to_string()));
+        }
+
+        if candidate == MockCandidate::BackendError {
+            return Err(GpuError::Backend("simulated backend build error".to_string()));
+        }
+
+        let entry = self.entry(candidate);
+        let spec = self.spec(candidate);
+        self.client.prebuild(entry, &spec)
     }
 
-    fn clear_outputs(&self, outputs: &Handle) {
-        zero_words(&self.client, outputs, SHARED_PROBE_LANES as usize);
+    fn launch(&self, _candidate: MockCandidate, outputs: &GpuBuffer) -> Result<(), GpuError> {
+        zero_words(&self.client, outputs.whole())
     }
 
-    fn compare(
-        &self,
-        _baseline: &Handle,
-        _candidate: &Handle,
-        _fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        Ok(CompareResult::Pass)
+    fn real_outputs(&self) -> GpuBuffer {
+        self.client.alloc(256).expect("alloc output")
+    }
+
+    fn scratch_outputs(&self) -> Result<GpuBuffer, GpuError> {
+        self.client.alloc(256)
+    }
+
+    fn clear_outputs(&self, outputs: &GpuBuffer) -> Result<(), GpuError> {
+        zero_words(&self.client, outputs.whole())
+    }
+
+    fn read_planes(&self, outputs: &GpuBuffer) -> Result<Vec<Vec<f32>>, GpuError> {
+        let data = self.client.read::<f32>(outputs)?;
+        Ok(vec![data])
     }
 }
 
 #[test]
-fn a_candidate_that_cannot_compile_is_dropped_with_a_reason() {
-    let client = test_client();
-    let site = SharedSite::new(&client);
-    let outputs = site.scratch_outputs();
+fn prebuild_records_f16_and_backend_failures_without_poisoning_client() {
+    let options = OpenOptions {
+        disable_f16: true,
+        ..OpenOptions::default()
+    };
+    let client = test_gpu_client_with(options);
+    let site = MockGpuSite::new(client.clone());
+    let key = site.key();
+    let ledger = TuneLedger::new(false);
+    let precompiler = Precompile::for_ledger(&ledger, key.clone());
+    let outputs = site.scratch_outputs().expect("scratch outputs");
 
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, SharedProbe::ALL, &[0, 1], &outputs, &limits, &[]);
-    let reason = precompiled
-        .reason_for(1)
-        .expect("the oversized candidate was dropped");
+    let allowed = MockCandidate::ALL;
+    let precompiled = precompiler
+        .prebuild_batch(&site, allowed, &[0, 1, 2, 3], &outputs)
+        .expect("non-baseline failures do not abort the batch");
 
-    assert_eq!(precompiled.kept, vec![0]);
-    assert!(!reason.is_empty(), "{reason}");
-    sync(&client).expect("the device syncs after the failed compile");
+    assert_eq!(precompiled.kept, vec![0, 3]);
+    assert_eq!(precompiled.dropped.len(), 2);
+    assert!(precompiled.reason_for(1).is_some());
+    assert!(precompiled.reason_for(2).is_some());
+
+    let failed = ledger.failed_candidates(&key);
+    assert!(failed.contains_key("f16_probe"));
+    assert!(failed.contains_key("backend_error"));
+    assert!(!failed.contains_key("baseline"));
+    assert!(!failed.contains_key("healthy"));
+
+    // Subsequent batch skips previously failed candidates without re-invoking prebuild.
+    let calls_before = site.prebuild_calls().len();
+    let second = precompiler
+        .prebuild_candidates(&site, allowed, &[1, 2, 3])
+        .expect("second batch succeeds");
+    assert_eq!(second.kept, vec![3]);
+    assert_eq!(second.dropped.len(), 2);
+    assert_eq!(site.prebuild_calls().len(), calls_before + 1);
+
+    // Client remains usable after MissingFeature and Backend prebuild errors.
+    let buf = client.upload(&[7_u32; 64]).expect("upload after prebuild errors");
+    zero_words(&client, buf.whole()).expect("dispatch after prebuild errors");
+    let read = client.read::<u32>(&buf).expect("read after prebuild errors");
+    assert!(read.iter().all(|&word| word == 0));
 }
 
 #[test]
-fn a_failed_compile_in_a_batch_leaves_the_outputs_usable_for_the_rest() {
-    let client = test_client();
-    let site = SharedSite::new(&client);
-    let outputs = site.scratch_outputs();
+fn baseline_prebuild_failure_returns_error() {
+    let client = test_gpu_client();
+    let mut site = MockGpuSite::new(client);
+    site.fail_baseline = true;
+    let key = site.key();
+    let precompiler = Precompile::new(key);
 
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, SharedProbe::ALL, &[0, 1, 2], &outputs, &limits, &[]);
-    let checked = client.check([&outputs]);
-
-    assert_eq!(precompiled.kept, vec![0, 2]);
-    assert!(checked.is_ok(), "{checked:?}");
+    let result = precompiler.prebuild_candidates(&site, MockCandidate::ALL, &[0, 3]);
+    assert!(result.is_err());
 }
 
-/// Builds the client with the compilation cache off, so every first launch in this process compiles.
-pub(super) fn uncached_client() -> Client {
-    let mut config = CubeClRuntimeConfig::from_current_dir().override_from_env();
-    config.compilation.cache = false;
-
-    let set = AssertUnwindSafe(|| CubeClRuntimeConfig::set(config));
-    let installed = catch_unwind(set);
-    assert!(
-        installed.is_ok(),
-        "this test needs a process of its own, run it with nextest"
-    );
-
-    test_client()
+struct TimedHarness {
+    timer: DeviceTimer,
 }
 
-/// The wall time of `candidate`'s first timed launch, compile included.
-pub(super) fn first_timed_launch(
-    site: &CollabSite<f32>,
-    candidate: CollabVariant,
-    outputs: &CollabOutputs,
-) -> Duration {
-    let started = Instant::now();
-    profile_launches(site, candidate, outputs, 1).expect("the launch is timed");
-
-    started.elapsed()
+impl DeviceTimed for TimedHarness {
+    fn device_timer(&mut self) -> &mut DeviceTimer {
+        &mut self.timer
+    }
 }
 
 #[test]
-fn a_precompiled_candidate_compiles_nothing_at_its_first_timed_launch() {
-    let client = uncached_client();
-    let spec = CollabSpec::new(64, 48, ChannelMode::Luma, 1);
-    let site = collab_site(&client, &spec);
-    let limits = DeviceLimits::from_client(&client);
-    let legality = test_legality(&client);
-    let allowed = legal_candidates(&site, &limits, &legality).expect("the baseline fits");
-    let outputs = site.scratch_outputs();
-    let warmed = 1;
-    let cold = 2;
+fn device_timer_samples_every_nth_frame_and_respects_ledger_and_timestamps() {
+    let mut timer = DeviceTimer::default();
+    timer.set_every(3);
 
-    assert!(allowed.len() >= 3, "{} candidates", allowed.len());
+    let mut sampled = Vec::new();
+    for _ in 0..7 {
+        timer.begin_frame();
+        sampled.push(timer.is_sampling());
+    }
+    assert_eq!(sampled, [true, false, false, true, false, false, true]);
 
-    let limits = compile_limits(NO_CEILING, Duration::ZERO);
-    let precompiled = precompile(&site, &allowed, &[0, warmed], &outputs, &limits, &[]);
-    let warmed_first = first_timed_launch(&site, allowed[warmed], &outputs);
-    let cold_first = first_timed_launch(&site, allowed[cold], &outputs);
+    let ledger = TuneLedger::new(false);
+    timer.set_every(1);
+    timer.set_ledger(Some(ledger.clone()));
+    timer.begin_frame();
+    assert!(timer.is_sampling());
 
-    assert_eq!(precompiled.kept, vec![0, warmed]);
-    assert!(
-        warmed_first * 4 < cold_first,
-        "pre-compiled first launch {warmed_first:?}, cold first launch {cold_first:?}"
-    );
+    ledger.set_phase(TunePhase::Census);
+    assert!(!timer.is_sampling());
+
+    ledger.set_phase(TunePhase::Tune);
+    assert!(!timer.is_sampling());
+
+    ledger.set_phase(TunePhase::Idle);
+    assert!(timer.is_sampling());
+
+    timer.stop_sampling();
+    assert!(!timer.is_sampling());
+    timer.begin_frame();
+    assert!(timer.is_sampling());
+
+    timer.set_has_timestamps(false);
+    timer.begin_frame();
+    assert!(!timer.is_sampling());
+    timer.record(Duration::from_millis(5));
+    let (total, frames) = timer.settle();
+    assert_eq!(total, Duration::ZERO);
+    assert_eq!(frames, 0);
+}
+
+#[test]
+fn gpu_timed_measures_work_and_prevents_nested_profile() {
+    let client = test_gpu_client();
+    let mut harness = TimedHarness {
+        timer: DeviceTimer::for_client(&client),
+    };
+    harness.timer.set_every(1);
+    harness.timer.begin_frame();
+
+    let buf = client.upload(&[42_u32; 4096]).expect("upload");
+    let mut inner_ran = false;
+
+    let outer_result = timed(&client, &mut harness, |inner| {
+        zero_words(&client, buf.whole()).expect("outer zero");
+
+        // Nested timed on the same thread must run untimed without NestedProfile error.
+        timed(&client, inner, |_| {
+            inner_ran = true;
+            zero_words(&client, buf.whole()).expect("inner zero");
+        });
+
+        123_u32
+    });
+
+    assert_eq!(outer_result, 123);
+    assert!(inner_ran);
+
+    let read = client.read::<u32>(&buf).expect("read");
+    assert!(read.iter().all(|&word| word == 0));
+
+    let timing = harness.timer.timing();
+    if client.has_timestamps() {
+        assert_eq!(timing.device_samples, 1);
+    } else {
+        assert_eq!(timing.device_samples, 0);
+        assert_eq!(timing.device_time, Duration::ZERO);
+    }
 }

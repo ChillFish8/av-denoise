@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
-from . import _cuda, _plugin
+from . import _plugin
 from ._types import Accelerators, ChannelMode, Nl4dPreset, Preset, Tune
-
-_bundled_root = _cuda.bundled_cuda_root()
-_cuda.apply_bundled_cuda_path(os.environ, _bundled_root)
 
 if TYPE_CHECKING:
     # vapoursynth ships a vapoursynth.pyi stub but no py.typed marker, so mypy
@@ -75,8 +71,7 @@ def Nlm(
         clip: The input video node to denoise.
         preset: Preset name. Unset dials fall back to whatever the av-denoise binary defaults to.
         channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
-        device: Compute device to run on. `"cpu"` selects a software device where the platform offers one,
-            useful for testing, not for real encodes. Example: `"discrete:0"` for discrete GPU 0.
+        device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         strength: Overall filter strength. Mirrors FFmpeg's scaling.
         luma_strength: Strength override for the luma plane. Mirrors FFmpeg's scaling.
         chroma_strength: Strength override for the chroma planes. Mirrors FFmpeg's scaling.
@@ -143,8 +138,7 @@ def NlmHQ(
         clip: The input video node to denoise.
         preset: Preset name. Unset dials fall back to whatever the av-denoise binary defaults to.
         channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
-        device: Compute device to run on. `"cpu"` selects a software device where the platform offers one,
-            useful for testing, not for real encodes. Example: `"discrete:0"` for discrete GPU 0.
+        device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         sigma_scale: Multiplier nudging the measured noise level up or down.
             This is the right dial to reach for when leftover grain survives filtering,
             rather than raising `strength`.
@@ -225,8 +219,7 @@ def Nl4d(
         clip: The input video node to denoise.
         preset: Preset name. NL4D runs only `"base"`.
         channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
-        device: Compute device to run on. `"cpu"` selects a software device where the platform offers one,
-            useful for testing, not for real encodes. Example: `"discrete:0"` for discrete GPU 0.
+        device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         lambda_ht_scale: Threshold multiplier a transform coefficient's estimated-noise standard deviations
             must clear to survive. This  is the main dial, raising it removes more noise and takes more
             fine detail with it. Try it in steps of about 0.05.

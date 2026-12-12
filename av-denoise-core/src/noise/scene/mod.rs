@@ -1,11 +1,15 @@
 pub(crate) mod cells;
+pub(crate) mod constants;
 pub(crate) mod fit;
+mod fit_accum;
+mod fit_math;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod kernels;
-mod map;
+pub(crate) mod map;
 mod nnls;
-mod state;
+pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 pub(crate) mod window;
 
-pub(crate) use self::state::{SceneReading, SceneShape};
+pub(crate) use self::state::SceneShape;

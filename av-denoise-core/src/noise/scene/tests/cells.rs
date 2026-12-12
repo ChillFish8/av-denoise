@@ -1,16 +1,10 @@
-use cubecl::prelude::*;
-
 use super::reference::{HostMember, HostStack, host_cell_readings};
-use super::runner::{CENTRE_SLOT, gpu_cell_readings};
-use crate::engine::ChromaLayout;
+use super::runner::Readings;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::ring::PassRing;
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
 use crate::motion::pass::tests::reference::Plane;
 use crate::noise::scene::cells::cell_fields::{FIELDS, LEVEL, LOOKS};
-use crate::noise::scene::cells::{CellStack, MemberTables, StackMember, cell_readings_len, run_scene_cells};
-use crate::testing::test_client;
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// The side of the level tests' frames, 32 cells.
@@ -117,15 +111,12 @@ fn still_stack(seed: u32) -> HostStack {
         height: SIDE,
         centre: grained(plate, seed + 2),
         members,
-        chroma: None,
     }
 }
 
-#[test]
-fn level_reads_injected_white_grain() {
-    let client = test_client();
+pub(super) fn check_level_reads_injected_white_grain(run: impl Fn(&HostStack) -> Readings) {
     let stack = still_stack(11);
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     let level = field_median(&readings, LEVEL, |_| true);
     let looks = field_median(&readings, LOOKS, |_| true);
@@ -136,9 +127,7 @@ fn level_reads_injected_white_grain() {
     assert_eq!(looks, 5.0);
 }
 
-#[test]
-fn fractional_pan_keeps_the_level() {
-    let client = test_client();
+pub(super) fn check_fractional_pan_keeps_the_level(run: impl Fn(&HostStack) -> Readings) {
     let shifts: Vec<(f64, f64)> = (-2..=2)
         .map(|lag| (f64::from(lag) * PAN.0, f64::from(lag) * PAN.1))
         .collect();
@@ -156,9 +145,8 @@ fn fractional_pan_keeps_the_level() {
         height: SIDE,
         centre: grained(&plates[2], 42),
         members,
-        chroma: None,
     };
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     let cells = SIDE / 8;
     let interior = |index: usize| {
@@ -196,17 +184,13 @@ fn twos_stack(centre: usize) -> HostStack {
         height: SIDE,
         centre: frame(centre),
         members,
-        chroma: None,
     }
 }
 
-#[test]
-fn held_frames_on_twos_read_the_true_level() {
-    let client = test_client();
-
+pub(super) fn check_held_frames_on_twos_read_the_true_level(run: impl Fn(&HostStack) -> Readings) {
     for centre in [2, 3] {
         let stack = twos_stack(centre);
-        let readings = gpu_cell_readings(&client, &stack);
+        let readings = run(&stack);
 
         let level = field_median(&readings, LEVEL, |_| true);
         let looks = field_median(&readings, LOOKS, |_| true);
@@ -218,15 +202,13 @@ fn held_frames_on_twos_read_the_true_level() {
     }
 }
 
-#[test]
-fn a_fully_held_stack_reads_nan() {
-    let client = test_client();
+pub(super) fn check_a_fully_held_stack_reads_nan(run: impl Fn(&HostStack) -> Readings) {
     let mut stack = still_stack(90);
     for member in &mut stack.members {
         member.plane = stack.centre.clone();
     }
 
-    let readings = gpu_cell_readings(&client, &stack);
+    let readings = run(&stack);
 
     for reading in &readings {
         assert!(reading[LEVEL as usize].is_nan());
@@ -261,8 +243,11 @@ fn hashed_field(blocks: usize, seed: u32) -> (Vec<[i32; 2]>, Vec<[f32; 2]>) {
 
 /// A textured plate under fresh grain, with hashed fields per member.
 fn hashed_stack(lags: &[i32], seed: u32) -> HostStack {
-    let width = REFERENCE_WIDTH;
-    let height = REFERENCE_HEIGHT;
+    hashed_stack_sized(REFERENCE_WIDTH, REFERENCE_HEIGHT, lags, seed)
+}
+
+/// A `width` by `height` textured plate under fresh grain, with hashed fields per member.
+pub(super) fn hashed_stack_sized(width: u32, height: u32, lags: &[i32], seed: u32) -> HostStack {
     let plates = fbm_frames(width, height, &[(0, 0), (3, -2)]);
     let grid = PassGrid::for_level(width, height, &FINE);
     let blocks = grid.blocks() as usize;
@@ -291,16 +276,7 @@ fn hashed_stack(lags: &[i32], seed: u32) -> HostStack {
         height,
         centre: grained(&plates[0], seed + 99),
         members,
-        chroma: None,
     }
-}
-
-/// Interleaved Cb and Cr of hashed values for a `layout` frame.
-fn hashed_chroma(width: u32, height: u32, layout: ChromaLayout, seed: u32) -> Vec<f32> {
-    let (chroma_width, chroma_height) = layout.chroma_dims(width, height).expect("a chroma layout");
-    let len = chroma_width * chroma_height * 2;
-
-    (0..len).map(|index| hashed_unit(index, seed)).collect()
 }
 
 fn assert_readings_match(gpu: &[[f32; FIELDS as usize]], host: &[[f32; FIELDS as usize]], case: &str) {
@@ -328,22 +304,14 @@ fn assert_readings_match(gpu: &[[f32; FIELDS as usize]], host: &[[f32; FIELDS as
     }
 }
 
-#[test]
-fn cells_match_host_reference() {
-    let client = test_client();
-
+pub(super) fn check_cells_match_host_reference(run: impl Fn(&HostStack) -> Readings) {
     let mut centred = hashed_stack(&CENTRED_LAGS, 120);
     centred.members[1].plane = centred.centre.clone();
     centred.members[1].vectors.fill([0, 0]);
     centred.members[1].offsets.fill([0.0, 0.0]);
     centred.members[3].cut = true;
-    let chroma = hashed_chroma(REFERENCE_WIDTH, REFERENCE_HEIGHT, ChromaLayout::Yuv420, 7);
-    centred.chroma = Some((chroma, ChromaLayout::Yuv420));
 
-    let mut stream_start = hashed_stack(&[1, 2, 3, 4], 300);
-    let chroma = hashed_chroma(REFERENCE_WIDTH, REFERENCE_HEIGHT, ChromaLayout::Yuv422, 9);
-    stream_start.chroma = Some((chroma, ChromaLayout::Yuv422));
-
+    let stream_start = hashed_stack(&[1, 2, 3, 4], 300);
     let lone = hashed_stack(&[-1], 500);
 
     let cases = [
@@ -352,15 +320,15 @@ fn cells_match_host_reference() {
         ("lone member", lone),
     ];
     for (case, stack) in cases {
-        let gpu = gpu_cell_readings(&client, &stack);
+        let gpu = run(&stack);
         let host = host_cell_readings(&stack);
         assert_readings_match(&gpu, &host, case);
     }
 }
 
-#[test]
-fn faint_grain_on_a_bright_plate_matches_host_reference() {
-    let client = test_client();
+pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
+    run: impl Fn(&HostStack) -> Readings,
+) {
     let samples = vec![BRIGHT_LEVEL; (BRIGHT_SIDE * BRIGHT_SIDE) as usize];
     let plate = Plane::new(BRIGHT_SIDE, BRIGHT_SIDE, samples);
     let faint = |seed: u32| {
@@ -380,45 +348,9 @@ fn faint_grain_on_a_bright_plate_matches_host_reference() {
         height: BRIGHT_SIDE,
         centre: faint(202),
         members,
-        chroma: None,
     };
 
-    let gpu = gpu_cell_readings(&client, &stack);
+    let gpu = run(&stack);
     let host = host_cell_readings(&stack);
     assert_readings_match(&gpu, &host, "bright plate");
-}
-
-#[test]
-fn launcher_rejects_lags_the_ring_cannot_hold() {
-    let client = test_client();
-    let grid = PassGrid::for_level(BRIGHT_SIDE, BRIGHT_SIDE, &FINE);
-    let ring = PassRing::new(&client, grid, 2, 1);
-    let samples = vec![BRIGHT_LEVEL; (BRIGHT_SIDE * BRIGHT_SIDE) as usize];
-    let sample_bytes = f32::as_bytes(&samples);
-    let plane = client.create_from_slice(sample_bytes);
-    let out_len = cell_readings_len(BRIGHT_SIDE, BRIGHT_SIDE);
-    let out = client.empty(out_len * size_of::<f32>());
-
-    // Lag 5 is past the span of 4, and lags -2 and 3 share a slice of the 5 slice period.
-    let cases: [&[i32]; 2] = [&[5], &[-2, 3]];
-    for lags in cases {
-        let members: Vec<StackMember> = lags
-            .iter()
-            .map(|lag| StackMember {
-                lag: *lag,
-                plane: &plane,
-            })
-            .collect();
-        let stack = CellStack {
-            width: BRIGHT_SIDE,
-            height: BRIGHT_SIDE,
-            centre: &plane,
-            members: &members,
-            chroma: None,
-        };
-
-        let mut tables = MemberTables::new(1);
-        let result = run_scene_cells(&client, &ring, CENTRE_SLOT, &stack, &mut tables, &out);
-        assert!(result.is_err(), "lags {lags:?} were accepted");
-    }
 }

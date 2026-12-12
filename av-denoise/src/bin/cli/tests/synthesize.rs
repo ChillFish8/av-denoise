@@ -116,9 +116,9 @@ fn table_row(frame: u64, chroma: ChromaRows) -> AvdsFrame {
         chroma_table,
         persistence: None,
         chroma_persistence: None,
-        noise: None,
+        frame_sigma: None,
         chroma_noise: None,
-        colour: None,
+        noise_map: None,
         chroma_colour: None,
     }
 }

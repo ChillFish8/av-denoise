@@ -1,61 +1,71 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::ChannelMode;
-use super::denoiser::{GpuOutput, NlmDenoiser, check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
-use super::options::{NlmeansAlgorithm, resolve_params};
-use super::params::validate_dimensions;
-use crate::engine::{
-    DevicePlane,
-    EdgePadding,
-    EgressSource,
-    EngineTiming,
-    FramePass,
-    PassEngine,
-    PassGeometry,
-    WindowSpan,
-    egress,
-};
+use super::denoiser::{NlmDenoiser, NlmOutput, check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
+use crate::engine::io::{EgressSource, egress};
+use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
-use crate::motion::SharedMotion;
-use crate::noise::colour::ColourSource;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::shared::SharedMotion;
+use crate::nlmeans::ChannelMode;
+use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
+use crate::nlmeans::params::validate_dimensions;
+use crate::noise::colour_blocks::ColourSource;
 use crate::tune::{EngineKernels, KernelSelector};
 
-/// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
 fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
     temporal_radius as usize + lookahead
 }
 
-/// Non-local means over GPU planes.
+/// Checks plane count and that every GPU plane covers its whole words.
+fn check_gpu_planes(
+    geometry: &PassGeometry,
+    planes: &[GpuBuffer],
+    format: SampleFormat,
+) -> Result<(), Error> {
+    let expected = geometry.channels.count() as usize;
+    if planes.len() != expected {
+        let message = format!("expected {expected} planes, got {}", planes.len());
+        return Err(Error::PlaneMismatch(message));
+    }
+
+    let pixels = geometry.pixels();
+    let needed = format.plane_bytes(pixels);
+
+    for (index, plane) in planes.iter().enumerate() {
+        let available = plane.bytes();
+        if available < needed {
+            let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
+            return Err(Error::PlaneMismatch(message));
+        }
+    }
+
+    Ok(())
+}
+
+/// Non-local means over rust-gpu planes.
 pub(crate) struct Nlmeans {
     front: NlmDenoiser,
     geometry: PassGeometry,
-    /// The finished frame waiting for `emit_into`, if any.
-    ready: Option<Handle>,
-    /// Tail frames still to produce after `finish`.
+    ready: Option<GpuBuffer>,
     tail_remaining: usize,
-    /// Whether the current stream has had a real push, after which context frames are refused.
     pushed: bool,
-    /// The stream frame of the last emit.
     emitted: Option<u32>,
     poisoned: bool,
 }
 
 impl Nlmeans {
-    /// Builds the engine, returning [Error::InvalidGeometry] or [Error::InvalidOptions] for unusable input.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub fn new(client: &Client, algorithm: NlmeansAlgorithm, geometry: PassGeometry) -> Result<Self, Error> {
+    /// Builds the engine using baseline kernels.
+    #[cfg(test)]
+    pub(crate) fn new(
+        client: &GpuClient,
+        algorithm: NlmeansAlgorithm,
+        geometry: PassGeometry,
+    ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
         Self::with_kernels(client, algorithm, geometry, kernels, None, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
-    ///
-    /// Its motion searches start from the camera models in `motion` when given. With `guides_only`,
-    /// it runs only its motion and noise reading and its emits write nothing. Returns
-    /// [Error::InvalidGeometry] or [Error::InvalidOptions] for unusable input.
-    pub fn with_kernels(
-        client: &Client,
+    pub(crate) fn with_kernels(
+        client: &GpuClient,
         algorithm: NlmeansAlgorithm,
         geometry: PassGeometry,
         kernels: EngineKernels,
@@ -65,17 +75,11 @@ impl Nlmeans {
         geometry.validate()?;
 
         let dimensions = validate_dimensions(geometry.width, geometry.height);
-        dimensions.map_err(|error| {
-            let message = error.to_string();
-            Error::InvalidGeometry(message)
-        })?;
+        dimensions.map_err(|error| Error::InvalidGeometry(error.to_string()))?;
 
         let params = resolve_params(&algorithm, geometry.channels);
         let validated = params.validate();
-        validated.map_err(|error| {
-            let message = error.to_string();
-            Error::InvalidOptions(message)
-        })?;
+        validated.map_err(|error| Error::InvalidOptions(error.to_string()))?;
 
         let ring_slots = u64::from(params.total_frames());
         geometry.check_ring_fits(ring_slots)?;
@@ -92,11 +96,11 @@ impl Nlmeans {
         indexable.map_err(Error::InvalidGeometry)?;
 
         let selector = KernelSelector::new(client, kernels);
-        let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector);
+        let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector)?;
         front.set_full_range(geometry.full_range);
 
         if let Some(motion) = motion {
-            front.set_shared_motion(motion);
+            front.set_shared_motion(motion)?;
         }
 
         if guides_only {
@@ -130,14 +134,6 @@ impl Nlmeans {
         Ok(())
     }
 
-    fn check_no_push_yet(&self) -> Result<(), Error> {
-        if self.pushed {
-            return Err(Error::ContextAfterPush);
-        }
-
-        Ok(())
-    }
-
     fn restart_stream(&mut self) {
         self.front.reset_stream_state();
         self.pushed = false;
@@ -152,24 +148,21 @@ impl Nlmeans {
         result.map_err(Error::Gpu)
     }
 
-    /// Steps the flush until it yields the next tail frame.
-    fn next_tail_frame(&mut self) -> Result<GpuOutput, anyhow::Error> {
+    fn next_tail_frame(&mut self) -> Result<NlmOutput, anyhow::Error> {
         loop {
-            let step = self.front.flush_step_gpu()?;
+            let step = self.front.flush_step()?;
             if let Some(output) = step {
                 return Ok(output);
             }
         }
     }
 
-    /// Writes `frame` into `planes`, unless the engine only guides.
-    fn write_out(&self, frame: &Handle, planes: &[DevicePlane<'_>]) {
+    fn write_out(&self, frame: &GpuBuffer, planes: &[GpuBuffer]) -> Result<(), anyhow::Error> {
         if self.front.guides_only() {
-            return;
+            return Ok(());
         }
 
         let channels = self.geometry.channels;
-        // The constructor bounds the ring to `u32` elements, so one plane always fits.
         let pixels = self.geometry.pixels() as u32;
         let source = EgressSource {
             frame,
@@ -177,70 +170,63 @@ impl Nlmeans {
             channels: channels.count(),
             bias: channels.float_bias(),
         };
-        let client = self.front.compute_client();
+        let client = self.front.client();
         let placeholder = self.front.placeholder();
+        egress(client, source, planes, self.geometry.output, placeholder)?;
 
-        egress(client, source, planes, self.geometry.output, placeholder);
+        Ok(())
     }
 
-    /// The most frames an engine built from `algorithm` holds before it emits one.
-    ///
-    /// A front that measures the noise holds each frame in its noise look-ahead before the frame
-    /// enters the ring, on top of the `temporal_radius` frames the ring needs ahead of its centre.
-    pub fn held_frames_for(algorithm: &NlmeansAlgorithm, channels: ChannelMode) -> usize {
+    pub(crate) fn held_frames_for(algorithm: &NlmeansAlgorithm, channels: ChannelMode) -> usize {
         let params = resolve_params(algorithm, channels);
         let lookahead = lookahead_depth_for(&params);
 
         held_frames(params.temporal_radius, lookahead)
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
-        let failure = Err(anyhow::anyhow!("forced failure"));
-
-        self.guard(failure)
+    #[cfg(test)]
+    pub(crate) fn set_selector(&mut self, selector: KernelSelector) {
+        self.front.set_selector(selector);
     }
-}
 
-impl PassEngine for Nlmeans {
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+    pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
 
         let pushed = self.front.push_planes(planes, self.geometry.input);
         self.guard(pushed)?;
-
         self.pushed = true;
 
-        let submitted = self.front.denoise_submit_gpu();
+        let submitted = self.front.denoise_submit();
         let output = self.guard(submitted)?;
-        self.ready = output.map(|output| output.handle);
+        self.ready = output.map(|output| output.buffer);
 
         let has_ready = self.ready.is_some();
         Ok(usize::from(has_ready))
     }
 
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
-        self.check_no_push_yet()?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
+
+        if self.pushed {
+            return Err(Error::ContextAfterPush);
+        }
 
         let pushed = self.front.push_planes(planes, self.geometry.input);
         self.guard(pushed)
     }
 
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.output)?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
 
-        // The window has not moved since the frame was denoised, so its centre is still that frame.
         if let Some(frame) = self.ready.take() {
-            let emitted = self.front.centre_frame();
-            self.emitted = Some(emitted);
-            self.write_out(&frame, planes);
-            return Ok(());
+            self.emitted = Some(self.front.centre_frame());
+            let written = self.write_out(&frame, planes);
+            return self.guard(written);
         }
 
         if self.tail_remaining == 0 {
@@ -249,9 +235,9 @@ impl PassEngine for Nlmeans {
 
         let step = self.next_tail_frame();
         let output = self.guard(step)?;
-        let emitted = self.front.centre_frame();
-        self.emitted = Some(emitted);
-        self.write_out(&output.handle, planes);
+        self.emitted = Some(self.front.centre_frame());
+        let written = self.write_out(&output.buffer, planes);
+        self.guard(written)?;
 
         self.tail_remaining -= 1;
         if self.tail_remaining == 0 {
@@ -261,7 +247,7 @@ impl PassEngine for Nlmeans {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<usize, Error> {
+    pub(crate) fn flush(&mut self) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
 
@@ -273,7 +259,7 @@ impl PassEngine for Nlmeans {
         Ok(self.tail_remaining)
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.ready = None;
         self.emitted = None;
         self.tail_remaining = 0;
@@ -281,7 +267,7 @@ impl PassEngine for Nlmeans {
         self.restart_stream();
     }
 
-    fn window_span(&self) -> WindowSpan {
+    pub(crate) fn window_span(&self) -> WindowSpan {
         let held = self.max_held_frames();
 
         WindowSpan {
@@ -291,41 +277,44 @@ impl PassEngine for Nlmeans {
         }
     }
 
-    fn max_held_frames(&self) -> usize {
+    pub(crate) fn max_held_frames(&self) -> usize {
         let lookahead = self.front.lookahead_depth();
 
         held_frames(self.front.params.temporal_radius, lookahead)
     }
 
-    fn timing(&mut self) -> EngineTiming {
+    pub(crate) fn timings(&mut self) -> EngineTiming {
         self.front.timing()
     }
 
-    fn sample_device_time(&mut self, every: u32) {
+    pub(crate) fn sample_device_time(&mut self, every: u32) {
         self.front.sample_device_time(every);
     }
-}
 
-impl FramePass for Nlmeans {
-    fn next_frame(&self) -> u32 {
+    pub(crate) fn next_frame(&self) -> u32 {
         self.front.stream_frames()
     }
 
-    fn emitted_frame(&self) -> Option<u32> {
+    pub(crate) fn emitted_frame(&self) -> Option<u32> {
         self.emitted
     }
 
-    fn guides_only(&self) -> bool {
+    pub(crate) fn guides_only(&self) -> bool {
         self.front.guides_only()
     }
 
-    fn measure_colour(&mut self, source: ColourSource) {
-        self.front.read_scene_colour(source);
+    #[cfg(test)]
+    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
+        self.guard(Err(anyhow::anyhow!("injected gpu failure")))
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+    #[cfg(test)]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let scene = self.front.scene()?;
         Some(scene.limits())
+    }
+
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
+        self.front.read_scene_colour(source);
     }
 }

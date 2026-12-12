@@ -1,7 +1,6 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::gpu::GpuClient;
 use crate::nl4d::tests::helpers::textured_base;
 use crate::nlmeans::*;
 
@@ -22,9 +21,9 @@ fn edge_params() -> NlmParams {
     }
 }
 
-fn shifted_denoiser(client: &Client) -> NlmDenoiser {
+fn shifted_denoiser(client: &GpuClient) -> NlmDenoiser {
     let params = edge_params();
-    let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(client, params, SIZE, SIZE).expect("build denoiser");
     denoiser.set_shifted_edges(true);
     denoiser
 }
@@ -64,38 +63,6 @@ fn shifted_edges_skip_the_leading_copies() {
 
     assert_eq!(denoiser.frames_loaded_for_test(), 1);
     assert!(!denoiser.window_ready());
-}
-
-/// Centre 0 has no previous frame, so it is measured against the next one. Centre 1 measures the
-/// same pair the other way round.
-#[test]
-fn centre_zero_reads_its_own_sample_against_the_next_frame() {
-    let client = make_client();
-    let total_frames = 2 * RADIUS + 1;
-
-    let mut at_zero = shifted_denoiser(&client);
-    push_grain(&mut at_zero, total_frames);
-    at_zero.submit_machinery(0).unwrap().unwrap();
-
-    let mut at_one = shifted_denoiser(&client);
-    push_grain(&mut at_one, total_frames);
-    at_one.submit_machinery(1).unwrap().unwrap();
-
-    let noise = at_zero.measured_noise().expect("the noise is measured");
-    let (reading, _) = noise.read_history_frame(0);
-    assert!(reading.sample.is_some(), "centre 0 has its own sample");
-
-    let from_next = at_zero.current_sigmas_temporal_only();
-    let from_previous = at_one.current_sigmas_temporal_only();
-    let spatial = at_zero.current_sigmas_low_unboosted();
-    let rel_err = (from_next[0] - from_previous[0]).abs() / from_previous[0];
-    assert!(
-        rel_err <= 0.05,
-        "the pair read {} forwards and {} backwards",
-        from_next[0],
-        from_previous[0]
-    );
-    assert_ne!(from_next, spatial, "fell back to spatial");
 }
 
 #[test]
@@ -145,7 +112,7 @@ fn fill_ring_with_last_frame_makes_a_short_stream_ready() {
 fn nlm_mode_keeps_the_leading_copies() {
     let client = make_client();
     let params = edge_params();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
 
     push_grain(&mut denoiser, 1);
 

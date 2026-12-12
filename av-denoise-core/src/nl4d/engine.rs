@@ -1,32 +1,21 @@
 use std::collections::VecDeque;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::denoiser::{CompletedRegion, Nl4dDenoiser, buffer_sizes};
 use super::grain::GrainChunk;
 use super::options::{Nl4dOptions, nlm_params, resolve_params};
 use crate::collab::PATCH_SIZE;
-use crate::engine::{
-    DevicePlane,
-    EdgePadding,
-    EgressSource,
-    EngineTiming,
-    FramePass,
-    PassEngine,
-    PassGeometry,
-    WindowSpan,
-    egress,
-};
+use crate::engine::io::{EgressSource, egress};
+use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
-use crate::motion::SharedMotion;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::shared::SharedMotion;
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_depth_for, reads_scene};
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::colour::ColourSource;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::noise::colour::{ColourCells, ColourFit};
+use crate::noise::colour_blocks::ColourSource;
+#[cfg(test)]
+use crate::noise::colour_fit::ColourFit;
 use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
@@ -34,40 +23,66 @@ fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
     2 * temporal_radius as usize + lookahead
 }
 
-/// Four-dimensional collaborative denoising over GPU planes.
+/// Checks plane count and that every GPU plane covers its required byte length.
+fn check_gpu_planes(
+    geometry: &PassGeometry,
+    planes: &[GpuBuffer],
+    format: SampleFormat,
+) -> Result<(), Error> {
+    let expected = geometry.channels.count() as usize;
+    if planes.len() != expected {
+        let message = format!("expected {expected} planes, got {}", planes.len());
+        return Err(Error::PlaneMismatch(message));
+    }
+
+    let pixels = geometry.pixels();
+    let needed = format.plane_bytes(pixels);
+
+    for (index, plane) in planes.iter().enumerate() {
+        let available = plane.bytes();
+        if available < needed {
+            let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
+            return Err(Error::PlaneMismatch(message));
+        }
+    }
+
+    Ok(())
+}
+
+/// Four-dimensional collaborative denoising over rust-gpu planes.
 pub(crate) struct Nl4d {
     inner: Nl4dDenoiser,
-    client: Client,
+    client: GpuClient,
     geometry: PassGeometry,
     temporal_radius: u32,
     /// Regions finished but not yet emitted, oldest first.
     pending: VecDeque<CompletedRegion>,
-    /// The stream's tail frames still to emit after a finish.
+    /// Stream tail frames still to emit after a finish.
     tail_remaining: usize,
     /// Pushes since the last stream start, used to mark a context-led stream as a continuation.
     pushes: usize,
     /// Whether the current stream has had a real push, after which context frames are refused.
     pushed: bool,
-    /// The stream frame of the last emit.
+    /// Stream frame of the last emit.
     emitted: Option<u32>,
     poisoned: bool,
 }
 
 impl Nl4d {
-    /// Builds the engine, returning [Error::InvalidGeometry] or [Error::InvalidOptions] for unusable input.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub fn new(client: &Client, options: Nl4dOptions, geometry: PassGeometry) -> Result<Self, Error> {
+    /// Builds the engine using baseline kernels.
+    #[cfg(test)]
+    pub(crate) fn new(
+        client: &GpuClient,
+        options: Nl4dOptions,
+        geometry: PassGeometry,
+    ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
         Self::with_kernels(client, options, geometry, kernels, None, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
-    ///
-    /// Its motion searches start from the camera models in `motion` when given. With `guides_only`,
-    /// it runs only its motion and noise reading and its emits write nothing. Returns
-    /// [Error::InvalidGeometry] or [Error::InvalidOptions] for unusable input.
-    pub fn with_kernels(
-        client: &Client,
+    pub(crate) fn with_kernels(
+        client: &GpuClient,
         options: Nl4dOptions,
         geometry: PassGeometry,
         kernels: EngineKernels,
@@ -85,8 +100,6 @@ impl Nl4d {
         geometry.validate()?;
 
         let params = resolve_params(&options, geometry.channels)?;
-
-        // Buffer sizing builds the motion block grid, which needs validated motion options.
         let validated = params.validate();
         validated.map_err(Error::InvalidOptions)?;
         let front_validated = params.nlm.validate();
@@ -110,19 +123,18 @@ impl Nl4d {
         indexable.map_err(Error::InvalidGeometry)?;
 
         let selector = KernelSelector::new(client, kernels);
-        let inner = Nl4dDenoiser::with_kernels(
+        let mut inner = Nl4dDenoiser::with_kernels(
             client,
             params,
             geometry.width,
             geometry.height,
             selector,
             guides_only,
-        );
-        let mut inner = inner.map_err(Error::InvalidOptions)?;
+        )?;
         inner.set_full_range(geometry.full_range);
 
         if let Some(motion) = motion {
-            inner.set_shared_motion(motion);
+            inner.set_shared_motion(motion)?;
         }
 
         Ok(Self {
@@ -179,7 +191,6 @@ impl Nl4d {
         self.pushed = false;
     }
 
-    /// Queues the stream's next tail regions, draining the look-ahead before the tail passes run.
     fn queue_tail_regions(&mut self) -> Result<(), anyhow::Error> {
         let drained = self.inner.drain_lookahead()?;
         if let Some(region) = drained {
@@ -197,9 +208,8 @@ impl Nl4d {
         Ok(())
     }
 
-    fn write_out(&self, frame: &Handle, planes: &[DevicePlane<'_>]) {
+    fn write_out(&self, frame: &GpuBuffer, planes: &[GpuBuffer]) -> Result<(), anyhow::Error> {
         let channels = self.geometry.channels;
-        // The constructor bounds the ring to `u32` elements, so one plane always fits.
         let pixels = self.geometry.pixels() as u32;
         let source = EgressSource {
             frame,
@@ -209,14 +219,12 @@ impl Nl4d {
         };
         let placeholder = self.inner.placeholder();
 
-        egress(&self.client, source, planes, self.geometry.output, placeholder);
+        egress(&self.client, source, planes, self.geometry.output, placeholder)?;
+        Ok(())
     }
 
     /// The most frames an engine built from `options` holds before it emits one.
-    ///
-    /// A front that measures the noise holds each frame in its noise look-ahead before the frame
-    /// enters the ring, on top of the `2 * temporal_radius` frames a region waits for its last pass.
-    pub fn held_frames_for(options: &Nl4dOptions, channels: ChannelMode) -> usize {
+    pub(crate) fn held_frames_for(options: &Nl4dOptions, channels: ChannelMode) -> usize {
         let front_params = nlm_params(options, channels);
         let lookahead = lookahead_depth_for(&front_params);
 
@@ -224,11 +232,7 @@ impl Nl4d {
     }
 
     /// Whether an engine built from `options` reads the block means of each frame's colour.
-    ///
-    /// They give a scene reading its cell colours, and pool the grain into colour cells. Pooling
-    /// needs the noise measured, from residuals against a neighbour frame, and a reader. Chroma
-    /// reads the colour gains, and luma pools only for the grain data.
-    pub fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
+    pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let front_params = nlm_params(options, channels);
         let lookahead = lookahead_depth_for(&front_params);
         let colour_read = options.grain_data || channels == ChannelMode::Chroma;
@@ -237,39 +241,10 @@ impl Nl4d {
         pools || reads_scene(&front_params)
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn noise_snapshot_for_test(&self) -> Option<NoiseSnapshot> {
-        self.inner.noise_snapshot()
-    }
-
-    /// The stream frame the middle pass is centred on, `None` before the ring fills.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn centre_frame_for_test(&self) -> Option<u32> {
-        let front = &self.inner.front;
-        let ready = front.window_ready();
-
-        ready.then(|| front.centre_frame())
-    }
-
-    /// The grain model the last pass read, `None` without the colour model.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn colour_fit_for_test(&self) -> Option<&ColourFit> {
-        self.inner.front.colour_fit()
-    }
-
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
-        let failure = Err(anyhow::anyhow!("forced failure"));
-
-        self.guard(failure)
-    }
-}
-
-impl PassEngine for Nl4d {
-    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+    pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
 
         let pushed = self.inner.push_planes(planes, self.geometry.input);
         self.guard(pushed)?;
@@ -287,10 +262,10 @@ impl PassEngine for Nl4d {
         Ok(self.pending.len())
     }
 
-    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
-        self.geometry.check_planes(planes, self.geometry.input)?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
         self.check_no_push_yet()?;
 
         if self.pushes == 0 {
@@ -305,9 +280,9 @@ impl PassEngine for Nl4d {
         Ok(())
     }
 
-    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+    pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
-        self.geometry.check_planes(planes, self.geometry.output)?;
+        check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
 
         if self.pending.is_empty() && self.tail_remaining > 0 {
             let queued = self.queue_tail_regions();
@@ -323,7 +298,9 @@ impl PassEngine for Nl4d {
 
         if !self.inner.guides_only() {
             let frame = self.inner.read_region(region);
-            self.write_out(&frame, planes);
+            let frame = self.guard(frame)?;
+            let written = self.write_out(&frame, planes);
+            self.guard(written)?;
         }
 
         if self.tail_remaining > 0 {
@@ -338,12 +315,10 @@ impl PassEngine for Nl4d {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<usize, Error> {
+    pub(crate) fn finish(&mut self) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
 
-        // The tail runs lazily, one region at a time while the look-ahead drains, since each
-        // release reuses the ring slot of the region before it.
         let count = self.inner.finish_count();
         if count == 0 {
             self.restart_stream();
@@ -354,14 +329,14 @@ impl PassEngine for Nl4d {
         Ok(count)
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.pending.clear();
         self.emitted = None;
         self.poisoned = false;
         self.restart_stream();
     }
 
-    fn window_span(&self) -> WindowSpan {
+    pub(crate) fn window_span(&self) -> WindowSpan {
         let held = self.max_held_frames();
 
         WindowSpan {
@@ -371,66 +346,92 @@ impl PassEngine for Nl4d {
         }
     }
 
-    fn max_held_frames(&self) -> usize {
+    pub(crate) fn max_held_frames(&self) -> usize {
         let lookahead = self.inner.lookahead_depth();
 
         held_frames(self.temporal_radius, lookahead)
     }
 
-    fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {
+    pub(crate) fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {
         self.check_usable()?;
 
         let drained = self.inner.drain_grain_chunks();
         self.guard(drained)
     }
 
-    fn timing(&mut self) -> EngineTiming {
+    pub(crate) fn timing(&mut self) -> EngineTiming {
         self.inner.timing()
     }
 
-    fn sample_device_time(&mut self, every: u32) {
+    pub(crate) fn sample_device_time(&mut self, every: u32) {
         self.inner.sample_device_time(every);
     }
-}
 
-impl FramePass for Nl4d {
-    fn next_frame(&self) -> u32 {
+    pub(crate) fn next_frame(&self) -> u32 {
         self.inner.front.stream_frames()
     }
 
-    fn emitted_frame(&self) -> Option<u32> {
+    pub(crate) fn emitted_frame(&self) -> Option<u32> {
         self.emitted
     }
 
-    fn guides_only(&self) -> bool {
+    pub(crate) fn guides_only(&self) -> bool {
         self.inner.guides_only()
     }
 
-    fn measure_colour(&mut self, source: ColourSource) {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
         let scene_source = source.clone();
         self.inner.front.read_scene_colour(scene_source);
 
         if !self.inner.pools_colour {
-            return;
+            return Ok(());
         }
 
-        self.inner.measure_colour(source);
+        let measured = self.inner.measure_colour(source).map_err(anyhow::Error::from);
+        self.guard(measured)
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn colour_cells_for_test(&self) -> Option<&ColourCells> {
-        let noise = self.inner.front.measured_noise()?;
-        noise.colour_cells()
+    #[cfg(test)]
+    pub(crate) fn inner_for_test(&self) -> &Nl4dDenoiser {
+        &self.inner
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn colour_gains_for_test(&self) -> Option<&Handle> {
-        let noise = self.inner.front.measured_noise()?;
-        noise.colour_gains()
+    #[cfg(test)]
+    pub(crate) fn noise_snapshot_for_test(&self) -> Option<NoiseSnapshot> {
+        self.inner.noise_snapshot()
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
+    #[cfg(test)]
+    pub(crate) fn colour_fit_for_test(&self) -> Option<&ColourFit> {
+        self.inner.front.colour_fit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_cells_for_test(&self) -> Option<&crate::noise::colour::ColourCells> {
+        self.inner.front.colour_cells()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_gains_for_test(&self) -> Option<&GpuBuffer> {
+        self.inner.front.colour_gains()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn centre_frame_for_test(&self) -> Option<u32> {
+        self.inner
+            .last_fields
+            .as_ref()
+            .map(|fields| self.inner.front.slot_frame(fields.centre_slot))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_through_guard_for_test(&mut self) -> Result<(), Error> {
+        let failure = Err(anyhow::anyhow!("synthetic gpu failure"));
+        self.guard(failure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let scene = self.inner.front.scene()?;
         Some(scene.limits())
     }

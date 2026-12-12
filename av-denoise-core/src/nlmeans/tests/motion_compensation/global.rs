@@ -1,16 +1,6 @@
-use cubecl::prelude::*;
-
 use crate::bench_api::HostIo;
-use crate::engine::{
-    ChromaLayout,
-    ChromaSiting,
-    DevicePlane,
-    Engine,
-    EngineSpec,
-    Geometry,
-    PassSpec,
-    SampleFormat,
-};
+use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
@@ -27,9 +17,6 @@ use crate::nlmeans::tests::models::{
     stays_inside,
 };
 use crate::nlmeans::*;
-use crate::tune::EngineKernels;
-use crate::tune::gpu::{read_f32, read_i32};
-use crate::tune::tests::fixtures::upload;
 
 const WIDTH: u32 = 384;
 const HEIGHT: u32 = 192;
@@ -78,10 +65,10 @@ fn run_front(
 ) -> (NlmDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
     let mut fitter = ModelFitter::new(&client, shape.width, shape.height);
-    let mut denoiser = NlmDenoiser::new(&client, params, shape.width, shape.height);
+    let mut denoiser = NlmDenoiser::new(&client, params, shape.width, shape.height).expect("build denoiser");
     if seeded {
         let motion = fitter.motion();
-        denoiser.set_shared_motion(motion);
+        denoiser.set_shared_motion(motion).expect("set shared motion");
     }
 
     let mut outputs = Vec::new();
@@ -115,17 +102,19 @@ fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit
     let blksize = motion_ctx.blksize;
     let step = motion_ctx.step;
     let (width, height, _) = denoiser.frame_shape();
-    let neighbours = 2 * RADIUS as usize;
 
     let fields = denoiser
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");
-    let confidence_words = neighbours * conf_stride;
-    let mv_words = neighbours * mv_stride;
-    let confidence =
-        read_f32(&denoiser.client, &fields.confidence, confidence_words).expect("confidence reads back");
-    let vectors = read_i32(&denoiser.client, &fields.vectors, mv_words).expect("the field reads back");
+    let confidence: Vec<f32> = denoiser
+        .client
+        .read(&fields.confidence)
+        .expect("confidence reads back");
+    let vectors: Vec<i32> = denoiser
+        .client
+        .read(&fields.vectors)
+        .expect("the field reads back");
     let offsets = (-(RADIUS as i32)..0).chain(1..=RADIUS as i32);
 
     offsets
@@ -202,26 +191,22 @@ fn gray_geometry() -> Geometry {
     }
 }
 
-fn default_kernels(_pass: &PassSpec) -> EngineKernels {
-    EngineKernels::default()
-}
-
 /// Pushes every frame's luma through `engine` and returns what it puts out, the tail included
 /// when `finish`.
-fn drive(client: &Client, engine: &mut Box<dyn Engine>, frames: &[PanFrame], finish: bool) -> Vec<Vec<f32>> {
-    let pixels = (WIDTH * HEIGHT) as usize;
-    let output = client.empty(pixels * size_of::<f32>());
+fn drive(client: &GpuClient, engine: &mut dyn Engine, frames: &[PanFrame], finish: bool) -> Vec<Vec<f32>> {
+    let bytes = u64::from(WIDTH * HEIGHT) * WORD_BYTES;
+    let output = client.alloc(bytes).expect("alloc output");
     let output_planes = [DevicePlane::new(&output, WIDTH, HEIGHT)];
     let mut outputs = Vec::new();
-    let mut emit = |engine: &mut Box<dyn Engine>| {
+    let mut emit = |engine: &mut dyn Engine| {
         engine.emit_into(&output_planes).expect("emit failed");
-        let frame = read_f32(client, &output, pixels).expect("output reads back");
+        let frame: Vec<f32> = client.read(&output).expect("output reads back");
         outputs.push(frame);
     };
 
     for frame in frames {
-        let handle = upload(client, &frame.luma);
-        let planes = [DevicePlane::new(&handle, WIDTH, HEIGHT)];
+        let buffer = client.upload(&frame.luma).expect("upload luma");
+        let planes = [DevicePlane::new(&buffer, WIDTH, HEIGHT)];
         let ready = engine.push(&planes).expect("push failed");
         for _ in 0..ready {
             emit(engine);
@@ -266,13 +251,17 @@ fn models_do_not_leak_across_reset() {
     let after = pan_clip(after_shape, FRAMES, 15);
 
     for spec in [nlmeans, nl4d] {
-        let mut reset_engine = spec.build(&client, default_kernels).expect("the spec builds");
-        drive(&client, &mut reset_engine, &before, false);
+        let mut reset_engine = spec
+            .build(&client, |_| crate::tune::EngineKernels::default())
+            .expect("the spec builds");
+        drive(&client, reset_engine.as_mut(), &before, false);
         reset_engine.reset();
-        let after_reset = drive(&client, &mut reset_engine, &after, true);
+        let after_reset = drive(&client, reset_engine.as_mut(), &after, true);
 
-        let mut fresh_engine = spec.build(&client, default_kernels).expect("the spec builds");
-        let fresh = drive(&client, &mut fresh_engine, &after, true);
+        let mut fresh_engine = spec
+            .build(&client, |_| crate::tune::EngineKernels::default())
+            .expect("the spec builds");
+        let fresh = drive(&client, fresh_engine.as_mut(), &after, true);
 
         assert_eq!(after_reset.len(), FRAMES, "{spec:?}: every frame comes out");
         assert!(

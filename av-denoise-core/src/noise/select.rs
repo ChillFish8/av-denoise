@@ -1,14 +1,23 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::kernels::noise_select_histogram;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::WORD_BYTES;
 use crate::engine::MAX_GRID_1D;
-use crate::tune::gpu::bind;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::{
+    NOISE_SELECT_HISTOGRAM_T1_Q1,
+    NOISE_SELECT_HISTOGRAM_T2_Q4,
+    NOISE_SELECT_HISTOGRAM_T4_Q11,
+    NOISE_SELECT_HISTOGRAM_T5_Q10,
+    NOISE_SELECT_HISTOGRAM_T5_Q12,
+    NOISE_SELECT_HISTOGRAM_T8_Q16,
+};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch};
 
 /// The digit width of each of the three radix passes, from the top bit down.
 pub(crate) const SELECT_DIGIT_BITS: [u32; 3] = [11, 11, 10];
 
 /// How far each pass shifts a key right before taking its digit.
+#[cfg(test)]
 pub(crate) const SELECT_SHIFTS: [u32; 3] = [
     SELECT_DIGIT_BITS[1] + SELECT_DIGIT_BITS[2],
     SELECT_DIGIT_BITS[2],
@@ -20,12 +29,6 @@ pub(crate) const SELECT_BINS: u32 = 1 << SELECT_DIGIT_BITS[0];
 
 /// Threads in one histogram cube, one element each.
 pub const SELECT_CUBE_THREADS: u32 = 256;
-
-/// Threads that walk one query's row together.
-pub(crate) const SELECT_GROUP_THREADS: u32 = 32;
-
-/// Bins each thread of a group sums.
-pub(crate) const SELECT_BINS_PER_THREAD: u32 = SELECT_BINS / SELECT_GROUP_THREADS;
 
 /// The words of one published slot, which are the prefix, the remaining rank, the count and the
 /// written flag.
@@ -44,9 +47,11 @@ pub const SELECT_TAG_WORDS: u32 = 3;
 pub(crate) const SLOT_EMPTY: u32 = 0;
 
 /// The written flag of a resolved slot.
+#[cfg(test)]
 pub(crate) const SLOT_WRITTEN: u32 = 1;
 
 /// The written flag of a query whose tag holds fewer elements than its minimum count.
+#[cfg(test)]
 pub(crate) const SLOT_STOPPED: u32 = 2;
 
 /// The tag that keeps an element out of every query.
@@ -54,6 +59,73 @@ pub const UNTAGGED: u32 = u32::MAX;
 
 /// Most queries one batch answers.
 pub(crate) const MAX_QUERIES: u32 = 32;
+
+/// The radix passes of one select batch.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const SELECT_PASSES: u32 = SELECT_DIGIT_BITS.len() as u32;
+
+/// The family name of the histogram entries, used when no entry fits a batch.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const HISTOGRAM_NAME: &str = "noise_select_histogram";
+
+/// One histogram entry and the batch shape its shared arrays are sized for.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct HistogramVariant {
+    /// The tag count of the batch.
+    pub(crate) tags: u32,
+    /// The query count of the batch.
+    pub(crate) queries: u32,
+    /// The entry sized for this shape.
+    pub(crate) kernel: &'static KernelEntry,
+}
+
+/// Every histogram entry, one per batch shape production builds.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) const HISTOGRAM_VARIANTS: [HistogramVariant; 6] = [
+    HistogramVariant {
+        tags: 1,
+        queries: 1,
+        kernel: &NOISE_SELECT_HISTOGRAM_T1_Q1,
+    },
+    HistogramVariant {
+        tags: 2,
+        queries: 4,
+        kernel: &NOISE_SELECT_HISTOGRAM_T2_Q4,
+    },
+    HistogramVariant {
+        tags: 4,
+        queries: 11,
+        kernel: &NOISE_SELECT_HISTOGRAM_T4_Q11,
+    },
+    HistogramVariant {
+        tags: 5,
+        queries: 10,
+        kernel: &NOISE_SELECT_HISTOGRAM_T5_Q10,
+    },
+    HistogramVariant {
+        tags: 5,
+        queries: 12,
+        kernel: &NOISE_SELECT_HISTOGRAM_T5_Q12,
+    },
+    HistogramVariant {
+        tags: 8,
+        queries: 16,
+        kernel: &NOISE_SELECT_HISTOGRAM_T8_Q16,
+    },
+];
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = {
+    let mut index = 0;
+    while index < HISTOGRAM_VARIANTS.len() {
+        let workgroup = HISTOGRAM_VARIANTS[index].kernel.workgroup;
+        assert!(
+            workgroup[0] == SELECT_CUBE_THREADS,
+            "every histogram entry runs one thread per element of its workgroup"
+        );
+        index += 1;
+    }
+};
 
 /// Which element of a sorted set a query picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,232 +170,40 @@ pub struct SelectQuery {
     pub rule: RankRule,
 }
 
-/// Order statistics over one tagged key array, answered by three radix passes.
-pub(crate) struct SelectBatch {
-    keys: Handle,
-    tags: Handle,
-    len: u32,
-    query_table: Handle,
-    tag_table: Handle,
-    tag_count: u32,
-    query_count: u32,
-    histogram: Handle,
-    state: Handle,
-}
+/// Panics unless a batch of `len` elements, `tag_count` tags and `query_count` queries fits the
+/// histogram kernel.
+pub(crate) fn assert_batch_shape(len: u32, tag_count: u32, query_count: u32) {
+    let cubes = len.div_ceil(SELECT_CUBE_THREADS);
 
-impl SelectBatch {
-    /// Allocates the arrays for `len` elements, with every tag `UNTAGGED`, a zeroed histogram and
-    /// an empty state.
-    ///
-    /// `min_counts` holds one entry per tag. `queries` must be grouped by tag.
-    pub(crate) fn new(client: &Client, len: u32, min_counts: &[u32], queries: &[SelectQuery]) -> Self {
-        let keys = vec![0u32; len as usize];
-        let tags = vec![UNTAGGED; len as usize];
-
-        Self::from_elements(client, &keys, &tags, min_counts, queries)
-    }
-
-    /// A batch whose keys and tags start as `keys` and `tags`.
-    pub(crate) fn from_elements(
-        client: &Client,
-        keys: &[u32],
-        tags: &[u32],
-        min_counts: &[u32],
-        queries: &[SelectQuery],
-    ) -> Self {
-        let len = keys.len() as u32;
-        let tag_count = min_counts.len() as u32;
-        let query_count = queries.len() as u32;
-        let cubes = len.div_ceil(SELECT_CUBE_THREADS);
-
-        assert_eq!(tags.len(), keys.len(), "every key needs a tag");
-        assert!(len > 0, "a select batch needs at least one element");
-        assert!(cubes <= MAX_GRID_1D, "{cubes} cubes exceed the 1D grid limit");
-        assert!(tag_count > 0, "a select batch needs at least one tag");
-        assert!(
-            tag_count <= SELECT_CUBE_THREADS,
-            "{tag_count} tags exceed one flag per histogram thread"
-        );
-        assert!(query_count > 0, "a select batch needs at least one query");
-        assert!(
-            query_count <= MAX_QUERIES,
-            "{query_count} queries exceed the batch limit of {MAX_QUERIES}"
-        );
-
-        let query_words = query_table(queries, tag_count);
-        let tag_words = tag_table(queries, min_counts);
-
-        let histogram_len = histogram_len(tag_count, query_count);
-        let histogram = vec![0i32; histogram_len as usize];
-        let state_len = state_len(query_count);
-        let state = vec![SLOT_EMPTY; state_len as usize];
-
-        let histogram_bytes = i32::as_bytes(&histogram);
-
-        Self {
-            keys: upload_words(client, keys),
-            tags: upload_words(client, tags),
-            len,
-            query_table: upload_words(client, &query_words),
-            tag_table: upload_words(client, &tag_words),
-            tag_count,
-            query_count,
-            histogram: client.create_from_slice(histogram_bytes),
-            state: upload_words(client, &state),
-        }
-    }
-
-    pub(crate) fn keys(&self) -> &Handle {
-        &self.keys
-    }
-
-    pub(crate) fn tags(&self) -> &Handle {
-        &self.tags
-    }
-
-    pub(crate) fn histogram(&self) -> &Handle {
-        &self.histogram
-    }
-
-    pub(crate) fn state(&self) -> &Handle {
-        &self.state
-    }
-
-    pub(crate) fn query_table(&self) -> &Handle {
-        &self.query_table
-    }
-
-    pub(crate) fn tag_table(&self) -> &Handle {
-        &self.tag_table
-    }
-
-    pub(crate) fn len(&self) -> u32 {
-        self.len
-    }
-
-    pub(crate) fn tag_count(&self) -> u32 {
-        self.tag_count
-    }
-
-    pub(crate) fn query_count(&self) -> u32 {
-        self.query_count
-    }
-
-    /// Words in the histogram buffer.
-    pub(crate) fn histogram_len(&self) -> u32 {
-        histogram_len(self.tag_count, self.query_count)
-    }
-
-    /// Words in the published state buffer.
-    pub(crate) fn state_len(&self) -> u32 {
-        state_len(self.query_count)
-    }
-
-    /// Queues the three histogram passes, returning how many launches that took.
-    pub(crate) fn queue(&self, client: &Client) -> u32 {
-        let cubes = self.len.div_ceil(SELECT_CUBE_THREADS);
-        let len = self.len as usize;
-        let query_words = (self.query_count * SELECT_QUERY_WORDS) as usize;
-        let tag_words = (self.tag_count * SELECT_TAG_WORDS) as usize;
-        let state_len = self.state_len() as usize;
-
-        let passes = SELECT_DIGIT_BITS.len() as u32;
-        for pass in 0..passes {
-            let reads = read_pass(pass);
-            let (rows_in, rows_in_len) = self.pass_rows(reads);
-            let (rows_out, rows_out_len) = self.pass_rows(pass);
-
-            unsafe {
-                noise_select_histogram::launch_unchecked(
-                    client,
-                    CubeCount::new_1d(cubes),
-                    CubeDim::new_1d(SELECT_CUBE_THREADS),
-                    BufferArg::from_raw_parts(self.keys.clone(), len),
-                    BufferArg::from_raw_parts(self.tags.clone(), len),
-                    BufferArg::from_raw_parts(self.query_table.clone(), query_words),
-                    BufferArg::from_raw_parts(self.tag_table.clone(), tag_words),
-                    BufferArg::from_raw_parts(rows_in, rows_in_len),
-                    BufferArg::from_raw_parts(rows_out, rows_out_len),
-                    BufferArg::from_raw_parts(self.state.clone(), state_len),
-                    pass,
-                    self.len,
-                    self.tag_count,
-                    self.query_count,
-                );
-            }
-        }
-
-        passes
-    }
-
-    fn pass_rows(&self, pass: u32) -> (Handle, usize) {
-        pass_rows(&self.histogram, self.tag_count, self.query_count, pass)
-    }
+    assert!(len > 0, "a select batch needs at least one element");
+    assert!(cubes <= MAX_GRID_1D, "{cubes} cubes exceed the 1D grid limit");
+    assert!(tag_count > 0, "a select batch needs at least one tag");
+    assert!(
+        tag_count <= SELECT_CUBE_THREADS,
+        "{tag_count} tags exceed one flag per histogram thread"
+    );
+    assert!(query_count > 0, "a select batch needs at least one query");
+    assert!(
+        query_count <= MAX_QUERIES,
+        "{query_count} queries exceed the batch limit of {MAX_QUERIES}"
+    );
 }
 
 /// The pass whose rows pass `pass` reads, which is pass 2 for pass 0, since it reads none.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn read_pass(pass: u32) -> u32 {
     if pass == 0 { 2 } else { pass - 1 }
 }
 
-/// A view of the histogram rows pass `pass` adds to, with its length in words.
+/// The first histogram row pass `pass` adds to, and how many rows it adds to.
 ///
 /// Pass 0 adds to the tag rows, and passes 1 and 2 add to one row per query.
-pub fn pass_rows(histogram: &Handle, tag_count: u32, query_count: u32, pass: u32) -> (Handle, usize) {
-    let (first_row, rows) = match pass {
+pub(crate) fn pass_row_span(tag_count: u32, query_count: u32, pass: u32) -> (u32, u32) {
+    match pass {
         0 => (0, tag_count),
         1 => (tag_count, query_count),
         _ => (tag_count + query_count, query_count),
-    };
-    let total_rows = tag_count + 2 * query_count;
-    let row_bytes = u64::from(SELECT_BINS) * size_of::<i32>() as u64;
-    let start = u64::from(first_row) * row_bytes;
-    let end_trim = u64::from(total_rows - first_row - rows) * row_bytes;
-    let view = histogram.clone().offset_start(start).offset_end(end_trim);
-    let words = (rows * SELECT_BINS) as usize;
-
-    (view, words)
-}
-
-/// Threads in a cube that resolves a whole batch, capped at 1024.
-///
-/// A device offering fewer than 1024 threads per cube gets 256, which resolves 8 queries per round.
-pub fn resolve_cube_threads(client: &Client) -> u32 {
-    let units = client.properties().hardware.max_units_per_cube;
-
-    if units >= 1024 { 1024 } else { SELECT_CUBE_THREADS }
-}
-
-/// The bindings a consumer resolves a select batch through.
-pub(crate) struct BatchArgs {
-    /// Every histogram row of the batch.
-    pub(crate) histogram: BufferArg,
-    /// The slots the histogram passes publish for each query.
-    pub(crate) state: BufferArg,
-    /// The tag and rule of each query.
-    pub(crate) queries: BufferArg,
-    /// The first query, query count and minimum count of each tag.
-    pub(crate) tag_ranges: BufferArg,
-}
-
-/// The bindings a consumer kernel resolves `batch` through, each sized to its buffer.
-pub(crate) fn batch_args(batch: &SelectBatch) -> BatchArgs {
-    let histogram_len = batch.histogram_len() as usize;
-    let state_len = batch.state_len() as usize;
-    let query_words = (batch.query_count() * SELECT_QUERY_WORDS) as usize;
-    let tag_words = (batch.tag_count() * SELECT_TAG_WORDS) as usize;
-
-    BatchArgs {
-        histogram: bind(batch.histogram(), histogram_len),
-        state: bind(batch.state(), state_len),
-        queries: bind(batch.query_table(), query_words),
-        tag_ranges: bind(batch.tag_table(), tag_words),
     }
-}
-
-fn upload_words(client: &Client, words: &[u32]) -> Handle {
-    let bytes = u32::as_bytes(words);
-    client.create_from_slice(bytes)
 }
 
 /// Histogram words for `tag_count` pass-0 rows and two rows per query.
@@ -376,6 +256,7 @@ pub fn tag_table(queries: &[SelectQuery], min_counts: &[u32]) -> Vec<u32> {
 }
 
 /// The order key of `value`, which sorts as the float does.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn order_key_host(value: f32) -> u32 {
     let bits = value.to_bits();
 
@@ -386,14 +267,216 @@ pub fn order_key_host(value: f32) -> u32 {
     }
 }
 
-/// The float whose order key is `key`.
-#[cfg(test)]
-pub(crate) fn key_value_host(key: u32) -> f32 {
-    let bits = if key & 0x8000_0000 != 0 {
-        key ^ 0x8000_0000
-    } else {
-        !key
+/// The histogram entry sized for `tag_count` tags and `query_count` queries.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn histogram_kernel(tag_count: u32, query_count: u32) -> Result<&'static KernelEntry, GpuError> {
+    let matching = HISTOGRAM_VARIANTS
+        .iter()
+        .find(|variant| variant.tags == tag_count && variant.queries == query_count);
+
+    let Some(variant) = matching else {
+        let variant = format!("{tag_count} tags and {query_count} queries");
+        return Err(GpuError::MissingVariant {
+            name: HISTOGRAM_NAME,
+            variant,
+        });
     };
 
-    f32::from_bits(bits)
+    Ok(variant.kernel)
+}
+
+/// Order statistics over one tagged key array, answered by three radix passes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct SelectBatch {
+    /// The order key of each element.
+    pub(super) keys: GpuBuffer,
+    /// The tag of each element, or [UNTAGGED].
+    pub(super) tags: GpuBuffer,
+    /// The elements in the batch, at least 1.
+    len: u32,
+    /// The tag and rule of each query.
+    query_table: GpuBuffer,
+    /// The first query, query count and minimum count of each tag.
+    tag_table: GpuBuffer,
+    /// The tags elements may carry, each with its own pass-0 row.
+    tag_count: u32,
+    /// The queries the batch answers, each with one row in each of passes 1 and 2.
+    query_count: u32,
+    /// The tag rows, then one row per query for each of passes 1 and 2.
+    pub(super) histogram: GpuBuffer,
+    /// The slots the passes publish for each query.
+    pub(super) state: GpuBuffer,
+    /// The histogram entry sized for this batch's tags and queries.
+    kernel: &'static KernelEntry,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl SelectBatch {
+    /// A batch of `len` elements, with every tag `UNTAGGED`, a zeroed histogram and an empty state.
+    ///
+    /// `min_counts` holds one entry per tag. `queries` must be grouped by tag.
+    pub fn new(
+        client: &GpuClient,
+        len: u32,
+        min_counts: &[u32],
+        queries: &[SelectQuery],
+    ) -> Result<SelectBatch, GpuError> {
+        let keys = vec![0_u32; len as usize];
+        let tags = vec![UNTAGGED; len as usize];
+
+        Self::from_elements(client, &keys, &tags, min_counts, queries)
+    }
+
+    /// A batch whose keys and tags start as `keys` and `tags`.
+    ///
+    /// Fails when no histogram entry is sized for the batch's tag and query counts.
+    ///
+    /// # Panics
+    ///
+    /// Panics on an empty batch, a batch past the 1D grid limit, or a tag or query count that is
+    /// zero or past its limit.
+    pub fn from_elements(
+        client: &GpuClient,
+        keys: &[u32],
+        tags: &[u32],
+        min_counts: &[u32],
+        queries: &[SelectQuery],
+    ) -> Result<SelectBatch, GpuError> {
+        let len = keys.len() as u32;
+        let tag_count = min_counts.len() as u32;
+        let query_count = queries.len() as u32;
+
+        assert_eq!(tags.len(), keys.len(), "every key needs a tag");
+        assert_batch_shape(len, tag_count, query_count);
+
+        let kernel = histogram_kernel(tag_count, query_count)?;
+
+        let query_words = query_table(queries, tag_count);
+        let tag_words = tag_table(queries, min_counts);
+        let histogram_len = histogram_len(tag_count, query_count);
+        let histogram_words = vec![0_i32; histogram_len as usize];
+        let state_len = state_len(query_count);
+        let state_words = vec![SLOT_EMPTY; state_len as usize];
+
+        let keys = client.upload(keys)?;
+        let tags = client.upload(tags)?;
+        let query_table = client.upload(&query_words)?;
+        let tag_table = client.upload(&tag_words)?;
+        let histogram = client.upload(&histogram_words)?;
+        let state = client.upload(&state_words)?;
+
+        Ok(SelectBatch {
+            keys,
+            tags,
+            len,
+            query_table,
+            tag_table,
+            tag_count,
+            query_count,
+            histogram,
+            state,
+            kernel,
+        })
+    }
+
+    pub fn keys(&self) -> &GpuBuffer {
+        &self.keys
+    }
+
+    pub fn tags(&self) -> &GpuBuffer {
+        &self.tags
+    }
+
+    pub fn histogram(&self) -> &GpuBuffer {
+        &self.histogram
+    }
+
+    pub fn state(&self) -> &GpuBuffer {
+        &self.state
+    }
+
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn query_table(&self) -> &GpuBuffer {
+        &self.query_table
+    }
+
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn tag_table(&self) -> &GpuBuffer {
+        &self.tag_table
+    }
+
+    #[cfg_attr(
+        any(test, feature = "bench-api"),
+        expect(
+            clippy::len_without_is_empty,
+            reason = "a batch always holds at least one element"
+        )
+    )]
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    pub fn tag_count(&self) -> u32 {
+        self.tag_count
+    }
+
+    pub fn query_count(&self) -> u32 {
+        self.query_count
+    }
+
+    /// Queues the three histogram passes, returning how many launches that took.
+    pub fn queue(&self, client: &GpuClient) -> Result<u32, GpuError> {
+        for pass in 0..SELECT_PASSES {
+            self.queue_pass(client, pass)?;
+        }
+
+        Ok(SELECT_PASSES)
+    }
+
+    /// Queues histogram pass `pass` alone, which reads the rows of the pass before it.
+    pub fn queue_pass(&self, client: &GpuClient, pass: u32) -> Result<(), GpuError> {
+        if pass >= SELECT_PASSES {
+            return Err(GpuError::LaunchMismatch {
+                name: self.kernel.name,
+                what: "radix passes",
+                expected: SELECT_PASSES as usize,
+                got: pass as usize + 1,
+            });
+        }
+
+        let read_pass = if pass == 0 { SELECT_PASSES - 1 } else { pass - 1 };
+        let rows_in = self.pass_rows(read_pass);
+        let rows_out = self.pass_rows(pass);
+        let cubes = self.len.div_ceil(SELECT_CUBE_THREADS);
+
+        let spec = [self.len];
+        let push = [pass];
+        let bindings = [
+            self.keys.whole(),
+            self.tags.whole(),
+            self.query_table.whole(),
+            self.tag_table.whole(),
+            rows_in,
+            rows_out,
+            self.state.whole(),
+        ];
+        let launch = Launch {
+            kernel: self.kernel,
+            spec: &spec,
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: [cubes, 1, 1],
+        };
+        client.dispatch(&launch)
+    }
+
+    /// The histogram rows pass `pass` adds to.
+    fn pass_rows(&self, pass: u32) -> BufferRange<'_> {
+        let (first_row, rows) = pass_row_span(self.tag_count, self.query_count, pass);
+        let row_bytes = u64::from(SELECT_BINS) * WORD_BYTES;
+        let offset = u64::from(first_row) * row_bytes;
+        let bytes = u64::from(rows) * row_bytes;
+
+        self.histogram.range(offset, bytes)
+    }
 }

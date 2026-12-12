@@ -1,6 +1,4 @@
 pub mod accelerate;
-#[cfg(feature = "cuda")]
-mod cuda_check;
 pub mod device;
 pub mod enumerate;
 mod placement;
@@ -17,10 +15,8 @@ use av_denoise_core::tune::{
     TuningConfig,
     TuningMode,
     build_engine as build_settled_engine,
-    describe,
 };
-use av_denoise_core::{Engine, EngineSpec};
-use cubecl::prelude::Client;
+use av_denoise_core::{Engine, EngineSpec, GpuClient};
 
 use self::accelerate::Accelerator;
 pub use self::device::Device;
@@ -36,13 +32,12 @@ pub(crate) struct BuiltEngine {
     pub engine: Box<dyn Engine>,
     pub io: Box<dyn PlaneIo>,
     pub accelerator: Accelerator,
-    /// The device the engine was asked for, which names its stored tuning results.
-    pub selected: cubecl::Device,
-    pub client: Client,
+    pub client: GpuClient,
 }
 
-fn profile_of(client: &Client, identity: DeviceIdentity) -> DeviceProfile {
-    let limits = DeviceLimits::from_client(client);
+fn profile_of(client: &GpuClient) -> DeviceProfile {
+    let identity = DeviceIdentity::from_gpu_client(client);
+    let limits = DeviceLimits::from_gpu_client(client);
     DeviceProfile { identity, limits }
 }
 
@@ -50,13 +45,7 @@ fn profile_of(client: &Client, identity: DeviceIdentity) -> DeviceProfile {
 trait OnClient {
     type Output;
 
-    fn run(
-        self,
-        selected: cubecl::Device,
-        client: Client,
-        accelerator: Accelerator,
-        identity: DeviceIdentity,
-    ) -> Result<Self::Output, DenoiserError>;
+    fn run(self, client: GpuClient, accelerator: Accelerator) -> Result<Self::Output, DenoiserError>;
 }
 
 /// Builds an engine for `spec` on the client from the stored tuning results.
@@ -69,47 +58,32 @@ struct BuildEngine {
 impl OnClient for BuildEngine {
     type Output = BuiltEngine;
 
-    fn run(
-        self,
-        selected: cubecl::Device,
-        client: Client,
-        accelerator: Accelerator,
-        _identity: DeviceIdentity,
-    ) -> Result<BuiltEngine, DenoiserError> {
+    fn run(self, client: GpuClient, accelerator: Accelerator) -> Result<BuiltEngine, DenoiserError> {
         let config = TuningConfig {
             mode: self.tuning,
             store: default_store_dir(),
             deterministic: self.deterministic,
-            ..TuningConfig::default()
         };
-        let engine = build_settled_engine(&selected, &client, self.spec, &config)?;
-
+        let engine = build_settled_engine(&client, self.spec, &config)?;
         let io = ClientIo::new(client.clone());
 
         Ok(BuiltEngine {
             engine,
             io: Box::new(io),
             accelerator,
-            selected,
             client,
         })
     }
 }
 
-/// Hands back the device and the client opened on it.
+/// Hands back the opened client.
 struct OpenClient;
 
 impl OnClient for OpenClient {
-    type Output = (cubecl::Device, Client);
+    type Output = GpuClient;
 
-    fn run(
-        self,
-        selected: cubecl::Device,
-        client: Client,
-        _accelerator: Accelerator,
-        _identity: DeviceIdentity,
-    ) -> Result<(cubecl::Device, Client), DenoiserError> {
-        Ok((selected, client))
+    fn run(self, client: GpuClient, _accelerator: Accelerator) -> Result<GpuClient, DenoiserError> {
+        Ok(client)
     }
 }
 
@@ -119,23 +93,13 @@ struct DescribeDevice;
 impl OnClient for DescribeDevice {
     type Output = DeviceProfile;
 
-    fn run(
-        self,
-        _selected: cubecl::Device,
-        client: Client,
-        _accelerator: Accelerator,
-        identity: DeviceIdentity,
-    ) -> Result<DeviceProfile, DenoiserError> {
-        let profile = profile_of(&client, identity);
+    fn run(self, client: GpuClient, _accelerator: Accelerator) -> Result<DeviceProfile, DenoiserError> {
+        let profile = profile_of(&client);
         Ok(profile)
     }
 }
 
-/// Opens a client and identifies its device on the first accelerator in `accelerators` that works,
-/// then runs `task` on it.
-///
-/// The identity always describes `device`, so a client on an own device from `placement` loads the
-/// same stored tuning results as the shared one.
+/// Opens a client on the first accelerator in `accelerators` that works, then runs `task` on it.
 fn run_on_best<T: OnClient>(
     accelerators: &[Accelerator],
     device: &Device,
@@ -147,24 +111,18 @@ fn run_on_best<T: OnClient>(
         return Err(error);
     };
 
-    let requested = device.clone();
-    let selected = resolve(accelerator, requested).map_err(anyhow::Error::from)?;
+    let client = placement
+        .open(accelerator, *device)
+        .map_err(anyhow::Error::from)?;
 
-    let placed = placement.place(&selected);
-    let client = placed.client();
-    let identity = describe(&selected, &client);
-
-    task.run(selected, client, accelerator, identity)
+    task.run(client, accelerator)
 }
 
 /// Why no accelerator in `accelerators` runs on `device`.
-///
-/// When every one of them rejects the device itself, the first rejection names the forms it takes.
 fn unavailable_error(accelerators: &[Accelerator], device: &Device) -> DenoiserError {
     let mut rejection = None;
-    for accelerator in accelerators {
-        let requested = device.clone();
-        match resolve(*accelerator, requested) {
+    for &accelerator in accelerators {
+        match resolve(accelerator, *device) {
             Ok(_) => return DenoiserError::NoAcceleratorAvailable,
             Err(error) => {
                 rejection.get_or_insert(error);
@@ -195,11 +153,11 @@ pub(crate) fn build_engine(
     run_on_best(accelerators, device, placement, task)
 }
 
-/// The device [build_engine] picks for `accelerators` and `device`, with its shared client.
+/// The shared client [build_engine] opens for `accelerators` and `device`.
 pub(crate) fn selected_client(
     accelerators: &[Accelerator],
     device: &Device,
-) -> Result<(cubecl::Device, Client), DenoiserError> {
+) -> Result<GpuClient, DenoiserError> {
     let placement = DevicePlacement::shared();
     run_on_best(accelerators, device, &placement, OpenClient)
 }

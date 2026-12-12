@@ -1,30 +1,27 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::NlmDenoiser;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::nlmeans::mirror::MirroredBuffer;
+#[cfg(test)]
+use crate::gpu::MirroredBuffer;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+#[cfg(any(test, feature = "bench-api"))]
 use crate::nlmeans::params::ChannelMode;
 
-/// Handles and geometry a collaborative stage needs to read the ring.
-///
-/// The handles view the denoiser's own buffers and stay valid until the next push or machinery
-/// step reuses their slots.
+/// Buffers and geometry a collaborative stage needs to read the ring.
 pub(crate) struct RingView {
     /// The whole input ring, indexable by physical frame slot.
-    pub input: Handle,
+    pub input: GpuBuffer,
     /// The f16 search ring, when the denoiser has one.
-    pub search_input: Option<Handle>,
+    pub search_input: Option<GpuBuffer>,
     /// Motion fields, one per neighbour.
-    pub mv_field: Handle,
+    pub mv_field: GpuBuffer,
     /// Per-block confidence, one plane per neighbour.
-    pub confidence: Handle,
+    pub confidence: GpuBuffer,
     /// Physical ring slot of the centre frame.
     pub centre_slot: u32,
     /// Physical ring slot of each neighbour in logical order, skipping the centre.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests inspecting ring layout"))]
     pub neighbour_slots: Vec<u32>,
     /// The neighbour slots as a device table, one u32 per neighbour.
-    pub neighbour_slots_buf: Handle,
+    pub neighbour_slots_buf: GpuBuffer,
     /// `i32` element stride between neighbours in `mv_field`.
     pub mv_stride: u32,
     /// `f32` element stride between neighbours in `confidence`.
@@ -33,13 +30,6 @@ pub(crate) struct RingView {
 
 impl NlmDenoiser {
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
-    ///
-    /// The view is centred on logical ring position `center_t` and reads the unshifted input ring
-    /// with the motion pass's fields. Returns `Ok(None)` while the window is still filling.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error unless motion compensation is active.
     pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
@@ -56,12 +46,9 @@ impl NlmDenoiser {
             "submit_machinery requires motion compensation to be active"
         );
 
-        // The table upload comes before the first motion dispatch, because an upload ends a device
-        // span's timed pass.
         let neighbour_slots = self.window_neighbour_slots(center_t);
-        self.update_neighbour_slots(&neighbour_slots);
+        self.update_neighbour_slots(&neighbour_slots)?;
 
-        // The look-ahead has read every frame the window reaches, so the fold runs first.
         if self.noise.is_measured() {
             self.update_noise_estimate(center_t)?;
         }
@@ -75,7 +62,7 @@ impl NlmDenoiser {
             confidence: fields.confidence,
             centre_slot: self.phys_frame(center_t as i32),
             neighbour_slots,
-            neighbour_slots_buf: self.neighbour_slots_handle(),
+            neighbour_slots_buf: self.neighbour_slots_buffer(),
             mv_stride: grid.mv_stride(),
             conf_stride: grid.conf_stride(),
         };
@@ -84,47 +71,44 @@ impl NlmDenoiser {
     }
 
     /// Points the neighbour-slot table at `slots`, uploading only when they changed.
-    pub(in crate::nlmeans) fn update_neighbour_slots(&mut self, slots: &[u32]) {
+    pub(in crate::nlmeans) fn update_neighbour_slots(&mut self, slots: &[u32]) -> Result<(), GpuError> {
         let Some(table) = self.neighbour_slots.as_mut() else {
-            return;
+            return Ok(());
         };
 
-        let bytes = u32::as_bytes(slots);
-        table.update(&self.client, bytes);
+        let bytes = bytemuck::cast_slice(slots);
+        table.update(&self.client, bytes)
     }
 
-    /// The neighbour-slot table's handle.
-    ///
-    /// # Panics
-    ///
-    /// Panics unless the temporal radius is above 0.
-    pub(crate) fn neighbour_slots_handle(&self) -> Handle {
+    /// The neighbour-slot table's buffer.
+    pub(crate) fn neighbour_slots_buffer(&self) -> GpuBuffer {
         let table = self
             .neighbour_slots
             .as_ref()
             .expect("a temporal window has a neighbour-slot table");
 
-        table.handle().clone()
+        table.buffer().clone()
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn neighbour_slots_for_test(&self) -> Option<&MirroredBuffer> {
         self.neighbour_slots.as_ref()
     }
 
-    pub(crate) fn compute_client(&self) -> &Client {
+    pub(crate) fn client(&self) -> &GpuClient {
         &self.client
     }
 
-    pub(crate) fn input_ring(&self) -> &Handle {
+    pub(crate) fn input_ring(&self) -> &GpuBuffer {
         &self.input_buf
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn search_ring(&self) -> Option<&Handle> {
+    #[cfg(test)]
+    pub(crate) fn search_ring(&self) -> Option<&GpuBuffer> {
         self.search_buf.as_ref()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn frame_shape(&self) -> (u32, u32, ChannelMode) {
         (self.width, self.height, self.params.channels)
     }

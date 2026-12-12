@@ -189,6 +189,88 @@ fn add_lag_sums(frame: &MirrorFrame, cell_left: u32, cell_top: u32, mean: f32, r
     record[LAG_COUNT] += (CELL * CELL) as f64;
 }
 
+/// A cell's source grain where the cell counts.
+struct CountedCell {
+    /// The cell's brightness bin.
+    bin: usize,
+    /// The source grain's std and mean.
+    stats: BlockStats,
+}
+
+/// A cell's one-frame grain where the cell counts.
+struct CountedFrame {
+    /// The cell's brightness bin.
+    bin: usize,
+    /// The one-frame grain's std.
+    std: f32,
+}
+
+/// What one cell adds to a frame's histograms.
+struct CellCounts {
+    /// The source grain, `None` for a rejected cell.
+    source: Option<CountedCell>,
+    /// The one-frame grain, `None` for a rejected cell.
+    frame: Option<CountedFrame>,
+}
+
+/// Runs the measure kernel's gates and stds on one cell.
+fn cell_counts(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> CellCounts {
+    let cells_x = frame.width / CELL;
+    let cells_y = frame.height / CELL;
+    let cell_left = cell_x * CELL;
+    let cell_top = cell_y * CELL;
+    let block = block_of(frame, cell_x, cell_y);
+    let pixels = (CELL * CELL) as usize;
+    let origin_index = sample_index(frame, cell_left, cell_top);
+    let origin = frame.source_t[origin_index];
+    let mut grain = Vec::with_capacity(pixels);
+    let mut clean = Vec::with_capacity(pixels);
+    let mut noisy = Vec::with_capacity(2 * pixels);
+    let mut centred = Vec::with_capacity(pixels);
+
+    for y in cell_top..cell_top + CELL {
+        for x in cell_left..cell_left + CELL {
+            let index = sample_index(frame, x, y);
+            let pixel_grain = source_grain(frame, x, y);
+            grain.push(pixel_grain);
+            clean.push(frame.out_t[index]);
+            noisy.push(frame.source_t[index]);
+            centred.push(frame.source_t[index] - origin);
+
+            let next_index = warped_index(frame, x, y, frame.source_mv[block]);
+            noisy.push(frame.source_next[next_index]);
+        }
+    }
+
+    let interior = cell_x >= 1 && cell_x + 2 <= cells_x && cell_y + 2 <= cells_y;
+    let grain_stats = stats_of(&grain);
+    let clean_stats = stats_of(&clean);
+    let (clean_low, clean_high) = range_of(&clean);
+    let (noisy_low, noisy_high) = range_of(&noisy);
+    let shared_ok = frame.has_source
+        && clean_high - clean_low < FLAT_RANGE
+        && in_luma_band(frame, clean_stats.mean)
+        && noisy_low >= CLIP_LOW
+        && noisy_high <= CLIP_HIGH;
+    let source_ok =
+        shared_ok && interior && frame.source_conf[block] >= CONF_MIN && grain_stats.std > STD_MIN;
+    let source_bin = luma_bin(clean_stats.mean);
+    let source = source_ok.then_some(CountedCell {
+        bin: source_bin,
+        stats: grain_stats,
+    });
+
+    let frame_std = high_pass_of(&centred);
+    let bin = frame_bin(frame, cell_x, cell_y, clean_stats.mean);
+    let counted_bin = bin.filter(|_| shared_ok);
+    let frame_counts = counted_bin.map(|bin| CountedFrame { bin, std: frame_std });
+
+    CellCounts {
+        source,
+        frame: frame_counts,
+    }
+}
+
 /// Runs the measure kernel's maths on the host.
 pub(super) fn mirror_measure(frame: &MirrorFrame, edges: &[f32]) -> MirrorRecord {
     let cells_x = frame.width / CELL;
@@ -198,57 +280,22 @@ pub(super) fn mirror_measure(frame: &MirrorFrame, edges: &[f32]) -> MirrorRecord
 
     for cell_y in 0..cells_y {
         for cell_x in 0..cells_x {
-            let cell_left = cell_x * CELL;
-            let cell_top = cell_y * CELL;
-            let block = block_of(frame, cell_x, cell_y);
-            let pixels = (CELL * CELL) as usize;
-            let origin_index = sample_index(frame, cell_left, cell_top);
-            let origin = frame.source_t[origin_index];
-            let mut grain = Vec::with_capacity(pixels);
-            let mut clean = Vec::with_capacity(pixels);
-            let mut noisy = Vec::with_capacity(2 * pixels);
-            let mut centred = Vec::with_capacity(pixels);
+            let counts = cell_counts(frame, cell_x, cell_y);
 
-            for y in cell_top..cell_top + CELL {
-                for x in cell_left..cell_left + CELL {
-                    let index = sample_index(frame, x, y);
-                    let pixel_grain = source_grain(frame, x, y);
-                    grain.push(pixel_grain);
-                    clean.push(frame.out_t[index]);
-                    noisy.push(frame.source_t[index]);
-                    centred.push(frame.source_t[index] - origin);
-
-                    let next_index = warped_index(frame, x, y, frame.source_mv[block]);
-                    noisy.push(frame.source_next[next_index]);
-                }
-            }
-
-            let interior = cell_x >= 1 && cell_x + 2 <= cells_x && cell_y + 2 <= cells_y;
-            let grain_stats = stats_of(&grain);
-            let clean_stats = stats_of(&clean);
-            let (clean_low, clean_high) = range_of(&clean);
-            let (noisy_low, noisy_high) = range_of(&noisy);
-            let shared_ok = frame.has_source
-                && clean_high - clean_low < FLAT_RANGE
-                && in_luma_band(frame, clean_stats.mean)
-                && noisy_low >= CLIP_LOW
-                && noisy_high <= CLIP_HIGH;
-            let source_ok =
-                shared_ok && interior && frame.source_conf[block] >= CONF_MIN && grain_stats.std > STD_MIN;
-            if source_ok {
-                let bin = luma_bin(clean_stats.mean);
-                let slot = hist_slot(bin, grain_stats.std, edges);
+            if let Some(source) = counts.source {
+                let grain_stats = source.stats;
+                let slot = hist_slot(source.bin, grain_stats.std, edges);
                 hist[slot] += 1;
 
                 let group = bucket_of(grain_stats.std, edges) / BUCKETS_PER_GROUP;
                 let record = &mut autocov[group * AUTOCOV_LEN..(group + 1) * AUTOCOV_LEN];
+                let cell_left = cell_x * CELL;
+                let cell_top = cell_y * CELL;
                 add_lag_sums(frame, cell_left, cell_top, grain_stats.mean, record);
             }
 
-            let frame_std = high_pass_of(&centred);
-            let bin = frame_bin(frame, cell_x, cell_y, clean_stats.mean);
-            if shared_ok && let Some(bin) = bin {
-                let slot = hist_slot(bin, frame_std, edges);
+            if let Some(one_frame) = counts.frame {
+                let slot = hist_slot(one_frame.bin, one_frame.std, edges);
                 hist[HIST_LEN + slot] += 1;
             }
         }

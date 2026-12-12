@@ -20,7 +20,7 @@ fn separable_uniform_passthrough() {
     let height = 32;
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     assert!(denoiser.use_separable, "should use separable for patch_radius=9");
     denoiser.push_frame(&frame);
 
@@ -52,7 +52,7 @@ fn separable_chroma_passthrough() {
     let height = 32;
     let frame = make_uniform_frame(width, height, 2, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     assert!(denoiser.use_separable);
     denoiser.push_frame(&frame);
 
@@ -73,7 +73,7 @@ fn separable_symmetry_preserved() {
     let params = NlmParams {
         temporal_radius: 0,
         search_radius: 2,
-        patch_radius: 4,
+        patch_radius: 9,
         strength: 1.2,
         self_weight: 1.0,
         channels: ChannelMode::Luma,
@@ -93,7 +93,8 @@ fn separable_symmetry_preserved() {
         }
     }
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
+    assert!(denoiser.use_separable);
     denoiser.push_frame(&frame);
 
     let result = denoiser.denoise().unwrap().unwrap();

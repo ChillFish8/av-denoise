@@ -1,25 +1,39 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::sync::atomic::Ordering;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use anyhow::ensure;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 
-use super::NOISE_BLOCK_1D;
-use super::kernels::noise_record;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::WORD_BYTES;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::reading::READING_WORDS;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::spatial::RESULTS_PER_SLOT;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::state::NoiseState;
-use crate::engine::MAX_GRID_1D;
-use crate::tune::gpu::{bind, zeroed_words};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::NOISE_RECORD;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 
 /// The frames a noise window reaches on each side of its centre.
 pub(crate) const NOISE_WINDOW_RADIUS: u32 = 8;
 /// The most frames one noise window holds.
 pub(crate) const NOISE_WINDOW_LEN: u32 = 2 * NOISE_WINDOW_RADIUS + 1;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    READING_WORDS <= NOISE_RECORD.workgroup[0],
+    "noise_record needs a thread per reading word"
+);
+
 /// The history slots a stream with `temporal_radius` keeps.
+///
+/// Covers the full window around a centre even after `release_held_frame` records every remaining
+/// look-ahead frame (`lookahead_frames + temporal_radius + NOISE_WINDOW_RADIUS` slots).
 pub(crate) fn history_capacity(temporal_radius: u32) -> u32 {
-    NOISE_WINDOW_LEN + temporal_radius
+    NOISE_WINDOW_LEN + 2 * temporal_radius
 }
 
 /// The stream frames one window fold reads, inclusive at both ends.
@@ -68,27 +82,26 @@ impl WindowBounds {
 ///
 /// Stream frame `frame` lives in slot `frame % capacity`. Each slot holds the frame's reading
 /// record and its Immerkær abs sums.
-pub(crate) struct ReadingHistory {
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct ReadingHistory {
+    /// The slots in each buffer.
     capacity: u32,
     /// [READING_WORDS](crate::noise::reading::READING_WORDS) values per slot.
-    records: Handle,
+    records: GpuBuffer,
     /// [RESULTS_PER_SLOT](crate::noise::spatial::RESULTS_PER_SLOT) values per slot.
-    results: Handle,
+    results: GpuBuffer,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl ReadingHistory {
     /// A zeroed history for a stream with `temporal_radius`.
-    pub(crate) fn new(client: &Client, temporal_radius: u32) -> Self {
+    pub fn new(client: &GpuClient, temporal_radius: u32) -> Result<ReadingHistory, GpuError> {
         let capacity = history_capacity(temporal_radius);
         let slots = capacity as usize;
-        let records = zeroed_words(client, slots * READING_WORDS as usize);
-        let results = zeroed_words(client, slots * RESULTS_PER_SLOT);
+        let records_words = vec![0.0_f32; slots * READING_WORDS as usize];
+        let results_words = vec![0.0_f32; slots * RESULTS_PER_SLOT];
 
-        Self {
-            capacity,
-            records,
-            results,
-        }
+        Self::upload(client, capacity, &records_words, &results_words)
     }
 
     /// A history whose slots hold `records` and `results`, laid out slot after slot.
@@ -96,90 +109,130 @@ impl ReadingHistory {
     /// # Panics
     ///
     /// Panics when a buffer does not hold exactly one entry per slot.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn from_words(
-        client: &Client,
+        client: &GpuClient,
         temporal_radius: u32,
         records: &[f32],
         results: &[f32],
-    ) -> Self {
+    ) -> Result<ReadingHistory, GpuError> {
         let capacity = history_capacity(temporal_radius);
         let slots = capacity as usize;
-        let records_len = records.len();
-        let results_len = results.len();
-        assert_eq!(records_len, slots * READING_WORDS as usize, "one record per slot");
-        assert_eq!(results_len, slots * RESULTS_PER_SLOT, "one results row per slot");
+        assert_eq!(
+            records.len(),
+            slots * READING_WORDS as usize,
+            "one record per slot"
+        );
+        assert_eq!(
+            results.len(),
+            slots * RESULTS_PER_SLOT,
+            "one results row per slot"
+        );
 
-        let records_bytes = f32::as_bytes(records);
-        let results_bytes = f32::as_bytes(results);
-        let records = client.create_from_slice(records_bytes);
-        let results = client.create_from_slice(results_bytes);
+        Self::upload(client, capacity, records, results)
+    }
 
-        Self {
+    fn upload(
+        client: &GpuClient,
+        capacity: u32,
+        records: &[f32],
+        results: &[f32],
+    ) -> Result<ReadingHistory, GpuError> {
+        let records = client.upload(records)?;
+        let results = client.upload(results)?;
+
+        Ok(ReadingHistory {
             capacity,
             records,
             results,
-        }
+        })
     }
 
-    pub(crate) fn capacity(&self) -> u32 {
+    pub fn capacity(&self) -> u32 {
         self.capacity
     }
 
-    pub(crate) fn records(&self) -> &Handle {
+    pub fn records(&self) -> &GpuBuffer {
         &self.records
     }
 
-    pub(crate) fn results(&self) -> &Handle {
+    pub fn results(&self) -> &GpuBuffer {
         &self.results
+    }
+
+    /// The history slot stream frame `frame` lives in.
+    pub fn slot_of(&self, frame: u32) -> u32 {
+        frame % self.capacity
     }
 }
 
+/// Queues the copy of ring slot `slot`'s reading and Immerkær abs sums into the history slot of
+/// stream frame `frame`, in one launch.
+///
+/// `readings` holds [READING_WORDS](crate::noise::reading::READING_WORDS) values per ring slot and
+/// `results` holds [RESULTS_PER_SLOT](crate::noise::spatial::RESULTS_PER_SLOT) per ring slot. Both
+/// must reach slot `slot`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub fn record_reading(
+    client: &GpuClient,
+    readings: &GpuBuffer,
+    results: &GpuBuffer,
+    history: &ReadingHistory,
+    slot: u32,
+    frame: u32,
+) -> Result<(), GpuError> {
+    let history_slot = history.slot_of(frame);
+    let slots = u64::from(slot + 1);
+    let readings_bytes = slots * u64::from(READING_WORDS) * WORD_BYTES;
+    let results_bytes = slots * RESULTS_PER_SLOT as u64 * WORD_BYTES;
+
+    let push = [slot, history_slot];
+    let bindings = [
+        readings.range(0, readings_bytes),
+        results.range(0, results_bytes),
+        history.records.whole(),
+        history.results.whole(),
+    ];
+    let launch = Launch {
+        kernel: &NOISE_RECORD,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch)
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl NoiseState {
-    /// Queues the copy of ring slot `slot`'s reading and Immerkær abs sums into the history slot of
-    /// stream frame `frame`, in one launch.
+    /// Queues the copy of ring slot `slot`'s reading and Immerkær abs sums into the history slot
+    /// of stream frame `frame`, in one launch.
     ///
     /// The stream then counts every frame up to `frame` as recorded. A state that holds fixed
     /// values queues nothing.
-    pub(crate) fn record_reading(&self, slot: u32, frame: u32) {
+    pub(crate) fn record_reading(&self, slot: u32, frame: u32) -> Result<(), GpuError> {
         let Some(measurement) = self.measurement.as_ref() else {
-            return;
+            return Ok(());
         };
 
-        let history = &measurement.history;
-        let frames = self.shape.frames;
-        let capacity = history.capacity;
-        let history_slot = frame % capacity;
-        let cubes = READING_WORDS.div_ceil(NOISE_BLOCK_1D);
-        let grid = cubes.clamp(1, MAX_GRID_1D);
-
-        let readings_len = (frames * READING_WORDS) as usize;
-        let results_len = frames as usize * RESULTS_PER_SLOT;
-        let records_len = (capacity * READING_WORDS) as usize;
-        let history_results_len = capacity as usize * RESULTS_PER_SLOT;
-
-        unsafe {
-            noise_record::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(NOISE_BLOCK_1D),
-                bind(&measurement.readings, readings_len),
-                bind(&measurement.results, results_len),
-                bind(&history.records, records_len),
-                bind(&history.results, history_results_len),
-                slot,
-                history_slot,
-            );
-        }
+        record_reading(
+            &self.client,
+            &measurement.readings,
+            &measurement.results,
+            &measurement.history,
+            slot,
+            frame,
+        )?;
 
         let count = frame + 1;
         measurement.recorded.fetch_max(count, Ordering::Relaxed);
+
+        Ok(())
     }
 
     /// The readings of the latest stream frames, `None` for a state that holds fixed values.
     pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
-        let measurement = self.measurement.as_ref();
-        measurement.map(|measurement| &measurement.history)
+        self.measurement.as_ref().map(|measurement| &measurement.history)
     }
 
     /// The stream frames recorded since the last reset, 0 for a state that holds fixed values.

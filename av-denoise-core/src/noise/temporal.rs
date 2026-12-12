@@ -1,16 +1,16 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::NOISE_BLOCK_1D;
 #[cfg(test)]
 use super::NOISE_CHANNELS;
-use super::kernels::{nlm_temporal_noise_stats, nlm_temporal_stats_zero, nlm_temporal_stats_zero_on_cut};
 #[cfg(test)]
 use super::select::RankRule;
 #[cfg(test)]
 use super::stats::{lower_quartile, median, sort_ascending};
-use crate::engine::MAX_GRID_1D;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::{FrameGeometry, WORD_BYTES};
 use crate::engine::align::StorageAlign;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::{NLM_TEMPORAL_NOISE_STATS_C1, NLM_TEMPORAL_NOISE_STATS_C2};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// The side of one temporal-stats block in pixels, with one GPU block per square.
 pub(crate) const TEMPORAL_NOISE_BLOCK: u32 = 16;
@@ -19,6 +19,7 @@ pub(crate) const TEMPORAL_NOISE_BLOCK: u32 = 16;
 /// It is the mean squared difference between adjacent 4x4-cell means of the new frame, over the
 /// cells fully inside the frame. Averaging each cell first keeps the noise from reading as texture.
 /// Every other channel's texture sits at [texture_lane].
+#[cfg(test)]
 pub(crate) const BLOCK_TEXTURE_LANE: u32 = 1;
 /// The offset of the block's moved flag past `2 * channels`.
 ///
@@ -29,15 +30,18 @@ pub(crate) const BLOCK_MOVED_LANE: u32 = 2;
 ///
 /// The search picks the best of many candidates, so a vector fitted to the noise on still content
 /// routinely reaches a gain near 0.8. Real motion falls far below this.
+#[cfg(test)]
 pub(crate) const COMPENSATION_GAIN_MAX: f32 = 0.5;
 /// The largest mean block residual, in normalised units, that still counts as static.
 ///
 /// A block above this is moving content rather than noise.
+#[cfg(test)]
 pub(crate) const STATIC_GATE: f32 = 1.5 / 255.0;
 /// The smallest block sigma that counts as measurable noise.
 ///
 /// Below it a block carries too little signal for its correlation reading to mean anything. It
 /// gates the correlation median, the outlier ceiling's reference set and the sigma population.
+#[cfg(test)]
 pub(crate) const RHO_SIGMA_GATE: f32 = 0.3 / 255.0;
 /// The smallest fraction of static blocks a sample needs to be trusted.
 ///
@@ -77,6 +81,7 @@ pub(crate) fn min_static_blocks(total_blocks: u32) -> u32 {
 /// it. The quartile only counts blocks above [RHO_SIGMA_GATE], because letterbox bars and other
 /// perfectly static regions read a sigma of exactly 0 and would drag it to 0, rejecting every
 /// block with real noise.
+#[cfg(test)]
 pub(crate) const SIGMA_OUTLIER_FACTOR: f32 = 5.0;
 
 /// The offset past `2 * channels` where every other channel's texture starts.
@@ -94,6 +99,7 @@ pub(crate) const fn temporal_stats_record_len(channels: u32) -> u32 {
 ///
 /// Channel 0's sits at [BLOCK_TEXTURE_LANE] past `2 * channels`. Every other channel's follows the
 /// moved lane, so a single-channel record keeps the same layout.
+#[cfg(test)]
 pub(crate) const fn texture_lane(channels: u32, channel: u32) -> u32 {
     if channel == 0 {
         return 2 * channels + BLOCK_TEXTURE_LANE;
@@ -120,7 +126,12 @@ pub(crate) fn temporal_stats_slot_len(width: u32, height: u32, channels: u32) ->
 /// wgpu rejects a bind-group offset that is not a multiple of its
 /// `min_storage_buffer_offset_alignment`, and a small frame or a single-channel mode can leave
 /// [temporal_stats_slot_len] short of one.
-fn temporal_stats_slot_stride_bytes(width: u32, height: u32, channels: u32, align: StorageAlign) -> u64 {
+pub(crate) fn temporal_stats_slot_stride_bytes(
+    width: u32,
+    height: u32,
+    channels: u32,
+    align: StorageAlign,
+) -> u64 {
     let slot_bytes = temporal_stats_slot_len(width, height, channels) as u64 * size_of::<f32>() as u64;
     align.pad_bytes(slot_bytes)
 }
@@ -133,187 +144,6 @@ pub(crate) fn temporal_stats_buf_bytes(
     align: StorageAlign,
 ) -> usize {
     (temporal_stats_slot_stride_bytes(width, height, channels, align) * frame_count as u64) as usize
-}
-
-/// The motion field a compensated temporal residual statistics dispatch reads.
-///
-/// Each noise block takes the vector of the motion block covering its origin. `mv_offset` is the
-/// `i32` index where the neighbour's slice of `mv_field` starts, and `mv_len` is the length of the
-/// whole field in `i32`s.
-pub(crate) struct StatsMotion<'a> {
-    pub mv_field: &'a Handle,
-    pub mv_len: usize,
-    pub mv_offset: u32,
-    pub step: u32,
-    pub blocks_x: u32,
-    pub blocks_y: u32,
-}
-
-/// A motion field of one zero vector, which reads a pair of frames as held still.
-pub(crate) struct StillField {
-    field: Handle,
-}
-
-impl StillField {
-    const VECTOR: [i32; 2] = [0, 0];
-
-    pub(crate) fn new(client: &Client) -> Self {
-        let vector_bytes = i32::as_bytes(&Self::VECTOR);
-        let field = client.create_from_slice(vector_bytes);
-
-        Self { field }
-    }
-
-    pub(crate) fn motion(&self) -> StatsMotion<'_> {
-        StatsMotion {
-            mv_field: &self.field,
-            mv_len: Self::VECTOR.len(),
-            mv_offset: 0,
-            step: 1,
-            blocks_x: 1,
-            blocks_y: 1,
-        }
-    }
-}
-
-/// The inputs one temporal residual statistics dispatch needs, measuring `slot_new` against
-/// `slot_prev`.
-///
-/// Each block of `slot_new` is differenced against `slot_prev` shifted by the block's motion
-/// vector.
-pub(crate) struct TemporalStatsCtx<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u32,
-    pub frame_count: u32,
-    pub slot_new: u32,
-    pub slot_prev: u32,
-    pub input_buf: &'a Handle,
-    pub stats_buf: &'a Handle,
-    pub align: StorageAlign,
-    pub motion: StatsMotion<'a>,
-}
-
-/// Runs the temporal residual statistics kernel, writing one record per block into the new slot.
-///
-/// Where nothing moved the residual is noise, so correlated grain shows in full, but motion and
-/// scene changes make the reading unreliable. Following `ctx.motion` cancels whole-pixel motion,
-/// and a block whose shifted match leaves the frame writes an all-zero record. The kernel
-/// addresses only its own slot's slice, so it needs nothing about the ring's other slots or the
-/// padding between them.
-pub(crate) fn run_temporal_noise_stats(
-    client: &Client,
-    ctx: &TemporalStatsCtx<'_>,
-) -> Result<(), anyhow::Error> {
-    let total_input = (ctx.frame_count * ctx.height * ctx.width * ctx.channels) as usize;
-    let (blocks_x, blocks_y) = temporal_stats_blocks(ctx.width, ctx.height);
-    let slot_len = temporal_stats_slot_len(ctx.width, ctx.height, ctx.channels);
-    let stride = temporal_stats_slot_stride_bytes(ctx.width, ctx.height, ctx.channels, ctx.align);
-    let stats_slot = ctx.stats_buf.clone().offset_start((ctx.slot_new as u64) * stride);
-
-    let motion = &ctx.motion;
-
-    unsafe {
-        nlm_temporal_noise_stats::launch_unchecked(
-            client,
-            CubeCount::new_2d(blocks_x, blocks_y),
-            CubeDim::new_2d(TEMPORAL_NOISE_BLOCK, TEMPORAL_NOISE_BLOCK),
-            ctx.channels as usize,
-            BufferArg::from_raw_parts(ctx.input_buf.clone(), total_input),
-            BufferArg::from_raw_parts(stats_slot, slot_len),
-            BufferArg::from_raw_parts(motion.mv_field.clone(), motion.mv_len),
-            ctx.slot_new,
-            ctx.slot_prev,
-            motion.mv_offset,
-            ctx.width,
-            ctx.height,
-            ctx.channels,
-            TEMPORAL_NOISE_BLOCK,
-            motion.step,
-            motion.blocks_x,
-            motion.blocks_y,
-        );
-    }
-
-    Ok(())
-}
-
-/// Fills one ring slot's temporal-stats region with zeroes.
-///
-/// It runs on a slot copied from the one before it. The zeroes read as no static blocks with
-/// measurable noise rather than as a reading of zero noise.
-pub(crate) fn zero_temporal_stats_slot(
-    client: &Client,
-    stats_buf: &Handle,
-    width: u32,
-    height: u32,
-    channels: u32,
-    slot: u32,
-    align: StorageAlign,
-) {
-    let slot_len = temporal_stats_slot_len(width, height, channels) as u32;
-    let stride = temporal_stats_slot_stride_bytes(width, height, channels, align);
-    let slot_region = stats_buf.clone().offset_start((slot as u64) * stride);
-
-    let grid = slot_len.div_ceil(NOISE_BLOCK_1D).min(MAX_GRID_1D);
-    let total_threads = grid * NOISE_BLOCK_1D;
-
-    unsafe {
-        nlm_temporal_stats_zero::launch_unchecked(
-            client,
-            CubeCount::new_1d(grid),
-            CubeDim::new_1d(NOISE_BLOCK_1D),
-            BufferArg::from_raw_parts(slot_region, slot_len as usize),
-            slot_len,
-            total_threads,
-        );
-    }
-}
-
-/// Zeroes the `records_len` words of one slot's `records` when word `cut_word` of `pair_stats`
-/// flags the frame pair they measured as straddling a scene cut.
-pub(crate) fn zero_temporal_stats_on_cut(
-    client: &Client,
-    records: Handle,
-    records_len: u32,
-    pair_stats: &Handle,
-    cut_word: u32,
-) {
-    let flag_len = cut_word as usize + 1;
-    let grid = records_len.div_ceil(NOISE_BLOCK_1D).min(MAX_GRID_1D);
-    let total_threads = grid * NOISE_BLOCK_1D;
-
-    unsafe {
-        nlm_temporal_stats_zero_on_cut::launch_unchecked(
-            client,
-            CubeCount::new_1d(grid),
-            CubeDim::new_1d(NOISE_BLOCK_1D),
-            BufferArg::from_raw_parts(records, records_len as usize),
-            BufferArg::from_raw_parts(pair_stats.clone(), flag_len),
-            cut_word,
-            records_len,
-            total_threads,
-        );
-    }
-}
-
-/// One ring slot's temporal-stats region.
-pub(crate) fn temporal_stats_slot_view(
-    stats_buf: &Handle,
-    width: u32,
-    height: u32,
-    channels: u32,
-    frame_count: u32,
-    slot: u32,
-    align: StorageAlign,
-) -> Handle {
-    let slot_len_bytes = temporal_stats_slot_len(width, height, channels) as u64 * size_of::<f32>() as u64;
-    let stride = temporal_stats_slot_stride_bytes(width, height, channels, align);
-    let total_bytes = frame_count as u64 * stride;
-    let start = slot as u64 * stride;
-    let end_trim = total_bytes - start - slot_len_bytes;
-
-    stats_buf.clone().offset_start(start).offset_end(end_trim)
 }
 
 /// One centre slot's aggregated temporal-residual noise measurement.
@@ -646,4 +476,152 @@ pub(crate) fn aggregate_temporal_noise_stats(
     };
 
     Some(sample)
+}
+
+/// The threads of one stats workgroup, one per pixel of a block.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const STATS_THREADS: u32 = TEMPORAL_NOISE_BLOCK * TEMPORAL_NOISE_BLOCK;
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    NLM_TEMPORAL_NOISE_STATS_C1.workgroup[0] == TEMPORAL_NOISE_BLOCK
+        && NLM_TEMPORAL_NOISE_STATS_C1.workgroup[1] == TEMPORAL_NOISE_BLOCK,
+    "nlm_temporal_noise_stats_c1 runs one thread per pixel of a block"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    NLM_TEMPORAL_NOISE_STATS_C2.workgroup[0] == TEMPORAL_NOISE_BLOCK
+        && NLM_TEMPORAL_NOISE_STATS_C2.workgroup[1] == TEMPORAL_NOISE_BLOCK,
+    "nlm_temporal_noise_stats_c2 runs one thread per pixel of a block"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    STATS_THREADS == 256,
+    "the gain check's eight halving rounds need 256 threads"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    STATS_THREADS > temporal_stats_record_len(2),
+    "nlm_temporal_noise_stats needs a thread per record lane"
+);
+
+/// The motion grid a compensated stats dispatch reads its vectors from.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Debug, Clone, Copy)]
+pub struct MotionFieldShape {
+    /// The `i32` word of the field where the grid starts.
+    pub offset: u32,
+    /// The side of one motion block in pixels, at least 1.
+    pub step: u32,
+    /// The motion blocks across the frame, at least 1.
+    pub blocks_x: u32,
+    /// The motion blocks down the frame, at least 1.
+    pub blocks_y: u32,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl MotionFieldShape {
+    /// A field of one zero vector, which reads a pair of frames as held still.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub const STILL: MotionFieldShape = MotionFieldShape {
+        offset: 0,
+        step: 1,
+        blocks_x: 1,
+        blocks_y: 1,
+    };
+
+    /// The `i32` words a field needs to reach this shape's last vector.
+    fn field_words(&self) -> u64 {
+        let vectors = u64::from(self.blocks_x) * u64::from(self.blocks_y);
+        u64::from(self.offset) + vectors * 2
+    }
+}
+
+/// The ring slots one stats dispatch measures.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Debug, Clone, Copy)]
+pub struct StatsSlots {
+    /// The slot whose records are written.
+    pub new: u32,
+    /// The slot it is differenced against.
+    pub prev: u32,
+}
+
+/// Queues the temporal residual statistics of ring slot `slots.new` against `slots.prev`.
+///
+/// `input` is an interleaved ring of `channels` samples per pixel. Each block of the new slot is
+/// differenced against the previous slot shifted by its vector from `mv_field`, and a block whose
+/// shifted match leaves the frame writes an all-zero record. `stats` is the new slot's own region
+/// of the stats ring and must hold one record per block. An empty frame queues nothing.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument mirrors one input of the kernel launch"
+)]
+pub fn run_temporal_noise_stats(
+    client: &GpuClient,
+    input: &GpuBuffer,
+    mv_field: &GpuBuffer,
+    stats: BufferRange<'_>,
+    geometry: FrameGeometry,
+    channels: u32,
+    field: MotionFieldShape,
+    slots: StatsSlots,
+) -> Result<(), GpuError> {
+    let kernel = if channels == 1 {
+        &NLM_TEMPORAL_NOISE_STATS_C1
+    } else {
+        &NLM_TEMPORAL_NOISE_STATS_C2
+    };
+
+    check_channels(kernel, channels)?;
+
+    let smallest = field.step.min(field.blocks_x).min(field.blocks_y);
+    if smallest == 0 {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "or more for the motion step and block counts",
+            expected: 1,
+            got: 0,
+        });
+    }
+
+    let slot_len = temporal_stats_slot_len(geometry.width, geometry.height, channels);
+    let slot_bytes = slot_len as u64 * WORD_BYTES;
+    if stats.bytes < slot_bytes {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "stats bytes",
+            expected: slot_bytes as usize,
+            got: stats.bytes as usize,
+        });
+    }
+
+    let (blocks_x, blocks_y) = temporal_stats_blocks(geometry.width, geometry.height);
+    if blocks_x * blocks_y == 0 {
+        return Ok(());
+    }
+
+    let frames = u64::from(slots.new.max(slots.prev)) + 1;
+    let frame_words = u64::from(geometry.width) * u64::from(geometry.height) * u64::from(channels);
+    let input_bytes = frames * frame_words * WORD_BYTES;
+    let field_bytes = field.field_words() * WORD_BYTES;
+
+    let spec = [
+        geometry.width,
+        geometry.height,
+        field.step,
+        field.blocks_x,
+        field.blocks_y,
+    ];
+    let push = [slots.new, slots.prev, field.offset];
+    let bindings = [input.range(0, input_bytes), stats, mv_field.range(0, field_bytes)];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [blocks_x, blocks_y, 1],
+    };
+    client.dispatch(&launch)
 }

@@ -88,7 +88,6 @@ fn run(
         frame_budget_bytes: 1 << 30,
         visible: false,
         avds,
-        tune_budget: None,
         timing_report: false,
         shared_device: false,
     };
@@ -215,6 +214,8 @@ fn a_run_with_export_avds_writes_one_row_per_frame() {
     assert!(scene_starts >= 2, "expected several scenes, got {scene_starts}");
     assert!(rows.iter().all(|row| row.table.is_some()));
     assert!(rows.iter().all(|row| row.persistence.is_some()));
+    assert!(rows.iter().all(|row| row.frame_sigma.is_some()));
+    assert!(rows.iter().all(|row| row.noise_map.is_some()));
     assert!(rows.iter().all(|row| row.chroma_persistence.is_some()));
     assert!(rows.iter().all(|row| row.chroma_table.is_some()));
     assert!(!temporary.exists());
@@ -233,6 +234,8 @@ fn a_luma_only_run_leaves_the_chroma_columns_null() {
     assert_eq!(rows.len(), 30);
     assert_eq!(meta.planes_measured, PlanesMeasured::Luma);
     assert!(rows.iter().all(|row| row.table.is_some()));
+    assert!(rows.iter().all(|row| row.frame_sigma.is_some()));
+    assert!(rows.iter().all(|row| row.noise_map.is_some()));
     assert!(rows.iter().all(|row| row.chroma_table.is_none()));
     assert!(rows.iter().all(|row| row.chroma_persistence.is_none()));
     assert!(rows.iter().all(|row| row.chroma_noise.is_none()));

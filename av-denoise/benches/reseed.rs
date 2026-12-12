@@ -55,7 +55,7 @@ fn layout() -> FrameLayout {
 fn plane_options(accelerators: &[Accelerator], device: &Device) -> PlaneOptions {
     PlaneOptions {
         accelerators: accelerators.to_vec(),
-        device: device.clone(),
+        device: *device,
         intent: ChannelIntent::LumaChroma,
         mode: DenoisingMode::Temporal { radius: RADIUS },
         algorithm: Algorithm::default(),
@@ -242,9 +242,6 @@ fn bench_reseed(accelerators: &[Accelerator], device: &Device) -> Result<BenchRe
 }
 
 fn main() {
-    // SAFETY: single-threaded at entry, no race possible.
-    unsafe { av_denoise::raise_codegen_stack_limit() };
-
     let cli = Cli::parse();
 
     println!("Reseed cost benchmark - {WIDTH}×{HEIGHT}, temporal radius {RADIUS}");

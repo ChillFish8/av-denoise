@@ -1,10 +1,9 @@
 use super::helpers::{SIGMA, make_client, static_clip_params, textured_base};
 use crate::bench_api::HostIo;
-use crate::collab::supports_f16_search;
 use crate::nl4d::Nl4dDenoiser;
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::tests::helpers::noisy_field_over;
-use crate::tune::{DeviceLimits, EngineKernels, KernelSelector, Legality, PipelineProfile};
+use crate::tune::{DeviceLimits, Legality, PipelineProfile};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -17,7 +16,7 @@ fn the_f16_search_follows_the_device_query() {
     let params = static_clip_params(RADIUS);
     let denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
 
-    let supported = supports_f16_search(&client);
+    let supported = DeviceLimits::from_gpu_client(&client).supports_f16_search();
     let has_search_ring = denoiser.front_for_test().search_ring().is_some();
     assert_eq!(denoiser.uses_f16_search(), supported);
     assert_eq!(
@@ -29,7 +28,7 @@ fn the_f16_search_follows_the_device_query() {
 #[test]
 fn the_f16_search_denoises_a_static_clip_like_the_f32_search() {
     let client = make_client();
-    if !supports_f16_search(&client) {
+    if !DeviceLimits::from_gpu_client(&client).supports_f16_search() {
         eprintln!("skipping: this device has no f16 search");
         return;
     }
@@ -151,17 +150,17 @@ fn rms_difference(left: &[f32], right: &[f32]) -> f64 {
 #[test]
 fn the_f32_search_profile_never_enables_the_f16_ring() {
     let client = make_client();
-    if !supports_f16_search(&client) {
+    if !DeviceLimits::from_gpu_client(&client).supports_f16_search() {
         eprintln!("skipping: this device has no f16 search");
         return;
     }
 
     let params = static_clip_params(RADIUS);
-    let kernels = EngineKernels {
+    let kernels = crate::tune::EngineKernels {
         profile: PipelineProfile::F32Search,
-        ..EngineKernels::default()
+        ..crate::tune::EngineKernels::default()
     };
-    let selector = KernelSelector::new(&client, kernels);
+    let selector = crate::tune::KernelSelector::new(&client, kernels);
 
     let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
         .expect("construction failed");
@@ -174,7 +173,7 @@ fn the_f32_search_profile_never_enables_the_f16_ring() {
 #[test]
 fn slow_f16_devices_build_the_f32_search() {
     let client = make_client();
-    let supported = supports_f16_search(&client);
+    let supported = DeviceLimits::from_gpu_client(&client).supports_f16_search();
     assert!(
         supported,
         "the test device must support the f16 search for legality to turn it off"
@@ -185,11 +184,11 @@ fn slow_f16_devices_build_the_f32_search() {
         f16_search: false,
         ..Legality::default()
     };
-    let kernels = EngineKernels {
+    let kernels = crate::tune::EngineKernels {
         legality,
-        ..EngineKernels::default()
+        ..crate::tune::EngineKernels::default()
     };
-    let selector = KernelSelector::new(&client, kernels);
+    let selector = crate::tune::KernelSelector::new(&client, kernels);
 
     let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
         .expect("construction failed");
@@ -203,12 +202,14 @@ fn slow_f16_devices_build_the_f32_search() {
 fn nl4d_construction_fails_below_eight_lanes() {
     let client = make_client();
     let params = static_clip_params(RADIUS);
-    let mut limits = DeviceLimits::from_client(&client);
+    let mut limits = DeviceLimits::from_gpu_client(&client);
     limits.plane_size_min = 4;
-    let selector = KernelSelector::with_limits(&client, EngineKernels::default(), limits);
+    let selector =
+        crate::tune::KernelSelector::with_limits(&client, crate::tune::EngineKernels::default(), limits);
 
     let built = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false);
     let error = built.err().expect("4-lane planes cannot run nl4d");
+    let message = error.to_string();
 
-    assert!(error.contains("subgroups of 4 lanes"), "{error}");
+    assert!(message.contains("subgroups of 4 lanes"), "{message}");
 }

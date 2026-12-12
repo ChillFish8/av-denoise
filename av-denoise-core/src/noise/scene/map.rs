@@ -1,10 +1,5 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::cells::cell_fields::{LEVEL, LUMA_MAX, LUMA_MIN};
-use super::cells::cell_readings_len;
-use super::fit::SceneFit;
-use super::kernels::{
+use super::cells::cell_fields::{FIELDS, LEVEL, LUMA_MAX, LUMA_MIN};
+use super::constants::{
     COEFF_BETA,
     COEFF_FLAT,
     COEFF_FLAT_LEVEL,
@@ -12,17 +7,15 @@ use super::kernels::{
     COEFF_LUMA,
     COEFF_SATURATION,
     COEFF_WORDS,
-    PREDICT_UNITS,
-    scene_map_predict,
 };
+use super::fit::SceneFit;
+use super::fit_math::{f32_total_key, median_u32_in_place};
 use super::window::cell_sample;
-use crate::collab::geometry::cell_map_len;
-use crate::noise::scene::cells::cell_fields::FIELDS;
 
 /// The largest 8-bit code, which turns a level in codes into a normalised sigma.
 const CODE_RANGE: f32 = 255.0;
 
-/// The coefficient buffer words of `fit`, which [scene_map_predict] reads.
+/// The coefficient buffer words of `fit`.
 pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     let mut words = [0.0f32; COEFF_WORDS as usize];
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
@@ -42,39 +35,6 @@ pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     words[beta_start..beta_end].copy_from_slice(&fit.beta);
 
     words
-}
-
-/// Predicts the map of a `width` by `height` frame from its cell `readings` into `map`.
-///
-/// `coefficients` holds [coefficient_words] of the fit. Each cell gets its predicted level as a
-/// standard deviation in 8-bit codes.
-pub(crate) fn run_map_predict(
-    client: &Client,
-    readings: &Handle,
-    coefficients: &Handle,
-    map: &Handle,
-    width: u32,
-    height: u32,
-) {
-    let cells = cell_map_len(width, height) as u32;
-    let readings_len = cell_readings_len(width, height);
-    let cubes = cells.div_ceil(PREDICT_UNITS);
-
-    unsafe {
-        let readings_arg = BufferArg::from_raw_parts(readings.clone(), readings_len);
-        let coefficients_arg = BufferArg::from_raw_parts(coefficients.clone(), COEFF_WORDS as usize);
-        let map_arg = BufferArg::from_raw_parts(map.clone(), cells as usize);
-
-        scene_map_predict::launch_unchecked(
-            client,
-            CubeCount::new_1d(cubes),
-            CubeDim::new_1d(PREDICT_UNITS),
-            readings_arg,
-            coefficients_arg,
-            map_arg,
-            cells,
-        );
-    }
 }
 
 /// The map value of one cell `reading` under `fit`, its predicted level as a standard deviation in
@@ -102,33 +62,46 @@ fn fitted_cell(reading: &[f32], limits: (f32, f32)) -> bool {
 /// fitted.
 pub(crate) fn frame_sigma(fit: &SceneFit, readings: &[f32], limits: (f32, f32)) -> f32 {
     let fields = FIELDS as usize;
-    let cells = readings.chunks_exact(fields);
-    let mut fitted: Vec<f32> = cells
-        .clone()
-        .filter(|reading| fitted_cell(reading, limits))
-        .map(|reading| predicted_deviation(fit, reading))
-        .collect();
+    let cell_count = readings.len() / fields;
+    let mut fitted: Vec<u32> = Vec::with_capacity(cell_count);
 
-    if fitted.is_empty() {
-        fitted = cells.map(|reading| predicted_deviation(fit, reading)).collect();
+    for reading in readings.chunks_exact(fields) {
+        if fitted_cell(reading, limits) {
+            let deviation = predicted_deviation(fit, reading);
+            fitted.push(f32_total_key(deviation));
+        }
     }
 
-    let median = median_of(&mut fitted);
+    if fitted.is_empty() {
+        for reading in readings.chunks_exact(fields) {
+            let deviation = predicted_deviation(fit, reading);
+            fitted.push(f32_total_key(deviation));
+        }
+    }
+
+    let median = median_u32_in_place(&mut fitted);
 
     median / CODE_RANGE
 }
 
 /// The median of `values`, the mean of the middle two for an even count and 0 when empty.
-fn median_of(values: &mut [f32]) -> f32 {
+#[cfg(test)]
+pub(crate) fn median_of(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
 
-    values.sort_unstable_by(f32::total_cmp);
-
     let count = values.len();
-    let upper = values[count / 2];
-    let lower = values[(count - 1) / 2];
+    let upper_index = count / 2;
+    let cmp = |left: &f32, right: &f32| f32_total_key(*left).cmp(&f32_total_key(*right));
+    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, cmp);
+    let upper = *upper_ref;
+
+    if !count.is_multiple_of(2) {
+        return (upper + upper) * 0.5;
+    }
+
+    let lower = below.iter().copied().max_by(cmp).unwrap_or(upper);
 
     (lower + upper) * 0.5
 }

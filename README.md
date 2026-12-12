@@ -94,9 +94,9 @@ don't already do what you want.
 
 The project supports the following accelerators/gpus:
 
-- **AMD GPUs** (via the `rocm` or `vulkan` features)
+- **AMD GPUs** (via the `vulkan` feature)
 - **Intel GPUs** (via the `vulkan` feature)
-- **Nvidia GPUs** (via the `cuda` or `vulkan` features)
+- **Nvidia GPUs** (via the `vulkan` feature)
 - **Apple Silicon** (via the `metal` feature)
 
 Run `av-denoise list-devices` to see which of these your machine offers and what to pass to
@@ -107,10 +107,8 @@ Every global flag also reads an environment variable named after it with an `AVD
 `AVD_CHANNEL_MODE` and `AVD_PROGRESS` work the same way. A flag given on the command line wins
 over its variable.
 
-There is no software backend. The collaborative filter aggregates its filtered patches through
-atomic floating-point adds, and CubeCL's CPU runtime does not implement atomics. A software
-*device* is still reachable with `--device cpu` where the platform provides one, such as lavapipe
-under Vulkan.
+There is no dedicated CPU backend. A software *device* is still reachable with `--device cpu` where
+the platform provides one, such as lavapipe under Vulkan.
 
 ## Benchmarks
 
@@ -130,52 +128,32 @@ under Vulkan.
 
 ![VS benchmark results RX9700](assets/vs-plugin-bench-results-4k-amd-rx9700-v0-5.png)
 
-### Notes about the JIT
+### Notes about GPU shaders and caching
 
-It is important to note that `av-denoise` internally uses a JIT (Just In Time) compiler for its kernels. This means
-that the kernels are compiled and optimised for your specific hardware _at runtime._ As such, the first a couple of
-calls will have significant overhead as the system compiles, optimises and caches the kernels.
+`av-denoise` ships precompiled GPU shaders (SPIR-V for `vulkan`, MSL for `metal`) embedded in the binary, so no
+external GPU compiler SDK or toolkit headers are required at runtime.
 
-Additionally, because the kernels are compiled at runtime, whatever environment you run the tool in,
-must also provide access to the hardware specific headers and compilers.
-
-This primarily has the following impacts:
-
-- The `rocm` backend requires the AMD HIP compiler and headers, typically vendored via the ROCm dev SDK.
-- The `cuda` backend requires the NVIDIA CUDA headers and nvcc, typically vendored via the CUDA devel toolkit.
-- The `vulkan` and `metal` backends should "just work" on most hosts. On a minimal system, the vulkan backend
-  requires `vulkan-icd-loader` and then the relevant GPU specific driver, i.e. `vulkan-radeon` or `vulkan-intel`.
-
-Since both the CUDA and ROCm backends are very heavy in terms of dependencies, I recommend just using the `vulkan`
-backend for those devices. It should be more or less the same performance, without all the library headache.
+- The `vulkan` and `metal` backends should "just work" on most hosts. On a minimal Linux system, the `vulkan` backend
+  requires `vulkan-icd-loader` and the relevant GPU driver, e.g. `vulkan-radeon`, `vulkan-intel`, or the NVIDIA Vulkan
+  driver.
+- On the first run for a given GPU, the driver compiles its compute pipelines and `av-denoise` tunes kernel parameters
+  for your hardware. Both are cached on disk, so subsequent runs skip that startup cost.
 
 #### Cache directory
 
-Everything av-denoise writes to disk lives in one cache directory. That is the compiled kernels, the kernel
-tuning results and, on CUDA builds, the bundled `libdevice.10.bc`.
-
-Compiling the kernels takes about ten seconds when you first start the denoising pipeline. 
-These compiled kernels get cached on disk, which makes that a cost paid once per machine rather than once per run.
+Everything av-denoise writes to disk lives in one cache directory: compiled GPU pipeline caches and kernel tuning
+results.
 
 By default, the cache lives in `av-denoise` inside the platform cache directory, which is `$XDG_CACHE_HOME` or
 `~/.cache` on Linux and macOS, and `%LOCALAPPDATA%` on Windows. With no platform cache directory at all, it falls
 back to `av-denoise` inside the temporary directory and warns.
 
-The cache directory holds one subdirectory per build of the kernels, named by a hash of their sources. A new build
-compiles its kernels once into its own subdirectory, and subdirectories left by other builds are removed after a week
-without use. CUDA builds keep libdevice in its `cuda` subdirectory, unless `CUDA_PATH` already points at a toolkit.
-
 - `AV_DENOISE_CACHE=/some/dir` moves the whole cache directory somewhere else, which is what CI runs use to keep
-  the cache on a persistent volume. It overrides whatever is in `cubecl.toml`.
-- `AV_DENOISE_CACHE=off` disables kernel caching. Use this when benchmarking, because a warm cache hides the
-  compilation cost a first run pays. Kernel tuning results live in the cache too, so with caching off every run
-  tunes from scratch and stores nothing. CUDA builds still need libdevice on disk, so it stays in the default
-  directory.
+  the cache on a persistent volume.
+- `AV_DENOISE_CACHE=off` disables both pipeline caching and tuning caches. Use this when benchmarking, because a warm
+  cache hides the startup cost a first run pays; with caching off, every run tunes from scratch and stores nothing.
 
 If the cache directory cannot be created, `av-denoise` logs a warning and carries on without a cache.
 
-Library users can call `av_denoise::install_compilation_cache()` before `HostDenoiser::create` to get the same
-behaviour in their own binary. It has to run before the first denoiser exists, because building a CubeCL client
-locks the global config. An embedder that wants to choose the cache directory itself can call
-`av_denoise::default_cache_dir()` to get the same default this crate uses, and
-`av_denoise::install_compilation_cache_at()` to install it, or any other directory, directly.
+Library users can inspect the active cache paths with `av_denoise::cache_root()`, `av_denoise::default_cache_dir()`,
+`av_denoise::pipeline_cache_dir()`, and `av_denoise::tune_store_dir()`.

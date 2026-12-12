@@ -197,9 +197,6 @@ fn bench_push_recv(
 }
 
 fn main() {
-    // SAFETY: single-threaded at entry, no race possible.
-    unsafe { av_denoise::raise_codegen_stack_limit() };
-
     let cli = Cli::parse();
 
     println!("HostDenoiser E2E Benchmarks - {WIDTH}×{HEIGHT}");

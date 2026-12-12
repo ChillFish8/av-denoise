@@ -1,7 +1,6 @@
 #![cfg(feature = "vulkan")]
 
 use av_denoise::tune::{
-    BudgetRequest,
     SearchMode,
     TuneOutcome,
     TuneRequest,
@@ -14,6 +13,7 @@ use av_denoise::tune::{
 };
 use av_denoise::{
     Algorithm,
+    CACHE_ENV,
     ChannelIntent,
     ChromaSiting,
     DenoisingMode,
@@ -25,15 +25,11 @@ use av_denoise::{
     Planes,
     Subsampling,
     TuningMode,
-    install_compilation_cache_at,
     push_needs_retry,
 };
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
-/// The most passes short tunes spend retrying partial keys, about 1.5x a cold nl4d compile (357 s) over
-/// the 90 s compile ceiling.
-const MAX_RETRY_PASSES: usize = 6;
 
 fn layout() -> FrameLayout {
     FrameLayout {
@@ -142,21 +138,21 @@ fn settled_count(result: &TuneResult) -> usize {
 }
 
 #[test]
-fn short_tunes_store_results_until_a_later_run_loads_them() {
+fn tuning_stores_results_and_a_later_run_loads_them() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let plane_options = options(algorithm, TuningMode::Auto, false);
     let frame_layout = layout();
     let clip = frames(13);
-    let budget = BudgetRequest::Seconds(90.0);
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
     };
 
-    let first = tune_planes(&plane_options, frame_layout, &clip, budget, &request);
+    let first = tune_planes(&plane_options, frame_layout, &clip, &request);
     assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
     assert!(first.saved);
 
@@ -164,52 +160,19 @@ fn short_tunes_store_results_until_a_later_run_loads_them() {
     let store_dir = default_store_dir().expect("caching is on");
     let store = TuneStore::at(store_dir);
     let stored = store.load(&device.identity);
-    let mut ranked = ranked_count(&stored);
-    let mut settled = settled_count(&stored);
-    assert!(ranked > 0);
+    assert!(ranked_count(&stored) > 0);
+    assert!(settled_count(&stored) > 0);
 
-    // A short budget can leave keys, or partial rankings, that later runs tune before the result is
-    // complete.
-    let mut later = tune_planes(&plane_options, frame_layout, &clip, budget, &request);
-    let mut passes = 2;
-    while later.outcome == TuneOutcome::Tuned {
-        assert!(later.saved, "pass {passes} saved nothing");
-
-        let stored = store.load(&device.identity);
-        let now_ranked = ranked_count(&stored);
-        let now_settled = settled_count(&stored);
-        let complete = is_tuned(&plane_options, frame_layout);
-        let grew = now_settled > settled || now_ranked > ranked;
-        let ranked_any = later.tuned_keys + later.partial_keys > 0;
-        assert!(
-            grew || ranked_any || complete,
-            "pass {passes} ranked nothing and left {settled} settled keys untouched: {later:?}"
-        );
-        // Every key is ranked once, and partial keys share a few retry passes.
-        assert!(
-            passes <= now_ranked + MAX_RETRY_PASSES + 1,
-            "{passes} passes for {now_ranked} keys"
-        );
-
-        ranked = now_ranked;
-        settled = now_settled;
-        later = tune_planes(&plane_options, frame_layout, &clip, budget, &request);
-        passes += 1;
-    }
-
-    assert_eq!(
-        later.outcome,
-        TuneOutcome::AlreadyTuned,
-        "{later:?} after {passes} passes"
-    );
+    let later = tune_planes(&plane_options, frame_layout, &clip, &request);
+    assert_eq!(later.outcome, TuneOutcome::AlreadyTuned, "{later:?}");
     assert!(is_tuned(&plane_options, frame_layout));
-    println!("short tunes finished after {passes} passes for {ranked} keys");
 }
 
 #[test]
 fn deterministic_output_equals_baseline_output() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let frame_layout = layout();
@@ -219,7 +182,7 @@ fn deterministic_output_equals_baseline_output() {
         force: false,
         mode: SearchMode::Families,
     };
-    let report = tune_planes(&tuned_options, frame_layout, &clip, BudgetRequest::Full, &request);
+    let report = tune_planes(&tuned_options, frame_layout, &clip, &request);
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
 
     let deterministic_options = options(algorithm, TuningMode::Cached, true);
@@ -234,7 +197,8 @@ fn deterministic_output_equals_baseline_output() {
 #[test]
 fn tuning_off_output_is_unchanged_by_a_stored_result() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let frame_layout = layout();
     let clip = frames(13);
@@ -243,7 +207,7 @@ fn tuning_off_output_is_unchanged_by_a_stored_result() {
         force: false,
         mode: SearchMode::Families,
     };
-    tune_planes(&tuned_options, frame_layout, &clip, BudgetRequest::Full, &request);
+    tune_planes(&tuned_options, frame_layout, &clip, &request);
     assert!(is_tuned(&tuned_options, frame_layout));
 
     let cached_options = options(Algorithm::default(), TuningMode::Cached, false);
@@ -259,22 +223,20 @@ fn tuning_off_output_is_unchanged_by_a_stored_result() {
 #[test]
 fn a_tuned_planar_denoiser_matches_a_fresh_cached_one() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let algorithm = Algorithm::Nl4d(Nl4dOptions::default());
     let frame_layout = layout();
     let clip = frames(13);
     let tuned_options = options(algorithm, TuningMode::Auto, false);
-    let budget = BudgetRequest::Seconds(30.0);
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
     };
 
     let mut planar = PlanarDenoiser::create(&tuned_options, frame_layout).expect("the denoiser builds");
-    let report = planar
-        .tune(&clip, budget, &request)
-        .expect("the denoiser rebuilds");
+    let report = planar.tune(&clip, &request).expect("the denoiser rebuilds");
     let tuned = denoise_with(&mut planar, &clip);
 
     let cached_options = options(algorithm, TuningMode::Cached, false);
@@ -288,7 +250,8 @@ fn a_tuned_planar_denoiser_matches_a_fresh_cached_one() {
 #[test]
 fn a_rebuilt_planar_denoiser_reads_the_result_it_just_tuned() {
     let cache = tempfile::tempdir().expect("a temporary directory");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
 
     let plane_options = options(Algorithm::default(), TuningMode::Auto, true);
     let frame_layout = layout();
@@ -299,12 +262,8 @@ fn a_rebuilt_planar_denoiser_reads_the_result_it_just_tuned() {
     };
 
     let mut planar = PlanarDenoiser::create(&plane_options, frame_layout).expect("the denoiser builds");
-    let first = planar
-        .tune(&clip, BudgetRequest::Full, &request)
-        .expect("the denoiser rebuilds");
-    let again = planar
-        .tune(&clip, BudgetRequest::Full, &request)
-        .expect("the denoiser rebuilds");
+    let first = planar.tune(&clip, &request).expect("the denoiser rebuilds");
+    let again = planar.tune(&clip, &request).expect("the denoiser rebuilds");
 
     let device = selected_device(&plane_options.accelerators, &plane_options.device).expect("a device");
     let store_dir = default_store_dir().expect("caching is on");

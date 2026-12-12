@@ -1,2 +1,2 @@
-#[cfg(any(feature = "vulkan", feature = "rocm", feature = "metal"))]
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod resolve;

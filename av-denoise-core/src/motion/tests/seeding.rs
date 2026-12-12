@@ -1,15 +1,16 @@
-use cubecl::prelude::*;
-
+use super::match_runner::Runner;
+use super::runner::{MatchRunner, SearchJob};
 use super::{frame_shifted_by, shift_clamped};
 use crate::engine::align::StorageAlign;
-use crate::motion::{MatchTargets, MotionCtx, pyramid_pixels_per_frame, run_block_search, run_pyramid_build};
-use crate::tune::gpu::{read_i32, zeroed_words};
-use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::motion::MotionCtx;
+use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over};
 
 const BLKSIZE: u32 = 16;
 const OVERLAP: u32 = 8;
 const SEARCH_RADIUS: u32 = 4;
+
+/// The side of the square frame [pyramid_level0_extracted_at_one_level] searches.
+const LEVEL0_CHECK_SIDE: u32 = 64;
 
 /// A block search of `blksize` blocks overlapping by `overlap` over a `width` by `height` frame.
 fn search_ctx(
@@ -19,8 +20,8 @@ fn search_ctx(
     pyramid_levels: u32,
     width: u32,
     height: u32,
+    align: StorageAlign,
 ) -> MotionCtx {
-    let align = StorageAlign::new(32);
     let step = blksize - overlap;
 
     MotionCtx::new(blksize, step, search_radius, pyramid_levels, width, height, align)
@@ -56,38 +57,25 @@ fn split_half_frame(
 
 /// Builds the pyramids of `base` and `neighbour` and returns the field the block search of `ctx`
 /// matches `base` against `neighbour` with.
-fn block_search_field(ctx: &MotionCtx, width: u32, height: u32, base: &[f32], neighbour: &[f32]) -> Vec<i32> {
-    let client = test_client();
+fn block_search_field(
+    runner: &Runner,
+    ctx: &MotionCtx,
+    width: u32,
+    height: u32,
+    base: &[f32],
+    neighbour: &[f32],
+) -> Vec<i32> {
     let mut frames = base.to_vec();
     frames.extend_from_slice(neighbour);
-    let ring = upload(&client, &frames);
-    let pyramid_pixels = pyramid_pixels_per_frame(width, height, ctx.pyramid_levels, ctx.align);
-    let pyramid = client.empty(2 * pyramid_pixels * size_of::<f32>());
-
-    for slot in 0..2 {
-        let built = run_pyramid_build(&client, ctx, width, height, 2, slot, &ring, &pyramid, 1);
-        built.expect("the pyramid builds");
-    }
-
-    let neighbour_table = [1u32];
-    let neighbour_bytes = u32::as_bytes(&neighbour_table);
-    let neighbour_slots = client.create_from_slice(neighbour_bytes);
-    let mv_len = ctx.mv_stride() as usize;
-    let mv_field = zeroed_words(&client, mv_len);
-    let targets = MatchTargets {
-        pyramid: &pyramid,
-        frame_count: 2,
-        centre_slot: 0,
-        neighbour_slots: &neighbour_slots,
-        neighbours: 1,
-        mv_field: &mv_field,
-        mv_len,
+    let job = SearchJob {
+        ctx,
+        width,
+        height,
+        frames: &frames,
         predictions: None,
-        sad: None,
     };
-    run_block_search(&client, ctx, width, height, &targets);
 
-    read_i32(&client, &mv_field, mv_len).expect("the field reads back")
+    runner.block_search(&job)
 }
 
 /// At this geometry the coarse and fine grids have the same block count, so seeding must map by
@@ -99,11 +87,12 @@ fn block_search_field(ctx: &MotionCtx, width: u32, height: u32, base: &[f32], ne
 /// half shows the defect.
 #[test]
 fn coarse_seeding_handles_equal_grids() {
-    let width = 128u32;
-    let height = 64u32;
-    let half = 64u32;
+    let runner = Runner::new();
+    let width = 192u32;
+    let height = 96u32;
+    let half = 96u32;
 
-    let motion_ctx = search_ctx(8, 4, 3, 2, width, height);
+    let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 2, width, height, runner.align());
 
     // Recomputes the coarse grid width to confirm this geometry gives equal grids.
     let coarse_scale = 1u32 << (motion_ctx.pyramid_levels - 1);
@@ -117,19 +106,19 @@ fn coarse_seeding_handles_equal_grids() {
 
     let left = noisy_copy(half, 0.5, 0.2, 201);
     let right = noisy_copy(half, 0.5, 0.2, 202);
-    let left_shift = 4i32;
-    let right_shift = -4i32;
+    let left_shift = 6i32;
+    let right_shift = -6i32;
 
     let base = split_half_frame(width, height, half, &left, &right, 0, 0);
     let shifted = split_half_frame(width, height, half, &left, &right, left_shift, right_shift);
 
-    let data = block_search_field(&motion_ctx, width, height, &base, &shifted);
+    let data = block_search_field(&runner, &motion_ctx, width, height, &base, &shifted);
 
-    // Deep inside each half, clear of the boundary at x=64 and the frame edges by well over
-    // `search_radius + blksize` (11).
+    // Deep inside each half, clear of the boundary at x=96 and the frame edges by well over
+    // `search_radius + blksize` (20).
     let block_y = 4u32;
-    let left_block_x = 8u32;
-    let right_block_x = 24u32;
+    let left_block_x = 4u32;
+    let right_block_x = 16u32;
     let left_index = ((block_y * motion_ctx.blocks_x + left_block_x) * 2) as usize;
     let right_index = ((block_y * motion_ctx.blocks_x + right_block_x) * 2) as usize;
 
@@ -156,11 +145,20 @@ fn coarse_seeding_handles_equal_grids() {
 /// for halves moving in opposite directions.
 #[test]
 fn coarse_seeding_still_correct_at_half_grid() {
-    let width = 48u32;
-    let height = 16u32;
-    let half = 24u32;
+    let runner = Runner::new();
+    let width = 128u32;
+    let height = 64u32;
+    let half = 64u32;
 
-    let motion_ctx = search_ctx(4, 3, 2, 2, width, height);
+    let motion_ctx = search_ctx(
+        BLKSIZE,
+        BLKSIZE - 1,
+        SEARCH_RADIUS,
+        2,
+        width,
+        height,
+        runner.align(),
+    );
 
     let coarse_scale = 1u32 << (motion_ctx.pyramid_levels - 1);
     let coarse_step = (motion_ctx.step / coarse_scale).max(1);
@@ -186,16 +184,16 @@ fn coarse_seeding_still_correct_at_half_grid() {
     let left = noisy_copy(half, 0.5, 0.2, 301);
     let right = noisy_copy(half, 0.5, 0.2, 302);
 
-    // Deep inside each half, clear of the boundary at x=24 and the frame edges by well over
-    // `search_radius + blksize` (6).
-    let block_y = 6u32;
-    let left_block_x = 10u32;
-    let right_block_x = 32u32;
+    // Deep inside each half, clear of the boundary at x=64 and the frame edges by well over
+    // `search_radius + blksize` (20).
+    let block_y = 24u32;
+    let left_block_x = 24u32;
+    let right_block_x = 88u32;
 
     let mv_at = |left_shift: i32, right_shift: i32| -> ((i32, i32), (i32, i32)) {
         let base = split_half_frame(width, height, half, &left, &right, 0, 0);
         let shifted = split_half_frame(width, height, half, &left, &right, left_shift, right_shift);
-        let data = block_search_field(&motion_ctx, width, height, &base, &shifted);
+        let data = block_search_field(&runner, &motion_ctx, width, height, &base, &shifted);
         let left_index = ((block_y * motion_ctx.blocks_x + left_block_x) * 2) as usize;
         let right_index = ((block_y * motion_ctx.blocks_x + right_block_x) * 2) as usize;
         (
@@ -205,29 +203,29 @@ fn coarse_seeding_still_correct_at_half_grid() {
     };
 
     // Both halves share one vector here, so any coarse block seeds any fine block correctly.
-    let (uniform_left, uniform_right) = mv_at(2, 2);
+    let (uniform_left, uniform_right) = mv_at(6, 6);
     assert_eq!(
         uniform_left,
-        (2, 0),
+        (6, 0),
         "uniform motion: left block got {uniform_left:?}"
     );
     assert_eq!(
         uniform_right,
-        (2, 0),
+        (6, 0),
         "uniform motion: right block got {uniform_right:?}"
     );
 
     // The halves move oppositely, so a fine block only recovers its own half's motion when it is
     // seeded from the coarse block covering the same region.
-    let (varying_left, varying_right) = mv_at(2, -2);
+    let (varying_left, varying_right) = mv_at(6, -6);
     assert_eq!(
         varying_left,
-        (2, 0),
+        (6, 0),
         "varying motion: left block got {varying_left:?}"
     );
     assert_eq!(
         varying_right,
-        (-2, 0),
+        (-6, 0),
         "varying motion: right block got {varying_right:?}"
     );
 }
@@ -236,42 +234,33 @@ fn coarse_seeding_still_correct_at_half_grid() {
 /// level 0 extraction leaves the recovered vector unrelated to the shift.
 #[test]
 fn pyramid_level0_extracted_at_one_level() {
-    let width = 64u32;
-    let height = 64u32;
+    let runner = Runner::new();
+    let side = LEVEL0_CHECK_SIDE;
+    let ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, side, side, runner.align());
     let shift_x = 2i32;
     let shift_y = 1i32;
 
-    let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 1, width, height);
-
-    let world = noisy_copy(width, 0.5, 0.2, 77);
-    let shifted = frame_shifted_by(&world, width, height, shift_x, shift_y);
-
-    let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
+    let world = noisy_copy(side, 0.5, 0.2, 77);
+    let shifted = frame_shifted_by(&world, side, side, shift_x, shift_y);
+    let field = block_search_field(&runner, &ctx, side, side, &world, &shifted);
 
     // An interior block, well clear of the frame edges.
-    let block_x = motion_ctx.blocks_x / 2;
-    let block_y = motion_ctx.blocks_y / 2;
-    let mv_index = ((block_y * motion_ctx.blocks_x + block_x) * 2) as usize;
+    let block_x = ctx.blocks_x / 2;
+    let block_y = ctx.blocks_y / 2;
+    let mv_index = ((block_y * ctx.blocks_x + block_x) * 2) as usize;
+    let vector = (field[mv_index], field[mv_index + 1]);
 
     assert_eq!(
-        (data[mv_index], data[mv_index + 1]),
+        vector,
         (shift_x, shift_y),
-        "a clean ({shift_x}, {shift_y}) shift with pyramid_levels=1 should give exactly that MV at an \
-         interior block once level-0 luma is actually extracted, got ({}, {})",
-        data[mv_index],
-        data[mv_index + 1],
+        "a clean ({shift_x}, {shift_y}) shift with one level should give exactly that vector at an \
+         interior block once level 0 is extracted, got {vector:?}",
     );
 }
 
-/// The coarse and fine block counts round up over different widths and steps, so at some sizes
-/// the coarse grid ends one fine block short and its last block must reach the trailing edge.
-///
-/// An unseeded trailing block keeps whatever the motion field already held. The shift escapes the
-/// unseeded search window but is reachable through a correct seed. It is negative because a
-/// trailing-edge block can only tell apart offsets that pull content in from the interior, so a
-/// positive shift there is unrecoverable by any search.
-#[test]
-fn coarse_seeding_covers_ragged_last_block() {
+/// Checks that coarse seeding covers the trailing ragged block on `runner` with the camera
+/// producer's refit search.
+pub(crate) fn check_coarse_seeding_covers_ragged_last_block(runner: &dyn MatchRunner) {
     let shift = -6i32;
 
     // A ragged side of 57 is one more than a multiple of the step (8), so the coarse grid ends one
@@ -280,13 +269,24 @@ fn coarse_seeding_covers_ragged_last_block() {
     // buffers' 32-byte frame-stride alignment.
     let ragged_side = 57u32;
     let even_side = 64u32;
+    let align = runner.align();
+    let step = BLKSIZE - OVERLAP;
 
     let build_mv_field = |width: u32, height: u32| -> (MotionCtx, Vec<i32>) {
-        let motion_ctx = search_ctx(BLKSIZE, OVERLAP, SEARCH_RADIUS, 2, width, height);
+        let motion_ctx = MotionCtx::new(BLKSIZE, step, SEARCH_RADIUS, 2, width, height, align);
         let flat = vec![0.5f32; (width * height) as usize];
         let world = noisy_field_over(&flat, width, height, 0.2, 57);
         let shifted = frame_shifted_by(&world, width, height, shift, shift);
-        let data = block_search_field(&motion_ctx, width, height, &world, &shifted);
+        let mut frames = world;
+        frames.extend_from_slice(&shifted);
+        let job = SearchJob {
+            ctx: &motion_ctx,
+            width,
+            height,
+            frames: &frames,
+            predictions: None,
+        };
+        let data = runner.block_search(&job);
         (motion_ctx, data)
     };
     let mv_at = |motion_ctx: &MotionCtx, data: &[i32], block_x: u32, block_y: u32| -> (i32, i32) {
@@ -368,4 +368,10 @@ fn coarse_seeding_covers_ragged_last_block() {
         (shift, shift),
         "last-row block (y-axis coverage gap) should recover ({shift}, {shift})"
     );
+}
+
+#[test]
+fn coarse_seeding_covers_ragged_last_block_on_rust_gpu() {
+    let runner = Runner::new();
+    check_coarse_seeding_covers_ragged_last_block(&runner);
 }

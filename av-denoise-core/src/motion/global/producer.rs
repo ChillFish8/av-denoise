@@ -1,42 +1,43 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::{
-    AFFINE_WORDS,
-    FIT_LANES,
-    FIT_THREADS,
-    FitField,
-    FitScratch,
-    MODEL_WORDS,
-    ModelRing,
-    run_compose_models,
-    run_model_fit,
-};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::compose::run_compose_models;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::fit::{FitField, FitScratch, run_model_fit};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::kernels::{high_pass_into, run_block_means, run_model_identity};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::engine::{BufferSize, DevicePlane, IngestTarget, SampleFormat, ingest};
-use crate::motion::kernels::{mc_block_means, mc_box_rows, mc_high_pass_cols, mc_model_identity};
-use crate::motion::pyramid::{pyramid_pixels_per_frame, pyramid_slot_byte_offset, run_pyramid_downscale};
-use crate::motion::{MAX_PYRAMID_LEVELS, MatchTargets, MotionCtx, RingRole, run_block_search};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::engine::io::{IngestTarget, ingest};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::block_match::{MatchTargets, run_block_search};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::pyramid::{PyramidSlot, pyramid_pixels_per_frame, run_pyramid_downscale};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::{AFFINE_WORDS, MODEL_WORDS};
+use crate::motion::{MAX_PYRAMID_LEVELS, MotionCtx};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::ChannelMode;
-use crate::tune::gpu::bind;
 
 /// Frames the producer's pyramid holds, the newest and the one before it.
-const PYRAMID_SLOTS: u32 = 2;
+pub(crate) const PYRAMID_SLOTS: u32 = 2;
 
 /// How far either side, in luma pixels, the local mean each frame loses before matching reaches.
 ///
 /// A flickering lamp or a flare changes the brightness of whole regions between two frames, which
 /// swamps their SADs. Removing the local mean keeps the detail the match needs.
-const HIGH_PASS_RADIUS: u32 = 8;
+pub(crate) const HIGH_PASS_RADIUS: u32 = 8;
 
 /// The side of the square workgroup the high-pass kernels run.
-const HIGH_PASS_TILE: u32 = 16;
+pub(crate) const HIGH_PASS_TILE: u32 = 16;
 
 /// The side of each block the producer matches, in luma pixels.
-const BLKSIZE: u32 = 16;
+pub(crate) const PRODUCER_BLKSIZE: u32 = 16;
 
 /// The luma pixels between neighbouring blocks, so blocks overlap by half.
-const STEP: u32 = 8;
+pub(crate) const PRODUCER_STEP: u32 = 8;
 
 /// The search radius of the refit match, on each level.
 pub(super) const SEARCH_RADIUS: u32 = 4;
@@ -53,10 +54,10 @@ const ACQUISITION_COARSE_RADIUS: u32 = 12;
 const ACQUISITION_COARSE_BLOCK_FACTOR: u32 = 2;
 
 /// The refit match's search over a `luma_width` by `luma_height` frame.
-fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+pub(crate) fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     MotionCtx::new(
-        BLKSIZE,
-        STEP,
+        PRODUCER_BLKSIZE,
+        PRODUCER_STEP,
         SEARCH_RADIUS,
         REFIT_LEVELS,
         luma_width,
@@ -69,10 +70,10 @@ fn refit_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCt
 ///
 /// It searches the most pyramid levels with a wide coarse radius, so a pan of about 50 luma pixels
 /// is found without a model to start from.
-fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
+pub(crate) fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> MotionCtx {
     let ctx = MotionCtx::new(
-        BLKSIZE,
-        STEP,
+        PRODUCER_BLKSIZE,
+        PRODUCER_STEP,
         SEARCH_RADIUS,
         MAX_PYRAMID_LEVELS,
         luma_width,
@@ -83,33 +84,36 @@ fn acquisition_ctx(luma_width: u32, luma_height: u32, align: StorageAlign) -> Mo
     ctx.with_coarse_search(ACQUISITION_COARSE_RADIUS, ACQUISITION_COARSE_BLOCK_FACTOR)
 }
 
-/// The camera models a pass searches from, in luma pixels, and its part in the luma motion ring.
-#[derive(Debug, Clone)]
-pub(crate) struct SharedMotion {
-    pub ring: ModelRing,
-    /// How the pass shares its motion with the other pass, when both compensate motion.
-    pub luma_motion: Option<RingRole>,
-}
-
-impl SharedMotion {
-    /// Whether the pass refines the luma pass's motion instead of searching its own.
-    pub(crate) fn reads_luma_motion(&self) -> bool {
-        matches!(self.luma_motion, Some(RingRole::Reader(_)))
-    }
-}
-
 /// The consecutive stream frames taken since the producer last started over.
 #[derive(Debug, Clone, Copy)]
-struct Run {
+pub(crate) struct ProducerRun {
+    /// The frame the run started on.
     first: u32,
+    /// The frame pushed last.
     last: u32,
 }
 
-impl Run {
+impl ProducerRun {
+    /// A run that starts on `frame`.
+    pub(crate) fn start(frame: u32) -> Self {
+        Self {
+            first: frame,
+            last: frame,
+        }
+    }
+
+    /// The run taken on to `frame`.
+    pub(crate) fn to(self, frame: u32) -> Self {
+        Self {
+            first: self.first,
+            last: frame,
+        }
+    }
+
     /// Whether `frame` follows on from the run, as the next frame or as the last one again.
     ///
     /// A frame comes again when a pass refused its push after the producer took it.
-    fn continues_to(&self, frame: u32) -> bool {
+    pub(crate) fn continues_to(&self, frame: u32) -> bool {
         let next = self.last.checked_add(1);
         let repeats = self.last == frame;
 
@@ -117,257 +121,211 @@ impl Run {
     }
 }
 
-/// Fits one camera model per adjacent frame pair from the luma plane, into a [ModelRing].
+/// Fits one camera model per adjacent frame pair from the luma plane, into a model ring.
 ///
 /// Each frame loses its local mean first, so a change of lighting does not swamp the match. Each
 /// push matches the new frame against the one before it, fits a model to the block vectors,
 /// matches again around that model and fits once more. The first match runs a deep search, so a
 /// fast pan is found without a model to start from. Each model depends on its own pair alone, and
 /// the first frame of a run writes identity.
-pub struct PairModelProducer {
-    client: Client,
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct PairModelProducer {
     /// The search the refit match runs.
     ctx: MotionCtx,
     /// The deep search of the first match, on the same block grid as `ctx`.
     deep_ctx: MotionCtx,
+    /// The luma width in pixels.
     width: u32,
+    /// The luma height in pixels.
     height: u32,
+    /// The sample format of every pushed plane.
     input: SampleFormat,
-    ring: ModelRing,
+    /// The slots of the model ring.
+    depth: u32,
+    /// The model ring, [MODEL_WORDS] words per slot.
+    models: GpuBuffer,
+    /// The buffers the fit works in.
     scratch: FitScratch,
-    pyramid: Handle,
+    /// The high-passed pyramid of the newest frame and the one before it.
+    pyramid: GpuBuffer,
     /// One single-slot table per pyramid slot.
-    slot_tables: Vec<Handle>,
+    slot_tables: Vec<GpuBuffer>,
     /// One single-entry gap table per ring slot.
-    gap_tables: Vec<Handle>,
-    predictions: Handle,
-    field: Handle,
+    gap_tables: Vec<GpuBuffer>,
+    /// The one-step prediction the refit match searches around.
+    predictions: GpuBuffer,
+    /// The pair's older-to-newer block vectors.
+    field: GpuBuffer,
     /// Each block's winning SAD, window mean SAD and mean sample, one confidence stride apart.
     ///
     /// The mean sample is of the newer frame, which matches the older one on every still block.
-    sad: Handle,
+    sad: GpuBuffer,
     /// The newest frame's normalised luma before the high-pass.
-    luma: Handle,
+    luma: GpuBuffer,
     /// The newest frame's luma averaged along each row.
-    luma_rows: Handle,
-    plane_placeholder: Handle,
-    run: Option<Run>,
+    luma_rows: GpuBuffer,
+    /// The buffer bound for the plane the ingest never reads.
+    plane_placeholder: GpuBuffer,
+    /// The frames taken since the producer last started over.
+    run: Option<ProducerRun>,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl PairModelProducer {
     /// A producer fitting `luma_width` by `luma_height` frames into a ring `depth` slots deep.
-    pub fn new(client: &Client, luma_width: u32, luma_height: u32, input: SampleFormat, depth: u32) -> Self {
-        let align = StorageAlign::from_client(client);
+    pub(crate) fn new(
+        client: &GpuClient,
+        luma_width: u32,
+        luma_height: u32,
+        input: SampleFormat,
+        depth: u32,
+    ) -> Result<Self, GpuError> {
+        let alignment = client.properties().storage_offset_alignment;
+        let align = StorageAlign::new(alignment);
         let ctx = refit_ctx(luma_width, luma_height, align);
         let deep_ctx = acquisition_ctx(luma_width, luma_height, align);
-        let blocks = ctx.blocks_x * ctx.blocks_y;
 
         // Each level spans every frame slot before the next starts, so the shallow search reads the
         // deep pyramid's leading levels as its own.
         let levels = deep_ctx.pyramid_levels;
         let pyramid_pixels = pyramid_pixels_per_frame(luma_width, luma_height, levels, align);
-        let pyramid_bytes = pyramid_pixels * PYRAMID_SLOTS as usize * size_of::<f32>();
-        let pyramid = client.empty(pyramid_bytes);
+        let pyramid_words = pyramid_pixels as u64 * u64::from(PYRAMID_SLOTS);
 
-        let slot_tables = (0..PYRAMID_SLOTS)
-            .map(|slot| single_word_table(client, slot))
-            .collect();
-        let gap_tables = (0..depth).map(|slot| single_word_table(client, slot)).collect();
+        let mut slot_tables = Vec::with_capacity(PYRAMID_SLOTS as usize);
+        for slot in 0..PYRAMID_SLOTS {
+            let table = client.upload_read_only(&[slot])?;
+            slot_tables.push(table);
+        }
 
-        let field_bytes = ctx.pair_direction_bytes() as usize;
-        let sad_bytes = 3 * ctx.confidence_bytes_per_neighbour() as usize;
-        let predictions_bytes = AFFINE_WORDS as usize * size_of::<f32>();
-        let field = client.empty(field_bytes);
-        let sad = client.empty(sad_bytes);
-        let plane_bytes = (luma_width * luma_height) as usize * size_of::<f32>();
-        let luma = client.empty(plane_bytes);
-        let luma_rows = client.empty(plane_bytes);
-        let predictions = client.empty(predictions_bytes);
-        let plane_placeholder = client.empty(size_of::<u32>());
-        let ring = ModelRing::new(client, depth);
-        let scratch = FitScratch::new(client, blocks);
+        let mut gap_tables = Vec::with_capacity(depth as usize);
+        for slot in 0..depth {
+            let table = client.upload_read_only(&[slot])?;
+            gap_tables.push(table);
+        }
 
-        Self {
-            client: client.clone(),
+        let plane_bytes = u64::from(luma_width) * u64::from(luma_height) * WORD_BYTES;
+        let field_bytes = ctx.pair_direction_bytes();
+        let sad_bytes = 3 * ctx.confidence_bytes_per_neighbour();
+        let predictions_bytes = u64::from(AFFINE_WORDS) * WORD_BYTES;
+        let model_words = vec![0.0_f32; (depth * MODEL_WORDS) as usize];
+        let scratch = FitScratch::new(client, ctx.blocks_x, ctx.blocks_y)?;
+
+        Ok(Self {
             ctx,
             deep_ctx,
             width: luma_width,
             height: luma_height,
             input,
-            ring,
+            depth,
+            models: client.upload(&model_words)?,
             scratch,
-            pyramid,
+            pyramid: client.alloc(pyramid_words * WORD_BYTES)?,
             slot_tables,
             gap_tables,
-            predictions,
-            field,
-            sad,
-            luma,
-            luma_rows,
-            plane_placeholder,
+            predictions: client.alloc(predictions_bytes)?,
+            field: client.alloc(field_bytes)?,
+            sad: client.alloc(sad_bytes)?,
+            luma: client.alloc(plane_bytes)?,
+            luma_rows: client.alloc(plane_bytes)?,
+            plane_placeholder: client.alloc(WORD_BYTES)?,
             run: None,
-        }
+        })
     }
 
-    pub fn ring(&self) -> &ModelRing {
-        &self.ring
+    /// The model ring, [MODEL_WORDS] words per slot.
+    pub(crate) fn models(&self) -> &GpuBuffer {
+        &self.models
+    }
+
+    /// The slots the pair model ring holds.
+    #[cfg(test)]
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// Starts over, so the next frame pushed writes identity.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.run = None;
     }
 
-    /// Fits the pair from stream frame `frame - 1` to `frame` into ring slot `frame`.
+    /// Queues the fit of the pair from stream frame `frame - 1` to `frame` into its ring slot.
     ///
     /// `luma` is the frame's luma plane in the input sample format. A frame that does not follow
     /// the last one pushed starts a new run and writes identity.
-    pub fn push(&mut self, luma: &DevicePlane<'_>, frame: u32) -> Result<(), anyhow::Error> {
+    pub(crate) fn push(&mut self, client: &GpuClient, luma: &GpuBuffer, frame: u32) -> Result<(), GpuError> {
         let newer_slot = frame % PYRAMID_SLOTS;
-        self.build_pyramid(luma, newer_slot);
+        self.build_pyramid(client, luma, newer_slot)?;
 
+        let slot = frame % self.depth;
         let run = self.run.filter(|run| run.continues_to(frame));
         let Some(run) = run else {
-            self.run = Some(Run {
-                first: frame,
-                last: frame,
-            });
-            self.write_identity(frame);
-            return Ok(());
+            self.run = Some(ProducerRun::start(frame));
+            return run_model_identity(client, &self.models, slot);
         };
 
-        self.run = Some(Run {
-            first: run.first,
-            last: frame,
-        });
+        self.run = Some(run.to(frame));
 
         let older_slot = (frame - 1) % PYRAMID_SLOTS;
-        let slot = self.ring.slot(frame);
 
-        self.match_pair(&self.deep_ctx, older_slot, newer_slot, false);
-        self.fit(None, slot);
+        self.match_pair(client, &self.deep_ctx, older_slot, newer_slot, false)?;
+        self.fit(client, None, slot)?;
 
-        self.predict(slot);
-        self.match_pair(&self.ctx, older_slot, newer_slot, true);
-        self.fit(Some(slot), slot);
+        self.predict(client, slot)?;
+        self.match_pair(client, &self.ctx, older_slot, newer_slot, true)?;
 
-        Ok(())
+        self.fit(client, Some(slot), slot)
     }
 
     /// Normalises `luma`, measures its block means, and writes it high-passed into pyramid slot
     /// `slot` with its coarser levels.
-    fn build_pyramid(&self, luma: &DevicePlane<'_>, slot: u32) {
+    fn build_pyramid(&self, client: &GpuClient, luma: &GpuBuffer, slot: u32) -> Result<(), GpuError> {
         let pixels = self.width * self.height;
+        let bias = ChannelMode::Luma.float_bias();
         let target = IngestTarget {
             ring: &self.luma,
-            ring_len: pixels as usize,
             offset: 0,
             pixels,
             channels: 1,
-            bias: ChannelMode::Luma.float_bias(),
+            bias,
         };
-        let planes = [*luma];
+        let planes = std::slice::from_ref(luma);
+        ingest(client, planes, self.input, &self.plane_placeholder, target)?;
 
-        ingest(&self.client, &planes, self.input, &self.plane_placeholder, target);
-        self.measure_block_means();
-        self.high_pass_into(slot);
+        run_block_means(client, &self.ctx, self.width, self.height, &self.luma, &self.sad)?;
+
+        let pyramid_slot = PyramidSlot {
+            width: self.width,
+            height: self.height,
+            frame_count: PYRAMID_SLOTS,
+            slot,
+            align: self.deep_ctx.align,
+        };
+        let level0 = pyramid_slot.range(&self.pyramid, 0);
+        high_pass_into(
+            client,
+            &self.luma,
+            &self.luma_rows,
+            level0,
+            self.width,
+            self.height,
+        )?;
+
         run_pyramid_downscale(
-            &self.client,
+            client,
             &self.deep_ctx,
             self.width,
             self.height,
             PYRAMID_SLOTS,
             slot,
             &self.pyramid,
-        );
-    }
-
-    /// Writes the block means of the newest luma to the third confidence stride of `sad`.
-    fn measure_block_means(&self) {
-        let pixels = (self.width * self.height) as usize;
-        let blocks = self.ctx.blocks_x * self.ctx.blocks_y;
-        let means_offset = 2 * self.ctx.confidence_bytes_per_neighbour();
-        let means = self.sad.clone().offset_start(means_offset);
-        let cube_count = CubeCount::new_1d(blocks.div_ceil(FIT_THREADS));
-        let cube_dim = CubeDim::new_1d(FIT_THREADS);
-
-        let luma_arg = bind(&self.luma, pixels);
-        let means_arg = bind(&means, blocks as usize);
-
-        // SAFETY: the bindings cover the luma plane and one stride of `sad`, and the kernel guards
-        // every block index.
-        unsafe {
-            mc_block_means::launch_unchecked(
-                &self.client,
-                cube_count,
-                cube_dim,
-                luma_arg,
-                means_arg,
-                self.width,
-                self.height,
-                self.ctx.blksize,
-                self.ctx.step,
-                self.ctx.blocks_x,
-                self.ctx.blocks_y,
-            );
-        }
-    }
-
-    /// Writes the newest luma minus its local mean to level 0 of pyramid slot `slot`.
-    fn high_pass_into(&self, slot: u32) {
-        let pixels = (self.width * self.height) as usize;
-        let align = self.deep_ctx.align;
-        let offset_bytes = pyramid_slot_byte_offset(self.width, self.height, PYRAMID_SLOTS, 0, slot, align);
-        let level0 = self.pyramid.clone().offset_start(offset_bytes);
-        let cubes_x = self.width.div_ceil(HIGH_PASS_TILE);
-        let cubes_y = self.height.div_ceil(HIGH_PASS_TILE);
-
-        let luma_arg = bind(&self.luma, pixels);
-        let rows_arg = bind(&self.luma_rows, pixels);
-        let grid = CubeCount::new_2d(cubes_x, cubes_y);
-        let dim = CubeDim::new_2d(HIGH_PASS_TILE, HIGH_PASS_TILE);
-
-        // SAFETY: both bindings cover a whole luma plane, and the kernel guards every pixel.
-        unsafe {
-            mc_box_rows::launch_unchecked(
-                &self.client,
-                grid,
-                dim,
-                luma_arg,
-                rows_arg,
-                self.width,
-                self.height,
-                HIGH_PASS_RADIUS,
-            );
-        }
-
-        let luma_arg = bind(&self.luma, pixels);
-        let rows_arg = bind(&self.luma_rows, pixels);
-        let level0_arg = bind(&level0, pixels);
-        let grid = CubeCount::new_2d(cubes_x, cubes_y);
-        let dim = CubeDim::new_2d(HIGH_PASS_TILE, HIGH_PASS_TILE);
-
-        // SAFETY: every binding covers one luma plane, and level 0 of a slot holds a whole plane.
-        unsafe {
-            mc_high_pass_cols::launch_unchecked(
-                &self.client,
-                grid,
-                dim,
-                luma_arg,
-                rows_arg,
-                level0_arg,
-                self.width,
-                self.height,
-                HIGH_PASS_RADIUS,
-            );
-        }
+        )
     }
 
     /// Composes the one-step prediction of the model in ring slot `slot`.
-    fn predict(&self, slot: u32) {
+    fn predict(&self, client: &GpuClient, slot: u32) -> Result<(), GpuError> {
         let gaps = &self.gap_tables[slot as usize];
 
-        run_compose_models(&self.client, &self.ring, gaps, &self.predictions, 1, 0, 1);
+        run_compose_models(client, &self.models, gaps, &self.predictions, 1, 0, 1)
     }
 
     /// Matches the older frame's blocks into the newer frame with the search of `ctx`, also around
@@ -375,8 +333,16 @@ impl PairModelProducer {
     ///
     /// The seeded match keeps its raw vectors, because the refit reads sub-pixel motion from how
     /// they spread between neighbouring whole pixels.
-    fn match_pair(&self, ctx: &MotionCtx, older_slot: u32, newer_slot: u32, seeded: bool) {
+    fn match_pair(
+        &self,
+        client: &GpuClient,
+        ctx: &MotionCtx,
+        older_slot: u32,
+        newer_slot: u32,
+        seeded: bool,
+    ) -> Result<(), GpuError> {
         let predictions = seeded.then_some(&self.predictions);
+        let mv_len = ctx.pair_direction_len() as usize;
         let targets = MatchTargets {
             pyramid: &self.pyramid,
             frame_count: PYRAMID_SLOTS,
@@ -384,98 +350,31 @@ impl PairModelProducer {
             neighbour_slots: &self.slot_tables[newer_slot as usize],
             neighbours: 1,
             mv_field: &self.field,
-            mv_len: ctx.pair_direction_len() as usize,
+            mv_len,
             predictions,
             sad: Some(&self.sad),
         };
 
-        run_block_search(&self.client, ctx, self.width, self.height, &targets);
+        run_block_search(client, ctx, self.width, self.height, &targets)
     }
 
     /// Fits the matched field into ring slot `slot`, starting from ring slot `prior` when given.
-    fn fit(&self, prior: Option<u32>, slot: u32) {
+    fn fit(&self, client: &GpuClient, prior: Option<u32>, slot: u32) -> Result<(), GpuError> {
         let field = FitField {
-            pairs: &self.field,
-            direction: 0,
-            sad: Some(&self.sad),
-            has_contrast: true,
+            field: &self.field,
+            sad: &self.sad,
         };
 
         run_model_fit(
-            &self.client,
+            client,
             &self.ctx,
             self.width,
             self.height,
             field,
             &self.scratch,
             prior,
-            &self.ring,
+            &self.models,
             slot,
-        );
+        )
     }
-
-    fn write_identity(&self, frame: u32) {
-        let slot = self.ring.slot(frame);
-        let cube_count = CubeCount::new_1d(1);
-        let cube_dim = CubeDim::new_1d(1);
-        let models_arg = bind(self.ring.handle(), self.ring.words());
-
-        // SAFETY: the binding covers the ring and the slot lies inside it.
-        unsafe {
-            mc_model_identity::launch_unchecked(&self.client, cube_count, cube_dim, models_arg, slot);
-        }
-    }
-}
-
-/// A one-word `u32` table holding `value`.
-fn single_word_table(client: &Client, value: u32) -> Handle {
-    let table = [value];
-    let bytes = u32::as_bytes(&table);
-
-    client.create_from_slice(bytes)
-}
-
-fn checked_times(count: Option<u64>, factor: u64) -> Option<u64> {
-    count.and_then(|count| count.checked_mul(factor))
-}
-
-/// The element count of every buffer [PairModelProducer::new] sizes from the frame.
-pub(crate) fn producer_buffer_sizes(
-    client: &Client,
-    luma_width: u32,
-    luma_height: u32,
-    depth: u32,
-) -> Vec<BufferSize> {
-    let align = StorageAlign::from_client(client);
-    let ctx = acquisition_ctx(luma_width, luma_height, align);
-
-    let slots = u64::from(PYRAMID_SLOTS);
-    let per_frame = pyramid_pixels_per_frame(luma_width, luma_height, ctx.pyramid_levels, align);
-    let per_frame = u64::try_from(per_frame).ok();
-    let pyramid = checked_times(per_frame, slots);
-
-    let blocks = u64::from(ctx.blocks_x).checked_mul(u64::from(ctx.blocks_y));
-    let field_bytes = checked_times(blocks, 2 * size_of::<i32>() as u64);
-    let field_bytes = field_bytes.and_then(|bytes| align.checked_pad_bytes(bytes));
-    let field = field_bytes.map(|bytes| bytes / size_of::<i32>() as u64);
-    let sad_bytes = checked_times(blocks, size_of::<f32>() as u64);
-    let sad_bytes = sad_bytes.and_then(|bytes| align.checked_pad_bytes(bytes));
-    let sad_stride = sad_bytes.map(|bytes| bytes / size_of::<f32>() as u64);
-    let sad = checked_times(sad_stride, 3);
-    let plane = u64::from(luma_width) * u64::from(luma_height);
-
-    let partial_count = blocks.map(|blocks| blocks.div_ceil(u64::from(FIT_THREADS)));
-    let partials = checked_times(partial_count, u64::from(FIT_LANES));
-    let ring = u64::from(depth) * u64::from(MODEL_WORDS);
-
-    vec![
-        ("pair model pyramid", pyramid),
-        ("pair model field", field),
-        ("pair model SAD", sad),
-        ("pair model luma", Some(plane)),
-        ("pair model luma rows", Some(plane)),
-        ("pair model fit weights", blocks),
-        ("pair model fit partials", partials),
-        ("pair model ring", Some(ring)),
-    ]
 }

@@ -1,540 +1,545 @@
-use anyhow::Context;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use std::f32::consts::SQRT_2;
 
-use super::NOISE_BLOCK_1D;
-use super::kernels::{
-    SPECTRUM_CELL_WORDS,
-    SPECTRUM_CUBE_CELLS,
-    SPECTRUM_CUBE_THREADS,
-    noise_block_accept,
-    noise_block_derive,
-    noise_sample_finish,
-    noise_spectrum_cells,
-    noise_spectrum_finish,
-    spectrum_cells,
+use super::reading::{READING_WORDS, immerkaer_queries, sample_queries, sample_tags};
+use super::select::{SELECT_CUBE_THREADS, SelectBatch};
+use super::settings::{
+    BLOCK_FIELDS,
+    frame_block_count,
+    frame_cube_count,
+    frame_immerkaer_lanes,
+    frame_immerkaer_tags,
+    sample_lanes_per_block,
 };
-use super::reading::READING_WORDS;
-use super::select::{SELECT_CUBE_THREADS, SelectBatch, batch_args, resolve_cube_threads};
-use super::spatial::{
-    NoiseCtx,
-    immerkaer_sigma_scale,
-    noise_partials_slot_view,
-    partials_len,
-    run_noise_estimate,
+use super::spatial::{immerkaer_sigma_scale, partials_len};
+use super::temporal::{min_static_blocks, temporal_stats_slot_len};
+use super::{FrameGeometry, NOISE_BLOCK_1D, WORD_BYTES, check_bytes};
+use crate::gpu::shader_index::{
+    NOISE_BLOCK_ACCEPT_C1,
+    NOISE_BLOCK_ACCEPT_C2,
+    NOISE_BLOCK_DERIVE,
+    NOISE_SAMPLE_FINISH_C1_T0_256,
+    NOISE_SAMPLE_FINISH_C1_T0_1024,
+    NOISE_SAMPLE_FINISH_C1_T1_256,
+    NOISE_SAMPLE_FINISH_C1_T1_1024,
+    NOISE_SAMPLE_FINISH_C2_T0_256,
+    NOISE_SAMPLE_FINISH_C2_T0_1024,
+    NOISE_SAMPLE_FINISH_C2_T1_256,
+    NOISE_SAMPLE_FINISH_C2_T1_1024,
 };
-use super::state::{BLOCK_FIELDS, NoiseState, block_count, cube_count, spectrum_lanes};
-use super::temporal::{
-    StatsMotion,
-    StillField,
-    TemporalStatsCtx,
-    run_temporal_noise_stats,
-    temporal_stats_slot_len,
-    temporal_stats_slot_view,
-    zero_temporal_stats_on_cut,
-    zero_temporal_stats_slot,
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, check_channels};
+
+/// The bindings of [NOISE_BLOCK_DERIVE].
+const DERIVE_BINDINGS: u32 = 10;
+
+/// The bindings of each block accept entry.
+const ACCEPT_BINDINGS: u32 = 7;
+
+/// The bindings of a finish entry that resolves only the immerkaer batch.
+const FINISH_SPATIAL_BINDINGS: u32 = 3;
+
+/// The bindings of a finish entry that also resolves the sample batch.
+const FINISH_TEMPORAL_BINDINGS: u32 = 5;
+
+/// The family name of the finish entries, used when no entry fits a launch.
+const FINISH_NAME: &str = "noise_sample_finish";
+
+/// One finish entry and the reading it is sized for.
+pub(crate) struct FinishVariant {
+    /// The channels of the plane.
+    pub(crate) channels: u32,
+    /// Whether the reading resolves a sample batch.
+    pub(crate) temporal: bool,
+    /// The entry sized for this reading, on its own workgroup size.
+    pub(crate) kernel: &'static KernelEntry,
+}
+
+/// Every finish entry, one per reading and workgroup size production launches.
+pub(crate) const FINISH_VARIANTS: [FinishVariant; 8] = [
+    FinishVariant {
+        channels: 1,
+        temporal: false,
+        kernel: &NOISE_SAMPLE_FINISH_C1_T0_256,
+    },
+    FinishVariant {
+        channels: 1,
+        temporal: false,
+        kernel: &NOISE_SAMPLE_FINISH_C1_T0_1024,
+    },
+    FinishVariant {
+        channels: 2,
+        temporal: false,
+        kernel: &NOISE_SAMPLE_FINISH_C2_T0_256,
+    },
+    FinishVariant {
+        channels: 2,
+        temporal: false,
+        kernel: &NOISE_SAMPLE_FINISH_C2_T0_1024,
+    },
+    FinishVariant {
+        channels: 1,
+        temporal: true,
+        kernel: &NOISE_SAMPLE_FINISH_C1_T1_256,
+    },
+    FinishVariant {
+        channels: 1,
+        temporal: true,
+        kernel: &NOISE_SAMPLE_FINISH_C1_T1_1024,
+    },
+    FinishVariant {
+        channels: 2,
+        temporal: true,
+        kernel: &NOISE_SAMPLE_FINISH_C2_T1_256,
+    },
+    FinishVariant {
+        channels: 2,
+        temporal: true,
+        kernel: &NOISE_SAMPLE_FINISH_C2_T1_1024,
+    },
+];
+
+const _: () = assert!(
+    NOISE_BLOCK_DERIVE.workgroup[0] == NOISE_BLOCK_1D,
+    "noise_block_derive runs one thread per cube or block"
+);
+const _: () = assert!(
+    NOISE_BLOCK_DERIVE.binds_densely(DERIVE_BINDINGS),
+    "noise_block_derive keeps every binding"
+);
+const _: () = {
+    let entries = [&NOISE_BLOCK_ACCEPT_C1, &NOISE_BLOCK_ACCEPT_C2];
+    let mut index = 0;
+    while index < entries.len() {
+        assert!(
+            entries[index].workgroup[0] == SELECT_CUBE_THREADS,
+            "noise_block_accept resolves on one select workgroup"
+        );
+        assert!(
+            entries[index].binds_densely(ACCEPT_BINDINGS),
+            "noise_block_accept never reads queries or tag ranges"
+        );
+        index += 1;
+    }
 };
-use crate::tune::gpu::bind;
-
-impl NoiseState {
-    /// Queues the Immerkær estimate and the band rms for the frame in `slot` of `input`, and
-    /// zeroes its temporal statistics.
-    ///
-    /// It reads a frame with no neighbour to difference against. A state that holds fixed values
-    /// queues nothing.
-    pub(crate) fn queue_lone_stats(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return Ok(());
+const _: () = {
+    let mut index = 0;
+    while index < FINISH_VARIANTS.len() {
+        let variant = &FINISH_VARIANTS[index];
+        let expected = if variant.temporal {
+            FINISH_TEMPORAL_BINDINGS
+        } else {
+            FINISH_SPATIAL_BINDINGS
         };
-
-        self.queue_immerkaer(input, slot)?;
-        self.queue_spectrum(input, slot);
-
-        let Some(stats_buf) = measurement.stats.as_ref() else {
-            return Ok(());
-        };
-
-        let shape = self.shape;
-        zero_temporal_stats_slot(
-            &self.client,
-            stats_buf,
-            shape.width,
-            shape.height,
-            shape.channels,
-            slot,
-            shape.align,
+        assert!(
+            variant.kernel.binds_densely(expected),
+            "noise_sample_finish never reads queries, tag ranges or an unresolved batch"
         );
-
-        Ok(())
+        index += 1;
     }
+};
 
-    /// Queues the Immerkær estimate and the band rms for the frame in `slot` of `input`.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_spatial_stats(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
-        if self.measurement.is_none() {
-            return Ok(());
-        }
+/// The finish entry for a reading of `channels` channels, with or without `temporal` stats, on
+/// `cube_threads` threads.
+pub(crate) fn finish_kernel(
+    channels: u32,
+    temporal: bool,
+    cube_threads: u32,
+) -> Result<&'static KernelEntry, GpuError> {
+    let matching = FINISH_VARIANTS.iter().find(|variant| {
+        let threads = variant.kernel.workgroup[0];
+        variant.channels == channels && variant.temporal == temporal && threads == cube_threads
+    });
 
-        self.queue_immerkaer(input, slot)?;
-        self.queue_spectrum(input, slot);
+    let Some(variant) = matching else {
+        let variant = format!("{channels} channels, temporal {temporal}, {cube_threads} threads");
+        return Err(GpuError::MissingVariant {
+            name: FINISH_NAME,
+            variant,
+        });
+    };
 
-        Ok(())
-    }
+    Ok(variant.kernel)
+}
 
-    /// Queues the band rms of the flattest quarter of the luma cells of the frame in `slot` of
-    /// `input`, into the band words of the slot's reading, returning how many launches that took.
-    ///
-    /// It runs the cell transform, the spectrum batch and the finish in 5 launches. A state with the
-    /// frame spectrum off, which every chroma state is, or one that holds fixed values queues
-    /// nothing.
-    pub(crate) fn queue_spectrum(&self, input: &Handle, slot: u32) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let Some(spectrum) = measurement.spectrum.as_ref() else {
-            return 0;
-        };
-
-        let shape = self.shape;
-        let cells = spectrum_cells(shape.width, shape.height);
-        let lanes = spectrum_lanes(shape);
-        let grid = lanes.div_ceil(SPECTRUM_CUBE_CELLS);
-        let input_len = (shape.frames * shape.height * shape.width * shape.channels) as usize;
-        let cells_len = (lanes * SPECTRUM_CELL_WORDS) as usize;
-        let batch = &spectrum.batch;
-        let batch_len = lanes as usize;
-        let clear = clear_args(batch);
-
-        unsafe {
-            noise_spectrum_cells::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(SPECTRUM_CUBE_THREADS),
-                BufferArg::from_raw_parts(input.clone(), input_len),
-                bind(&spectrum.cells, cells_len),
-                bind(batch.keys(), batch_len),
-                bind(batch.tags(), batch_len),
-                clear.histogram,
-                clear.state,
-                slot,
-                shape.width,
-                shape.height,
-                shape.channels,
-            );
-        }
-
-        let passes = batch.queue(&self.client);
-        let threads = resolve_cube_threads(&self.client);
-        let spectrum_args = batch_args(batch);
-        let readings_len = (shape.frames * READING_WORDS) as usize;
-
-        unsafe {
-            noise_spectrum_finish::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(1),
-                CubeDim::new_1d(threads),
-                bind(&spectrum.cells, cells_len),
-                spectrum_args.histogram,
-                spectrum_args.state,
-                spectrum_args.queries,
-                spectrum_args.tag_ranges,
-                bind(&measurement.readings, readings_len),
-                slot,
-                cells,
-                threads,
-            );
-        }
-
-        passes + 2
-    }
-
-    /// Queues the stats of the frame in `slot` of `input` against the frame in `previous`, with no
-    /// motion between the two.
-    pub(crate) fn queue_still_stats(
-        &self,
-        input: &Handle,
-        slot: u32,
-        previous: u32,
-    ) -> Result<(), anyhow::Error> {
-        self.queue_spatial_stats(input, slot)?;
-
-        let still = StillField::new(&self.client);
-        let motion = still.motion();
-
-        self.queue_compensated_stats(input, slot, previous, motion)
-    }
-
-    /// Queues the temporal statistics of `slot` against `neighbour` shifted along `motion`.
-    ///
-    /// It overwrites the records of `slot` and runs no Immerkær pass. A state that holds fixed
-    /// values or keeps no temporal stats queues nothing.
-    pub(crate) fn queue_compensated_stats(
-        &self,
-        input: &Handle,
-        slot: u32,
-        neighbour: u32,
-        motion: StatsMotion<'_>,
-    ) -> Result<(), anyhow::Error> {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return Ok(());
-        };
-
-        let Some(stats_buf) = measurement.stats.as_ref() else {
-            return Ok(());
-        };
-
-        self.queue_temporal_stats(input, stats_buf, slot, neighbour, motion)
-    }
-
-    /// Clears the temporal statistics of `slot` when word `cut_word` of `pair_stats` flags the pair
-    /// they measured as straddling a scene cut, so the frame keeps no temporal sample.
-    ///
-    /// A state that holds fixed values or keeps no temporal stats queues nothing.
-    pub(crate) fn queue_cut_gate(&self, slot: u32, pair_stats: &Handle, cut_word: u32) {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return;
-        };
-
-        let Some(stats_buf) = measurement.stats.as_ref() else {
-            return;
-        };
-
-        let shape = self.shape;
-        let records = temporal_stats_slot_view(
-            stats_buf,
-            shape.width,
-            shape.height,
-            shape.channels,
-            shape.frames,
-            slot,
-            shape.align,
-        );
-        let records_len = temporal_stats_slot_len(shape.width, shape.height, shape.channels);
-
-        zero_temporal_stats_on_cut(&self.client, records, records_len as u32, pair_stats, cut_word);
-    }
-
-    fn queue_temporal_stats(
-        &self,
-        input: &Handle,
-        stats_buf: &Handle,
-        slot: u32,
-        slot_prev: u32,
-        motion: StatsMotion<'_>,
-    ) -> Result<(), anyhow::Error> {
-        let shape = self.shape;
-        let stats_ctx = TemporalStatsCtx {
-            width: shape.width,
-            height: shape.height,
-            channels: shape.channels,
-            frame_count: shape.frames,
-            slot_new: slot,
-            slot_prev,
-            input_buf: input,
-            stats_buf,
-            align: shape.align,
-            motion,
-        };
-        run_temporal_noise_stats(&self.client, &stats_ctx).context("temporal noise stats dispatch failed")
-    }
-
-    fn queue_immerkaer(&self, input: &Handle, slot: u32) -> Result<(), anyhow::Error> {
-        let measurement = self.measurement();
-        let shape = self.shape;
-        let partials_slot = self.partials_slot(slot);
-
-        let noise_ctx = NoiseCtx {
-            width: shape.width,
-            height: shape.height,
-            channels: shape.channels,
-            frame_count: shape.frames,
-            frame: slot,
-            slot,
-            input_buf: input,
-            partials_buf: &partials_slot,
-            results_buf: &measurement.results,
-        };
-
-        run_noise_estimate(&self.client, &noise_ctx).context("noise estimate dispatch failed")
+/// The block accept entry for `channels` channels.
+fn accept_kernel(channels: u32) -> &'static KernelEntry {
+    if channels == 1 {
+        &NOISE_BLOCK_ACCEPT_C1
+    } else {
+        &NOISE_BLOCK_ACCEPT_C2
     }
 }
 
-impl NoiseState {
-    /// Queues the reading of the stats in `slot` into the slot's reading words, returning how many
-    /// launches that took.
-    ///
-    /// With temporal stats that is block derive, the immerkaer batch, block accept, the sample batch
-    /// and the finish, 9 launches. Without temporal stats it is block derive, the immerkaer batch and
-    /// the finish, 5 launches. A state that holds fixed values queues nothing.
-    pub(crate) fn queue_reading(&self, slot: u32) -> Result<u32, anyhow::Error> {
-        let stages = [
-            self.queue_block_derive(slot),
-            self.queue_immerkaer_batch(),
-            self.queue_block_accept(slot),
-            self.queue_sample_batch(),
-            self.queue_sample_finish(slot),
-        ];
+/// The buffers one slot's temporal sample is built in.
+pub struct SampleScratch {
+    /// [BLOCK_FIELDS](crate::noise::settings::BLOCK_FIELDS) values per block.
+    pub(super) block_values: GpuBuffer,
+    /// One flag word per block.
+    pub(super) block_flags: GpuBuffer,
+    /// Each block's kept sigma and accepted flag per channel, plus its correlation.
+    pub(super) batch: SelectBatch,
+}
 
-        Ok(stages.iter().sum())
+impl SampleScratch {
+    fn new(client: &GpuClient, geometry: FrameGeometry, channels: u32) -> Result<Self, GpuError> {
+        let blocks = frame_block_count(geometry.width, geometry.height);
+        let values_bytes = u64::from(blocks * BLOCK_FIELDS) * WORD_BYTES;
+        let flags_bytes = u64::from(blocks) * WORD_BYTES;
+        let tag_count = sample_tags(channels);
+        let min_counts = vec![0_u32; tag_count as usize];
+        let queries = sample_queries(channels);
+        let lanes = sample_lanes_per_block(channels) * blocks;
+
+        let block_values = client.alloc(values_bytes)?;
+        let block_flags = client.alloc(flags_bytes)?;
+        let batch = SelectBatch::new(client, lanes, &min_counts, &queries)?;
+
+        Ok(Self {
+            block_values,
+            block_flags,
+            batch,
+        })
     }
 
-    /// Queues the Immerkær cube lanes, with temporal stats every block's derived values, and the
-    /// clear of every batch.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_block_derive(&self, slot: u32) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let shape = self.shape;
-        let cubes = cube_count(shape);
-        let blocks = if shape.temporal { block_count(shape) } else { 0 };
-        let threads = cubes.max(blocks);
-        let grid = threads.div_ceil(NOISE_BLOCK_1D);
-        let batch = &measurement.immerkaer_batch;
-        let batch_len = batch.len() as usize;
-        let (partials, partials_words) = self.partials_view(slot);
-        let block_args = self.block_args(slot, &partials, partials_words);
-        let immerkaer_clear = clear_args(batch);
-        let sample = self.sample_batch().unwrap_or(batch);
-        let sample_clear = clear_args(sample);
-        let scale = immerkaer_sigma_scale();
-
-        // A batch the reading leaves out is never touched, so the immerkaer batch stands in for it.
-        unsafe {
-            noise_block_derive::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(NOISE_BLOCK_1D),
-                BufferArg::from_raw_parts(partials, partials_words),
-                block_args.records,
-                block_args.values,
-                block_args.flags,
-                bind(batch.keys(), batch_len),
-                bind(batch.tags(), batch_len),
-                immerkaer_clear.histogram,
-                immerkaer_clear.state,
-                sample_clear.histogram,
-                sample_clear.state,
-                scale,
-                shape.width,
-                shape.height,
-                shape.channels,
-                shape.temporal,
-                batch.tag_count(),
-                batch.query_count(),
-            );
-        }
-
-        1
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn block_values(&self) -> &GpuBuffer {
+        &self.block_values
     }
 
-    /// Queues the immerkaer batch's three histogram passes.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_immerkaer_batch(&self) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        measurement.immerkaer_batch.queue(&self.client)
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn block_flags(&self) -> &GpuBuffer {
+        &self.block_flags
     }
 
-    /// Queues the outlier ceiling and the sample batch's lanes, with temporal stats.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_block_accept(&self, slot: u32) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let Some(sample) = measurement.sample.as_ref() else {
-            return 0;
-        };
-
-        let shape = self.shape;
-        let blocks = block_count(shape);
-        let grid = blocks.div_ceil(SELECT_CUBE_THREADS);
-        let reference = &measurement.immerkaer_batch;
-        let reference_args = batch_args(reference);
-        let (records, records_len) = self.records_view(slot).expect("a sample implies temporal stats");
-        let values_len = (blocks * BLOCK_FIELDS) as usize;
-        let batch_len = sample.batch.len() as usize;
-
-        unsafe {
-            noise_block_accept::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(SELECT_CUBE_THREADS),
-                BufferArg::from_raw_parts(records, records_len),
-                bind(&sample.block_values, values_len),
-                bind(&sample.block_flags, blocks as usize),
-                reference_args.histogram,
-                reference_args.state,
-                reference_args.queries,
-                reference_args.tag_ranges,
-                bind(sample.batch.keys(), batch_len),
-                bind(sample.batch.tags(), batch_len),
-                shape.width,
-                shape.height,
-                shape.channels,
-                reference.tag_count(),
-                reference.query_count(),
-            );
-        }
-
-        1
-    }
-
-    /// Queues the sample batch's three histogram passes, with temporal stats.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_sample_batch(&self) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let Some(sample) = measurement.sample.as_ref() else {
-            return 0;
-        };
-
-        sample.batch.queue(&self.client)
-    }
-
-    /// Queues the finish, which writes the reading of `slot`.
-    ///
-    /// A state that holds fixed values queues nothing.
-    pub(crate) fn queue_sample_finish(&self, slot: u32) -> u32 {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return 0;
-        };
-
-        let shape = self.shape;
-        let threads = resolve_cube_threads(&self.client);
-        let immerkaer = &measurement.immerkaer_batch;
-        let sample = self.sample_batch().unwrap_or(immerkaer);
-        let immerkaer_args = batch_args(immerkaer);
-        let sample_args = batch_args(sample);
-        let blocks = block_count(shape) as f32;
-        let readings_len = (shape.frames * READING_WORDS) as usize;
-
-        // A batch the reading leaves out is never touched, so the immerkaer batch stands in for it.
-        unsafe {
-            noise_sample_finish::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(1),
-                CubeDim::new_1d(threads),
-                immerkaer_args.histogram,
-                immerkaer_args.state,
-                immerkaer_args.queries,
-                immerkaer_args.tag_ranges,
-                sample_args.histogram,
-                sample_args.state,
-                sample_args.queries,
-                sample_args.tag_ranges,
-                bind(&measurement.readings, readings_len),
-                slot,
-                blocks,
-                measurement.min_accepted,
-                immerkaer.tag_count(),
-                immerkaer.query_count(),
-                shape.channels,
-                shape.temporal,
-                threads,
-            );
-        }
-
-        1
-    }
-
-    fn sample_batch(&self) -> Option<&SelectBatch> {
-        let sample = self.measurement().sample.as_ref();
-        sample.map(|sample| &sample.batch)
-    }
-
-    /// The records of `slot` with their length in words.
-    pub(super) fn records_view(&self, slot: u32) -> Option<(Handle, usize)> {
-        let measurement = self.measurement();
-        let shape = self.shape;
-        let stats_buf = measurement.stats.as_ref()?;
-        let records = temporal_stats_slot_view(
-            stats_buf,
-            shape.width,
-            shape.height,
-            shape.channels,
-            shape.frames,
-            slot,
-            shape.align,
-        );
-        let records_len = temporal_stats_slot_len(shape.width, shape.height, shape.channels);
-
-        Some((records, records_len))
-    }
-
-    /// The partials of `slot` with their length in words.
-    fn partials_view(&self, slot: u32) -> (Handle, usize) {
-        let measurement = self.measurement();
-        let shape = self.shape;
-        let partials = noise_partials_slot_view(
-            &measurement.partials,
-            shape.width,
-            shape.height,
-            shape.frames,
-            slot,
-            shape.align,
-        );
-        let partials_words = partials_len(shape.width, shape.height);
-
-        (partials, partials_words)
-    }
-
-    /// Block derive's record, value and flag bindings.
-    ///
-    /// Without temporal stats the kernel never touches them, so the partials of `slot` stand in.
-    fn block_args(&self, slot: u32, partials: &Handle, partials_words: usize) -> BlockArgs {
-        let measurement = self.measurement();
-        let records = self.records_view(slot);
-        let (Some((records, records_len)), Some(sample)) = (records, measurement.sample.as_ref()) else {
-            return BlockArgs {
-                records: bind(partials, partials_words),
-                values: bind(partials, partials_words),
-                flags: bind(partials, partials_words),
-            };
-        };
-
-        let blocks = block_count(self.shape);
-        let values_len = (blocks * BLOCK_FIELDS) as usize;
-
-        BlockArgs {
-            records: bind(&records, records_len),
-            values: bind(&sample.block_values, values_len),
-            flags: bind(&sample.block_flags, blocks as usize),
-        }
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn batch(&self) -> &SelectBatch {
+        &self.batch
     }
 }
 
-/// The per-block bindings of block derive.
-struct BlockArgs {
-    records: BufferArg,
-    values: BufferArg,
-    flags: BufferArg,
+/// The batches and block scratch one plane's readings are built in.
+pub struct ReadingScratch {
+    /// The size of the plane's frames.
+    geometry: FrameGeometry,
+    /// The channels of the plane, one or two.
+    channels: u32,
+    /// Each Immerkær cube's sigmas and, with temporal stats, each candidate block's per-channel
+    /// sigmas and texture.
+    pub(super) immerkaer: SelectBatch,
+    /// The block scratch and the sample batch, when temporal stats are measured.
+    pub(super) sample: Option<SampleScratch>,
+    /// The fewest accepted blocks a sample needs to reach the static fraction.
+    min_accepted: u32,
 }
 
-/// The bindings block derive clears a select batch through.
-struct ClearArgs {
-    histogram: BufferArg,
-    state: BufferArg,
-}
+impl ReadingScratch {
+    /// The scratch of a plane of `geometry` and `channels`, as a noise state with or without
+    /// `temporal` stats builds it.
+    ///
+    /// # Panics
+    ///
+    /// Panics on an empty frame.
+    pub fn new(
+        client: &GpuClient,
+        geometry: FrameGeometry,
+        channels: u32,
+        temporal: bool,
+    ) -> Result<Self, GpuError> {
+        check_channels(&NOISE_BLOCK_DERIVE, channels)?;
 
-fn clear_args(batch: &SelectBatch) -> ClearArgs {
-    let histogram_len = batch.histogram_len() as usize;
-    let state_len = batch.state_len() as usize;
+        let lanes = frame_immerkaer_lanes(geometry.width, geometry.height, channels, temporal);
+        let tag_count = frame_immerkaer_tags(channels, temporal);
+        let min_counts = vec![0_u32; tag_count as usize];
+        let queries = immerkaer_queries(temporal, channels);
+        let immerkaer = SelectBatch::new(client, lanes, &min_counts, &queries)?;
 
-    ClearArgs {
-        histogram: bind(batch.histogram(), histogram_len),
-        state: bind(batch.state(), state_len),
+        let sample = if temporal {
+            let scratch = SampleScratch::new(client, geometry, channels)?;
+            Some(scratch)
+        } else {
+            None
+        };
+
+        let blocks = frame_block_count(geometry.width, geometry.height);
+        let min_accepted = min_static_blocks(blocks);
+
+        Ok(Self {
+            geometry,
+            channels,
+            immerkaer,
+            sample,
+            min_accepted,
+        })
     }
+
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn immerkaer(&self) -> &SelectBatch {
+        &self.immerkaer
+    }
+
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn sample(&self) -> Option<&SampleScratch> {
+        self.sample.as_ref()
+    }
+
+    fn temporal(&self) -> bool {
+        self.sample.is_some()
+    }
+
+    fn blocks(&self) -> u32 {
+        frame_block_count(self.geometry.width, self.geometry.height)
+    }
+}
+
+/// The stats one slot's reading is read from, and the readings it is written to.
+#[derive(Clone, Copy)]
+pub struct ReadingViews<'a> {
+    /// The slot's Immerkær partials.
+    pub partials: BufferRange<'a>,
+    /// The slot's temporal stats records, present exactly when the scratch has a sample.
+    pub records: Option<BufferRange<'a>>,
+    /// One reading of [READING_WORDS](crate::noise::reading::READING_WORDS) values per slot.
+    pub readings: BufferRange<'a>,
+}
+
+/// Queues the reading of the stats in `views` into reading `slot`, returning how many launches
+/// that took.
+///
+/// With temporal stats that is block derive, the immerkaer batch, block accept, the sample batch
+/// and the finish, 9 launches. Without temporal stats it is block derive, the immerkaer batch and
+/// the finish, 5 launches. The finish runs on `cube_threads` threads. Every view is checked before
+/// the first launch.
+pub fn queue_reading(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    views: ReadingViews<'_>,
+    slot: u32,
+    cube_threads: u32,
+) -> Result<u32, GpuError> {
+    finish_kernel(scratch.channels, scratch.temporal(), cube_threads)?;
+    check_stats(scratch, views)?;
+    check_readings(views.readings, slot)?;
+
+    let derive = dispatch_block_derive(client, scratch, views)?;
+    let immerkaer = scratch.immerkaer.queue(client)?;
+    let accept = dispatch_block_accept(client, scratch, views)?;
+    let sample = match scratch.sample.as_ref() {
+        Some(sample) => sample.batch.queue(client)?,
+        None => 0,
+    };
+    let finish = queue_sample_finish(client, scratch, views.readings, slot, cube_threads)?;
+
+    Ok(derive + immerkaer + accept + sample + finish)
+}
+
+/// Queues the Immerkær cube lanes, with temporal stats every block's derived values, and the clear
+/// of every batch, returning how many launches that took.
+#[cfg(any(test, feature = "bench-api"))]
+pub fn queue_block_derive(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    views: ReadingViews<'_>,
+) -> Result<u32, GpuError> {
+    check_stats(scratch, views)?;
+
+    dispatch_block_derive(client, scratch, views)
+}
+
+/// [queue_block_derive] on views [check_stats] has passed.
+fn dispatch_block_derive(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    views: ReadingViews<'_>,
+) -> Result<u32, GpuError> {
+    let geometry = scratch.geometry;
+    let cubes = frame_cube_count(geometry.width, geometry.height);
+    let blocks = if scratch.temporal() { scratch.blocks() } else { 0 };
+    let threads = cubes.max(blocks);
+    let workgroups = threads.div_ceil(NOISE_BLOCK_1D);
+
+    let spec = [
+        geometry.width,
+        geometry.height,
+        scratch.channels,
+        u32::from(scratch.temporal()),
+        SQRT_2.to_bits(),
+    ];
+    let scale = immerkaer_sigma_scale();
+    let push = [scale.to_bits()];
+
+    let immerkaer = &scratch.immerkaer;
+    let dummy = client.dummy_buffer().whole();
+    let bindings = match (scratch.sample.as_ref(), views.records) {
+        (Some(sample), Some(records)) => [
+            views.partials,
+            records,
+            sample.block_values.whole(),
+            sample.block_flags.whole(),
+            immerkaer.keys().whole(),
+            immerkaer.tags().whole(),
+            immerkaer.histogram().whole(),
+            immerkaer.state().whole(),
+            sample.batch.histogram().whole(),
+            sample.batch.state().whole(),
+        ],
+        _ => [
+            views.partials,
+            dummy,
+            dummy,
+            dummy,
+            immerkaer.keys().whole(),
+            immerkaer.tags().whole(),
+            immerkaer.histogram().whole(),
+            immerkaer.state().whole(),
+            dummy,
+            dummy,
+        ],
+    };
+    let launch = Launch {
+        kernel: &NOISE_BLOCK_DERIVE,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [workgroups, 1, 1],
+    };
+    client.dispatch(&launch)?;
+
+    Ok(1)
+}
+
+/// Queues the outlier ceiling and the sample batch's lanes, returning how many launches that took.
+///
+/// Without temporal stats it queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
+pub fn queue_block_accept(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    views: ReadingViews<'_>,
+) -> Result<u32, GpuError> {
+    check_stats(scratch, views)?;
+
+    dispatch_block_accept(client, scratch, views)
+}
+
+/// [queue_block_accept] on views [check_stats] has passed.
+fn dispatch_block_accept(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    views: ReadingViews<'_>,
+) -> Result<u32, GpuError> {
+    let (Some(sample), Some(records)) = (scratch.sample.as_ref(), views.records) else {
+        return Ok(0);
+    };
+
+    let geometry = scratch.geometry;
+    let workgroups = scratch.blocks().div_ceil(SELECT_CUBE_THREADS);
+    let immerkaer = &scratch.immerkaer;
+
+    let spec = [geometry.width, geometry.height];
+    let bindings = [
+        records,
+        sample.block_values.whole(),
+        sample.block_flags.whole(),
+        immerkaer.histogram().whole(),
+        immerkaer.state().whole(),
+        sample.batch.keys().whole(),
+        sample.batch.tags().whole(),
+    ];
+    let launch = Launch {
+        kernel: accept_kernel(scratch.channels),
+        spec: &spec,
+        push: &[],
+        bindings: &bindings,
+        groups: [workgroups, 1, 1],
+    };
+    client.dispatch(&launch)?;
+
+    Ok(1)
+}
+
+/// Queues the finish, which writes reading `slot` of `readings` on `cube_threads` threads, returning
+/// how many launches that took.
+pub fn queue_sample_finish(
+    client: &GpuClient,
+    scratch: &ReadingScratch,
+    readings: BufferRange<'_>,
+    slot: u32,
+    cube_threads: u32,
+) -> Result<u32, GpuError> {
+    let kernel = finish_kernel(scratch.channels, scratch.temporal(), cube_threads)?;
+    check_readings(readings, slot)?;
+
+    let blocks = scratch.blocks() as f32;
+    let push = [slot, blocks.to_bits(), scratch.min_accepted];
+
+    // A finish without temporal stats binds only the first three buffers.
+    let dummy = client.dummy_buffer().whole();
+    let (sample_histogram, sample_state) = match scratch.sample.as_ref() {
+        Some(sample) => (sample.batch.histogram().whole(), sample.batch.state().whole()),
+        None => (dummy, dummy),
+    };
+    let immerkaer = &scratch.immerkaer;
+    let bindings = [
+        immerkaer.histogram().whole(),
+        immerkaer.state().whole(),
+        readings,
+        sample_histogram,
+        sample_state,
+    ];
+    let bound = &bindings[..kernel.binding_slots() as usize];
+
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: bound,
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch)?;
+
+    Ok(1)
+}
+
+/// Fails unless `views` holds records exactly when `scratch` has a sample, and every stats view
+/// covers one slot.
+fn check_stats(scratch: &ReadingScratch, views: ReadingViews<'_>) -> Result<(), GpuError> {
+    let name = NOISE_BLOCK_DERIVE.name;
+    let geometry = scratch.geometry;
+    let has_records = views.records.is_some();
+
+    if has_records != scratch.temporal() {
+        return Err(GpuError::LaunchMismatch {
+            name,
+            what: "records views",
+            expected: usize::from(scratch.temporal()),
+            got: usize::from(has_records),
+        });
+    }
+
+    let partials_bytes = partials_words(geometry) as u64 * WORD_BYTES;
+    check_bytes(name, "partials bytes", partials_bytes, views.partials)?;
+
+    if let Some(records) = views.records {
+        let records_bytes = records_words(geometry, scratch.channels) as u64 * WORD_BYTES;
+        check_bytes(name, "records bytes", records_bytes, records)?;
+    }
+
+    Ok(())
+}
+
+/// The `f32` words of one slot's Immerkær partials.
+pub fn partials_words(geometry: FrameGeometry) -> usize {
+    partials_len(geometry.width, geometry.height)
+}
+
+/// The `f32` words of one slot's temporal stats records.
+pub fn records_words(geometry: FrameGeometry, channels: u32) -> usize {
+    temporal_stats_slot_len(geometry.width, geometry.height, channels)
+}
+
+/// Fails unless `readings` holds reading `slot`.
+fn check_readings(readings: BufferRange<'_>, slot: u32) -> Result<(), GpuError> {
+    let readings_words = (u64::from(slot) + 1) * u64::from(READING_WORDS);
+    let readings_bytes = readings_words * WORD_BYTES;
+
+    check_bytes(FINISH_NAME, "readings bytes", readings_bytes, readings)
 }

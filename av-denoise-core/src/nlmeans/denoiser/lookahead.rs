@@ -1,25 +1,25 @@
 use anyhow::Context;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 
 use super::NlmDenoiser;
 use super::noise::measures_noise;
+use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::timing::timed;
-use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::ring::pass_reach;
-use crate::motion::{self, MotionCtx, run_pyramid_build};
+use crate::motion::pyramid::run_pyramid_build;
+use crate::motion::{self, MotionCtx};
 use crate::nlmeans::params::NlmParams;
 use crate::noise::NOISE_WINDOW_RADIUS;
 
 /// The frames the look-ahead of a front with a `temporal_radius` window holds before releasing the
 /// oldest into the frame ring.
 ///
-/// A frame's noise window reaches [NOISE_WINDOW_RADIUS] frames ahead of it, and the frame enters the
-/// ring `temporal_radius` frames before its own window runs. On the motion pass a frame is read once
-/// the pass centred on it has run, which takes the pass's whole window of frames at a stream's head.
+/// The extra frame past `NOISE_WINDOW_RADIUS + temporal_radius` keeps the next centre's full
+/// scene-fit window recorded one frame early so prefetch overlaps GPU work.
 pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
-    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius;
+    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius + 1;
     let pass_window = 2 * pass_reach(temporal_radius) + 1;
     if pass_window > noise_window {
         return pass_window;
@@ -29,8 +29,6 @@ pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
 }
 
 /// The frames a push waits in the look-ahead of a front built from `params`.
-///
-/// It is [lookahead_frames] for a front that measures the noise and 0 otherwise.
 pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
     if measures_noise(params) {
         let frames = lookahead_frames(params.temporal_radius);
@@ -42,20 +40,15 @@ pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
 
 /// A ring of the newest pushed frames, which the noise is read from before they enter the frame
 /// ring.
-///
-/// A front on the motion pass reads each frame against the frame after it, along the pass's
-/// motion, once the pass has searched that pair. A front off the pass reads each frame alone as it
-/// is pushed. A frame enters the frame ring [lookahead_frames] pushes later, so every frame a noise
-/// window reaches is read by then.
 pub(crate) struct LookAhead {
     /// The held frames, one slot per frame in the frame ring's layout.
-    pub(super) input: Handle,
+    pub(super) input: GpuBuffer,
     /// How many frames the look-ahead holds.
     pub(super) frames: u32,
     /// The luma pyramid of each held frame, present when the front refines the luma pass's motion.
-    pyramid: Option<Handle>,
+    pyramid: Option<GpuBuffer>,
     /// One single-slot table per held slot, so a refine can name any held frame as its neighbour.
-    pub(super) slot_tables: Vec<Handle>,
+    pub(super) slot_tables: Vec<GpuBuffer>,
     /// Frames pushed since the stream started.
     pub(super) pushed: u32,
     /// Frames released into the frame ring since the stream started.
@@ -66,10 +59,11 @@ pub(crate) struct LookAhead {
 
 impl LookAhead {
     /// The look-ahead of a front with `frame_bytes` per frame, holding `frames` frames.
-    pub(super) fn new(client: &Client, frame_bytes: usize, frames: u32) -> Self {
-        let input = client.empty(frame_bytes * frames as usize);
+    pub(super) fn new(client: &GpuClient, frame_bytes: u64, frames: u32) -> Result<Self, GpuError> {
+        let total_bytes = frame_bytes * u64::from(frames);
+        let input = client.alloc(total_bytes)?;
 
-        Self {
+        Ok(Self {
             input,
             frames,
             pyramid: None,
@@ -77,7 +71,7 @@ impl LookAhead {
             pushed: 0,
             released: 0,
             read: 0,
-        }
+        })
     }
 
     /// The frames pushed but not yet released.
@@ -95,7 +89,7 @@ impl LookAhead {
         self.pyramid.is_some()
     }
 
-    pub(super) fn pyramid(&self) -> &Handle {
+    pub(super) fn pyramid(&self) -> &GpuBuffer {
         self.pyramid
             .as_ref()
             .expect("the look-ahead has a pyramid on a front refining the luma pass's motion")
@@ -110,23 +104,25 @@ impl LookAhead {
     /// Adds a pyramid ring that holds only the full-resolution level of each frame.
     pub(super) fn keep_one_pyramid_level(
         &mut self,
-        client: &Client,
+        client: &GpuClient,
         width: u32,
         height: u32,
         align: StorageAlign,
-    ) {
-        let pyramid = pyramid_ring(client, width, height, align, self.frames);
+    ) -> Result<(), GpuError> {
+        let pyramid = pyramid_ring(client, width, height, align, self.frames)?;
         self.pyramid = Some(pyramid);
 
         if self.slot_tables.is_empty() {
-            self.slot_tables = slot_tables(client, self.frames);
+            let tables = slot_tables(client, self.frames)?;
+            self.slot_tables = tables;
         }
+
+        Ok(())
     }
 
-    /// The look-ahead's buffers by the names the buffer sizes list them under.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn buffers_for_test(&self) -> [(&'static str, Option<&Handle>); 2] {
-        [
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&GpuBuffer>)> {
+        vec![
             ("noise look-ahead ring", Some(&self.input)),
             ("look-ahead pyramid ring", self.pyramid.as_ref()),
         ]
@@ -142,29 +138,36 @@ fn format_bit_depth(format: SampleFormat) -> u32 {
 }
 
 /// The full-resolution pyramid level for each of `frames` held frames.
-fn pyramid_ring(client: &Client, width: u32, height: u32, align: StorageAlign, frames: u32) -> Handle {
-    let pyramid_pixels = motion::pyramid_pixels_per_frame(width, height, 1, align);
-    let pyramid_bytes = pyramid_pixels * frames as usize * size_of::<f32>();
+fn pyramid_ring(
+    client: &GpuClient,
+    width: u32,
+    height: u32,
+    align: StorageAlign,
+    frames: u32,
+) -> Result<GpuBuffer, GpuError> {
+    let pyramid_pixels = motion::pyramid_pixels_per_frame(width, height, 1, align) as u64;
+    let pyramid_bytes = pyramid_pixels * u64::from(frames) * WORD_BYTES;
 
-    client.empty(pyramid_bytes)
+    client.alloc(pyramid_bytes)
 }
 
 /// One single-slot table for each of `frames` held slots.
-fn slot_tables(client: &Client, frames: u32) -> Vec<Handle> {
-    (0..frames)
-        .map(|slot| {
-            let table = [slot];
-            let table_bytes = u32::as_bytes(&table);
-            client.create_from_slice(table_bytes)
-        })
-        .collect()
+fn slot_tables(client: &GpuClient, frames: u32) -> Result<Vec<GpuBuffer>, GpuError> {
+    let mut tables = Vec::with_capacity(frames as usize);
+    for slot in 0..frames {
+        let entry = [slot];
+        let buffer = client.upload_read_only(&entry)?;
+        tables.push(buffer);
+    }
+
+    Ok(tables)
 }
 
 impl NlmDenoiser {
     /// Pushes `planes` into the look-ahead, releasing its oldest frame first when it is full.
     pub(super) fn push_into_lookahead(
         &mut self,
-        planes: &[DevicePlane<'_>],
+        planes: &[GpuBuffer],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
@@ -182,19 +185,18 @@ impl NlmDenoiser {
         let pixels = self.width * self.height;
         let channels = self.params.channels.count();
         let frame_len = pixels * channels;
-        let input_len = frames as usize * frame_len as usize;
+        let offset = slot * frame_len;
         let input = self.lookahead().input.clone();
         let target = IngestTarget {
             ring: &input,
-            ring_len: input_len,
-            offset: slot * frame_len,
+            offset,
             pixels,
             channels,
             bias: self.params.channels.float_bias(),
         };
 
-        ingest(&self.client, planes, format, &self.placeholder, target);
-        self.feed_motion_pass(&input, input_len, slot * frame_len)?;
+        ingest(&self.client, planes, format, &self.placeholder, target)?;
+        self.feed_motion_pass(&input, offset)?;
 
         if let Some(scene) = self.scene.as_mut() {
             if frame == 0 {
@@ -202,9 +204,8 @@ impl NlmDenoiser {
                 scene.set_bit_depth(bit_depth);
             }
 
-            let offset = slot * frame_len;
             let stream_frame = u64::from(frame);
-            scene.store_plane(&self.client, &input, input_len, offset, stream_frame);
+            scene.store_plane(&self.client, &input, offset, stream_frame)?;
         }
 
         if self.groups_on_motion_pass() {
@@ -222,9 +223,6 @@ impl NlmDenoiser {
 
     /// Records the readings of every frame the look-ahead still holds unread, then releases its
     /// oldest frame into the next frame-ring slot.
-    ///
-    /// It runs at a stream's end, once no frame follows. Returns `false` when the look-ahead holds
-    /// nothing.
     pub(crate) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
         let Some(lookahead) = self.lookahead.as_ref() else {
             return Ok(false);
@@ -250,7 +248,6 @@ impl NlmDenoiser {
             "frames leave the look-ahead in stream order"
         );
 
-        // A frame leaves only once read, which on the motion pass can take reading it early.
         if lookahead.read <= frame {
             self.read_pass_frames_through(frame)?;
         }
@@ -258,16 +255,15 @@ impl NlmDenoiser {
         let lookahead = self.lookahead();
         let source = lookahead.input.clone();
         let source_slot = lookahead.slot(frame) as usize;
-        let held_slots = lookahead.frames as usize;
         let total_frames = self.params.total_frames() as usize;
         let slot = self.ring_head % total_frames;
         let input_buf = self.input_buf.clone();
         let client = self.client.clone();
 
         timed(&client, self, move |front| {
-            front.copy_frame_into_slot(&input_buf, slot, &source, source_slot, held_slots);
-            front.mirror_search_slot(slot);
-        });
+            front.copy_frame_into_slot(&input_buf, slot, &source, source_slot)?;
+            front.mirror_search_slot(slot)
+        })?;
 
         self.lookahead_mut().released += 1;
         self.run_post_upload_stages(slot)
@@ -281,8 +277,6 @@ impl NlmDenoiser {
     }
 
     /// The frames a push waits in the look-ahead before it enters the frame ring.
-    ///
-    /// It is 0 for a front that does not measure the noise.
     pub(crate) fn lookahead_depth(&self) -> usize {
         self.lookahead
             .as_ref()
@@ -302,9 +296,6 @@ impl NlmDenoiser {
     }
 
     /// Reads and records the noise of stream frame `frame`, just written to the look-ahead.
-    ///
-    /// Only a chroma front with no neighbours reads here, so the frame keeps only its Immerkær
-    /// values. Each reading also pools into the colour cells, on a front that measures them.
     fn read_lookahead_noise(&self, frame: u32) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let input = &lookahead.input;
@@ -313,7 +304,7 @@ impl NlmDenoiser {
         self.noise.queue_spatial_stats(input, slot)?;
         self.noise.queue_reading(slot)?;
         self.noise.queue_colour_cells(slot, frame)?;
-        self.noise.record_reading(slot, frame);
+        self.noise.record_reading(slot, frame)?;
 
         Ok(())
     }

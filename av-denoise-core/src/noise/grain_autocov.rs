@@ -1,17 +1,25 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::DERIVED_WORDS;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::WORD_BYTES;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::derived::DERIVED_WORDS;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::history::ReadingHistory;
-use super::kernels::grain_autocov::grain_autocov;
-use super::reading::READING_WORDS;
-use crate::collab::kernels::transforms::dct8_basis;
-use crate::tune::gpu::bind;
+use crate::collab::constants::dct8_basis;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::GRAIN_AUTOCOV;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch};
 
 /// The lags the grain autocovariance holds on each axis, from 0 to 7.
 pub(crate) const GRAIN_LAGS: u32 = 8;
 /// The words of one grain autocovariance table, one per pair of axis lags.
 pub(crate) const GRAIN_AUTOCOV_WORDS: u32 = GRAIN_LAGS * GRAIN_LAGS;
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    GRAIN_AUTOCOV.workgroup[0] == GRAIN_AUTOCOV_WORDS,
+    "grain_autocov needs a thread per table word"
+);
 
 /// How strongly each DCT basis function of an 8x8 cell matches itself shifted by each lag.
 ///
@@ -42,31 +50,33 @@ pub(crate) fn grain_lag_weights() -> [f32; GRAIN_AUTOCOV_WORDS as usize] {
 /// Queues the grain autocovariance of stream frame `frame` into `table`.
 ///
 /// It reads the frame's band rms from its slot of `history` and the luma sigma from `derived`.
-/// `weights` holds [grain_lag_weights](crate::noise::grain_autocov::grain_lag_weights).
-pub(crate) fn launch_grain_autocov(
-    client: &Client,
+/// `weights` holds [grain_lag_weights].
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub fn launch_grain_autocov(
+    client: &GpuClient,
     history: &ReadingHistory,
-    derived: &Handle,
-    weights: &Handle,
-    table: &Handle,
+    derived: &GpuBuffer,
+    weights: &GpuBuffer,
+    table: &GpuBuffer,
     frame: u32,
-) {
-    let capacity = history.capacity();
-    let history_slot = frame % capacity;
-    let records_len = (capacity * READING_WORDS) as usize;
-    let weights_len = GRAIN_AUTOCOV_WORDS as usize;
-    let table_len = GRAIN_AUTOCOV_WORDS as usize;
+) -> Result<(), GpuError> {
+    let history_slot = history.slot_of(frame);
+    let derived_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+    let table_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;
 
-    unsafe {
-        grain_autocov::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(GRAIN_AUTOCOV_WORDS),
-            bind(history.records(), records_len),
-            bind(derived, DERIVED_WORDS as usize),
-            bind(weights, weights_len),
-            bind(table, table_len),
-            history_slot,
-        );
-    }
+    let push = [history_slot];
+    let bindings = [
+        history.records().whole(),
+        derived.range(0, derived_bytes),
+        weights.range(0, table_bytes),
+        table.range(0, table_bytes),
+    ];
+    let launch = Launch {
+        kernel: &GRAIN_AUTOCOV,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch)
 }

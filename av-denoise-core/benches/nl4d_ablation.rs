@@ -4,32 +4,25 @@
 //! axis. A bench that ran chroma at full resolution would report four times the real work, so both
 //! planes are measured and summed into one frame's kernel cost.
 
-use av_denoise_core::bench_api::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
-use av_denoise_core::bench_api::collab::kernels::aggregate::{
-    collab_normalise,
-    collab_zero_accum,
+use std::time::Duration;
+
+use av_denoise_core::bench_api::collab::geometry::{cell_map_len, ref_count};
+use av_denoise_core::bench_api::collab::{
+    CollabAccumulators,
+    CollabClientExt,
+    CollabFrame,
+    CollabFusedLaunch,
+    CollabVariant,
     cross_frame_accum_scale,
+    dct_noise_profile,
+    grid_frames,
     kaiser_window,
     weight_scale,
 };
-use av_denoise_core::bench_api::collab::kernels::fused::{CollabVariant, collab_fused};
-use av_denoise_core::bench_api::collab::kernels::transforms::dct_noise_profile;
-use av_denoise_core::bench_api::collab::{PATCH_SIZE, grid_frames, nan_cell_map, supports_f16_search};
 use av_denoise_core::bench_api::grain_autocov::decaying_grain_table;
-use av_denoise_core::bench_api::{
-    BLOCK_X,
-    BLOCK_Y,
-    DERIVED_WORDS,
-    DerivedValues,
-    Device,
-    GRAIN_AUTOCOV_WORDS,
-    NOISE_CHANNELS,
-};
-use av_denoise_core::testing;
+use av_denoise_core::bench_api::io::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use av_denoise_core::bench_api::{DerivedValues, Device, NOISE_CHANNELS};
 use clap::Parser;
-use cubecl::benchmark::{Benchmark, BenchmarkComputations, TimingMethod};
-use cubecl::prelude::*;
-use cubecl::server::Handle;
 
 #[derive(Clone, Copy)]
 struct PlaneGeometry {
@@ -56,17 +49,16 @@ const PLANES: &[PlaneGeometry] = &[
 
 const RADIUS: u32 = 2;
 const SPATIAL_RADIUS: u32 = 9;
-const K_MAX: u32 = 8;
 const BLK_STEP: u32 = 4;
 const BLKSIZE: u32 = 8;
 const N_FRAMES: u32 = 2 * RADIUS + 1;
 const CENTRE_SLOT: u32 = RADIUS;
 const NEIGHBOUR_SLOTS: [u32; 4] = [0, 1, 3, 4];
 const SIGMA: f32 = 0.02;
-/// `Nl4dParams::default().lambda_ht`.
 const LAMBDA_HT: f32 = 4.158;
-/// The pooled threshold over `LAMBDA_HT`, as `nl4d_pool_ratio` gives it at the default lambda.
 const POOL_RATIO: f32 = 2.42 / LAMBDA_HT;
+const WARMUPS: usize = 5;
+const SAMPLES: usize = 30;
 
 fn frame_data(geometry: PlaneGeometry) -> Vec<f32> {
     let mut data = Vec::with_capacity((geometry.width * geometry.height * geometry.channels) as usize);
@@ -88,45 +80,24 @@ fn frame_data(geometry: PlaneGeometry) -> Vec<f32> {
     data
 }
 
-fn block_sync(client: &Client) {
-    let sync = client.sync();
-    cubecl::future::block_on(sync).unwrap();
-}
-
 struct Rig {
-    client: Client,
+    client: GpuClient,
     geometry: PlaneGeometry,
-    ring: Handle,
-    ring_len: usize,
-    /// An f16 copy of `ring`, which the `fused_prod_f16` row searches.
-    search_ring: Handle,
-    mv_field: Handle,
-    confidence: Handle,
-    neighbour_slots: Handle,
-    accum: Handle,
-    wsum: Handle,
-    output: Handle,
-    group_weight: Handle,
-    /// The derived noise values.
-    noise: Handle,
-    dct_profile: Handle,
-    /// One zero word, bound as the colour gains and means a luma pass never reads.
-    zero_colour: Handle,
-    /// A grain autocovariance at `SIGMA` that halves with each lag step, read by the luma prod rows.
-    grain_table: Handle,
-    /// A noise map with no value in any cell, so the kernel keeps its own threshold scale.
-    noise_map: Handle,
-    noise_map_len: usize,
-    /// The uniform aggregation window, which the `fused` row runs with.
-    kaiser_off: Handle,
-    /// A `beta = 2` window, which the `fused_kaiser` and `fused_prod` rows run with.
-    ///
-    /// The kernel loads and applies the window taps for every scattered pixel in the `fused` and
-    /// `fused_kaiser` rows, so this row checks that the taper's values add no cost over the uniform
-    /// window.
-    kaiser_on: Handle,
-    mv_len: usize,
-    conf_len: usize,
+    ring: GpuBuffer,
+    search_ring: GpuBuffer,
+    mv_field: GpuBuffer,
+    confidence: GpuBuffer,
+    neighbour_slots: GpuBuffer,
+    accum: GpuBuffer,
+    wsum: GpuBuffer,
+    output: GpuBuffer,
+    group_weight: GpuBuffer,
+    noise: GpuBuffer,
+    dct_profile: GpuBuffer,
+    grain_table: GpuBuffer,
+    noise_map: GpuBuffer,
+    kaiser_off: GpuBuffer,
+    kaiser_on: GpuBuffer,
     blocks_x: u32,
     blocks_y: u32,
     mv_stride: u32,
@@ -134,54 +105,52 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(client: Client, geometry: PlaneGeometry) -> Self {
+    fn new(client: GpuClient, geometry: PlaneGeometry) -> Self {
         let mut ring_data = Vec::new();
         for _ in 0..N_FRAMES {
             let frame = frame_data(geometry);
             ring_data.extend(frame);
         }
 
-        let ring_bytes = f32::as_bytes(&ring_data);
-        let ring = client.create_from_slice(ring_bytes);
+        let ring = client.upload_read_only(&ring_data).expect("upload ring");
         let search_values: Vec<half::f16> = ring_data
             .iter()
             .map(|value| half::f16::from_f32(*value))
             .collect();
-        let search_bytes = half::f16::as_bytes(&search_values);
-        let search_ring = client.create_from_slice(search_bytes);
+        let search_ring = client
+            .upload_read_only(&search_values)
+            .expect("upload search ring");
 
         let blocks_x = geometry.width.div_ceil(BLK_STEP);
         let blocks_y = geometry.height.div_ceil(BLK_STEP);
-
-        // `MotionCtx` pads each neighbour's slice of the motion and confidence buffers up to the
-        // runtime's binding alignment and passes the padded count as the kernel's stride. The rig
-        // pads the same way so the kernels compile against the strides the pipeline uses.
-        let align = client.properties().memory.alignment;
-        let blocks = (blocks_x * blocks_y) as u64;
-        let pad = |bytes: u64| bytes.next_multiple_of(align);
-        let mv_stride_bytes = pad(blocks * 2 * size_of::<i32>() as u64);
-        let mv_stride = (mv_stride_bytes / size_of::<i32>() as u64) as u32;
-        let conf_stride_bytes = pad(blocks * size_of::<f32>() as u64);
-        let conf_stride = (conf_stride_bytes / size_of::<f32>() as u64) as u32;
+        let align = client.properties().storage_offset_alignment;
+        let blocks = u64::from(blocks_x * blocks_y);
+        let pad = |bytes: u64| bytes.next_multiple_of(align.max(WORD_BYTES));
+        let mv_stride = (pad(blocks * 2 * WORD_BYTES) / WORD_BYTES) as u32;
+        let conf_stride = (pad(blocks * WORD_BYTES) / WORD_BYTES) as u32;
         let mv_len = (2 * RADIUS * mv_stride) as usize;
         let conf_len = (2 * RADIUS * conf_stride) as usize;
 
         let refs = ref_count(geometry.width, geometry.height);
-        let pixels = (geometry.width * geometry.height) as usize;
-        let frame_len = pixels * geometry.channels as usize;
+        let pixels = u64::from(geometry.width) * u64::from(geometry.height);
+        let frame_len = pixels * u64::from(geometry.channels);
 
-        let mv_host = vec![0i32; mv_len];
-        let mv_bytes = i32::as_bytes(&mv_host);
-        let mv_field = client.create_from_slice(mv_bytes);
-        let conf_host = vec![1.0f32; conf_len];
-        let conf_bytes = f32::as_bytes(&conf_host);
-        let confidence = client.create_from_slice(conf_bytes);
-        let slots_bytes = u32::as_bytes(&NEIGHBOUR_SLOTS);
-        let neighbour_slots = client.create_from_slice(slots_bytes);
-        let accum = client.empty(frame_len * N_FRAMES as usize * size_of::<i32>());
-        let wsum = client.empty(pixels * N_FRAMES as usize * size_of::<i32>());
-        let output = client.empty(frame_len * size_of::<f32>());
-        let group_weight = client.empty(refs * size_of::<f32>());
+        let mv_field = client.upload_read_only(&vec![0i32; mv_len]).expect("upload mv");
+        let confidence = client
+            .upload_read_only(&vec![1.0f32; conf_len])
+            .expect("upload conf");
+        let neighbour_slots = client.upload_read_only(&NEIGHBOUR_SLOTS).expect("upload slots");
+        let accum = client
+            .alloc(frame_len * u64::from(N_FRAMES) * WORD_BYTES)
+            .expect("alloc accum");
+        let wsum = client
+            .alloc(pixels * u64::from(N_FRAMES) * WORD_BYTES)
+            .expect("alloc wsum");
+        let output = client.alloc(frame_len * WORD_BYTES).expect("alloc output");
+        let group_weight = client
+            .alloc(refs as u64 * WORD_BYTES)
+            .expect("alloc group weight");
+
         let profile_host = dct_noise_profile(0.0);
         let mut sigma = [0.0f32; NOISE_CHANNELS as usize];
         sigma[..geometry.channels as usize].fill(SIGMA);
@@ -191,27 +160,28 @@ impl Rig {
             weight_scale: group_weight_scale,
             ..DerivedValues::default()
         };
-        let noise_words = derived.to_words();
-        let noise_bytes = f32::as_bytes(&noise_words);
-        let noise = client.create_from_slice(noise_bytes);
-        let profile_bytes = f32::as_bytes(&profile_host);
-        let dct_profile = client.create_from_slice(profile_bytes);
-        let zero_colour_host = [0.0f32; 1];
-        let zero_colour_bytes = f32::as_bytes(&zero_colour_host);
-        let zero_colour = client.create_from_slice(zero_colour_bytes);
-        let grain_host = decaying_grain_table(SIGMA);
-        let grain_bytes = f32::as_bytes(&grain_host);
-        let grain_table = client.create_from_slice(grain_bytes);
-        let noise_map = nan_cell_map(&client, geometry.width, geometry.height);
-        let noise_map_len = cell_map_len(geometry.width, geometry.height);
-        let kaiser_off_host = kaiser_window(0.0);
-        let kaiser_off_bytes = f32::as_bytes(&kaiser_off_host);
-        let kaiser_off = client.create_from_slice(kaiser_off_bytes);
-        let kaiser_on_host = kaiser_window(2.0);
-        let kaiser_on_bytes = f32::as_bytes(&kaiser_on_host);
-        let kaiser_on = client.create_from_slice(kaiser_on_bytes);
+        let noise = client
+            .upload_read_only(&derived.to_words())
+            .expect("upload noise");
+        let dct_profile = client.upload_read_only(&profile_host).expect("upload profile");
+        let grain_table = client
+            .upload_read_only(&decaying_grain_table(SIGMA))
+            .expect("upload grain");
+        let noise_map = client
+            .upload_read_only(&vec![f32::NAN; cell_map_len(geometry.width, geometry.height)])
+            .expect("upload noise map");
+        let kaiser_off = client
+            .upload_read_only(&kaiser_window(0.0))
+            .expect("upload kaiser off");
+        let kaiser_on = client
+            .upload_read_only(&kaiser_window(2.0))
+            .expect("upload kaiser on");
 
         Self {
+            client,
+            geometry,
+            ring,
+            search_ring,
             mv_field,
             confidence,
             neighbour_slots,
@@ -221,235 +191,130 @@ impl Rig {
             group_weight,
             noise,
             dct_profile,
-            zero_colour,
             grain_table,
             noise_map,
-            noise_map_len,
             kaiser_off,
             kaiser_on,
-            ring_len: ring_data.len(),
-            ring,
-            search_ring,
-            mv_len,
-            conf_len,
             blocks_x,
             blocks_y,
             mv_stride,
             conf_stride,
-            geometry,
-            client,
         }
     }
 
-    /// The fused kernel, launched exactly as `Nl4dDenoiser` launches it.
-    ///
-    /// Eight references share one 64-lane cube, so the grid is an eighth as wide along x as the
-    /// reference grid and the cube is 1D. One row covers matching, filtering and scatter together.
-    fn fused(&self) {
-        self.fused_with(&self.kaiser_off, false, false);
+    fn fused(&self) -> Result<(), GpuError> {
+        self.fused_launch(&self.kaiser_off, false, false, false)
     }
 
-    /// [Self::fused] with the aggregation window on.
-    fn fused_kaiser(&self) {
-        self.fused_with(&self.kaiser_on, false, false);
+    fn fused_kaiser(&self) -> Result<(), GpuError> {
+        self.fused_launch(&self.kaiser_on, false, false, false)
     }
 
-    /// The program production launches, with the aggregation window and the pooled threshold on.
-    ///
-    /// Luma also matches with the grain correction, as it does with a reading history.
-    fn fused_prod(&self) {
+    fn fused_prod(&self) -> Result<(), GpuError> {
         let grain_matching = self.geometry.channels == 1;
-        self.fused_with(&self.kaiser_on, true, grain_matching);
+        self.fused_launch(&self.kaiser_on, true, false, grain_matching)
     }
 
-    /// [Self::fused_prod] with candidate distances read from the f16 search ring.
-    fn fused_prod_f16(&self) {
+    fn fused_prod_f16(&self) -> Result<(), GpuError> {
         let grain_matching = self.geometry.channels == 1;
-        let search_ring = &self.search_ring;
-        self.fused_launch::<half::f16>(
-            &self.kaiser_on,
-            true,
-            search_ring,
-            self.ring_len,
-            true,
-            grain_matching,
-        );
+        self.fused_launch(&self.kaiser_on, true, true, grain_matching)
     }
 
-    /// The f32 search, with the f32 ring bound as its placeholder search ring.
-    fn fused_with(&self, kaiser: &Handle, pooled: bool, grain_matching: bool) {
-        let placeholder_len = self.geometry.channels as usize;
-        self.fused_launch::<f32>(kaiser, pooled, &self.ring, placeholder_len, false, grain_matching);
-    }
-
-    fn fused_launch<S: Float>(
+    fn fused_launch(
         &self,
-        kaiser: &Handle,
+        kaiser: &GpuBuffer,
         pooled: bool,
-        search_ring: &Handle,
-        search_len: usize,
         f16_search: bool,
         grain_matching: bool,
-    ) {
+    ) -> Result<(), GpuError> {
         let geometry = self.geometry;
-        let refs = ref_count(geometry.width, geometry.height);
-        let refs_x = refs_along(geometry.width);
-        let pixels = (geometry.width * geometry.height) as usize;
-        let frame_len = pixels * geometry.channels as usize;
-
-        let variant = CollabVariant::for_client(&self.client);
-        let cubes_x = fused_cubes_x(geometry.width, variant.groups);
-        let cube_dim = CubeDim::new_1d(variant.lanes());
-        let refs_y = refs_along(geometry.height);
         let accum_scale = cross_frame_accum_scale(SPATIAL_RADIUS, RADIUS);
         let frames_per_volume = grid_frames(RADIUS);
+        let params = CollabFusedLaunch {
+            ring: &self.ring,
+            search_ring: f16_search.then_some(&self.search_ring),
+            mv_field: &self.mv_field,
+            confidence: &self.confidence,
+            neighbour_slots: &self.neighbour_slots,
+            noise: &self.noise,
+            colour_gains: None,
+            colour_means: None,
+            noise_map: (geometry.channels == 1).then_some(&self.noise_map),
+            dct_profile: &self.dct_profile,
+            kaiser,
+            grain_autocov: grain_matching.then_some(&self.grain_table),
+            accum: &self.accum,
+            wsum: &self.wsum,
+            group_weight: &self.group_weight,
+            centre_slot: CENTRE_SLOT,
+            c_min: 0.0,
+            lambda_ht: LAMBDA_HT,
+            accum_scale,
+            colour_scale: 0.0,
+            colour_on: false,
+            pool_ratio: POOL_RATIO,
+            radius: RADIUS,
+            grid_frames: frames_per_volume,
+            mv_stride: self.mv_stride,
+            conf_stride: self.conf_stride,
+            blk_step: BLK_STEP,
+            blksize: BLKSIZE,
+            blocks_x: self.blocks_x,
+            blocks_y: self.blocks_y,
+            width: geometry.width,
+            height: geometry.height,
+            channels: geometry.channels,
+            spatial_radius: SPATIAL_RADIUS,
+            pooled,
+        };
 
-        unsafe {
-            let ring_scalar = BufferArg::from_raw_parts(self.ring.clone(), self.ring_len);
-            collab_fused::launch_unchecked::<S>(
-                &self.client,
-                CubeCount::new_2d(cubes_x, refs_y),
-                cube_dim,
-                geometry.channels as usize,
-                BufferArg::from_raw_parts(self.ring.clone(), self.ring_len),
-                ring_scalar,
-                BufferArg::from_raw_parts(search_ring.clone(), search_len),
-                BufferArg::from_raw_parts(self.mv_field.clone(), self.mv_len),
-                BufferArg::from_raw_parts(self.confidence.clone(), self.conf_len),
-                BufferArg::from_raw_parts(self.neighbour_slots.clone(), NEIGHBOUR_SLOTS.len()),
-                BufferArg::from_raw_parts(self.noise.clone(), DERIVED_WORDS as usize),
-                BufferArg::from_raw_parts(self.zero_colour.clone(), 1),
-                BufferArg::from_raw_parts(self.zero_colour.clone(), 1),
-                BufferArg::from_raw_parts(self.noise_map.clone(), self.noise_map_len),
-                BufferArg::from_raw_parts(self.dct_profile.clone(), 8),
-                BufferArg::from_raw_parts(kaiser.clone(), PATCH_SIZE as usize),
-                BufferArg::from_raw_parts(self.grain_table.clone(), GRAIN_AUTOCOV_WORDS as usize),
-                BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
-                BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
-                BufferArg::from_raw_parts(self.group_weight.clone(), refs),
-                CENTRE_SLOT,
-                0.0f32,
-                LAMBDA_HT,
-                accum_scale,
-                0.0f32,
-                0u32,
-                f16_search,
-                RADIUS,
-                frames_per_volume,
-                self.mv_stride,
-                self.conf_stride,
-                BLK_STEP,
-                BLKSIZE,
-                self.blocks_x,
-                self.blocks_y,
-                geometry.width,
-                geometry.height,
-                geometry.channels,
-                K_MAX,
-                SPATIAL_RADIUS,
-                refs_x,
-                POOL_RATIO,
-                pooled,
-                grain_matching,
-                variant,
-            );
-        }
+        self.client.run_collab_fused(&params, CollabVariant::BASELINE)
     }
 
-    fn normalise(&self) {
-        let geometry = self.geometry;
-        let pixels = (geometry.width * geometry.height) as usize;
-        let frame_len = pixels * geometry.channels as usize;
-        let cubes_x = geometry.width.div_ceil(BLOCK_X);
-        let cubes_y = geometry.height.div_ceil(BLOCK_Y);
+    fn normalise(&self) -> Result<(), GpuError> {
+        let accumulators = CollabAccumulators {
+            accum: &self.accum,
+            wsum: &self.wsum,
+        };
+        let frame = CollabFrame {
+            width: self.geometry.width,
+            height: self.geometry.height,
+            channels: self.geometry.channels,
+        };
 
-        unsafe {
-            collab_normalise::launch_unchecked(
-                &self.client,
-                CubeCount::new_2d(cubes_x, cubes_y),
-                CubeDim::new_2d(BLOCK_X, BLOCK_Y),
-                geometry.channels as usize,
-                BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
-                BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
-                BufferArg::from_raw_parts(self.kaiser_off.clone(), 8),
-                BufferArg::from_raw_parts(self.output.clone(), frame_len),
-                0u32,
-                geometry.width,
-                geometry.height,
-                geometry.channels,
-            );
-        }
+        self.client
+            .run_collab_normalise(&accumulators, &self.kaiser_off, &self.output, 0, frame)
     }
 
-    fn zero(&self) {
-        let geometry = self.geometry;
-        let pixels = (geometry.width * geometry.height) as usize;
-        let frame_len = pixels * geometry.channels as usize;
-        let dim = 256u32;
-        let grid = (frame_len as u32).div_ceil(dim).min(65_535);
+    fn zero(&self) -> Result<(), GpuError> {
+        let accumulators = CollabAccumulators {
+            accum: &self.accum,
+            wsum: &self.wsum,
+        };
+        let pixels = self.geometry.width * self.geometry.height;
 
-        unsafe {
-            collab_zero_accum::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(grid),
-                CubeDim::new_1d(dim),
-                BufferArg::from_raw_parts(self.accum.clone(), frame_len * N_FRAMES as usize),
-                BufferArg::from_raw_parts(self.wsum.clone(), pixels * N_FRAMES as usize),
-                0u32,
-                pixels as u32,
-                geometry.channels,
-                grid * dim,
-            );
-        }
+        self.client
+            .run_collab_zero_accum(&accumulators, 0, pixels, self.geometry.channels)
     }
 }
 
-struct Arm<'a> {
-    rig: &'a Rig,
-    kernel: &'static str,
-    prime: bool,
-}
-
-impl Benchmark for Arm<'_> {
-    type Input = ();
-    type Output = ();
-
-    fn prepare(&self) -> Self::Input {
-        if self.prime {
-            self.rig.fused();
-            block_sync(&self.rig.client);
-        }
+fn measure_median_ms(
+    client: &GpuClient,
+    mut step: impl FnMut() -> Result<(), GpuError>,
+) -> Result<f64, GpuError> {
+    for _ in 0..WARMUPS {
+        let _ = client.profile(|_| step())?;
     }
 
-    fn execute(&self, _: Self::Input) -> Result<(), String> {
-        match self.kernel {
-            "fused" => self.rig.fused(),
-            "fused_kaiser" => self.rig.fused_kaiser(),
-            "fused_prod" => self.rig.fused_prod(),
-            "fused_prod_f16" => self.rig.fused_prod_f16(),
-            "normalise" => self.rig.normalise(),
-            _ => self.rig.zero(),
-        }
-
-        Ok(())
+    let mut samples: Vec<Duration> = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let ((), elapsed) = client.profile(|_| step())?;
+        samples.push(elapsed);
     }
 
-    fn name(&self) -> String {
-        format!("{:<15} {}", self.kernel, self.rig.geometry.label)
-    }
-
-    fn sync(&self) {
-        block_sync(&self.rig.client);
-    }
-
-    fn shapes(&self) -> Vec<Vec<usize>> {
-        let geometry = self.rig.geometry;
-        vec![vec![
-            geometry.width as usize,
-            geometry.height as usize,
-            geometry.channels as usize,
-        ]]
-    }
+    samples.sort_unstable();
+    let median = samples[samples.len() / 2];
+    Ok(median.as_secs_f64() * 1000.0)
 }
 
 #[derive(clap::Parser, Debug)]
@@ -463,16 +328,12 @@ struct Cli {
 fn main() {
     let cli = Cli::parse();
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    let client = device.client();
-    let alignment = client.properties().memory.alignment;
-    println!("\ncollab kernels at real per-frame geometry, TimingMethod::Device");
-    println!("  device: {device:?}");
-    println!("  buffer alignment: {} bytes\n", alignment);
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    let alignment = client.properties().storage_offset_alignment;
+    println!("\ncollab kernels at real per-frame geometry, device timestamps");
+    println!("  device: {}", client.properties().name);
+    println!("  buffer alignment: {alignment} bytes\n");
 
-    // (name, prime). A primed arm runs `fused` once before it is timed, so `normalise` reads
-    // real accumulator contents rather than an empty buffer.
     let kernels = [
         ("zero_accum", false),
         ("fused", false),
@@ -482,7 +343,7 @@ fn main() {
         ("normalise", true),
     ];
     let mut totals = vec![0.0f64; kernels.len()];
-    let f16_supported = supports_f16_search(&client);
+    let f16_supported = client.properties().supports_f16;
 
     for plane in PLANES {
         let rig = Rig::new(client.clone(), *plane);
@@ -492,16 +353,22 @@ fn main() {
                 continue;
             }
 
-            let arm = Arm {
-                rig: &rig,
-                kernel,
-                prime: *prime,
-            };
-            let name = arm.name();
-            match arm.run(TimingMethod::Device) {
-                Ok(durations) => {
-                    let computations = BenchmarkComputations::new(&durations);
-                    let median_ms = computations.median.as_secs_f64() * 1000.0;
+            if *prime {
+                rig.fused().expect("prime fused");
+                rig.client.sync().expect("sync prime");
+            }
+
+            let name = format!("{:<15} {}", kernel, rig.geometry.label);
+            let measured = measure_median_ms(&rig.client, || match *kernel {
+                "fused" => rig.fused(),
+                "fused_kaiser" => rig.fused_kaiser(),
+                "fused_prod" => rig.fused_prod(),
+                "fused_prod_f16" => rig.fused_prod_f16(),
+                "normalise" => rig.normalise(),
+                _ => rig.zero(),
+            });
+            match measured {
+                Ok(median_ms) => {
                     totals[index] += median_ms;
                     println!("  {name:<40} {median_ms:>8.3} ms");
                 },

@@ -1,16 +1,13 @@
-use cubecl::prelude::*;
-
-use crate::noise::temporal::zero_temporal_stats_on_cut;
-use crate::tune::gpu::{read_f32, sync};
-use crate::tune::tests::runtime::test_client;
+use crate::noise::temporal_ring::zero_temporal_stats_on_cut;
+use crate::testing::test_gpu_client;
 
 /// The word of the pair stats that holds the cut flag.
-const CUT_WORD: u32 = 4;
+pub(super) const CUT_WORD: u32 = 4;
 /// More records than one cube covers, so the kernel's stride loop runs.
 const RECORDS: usize = 70_001;
 
 /// The records the cut gate leaves, zero when word `cut_word` of `pair_stats` is set.
-fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f32> {
+pub(super) fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f32> {
     let cut = pair_stats[cut_word as usize];
     if cut != 0 {
         return vec![0.0; records.len()];
@@ -19,27 +16,21 @@ fn gate_on_cut_host(records: &[f32], pair_stats: &[u32], cut_word: u32) -> Vec<f
     records.to_vec()
 }
 
-fn sample_records() -> Vec<f32> {
+pub(super) fn sample_records() -> Vec<f32> {
     (0..RECORDS).map(|index| 1.0 + index as f32 * 0.5).collect()
 }
 
 /// Runs the cut gate on [sample_records] with `pair_stats` and returns the records it leaves.
 fn gate_on_cut_gpu(pair_stats: &[u32]) -> Vec<f32> {
-    let client = test_client();
+    let client = test_gpu_client();
     let records = sample_records();
-    let record_bytes = f32::as_bytes(&records);
-    let stats_bytes = u32::as_bytes(pair_stats);
-    let records_handle = client.create_from_slice(record_bytes);
-    let stats_handle = client.create_from_slice(stats_bytes);
+    let records_buffer = client.upload(&records).expect("upload records");
+    let stats_buffer = client.upload(pair_stats).expect("upload pair stats");
 
-    let records_len = RECORDS as u32;
-    let gated_handle = records_handle.clone();
-    zero_temporal_stats_on_cut(&client, gated_handle, records_len, &stats_handle, CUT_WORD);
+    zero_temporal_stats_on_cut(&client, records_buffer.whole(), &stats_buffer, CUT_WORD)
+        .expect("cut gate queues");
 
-    let gated = read_f32(&client, &records_handle, RECORDS).expect("the records read back");
-    sync(&client).expect("the uploads finish");
-
-    gated
+    client.read(&records_buffer).expect("the records read back")
 }
 
 #[test]

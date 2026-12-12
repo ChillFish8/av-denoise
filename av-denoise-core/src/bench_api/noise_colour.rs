@@ -1,18 +1,13 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Geometry, SampleFormat};
-use crate::noise::colour::{
-    COLOUR_CELLS,
-    COLOUR_LEVEL_FIELDS,
-    COLOUR_MEAN_FIELDS,
-    CellFrame,
-    ColourBlocks,
-    ColourCells,
-    ColourFit,
-    ColourGrid,
-    queue_colour_levels,
-};
+use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::noise::colour::{COLOUR_CELLS, COLOUR_LEVEL_FIELDS, COLOUR_MEAN_FIELDS, ColourGrid};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::colour::{CellFrame, ColourCells, queue_colour_levels as gpu_queue_colour_levels};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::colour_blocks::ColourBlocks;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::noise::colour_fit::ColourFit;
 use crate::noise::{
     NOISE_WINDOW_LEN,
     NOISE_WINDOW_RADIUS,
@@ -22,7 +17,7 @@ use crate::noise::{
     temporal_stats_record_len,
 };
 
-/// The temporal radius of nl4d's default window, which sizes the bench's frame ring.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const BENCH_RING_RADIUS: u32 = 2;
 
 /// The words of `channels` log gain tables.
@@ -41,175 +36,168 @@ pub fn colour_mean_words(width: u32, height: u32) -> usize {
 /// The launches of the colour cell measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColourStage {
-    /// The block means of both grids, from all three planes.
     Means,
-    /// One frame's cell sums, cleared and added into its ring slot.
     Pool,
-    /// The sum of a full noise window's frames.
     Window,
-    /// Every cell's level against a ceiling.
     Levels,
-    /// Both fits of the grain model and the gain tables.
     Fit,
 }
 
-/// The colour cells of one pass over a 4:2:0 frame of 8-bit planes with hashed colour and grain.
+/// Colour measurement fixture over a 4:2:0 frame of 8-bit planes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub struct ColourMeasurement {
-    client: Client,
-    planes: Vec<Handle>,
-    geometry: Geometry,
+    planes: [GpuBuffer; 3],
     blocks: ColourBlocks,
     cells: ColourCells,
     grid: ColourGrid,
-    channels: u32,
-    records: Handle,
-    records_len: usize,
-    ceilings: Handle,
-    levels: Handle,
+    width: u32,
+    height: u32,
+    cell_count: u32,
+    records: GpuBuffer,
+    ceilings: GpuBuffer,
+    levels: GpuBuffer,
     fit: ColourFit,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl ColourMeasurement {
-    /// The measurement of the luma pass, or with `chroma` the chroma pass, of a `width` by `height`
-    /// frame, with frame 0's block means already queued.
-    pub fn new(client: &Client, width: u32, height: u32, chroma: bool) -> Self {
-        let geometry = Geometry {
-            width,
-            height,
-            chroma: ChromaLayout::Yuv420,
-            input: SampleFormat::U8,
-            output: SampleFormat::U8,
-            chroma_siting: ChromaSiting::Unknown,
-            full_range: false,
-        };
+    pub fn new(gpu: &GpuClient, width: u32, height: u32, chroma: bool) -> Result<Self, GpuError> {
+        let geometry = bench_geometry(width, height);
         let (chroma_width, chroma_height) = geometry.plane_dims(1);
         let luma_plane = hashed_plane(width, height, 1);
         let cb_plane = hashed_plane(chroma_width, chroma_height, 2);
         let cr_plane = hashed_plane(chroma_width, chroma_height, 3);
-        let planes = vec![
-            client.create_from_slice(&luma_plane),
-            client.create_from_slice(&cb_plane),
-            client.create_from_slice(&cr_plane),
+        let planes = [
+            gpu.upload_read_only(&luma_plane)?,
+            gpu.upload_read_only(&cb_plane)?,
+            gpu.upload_read_only(&cr_plane)?,
         ];
 
-        let blocks = ColourBlocks::new(client, geometry, 0).expect("a 4:2:0 frame has block means");
+        let blocks = ColourBlocks::new(gpu, geometry, 0)?;
+        let Some(blocks) = blocks else {
+            let variant = String::from("a frame without chroma");
+            return Err(GpuError::MissingVariant {
+                name: "noise_colour_means",
+                variant,
+            });
+        };
+
         let (grid, channels, plane_width, plane_height) = if chroma {
             (ColourGrid::Chroma, 2, chroma_width, chroma_height)
         } else {
             (ColourGrid::Luma, 1, width, height)
         };
+
         let capacity = history_capacity(BENCH_RING_RADIUS);
-        let cells = ColourCells::new(client, channels, !chroma, capacity);
+        let cells = ColourCells::new(gpu, channels, !chroma, capacity)?;
 
-        let records = hashed_records(plane_width, plane_height, channels);
-        let records_len = records.len();
-        let records_bytes = f32::as_bytes(&records);
-        let records = client.create_from_slice(records_bytes);
+        let record_values = hashed_records(plane_width, plane_height, channels);
+        let records = gpu.upload(&record_values)?;
 
-        let cell_count = (channels * COLOUR_CELLS) as usize;
-        let ceilings = vec![1.0f32; cell_count];
-        let ceilings_bytes = f32::as_bytes(&ceilings);
-        let ceilings = client.create_from_slice(ceilings_bytes);
-        let levels_bytes = cell_count * COLOUR_LEVEL_FIELDS as usize * size_of::<f32>();
-        let levels = client.empty(levels_bytes);
+        let cell_count = channels * COLOUR_CELLS;
+        let ceiling_values = vec![1.0f32; cell_count as usize];
+        let ceilings = gpu.upload(&ceiling_values)?;
+        let levels_bytes = u64::from(cell_count * COLOUR_LEVEL_FIELDS) * size_of::<f32>() as u64;
+        let levels = gpu.alloc(levels_bytes)?;
 
-        let fit = ColourFit::new(client, channels, !chroma);
+        let fit = ColourFit::new(gpu, channels, !chroma)?;
 
         let measurement = Self {
-            client: client.clone(),
             planes,
-            geometry,
             blocks,
             cells,
             grid,
-            channels,
+            width: plane_width,
+            height: plane_height,
+            cell_count,
             records,
-            records_len,
             ceilings,
             levels,
             fit,
         };
-        measurement.queue_means();
-        for frame in 0..NOISE_WINDOW_LEN {
-            measurement.queue_pool_frame(frame);
-        }
-        measurement.queue_window();
+        measurement.queue_means()?;
 
-        measurement
+        for frame in 0..NOISE_WINDOW_LEN {
+            measurement.queue_pool_frame(gpu, frame)?;
+        }
+
+        measurement.queue_window(gpu)?;
+
+        Ok(measurement)
     }
 
-    /// Queues the launches of `stage`.
-    pub fn queue_stage(&self, stage: ColourStage) {
+    pub fn queue_stage(&self, gpu: &GpuClient, stage: ColourStage) -> Result<(), GpuError> {
         match stage {
             ColourStage::Means => self.queue_means(),
-            ColourStage::Pool => self.queue_pool_frame(0),
-            ColourStage::Window => self.queue_window(),
-            ColourStage::Levels => self.queue_levels(),
-            ColourStage::Fit => self.queue_fit(),
+            ColourStage::Pool => self.queue_pool_frame(gpu, 0),
+            ColourStage::Window => self.queue_window(gpu),
+            ColourStage::Levels => self.queue_levels(gpu),
+            ColourStage::Fit => self.queue_fit(gpu),
         }
     }
 
-    fn queue_fit(&self) {
+    fn queue_fit(&self, gpu: &GpuClient) -> Result<(), GpuError> {
         let window = self.cells.window();
 
-        self.fit.queue(&self.client, window);
+        self.fit.queue(gpu, window)
     }
 
-    fn queue_means(&self) {
-        let geometry = self.geometry;
-        let (chroma_width, chroma_height) = geometry.plane_dims(1);
-        let planes = [
-            DevicePlane::new(&self.planes[0], geometry.width, geometry.height),
-            DevicePlane::new(&self.planes[1], chroma_width, chroma_height),
-            DevicePlane::new(&self.planes[2], chroma_width, chroma_height),
-        ];
+    fn queue_means(&self) -> Result<(), GpuError> {
+        let [luma, cb, cr] = &self.planes;
 
-        self.blocks.queue(&planes, 0);
+        self.blocks.queue([luma, cb, cr], 0)
     }
 
-    /// Queues the pooling of the held frame 0's means and the stats as stream frame `frame`.
-    fn queue_pool_frame(&self, frame: u32) {
-        let means = self.blocks.read(self.grid, 0).expect("frame 0's means are held");
-        let (width, height) = match self.grid {
-            ColourGrid::Luma => (self.geometry.width, self.geometry.height),
-            ColourGrid::Chroma => self.geometry.plane_dims(1),
-        };
+    fn queue_pool_frame(&self, gpu: &GpuClient, frame: u32) -> Result<(), GpuError> {
+        let means = self.blocks.read(self.grid, 0);
+        let means = means.expect("frame 0's means are held");
         let input = CellFrame {
-            records: &self.records,
-            records_len: self.records_len,
+            records: self.records.whole(),
             means: &means,
-            width,
-            height,
+            width: self.width,
+            height: self.height,
             grain_scale: 255.0,
         };
 
-        self.cells.queue_frame(&self.client, &input, frame);
+        self.cells.queue_frame(gpu, &input, frame)
     }
 
-    /// Queues the sum of a full window centred on stream frame `NOISE_WINDOW_RADIUS`.
-    fn queue_window(&self) {
+    fn queue_window(&self, gpu: &GpuClient) -> Result<(), GpuError> {
         let newest = NOISE_WINDOW_LEN - 1;
         let bounds = WindowBounds::around(NOISE_WINDOW_RADIUS, newest);
 
-        self.cells.queue_window(&self.client, bounds);
+        self.cells.queue_window(gpu, bounds)
     }
 
-    fn queue_levels(&self) {
-        let cells = self.channels * COLOUR_CELLS;
+    fn queue_levels(&self, gpu: &GpuClient) -> Result<(), GpuError> {
         let mean_level = self.grid == ColourGrid::Luma;
+        let window = self.cells.window();
 
-        queue_colour_levels(
-            &self.client,
-            self.cells.window(),
+        gpu_queue_colour_levels(
+            gpu,
+            window,
             &self.ceilings,
             &self.levels,
-            cells,
+            self.cell_count,
             mean_level,
-        );
+        )
     }
 }
 
-/// A value between 0 and 1 from a hash of `seed` and `index`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn bench_geometry(width: u32, height: u32) -> Geometry {
+    Geometry {
+        width,
+        height,
+        chroma: ChromaLayout::Yuv420,
+        input: SampleFormat::U8,
+        output: SampleFormat::U8,
+        chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 fn hashed_unit(seed: u32, index: u32) -> f32 {
     let mut hash = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
     hash ^= hash >> 15;
@@ -219,7 +207,7 @@ fn hashed_unit(seed: u32, index: u32) -> f32 {
     (hash >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// An 8-bit plane whose codes drift smoothly between 16 and 240, plus a little hashed noise.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 fn hashed_plane(width: u32, height: u32, seed: u32) -> Vec<u8> {
     let mut plane = Vec::with_capacity((width * height) as usize);
     for y in 0..height {
@@ -234,8 +222,7 @@ fn hashed_plane(width: u32, height: u32, seed: u32) -> Vec<u8> {
     plane
 }
 
-/// One slot's records of a `width` by `height` plane, each channel of each block static with a
-/// hashed grain between 0.5 and 4.5 codes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 fn hashed_records(width: u32, height: u32, channels: u32) -> Vec<f32> {
     let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
     let record_len = temporal_stats_record_len(channels) as usize;

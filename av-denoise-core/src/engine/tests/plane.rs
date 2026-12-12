@@ -75,14 +75,12 @@ fn a_ring_whose_size_overflows_u64_is_invalid_geometry() {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod with_handles {
-    use cubecl::prelude::*;
-
     use super::*;
     use crate::engine::DevicePlane;
+    use crate::gpu::GpuClient;
 
-    fn client() -> Client {
-        crate::tests::compilation_cache::install_test_compilation_cache();
-        crate::testing::test_client()
+    fn client() -> GpuClient {
+        crate::testing::test_gpu_client()
     }
 
     fn geometry(channels: ChannelMode) -> PassGeometry {
@@ -99,8 +97,8 @@ mod with_handles {
     #[test]
     fn rejects_the_wrong_plane_count() {
         let client = client();
-        let handle = client.empty(12);
-        let plane = DevicePlane::new(&handle, 3, 3);
+        let buffer = client.alloc(12).expect("allocate plane");
+        let plane = DevicePlane::new(&buffer, 3, 3);
         let geometry = geometry(ChannelMode::Chroma);
         let result = geometry.check_planes(&[plane], SampleFormat::U8);
         assert!(matches!(result, Err(Error::PlaneMismatch(_))));
@@ -109,8 +107,8 @@ mod with_handles {
     #[test]
     fn rejects_mismatched_plane_dimensions() {
         let client = client();
-        let handle = client.empty(16);
-        let plane = DevicePlane::new(&handle, 4, 3);
+        let buffer = client.alloc(16).expect("allocate plane");
+        let plane = DevicePlane::new(&buffer, 4, 3);
         let geometry = geometry(ChannelMode::Luma);
         let result = geometry.check_planes(&[plane], SampleFormat::U8);
         assert!(matches!(result, Err(Error::PlaneMismatch(_))));
@@ -119,8 +117,8 @@ mod with_handles {
     #[test]
     fn rejects_plane_handle_shorter_than_its_words() {
         let client = client();
-        let handle = client.empty(9);
-        let plane = DevicePlane::new(&handle, 3, 3);
+        let buffer = client.alloc(9).expect("allocate plane");
+        let plane = DevicePlane::new(&buffer, 3, 3);
         let geometry = geometry(ChannelMode::Luma);
         let result = geometry.check_planes(&[plane], SampleFormat::U8);
         assert!(matches!(result, Err(Error::PlaneMismatch(_))));
@@ -129,8 +127,8 @@ mod with_handles {
     #[test]
     fn accepts_a_word_padded_plane() {
         let client = client();
-        let handle = client.empty(12);
-        let plane = DevicePlane::new(&handle, 3, 3);
+        let buffer = client.alloc(12).expect("allocate plane");
+        let plane = DevicePlane::new(&buffer, 3, 3);
         let geometry = geometry(ChannelMode::Luma);
         let result = geometry.check_planes(&[plane], SampleFormat::U8);
         assert!(result.is_ok());

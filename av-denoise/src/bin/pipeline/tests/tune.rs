@@ -4,8 +4,8 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
 
-use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned};
-use av_denoise::{PlaneOptions, TuningMode, install_compilation_cache_at};
+use av_denoise::tune::{SearchMode, TuneOutcome, TuneRequest, is_tuned};
+use av_denoise::{CACHE_ENV, PlaneOptions, TuningMode};
 use avtbx_bestsource::IndexCache;
 
 use super::{
@@ -21,10 +21,10 @@ use crate::cli::InputSource;
 use crate::pipeline::convert::SourcePixel;
 use crate::pipeline::decode::FrameMsg;
 use crate::pipeline::source::open_y4m;
-use crate::pipeline::tune::{run_budget, tune_before_workers, worker_options};
-use crate::pipeline::{RunSettings, budget_request, run_with, tune_input};
+use crate::pipeline::tune::{tune_before_workers, worker_options};
+use crate::pipeline::{RunSettings, run_with, tune_input};
 
-fn run_clip(bytes: Vec<u8>, tuning: TuningMode, tune_budget: Option<f64>) -> Vec<u8> {
+fn run_clip(bytes: Vec<u8>, tuning: TuningMode) -> Vec<u8> {
     let output = SharedBuffer::default();
     let writer = output.clone();
     let mut options = temporal_opts();
@@ -39,7 +39,6 @@ fn run_clip(bytes: Vec<u8>, tuning: TuningMode, tune_budget: Option<f64>) -> Vec
         frame_budget_bytes: 1 << 30,
         visible: false,
         avds: None,
-        tune_budget,
         timing_report: false,
         shared_device: false,
     };
@@ -63,43 +62,20 @@ fn clip_file(dir: &Path, frames: usize) -> InputSource {
     InputSource::File(path)
 }
 
-/// Counts the tuning results saved under the kernel cache at `cache_root`.
+/// Counts the tuning results saved under the cache at `cache_root`.
 fn stored_results(cache_root: &Path) -> usize {
-    let mut count = 0;
-    let hash_dirs = std::fs::read_dir(cache_root).expect("the cache root is readable");
+    let tune_dir = cache_root.join("tune");
+    let Ok(entries) = std::fs::read_dir(&tune_dir) else {
+        return 0;
+    };
 
-    for hash_dir in hash_dirs {
-        let hash_dir = hash_dir.expect("the cache entry is readable");
-        let tune_dir = hash_dir.path().join("tune");
-        let Ok(entries) = std::fs::read_dir(&tune_dir) else {
-            continue;
-        };
-
-        let results = entries.filter_map(Result::ok).filter(is_json).count();
-        count += results;
-    }
-
-    count
+    entries.filter_map(Result::ok).filter(is_json).count()
 }
 
 fn is_json(entry: &std::fs::DirEntry) -> bool {
     let path = entry.path();
 
     path.extension().is_some_and(|extension| extension == "json")
-}
-
-#[test]
-fn a_run_without_a_set_budget_tunes_in_full() {
-    let request = run_budget(None);
-
-    assert_eq!(request, BudgetRequest::Full);
-}
-
-#[test]
-fn a_set_budget_overrides_the_full_one() {
-    let request = run_budget(Some(12.5));
-
-    assert_eq!(request, BudgetRequest::Seconds(12.5));
 }
 
 #[test]
@@ -111,24 +87,18 @@ fn workers_never_tune() {
     assert_eq!(workers.tuning, TuningMode::Cached);
 }
 
-#[test]
-fn no_set_budget_keeps_the_fallback() {
-    let request = budget_request(None, BudgetRequest::Full);
-
-    assert_eq!(request, BudgetRequest::Full);
-}
-
 /// A piped clip shorter than the tuning frame count loops its frames for tuning and still writes
 /// every frame once.
 #[test]
-fn a_three_frame_pipe_tunes_on_the_unknown_length_budget_and_round_trips() {
+fn a_three_frame_pipe_tunes_and_round_trips() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(3);
 
-    let tuned = run_clip(clip.clone(), TuningMode::Auto, None);
+    let tuned = run_clip(clip.clone(), TuningMode::Auto);
     let stored = stored_results(cache.path());
-    let untuned = run_clip(clip, TuningMode::Off, None);
+    let untuned = run_clip(clip, TuningMode::Off);
     let options = tuned_options();
     let layout = scene_clip_layout();
     let tuned_now = is_tuned(&options, layout);
@@ -143,17 +113,19 @@ fn a_three_frame_pipe_tunes_on_the_unknown_length_budget_and_round_trips() {
 /// The tuning frames are re-fed ahead of the rest of a longer clip, in order.
 #[test]
 fn a_run_without_a_store_tunes_and_writes_the_untuned_frames() {
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, "off") };
     let clip = multi_scene_clip(30);
 
-    let tuned = run_clip(clip.clone(), TuningMode::Auto, Some(30.0));
-    let untuned = run_clip(clip, TuningMode::Off, None);
+    let tuned = run_clip(clip.clone(), TuningMode::Auto);
+    let untuned = run_clip(clip, TuningMode::Off);
     let options = tuned_options();
     let layout = scene_clip_layout();
     let tuned_now = is_tuned(&options, layout);
 
     assert!(
-        av_denoise::compilation_cache_dir().is_none(),
-        "this test runs without a kernel cache"
+        av_denoise::tune_store_dir().is_none(),
+        "this test runs without a tuning store"
     );
     assert!(tuned_now, "the workers' process remembers the tuned result");
     assert_eq!(frame_count(&tuned), 30);
@@ -163,12 +135,13 @@ fn a_run_without_a_store_tunes_and_writes_the_untuned_frames() {
 #[test]
 fn cached_tuning_stores_nothing_and_writes_the_untuned_frames() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(30);
 
-    let cached = run_clip(clip.clone(), TuningMode::Cached, None);
+    let cached = run_clip(clip.clone(), TuningMode::Cached);
     let stored = stored_results(cache.path());
-    let untuned = run_clip(clip, TuningMode::Off, None);
+    let untuned = run_clip(clip, TuningMode::Off);
     let options = tuned_options();
     let layout = scene_clip_layout();
     let tuned_now = is_tuned(&options, layout);
@@ -189,14 +162,7 @@ fn tuning_an_input_with_tuning_off_decodes_it_and_skips() {
         mode: SearchMode::Families,
     };
 
-    let report = tune_input(
-        &options,
-        &input,
-        IndexCache::Disabled,
-        BudgetRequest::Full,
-        &request,
-    )
-    .expect("the input decodes");
+    let report = tune_input(&options, &input, IndexCache::Disabled, &request).expect("the input decodes");
 
     let reason = "tuning is off".to_string();
     assert_eq!(report.outcome, TuneOutcome::Skipped(reason));
@@ -212,13 +178,7 @@ fn tuning_an_input_without_frames_is_an_error() {
         mode: SearchMode::Families,
     };
 
-    let result = tune_input(
-        &options,
-        &input,
-        IndexCache::Disabled,
-        BudgetRequest::Full,
-        &request,
-    );
+    let result = tune_input(&options, &input, IndexCache::Disabled, &request);
 
     assert!(result.is_err());
 }
@@ -226,7 +186,8 @@ fn tuning_an_input_without_frames_is_an_error() {
 #[test]
 fn a_decode_error_among_the_first_frames_is_kept_in_order_and_skips_tuning() {
     let cache = tempfile::tempdir().expect("the temporary directory is created");
-    install_compilation_cache_at(cache.path()).expect("the cache installs");
+    // SAFETY: nextest runs each test in its own process.
+    unsafe { std::env::set_var(CACHE_ENV, cache.path()) };
     let clip = multi_scene_clip(4);
     let reader = y4m_reader(clip);
     let mut opened = open_y4m(reader).expect("the clip opens");
@@ -250,7 +211,7 @@ fn a_decode_error_among_the_first_frames_is_kept_in_order_and_skips_tuning() {
     let options = tuned_options();
     let layout = scene_clip_layout();
 
-    let prefix = tune_before_workers(&options, &opened.info, &frames_rx, 64, None);
+    let prefix = tune_before_workers(&options, &opened.info, &frames_rx, 64);
     let left_over = frames_rx.iter().count();
     let stored = stored_results(cache.path());
     let tuned_now = is_tuned(&options, layout);

@@ -1,13 +1,16 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{LaunchShape, SiteKey, VariantSite};
 
-use super::{AccumOutputs, NLM_ACCUMULATE, allocate_accum, clear_accum, compare_accum};
-use crate::nlmeans::kernels::nlm_accumulate;
-use crate::tune::family::{Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::{CompareResult, Fidelity};
-use crate::tune::gpu::bind;
-use crate::tune::key::SiteKey;
-use crate::tune::site::{LaunchShape, SiteCandidate, VariantSite};
+use super::NLM_ACCUMULATE;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::pixel::{AccumulateShape, accumulate_entry, run_accumulate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::zero::zero_accumulators;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::{AccumBuffers, NlmGeometry};
 
 /// A cube shape for the per-pixel `nlm_accumulate` kernel, which has no shared-memory tile.
 ///
@@ -65,37 +68,32 @@ impl SiteCandidate for AccumulateCandidate {
     }
 }
 
-/// One `nlm_accumulate` launch for the frame against itself at search offset `(q_x, q_y)`.
-///
-/// The weight map is symmetric there, so `weights` serves both the forward and backward lookups and
-/// both neighbours come from `frame`.
+/// One `nlm_accumulate` launch for the frame against itself on [GpuClient](crate::gpu::GpuClient).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Clone)]
 pub struct AccumulateSite {
-    pub client: Client,
-    pub input: Handle,
-    /// Elements in `input`.
-    pub ring_len: usize,
-    pub weights: Handle,
-    pub outputs: AccumOutputs,
+    pub client: GpuClient,
+    pub input: GpuBuffer,
+    pub weights: GpuBuffer,
+    pub outputs: AccumBuffers,
     pub frame: u32,
     pub q_x: i32,
     pub q_y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub channels: u32,
+    pub geometry: NlmGeometry,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl VariantSite for AccumulateSite {
     type Candidate = AccumulateCandidate;
-    type Outputs = AccumOutputs;
+    type Outputs = AccumBuffers;
 
-    fn client(&self) -> &Client {
+    fn client(&self) -> &GpuClient {
         &self.client
     }
 
     fn key(&self) -> SiteKey {
-        SiteKey::builder(NLM_ACCUMULATE, self.width, self.height)
-            .param("ch", self.channels)
+        SiteKey::builder(NLM_ACCUMULATE, self.geometry.width, self.geometry.height)
+            .param("ch", self.geometry.channels)
             .build()
     }
 
@@ -108,65 +106,48 @@ impl VariantSite for AccumulateSite {
         0
     }
 
-    fn output_handles(&self, outputs: &AccumOutputs) -> Vec<Handle> {
-        outputs.handles()
+    fn entry(&self, candidate: AccumulateCandidate) -> &'static KernelEntry {
+        accumulate_entry(candidate, self.geometry.channels)
     }
 
-    fn launch(&self, candidate: AccumulateCandidate, outputs: &AccumOutputs) {
-        let (block_x, block_y) = candidate.block();
-        let cubes_x = self.width.div_ceil(block_x);
-        let cubes_y = self.height.div_ceil(block_y);
-        let cube_count = CubeCount::new_2d(cubes_x, cubes_y);
-        let cube_dim = CubeDim::new_2d(block_x, block_y);
-        let vector_size = self.channels as usize;
-
-        let input = bind(&self.input, self.ring_len);
-        let accum = bind(&outputs.accum, outputs.accum_len);
-        let weight_sum = bind(&outputs.weight_sum, outputs.pixels);
-        let weights_fwd = bind(&self.weights, outputs.pixels);
-        let weights_bwd = bind(&self.weights, outputs.pixels);
-        let max_weight = bind(&outputs.max_weight, outputs.pixels);
-
-        unsafe {
-            nlm_accumulate::launch_unchecked(
-                &self.client,
-                cube_count,
-                cube_dim,
-                vector_size,
-                input,
-                accum,
-                weight_sum,
-                weights_fwd,
-                weights_bwd,
-                max_weight,
-                self.frame,
-                self.frame,
-                self.q_x,
-                self.q_y,
-                self.width,
-                self.height,
-            );
-        }
+    fn spec(&self, _candidate: AccumulateCandidate) -> Vec<u32> {
+        vec![self.geometry.width, self.geometry.height]
     }
 
-    fn real_outputs(&self) -> AccumOutputs {
+    fn launch(&self, candidate: AccumulateCandidate, outputs: &AccumBuffers) -> Result<(), GpuError> {
+        let shape = AccumulateShape::from(candidate);
+        let offset = (self.q_x, self.q_y);
+        run_accumulate(
+            &self.client,
+            shape,
+            self.geometry,
+            &self.input,
+            &self.weights,
+            outputs,
+            self.frame,
+            offset,
+        )
+    }
+
+    fn real_outputs(&self) -> AccumBuffers {
         self.outputs.clone()
     }
 
-    fn scratch_outputs(&self) -> AccumOutputs {
-        allocate_accum(&self.client, self.outputs.accum_len, self.outputs.pixels)
+    fn scratch_outputs(&self) -> Result<AccumBuffers, GpuError> {
+        let outputs = AccumBuffers::alloc(&self.client, self.geometry)?;
+        zero_accumulators(&self.client, &outputs)?;
+        Ok(outputs)
     }
 
-    fn clear_outputs(&self, outputs: &AccumOutputs) {
-        clear_accum(&self.client, outputs);
+    fn clear_outputs(&self, outputs: &AccumBuffers) -> Result<(), GpuError> {
+        zero_accumulators(&self.client, outputs)
     }
 
-    fn compare(
-        &self,
-        baseline: &AccumOutputs,
-        candidate: &AccumOutputs,
-        fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        compare_accum(&self.client, baseline, candidate, fidelity)
+    fn read_planes(&self, outputs: &AccumBuffers) -> Result<Vec<Vec<f32>>, GpuError> {
+        let accum: Vec<f32> = self.client.read(&outputs.accum)?;
+        let weight_sum: Vec<f32> = self.client.read(&outputs.weight_sum)?;
+        let max_weight: Vec<f32> = self.client.read(&outputs.max_weight)?;
+
+        Ok(vec![accum, weight_sum, max_weight])
     }
 }

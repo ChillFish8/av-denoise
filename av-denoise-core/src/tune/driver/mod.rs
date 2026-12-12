@@ -4,22 +4,28 @@ pub(super) mod profiles;
 
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
+use av_gpu_client::tune::{
+    DeviceIdentity,
+    SearchMode,
+    TuneLedger,
+    TuneLock,
+    TuneLockOutcome,
+    TunePhase,
+    TuningConfig,
+    TuningMode,
+    reload_with_filter,
+    resolve_with_filter,
+};
 
 use self::keep::{keep_result, summarise};
 use self::pass::{PassInputs, run_pass};
-use super::config::{TuningConfig, TuningMode};
-use super::device::DeviceIdentity;
 use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
-use super::identity::describe;
-use super::ledger::{TuneLedger, TunePhase};
-use super::lock::{TuneLock, TuneLockOutcome};
 use super::profile_key::spec_profile_keys;
-use super::search::SearchMode;
 use super::setup::{KernelSetup, device_priority};
-use super::store::{reload, resolve};
+use super::sites::candidate_known;
 use crate::engine::EngineSpec;
+use crate::gpu::GpuClient;
 
 /// What a tuning pass asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +34,7 @@ pub struct TuneRequest {
     pub force: bool,
     /// How widely each key is searched.
     ///
-    /// [SearchMode::Exhaustive] times every candidate and every profile with no compile ceiling,
-    /// under the [TUNE_EXHAUSTIVE](crate::tune::TUNE_EXHAUSTIVE) budget. Its report then sums up
+    /// [SearchMode::Exhaustive] times every candidate and every profile. Its report then sums up
     /// how the families search compares.
     pub mode: SearchMode,
 }
@@ -53,7 +58,7 @@ pub struct TuneReport {
     pub tuned_keys: usize,
     /// Site keys this pass ranked partially, which a later run tunes again.
     pub partial_keys: usize,
-    /// The time spent compiling candidates, which the budget leaves out.
+    /// The time spent compiling candidates.
     pub compile: Duration,
     /// The whole call's wall time, any wait for the tune lock included.
     pub elapsed: Duration,
@@ -111,8 +116,7 @@ impl TuneReport {
 /// any other mode tunes. A frame that does not match `specs` skips the pass, with the mismatch as the
 /// reason. Each pass of an engine is tuned at its own plane size, and keeps its own stored profile.
 pub fn tune_frames(
-    device: &cubecl::Device,
-    client: &Client,
+    client: &GpuClient,
     specs: &[EngineSpec],
     frames: &[TuningFrame],
     config: &TuningConfig,
@@ -135,7 +139,7 @@ pub fn tune_frames(
         ledger: Some(ledger),
         profile_override: None,
     };
-    let built = EngineSet::build(device, client, specs, config, &setup);
+    let built = EngineSet::build(client, specs, config, &setup);
     let mut set = match built {
         Ok(set) => set,
         Err(error) => {
@@ -150,17 +154,12 @@ pub fn tune_frames(
 /// Whether the store already holds a complete result for every engine `specs` describe.
 ///
 /// Answers `true` when there is nothing to tune, because tuning is not [TuningMode::Auto].
-pub fn is_tuned(
-    device: &cubecl::Device,
-    client: &Client,
-    specs: &[EngineSpec],
-    config: &TuningConfig,
-) -> bool {
+pub fn is_tuned(client: &GpuClient, specs: &[EngineSpec], config: &TuningConfig) -> bool {
     if config.mode != TuningMode::Auto {
         return true;
     }
 
-    let identity = describe(device, client);
+    let identity = DeviceIdentity::from_gpu_client(client);
 
     is_tuned_on(&identity, specs, config)
 }
@@ -175,7 +174,7 @@ pub(crate) fn is_tuned_on(identity: &DeviceIdentity, specs: &[EngineSpec], confi
     }
 
     let profile_keys = spec_profile_keys(specs);
-    let stored = resolve(config.store.as_deref(), identity);
+    let stored = resolve_with_filter(config.store.as_deref(), identity, candidate_known);
 
     stored.is_complete(&profile_keys)
 }
@@ -202,15 +201,13 @@ pub(crate) fn tune_set(
 
     let store = config.store.as_deref();
     let lock = TuneLock::acquire(store);
-    let budget_started = Instant::now();
     let identity = set.device().identity.clone();
     let table = device_priority(set.device());
     let profile_keys = set.profile_keys();
-    let stored = reload(store, &identity);
+    let stored = reload_with_filter(store, &identity, candidate_known);
     let deterministic = ledger.deterministic();
     let stored_plan = stored.kernel_plan(deterministic);
     ledger.seed(&stored_plan);
-    ledger.seed_compiled(&stored);
 
     if matches!(lock, TuneLockOutcome::TimedOut) {
         return TuneReport::skipped_since("another process is still tuning", started);
@@ -220,7 +217,7 @@ pub(crate) fn tune_set(
         return TuneReport::finished(TuneOutcome::AlreadyTuned, started);
     }
 
-    tracing::debug!("warming up to see whether tuning earns back its time");
+    tracing::debug!("warming up before tuning");
 
     ledger.set_search_mode(request.mode);
 
@@ -231,7 +228,6 @@ pub(crate) fn tune_set(
         stored: &stored,
         config,
         request,
-        started: budget_started,
     };
     let pass = run_pass(set, &inputs);
     set.reset();

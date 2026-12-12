@@ -2,9 +2,15 @@ use super::NOISE_CHANNELS;
 use super::reading::SPECTRUM_BANDS;
 #[cfg(test)]
 use super::snapshot::NoiseSnapshot;
+use crate::collab::constants::RECIPROCAL_FLOOR;
 #[cfg(test)]
-use crate::collab::kernels::aggregate::weight_scale;
-use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
+use crate::collab::constants::weight_scale;
+
+/// The smallest folded sigma, 0.1 in 8-bit terms.
+///
+/// An estimate near zero would send the derived strength to infinity.
+#[cfg(test)]
+pub(crate) const SIGMA_FLOOR: f32 = 0.1 / 255.0;
 
 /// The words of the band factors, the DC term then one per band.
 pub(crate) const SPECTRUM_FACTORS: u32 = SPECTRUM_BANDS + 1;
@@ -69,7 +75,7 @@ impl Default for DerivedValues {
 }
 
 impl DerivedValues {
-    pub fn to_words(&self) -> [f32; DERIVED_WORDS as usize] {
+    pub fn to_words(self) -> [f32; DERIVED_WORDS as usize] {
         let mut words = [0.0f32; DERIVED_WORDS as usize];
         let sigma_start = DERIVED_SIGMA as usize;
 
@@ -89,6 +95,7 @@ impl DerivedValues {
         words
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn from_words(words: &[f32]) -> Self {
         let word_count = words.len();
         assert_eq!(word_count, DERIVED_WORDS as usize, "the derived buffer's words");
@@ -119,7 +126,7 @@ impl DerivedValues {
 /// What the consuming denoiser makes of the noise.
 ///
 /// The default has no profile gain and clamps the weight scale at
-/// [RECIPROCAL_FLOOR](crate::collab::kernels::transforms::RECIPROCAL_FLOOR).
+/// [RECIPROCAL_FLOOR](crate::collab::constants::RECIPROCAL_FLOOR).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NoiseConsumer {
     /// The largest DCT profile gain, 0.0 when nothing reads the weight scale.

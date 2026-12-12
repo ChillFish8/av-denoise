@@ -3,7 +3,6 @@ use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::ChannelMode;
-use crate::tune::KernelSelector;
 
 /// A clip's denoised frames and whether the filter reads the scene map.
 struct ClipRun {
@@ -166,7 +165,7 @@ fn a_chroma_denoiser_never_reads_the_scene_map() {
 fn a_guide_denoiser_never_reads_the_scene_map() {
     let client = make_client();
     let params = ramp_params(ChannelMode::Luma, 1.0);
-    let kernels = KernelSelector::baseline(&client);
+    let kernels = crate::tune::KernelSelector::baseline(&client);
     let built = Nl4dDenoiser::with_kernels(&client, params, RAMP_WIDTH, RAMP_HEIGHT, kernels, true);
     let denoiser = built.expect("construction failed");
 
@@ -182,5 +181,61 @@ fn a_measuring_luma_denoiser_reads_the_scene_map() {
     assert!(
         denoiser.has_scene_map(),
         "a measuring luma denoiser reads no scene map"
+    );
+}
+
+fn run_luma_with_grain_data(grain_data: bool) -> (Vec<Vec<f32>>, Vec<f32>, bool, f32, f32) {
+    let client = make_client();
+    let ramp = ramp_params(ChannelMode::Luma, 1.0);
+    let params = Nl4dParams { grain_data, ..ramp };
+    let clip = ramp_clip(1);
+    let mut denoiser =
+        Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
+
+    let mut outputs = Vec::new();
+    for frame in &clip {
+        denoiser.push_frame(frame);
+        let output = denoiser.denoise().expect("denoise failed");
+        outputs.extend(output);
+    }
+
+    let front = denoiser.front_for_test();
+    let noise = front.measured_noise().expect("the noise is measured");
+    let (reading, sums) = noise.read_history_frame(2);
+    let bands = noise.read_history_bands(2);
+    let snapshot = denoiser.noise_snapshot().expect("the noise state reads back");
+    let derived_sigma = snapshot.derived.sigma[0];
+
+    (outputs, bands, reading.sample.is_some(), sums[0], derived_sigma)
+}
+
+#[test]
+fn skipping_legacy_stats_matches_grain_data_bit_for_bit() {
+    let (plain_out, plain_bands, plain_sampled, plain_sum, plain_sigma) = run_luma_with_grain_data(false);
+    let (grain_out, grain_bands, grain_sampled, grain_sum, grain_sigma) = run_luma_with_grain_data(true);
+
+    assert!(!plain_out.is_empty(), "the clip emitted frames");
+    assert_eq!(plain_out.len(), grain_out.len(), "frame counts match");
+    for (index, (plain, grain)) in plain_out.iter().zip(&grain_out).enumerate() {
+        let plain_bits: Vec<u32> = plain.iter().copied().map(f32::to_bits).collect();
+        let grain_bits: Vec<u32> = grain.iter().copied().map(f32::to_bits).collect();
+        assert_eq!(plain_bits, grain_bits, "frame {index} differs");
+    }
+
+    assert_eq!(plain_bands, grain_bands, "spectrum bands stay identical");
+    assert_eq!(
+        plain_sigma.to_bits(),
+        grain_sigma.to_bits(),
+        "scene sigma stays identical"
+    );
+    assert!(!plain_sampled, "plain luma skips legacy temporal readings");
+    assert_eq!(plain_sum, 0.0, "plain luma skips legacy immerkaer stats");
+    assert!(
+        !grain_sampled,
+        "grain_data luma also skips legacy temporal readings"
+    );
+    assert_eq!(
+        grain_sum, 0.0,
+        "grain_data luma also skips legacy immerkaer stats"
     );
 }

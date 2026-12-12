@@ -1,10 +1,9 @@
-use super::helpers::make_client;
+use super::helpers::{GpuModelFitter, make_client};
 use crate::bench_api::HostIo;
 use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::models::{
-    ModelFitter,
     NeighbourFit,
     PanFrame,
     PanShape,
@@ -15,7 +14,6 @@ use crate::nlmeans::tests::models::{
     pan_clip,
     stays_inside,
 };
-use crate::tune::gpu::read_f32;
 
 const WIDTH: u32 = 384;
 const HEIGHT: u32 = 192;
@@ -43,11 +41,11 @@ fn shape(shift: u32) -> PanShape {
 fn run_stream(frames: &[PanFrame], seeded: bool) -> (Nl4dDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
     let params = Nl4dParams::default();
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
+    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
     if seeded {
         let motion = fitter.motion();
-        denoiser.set_shared_motion(motion);
+        denoiser.set_shared_motion(motion).expect("set motion");
     }
 
     let mut outputs = Vec::new();
@@ -78,11 +76,10 @@ fn run_tail(denoiser: &mut Nl4dDenoiser, outputs: &mut Vec<Vec<f32>>) {
 }
 
 fn read_region(denoiser: &mut Nl4dDenoiser, region: CompletedRegion) -> Vec<f32> {
-    let handle = denoiser.read_region(region);
-    let pixels = (WIDTH * HEIGHT) as usize;
-    let client = denoiser.compute_client();
+    let buffer = denoiser.read_region(region).expect("read region");
+    let client = denoiser.client();
 
-    read_f32(client, &handle, pixels).expect("the region reads back")
+    client.read(&buffer).expect("the region reads back")
 }
 
 /// Each neighbour's fit to the pan over the blocks that stay inside both frames.
@@ -119,11 +116,14 @@ fn pass_fits(frames: &[PanFrame], seeded: bool) -> (Vec<NeighbourFit>, Vec<Neigh
     let (mut denoiser, mut outputs) = run_stream(frames, seeded);
     let radius = Nl4dParams::default().temporal_radius as i32;
 
-    let centred = denoiser.motion_snapshot().expect("a pass ran");
+    let centred = denoiser.motion_snapshot().expect("snapshot").expect("a pass ran");
     let centred_fits = neighbour_fits(&centred, &centred.offsets);
 
     run_tail(&mut denoiser, &mut outputs);
-    let tail = denoiser.motion_snapshot().expect("a tail pass ran");
+    let tail = denoiser
+        .motion_snapshot()
+        .expect("snapshot")
+        .expect("a tail pass ran");
     let tail_offsets: Vec<i32> = (-2 * radius..0).collect();
     let tail_fits = neighbour_fits(&tail, &tail_offsets);
 

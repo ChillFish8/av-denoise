@@ -1,15 +1,23 @@
-use super::{MAX_ULPS, Plane, assert_close, assert_sampled, check_plane, host_reading, moved_blocks};
+use super::{
+    MAX_ULPS,
+    Plane,
+    ReadingRunner,
+    assert_close,
+    assert_sampled,
+    check_plane,
+    host_reading,
+    moved_blocks,
+};
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::tests::records::{BlockSpec, hashed_partials};
 
-#[test]
-fn gpu_sample_matches_host_reference_with_moved_blocks() {
+pub(crate) fn check_gpu_sample_matches_host_reference_with_moved_blocks(run: ReadingRunner) {
     for (seed, plane) in [(83, Plane::luma(256, 192)), (89, Plane::chroma(256, 192))] {
         let partials = hashed_partials(plane.width, plane.height, seed);
         let blocks = moved_blocks(plane, seed);
         let records = plane.records(&blocks);
-        let (gpu, host) = check_plane(plane, &partials, &records);
+        let (gpu, host) = check_plane(run, plane, &partials, &records);
 
         let host_record = ReadingRecord {
             immerkaer_low: host.immerkaer_low,
@@ -45,8 +53,7 @@ fn gpu_sample_matches_host_reference_with_moved_blocks() {
     }
 }
 
-#[test]
-fn a_reading_with_every_sigma_left_out_has_no_sample() {
+pub(crate) fn check_a_reading_with_every_sigma_left_out_has_no_sample(run: ReadingRunner) {
     let plane = Plane::luma(320, 16);
     let partials = hashed_partials(plane.width, plane.height, 97);
     let mut blocks = Vec::new();
@@ -65,7 +72,7 @@ fn a_reading_with_every_sigma_left_out_has_no_sample() {
     }
 
     let records = plane.records(&blocks);
-    let (gpu, host) = check_plane(plane, &partials, &records);
+    let (gpu, host) = check_plane(run, plane, &partials, &records);
 
     assert_sampled(&gpu, &host, false);
     assert_eq!(gpu.accepted, 12);

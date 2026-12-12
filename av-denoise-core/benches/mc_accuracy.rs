@@ -10,10 +10,9 @@
 use std::path::PathBuf;
 
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
+use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
-use av_denoise_core::testing;
 use clap::Parser;
-use cubecl::prelude::*;
 
 /// Grain levels on the 8-bit scale.
 const GRAIN: [f32; 3] = [2.0, 6.0, 12.0];
@@ -23,7 +22,6 @@ struct NamedStill {
     still: Still,
 }
 
-/// One configuration under test.
 struct Arm {
     name: &'static str,
     params: fn() -> Nl4dParams,
@@ -50,7 +48,13 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
     })
 }
 
-fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
+fn run_clip(client: &GpuClient, mut params: Nl4dParams, clip: &Clip, sigma: f32) -> Score {
+    // Pin sigma so synthetic clips do not stall in the scene noise look-ahead, letting the
+    // `2 * temporal_radius + 1` frame clip run a full motion pass centred on `temporal_radius`.
+    if let Some(hq) = params.nlm.hq.as_mut() {
+        hq.sigma_override.get_or_insert(sigma);
+    }
+
     let mut denoiser =
         Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");
     for frame in &clip.frames {
@@ -60,6 +64,7 @@ fn run_clip(client: &Client, params: Nl4dParams, clip: &Clip) -> Score {
 
     let snapshot = denoiser
         .motion_snapshot()
+        .expect("snapshot readback failed")
         .expect("a pass ran once the window filled");
 
     score(clip, &snapshot, 0)
@@ -82,7 +87,7 @@ fn print_kind(label: &str, kind: &KindScore) {
     );
 }
 
-fn run_all(client: &Client, stills: &[NamedStill]) {
+fn run_all(client: &GpuClient, stills: &[NamedStill]) {
     for arm in arms() {
         println!();
         println!("=== arm: {} ===", arm.name);
@@ -91,8 +96,9 @@ fn run_all(client: &Client, stills: &[NamedStill]) {
             for class in MotionClass::ALL {
                 for grain in GRAIN {
                     let params = (arm.params)();
-                    let clip = synthesise(&still.still, class, params.temporal_radius, grain / 255.0, 7);
-                    let clip_score = run_clip(client, params, &clip);
+                    let sigma = grain / 255.0;
+                    let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
+                    let clip_score = run_clip(client, params, &clip, sigma);
                     let class_label = class.label();
 
                     println!("  {:<10} {:<9} grain {grain:>4.0}", still.name, class_label);
@@ -140,9 +146,7 @@ fn main() {
             .collect()
     };
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    println!("device: {device:?}");
-    let client = device.client();
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    println!("device: {}", client.properties().name);
     run_all(&client, &stills);
 }

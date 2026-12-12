@@ -1,33 +1,34 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::fixtures::{AccumulateSpec, WindowSpec, accumulate_site, window_site};
+use av_gpu_client::test_support::tune::{LedgerChoice, Observed};
+use tempfile::TempDir;
+
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
-use super::runtime::test_client;
-use crate::nlmeans::ChannelMode;
-use crate::tests::compilation_cache::install_test_compilation_cache;
-use crate::tune::ledger::Observed;
-use crate::tune::precompile::CompileAccount;
+use crate::testing::test_gpu_client;
 use crate::tune::sites::{AccumulateCandidate, CollabVariant, WindowCandidate, candidate_known};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
+    DeviceIdentity,
     EngineKernels,
-    FIRST_COMPILE_ESTIMATE,
     FidelityClass,
     KernelPlan,
     KernelSelector,
+    SearchMode,
     SiteCandidate,
     SiteKey,
     SiteRanking,
     TuneLedger,
     TunePhase,
     TuneResult,
+    TuneStore,
     VariantSite,
 };
 
 fn selector_for(ledger: &Arc<TuneLedger>) -> KernelSelector {
-    let client = test_client();
+    let client = test_gpu_client();
     let kernels = EngineKernels {
         ledger: Some(ledger.clone()),
         ..EngineKernels::default()
@@ -77,7 +78,7 @@ fn a_stored_result_drops_keys_with_unknown_names() {
     };
     result.sites.insert(key, ranking);
 
-    let dropped = result.retain_known();
+    let dropped = result.retain_known_with(candidate_known);
 
     assert_eq!(dropped, 1);
     assert!(result.sites.is_empty());
@@ -85,7 +86,7 @@ fn a_stored_result_drops_keys_with_unknown_names() {
 
 #[test]
 fn an_idle_ledger_runs_its_seeded_plan() {
-    let client = test_client();
+    let client = test_gpu_client();
     let site = ProbeSite::new(&client);
     let ledger = TuneLedger::new(false);
     let mut plan = KernelPlan::baseline();
@@ -101,15 +102,8 @@ fn an_idle_ledger_runs_its_seeded_plan() {
 
 #[test]
 fn a_census_times_each_key_and_counts_its_candidates() {
-    let client = test_client();
-    let spec = AccumulateSpec {
-        width: 64,
-        height: 48,
-        channels: ChannelMode::Luma,
-        q_x: 1,
-        q_y: 0,
-    };
-    let site = accumulate_site(&client, &spec);
+    let client = test_gpu_client();
+    let site = ProbeSite::new(&client);
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Census);
     let selector = selector_for(&ledger);
@@ -120,19 +114,18 @@ fn a_census_times_each_key_and_counts_its_candidates() {
     let entry = census.get(&site.key()).expect("the key was timed");
 
     assert_eq!(entry.launches, 2);
-    assert_eq!(entry.candidates, 2);
+    assert_eq!(entry.candidates, 3);
     assert!(ledger.take_census().is_empty(), "taking the census clears it");
 }
 
 #[test]
 fn a_key_that_is_not_the_target_runs_its_plan() {
-    let client = test_client();
+    let client = test_gpu_client();
     let site = ProbeSite::new(&client);
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
     let other_key = SiteKey::builder("probe", 8192, 8192).build();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(other_key, deadline);
+    ledger.set_target(other_key);
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -143,13 +136,12 @@ fn a_key_that_is_not_the_target_runs_its_plan() {
 
 #[test]
 fn the_target_key_is_settled_as_failed_and_runs_its_baseline() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut site = ProbeSite::new(&client);
     site.fail_scratch = true;
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(site.key(), deadline);
+    ledger.set_target(site.key());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -164,15 +156,14 @@ fn the_target_key_is_settled_as_failed_and_runs_its_baseline() {
 
 #[test]
 fn a_failed_target_key_runs_the_site_baseline() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut site = ProbeSite::new(&client);
     site.fail_scratch = true;
     site.site_baseline = Some(ProbeCandidate::Wide);
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
     let key = site.key();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -185,7 +176,7 @@ fn a_failed_target_key_runs_the_site_baseline() {
 
 #[test]
 fn a_failed_key_drops_its_seeded_choice_and_runs_the_baseline() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut site = ProbeSite::new(&client);
     site.fail_scratch = true;
     let ledger = TuneLedger::new(false);
@@ -193,8 +184,7 @@ fn a_failed_key_drops_its_seeded_choice_and_runs_the_baseline() {
     plan.insert(site.key(), "medium");
     ledger.seed(&plan);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(site.key(), deadline);
+    ledger.set_target(site.key());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the tuning run succeeds");
@@ -211,215 +201,157 @@ fn only_one_caller_claims_the_target() {
     let key = SiteKey::builder("probe", 64, 64).build();
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
 
     let first = ledger.observe(&key, 3);
     let second = ledger.observe(&key, 3);
 
-    assert!(matches!(first, Observed::Tune { .. }));
+    assert!(matches!(first, Observed::Tune));
     assert!(matches!(second, Observed::Idle));
     assert!(!ledger.target_settled());
 }
 
-#[test]
-fn deterministic_ledgers_count_only_exact_representatives() {
-    let client = test_client();
-    let spec = WindowSpec::pair(96, 64, ChannelMode::Luma);
-    let site = window_site(&client, &spec);
-    let deterministic = TuneLedger::new(true);
-    let rounding = TuneLedger::new(false);
-    let deterministic_selector = selector_for(&deterministic);
-    let rounding_selector = selector_for(&rounding);
-
-    deterministic_selector.run(&site).expect("the run succeeds");
-    rounding_selector.run(&site).expect("the run succeeds");
-
-    assert_eq!(deterministic.seen().get(&site.key()), Some(&1));
-    assert_eq!(rounding.seen().get(&site.key()), Some(&2));
+fn sample_key(width: u32) -> SiteKey {
+    SiteKey::builder("nlm_accumulate", width, 64).build()
 }
 
-#[test]
-fn compile_time_adds_up_per_key_and_in_total() {
-    let ledger = TuneLedger::new(false);
-    let window_key = SiteKey::builder("window_probe", 64, 64).build();
-    let collab_key = SiteKey::builder("collab_probe", 64, 64).build();
-
-    ledger.add_compile(
-        &window_key,
-        Duration::from_millis(300),
-        Duration::from_millis(300),
-        1,
-    );
-    ledger.add_compile(
-        &collab_key,
-        Duration::from_millis(500),
-        Duration::from_millis(500),
-        1,
-    );
-    ledger.add_compile(
-        &window_key,
-        Duration::from_millis(200),
-        Duration::from_millis(200),
-        1,
-    );
-    let per_key = ledger.compile_times();
-
-    assert_eq!(ledger.compile_time(), Duration::from_secs(1));
-    assert_eq!(per_key.get(&window_key), Some(&Duration::from_millis(500)));
-    assert_eq!(per_key.get(&collab_key), Some(&Duration::from_millis(500)));
-}
-
-#[test]
-fn a_ledger_without_a_compile_ceiling_never_runs_out() {
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("probe", 64, 64).build();
-
-    ledger.add_compile(&key, Duration::from_secs(3600), Duration::from_secs(3600), 1);
-
-    assert_eq!(ledger.compile_left(), Duration::MAX);
-}
-
-#[test]
-fn the_compile_ceiling_shrinks_with_compile_time_and_restarts_each_pass() {
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("probe", 64, 64).build();
-    let ceiling = Duration::from_secs(30);
-
-    ledger.begin_compile_pass(ceiling);
-    ledger.add_compile(&key, Duration::from_secs(20), Duration::from_secs(20), 1);
-    let partly_spent = ledger.compile_left();
-    ledger.add_compile(&key, Duration::from_secs(20), Duration::from_secs(20), 1);
-    let fully_spent = ledger.compile_left();
-    ledger.begin_compile_pass(ceiling);
-
-    assert_eq!(partly_spent, Duration::from_secs(10));
-    assert_eq!(fully_spent, Duration::ZERO);
-    assert_eq!(ledger.compile_left(), ceiling);
-    assert_eq!(ledger.compile_time(), Duration::ZERO);
-    assert!(ledger.compile_times().is_empty());
-}
-
-#[test]
-fn the_compile_estimate_is_the_slowest_batch_mean_of_the_pass() {
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("probe", 64, 64).build();
-    let ceiling = Duration::from_secs(120);
-
-    ledger.begin_compile_pass(ceiling);
-    let before_any = ledger.compile_estimate();
-    ledger.add_compile(&key, Duration::from_secs(48), Duration::from_secs(48), 4);
-    ledger.add_compile(&key, Duration::from_secs(22), Duration::from_secs(22), 2);
-    let after_two = ledger.compile_estimate();
-    ledger.begin_compile_pass(ceiling);
-
-    assert_eq!(before_any, FIRST_COMPILE_ESTIMATE);
-    assert_eq!(after_two, Duration::from_secs(12));
-    assert_eq!(ledger.compile_estimate(), FIRST_COMPILE_ESTIMATE);
-}
-
-#[test]
-fn cheap_batches_never_lower_the_compile_estimate_below_the_first_estimate() {
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("probe", 64, 64).build();
-
-    ledger.begin_compile_pass(Duration::from_secs(30));
-    ledger.add_compile(&key, Duration::from_secs(8), Duration::from_secs(8), 4);
-
-    assert_eq!(ledger.compile_estimate(), FIRST_COMPILE_ESTIMATE);
-}
-
-#[test]
-fn a_batch_that_compiled_nothing_leaves_the_compile_estimate_alone() {
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("probe", 64, 64).build();
-
-    ledger.add_compile(&key, Duration::from_millis(5), Duration::from_millis(5), 0);
-
-    assert_eq!(ledger.compile_estimate(), FIRST_COMPILE_ESTIMATE);
-}
-
-#[test]
-fn a_batch_knows_which_of_its_candidates_a_stored_ranking_names() {
-    install_test_compilation_cache();
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder(ProbeCandidate::SITE, 64, 64).build();
-    let small = CandidateRecord {
-        name: "small".to_string(),
-        fidelity: FidelityClass::Exact,
-        baseline: true,
-        median_ns: 20,
-        samples: 20,
-    };
-    let wide = CandidateRecord {
-        name: "wide".to_string(),
-        ..small.clone()
-    };
-    let ranking = SiteRanking {
-        candidates: vec![small, wide],
-        partial: true,
-        progress: CompileProgress::default(),
-        identity: "probe 64x64".to_string(),
-        search: None,
-    };
-    let mut stored = TuneResult::default();
-    stored.sites.insert(key.clone(), ranking);
-
-    ledger.seed_compiled(&stored);
-    let account = CompileAccount {
-        ledger: &ledger,
-        key: &key,
-    };
-    let limits = account.limits("probe 64x64", ProbeCandidate::ALL, &[0, 1, 2, 3]);
-    let later_batch = account.limits("probe 64x64", ProbeCandidate::ALL, &[1, 2]);
-    let other_size = account.limits("probe 62x64", ProbeCandidate::ALL, &[0, 1, 2, 3]);
-
-    assert_eq!(limits.compiled_before, vec![0, 2]);
-    assert_eq!(later_batch.compiled_before, vec![2]);
-    assert!(other_size.compiled_before.is_empty());
-}
-
-#[test]
-fn a_ranking_stored_without_a_compile_identity_seeds_nothing() {
-    install_test_compilation_cache();
-    let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder(ProbeCandidate::SITE, 64, 64).build();
-    let small = CandidateRecord {
-        name: "small".to_string(),
-        fidelity: FidelityClass::Exact,
-        baseline: true,
-        median_ns: 20,
-        samples: 20,
-    };
-    let ranking = SiteRanking {
-        candidates: vec![small],
-        partial: true,
+fn sample_ranking(winner: &str, winner_ns: u64, baseline_ns: u64) -> SiteRanking {
+    SiteRanking {
+        candidates: vec![
+            CandidateRecord {
+                name: winner.to_string(),
+                fidelity: FidelityClass::Exact,
+                baseline: false,
+                median_ns: winner_ns,
+                samples: 8,
+            },
+            CandidateRecord {
+                name: AccumulateCandidate::Thin32x16.name().to_string(),
+                fidelity: FidelityClass::Exact,
+                baseline: true,
+                median_ns: baseline_ns,
+                samples: 8,
+            },
+        ],
+        partial: false,
         progress: CompileProgress::default(),
         identity: String::new(),
         search: None,
-    };
-    let mut stored = TuneResult::default();
-    stored.sites.insert(key.clone(), ranking);
-
-    ledger.seed_compiled(&stored);
-    let account = CompileAccount {
-        ledger: &ledger,
-        key: &key,
-    };
-    let limits = account.limits("", ProbeCandidate::ALL, &[0, 1]);
-
-    assert!(limits.compiled_before.is_empty());
+    }
 }
 
 #[test]
-fn only_cold_compile_time_sets_the_compile_estimate() {
+fn target_is_claimed_once_and_settles_on_ranking() {
     let ledger = TuneLedger::new(false);
-    let key = SiteKey::builder("collab_fused", 64, 64).build();
-    let spent = Duration::from_secs(40);
-    let cold_spent = Duration::from_secs(24);
+    let key = sample_key(128);
+    ledger.set_phase(TunePhase::Tune);
+    ledger.set_target(key.clone());
 
-    ledger.add_compile(&key, spent, cold_spent, 2);
+    assert!(!ledger.target_settled());
 
-    assert_eq!(ledger.compile_estimate(), Duration::from_secs(12));
-    assert_eq!(ledger.compile_time(), spent);
+    let first = ledger.observe(&key, 3);
+    let second = ledger.observe(&key, 3);
+    assert!(matches!(first, Observed::Tune));
+    assert!(matches!(second, Observed::Idle));
+
+    let winner = AccumulateCandidate::Thin32x8.name();
+    let ranking = sample_ranking(winner, 100, 200);
+    ledger.record_ranking(key.clone(), ranking, 0x1234_5678);
+
+    assert!(ledger.target_settled());
+    assert_eq!(ledger.entries_hashes().get(&key), Some(&0x1234_5678));
+    assert!(matches!(ledger.choice(&key), LedgerChoice::Named(name) if name == winner));
+}
+
+#[test]
+fn recording_failure_clears_plan_and_entries_hash() {
+    let ledger = TuneLedger::new(false);
+    let key = sample_key(256);
+    let winner = AccumulateCandidate::Thin32x8.name();
+    let mut plan = KernelPlan::baseline();
+    plan.insert(key.clone(), winner);
+    ledger.seed(&plan);
+
+    let ranking = sample_ranking(winner, 100, 200);
+    ledger.record_ranking(key.clone(), ranking, 0xabcd);
+    ledger.record_failure(key.clone());
+
+    assert!(ledger.failed().contains(&key));
+    assert!(!ledger.entries_hashes().contains_key(&key));
+    assert!(matches!(ledger.choice(&key), LedgerChoice::Baseline));
+}
+
+#[test]
+fn census_entries_accumulate_and_reset_on_take() {
+    let ledger = TuneLedger::new(false);
+    let key = sample_key(64);
+    ledger.set_phase(TunePhase::Census);
+
+    let observed = ledger.observe(&key, 4);
+    assert!(matches!(observed, Observed::Census));
+
+    ledger.add_census(&key, 4, Duration::from_micros(120));
+    ledger.add_census(&key, 4, Duration::from_micros(180));
+
+    let taken = ledger.take_census();
+    let entry = taken.get(&key).expect("census entry exists");
+    assert_eq!(entry.launches, 2);
+    assert_eq!(entry.total, Duration::from_micros(300));
+    assert_eq!(entry.candidates, 4);
+    assert!(ledger.take_census().is_empty());
+}
+
+#[test]
+fn candidate_failures_and_prebuild_times_are_tracked_per_key() {
+    let ledger = TuneLedger::new(true);
+    let key = sample_key(96);
+    ledger.set_search_mode(SearchMode::Exhaustive);
+    ledger.begin_prebuild_pass();
+
+    assert!(ledger.deterministic());
+    assert_eq!(ledger.search_mode(), SearchMode::Exhaustive);
+
+    ledger.add_prebuild(&key, Duration::from_millis(120));
+    ledger.record_candidate_failure(&key, "f16_variant", "missing f16".to_string());
+
+    assert_eq!(ledger.prebuild_time(), Duration::from_millis(120));
+    assert_eq!(
+        ledger.prebuild_times().get(&key),
+        Some(&Duration::from_millis(120))
+    );
+    assert_eq!(
+        ledger.candidate_failure(&key, "f16_variant").as_deref(),
+        Some("missing f16")
+    );
+    assert_eq!(ledger.failed_candidates(&key).len(), 1);
+}
+
+#[test]
+fn ledger_result_round_trips_entries_hashes_through_tune_store_v7() {
+    let client = test_gpu_client();
+    let identity = DeviceIdentity::from_gpu_client(&client);
+    let temp = TempDir::new().expect("temp dir");
+    let store = TuneStore::at(temp.path());
+
+    let ledger = TuneLedger::new(false);
+    let key_a = sample_key(128);
+    let key_b = sample_key(256);
+    let winner = AccumulateCandidate::Thin32x8.name();
+    let ranking_a = sample_ranking(winner, 100, 200);
+    let ranking_b = sample_ranking(winner, 90, 200);
+
+    ledger.record_ranking(key_a.clone(), ranking_a, 0x1111);
+    ledger.record_ranking(key_b.clone(), ranking_b, 0x2222);
+
+    let saved = ledger.result();
+    store.save(&identity, &saved).expect("save v7 store");
+
+    let mut current_hashes = BTreeMap::new();
+    current_hashes.insert(key_a.clone(), 0x1111);
+    current_hashes.insert(key_b.clone(), 0x9999);
+
+    let loaded = store.load_for_hashes(&identity, &current_hashes);
+    assert!(loaded.sites.contains_key(&key_a));
+    assert_eq!(loaded.entries_hashes.get(&key_a), Some(&0x1111));
+    assert!(!loaded.sites.contains_key(&key_b));
 }

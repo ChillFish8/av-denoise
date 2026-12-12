@@ -1,21 +1,19 @@
+use super::clip::{Clip, PassBackend};
 use super::fixtures::pass_lags;
-use super::levels::gpu_guide;
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
-use super::run::{
-    Clip,
+use super::run::RustGpuPasses;
+use super::run_checks::{
     OBJECT_MARGIN,
-    RING_DEPTH,
     Rect,
+    backend_guides,
     blocks_inside,
     grained_frames,
+    is_cell_aligned,
     moving_object,
-    read_slice,
 };
-use super::run_reference::{FrameGuides, HostWindow, host_pass};
+use super::run_reference::{HostWindow, host_pass};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::params::{FINE, LEVELS, PassParams};
-use crate::motion::pass::run::MotionPass;
-use crate::testing::test_client;
+use crate::motion::pass::params::{FINE, PassParams};
 
 /// The motion of the fast object per frame, past level 1's reach around the camera.
 const FAST_MOTION: [i32; 2] = [30, 12];
@@ -47,9 +45,7 @@ fn block_motion(vector: [i32; 2], offset: [f32; 2]) -> [f32; 2] {
     [vector[0] as f32 + offset[0], vector[1] as f32 + offset[1]]
 }
 
-#[test]
-fn a_fast_object_on_a_still_background_is_tracked() {
-    let client = test_client();
+pub(crate) fn check_a_fast_object_on_a_still_background_is_tracked<B: PassBackend>(backend: &B) {
     let (width, height) = (512, 384);
     let reach = 2u32;
     let centre = 2u64;
@@ -59,11 +55,11 @@ fn a_fast_object_on_a_still_background_is_tracked() {
     // lag 1.
     let lags = pass_lags(reach);
     let lag_models = vec![IDENTITY; lags.len()];
-    let clip = Clip::new(&client, &frames, lag_models, IDENTITY);
+    let clip = Clip::new(backend, &frames, lag_models, IDENTITY);
     let params = PassParams::default();
-    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+    let mut pass = backend.new_pass(width, height, reach, params);
 
-    clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+    clip.run_centre(&mut pass, centre, u64::from(reach));
 
     let grid = PassGrid::for_level(width, height, &FINE);
     let interior = blocks_inside(&grid, FAST_OBJECT, FAST_MARGIN);
@@ -72,7 +68,7 @@ fn a_fast_object_on_a_still_background_is_tracked() {
     for lag in [-2, -1, 1, 2] {
         let truth_x = (FAST_MOTION[0] * lag) as f32;
         let truth_y = (FAST_MOTION[1] * lag) as f32;
-        let slice = read_slice(&client, pass.ring(), &grid, centre, lag);
+        let slice = backend.read_slice(&pass, &grid, centre, lag);
 
         for (block_x, block_y) in &interior {
             let index = (block_y * grid.blocks_x + block_x) as usize;
@@ -93,8 +89,11 @@ fn a_fast_object_on_a_still_background_is_tracked() {
 
 /// A clip whose every centre runs with the same camera models, and the window the tests run.
 struct StillOrPan {
+    /// The clip's frames.
     frames: Vec<Plane>,
+    /// One model per lag of the window around frame 2.
     lag_models: Vec<Affine>,
+    /// The model of every adjacent pair.
     step_model: Affine,
 }
 
@@ -102,30 +101,23 @@ struct StillOrPan {
 /// host pass without the coarse level.
 ///
 /// It returns the pass's fine field of each lag in [pass_lags] order.
-fn assert_matches_without_coarse(clip: &StillOrPan, tolerance: f32) -> Vec<VectorField> {
-    let client = test_client();
+fn assert_matches_without_coarse<B: PassBackend>(
+    backend: &B,
+    clip: &StillOrPan,
+    tolerance: f32,
+) -> Vec<VectorField> {
     let width = clip.frames[0].width;
     let height = clip.frames[0].height;
     let reach = 2u32;
     let centre = 2u64;
     let lags = pass_lags(reach);
-    let gpu_clip = Clip::new(&client, &clip.frames, clip.lag_models.clone(), clip.step_model);
+    let backend_clip = Clip::new(backend, &clip.frames, clip.lag_models.clone(), clip.step_model);
     let params = PassParams::default();
-    let mut pass = MotionPass::new(&client, width, height, reach, RING_DEPTH, params).expect("pass builds");
+    let mut pass = backend.new_pass(width, height, reach, params);
 
-    gpu_clip.run_centre(&client, &mut pass, centre, u64::from(reach));
+    backend_clip.run_centre(&mut pass, centre, u64::from(reach));
 
-    let mut guides: Vec<FrameGuides> = Vec::with_capacity(clip.frames.len());
-    for plane in &gpu_clip.planes {
-        let mut frame_guides = Vec::with_capacity(LEVELS.len());
-        for level in &LEVELS {
-            let (_, guide) = gpu_guide(&client, plane, width, height, level);
-            frame_guides.push(guide);
-        }
-
-        guides.push(frame_guides);
-    }
-
+    let guides = backend_guides(backend, &clip.frames);
     let step_cameras = vec![clip.step_model; guides.len() - 1];
     let window = HostWindow {
         guides: &guides,
@@ -140,20 +132,31 @@ fn assert_matches_without_coarse(clip: &StillOrPan, tolerance: f32) -> Vec<Vecto
     let grid = PassGrid::for_level(width, height, &FINE);
     let mut fields = Vec::with_capacity(lags.len());
     for (index, lag) in lags.iter().enumerate() {
-        let slice = read_slice(&client, pass.ring(), &grid, centre, *lag);
+        let slice = backend.read_slice(&pass, &grid, centre, *lag);
         let expected = before.lags[index].as_ref().expect("every lag lies in the window");
         let blocks = slice.field.vectors.iter().zip(&slice.offsets);
         let expected_blocks = expected.field.vectors.iter().zip(&expected.offsets);
 
         for (block, (found, earlier)) in blocks.zip(expected_blocks).enumerate() {
-            let found_motion = block_motion(*found.0, *found.1);
-            let earlier_motion = block_motion(*earlier.0, *earlier.1);
-            let gap_x = (found_motion[0] - earlier_motion[0]).abs();
-            let gap_y = (found_motion[1] - earlier_motion[1]).abs();
-            assert!(
-                gap_x <= tolerance && gap_y <= tolerance,
-                "lag {lag} block {block}: {found:?} against {earlier:?} without the coarse level"
-            );
+            let block_x = block as u32 % grid.blocks_x;
+            let block_y = block as u32 / grid.blocks_x;
+            if is_cell_aligned(block_x, block_y) {
+                let found_motion = block_motion(*found.0, *found.1);
+                let earlier_motion = block_motion(*earlier.0, *earlier.1);
+                let gap_x = (found_motion[0] - earlier_motion[0]).abs();
+                let gap_y = (found_motion[1] - earlier_motion[1]).abs();
+                assert!(
+                    gap_x <= tolerance && gap_y <= tolerance,
+                    "lag {lag} block ({block_x}, {block_y}): {found:?} against {earlier:?} without the coarse level"
+                );
+            } else {
+                assert_eq!(
+                    *found.1,
+                    [0.0, 0.0],
+                    "lag {lag} odd block ({block_x}, {block_y}): offset {:?}",
+                    found.1
+                );
+            }
         }
 
         fields.push(slice.field);
@@ -164,8 +167,7 @@ fn assert_matches_without_coarse(clip: &StillOrPan, tolerance: f32) -> Vec<Vecto
 
 /// The pass already reads a few 1 px vectors on this plate's flattest blocks without the coarse
 /// level, so the test pins the field to that pass and bounds every vector by 1 px.
-#[test]
-fn a_still_scene_matches_the_pass_without_the_coarse_level() {
+pub(crate) fn check_a_still_scene_matches_the_pass_without_the_coarse_level<B: PassBackend>(backend: &B) {
     let shifts = vec![(0, 0); 5];
     let lags = pass_lags(2);
     let clip = StillOrPan {
@@ -174,7 +176,7 @@ fn a_still_scene_matches_the_pass_without_the_coarse_level() {
         step_model: IDENTITY,
     };
 
-    let fields = assert_matches_without_coarse(&clip, HOST_TOLERANCE);
+    let fields = assert_matches_without_coarse(backend, &clip, HOST_TOLERANCE);
 
     for (lag, field) in lags.iter().zip(&fields) {
         for (block, vector) in field.vectors.iter().enumerate() {
@@ -184,8 +186,7 @@ fn a_still_scene_matches_the_pass_without_the_coarse_level() {
     }
 }
 
-#[test]
-fn a_pan_matches_today() {
+pub(crate) fn check_a_pan_matches_today<B: PassBackend>(backend: &B) {
     let shifts: Vec<(i32, i32)> = (0..5).map(|frame| (PAN[0] * frame, PAN[1] * frame)).collect();
     let lag_models = pass_lags(2)
         .iter()
@@ -197,5 +198,85 @@ fn a_pan_matches_today() {
         step_model: translation(PAN[0] as f32, PAN[1] as f32),
     };
 
-    assert_matches_without_coarse(&clip, PAN_TOLERANCE);
+    assert_matches_without_coarse(backend, &clip, PAN_TOLERANCE);
+}
+
+#[test]
+fn a_fast_object_on_a_still_background_is_tracked_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_fast_object_on_a_still_background_is_tracked(&backend);
+}
+
+#[test]
+fn a_still_scene_matches_the_pass_without_the_coarse_level_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_still_scene_matches_the_pass_without_the_coarse_level(&backend);
+}
+
+#[test]
+fn a_pan_matches_today_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    check_a_pan_matches_today(&backend);
+}
+
+#[test]
+fn subpixel_fallback_matches_host_when_clip_reaches_two_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    let (width, height) = (160, 120);
+    let reach = 2u32;
+    let centre = 2u64;
+    let pan = (2, 1);
+    let shifts: Vec<(i32, i32)> = (0..5).map(|frame| (pan.0 * frame, pan.1 * frame)).collect();
+    let frames = grained_frames(width, height, &shifts, 520);
+    let lags = pass_lags(reach);
+    let lag_models: Vec<Affine> = lags
+        .iter()
+        .map(|lag| translation((pan.0 * lag) as f32, (pan.1 * lag) as f32))
+        .collect();
+    let step_model = translation(pan.0 as f32, pan.1 as f32);
+    let clip = Clip::new(&backend, &frames, lag_models, step_model);
+    let params = PassParams {
+        lk_clip: 2.5,
+        ..PassParams::default()
+    };
+    let mut pass = backend.new_pass(width, height, reach, params);
+
+    clip.run_centre(&mut pass, centre, u64::from(reach));
+
+    let guides = backend_guides(&backend, &clip.frames);
+    let step_cameras = vec![clip.step_model; guides.len() - 1];
+    let window = HostWindow {
+        guides: &guides,
+        centre_index: centre as usize,
+        lags: &lags,
+        lag_cameras: &clip.lag_models,
+        step_cameras: &step_cameras,
+        coarse: true,
+    };
+    let host = host_pass(&window, &params);
+    let grid = PassGrid::for_level(width, height, &FINE);
+
+    for (index, lag) in lags.iter().enumerate() {
+        let slice = backend.read_slice(&pass, &grid, centre, *lag);
+        let expected = host.lags[index].as_ref().expect("every lag lies in the window");
+
+        for (block, (gpu_offset, host_offset)) in slice.offsets.iter().zip(&expected.offsets).enumerate() {
+            let block_x = block as u32 % grid.blocks_x;
+            let block_y = block as u32 / grid.blocks_x;
+            if is_cell_aligned(block_x, block_y) {
+                let gap_x = (gpu_offset[0] - host_offset[0]).abs();
+                let gap_y = (gpu_offset[1] - host_offset[1]).abs();
+                assert!(
+                    gap_x <= HOST_TOLERANCE && gap_y <= HOST_TOLERANCE,
+                    "lag {lag} block ({block_x}, {block_y}): gpu {gpu_offset:?} host {host_offset:?}"
+                );
+            } else {
+                assert_eq!(
+                    *gpu_offset,
+                    [0.0, 0.0],
+                    "lag {lag} odd block ({block_x}, {block_y}): offset {gpu_offset:?}"
+                );
+            }
+        }
+    }
 }

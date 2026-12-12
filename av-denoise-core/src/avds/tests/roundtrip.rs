@@ -8,7 +8,7 @@ use parquet::basic::Encoding;
 use parquet::file::metadata::KeyValue;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
-use super::{Measured, file_of, sample_meta, scenes_of, written_file};
+use super::{Measured, SAMPLE_HEIGHT, SAMPLE_WIDTH, file_of, sample_meta, scenes_of, written_file};
 use crate::avds::meta::{BIT_DEPTH_KEY, FRAMES_KEY, VERSION_KEY, metadata_pairs};
 use crate::avds::schema::{arrow_schema, columns, writer_properties};
 use crate::avds::write::record_batch;
@@ -17,7 +17,7 @@ use crate::nl4d::grain::consts::{CHROMA_PLANES, FRAME_TABLE_LEN};
 
 /// A file of `batch` with `pairs` as its metadata, written without the grain data writer.
 fn raw_file(batch: &RecordBatch, pairs: Vec<KeyValue>) -> File {
-    let properties = writer_properties(&columns(), pairs);
+    let properties = writer_properties(&columns(SAMPLE_WIDTH, SAMPLE_HEIGHT), pairs);
     let mut bytes = Vec::new();
     let mut writer = ArrowWriter::try_new(&mut bytes, batch.schema(), Some(properties)).expect("writer");
     writer.write(batch).expect("rows are written");
@@ -27,7 +27,7 @@ fn raw_file(batch: &RecordBatch, pairs: Vec<KeyValue>) -> File {
 }
 
 fn sample_batch(rows: &[AvdsFrame]) -> RecordBatch {
-    let columns = columns();
+    let columns = columns(SAMPLE_WIDTH, SAMPLE_HEIGHT);
     let schema = arrow_schema(&columns);
     let schema = Arc::new(schema);
 
@@ -154,9 +154,9 @@ fn unmeasured_groups_read_back_as_null() {
         assert!(row.table.is_some());
         assert_eq!(row.persistence, None);
         assert_eq!(row.chroma_persistence, None);
-        assert_eq!(row.noise, None);
+        assert_eq!(row.frame_sigma, None);
         assert_eq!(row.chroma_noise, None);
-        assert_eq!(row.colour, None);
+        assert_eq!(row.noise_map, None);
         assert_eq!(row.chroma_colour, None);
         assert_eq!(row.chroma_table, None);
     }
@@ -169,9 +169,9 @@ fn unmeasured_groups_read_back_as_null() {
     for name in [
         "persistence_cells",
         "persistence_cb_cells",
-        "noise_rho",
+        "frame_sigma",
         "chroma_noise_sigma",
-        "colour_luma_log_grain",
+        "noise_map",
         "colour_cr_fit_header",
     ] {
         let column = batch.column_by_name(name).expect("the column exists");
@@ -250,7 +250,7 @@ fn a_missing_column_is_refused_with_its_name() {
     let rows = rows_from_scenes(&scenes);
     let batch = sample_batch(&rows);
     let schema = batch.schema();
-    let dropped = schema.index_of("noise_rho").expect("the column exists");
+    let dropped = schema.index_of("frame_sigma").expect("the column exists");
     let kept: Vec<usize> = (0..batch.num_columns())
         .filter(|&index| index != dropped)
         .collect();
@@ -260,7 +260,7 @@ fn a_missing_column_is_refused_with_its_name() {
     let file = raw_file(&projected, pairs);
     let error = read_avds(file).expect_err("a missing column is refused");
 
-    assert!(error.to_string().contains("noise_rho"), "got {error}");
+    assert!(error.to_string().contains("frame_sigma"), "got {error}");
 }
 
 #[test]
@@ -311,10 +311,10 @@ fn out_of_order_frames_are_refused() {
 }
 
 #[test]
-#[should_panic(expected = "frame_noise holds 10 values")]
+#[should_panic(expected = "chroma frame_noise holds 10 values")]
 fn a_wrong_length_field_panics_with_its_name() {
     let mut scenes = scenes_of(&[1], Measured::ALL);
-    scenes[0].chunks[0].frame_noise.pop();
+    scenes[0].chroma_chunks[0].frame_noise.pop();
 
     rows_from_scenes(&scenes);
 }
@@ -364,7 +364,7 @@ fn integer_and_float_columns_use_their_encodings() {
         checked += 1;
     }
 
-    assert_eq!(checked, 3 + columns().len());
+    assert_eq!(checked, 3 + columns(SAMPLE_WIDTH, SAMPLE_HEIGHT).len());
 }
 
 #[test]

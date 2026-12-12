@@ -1,66 +1,52 @@
-use av_denoise_core::bench_api::kernels::gpu_copy;
-use cubecl::benchmark::Benchmark;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
 
-use super::{BLOCK_1D, COPY_GRID_1D, HEIGHT, WIDTH, block_sync, make_synthetic_frame, shapes_with_channels};
+use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
 
-#[derive(Clone)]
-pub struct CopyInput {
-    src: Handle,
-    dst: Handle,
+/// Slots in the benched frame ring.
+const RING_SLOTS: u32 = 3;
+
+/// The slot each copy reads.
+const SOURCE_SLOT: u32 = 2;
+
+/// The slot each copy writes.
+const TARGET_SLOT: u32 = 0;
+
+pub fn run_all(gpu: &GpuClient) {
+    for &(channels, _) in CHANNELS {
+        let name = format!("copy_range/slot_1080p_c{channels}");
+        let launch = slot_copy_launch(gpu, channels);
+        measure_or_report(&name, gpu, launch);
+    }
 }
 
-pub struct CopyBench {
-    pub client: Client,
-    pub channels: u32,
-    pub channel_name: &'static str,
+/// Values in one 1080p frame of `channels` channels.
+fn frame_len(channels: u32) -> u32 {
+    WIDTH * HEIGHT * channels
 }
 
-impl Benchmark for CopyBench {
-    type Input = CopyInput;
-    type Output = ();
+/// A ring of [RING_SLOTS] synthetic 1080p frames.
+fn ring_values(channels: u32) -> Vec<f32> {
+    let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
 
-    fn prepare(&self) -> Self::Input {
-        let frame = make_synthetic_frame(WIDTH, HEIGHT, self.channels);
-        let frame_bytes = f32::as_bytes(&frame);
-        let src = self.client.create_from_slice(frame_bytes);
-        let dst = self.client.empty(frame.len() * size_of::<f32>());
+    frame.repeat(RING_SLOTS as usize)
+}
 
-        CopyInput { src, dst }
-    }
+/// One rust-gpu `copy_range` of slot [SOURCE_SLOT] into slot [TARGET_SLOT] of one ring.
+fn slot_copy_launch(
+    gpu: &GpuClient,
+    channels: u32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let values = ring_values(channels);
+    let ring = gpu.upload(&values)?;
+    let slot_bytes = u64::from(frame_len(channels)) * WORD_BYTES;
+    let source_offset = u64::from(SOURCE_SLOT) * slot_bytes;
+    let target_offset = u64::from(TARGET_SLOT) * slot_bytes;
 
-    fn execute(&self, args: Self::Input) -> Result<(), String> {
-        let channels = self.channels as usize;
-        let len = (WIDTH * HEIGHT) as usize * channels;
-        let total_threads = COPY_GRID_1D * BLOCK_1D;
+    let launch = move |gpu: &GpuClient| {
+        let source = ring.range(source_offset, slot_bytes);
+        let target = ring.range(target_offset, slot_bytes);
+        gpu.copy_range(source, target)
+    };
 
-        unsafe {
-            gpu_copy::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(COPY_GRID_1D),
-                CubeDim::new_1d(BLOCK_1D),
-                BufferArg::from_raw_parts(args.src.clone(), len),
-                BufferArg::from_raw_parts(args.dst.clone(), len),
-                0u32,
-                0u32,
-                len as u32,
-                total_threads,
-            );
-        }
-
-        Ok(())
-    }
-
-    fn name(&self) -> String {
-        format!("gpu_copy_1080p_{}", self.channel_name)
-    }
-
-    fn sync(&self) {
-        block_sync(&self.client);
-    }
-
-    fn shapes(&self) -> Vec<Vec<usize>> {
-        shapes_with_channels(self.channels)
-    }
+    Ok(launch)
 }

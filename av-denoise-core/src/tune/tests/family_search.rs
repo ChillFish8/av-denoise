@@ -1,11 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::decide::ScriptedSampler;
-use super::probe::{ProbeCandidate, ProbeSite};
-use super::runtime::test_client;
+use super::probe::{ProbeCandidate, ProbeSite, ScriptedSampler};
+use crate::testing::test_gpu_client;
 use crate::tune::sites::{Centre, CollabVariant, Walk};
 use crate::tune::{
     Basis,
@@ -619,6 +618,8 @@ fn collab_micros(variant: CollabVariant) -> u64 {
         Centre::Global => 1.0,
         Centre::Tiled => 0.88,
         Centre::Sliding => 0.97,
+        Centre::StripShared => 0.99,
+        Centre::SlidingBox => 0.99,
     };
     let batched = match (variant.batched, variant.centre) {
         (false, _) => 1.0,
@@ -908,8 +909,8 @@ fn a_later_batch_where_every_member_fails_the_prescreen_keeps_the_earlier_rankin
 }
 
 fn tuning_selector(ledger: &Arc<TuneLedger>) -> KernelSelector {
-    let client = test_client();
-    let limits = DeviceLimits::from_client(&client);
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
     let kernels = EngineKernels {
         ledger: Some(ledger.clone()),
         ..EngineKernels::default()
@@ -920,14 +921,13 @@ fn tuning_selector(ledger: &Arc<TuneLedger>) -> KernelSelector {
 
 #[test]
 fn a_key_with_only_its_baseline_stays_untimed() {
-    let client = test_client();
+    let client = test_gpu_client();
     let mut site = ProbeSite::new(&client);
     site.illegal = vec![ProbeCandidate::Medium, ProbeCandidate::Wide, ProbeCandidate::Huge];
     let key = site.key();
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
 
     let selector = tuning_selector(&ledger);
     selector.run(&site).expect("the tuned run succeeds");

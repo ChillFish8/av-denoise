@@ -1,25 +1,23 @@
 use std::collections::BTreeMap;
 
-use cubecl::prelude::*;
-
+use super::noise_stream::{NoiseStream, STREAM_THREADS};
 use super::records::{hashed_unit, ulp_gap};
 use super::y4m::read_y4m;
-use crate::engine::align::StorageAlign;
+use crate::gpu::tests::stream::{FrameRing, RingSlot};
 use crate::noise::NOISE_CHANNELS;
-use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
+use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;
+use crate::noise::settings::BLOCK_ACCEPTED;
+use crate::noise::snapshot::NoiseSnapshot;
 use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState};
 use crate::noise::temporal::{
     TemporalNoiseSample,
     accepted_channel_indices,
     aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
-use crate::tune::gpu::sync;
-use crate::tune::tests::fixtures::upload;
-use crate::tune::tests::runtime::test_client;
+use crate::testing::test_gpu_client;
 
 /// The lowest share of blocks whose decisions must match on any frame.
 const MIN_AGREEMENT: f64 = 0.999;
@@ -34,7 +32,7 @@ pub(super) const TEXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/noise
 /// 24 grained frames of flowers against the sky from Big Buck Bunny.
 ///
 /// (c) Blender Foundation, CC BY 3.0, peach.blender.org.
-const EDGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/noise/tests/clips/edges.y4m");
+pub(super) const EDGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/noise/tests/clips/edges.y4m");
 
 /// The geometry of one plane a stream runs on.
 #[derive(Debug, Clone, Copy)]
@@ -61,7 +59,7 @@ impl Plane {
         }
     }
 
-    fn frame_len(self) -> usize {
+    pub(super) fn frame_len(self) -> usize {
         (self.width * self.height * self.channels) as usize
     }
 
@@ -73,8 +71,10 @@ impl Plane {
 
 /// What the GPU wrote for one slot.
 pub(super) struct GpuSlot {
+    /// The slot's reading record.
     pub(super) reading: ReadingRecord,
-    block_flags: Vec<u32>,
+    /// Each block's flag word.
+    pub(super) block_flags: Vec<u32>,
 }
 
 /// What the host reference reads from the same slot's stats.
@@ -86,110 +86,75 @@ pub(super) struct HostSlot {
     accepted: Vec<bool>,
 }
 
-/// A noise state over a ring of `2 * radius + 1` slots that reads every pushed frame.
-pub(super) struct ReadingHarness {
-    pub(super) client: Client,
-    pub(super) plane: Plane,
-    pub(super) state: NoiseState,
-    /// The host copy of the input ring, uploaded whole on every push.
-    ring: Vec<f32>,
-    pub(super) pushed: u32,
-}
-
-impl ReadingHarness {
-    fn new(plane: Plane) -> Self {
-        Self::with_settings(plane, NoiseSettings::default())
-    }
-
-    pub(super) fn with_settings(plane: Plane, noise_settings: NoiseSettings) -> Self {
-        let client = test_client();
-        let frames = 2 * RADIUS + 1;
-        let shape = NoiseShape {
-            width: plane.width,
-            height: plane.height,
-            channels: plane.channels,
-            frames,
-            ring_radius: frames / 2,
-            temporal: true,
-            align: StorageAlign::from_client(&client),
-        };
-        let state = NoiseState::new(&client, shape, noise_settings, DerivedValues::default());
-        let ring = vec![0.0f32; plane.frame_len() * frames as usize];
-
-        Self {
-            client,
-            plane,
-            state,
-            ring,
-            pushed: 0,
-        }
-    }
+/// A noise state on one backend over a ring of `2 * radius + 1` slots that reads every pushed
+/// frame.
+pub(super) trait ReadingStream {
+    /// The plane the stream reads.
+    fn plane(&self) -> Plane;
 
     /// Pushes `frame` into the next slot, queues its stats and reading, and returns the slot.
-    fn queue_frame(&mut self, frame: &[f32]) -> u32 {
-        let frames = self.state.shape().frames;
-        let frame_len = self.plane.frame_len();
-        let slot = self.pushed % frames;
-        let previous = (self.pushed > 0).then_some((slot + frames - 1) % frames);
+    fn queue_frame(&mut self, frame: &[f32]) -> u32;
 
-        let frame_size = frame.len();
-        assert_eq!(frame_size, frame_len, "one frame's samples");
+    /// What the GPU wrote for `slot`.
+    fn read_gpu(&self, slot: u32) -> GpuSlot;
 
-        let start = slot as usize * frame_len;
-        self.ring[start..start + frame_len].copy_from_slice(frame);
+    /// The partials, the Immerkær abs sums and the records of `slot`.
+    fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>);
 
-        let input = upload(&self.client, &self.ring);
-        let queued = match previous {
-            Some(previous) => self.state.queue_still_stats(&input, slot, previous),
-            None => self.state.queue_lone_stats(&input, slot),
-        };
-        queued.expect("the stats queue");
-        self.state.queue_reading(slot).expect("the reading queues");
-        self.pushed += 1;
+    /// Queues the copy of `slot`'s reading into the history as stream frame `frame`.
+    fn record_reading(&mut self, slot: u32, frame: u32);
 
-        slot
-    }
+    /// Queues one fold of the recorded frames `bounds` names.
+    fn queue_window_fold(&mut self, bounds: WindowBounds);
 
+    /// Reads the stream state and the derived values back.
+    fn snapshot(&self) -> NoiseSnapshot;
+
+    /// Waits for every queued launch.
+    fn sync(&self);
+
+    /// Pushes `frame` and reads back what the GPU wrote for its slot.
     fn push_gpu(&mut self, frame: &[f32]) -> GpuSlot {
         let slot = self.queue_frame(frame);
         self.read_gpu(slot)
     }
 
-    pub(super) fn push(&mut self, frame: &[f32]) -> (GpuSlot, HostSlot) {
+    /// Pushes `frame` and reads its slot back, with the host's reading of the same stats.
+    fn push(&mut self, frame: &[f32]) -> (GpuSlot, HostSlot) {
         let slot = self.queue_frame(frame);
         let gpu = self.read_gpu(slot);
-        let host = self.read_host(slot);
+        let (partials, sums, records) = self.read_slot_stats(slot);
+        let plane = self.plane();
+        let host = host_slot(plane, &partials, sums, &records);
 
         (gpu, host)
     }
+}
 
-    fn read_gpu(&self, slot: u32) -> GpuSlot {
-        let reading = self.state.read_reading(slot);
-        let block_flags = self.state.read_block_flags();
+/// Opens a stream over `plane` with the noise settings given.
+pub(super) type OpenStream<'a> = &'a dyn Fn(Plane, NoiseSettings) -> Box<dyn ReadingStream>;
 
-        GpuSlot { reading, block_flags }
+/// What the host reads from one slot's `partials`, Immerkær abs `sums` and `records`.
+pub(super) fn host_slot(
+    plane: Plane,
+    partials: &[f32],
+    sums: [f32; RESULTS_PER_SLOT],
+    records: &[f32],
+) -> HostSlot {
+    let immerkaer_low = sigma_block_p25_from_partials(partials, plane.channels, plane.width, plane.height);
+    let sample = aggregate_temporal_noise_stats(records, plane.channels, plane.width, plane.height);
+    let accepted_indices = accepted_channel_indices(records, plane.channels, plane.width, plane.height, 0);
+
+    let mut accepted = vec![false; plane.blocks()];
+    for &index in accepted_indices.iter().flatten() {
+        accepted[index] = true;
     }
 
-    fn read_host(&self, slot: u32) -> HostSlot {
-        let plane = self.plane;
-        let (partials, sums, records) = self.state.read_slot_stats(slot);
-        let immerkaer_low =
-            sigma_block_p25_from_partials(&partials, plane.channels, plane.width, plane.height);
-        let sample = aggregate_temporal_noise_stats(&records, plane.channels, plane.width, plane.height);
-        let accepted_indices =
-            accepted_channel_indices(&records, plane.channels, plane.width, plane.height, 0);
-
-        let mut accepted = vec![false; plane.blocks()];
-        for &index in accepted_indices.iter().flatten() {
-            accepted[index] = true;
-        }
-
-        HostSlot {
-            sums,
-            immerkaer_low,
-            sample,
-            accepted,
-        }
+    HostSlot {
+        sums,
+        immerkaer_low,
+        sample,
+        accepted,
     }
 }
 
@@ -372,14 +337,19 @@ impl StreamSummary {
     }
 }
 
-/// Runs `frames` through a harness and compares every slot's reading with the host's.
-fn check_stream<'a>(plane: Plane, frames: impl IntoIterator<Item = &'a [f32]>) -> StreamSummary {
-    let mut harness = ReadingHarness::new(plane);
+/// Runs `frames` through a stream `open` opens and compares every slot's reading with the host's.
+fn check_stream<'a>(
+    open: OpenStream<'_>,
+    plane: Plane,
+    frames: impl IntoIterator<Item = &'a [f32]>,
+) -> StreamSummary {
+    let settings = NoiseSettings::default();
+    let mut stream = open(plane, settings);
     let channels = plane.channels as usize;
     let mut summary = StreamSummary::default();
 
     for (index, frame) in frames.into_iter().enumerate() {
-        let (gpu, host) = harness.push(frame);
+        let (gpu, host) = stream.push(frame);
         let agreement = Agreement::measure(&gpu, &host);
 
         for channel in 0..channels {
@@ -398,7 +368,7 @@ fn check_stream<'a>(plane: Plane, frames: impl IntoIterator<Item = &'a [f32]>) -
         summary.sampled += usize::from(host.sample.is_some());
     }
 
-    sync(&harness.client).expect("the device syncs");
+    stream.sync();
     summary
 }
 
@@ -436,7 +406,7 @@ fn grain_frame(width: u32, height: u32, seed: u32, frame: u32) -> Vec<f32> {
 }
 
 /// [grain_frame] for each channel of `plane`, interleaved per pixel.
-fn synthetic_frame(plane: Plane, seed: u32, frame: u32) -> Vec<f32> {
+pub(super) fn synthetic_frame(plane: Plane, seed: u32, frame: u32) -> Vec<f32> {
     let mut channels = Vec::with_capacity(plane.channels as usize);
     for channel in 0..plane.channels {
         let channel_seed = seed + 1000 * channel;
@@ -461,8 +431,8 @@ pub(super) fn synthetic_stream(plane: Plane, seed: u32) -> Vec<Vec<f32>> {
         .collect()
 }
 
-#[test]
-fn synthetic_streams_agree_with_the_host_reading() {
+/// Checks a synthetic luma and chroma stream through streams `open` opens.
+pub(super) fn check_synthetic_streams(open: OpenStream<'_>) {
     let luma = Plane::luma(256, 256);
     let chroma = Plane::chroma(128, 128);
     let cases = [(luma, 3, "synthetic luma"), (chroma, 5, "synthetic chroma")];
@@ -470,7 +440,7 @@ fn synthetic_streams_agree_with_the_host_reading() {
     for (plane, seed, what) in cases {
         let frames = synthetic_stream(plane, seed);
         let frame_slices = frames.iter().map(Vec::as_slice);
-        let summary = check_stream(plane, frame_slices);
+        let summary = check_stream(open, plane, frame_slices);
         summary.print(what);
         summary.assert_agrees(what);
 
@@ -481,8 +451,8 @@ fn synthetic_streams_agree_with_the_host_reading() {
     }
 }
 
-/// Checks the luma and chroma planes of the clip at `path`.
-fn check_clip(path: &str, name: &str) {
+/// Checks the luma and chroma planes of the clip at `path` through streams `open` opens.
+pub(super) fn check_clip(open: OpenStream<'_>, path: &str, name: &str) {
     let clip = read_y4m(path).expect("the clip reads");
     let luma = Plane::luma(clip.width, clip.height);
     let (chroma_width, chroma_height) = clip.chroma_dims();
@@ -497,7 +467,7 @@ fn check_clip(path: &str, name: &str) {
             let samples = if is_luma { &frame.luma } else { &frame.chroma };
             samples.as_slice()
         });
-        let summary = check_stream(plane, frames);
+        let summary = check_stream(open, plane, frames);
         let what = format!("{name} {label}");
         summary.print(&what);
         summaries.push((what, summary));
@@ -508,22 +478,13 @@ fn check_clip(path: &str, name: &str) {
     }
 }
 
-#[test]
-fn texture_agrees_with_the_host_reading() {
-    check_clip(TEXTURE, "texture");
-}
-
-#[test]
-fn edges_agrees_with_the_host_reading() {
-    check_clip(EDGES, "edges");
-}
-
-#[test]
-fn the_per_slot_path_is_byte_identical_across_runs() {
+/// Checks that two streams `open` opens read a synthetic stream to the same bits.
+pub(super) fn check_runs_are_byte_identical(open: OpenStream<'_>) {
     let plane = Plane::luma(256, 256);
     let frames = synthetic_stream(plane, 9);
-    let mut first = ReadingHarness::new(plane);
-    let mut second = ReadingHarness::new(plane);
+    let settings = NoiseSettings::default();
+    let mut first = open(plane, settings);
+    let mut second = open(plane, settings);
 
     for (index, frame) in frames.iter().enumerate() {
         let first_slot = first.push_gpu(frame);
@@ -538,7 +499,7 @@ fn the_per_slot_path_is_byte_identical_across_runs() {
         );
     }
 
-    sync(&first.client).expect("the device syncs");
+    first.sync();
 }
 
 #[test]
@@ -549,4 +510,96 @@ fn a_nan_gpu_value_fails_the_value_check() {
     summary.matched.record("sigma", f32::NAN, 0.01);
 
     summary.assert_agrees("nan");
+}
+
+/// A rust-gpu noise stream over a ring of `2 * radius + 1` slots that reads every pushed frame.
+struct RustGpuReadings {
+    /// The stream the frames are read on.
+    stream: NoiseStream,
+    /// The host copy of the input ring, uploaded whole on every push.
+    ring: FrameRing,
+}
+
+/// Opens a [RustGpuReadings].
+pub(super) fn open_rust_gpu(plane: Plane, settings: NoiseSettings) -> Box<dyn ReadingStream> {
+    let client = test_gpu_client();
+    let frames = 2 * RADIUS + 1;
+    let stream = NoiseStream::new(&client, plane, frames, settings, STREAM_THREADS);
+    let stream = stream.expect("the stream builds");
+    let frame_len = plane.frame_len();
+    let ring = FrameRing::new(frames, frame_len);
+
+    Box::new(RustGpuReadings { stream, ring })
+}
+
+impl ReadingStream for RustGpuReadings {
+    fn plane(&self) -> Plane {
+        self.stream.plane()
+    }
+
+    fn queue_frame(&mut self, frame: &[f32]) -> u32 {
+        let RingSlot { slot, previous } = self.ring.push(frame);
+        let samples = self.ring.samples();
+        self.stream.upload_input(samples).expect("the ring uploads");
+
+        let queued = match previous {
+            Some(previous) => self.stream.queue_still_stats(slot, previous),
+            None => self.stream.queue_lone_stats(slot),
+        };
+        queued.expect("the stats queue");
+        self.stream.queue_reading(slot).expect("the reading queues");
+
+        slot
+    }
+
+    fn read_gpu(&self, slot: u32) -> GpuSlot {
+        let reading = self.stream.read_reading(slot);
+        let block_flags = self.stream.read_block_flags();
+
+        GpuSlot { reading, block_flags }
+    }
+
+    fn read_slot_stats(&self, slot: u32) -> (Vec<f32>, [f32; RESULTS_PER_SLOT], Vec<f32>) {
+        self.stream.read_slot_stats(slot)
+    }
+
+    fn record_reading(&mut self, slot: u32, frame: u32) {
+        self.stream
+            .record_reading(slot, frame)
+            .expect("the reading records");
+    }
+
+    fn queue_window_fold(&mut self, bounds: WindowBounds) {
+        self.stream
+            .queue_window_fold(bounds)
+            .expect("the window fold queues");
+    }
+
+    fn snapshot(&self) -> NoiseSnapshot {
+        self.stream.snapshot()
+    }
+
+    fn sync(&self) {
+        self.stream.sync();
+    }
+}
+
+#[test]
+fn synthetic_streams_agree_with_the_host_reading_on_rust_gpu() {
+    check_synthetic_streams(&open_rust_gpu);
+}
+
+#[test]
+fn texture_agrees_with_the_host_reading_on_rust_gpu() {
+    check_clip(&open_rust_gpu, TEXTURE, "texture");
+}
+
+#[test]
+fn edges_agrees_with_the_host_reading_on_rust_gpu() {
+    check_clip(&open_rust_gpu, EDGES, "edges");
+}
+
+#[test]
+fn the_per_slot_path_is_byte_identical_across_runs_on_rust_gpu() {
+    check_runs_are_byte_identical(&open_rust_gpu);
 }

@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
@@ -33,7 +31,7 @@ fn pinned_hq(temporal_confidence: bool) -> Option<HqParams> {
 fn denoised(params: NlmParams) -> NlmDenoiser {
     let client = make_client();
     let frame = make_uniform_frame(WIDTH, HEIGHT, 1, 0.5);
-    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT);
+    let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
 
     for _ in 0..3 {
         denoiser.push_frame(&frame);
@@ -58,12 +56,10 @@ fn the_pass_fills_the_window_confidence() {
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");
-    let handle = fields.confidence.clone();
-    let bytes = denoiser
+    let data: Vec<f32> = denoiser
         .client
-        .read_one(handle)
+        .read(&fields.confidence)
         .expect("confidence readback failed");
-    let data = f32::from_bytes(&bytes);
 
     for neighbour in 0..2 {
         let start = neighbour * stride;
@@ -89,7 +85,7 @@ fn hq_confidence_is_live_at_defaults() {
     };
     let algorithm = NlmeansAlgorithm::Hq(options);
     let hq_params = resolve_params(&algorithm, ChannelMode::Luma);
-    let denoiser = NlmDenoiser::new(&client, hq_params, WIDTH, HEIGHT);
+    let denoiser = NlmDenoiser::new(&client, hq_params, WIDTH, HEIGHT).expect("build denoiser");
 
     assert!(denoiser.weighs_confidence());
 }

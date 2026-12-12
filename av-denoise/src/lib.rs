@@ -6,11 +6,9 @@ mod backend;
 pub mod cache;
 mod host;
 mod planar;
-pub mod stack;
 #[doc(hidden)]
 pub mod testing;
 pub mod tune;
-pub mod warmup;
 
 #[cfg(feature = "avds")]
 pub use av_denoise_core::avds;
@@ -21,6 +19,7 @@ pub use av_denoise_core::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     DEFAULT_STRENGTH,
     DenoisingMode,
+    Device,
     DevicePlane,
     EdgePadding,
     Error as EngineError,
@@ -32,7 +31,6 @@ pub use av_denoise_core::{
     GrainRun,
     GrainTable,
     HqParams,
-    KERNEL_HASH,
     Nl4dOptions,
     NlmTuning,
     NlmeansAlgorithm,
@@ -51,17 +49,8 @@ pub use av_denoise_core::{
     parse_prefilter,
 };
 
-pub use self::backend::{Device, accelerate, device, enumerate, sniff};
-pub use self::cache::{
-    CACHE_ENV,
-    CacheError,
-    cache_root,
-    compilation_cache_dir,
-    default_cache_dir,
-    install_compilation_cache,
-    install_compilation_cache_at,
-    install_compilation_cache_once,
-};
+pub use self::backend::{accelerate, device, enumerate, sniff};
+pub use self::cache::{CACHE_ENV, cache_root, default_cache_dir, pipeline_cache_dir, tune_store_dir};
 pub use self::host::{
     Algorithm,
     ChannelIntent,
@@ -84,6 +73,4 @@ pub use self::planar::{
     fill_plane,
     push_needs_retry,
 };
-pub use self::stack::{CODEGEN_STACK_BYTES, codegen_stack_is_sufficient, raise_codegen_stack_limit};
 pub use self::tune::{TUNE_ENV, TuningMode};
-pub use self::warmup::{WarmUp, kernel_key};

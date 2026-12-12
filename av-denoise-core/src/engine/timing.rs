@@ -1,66 +1,94 @@
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use cubecl::future::DynFut;
-use cubecl::prelude::*;
-use cubecl::profile::{ProfileDuration, ProfileTicks, TimingMethod};
-
-use crate::tune::gpu::profile_chunk_limit;
+#[cfg(test)]
+use super::EngineTiming;
+use crate::gpu::{GpuClient, GpuError, PendingSpan};
 use crate::tune::{TuneLedger, TunePhase};
 
-/// Device time one engine has spent since it was built.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct EngineTiming {
-    /// Device time summed over the sampled frames.
-    pub device_time: Duration,
-    /// How many frames had their device time sampled.
-    pub device_samples: u64,
+thread_local! {
+    /// Whether this thread is currently inside a [GpuClient::profile] span.
+    static ACTIVE_PROFILE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Samples the device time of one frame in every few.
+/// Resets [ACTIVE_PROFILE] when a profiled span returns or unwinds.
+struct ProfileGuard;
+
+impl ProfileGuard {
+    fn enter() -> Option<Self> {
+        let already_active = ACTIVE_PROFILE.with(|active| active.replace(true));
+        if already_active {
+            return None;
+        }
+
+        Some(Self)
+    }
+}
+
+impl Drop for ProfileGuard {
+    fn drop(&mut self) {
+        ACTIVE_PROFILE.with(|active| active.set(false));
+    }
+}
+
+/// Samples the device time of one frame in every few on [GpuClient].
 ///
-/// A sampled frame runs its GPU work inside device-timestamp spans. The spans resolve later, so
-/// sampling never waits on the device. A device without timestamp queries samples nothing, because
-/// its spans sync the host and cannot tell GPU time from host time. Nothing is sampled while an
-/// attached tuning ledger is out of its idle phase, since the tuner profiles those launches itself.
-/// A frame whose tune starts partway through counts as sampled but holds only part of its device
-/// time.
-#[derive(Default)]
+/// A sampled frame records non-blocking GPU timestamp spans and drains them as the GPU completes.
+/// A device without timestamp queries samples nothing and never substitutes host wall-clock time.
+/// Nothing is sampled while an attached tuning ledger is out of its idle phase or while an outer
+/// timed span is already active on this thread.
 pub(crate) struct DeviceTimer {
     /// One frame in this many is sampled. Zero samples none.
     every: u32,
-    /// Whether the device times spans with host clocks.
-    system_timing: bool,
+    /// Whether the device supports GPU timestamp queries.
+    has_timestamps: bool,
     ledger: Option<Arc<TuneLedger>>,
     frames: u64,
     sampling: bool,
     /// Whether the current frame has recorded a device span yet.
     frame_recorded: bool,
-    pending: VecDeque<DynFut<Option<ProfileTicks>>>,
     total: Duration,
     sampled_frames: u64,
+    /// Ended async spans waiting for GPU completion.
+    pending: VecDeque<PendingSpan>,
+}
+
+impl Default for DeviceTimer {
+    fn default() -> Self {
+        Self {
+            every: 0,
+            has_timestamps: true,
+            ledger: None,
+            frames: 0,
+            sampling: false,
+            frame_recorded: false,
+            total: Duration::ZERO,
+            sampled_frames: 0,
+            pending: VecDeque::new(),
+        }
+    }
 }
 
 impl DeviceTimer {
+    /// Creates a timer configured with `client`'s timestamp query support.
+    pub(crate) fn for_client(client: &GpuClient) -> Self {
+        let has_timestamps = client.has_timestamps();
+
+        Self {
+            has_timestamps,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn set_every(&mut self, every: u32) {
         self.every = every;
     }
 
-    /// Latches how the device times spans. Only [TimingMethod::Device] gets sampled.
-    pub(crate) fn set_timing_method(&mut self, method: TimingMethod) {
-        self.system_timing = method != TimingMethod::Device;
-    }
-
-    /// Starts a frame, deciding whether its work is sampled, and collects spans that have landed.
-    pub(crate) fn begin_frame(&mut self) {
-        self.collect_landed();
-
-        let due = self.every > 0 && self.frames.is_multiple_of(self.every as u64);
-        self.sampling = due && !self.system_timing;
-        self.frame_recorded = false;
-        self.frames += 1;
+    /// Latches whether the device supports GPU timestamp queries.
+    pub(crate) fn set_has_timestamps(&mut self, supported: bool) {
+        self.has_timestamps = supported;
     }
 
     /// Attaches the tuning ledger whose phase gates every span.
@@ -68,12 +96,25 @@ impl DeviceTimer {
         self.ledger = ledger;
     }
 
+    /// Starts a frame, drains completed async spans, and decides whether its work is sampled.
+    pub(crate) fn begin_frame(&mut self) {
+        self.drain_ready();
+
+        let every = u64::from(self.every);
+        let due = self.every > 0 && self.frames.is_multiple_of(every);
+        self.sampling = due && self.has_timestamps;
+        self.frame_recorded = false;
+        self.frames += 1;
+    }
+
     /// Whether the next span of the current frame is timed.
-    ///
-    /// It reads the ledger's phase at every call, so a frame that began while tuning was idle stops
-    /// sampling as soon as a census or tune starts.
     pub(crate) fn is_sampling(&self) -> bool {
-        if !self.sampling {
+        if !self.sampling || !self.has_timestamps {
+            return false;
+        }
+
+        let nested = ACTIVE_PROFILE.with(Cell::get);
+        if nested {
             return false;
         }
 
@@ -87,61 +128,71 @@ impl DeviceTimer {
         self.sampling = false;
     }
 
-    /// Keeps one span of the current frame's work.
-    pub(crate) fn record(&mut self, duration: ProfileDuration) {
-        if duration.timing_method() != TimingMethod::Device {
+    /// Keeps one device-timestamp span of the current frame's work.
+    #[cfg(test)]
+    pub(crate) fn record(&mut self, duration: Duration) {
+        if !self.has_timestamps {
             return;
         }
 
+        self.mark_frame_recorded();
+        self.total += duration;
+    }
+
+    /// Queues an ended async timestamp span for deferred collection.
+    pub(crate) fn push_pending(&mut self, span: PendingSpan) {
+        if !self.has_timestamps {
+            return;
+        }
+
+        self.mark_frame_recorded();
+        self.pending.push_back(span);
+    }
+
+    fn mark_frame_recorded(&mut self) {
         if !self.frame_recorded {
             self.frame_recorded = true;
             self.sampled_frames += 1;
         }
-
-        let future = duration.into_future();
-        self.pending.push_back(future);
     }
 
-    /// Waits for every span still in flight and returns the device time and sampled frame count.
+    /// Collects any leading pending spans that have already finished on the GPU.
+    fn drain_ready(&mut self) {
+        while let Some(front) = self.pending.front_mut() {
+            match front.try_finish() {
+                Ok(Some(duration)) => {
+                    self.total += duration;
+                    self.pending.pop_front();
+                },
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "reading an async GPU timestamp failed");
+                    self.pending.pop_front();
+                },
+            }
+        }
+    }
+
+    /// Flushes and waits for every pending span, then returns total device time and sampled frames.
     pub(crate) fn settle(&mut self) -> (Duration, u64) {
-        while let Some(future) = self.pending.pop_front() {
-            let ticks = cubecl::future::block_on(future);
-            if let Some(ticks) = ticks {
-                self.total += ticks.duration();
+        while let Some(span) = self.pending.pop_front() {
+            match span.finish() {
+                Ok(duration) => self.total += duration,
+                Err(error) => {
+                    tracing::warn!(%error, "settling an async GPU timestamp failed");
+                },
             }
         }
 
         (self.total, self.sampled_frames)
     }
 
-    /// Adds every span at the front of the queue that has landed, without blocking.
-    fn collect_landed(&mut self) {
-        let waker = Waker::noop();
-        let mut context = Context::from_waker(waker);
-
-        while let Some(future) = self.pending.front_mut() {
-            let poll = future.as_mut().poll(&mut context);
-            let Poll::Ready(ticks) = poll else {
-                break;
-            };
-
-            if let Some(ticks) = ticks {
-                self.total += ticks.duration();
-            }
-
-            self.pending.pop_front();
+    #[cfg(test)]
+    pub(crate) fn timing(&self) -> EngineTiming {
+        EngineTiming {
+            device_time: self.total,
+            device_samples: self.sampled_frames,
         }
-    }
-}
-
-impl Drop for DeviceTimer {
-    /// Lets every span in flight land, since a span's readback holds a mapped staging buffer.
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-
-        self.settle();
     }
 }
 
@@ -150,52 +201,49 @@ pub(crate) trait DeviceTimed {
     fn device_timer(&mut self) -> &mut DeviceTimer;
 }
 
-/// Runs `work` on `target`, inside a device-timestamp span when the current frame is sampled.
+/// Runs `work` on `target`, inside a GPU timestamp span when the current frame is sampled.
 ///
-/// A span only times its first compute pass, so `work` must queue no more dispatches than one
-/// pass holds and no upload or readback after its first dispatch.
-/// [units_per_span](crate::engine::timing::units_per_span) sizes the chunks of a longer segment.
-pub(crate) fn timed<T, O>(client: &Client, target: &mut T, work: impl FnOnce(&mut T) -> O + Send) -> O
+/// Returns untimed when the device lacks timestamp queries, when a profile span is already active
+/// on this thread, or when starting the timestamp span fails.
+pub(crate) fn timed<T, O>(client: &GpuClient, target: &mut T, work: impl FnOnce(&mut T) -> O) -> O
 where
-    T: DeviceTimed + Send,
-    O: Send,
+    T: DeviceTimed,
 {
+    if !client.has_timestamps() {
+        target.device_timer().set_has_timestamps(false);
+        return work(target);
+    }
+
     let sampling = target.device_timer().is_sampling();
     if !sampling {
         return work(target);
     }
 
-    let mut pending_work = Some(work);
-    let mut outcome = None;
-    let profiled = client.profile(
-        || {
-            let run = pending_work.take().expect("the profiled work runs once");
-            let result = run(target);
-            outcome = Some(result);
+    let Some(_guard) = ProfileGuard::enter() else {
+        return work(target);
+    };
+
+    let span = match client.begin_async_span() {
+        Ok(Some(span)) => span,
+        Ok(None) => return work(target),
+        Err(GpuError::TimestampsUnsupported) => {
+            target.device_timer().set_has_timestamps(false);
+            return work(target);
         },
-        "av-denoise frame segment",
-    );
+        Err(error) => {
+            tracing::warn!(%error, "starting an async GPU timestamp span failed");
+            return work(target);
+        },
+    };
 
-    // A span that fails to start never runs the work, so it runs untimed instead.
-    if let Some(run) = pending_work.take() {
-        let result = run(target);
-        outcome = Some(result);
+    let outcome = work(target);
+
+    match span.end() {
+        Ok(pending) => target.device_timer().push_pending(pending),
+        Err(error) => {
+            tracing::warn!(%error, "ending an async GPU timestamp span failed");
+        },
     }
 
-    if let Ok(((), duration)) = profiled {
-        target.device_timer().record(duration);
-    }
-
-    outcome.expect("the work ran")
-}
-
-/// How many units of `dispatches_per_unit` dispatches each fit in one device span.
-///
-/// The wgpu runtime ends a compute pass after a fixed number of dispatches, and a span only times
-/// its first pass.
-pub(crate) fn units_per_span(dispatches_per_unit: u32) -> usize {
-    let limit = profile_chunk_limit();
-    let units = limit / dispatches_per_unit;
-
-    units.max(1) as usize
+    outcome
 }

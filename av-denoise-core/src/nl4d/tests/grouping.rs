@@ -1,20 +1,19 @@
-use cubecl::prelude::*;
-
 use super::helpers::{BLK_STEP, RingFixture, deterministic_texture, make_client, noisy_ring, planted_ring};
-use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
-use crate::collab::kernels::aggregate::{
+use crate::collab::constants::{
+    CollabVariant,
+    Walk,
     cross_frame_accum_scale,
+    dct_noise_profile,
     expand_weight_map,
     kaiser_window,
     weight_scale,
 };
-use crate::collab::kernels::fused::{CollabVariant, Walk, collab_fused};
-use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{PATCH_SIZE, STEP, grid_frames, nan_cell_map};
+use crate::collab::fused::CollabFusedLaunch;
+use crate::collab::geometry::{ref_count, refs_along};
+use crate::collab::{CollabClientExt, MAX_K, PATCH_AREA, STEP, grid_frames, nan_cell_map};
+use crate::gpu::WORD_BYTES;
 use crate::motion::neighbour_idx_for_k;
-use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
-use crate::tune::gpu::zeroed_words;
+use crate::noise::DerivedValues;
 
 /// The motion block side length these fixtures score confidence against.
 ///
@@ -22,7 +21,6 @@ use crate::tune::gpu::zeroed_words;
 /// patch boundary.
 pub(super) const BLKSIZE: u32 = 16;
 
-const K_MAX: u32 = 8;
 const SPATIAL_RADIUS: u32 = 4;
 
 /// Where [twin_ring] plants the reference's spatial twin in the centre frame.
@@ -31,7 +29,6 @@ const TWIN_POS: (u32, u32) = (64, 48);
 /// The knobs a run varies. Everything else follows the fixture.
 struct Knobs {
     c_min: f32,
-    k_max: u32,
     sigma: f32,
     lambda_ht: f32,
     /// Half-width of the centre frame's search window.
@@ -44,7 +41,6 @@ impl Default for Knobs {
     fn default() -> Self {
         Knobs {
             c_min: 0.05,
-            k_max: K_MAX,
             sigma: 0.02,
             lambda_ht: 2.7,
             spatial_radius: SPATIAL_RADIUS,
@@ -69,14 +65,6 @@ impl FusedRun {
             .map(|&weight| weight as i64)
             .sum()
     }
-
-    /// The total weight the whole ring received.
-    ///
-    /// Every group contributes one patch of 64 pixels per member, so at a fixed per-group weight
-    /// this counts members.
-    fn total_weight(&self) -> i64 {
-        self.wsum.iter().map(|&weight| weight as i64).sum()
-    }
 }
 
 /// Launches [collab_fused] over a fixture as the variant `knobs` pins.
@@ -89,121 +77,80 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
     let pixels = (width * height) as usize;
     let frames = fixture.ring.len() / pixels;
     let refs = ref_count(width, height);
-    let refs_x = refs_along(width);
     let profile = dct_noise_profile(0.0);
     let kaiser = kaiser_window(0.0);
-    let unused_words = [0.0f32];
     let zeroed_accum = vec![0i32; pixels * frames];
     let zeroed_wsum = vec![0i32; pixels * frames];
 
-    let ring_bytes = f32::as_bytes(&fixture.ring);
-    let mv_bytes = i32::as_bytes(&fixture.mv_field);
-    let conf_bytes = f32::as_bytes(&fixture.confidence);
-    let slots_bytes = u32::as_bytes(&fixture.neighbour_slots);
-    let profile_bytes = f32::as_bytes(&profile);
-    let kaiser_bytes = f32::as_bytes(&kaiser);
-    let unused_bytes = f32::as_bytes(&unused_words);
-    let ring_buf = client.create_from_slice(ring_bytes);
-    let mv_buf = client.create_from_slice(mv_bytes);
-    let conf_buf = client.create_from_slice(conf_bytes);
-    let slots_buf = client.create_from_slice(slots_bytes);
-    let profile_buf = client.create_from_slice(profile_bytes);
-    let kaiser_buf = client.create_from_slice(kaiser_bytes);
-    let unused_colour = client.create_from_slice(unused_bytes);
-    let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
-    let noise_map = nan_cell_map(&client, width, height);
-    let noise_map_len = cell_map_len(width, height);
+    let ring_buf = client.upload(&fixture.ring).expect("upload ring");
+    let mv_buf = client.upload(&fixture.mv_field).expect("upload mv");
+    let conf_buf = client.upload(&fixture.confidence).expect("upload conf");
+    let slots_buf = client.upload(&fixture.neighbour_slots).expect("upload slots");
+    let profile_buf = client.upload(&profile).expect("upload profile");
+    let kaiser_buf = client.upload(&kaiser).expect("upload kaiser");
+    let noise_map = nan_cell_map(&client, width, height).expect("noise map");
 
-    let sigma = [knobs.sigma];
-    let scale = weight_scale(knobs.sigma, &profile);
-    let noise_values = CollabNoise {
-        sigma: &sigma,
-        weight_scale: scale,
-    };
-    let noise_buf = collab_noise_buffer(&client, noise_values);
+    let mut derived = DerivedValues::default();
+    derived.sigma[0] = knobs.sigma;
+    derived.weight_scale = weight_scale(knobs.sigma, &profile);
+    let noise_words = derived.to_words();
+    let noise_buf = client.upload(&noise_words).expect("upload noise");
 
-    let accum_bytes = i32::as_bytes(&zeroed_accum);
-    let wsum_bytes = i32::as_bytes(&zeroed_wsum);
-    let accum = client.create_from_slice(accum_bytes);
-    let wsum = client.create_from_slice(wsum_bytes);
-    let group_weight = client.empty(refs * size_of::<f32>());
+    let accum = client.upload(&zeroed_accum).expect("upload accum");
+    let wsum = client.upload(&zeroed_wsum).expect("upload wsum");
+    let group_weight = client
+        .alloc(refs as u64 * WORD_BYTES)
+        .expect("alloc group_weight");
 
-    let runtime_baseline = CollabVariant::for_client(&client);
-    let variant = knobs.variant.unwrap_or(runtime_baseline);
-
-    let cubes_x = fused_cubes_x(width, variant.groups);
-    let refs_y = refs_along(height);
-    let grid = CubeCount::new_2d(cubes_x, refs_y);
-    let dim = CubeDim::new_1d(variant.lanes());
+    let variant = knobs.variant.unwrap_or(CollabVariant::BASELINE);
     let accum_scale = cross_frame_accum_scale(knobs.spatial_radius, fixture.radius);
     let grid_frame_count = grid_frames(fixture.radius);
 
-    let channels = 1usize;
+    let launch = CollabFusedLaunch {
+        ring: &ring_buf,
+        search_ring: None,
+        mv_field: &mv_buf,
+        confidence: &conf_buf,
+        neighbour_slots: &slots_buf,
+        noise: &noise_buf,
+        colour_gains: None,
+        colour_means: None,
+        noise_map: Some(&noise_map),
+        dct_profile: &profile_buf,
+        kaiser: &kaiser_buf,
+        grain_autocov: None,
+        accum: &accum,
+        wsum: &wsum,
+        group_weight: &group_weight,
+        centre_slot: fixture.centre_slot,
+        c_min: knobs.c_min,
+        lambda_ht: knobs.lambda_ht,
+        accum_scale,
+        colour_scale: 0.0,
+        colour_on: false,
+        pool_ratio: 0.0,
+        radius: fixture.radius,
+        grid_frames: grid_frame_count,
+        mv_stride: fixture.mv_stride,
+        conf_stride: fixture.conf_stride,
+        blk_step: BLK_STEP,
+        blksize: BLKSIZE,
+        blocks_x: fixture.blocks_x,
+        blocks_y: fixture.blocks_y,
+        width,
+        height,
+        channels: 1,
+        spatial_radius: knobs.spatial_radius,
+        pooled: false,
+    };
+    client.run_collab_fused(&launch, variant).expect("collab_fused");
 
-    unsafe {
-        let ring_scalar = BufferArg::from_raw_parts(ring_buf.clone(), fixture.ring.len());
-        collab_fused::launch_unchecked::<f32>(
-            &client,
-            grid,
-            dim,
-            channels,
-            BufferArg::from_raw_parts(ring_buf.clone(), fixture.ring.len()),
-            ring_scalar,
-            BufferArg::from_raw_parts(ring_buf, channels),
-            BufferArg::from_raw_parts(mv_buf, fixture.mv_field.len()),
-            BufferArg::from_raw_parts(conf_buf, fixture.confidence.len()),
-            BufferArg::from_raw_parts(slots_buf, fixture.neighbour_slots.len()),
-            BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(unused_colour.clone(), 1),
-            BufferArg::from_raw_parts(unused_colour, 1),
-            BufferArg::from_raw_parts(noise_map, noise_map_len),
-            BufferArg::from_raw_parts(profile_buf, 8),
-            BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),
-            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
-            BufferArg::from_raw_parts(accum, pixels * frames),
-            BufferArg::from_raw_parts(wsum.clone(), pixels * frames),
-            BufferArg::from_raw_parts(group_weight.clone(), refs),
-            fixture.centre_slot,
-            knobs.c_min,
-            knobs.lambda_ht,
-            accum_scale,
-            0.0f32,
-            0u32,
-            false,
-            fixture.radius,
-            grid_frame_count,
-            fixture.mv_stride,
-            fixture.conf_stride,
-            BLK_STEP,
-            BLKSIZE,
-            fixture.blocks_x,
-            fixture.blocks_y,
-            width,
-            height,
-            1u32,
-            knobs.k_max,
-            knobs.spatial_radius,
-            refs_x,
-            0.0f32,
-            false,
-            false,
-            variant,
-        );
-    }
-
-    let wsum_bytes = client.read_one(wsum).expect("wsum readback failed");
-    let weight_bytes = client
-        .read_one(group_weight)
-        .expect("group_weight readback failed");
+    let raw_wsum: Vec<i32> = client.read(&wsum).expect("wsum readback failed");
+    let group_weight: Vec<f32> = client.read(&group_weight).expect("group_weight readback failed");
 
     FusedRun {
-        wsum: expand_weight_map(
-            &i32::from_bytes(&wsum_bytes)[..pixels * frames],
-            width,
-            height,
-            &kaiser,
-        ),
-        group_weight: f32::from_bytes(&weight_bytes)[..refs].to_vec(),
+        wsum: expand_weight_map(&raw_wsum[..pixels * frames], width, height, &kaiser),
+        group_weight: group_weight[..refs].to_vec(),
         pixels,
     }
 }
@@ -305,13 +252,12 @@ fn a_volume_short_of_frames_sends_the_group_to_the_fallback() {
     }
 }
 
-/// Every group fills to `k_max` however poor its candidates are, because there is no admission
+/// Every group fills to `MAX_K` however poor its candidates are, because there is no admission
 /// gate.
 ///
-/// No 8x8 window of `noisy_ring` resembles any other, so every candidate is a bad match. A huge
-/// `lambda_ht` keeps only the forced group DC, which pins every group's weight at the same
-/// constant, so the total weight in the ring counts members. A run capped at `k_max = 1` holds
-/// every group to its self-match, so the full run must deposit exactly eight times as much.
+/// No 8x8 window of `noisy_ring` resembles any other, so every candidate is a bad match. At
+/// `lambda_ht = 0` every coefficient survives, so each group weight is
+/// `1 / (k_use * PATCH_AREA * sigma^2)` and gives its member count back.
 #[test]
 fn no_admission_gate_means_the_group_always_fills() {
     let (width, height) = (64u32, 64u32);
@@ -320,28 +266,20 @@ fn no_admission_gate_means_the_group_always_fills() {
 
     // The smallest search space here is the 5x5 rectangle a corner clips to, so every group has
     // at least eight positions to choose from.
-    let full_knobs = Knobs {
-        lambda_ht: 1.0e6,
+    let knobs = Knobs {
+        lambda_ht: 0.0,
         ..Knobs::default()
     };
-    let single_knobs = Knobs {
-        k_max: 1,
-        lambda_ht: 1.0e6,
-        ..Knobs::default()
-    };
-    let full = run_fused_over(&fixture, &full_knobs);
-    let single = run_fused_over(&fixture, &single_knobs);
+    let run = run_fused_over(&fixture, &knobs);
 
-    let one = single.total_weight();
-    assert!(one > 0, "the k_max = 1 run deposited no weight at all");
-
-    let full_weight = full.total_weight();
-    assert_eq!(
-        full_weight,
-        one * K_MAX as i64,
-        "expected every group to carry {K_MAX} members, so {K_MAX}x the weight the \
-         one-member run deposited"
-    );
+    let sigma2 = knobs.sigma as f64 * knobs.sigma as f64;
+    for (ref_idx, &weight) in run.group_weight.iter().enumerate() {
+        let members = 1.0 / (weight as f64 * PATCH_AREA as f64 * sigma2);
+        assert!(
+            (members - MAX_K as f64).abs() < 1.0e-3,
+            "reference {ref_idx} holds {members} members, expected {MAX_K}"
+        );
+    }
 }
 
 /// Sets the vector of block `(block_x, block_y)` toward neighbour index `neighbour`.

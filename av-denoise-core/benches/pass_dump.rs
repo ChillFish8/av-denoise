@@ -15,14 +15,12 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::motion_pass::{dump_fields, pass_ring_bytes};
-use av_denoise_core::testing;
 use clap::Parser;
 
-/// The frame sizes the ring memory is printed for.
 const MEMORY_SIZES: [(u32, u32); 2] = [(1920, 1080), (3840, 2160)];
 
-/// An 8-bit y4m clip's luma planes as normalised samples.
 struct LumaClip {
     width: u32,
     height: u32,
@@ -88,10 +86,8 @@ struct Cli {
 fn main() {
     let cli = Cli::parse();
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    eprintln!("device: {device:?}");
-    let client = device.client();
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    eprintln!("device: {}", client.properties().name);
 
     let (Some(input), Some(out)) = (cli.input, cli.out) else {
         for (width, height) in MEMORY_SIZES {

@@ -1,75 +1,36 @@
 use std::collections::BTreeSet;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use crate::engine::MAX_GRID_1D;
-use crate::noise::kernels::{key_value, noise_select_resolve, order_key};
+use crate::gpu::{GpuClient, GpuError};
+use crate::noise::reading::{
+    IMMERKAER_SPATIAL_TAGS,
+    SPECTRUM_QUERY,
+    SPECTRUM_TAGS,
+    immerkaer_queries,
+    immerkaer_tags,
+    sample_queries,
+    sample_tags,
+};
 use crate::noise::select::{
-    MAX_QUERIES,
+    HISTOGRAM_VARIANTS,
     RankRule,
     SELECT_BINS,
     SELECT_CUBE_THREADS,
-    SELECT_QUERY_WORDS,
     SELECT_SHIFTS,
     SELECT_SLOT_WORDS,
     SELECT_SLOTS,
-    SELECT_TAG_WORDS,
+    SLOT_EMPTY,
     SLOT_STOPPED,
     SLOT_WRITTEN,
     SelectBatch,
     SelectQuery,
     UNTAGGED,
-    key_value_host,
     order_key_host,
-    resolve_cube_threads,
+    pass_row_span,
 };
-use crate::noise::stats::{lower_quartile, median};
-use crate::tune::tests::fixtures::upload;
-use crate::tune::tests::runtime::test_client;
-
-const ALL_RULES: [RankRule; 6] = [
-    RankRule::First,
-    RankRule::Last,
-    RankRule::MedianLow,
-    RankRule::MedianHigh,
-    RankRule::QuartileLow,
-    RankRule::QuartileHigh,
-];
-
-const PERCENTILE_RULES: [RankRule; 4] = [
-    RankRule::MedianLow,
-    RankRule::MedianHigh,
-    RankRule::QuartileLow,
-    RankRule::QuartileHigh,
-];
-
-const MEDIAN_RULES: [RankRule; 2] = [RankRule::MedianLow, RankRule::MedianHigh];
-
-#[cube(launch_unchecked)]
-fn order_key_round_trip(values: &[f32], keys: &mut [u32], back: &mut [f32]) {
-    let index = UNIT_POS_X as usize;
-    let key = order_key(values[index]);
-
-    keys[index] = key;
-    back[index] = key_value(key);
-}
-
-/// Every rule in `rules` for every tag below `tag_count`, grouped by tag.
-fn queries_for(tag_count: u32, rules: &[RankRule]) -> Vec<SelectQuery> {
-    let mut queries = Vec::new();
-
-    for tag in 0..tag_count {
-        for &rule in rules {
-            queries.push(SelectQuery { tag, rule });
-        }
-    }
-
-    queries
-}
+use crate::testing::test_gpu_client;
 
 /// A value between 0 and 1 from a hash of `seed` and `index`.
-fn hashed_unit(seed: u32, index: u32) -> f32 {
+pub(crate) fn hashed_unit(seed: u32, index: u32) -> f32 {
     let mut hash = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
     hash ^= hash >> 15;
     hash = hash.wrapping_mul(0x2C1B_3C6D);
@@ -80,549 +41,7 @@ fn hashed_unit(seed: u32, index: u32) -> f32 {
     (hash >> 8) as f32 / (1u32 << 24) as f32
 }
 
-fn batch_from_values(
-    client: &Client,
-    values: &[f32],
-    tags: &[u32],
-    min_counts: &[u32],
-    queries: &[SelectQuery],
-) -> SelectBatch {
-    let keys: Vec<u32> = values.iter().copied().map(order_key_host).collect();
-
-    SelectBatch::from_elements(client, &keys, tags, min_counts, queries)
-}
-
-fn read_u32(client: &Client, handle: &Handle) -> Vec<u32> {
-    let bytes = client.read_one(handle.clone()).expect("readback failed");
-    u32::from_bytes(&bytes).to_vec()
-}
-
-fn read_i32(client: &Client, handle: &Handle) -> Vec<i32> {
-    let bytes = client.read_one(handle.clone()).expect("readback failed");
-    i32::from_bytes(&bytes).to_vec()
-}
-
-fn read_f32(client: &Client, handle: &Handle) -> Vec<f32> {
-    let bytes = client.read_one(handle.clone()).expect("readback failed");
-    f32::from_bytes(&bytes).to_vec()
-}
-
-/// Resolves every query of a queued batch with one cube of `cube_threads` threads.
-fn resolve(client: &Client, batch: &SelectBatch, cube_threads: u32) -> (Vec<f32>, Vec<u32>) {
-    let query_count = batch.query_count();
-    let values = upload(client, &vec![-1.0; query_count as usize]);
-    let counts = upload(client, &vec![-1.0; query_count as usize]);
-    let histogram_len = batch.histogram_len() as usize;
-    let state_len = batch.state_len() as usize;
-    let query_words = (query_count * SELECT_QUERY_WORDS) as usize;
-    let tag_words = (batch.tag_count() * SELECT_TAG_WORDS) as usize;
-
-    unsafe {
-        noise_select_resolve::launch_unchecked(
-            client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(cube_threads),
-            BufferArg::from_raw_parts(batch.histogram().clone(), histogram_len),
-            BufferArg::from_raw_parts(batch.state().clone(), state_len),
-            BufferArg::from_raw_parts(batch.query_table().clone(), query_words),
-            BufferArg::from_raw_parts(batch.tag_table().clone(), tag_words),
-            BufferArg::from_raw_parts(values.clone(), query_count as usize),
-            BufferArg::from_raw_parts(counts.clone(), query_count as usize),
-            batch.tag_count(),
-            query_count,
-            cube_threads,
-        );
-    }
-
-    let values = read_f32(client, &values);
-    let counts = read_u32(client, &counts);
-
-    (values, counts)
-}
-
-/// The sorted values tagged `tag`.
-fn sorted_set(values: &[f32], tags: &[u32], tag: u32) -> Vec<f32> {
-    let mut set: Vec<f32> = values
-        .iter()
-        .zip(tags)
-        .filter(|(_, element_tag)| **element_tag == tag)
-        .map(|(value, _)| *value)
-        .collect();
-    set.sort_by(f32::total_cmp);
-
-    set
-}
-
-/// The value and count the host sort gives `query`, or 0.0 and 0 for an empty set.
-fn host_select(values: &[f32], tags: &[u32], query: SelectQuery) -> (f32, u32) {
-    let set = sorted_set(values, tags, query.tag);
-    let count = set.len() as u32;
-    if count == 0 {
-        return (0.0, 0);
-    }
-
-    let rank = query.rule.rank(count);
-    (set[rank as usize], count)
-}
-
-/// Tag 1 is left empty, so `residue` 1 is untagged.
-fn select_tag(residue: u32) -> u32 {
-    if residue == 1 { UNTAGGED } else { residue }
-}
-
-/// Queues and resolves a batch, and checks every query against the host sort bit for bit.
-fn assert_matches_host(
-    client: &Client,
-    values: &[f32],
-    tags: &[u32],
-    queries: &[SelectQuery],
-    cube_threads: u32,
-) {
-    let tag_count = queries.iter().map(|query| query.tag).max().unwrap_or(0) + 1;
-    let min_counts = vec![0u32; tag_count as usize];
-    let batch = batch_from_values(client, values, tags, &min_counts, queries);
-    batch.queue(client);
-
-    let (gpu_values, gpu_counts) = resolve(client, &batch, cube_threads);
-
-    for (index, &query) in queries.iter().enumerate() {
-        let (host_value, host_count) = host_select(values, tags, query);
-        let gpu_value = gpu_values[index];
-        let gpu_count = gpu_counts[index];
-        let gpu_bits = gpu_value.to_bits();
-        let host_bits = host_value.to_bits();
-
-        assert_eq!(gpu_count, host_count, "count of {query:?}");
-        assert_eq!(
-            gpu_bits, host_bits,
-            "{query:?}: gpu {gpu_value} host {host_value}"
-        );
-    }
-}
-
-#[test]
-fn rank_rules_pick_the_host_median_and_quartile_neighbours() {
-    for count in 1..=9u32 {
-        let sorted: Vec<f32> = (0..count).map(|index| (index * index) as f32 + 0.5).collect();
-        let median_low = RankRule::MedianLow.rank(count) as usize;
-        let median_high = RankRule::MedianHigh.rank(count) as usize;
-        let median_pair = (sorted[median_low] + sorted[median_high]) * 0.5;
-        let host_median = median(&sorted);
-        let pair_bits = median_pair.to_bits();
-        let host_median_bits = host_median.to_bits();
-        assert_eq!(pair_bits, host_median_bits, "median of {count}");
-
-        let position = 0.25 * (count - 1) as f32;
-        let floor = position.floor() as u32;
-        let ceiling = position.ceil() as u32;
-        let quartile_low = RankRule::QuartileLow.rank(count);
-        let quartile_high = RankRule::QuartileHigh.rank(count);
-        assert_eq!(quartile_low, floor, "quartile floor of {count}");
-        assert_eq!(quartile_high, ceiling, "quartile ceiling of {count}");
-
-        let low = sorted[quartile_low as usize];
-        let high = sorted[quartile_high as usize];
-        let fraction = ((count - 1) % 4) as f32 * 0.25;
-        let quartile = low + fraction * (high - low);
-        let host_quartile = lower_quartile(&sorted);
-        let quartile_bits = quartile.to_bits();
-        let host_quartile_bits = host_quartile.to_bits();
-        assert_eq!(quartile_bits, host_quartile_bits, "quartile of {count}");
-
-        let first = RankRule::First.rank(count);
-        let last = RankRule::Last.rank(count);
-        let last_index = count - 1;
-        assert_eq!(first, 0);
-        assert_eq!(last, last_index);
-    }
-}
-
-#[test]
-fn order_keys_sort_like_the_floats() {
-    let client = test_client();
-    let values = [-1.0f32, -0.0, 0.0, 1.0e-40, 0.3 / 255.0, 0.25, 1.0, 3.0e38];
-    let count = values.len();
-    let input = upload(&client, &values);
-    let keys = upload(&client, &vec![0.0; count]);
-    let back = upload(&client, &vec![0.0; count]);
-
-    unsafe {
-        order_key_round_trip::launch_unchecked(
-            &client,
-            CubeCount::new_1d(1),
-            CubeDim::new_1d(count as u32),
-            BufferArg::from_raw_parts(input.clone(), count),
-            BufferArg::from_raw_parts(keys.clone(), count),
-            BufferArg::from_raw_parts(back.clone(), count),
-        );
-    }
-
-    let keys = read_u32(&client, &keys);
-    let back = read_f32(&client, &back);
-
-    let ascending = keys.windows(2).all(|pair| pair[0] < pair[1]);
-    assert!(ascending, "keys do not ascend with the floats: {keys:x?}");
-
-    for (index, &value) in values.iter().enumerate() {
-        let host_key = order_key_host(value);
-        let round_trip = back[index];
-        let host_round_trip = key_value_host(host_key);
-        let gpu_key = keys[index];
-        let value_bits = value.to_bits();
-        let round_trip_bits = round_trip.to_bits();
-        let host_round_trip_bits = host_round_trip.to_bits();
-        assert_eq!(gpu_key, host_key, "key of {value}");
-        assert_eq!(round_trip_bits, value_bits, "round trip of {value}");
-        assert_eq!(host_round_trip_bits, value_bits, "host round trip of {value}");
-    }
-}
-
-#[test]
-fn every_rank_rule_matches_the_host_sort() {
-    let client = test_client();
-    let len = 10_000u32;
-    let values: Vec<f32> = (0..len).map(|index| hashed_unit(3, index)).collect();
-    let tags: Vec<u32> = (0..len)
-        .map(|index| match index % 6 {
-            5 => UNTAGGED,
-            tag => tag,
-        })
-        .collect();
-    let queries = queries_for(5, &ALL_RULES);
-
-    assert_matches_host(&client, &values, &tags, &queries, SELECT_CUBE_THREADS);
-
-    let threads = resolve_cube_threads(&client);
-    assert_matches_host(&client, &values, &tags, &queries, threads);
-}
-
-#[test]
-fn an_all_tied_set_selects_the_tied_value() {
-    let client = test_client();
-    let tied_values = [0.25f32, 0.5, 0.125];
-    let mut values = vec![0.25f32; 5000];
-    let mut tags = vec![0u32; 5000];
-
-    for index in 0..700usize {
-        let tied = tied_values[index % tied_values.len()];
-        values.push(tied);
-        tags.push(1);
-    }
-
-    let queries = queries_for(2, &ALL_RULES);
-    let threads = resolve_cube_threads(&client);
-
-    assert_matches_host(&client, &values, &tags, &queries, threads);
-}
-
-#[test]
-fn sets_of_two_to_nine_answer_every_rule_like_the_host() {
-    let client = test_client();
-    let mut values = Vec::new();
-    let mut tags = Vec::new();
-
-    for tag in 0..8u32 {
-        let count = tag + 2;
-
-        for index in 0..count {
-            let value = hashed_unit(47 + tag, index);
-            values.push(value);
-            tags.push(tag);
-        }
-    }
-
-    let all_queries = queries_for(8, &ALL_RULES);
-    let threads = resolve_cube_threads(&client);
-
-    for queries in all_queries.chunks(MAX_QUERIES as usize) {
-        assert_matches_host(&client, &values, &tags, queries, threads);
-    }
-}
-
-#[test]
-fn a_new_batch_starts_with_every_element_untagged() {
-    let client = test_client();
-    let len = 777u32;
-    let queries = queries_for(2, &ALL_RULES);
-    let batch = SelectBatch::new(&client, len, &[0, 0], &queries);
-    let batch_len = batch.len();
-    assert_eq!(batch_len, len);
-
-    let keys = read_u32(&client, batch.keys());
-    let tags = read_u32(&client, batch.tags());
-    let key_count = keys.len() as u32;
-    let all_untagged = tags.iter().all(|&tag| tag == UNTAGGED);
-    assert_eq!(key_count, len);
-    assert!(all_untagged, "a new batch holds a tagged element");
-
-    batch.queue(&client);
-
-    let threads = resolve_cube_threads(&client);
-    let (gpu_values, gpu_counts) = resolve(&client, &batch, threads);
-    let all_empty = gpu_counts.iter().all(|&count| count == 0);
-    let all_zero = gpu_values.iter().all(|&value| value.to_bits() == 0);
-    assert!(all_empty, "an untagged batch counted elements: {gpu_counts:?}");
-    assert!(all_zero, "an untagged batch selected values: {gpu_values:?}");
-}
-
-#[test]
-fn an_empty_query_reports_zero_count() {
-    let client = test_client();
-    let len = 1000u32;
-    let values: Vec<f32> = (0..len).map(|index| hashed_unit(5, index)).collect();
-    let tags: Vec<u32> = (0..len).map(|index| select_tag(index % 3)).collect();
-    let queries = queries_for(3, &ALL_RULES);
-    let min_counts = [0u32; 3];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    batch.queue(&client);
-
-    let threads = resolve_cube_threads(&client);
-    let (gpu_values, gpu_counts) = resolve(&client, &batch, threads);
-
-    for (index, query) in queries.iter().enumerate() {
-        let (host_value, host_count) = host_select(&values, &tags, *query);
-        let gpu_count = gpu_counts[index];
-        let gpu_bits = gpu_values[index].to_bits();
-        let host_bits = host_value.to_bits();
-
-        assert_eq!(gpu_count, host_count, "count of {query:?}");
-        assert_eq!(gpu_bits, host_bits, "value of {query:?}");
-
-        if query.tag == 1 {
-            let zero_bits = 0.0f32.to_bits();
-            assert_eq!(gpu_count, 0, "tag 1 has no elements");
-            assert_eq!(gpu_bits, zero_bits, "an empty set gives 0.0");
-        }
-    }
-}
-
-#[test]
-fn a_single_element_set_answers_every_rule_with_it() {
-    let client = test_client();
-    let len = 600u32;
-    let values: Vec<f32> = (0..len).map(|index| hashed_unit(9, index)).collect();
-    let mut tags = vec![0u32; len as usize];
-    tags[417] = 1;
-
-    let queries = queries_for(2, &ALL_RULES);
-    let threads = resolve_cube_threads(&client);
-    assert_matches_host(&client, &values, &tags, &queries, threads);
-
-    let min_counts = [0u32; 2];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    batch.queue(&client);
-
-    let (gpu_values, gpu_counts) = resolve(&client, &batch, threads);
-    let single = values[417];
-
-    for (index, query) in queries.iter().enumerate() {
-        if query.tag != 1 {
-            continue;
-        }
-
-        let gpu_count = gpu_counts[index];
-        let gpu_bits = gpu_values[index].to_bits();
-        let single_bits = single.to_bits();
-        assert_eq!(gpu_count, 1, "count of {query:?}");
-        assert_eq!(gpu_bits, single_bits, "value of {query:?}");
-    }
-}
-
-#[test]
-fn untagged_elements_never_count() {
-    let client = test_client();
-    let len = 4096u32;
-    let mut values = Vec::with_capacity(len as usize);
-    let mut tags = Vec::with_capacity(len as usize);
-
-    for index in 0..len {
-        let untagged = index % 2 == 1;
-        let value = if untagged { 1.0e30 } else { hashed_unit(11, index) };
-        let tag = if untagged { UNTAGGED } else { (index / 2) % 2 };
-        values.push(value);
-        tags.push(tag);
-    }
-
-    let queries = queries_for(2, &ALL_RULES);
-    let min_counts = [0u32; 2];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    batch.queue(&client);
-
-    let threads = resolve_cube_threads(&client);
-    let (gpu_values, gpu_counts) = resolve(&client, &batch, threads);
-
-    for (index, query) in queries.iter().enumerate() {
-        let (host_value, _) = host_select(&values, &tags, *query);
-        let gpu_value = gpu_values[index];
-        let gpu_count = gpu_counts[index];
-        let gpu_bits = gpu_value.to_bits();
-        let host_bits = host_value.to_bits();
-        let tagged_count = len / 4;
-
-        assert_eq!(gpu_count, tagged_count, "count of {query:?}");
-        assert_eq!(gpu_bits, host_bits, "value of {query:?}");
-        assert!(gpu_value < 1.0, "{query:?} picked an untagged value {gpu_value}");
-    }
-}
-
-#[test]
-fn sigma_like_values_sharing_one_exponent_select_exactly() {
-    let client = test_client();
-    let len = 65_280u32;
-    let one_bin_low = 1.0f32 / 64.0;
-    let one_bin_span = 1.0f32 / 256.0;
-    let mut values = Vec::with_capacity(len as usize);
-
-    for index in 0..len {
-        let unit = hashed_unit(13, index);
-        let value = match index % 3 {
-            2 => one_bin_low + one_bin_span * unit,
-            _ => (2.0 + 10.0 * unit) / 255.0,
-        };
-        values.push(value);
-    }
-
-    let tags: Vec<u32> = (0..len).map(|index| index % 3).collect();
-
-    // Between 2 and 12 out of 255 spans 11 pass-0 bins, four in each of the two lower exponents and
-    // three in the top one.
-    let all_digits = pass_0_digits(&values, &tags, None);
-    let one_bin_digits = pass_0_digits(&values, &tags, Some(2));
-    assert_eq!(all_digits, 11, "sigma-like values span {all_digits} pass-0 bins");
-    assert_eq!(one_bin_digits, 1, "tag 2 spans {one_bin_digits} pass-0 bins");
-
-    let queries = queries_for(3, &ALL_RULES);
-    let threads = resolve_cube_threads(&client);
-    assert_matches_host(&client, &values, &tags, &queries, threads);
-}
-
-/// How many pass-0 bins the values tagged `tag`, or every value, fall in.
-fn pass_0_digits(values: &[f32], tags: &[u32], tag: Option<u32>) -> usize {
-    let digits: BTreeSet<u32> = values
-        .iter()
-        .zip(tags)
-        .filter(|(_, element_tag)| tag.is_none_or(|wanted| **element_tag == wanted))
-        .map(|(&value, _)| order_key_host(value) >> SELECT_SHIFTS[0])
-        .collect();
-
-    digits.len()
-}
-
-#[test]
-fn the_4k_sample_and_curve_batches_select_within_the_grid_limit() {
-    let client = test_client();
-    let threads = resolve_cube_threads(&client);
-
-    let sample_len = 8 * 32_400u32;
-    let sample_values: Vec<f32> = (0..sample_len)
-        .map(|index| 2.0 / 255.0 + 10.0 / 255.0 * hashed_unit(17, index))
-        .collect();
-    let sample_tags: Vec<u32> = (0..sample_len)
-        .map(|index| match index % 5 {
-            4 => UNTAGGED,
-            tag => tag,
-        })
-        .collect();
-    let sample_queries = queries_for(4, &PERCENTILE_RULES);
-    let sample_query_count = sample_queries.len();
-    let sample_cubes = sample_len.div_ceil(SELECT_CUBE_THREADS);
-    assert_eq!(sample_query_count, 16);
-    assert!(sample_cubes <= MAX_GRID_1D, "{sample_cubes} cubes");
-    assert_matches_host(&client, &sample_values, &sample_tags, &sample_queries, threads);
-
-    let curve_len = 4 * 32_400u32;
-    let curve_values: Vec<f32> = (0..curve_len)
-        .map(|index| 2.0 / 255.0 + 10.0 / 255.0 * hashed_unit(19, index))
-        .collect();
-    let curve_tags: Vec<u32> = (0..curve_len).map(|index| (index / 97) % 16).collect();
-    let curve_queries = queries_for(16, &MEDIAN_RULES);
-    let curve_query_count = curve_queries.len() as u32;
-    let curve_cubes = curve_len.div_ceil(SELECT_CUBE_THREADS);
-    assert_eq!(curve_query_count, MAX_QUERIES);
-    assert!(curve_cubes <= MAX_GRID_1D, "{curve_cubes} cubes");
-    assert_matches_host(&client, &curve_values, &curve_tags, &curve_queries, threads);
-}
-
-#[test]
-fn a_tag_below_its_min_count_is_never_resolved() {
-    let client = test_client();
-    let mut values = Vec::new();
-    let mut tags = Vec::new();
-
-    for index in 0..31u32 {
-        values.push(hashed_unit(23, index));
-        tags.push(0);
-    }
-
-    for index in 0..32u32 {
-        values.push(hashed_unit(29, index));
-        tags.push(1);
-    }
-
-    for index in 0..300u32 {
-        values.push(hashed_unit(31, index));
-        tags.push(UNTAGGED);
-    }
-
-    let queries = queries_for(2, &MEDIAN_RULES);
-    let min_counts = [32u32, 32];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    batch.queue(&client);
-
-    let histogram = read_i32(&client, batch.histogram());
-    let state = read_u32(&client, batch.state());
-    let tag_count = batch.tag_count() as usize;
-    let query_count = batch.query_count() as usize;
-    let bins = SELECT_BINS as usize;
-
-    for (index, query) in queries.iter().enumerate() {
-        if query.tag != 0 {
-            continue;
-        }
-
-        for pass in 1..3usize {
-            let row = tag_count + (pass - 1) * query_count + index;
-            let start = row * bins;
-            let row_bins = &histogram[start..start + bins];
-            let nonzero = row_bins.iter().filter(|&&bin| bin != 0).count();
-            assert_eq!(
-                nonzero, 0,
-                "pass {pass} row of {query:?} has {nonzero} nonzero bins"
-            );
-        }
-
-        for slot in 0..SELECT_SLOTS as usize {
-            let base = (index * SELECT_SLOTS as usize + slot) * SELECT_SLOT_WORDS as usize;
-            let count = state[base + 2];
-            let written = state[base + 3];
-            assert_eq!(count, 31, "slot {slot} count of {query:?}");
-            assert_eq!(written, SLOT_STOPPED, "slot {slot} flag of {query:?}");
-        }
-    }
-
-    let threads = resolve_cube_threads(&client);
-    let (gpu_values, gpu_counts) = resolve(&client, &batch, threads);
-
-    for (index, query) in queries.iter().enumerate() {
-        let gpu_count = gpu_counts[index];
-        let gpu_bits = gpu_values[index].to_bits();
-
-        if query.tag == 0 {
-            let zero_bits = 0.0f32.to_bits();
-            assert_eq!(gpu_count, 31, "count of {query:?}");
-            assert_eq!(gpu_bits, zero_bits, "value of {query:?}");
-            continue;
-        }
-
-        let (host_value, host_count) = host_select(&values, &tags, *query);
-        let host_bits = host_value.to_bits();
-        assert_eq!(gpu_count, host_count, "count of {query:?}");
-        assert_eq!(gpu_bits, host_bits, "value of {query:?}");
-    }
-}
-
-/// The `[prefix, remaining rank, count, written]` words a full walk gives after digit `digit`.
-fn host_slot(keys: &[u32], rank: u32, digit: usize) -> [u32; 4] {
+pub(crate) fn host_slot(keys: &[u32], rank: u32, digit: usize) -> [u32; 4] {
     let mut sorted = keys.to_vec();
     sorted.sort_unstable();
 
@@ -642,132 +61,366 @@ fn host_slot(keys: &[u32], rank: u32, digit: usize) -> [u32; 4] {
     ]
 }
 
-#[test]
-fn the_published_state_matches_a_full_walk() {
-    let client = test_client();
-    let len = 20_000u32;
-    let values: Vec<f32> = (0..len)
-        .map(|index| 2.0 / 255.0 + 10.0 / 255.0 * hashed_unit(37, index))
-        .collect();
-    let tags: Vec<u32> = (0..len)
-        .map(|index| match index % 5 {
-            4 => UNTAGGED,
-            tag => tag,
-        })
-        .collect();
-    let mut queries = queries_for(4, &ALL_RULES);
-    queries.push(SelectQuery {
-        tag: 4,
-        rule: RankRule::First,
-    });
-    let min_counts = [0u32; 5];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    batch.queue(&client);
+/// The radix passes of one batch.
+const PASSES: u32 = 3;
 
-    let state = read_u32(&client, batch.state());
-    let keys: Vec<u32> = values.iter().copied().map(order_key_host).collect();
+/// The minimum count of every tag in the stopped-tag set.
+const STOPPING_MIN_COUNT: u32 = 32;
 
-    for (index, query) in queries.iter().enumerate() {
-        let tag_keys: Vec<u32> = keys
-            .iter()
-            .zip(&tags)
-            .filter(|(_, tag)| **tag == query.tag)
-            .map(|(key, _)| *key)
-            .collect();
+/// One batch shape production builds, with its real queries.
+struct ProductionBatch {
+    /// What builds the batch, for failure messages.
+    name: &'static str,
+    /// The tags the batch's elements may carry.
+    tag_count: u32,
+    /// The queries production asks of the batch, grouped by tag.
+    queries: Vec<SelectQuery>,
+}
 
-        for slot in 0..SELECT_SLOTS as usize {
-            let base = (index * SELECT_SLOTS as usize + slot) * SELECT_SLOT_WORDS as usize;
-            let words = &state[base..base + SELECT_SLOT_WORDS as usize];
-
-            if tag_keys.is_empty() {
-                assert_eq!(words, &[0, 0, 0, 0], "slot {slot} of the empty {query:?}");
-                continue;
-            }
-
-            let rank = query.rule.rank(tag_keys.len() as u32);
-            let expected = host_slot(&tag_keys, rank, slot);
-            assert_eq!(words, &expected, "slot {slot} of {query:?}");
-        }
+impl ProductionBatch {
+    fn shape(&self) -> (u32, u32) {
+        let query_count = self.queries.len() as u32;
+        (self.tag_count, query_count)
     }
 }
 
-#[test]
-fn many_queries_in_one_cube_resolve_like_one_at_a_time() {
-    let client = test_client();
-    let len = 256u32;
-    let values: Vec<f32> = (0..len)
-        .map(|index| 2.0 / 255.0 + 10.0 / 255.0 * hashed_unit(41, index))
+/// One element set a batch selects from.
+struct ElementSet {
+    /// What the set exercises, for failure messages.
+    name: &'static str,
+    /// The value of each element.
+    values: Vec<f32>,
+    /// The tag of each element, or [UNTAGGED].
+    tags: Vec<u32>,
+    /// The minimum count of each tag.
+    min_counts: Vec<u32>,
+}
+
+impl ElementSet {
+    fn keys(&self) -> Vec<u32> {
+        self.values.iter().copied().map(order_key_host).collect()
+    }
+}
+
+/// The histogram and state a batch holds after its three passes.
+struct BatchOutput {
+    /// Every histogram row of the batch.
+    histogram: Vec<i32>,
+    /// The slots the passes published for each query.
+    state: Vec<u32>,
+}
+
+/// Every select batch shape production builds, one batch per shape.
+fn production_batches() -> Vec<ProductionBatch> {
+    let mut batches = Vec::new();
+
+    for channels in [1, 2] {
+        batches.push(ProductionBatch {
+            name: "spatial immerkaer",
+            tag_count: IMMERKAER_SPATIAL_TAGS,
+            queries: immerkaer_queries(false, channels),
+        });
+        batches.push(ProductionBatch {
+            name: "temporal immerkaer",
+            tag_count: immerkaer_tags(channels),
+            queries: immerkaer_queries(true, channels),
+        });
+        batches.push(ProductionBatch {
+            name: "sample",
+            tag_count: sample_tags(channels),
+            queries: sample_queries(channels),
+        });
+    }
+
+    batches.push(ProductionBatch {
+        name: "spectrum",
+        tag_count: SPECTRUM_TAGS,
+        queries: vec![SPECTRUM_QUERY],
+    });
+
+    let mut shapes = BTreeSet::new();
+    batches.retain(|batch| shapes.insert(batch.shape()));
+
+    batches
+}
+
+/// Hashed values either side of 0 over several workgroups, with the top tag untagged and tag 1
+/// left empty.
+fn hashed_set(tag_count: u32) -> ElementSet {
+    let len = 10_000;
+    let values = (0..len).map(|index| hashed_unit(3, index) - 0.5).collect();
+    let tags = (0..len)
+        .map(|index| {
+            let residue = index % (tag_count + 1);
+            let empty = (residue == 1) & (tag_count > 1);
+
+            if (residue == tag_count) | empty {
+                UNTAGGED
+            } else {
+                residue
+            }
+        })
         .collect();
-    let tags: Vec<u32> = (0..len).map(|index| index % 16).collect();
-    let queries = queries_for(16, &MEDIAN_RULES);
-    let query_count = queries.len() as u32;
-    assert_eq!(query_count, MAX_QUERIES);
 
-    assert_matches_host(&client, &values, &tags, &queries, 1024);
+    ElementSet {
+        name: "hashed",
+        values,
+        tags,
+        min_counts: vec![0; tag_count as usize],
+    }
 }
 
-#[test]
-fn a_batch_answers_identically_twice() {
-    let client = test_client();
-    let len = 30_000u32;
-    let values: Vec<f32> = (0..len).map(|index| hashed_unit(43, index)).collect();
-    let tags: Vec<u32> = (0..len).map(|index| index % 5).collect();
-    let queries = queries_for(5, &ALL_RULES);
-    let min_counts = [0u32; 5];
-    let batch = batch_from_values(&client, &values, &tags, &min_counts, &queries);
-    let threads = resolve_cube_threads(&client);
-
-    batch.queue(&client);
-    let (first_values, first_counts) = resolve(&client, &batch, threads);
-
-    let histogram = read_i32(&client, batch.histogram());
-    let state = read_u32(&client, batch.state());
-    let histogram_zeroed = histogram.iter().all(|&bin| bin == 0);
-    let state_empty = state.iter().all(|&word| word == 0);
-    assert!(histogram_zeroed, "the resolve left histogram counts behind");
-    assert!(state_empty, "the resolve left published slots behind");
-
-    batch.queue(&client);
-    let (second_values, second_counts) = resolve(&client, &batch, threads);
-
-    let first_bits: Vec<u32> = first_values.iter().map(|value| value.to_bits()).collect();
-    let second_bits: Vec<u32> = second_values.iter().map(|value| value.to_bits()).collect();
-    assert_eq!(first_bits, second_bits);
-    assert_eq!(first_counts, second_counts);
-}
-
-#[test]
-fn texture_share_rank() {
-    let counts = [1u32, 5, 10, 11, 101];
-    let ranks = counts.map(|count| RankRule::TextureShare.rank(count));
-
-    assert_eq!(ranks, [0, 1, 3, 4, 40]);
-}
-
-#[test]
-fn the_texture_share_rule_matches_the_host_sort() {
-    let client = test_client();
+/// Tag 0 one element short of its minimum count, every other tag above it, and untagged padding.
+fn stopping_set(tag_count: u32) -> ElementSet {
     let mut values = Vec::new();
     let mut tags = Vec::new();
 
-    for tag in 0..12u32 {
-        let count = tag + 1;
+    for tag in 0..tag_count {
+        let count = if tag == 0 {
+            STOPPING_MIN_COUNT - 1
+        } else {
+            STOPPING_MIN_COUNT + 3 * tag
+        };
 
         for index in 0..count {
-            let value = hashed_unit(53 + tag, index);
+            let value = hashed_unit(23 + tag, index);
             values.push(value);
             tags.push(tag);
         }
     }
 
-    for index in 0..10_000u32 {
-        let value = hashed_unit(67, index);
+    for index in 0..300 {
+        let value = hashed_unit(31, index);
         values.push(value);
-        tags.push(12);
+        tags.push(UNTAGGED);
     }
 
-    let queries = queries_for(13, &[RankRule::TextureShare]);
-    let threads = resolve_cube_threads(&client);
+    ElementSet {
+        name: "stopping",
+        values,
+        tags,
+        min_counts: vec![STOPPING_MIN_COUNT; tag_count as usize],
+    }
+}
 
-    assert_matches_host(&client, &values, &tags, &queries, threads);
+fn run_rust_gpu(client: &GpuClient, set: &ElementSet, queries: &[SelectQuery]) -> BatchOutput {
+    let keys = set.keys();
+    let built = SelectBatch::from_elements(client, &keys, &set.tags, &set.min_counts, queries);
+    let batch = built.expect("build the batch");
+    let queued = batch.queue(client);
+    let launches = queued.expect("the passes queue");
+    assert_eq!(launches, PASSES);
+
+    let histogram = client.read(batch.histogram());
+    let state = client.read(batch.state());
+
+    BatchOutput {
+        histogram: histogram.expect("read the histogram"),
+        state: state.expect("read the state"),
+    }
+}
+
+#[test]
+fn select_variant_table_is_fully_covered() {
+    let variant_shapes: BTreeSet<(u32, u32)> = HISTOGRAM_VARIANTS
+        .iter()
+        .map(|variant| (variant.tags, variant.queries))
+        .collect();
+    let production_shapes: BTreeSet<(u32, u32)> =
+        production_batches().iter().map(ProductionBatch::shape).collect();
+
+    assert_eq!(
+        variant_shapes.len(),
+        HISTOGRAM_VARIANTS.len(),
+        "a shape has two entries"
+    );
+    assert_eq!(production_shapes, variant_shapes);
+
+    for variant in &HISTOGRAM_VARIANTS {
+        let expected_name = format!("noise_select_histogram_t{}_q{}", variant.tags, variant.queries);
+        assert_eq!(variant.kernel.name, expected_name);
+    }
+}
+
+#[test]
+fn rows_out_atomics_count_all_elements_under_contention() {
+    let gpu = test_gpu_client();
+    let len = 300 * SELECT_CUBE_THREADS;
+
+    for batch in production_batches() {
+        let (tag_count, _) = batch.shape();
+        let set = ElementSet {
+            name: "one bin",
+            values: vec![0.25; len as usize],
+            tags: vec![0; len as usize],
+            min_counts: vec![0; tag_count as usize],
+        };
+
+        let label = format!("{} batch, {} set", batch.name, set.name);
+        let got = run_rust_gpu(&gpu, &set, &batch.queries);
+
+        let key = order_key_host(0.25);
+        let bin = (key >> SELECT_SHIFTS[0]) as usize;
+        let count = got.histogram[bin];
+        assert_eq!(count, len as i32, "{label}: the one pass-0 bin");
+    }
+}
+
+/// The pass 1 and pass 2 rows and the two slots a full walk gives `query` over `set`.
+fn host_query(set: &ElementSet, query: SelectQuery) -> ([Vec<i32>; 2], [[u32; 4]; 2]) {
+    let keys: Vec<u32> = set
+        .keys()
+        .into_iter()
+        .zip(&set.tags)
+        .filter(|(_, tag)| **tag == query.tag)
+        .map(|(key, _)| key)
+        .collect();
+    let count = keys.len() as u32;
+    let min_count = set.min_counts[query.tag as usize];
+    let mut rows = [vec![0; SELECT_BINS as usize], vec![0; SELECT_BINS as usize]];
+
+    if count == 0 {
+        let empty = [0, 0, 0, SLOT_EMPTY];
+        return (rows, [empty, empty]);
+    }
+
+    if count < min_count {
+        let stopped = [0, 0, count, SLOT_STOPPED];
+        return (rows, [stopped, stopped]);
+    }
+
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+
+    let rank = query.rule.rank(count);
+    let target = sorted[rank as usize];
+
+    for (digit, row) in rows.iter_mut().enumerate() {
+        let prefix_shift = SELECT_SHIFTS[digit];
+        let shift = SELECT_SHIFTS[digit + 1];
+        let mask = (1_u32 << (prefix_shift - shift)) - 1;
+        let target_prefix = target >> prefix_shift;
+        let matching = keys.iter().filter(|key| *key >> prefix_shift == target_prefix);
+
+        for key in matching {
+            let bin = (key >> shift) & mask;
+            row[bin as usize] += 1;
+        }
+    }
+
+    let slots = [host_slot(&keys, rank, 0), host_slot(&keys, rank, 1)];
+    (rows, slots)
+}
+
+#[test]
+fn histograms_match_a_host_count() {
+    let gpu = test_gpu_client();
+    let bins = SELECT_BINS as usize;
+    let slot_words = SELECT_SLOT_WORDS as usize;
+
+    for batch in production_batches() {
+        let (tag_count, query_count) = batch.shape();
+
+        for set in [hashed_set(tag_count), stopping_set(tag_count)] {
+            let label = format!("{} batch, {} set", batch.name, set.name);
+            let got = run_rust_gpu(&gpu, &set, &batch.queries);
+            let keys = set.keys();
+
+            let mut tag_rows = vec![0_i32; tag_count as usize * bins];
+            for (key, &tag) in keys.iter().zip(&set.tags) {
+                if tag >= tag_count {
+                    continue;
+                }
+
+                let bin = (key >> SELECT_SHIFTS[0]) as usize;
+                tag_rows[tag as usize * bins + bin] += 1;
+            }
+
+            let tag_words = tag_rows.len();
+            assert_eq!(&got.histogram[..tag_words], &tag_rows, "{label}: pass 0 rows");
+
+            for (index, query) in batch.queries.iter().enumerate() {
+                let (rows, slots) = host_query(&set, *query);
+
+                for (digit, row) in rows.iter().enumerate() {
+                    let pass = digit as u32 + 1;
+                    let (first_row, _) = pass_row_span(tag_count, query_count, pass);
+                    let start = (first_row as usize + index) * bins;
+                    let got_row = &got.histogram[start..start + bins];
+                    assert_eq!(got_row, row.as_slice(), "{label}: pass {pass} row of {query:?}");
+                }
+
+                for (slot, expected) in slots.iter().enumerate() {
+                    let start = (index * SELECT_SLOTS as usize + slot) * slot_words;
+                    let got_slot = &got.state[start..start + slot_words];
+                    assert_eq!(got_slot, expected, "{label}: slot {slot} of {query:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_batch_starts_untagged_and_counts_nothing() {
+    let gpu = test_gpu_client();
+    let queries = immerkaer_queries(false, 1);
+    let min_counts = [0; IMMERKAER_SPATIAL_TAGS as usize];
+    let built = SelectBatch::new(&gpu, 777, &min_counts, &queries);
+    let batch = built.expect("build the batch");
+    assert_eq!(batch.len(), 777);
+
+    let keys: Vec<u32> = gpu.read(batch.keys()).expect("read the keys");
+    let tags: Vec<u32> = gpu.read(batch.tags()).expect("read the tags");
+    let all_untagged = tags.iter().all(|&tag| tag == UNTAGGED);
+    assert_eq!(keys.len(), 777);
+    assert!(all_untagged, "a new batch holds a tagged element");
+
+    let queued = batch.queue(&gpu);
+    queued.expect("the passes queue");
+
+    let histogram: Vec<i32> = gpu.read(batch.histogram()).expect("read the histogram");
+    let state: Vec<u32> = gpu.read(batch.state()).expect("read the state");
+    let histogram_zeroed = histogram.iter().all(|&bin| bin == 0);
+    let state_empty = state.iter().all(|&word| word == SLOT_EMPTY);
+    assert!(histogram_zeroed, "an untagged batch counted elements");
+    assert!(state_empty, "an untagged batch published a slot");
+}
+
+#[test]
+fn a_batch_shape_without_an_entry_is_refused() {
+    let gpu = test_gpu_client();
+    let queries: Vec<SelectQuery> = (0..3)
+        .map(|tag| SelectQuery {
+            tag,
+            rule: RankRule::MedianLow,
+        })
+        .collect();
+
+    let built = SelectBatch::new(&gpu, 300, &[0; 3], &queries);
+    let error = built.err().expect("3 tags and 3 queries have no entry");
+    assert!(
+        matches!(error, GpuError::MissingVariant { .. }),
+        "unexpected error {error}"
+    );
+}
+
+#[test]
+fn a_fourth_pass_is_refused() {
+    let gpu = test_gpu_client();
+    let built = SelectBatch::new(&gpu, 300, &[0], &[SPECTRUM_QUERY]);
+    let batch = built.expect("build the batch");
+
+    let queued = batch.queue_pass(&gpu, PASSES);
+    let error = queued.expect_err("pass 3 does not exist");
+    assert!(
+        matches!(error, GpuError::LaunchMismatch { .. }),
+        "unexpected error {error}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a select batch needs at least one element")]
+fn an_empty_batch_panics() {
+    let gpu = test_gpu_client();
+    let _ = SelectBatch::new(&gpu, 0, &[0], &[SPECTRUM_QUERY]);
 }

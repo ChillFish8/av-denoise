@@ -1,23 +1,10 @@
-use cubecl::prelude::*;
-
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use super::PassEngine;
-use super::align::StorageAlign;
 use super::planar::PlanarEngine;
-use super::{ChromaLayout, EdgePadding, Engine, FramePass, Geometry, PassGeometry, WindowSpan};
+use super::{ChromaLayout, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
 use crate::error::Error;
-#[cfg(test)]
-use crate::motion::ModelRing;
-use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{LumaMotionRing, PairModelProducer, RingRole, SharedMotion, producer_buffer_sizes};
+use crate::gpu::GpuClient;
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
 use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
-use crate::noise::colour::ColourBlocks;
 use crate::tune::EngineKernels;
-
-/// Model ring slots beyond the frames a pass holds and its temporal window.
-const MODEL_RING_MARGIN: u32 = 2;
 
 /// Which engine to build, and for what planes.
 #[derive(Debug, Clone, Copy)]
@@ -75,52 +62,6 @@ impl PassSpec {
         };
 
         compensates.then_some(radius)
-    }
-
-    /// Whether the pass reads the block means of each frame's colour.
-    fn measures_colour(&self) -> bool {
-        match self {
-            PassSpec::Nlmeans { algorithm, geometry } => {
-                let params = resolve_params(algorithm, geometry.channels);
-                reads_scene(&params)
-            },
-            PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
-        }
-    }
-
-    /// Builds the engine on `client`, picking each launch site's candidate from `kernels`.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn build(
-        &self,
-        client: &Client,
-        kernels: EngineKernels,
-    ) -> Result<Box<dyn PassEngine>, Error> {
-        let engine: Box<dyn PassEngine> = self.build_pass(client, kernels, None, false)?;
-        Ok(engine)
-    }
-
-    /// Builds the engine as a [FramePass] that names the frame behind each emit.
-    ///
-    /// `motion` holds the camera models of the frames the pass sees, when they are fitted. With
-    /// `guides_only`, the pass runs its motion and noise reading but cleans nothing.
-    pub(crate) fn build_pass(
-        &self,
-        client: &Client,
-        kernels: EngineKernels,
-        motion: Option<SharedMotion>,
-        guides_only: bool,
-    ) -> Result<Box<dyn FramePass>, Error> {
-        match *self {
-            PassSpec::Nlmeans { algorithm, geometry } => {
-                let engine =
-                    Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
-                Ok(Box::new(engine))
-            },
-            PassSpec::Nl4d { options, geometry } => {
-                let engine = Nl4d::with_kernels(client, options, geometry, kernels, motion, guides_only)?;
-                Ok(Box::new(engine))
-            },
-        }
     }
 
     /// This pass's settings at another plane's `geometry`.
@@ -340,169 +281,25 @@ impl EngineSpec {
         Ok(())
     }
 
-    /// The ring the luma pass shares its motion with the chroma pass through.
-    ///
-    /// It exists only when the chroma pass compensates motion, which a luma pass or the guide pass
-    /// then searches.
-    pub(crate) fn luma_motion_ring(&self, client: &Client) -> Option<LumaMotionRing> {
-        let (_, chroma) = self.passes();
-        let chroma_pass = chroma?;
-        chroma_pass.motion()?;
-
-        let luma_pass = self.luma_motion_pass()?;
-        let radius = luma_pass.motion()?;
-
-        let chroma_geometry = chroma_pass.geometry();
-        let align = StorageAlign::from_client(client);
-        let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
-        let subsampling = self.geometry().chroma.subsampling();
-        let reading_slots = lookahead_frames(radius);
-        let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots);
-
-        Some(ring)
-    }
-
-    /// The block means the passes pool their grain per colour with.
-    ///
-    /// They exist only for frames with colour planes and a pass that pools colour cells.
-    pub(crate) fn colour_blocks(&self, client: &Client) -> Option<ColourBlocks> {
-        let passes = self.pass_specs();
-        let pools = passes.iter().any(PassSpec::measures_colour);
-        if !pools {
-            return None;
-        }
-
-        let geometry = self.geometry();
-        let held = passes.iter().map(PassSpec::max_held_frames);
-        let held_frames = held.max().unwrap_or(0);
-        ColourBlocks::new(client, geometry, held_frames)
-    }
-
     /// Builds the engine on `client`, picking each pass's launch site candidates from `kernels`.
     ///
     /// A stream of gray frames logs a warning once, as it starts.
     pub(crate) fn build(
         &self,
-        client: &Client,
+        client: &GpuClient,
         kernels: impl FnMut(&PassSpec) -> EngineKernels,
     ) -> Result<Box<dyn Engine>, Error> {
-        self.build_planar(client, kernels, true)
+        let engine = PlanarEngine::from_spec_with_kernels(client, self, kernels, true)?;
+        Ok(Box::new(engine))
     }
 
     /// [Self::build] without the stream warnings, for engines that only time kernels.
     pub(crate) fn build_quiet(
         &self,
-        client: &Client,
+        client: &GpuClient,
         kernels: impl FnMut(&PassSpec) -> EngineKernels,
     ) -> Result<Box<dyn Engine>, Error> {
-        self.build_planar(client, kernels, false)
-    }
-
-    /// [Self::build] that also hands back the camera model ring, when the engine fits one.
-    #[cfg(test)]
-    pub(crate) fn build_with_models(
-        &self,
-        client: &Client,
-        kernels: impl FnMut(&PassSpec) -> EngineKernels,
-    ) -> Result<(Box<dyn Engine>, Option<ModelRing>), Error> {
-        let engine = self.build_planar_engine(client, kernels, false)?;
-        let models = engine.models().cloned();
-
-        Ok((Box::new(engine), models))
-    }
-
-    /// [Self::build] as the merged engine itself, with every launch site's baseline.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn build_planar_for_test(&self, client: &Client) -> Result<PlanarEngine, Error> {
-        self.build_planar_engine(client, |_| EngineKernels::default(), false)
-    }
-
-    /// The producer of the frame pair camera models, when any pass compensates motion.
-    ///
-    /// It fits on the luma plane of the pass that runs the luma motion pass. Its ring covers the
-    /// frames the passes hold and their temporal window.
-    pub(crate) fn pair_model_producer(&self, client: &Client) -> Result<Option<PairModelProducer>, Error> {
-        let luma_pass = self.luma_motion_pass();
-        let luma_motion = luma_pass.and_then(|pass| pass.motion());
-        let Some(radius) = luma_motion else {
-            return Ok(None);
-        };
-
-        let geometry = self.geometry();
-        let held = self.max_held_frames() as u32;
-        let window = 2 * radius + 1;
-        let depth = held + window + MODEL_RING_MARGIN;
-
-        let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, depth);
-        let indexable = check_u32_indexable(&sizes);
-        indexable.map_err(Error::InvalidGeometry)?;
-
-        let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth);
-        Ok(Some(producer))
-    }
-
-    fn build_planar(
-        &self,
-        client: &Client,
-        kernels: impl FnMut(&PassSpec) -> EngineKernels,
-        warns: bool,
-    ) -> Result<Box<dyn Engine>, Error> {
-        let engine = self.build_planar_engine(client, kernels, warns)?;
+        let engine = PlanarEngine::from_spec_with_kernels(client, self, kernels, false)?;
         Ok(Box::new(engine))
-    }
-
-    fn build_planar_engine(
-        &self,
-        client: &Client,
-        mut kernels: impl FnMut(&PassSpec) -> EngineKernels,
-        warns: bool,
-    ) -> Result<PlanarEngine, Error> {
-        self.validate()?;
-
-        let geometry = self.geometry();
-        let producer = self.pair_model_producer(client)?;
-        let ring = producer.as_ref().map(|producer| producer.ring());
-        let luma_motion_ring = self.luma_motion_ring(client);
-        let writer = luma_motion_ring.clone().map(RingRole::Writer);
-        let reader = luma_motion_ring.clone().map(RingRole::Reader);
-        let luma_motion = ring.map(|ring| SharedMotion {
-            ring: ring.clone(),
-            luma_motion: writer,
-        });
-        let chroma_motion = ring.map(|ring| SharedMotion {
-            ring: ring.clone(),
-            luma_motion: reader,
-        });
-
-        let (luma, chroma) = self.passes();
-        let guide = self.guide_pass();
-        let guides_only = guide.is_some();
-        let luma_pass = luma
-            .or(guide)
-            .map(|pass| {
-                let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, luma_motion, guides_only)
-            })
-            .transpose()?;
-        let chroma_pass = chroma
-            .map(|pass| {
-                let pass_kernels = kernels(&pass);
-                pass.build_pass(client, pass_kernels, chroma_motion, false)
-            })
-            .transpose()?;
-
-        let colour = self.colour_blocks(client);
-        let engine = PlanarEngine::new(
-            client,
-            geometry,
-            luma_pass,
-            chroma_pass,
-            producer,
-            luma_motion_ring,
-            colour,
-            warns,
-        );
-
-        Ok(engine)
     }
 }

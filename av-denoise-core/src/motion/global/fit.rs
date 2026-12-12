@@ -1,10 +1,22 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::ModelRing;
-use crate::motion::MotionCtx;
-use crate::motion::kernels::{mc_fit_bands, mc_fit_finish, mc_fit_sums};
-use crate::tune::gpu::{bind, zeroed_words};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::{
+    MC_FIT_BANDS,
+    MC_FIT_CHAIN,
+    MC_FIT_FINISH_GATE,
+    MC_FIT_FINISH_POLISH,
+    MC_FIT_FINISH_SCORE,
+    MC_FIT_FINISH_SOLVE,
+    MC_FIT_FINISH_WEIGH,
+    MC_FIT_SUMS_GATE,
+    MC_FIT_SUMS_POLISH,
+    MC_FIT_SUMS_SCORE,
+    MC_FIT_SUMS_SOLVE,
+    MC_FIT_SUMS_WEIGH,
+};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::{MODEL_WORDS, MotionCtx, spec_values};
 
 /// Threads in every fit workgroup, one block each in the sums kernel.
 pub const FIT_THREADS: u32 = 256;
@@ -13,6 +25,7 @@ pub const FIT_THREADS: u32 = 256;
 pub const FIT_LANES: u32 = 8;
 
 /// The `f32` words of the fit's running state.
+#[cfg(any(test, feature = "bench-api"))]
 pub const FIT_STATE_WORDS: u32 = 8;
 
 /// The stage that weighs each block and measures the mean SAD.
@@ -30,324 +43,489 @@ pub const FIT_STAGE_POLISH: u32 = 3;
 /// The stage that scores the fit against no motion and writes the model.
 pub const FIT_STAGE_SCORE: u32 = 4;
 
-/// The `u32` words of the bar bounds [mc_fit_bands](crate::motion::kernels::mc_fit_bands()) writes.
+/// The `u32` words of the bar bounds the fit bands kernel writes.
 pub const FIT_BAND_WORDS: u32 = 4;
 
 /// The residual scale of each reweighting pass, in luma pixels.
 ///
 /// Each pass weights a block by `1 / (1 + (residual / scale)^2)^2` against the previous pass's
 /// model, so blocks moving on their own fade out as the scale shrinks.
+#[cfg(test)]
 pub const FIT_SCALES: [f32; 4] = [16.0, 8.0, 4.0, 2.0];
 
 /// The residual, in luma pixels, within which a block counts as an inlier when polishing and
 /// scoring.
+#[cfg(any(test, feature = "bench-api"))]
 pub const FIT_INLIER_CAP: f32 = 2.0;
 
 /// The tangent of the largest roll a model may carry, 15 degrees.
+#[cfg(test)]
 pub const MAX_ROLL_TAN: f32 = 0.267_949_2;
 
-/// One direction of a pair field to fit a camera model to.
-pub(crate) struct FitField<'a> {
-    /// One pair slot, with both directions laid out as [MotionCtx::pair_direction_bytes] describes.
-    pub pairs: &'a Handle,
-    /// 0 fits the older-to-newer direction and 1 the newer-to-older one.
-    pub direction: u32,
-    /// The winning SAD of each block in that direction, one `f32` per block in block-row-major
-    /// order.
-    ///
-    /// Only each SAD's size relative to the field's mean matters, so any noise level works. Without
-    /// it every block counts as an equally good match.
-    pub sad: Option<&'a Handle>,
-    /// Whether `sad` also holds each block's window mean SAD and then its mean sample, each one
-    /// [MotionCtx::conf_stride] after the last.
-    ///
-    /// A block whose winner barely stands out from its window, such as a flat wall, then counts
-    /// for little in the solve and in the score. Only flat, dark still blocks can form bars.
-    pub has_contrast: bool,
+/// The binding slots of `mc_fit_bands`, the field, the SADs, the bands and the line counts.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const BANDS_SLOTS: u32 = 4;
+
+/// The binding slots of the `mc_fit_sums` entries.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const SUMS_SLOTS: u32 = 7;
+
+/// The highest binding slots of the `mc_fit_finish` entries, which bind the models last.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FINISH_SLOTS: u32 = 3;
+
+/// The binding slots of `mc_fit_chain`, the field, the SADs, the bands, the weights and the models.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const CHAIN_SLOTS: u32 = 5;
+
+/// The divisor of a block's neighbour agreement, four neighbours plus the prior of one half.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FULL_AGREEMENT: f32 = 4.5;
+
+/// One stage of the fit, a sums entry and the finish entry that reduces it.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+struct FitStage {
+    /// The stage's number.
+    stage: u32,
+    /// The entry that sums the stage over every block.
+    sums: &'static KernelEntry,
+    /// The entry that reduces the sums in one workgroup.
+    finish: &'static KernelEntry,
 }
 
-/// The device buffers one fit works in, reusable from fit to fit.
-#[derive(Debug, Clone)]
-pub struct FitScratch {
-    bands: Handle,
-    weights: Handle,
-    state: Handle,
-    partials: Handle,
-    sad_placeholder: Handle,
-    blocks: u32,
+/// Every stage of the fit, at the index of its stage number.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+static FIT_STAGES: [FitStage; 5] = [
+    FitStage {
+        stage: FIT_STAGE_WEIGH,
+        sums: &MC_FIT_SUMS_WEIGH,
+        finish: &MC_FIT_FINISH_WEIGH,
+    },
+    FitStage {
+        stage: FIT_STAGE_GATE,
+        sums: &MC_FIT_SUMS_GATE,
+        finish: &MC_FIT_FINISH_GATE,
+    },
+    FitStage {
+        stage: FIT_STAGE_SOLVE,
+        sums: &MC_FIT_SUMS_SOLVE,
+        finish: &MC_FIT_FINISH_SOLVE,
+    },
+    FitStage {
+        stage: FIT_STAGE_POLISH,
+        sums: &MC_FIT_SUMS_POLISH,
+        finish: &MC_FIT_FINISH_POLISH,
+    },
+    FitStage {
+        stage: FIT_STAGE_SCORE,
+        sums: &MC_FIT_SUMS_SCORE,
+        finish: &MC_FIT_FINISH_SCORE,
+    },
+];
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_BANDS.workgroup[0] == FIT_THREADS,
+    "mc_fit_bands runs the fit's workgroup"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_BANDS.binds_densely(BANDS_SLOTS),
+    "mc_fit_bands binds the field, the SADs, the bands and the line counts"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_CHAIN.workgroup[0] == 1024,
+    "mc_fit_chain runs a 1024-thread workgroup"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_CHAIN.binds_densely(CHAIN_SLOTS),
+    "mc_fit_chain binds the field, the SADs, the bands, the weights and the models"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = {
+    let mut index = 0;
+    while index < FIT_STAGES.len() {
+        let stage = &FIT_STAGES[index];
+        assert!(
+            stage.stage == index as u32,
+            "every stage sits at its stage number"
+        );
+        assert!(
+            stage.sums.workgroup[0] == FIT_THREADS,
+            "every sums entry runs one thread per block on the fit's workgroup"
+        );
+        assert!(
+            stage.sums.binding_slots() == SUMS_SLOTS,
+            "every sums entry binds seven slots"
+        );
+        assert!(
+            stage.finish.workgroup[0] == FIT_THREADS,
+            "every finish entry runs the fit's workgroup"
+        );
+        assert!(
+            stage.finish.binding_slots() <= FINISH_SLOTS,
+            "every finish entry binds at most three slots"
+        );
+        index += 1;
+    }
+};
+
+/// The device buffers one fit works in, sized for one block grid.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct FitScratch {
+    /// Blocks along x.
+    blocks_x: u32,
+    /// Blocks along y.
+    blocks_y: u32,
+    /// The four bar bounds the bands kernel writes.
+    pub bands: GpuBuffer,
+    /// Each block row's moving-block count, then each block column's.
+    pub lines: GpuBuffer,
+    /// Each block's base weight.
+    pub weights: GpuBuffer,
+    /// The fit's running state.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub state: GpuBuffer,
+    /// Each sums workgroup's lane totals.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub partials: GpuBuffer,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl FitScratch {
-    /// Scratch for a block grid of `blocks` blocks.
-    pub fn new(client: &Client, blocks: u32) -> Self {
-        let partial_count = blocks.div_ceil(FIT_THREADS);
-        let partial_words = (partial_count * FIT_LANES) as usize;
-        let bands = client.empty(FIT_BAND_WORDS as usize * size_of::<u32>());
-        let weights = client.empty(blocks as usize * size_of::<f32>());
-        let state = client.empty(FIT_STATE_WORDS as usize * size_of::<f32>());
-        let partials = client.empty(partial_words * size_of::<f32>());
-        let sad_placeholder = zeroed_words(client, 1);
+    /// Scratch for a grid of `blocks_x` by `blocks_y` blocks.
+    pub(crate) fn new(client: &GpuClient, blocks_x: u32, blocks_y: u32) -> Result<Self, GpuError> {
+        let blocks = u64::from(blocks_x * blocks_y);
+        let line_words = u64::from(blocks_x + blocks_y);
+        #[cfg(any(test, feature = "bench-api"))]
+        let threads = u64::from(FIT_THREADS);
+        let band_bytes = u64::from(FIT_BAND_WORDS) * WORD_BYTES;
+        #[cfg(any(test, feature = "bench-api"))]
+        let partial_words = blocks.div_ceil(threads) * u64::from(FIT_LANES);
+        #[cfg(any(test, feature = "bench-api"))]
+        let state_bytes = u64::from(FIT_STATE_WORDS) * WORD_BYTES;
 
-        Self {
-            bands,
-            weights,
-            state,
-            partials,
-            sad_placeholder,
-            blocks,
+        Ok(Self {
+            blocks_x,
+            blocks_y,
+            bands: client.alloc(band_bytes)?,
+            lines: client.alloc(line_words * WORD_BYTES)?,
+            weights: client.alloc(blocks * WORD_BYTES)?,
+            #[cfg(any(test, feature = "bench-api"))]
+            state: client.alloc(state_bytes)?,
+            #[cfg(any(test, feature = "bench-api"))]
+            partials: client.alloc(partial_words * WORD_BYTES)?,
+        })
+    }
+
+    /// The sums workgroups one stage launches, one per [FIT_THREADS] blocks.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub(crate) fn partial_count(&self) -> u32 {
+        let blocks = self.blocks_x * self.blocks_y;
+        blocks.div_ceil(FIT_THREADS)
+    }
+
+    /// Fails with a block mismatch of `kernel` unless the scratch is for `ctx`'s grid.
+    fn check(&self, kernel: &KernelEntry, ctx: &MotionCtx) -> Result<(), GpuError> {
+        let fits = self.blocks_x == ctx.blocks_x && self.blocks_y == ctx.blocks_y;
+        if fits {
+            return Ok(());
         }
-    }
 
-    /// The sums workgroups one pass launches, one per [FIT_THREADS] blocks.
-    pub fn partial_count(&self) -> u32 {
-        self.blocks.div_ceil(FIT_THREADS)
-    }
-
-    pub fn blocks(&self) -> u32 {
-        self.blocks
-    }
-
-    pub fn bands(&self) -> &Handle {
-        &self.bands
-    }
-
-    pub fn weights(&self) -> &Handle {
-        &self.weights
-    }
-
-    pub fn state(&self) -> &Handle {
-        &self.state
-    }
-
-    pub fn partials(&self) -> &Handle {
-        &self.partials
+        Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "fit scratch blocks",
+            expected: (ctx.blocks_x * ctx.blocks_y) as usize,
+            got: (self.blocks_x * self.blocks_y) as usize,
+        })
     }
 }
 
-/// Fits a similarity camera model to one pair field and writes it to `ring` slot `slot`.
+/// A motion field to fit a camera model to, with its block statistics.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone, Copy)]
+pub(crate) struct FitField<'a> {
+    /// The pair slot whose first direction, older to newer, the fit reads.
+    pub field: &'a GpuBuffer,
+    /// The winning SAD of each block, then its window mean SAD and then its mean sample, each one
+    /// [MotionCtx::conf_stride] after the last.
+    pub sad: &'a GpuBuffer,
+}
+
+/// Queues a similarity camera model fit of one motion field into ring slot `slot` of `models`.
 ///
-/// The model maps the older frame onto the newer one whichever direction `field` names. Static
-/// letterbox and pillarbox bars are found first and left out. The fit starts from the model in
-/// ring slot `prior` when it is valid and would be accepted on this field, and from an unweighted
-/// fit otherwise. Each of [FIT_SCALES] then reweights it, and a last pass refits the blocks within
-/// [FIT_INLIER_CAP] of it. The model must cut the outlier-capped residual of no motion by a clear
-/// margin and stay within the roll, zoom and corner bounds, or identity is written with `valid`
-/// at 0.
-///
-/// Every step runs on the device in a fixed order, so the same field always gives the same bits.
+/// It runs the bands and then the fused fit chain covering weigh, optional prior gate, four
+/// reweighted solve passes, polish and score. A scratch for another grid, or a slot past the
+/// ring, is refused.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the dispatch threads through every buffer and shape the kernels bind"
+    reason = "the fit threads through every buffer and shape the kernels bind"
 )]
 pub(crate) fn run_model_fit(
-    client: &Client,
+    client: &GpuClient,
     ctx: &MotionCtx,
     width: u32,
     height: u32,
     field: FitField<'_>,
     scratch: &FitScratch,
     prior: Option<u32>,
-    ring: &ModelRing,
+    models: &GpuBuffer,
     slot: u32,
-) {
-    debug_assert_eq!(
-        scratch.blocks,
-        ctx.blocks_x * ctx.blocks_y,
-        "the scratch must match the block grid"
-    );
-    debug_assert!(slot < ring.depth(), "the fit slot must lie in the ring");
+) -> Result<(), GpuError> {
+    scratch.check(&MC_FIT_BANDS, ctx)?;
+
+    let prior_slot = prior.unwrap_or(0);
+    let highest_slot = slot.max(prior_slot);
+    check_model_slot(models, highest_slot)?;
 
     let launch = FitLaunch {
         client,
         ctx,
         width,
         height,
-        field: &field,
+        field,
         scratch,
-        ring,
-        prior,
+        models,
+        prior_slot,
         slot,
     };
 
-    launch.bands();
+    launch.bands()?;
 
-    launch.sums(FIT_STAGE_WEIGH, FIT_INLIER_CAP);
-    launch.finish(FIT_STAGE_WEIGH);
+    launch.chain(prior.is_some())
+}
+
+/// Queues the multi-dispatch camera model fit chain for parity testing against [run_model_fit].
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fit threads through every buffer and shape the kernels bind"
+)]
+pub(crate) fn run_model_fit_multi(
+    client: &GpuClient,
+    ctx: &MotionCtx,
+    width: u32,
+    height: u32,
+    field: FitField<'_>,
+    scratch: &FitScratch,
+    prior: Option<u32>,
+    models: &GpuBuffer,
+    slot: u32,
+) -> Result<(), GpuError> {
+    scratch.check(&MC_FIT_BANDS, ctx)?;
+
+    let prior_slot = prior.unwrap_or(0);
+    let highest_slot = slot.max(prior_slot);
+    check_model_slot(models, highest_slot)?;
+
+    let launch = FitLaunch {
+        client,
+        ctx,
+        width,
+        height,
+        field,
+        scratch,
+        models,
+        prior_slot,
+        slot,
+    };
+
+    launch.bands()?;
+
+    launch.stage(FIT_STAGE_WEIGH, FIT_INLIER_CAP)?;
 
     if prior.is_some() {
-        launch.sums(FIT_STAGE_GATE, FIT_INLIER_CAP);
-        launch.finish(FIT_STAGE_GATE);
+        launch.stage(FIT_STAGE_GATE, FIT_INLIER_CAP)?;
     }
 
     for scale in FIT_SCALES {
-        launch.sums(FIT_STAGE_SOLVE, scale);
-        launch.finish(FIT_STAGE_SOLVE);
+        launch.stage(FIT_STAGE_SOLVE, scale)?;
     }
 
-    launch.sums(FIT_STAGE_POLISH, FIT_INLIER_CAP);
-    launch.finish(FIT_STAGE_POLISH);
+    launch.stage(FIT_STAGE_POLISH, FIT_INLIER_CAP)?;
 
-    launch.sums(FIT_STAGE_SCORE, FIT_INLIER_CAP);
-    launch.finish(FIT_STAGE_SCORE);
+    launch.stage(FIT_STAGE_SCORE, FIT_INLIER_CAP)
+}
+
+/// Fails with a ring mismatch unless `models` holds ring slot `slot`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn check_model_slot(models: &GpuBuffer, slot: u32) -> Result<(), GpuError> {
+    let slot_bytes = u64::from(MODEL_WORDS) * WORD_BYTES;
+    let slots = models.bytes() / slot_bytes;
+    if u64::from(slot) < slots {
+        return Ok(());
+    }
+
+    Err(GpuError::LaunchMismatch {
+        name: MC_FIT_FINISH_SCORE.name,
+        what: "model ring slots",
+        expected: slot as usize + 1,
+        got: slots as usize,
+    })
 }
 
 /// The buffers, shapes and slots every dispatch of one fit binds.
-struct FitLaunch<'a> {
-    client: &'a Client,
-    ctx: &'a MotionCtx,
-    width: u32,
-    height: u32,
-    field: &'a FitField<'a>,
-    scratch: &'a FitScratch,
-    ring: &'a ModelRing,
-    prior: Option<u32>,
-    slot: u32,
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct FitLaunch<'a> {
+    /// The client the fit queues on.
+    pub client: &'a GpuClient,
+    /// The block grid of the field.
+    pub ctx: &'a MotionCtx,
+    /// The frame width in pixels.
+    pub width: u32,
+    /// The frame height in pixels.
+    pub height: u32,
+    /// The field and its block statistics.
+    pub field: FitField<'a>,
+    /// The buffers the stages pass between them.
+    pub scratch: &'a FitScratch,
+    /// The model ring.
+    pub models: &'a GpuBuffer,
+    /// The ring slot the gate reads its prior from.
+    pub prior_slot: u32,
+    /// The ring slot the score writes.
+    pub slot: u32,
 }
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 impl FitLaunch<'_> {
-    fn prior_slot(&self) -> u32 {
-        self.prior.unwrap_or(0)
+    /// The value of every spec constant the fit entries read, by id.
+    fn spec(&self) -> [u32; 8] {
+        let means_offset = self.ctx.conf_stride();
+
+        [
+            self.width,
+            self.height,
+            self.ctx.blksize,
+            self.ctx.step,
+            self.ctx.blocks_x,
+            self.ctx.blocks_y,
+            means_offset,
+            FULL_AGREEMENT.to_bits(),
+        ]
     }
 
-    fn direction(&self) -> Handle {
-        let direction_offset = self.field.direction as u64 * self.ctx.pair_direction_bytes();
+    /// The older-to-newer field over the words the kernels read.
+    fn field_range(&self) -> BufferRange<'_> {
+        let direction_len = self.ctx.pair_direction_len();
+        let bytes = u64::from(direction_len) * WORD_BYTES;
 
-        self.field.pairs.clone().offset_start(direction_offset)
+        self.field.field.range(0, bytes)
     }
 
-    fn has_contrast(&self) -> bool {
-        self.field.sad.is_some() && self.field.has_contrast
+    /// The SAD buffer over the words the kernels read.
+    fn sad_range(&self) -> BufferRange<'_> {
+        let blocks = self.ctx.blocks_x * self.ctx.blocks_y;
+        let means_offset = self.ctx.conf_stride();
+        let sad_words = 2 * u64::from(means_offset) + u64::from(blocks);
+
+        self.field.sad.range(0, sad_words * WORD_BYTES)
     }
 
-    /// The SAD buffer bound over the words the kernels read, or a placeholder without one.
-    fn sad_arg(&self) -> BufferArg {
-        let blocks = self.scratch.blocks as usize;
-        let means_offset = self.ctx.conf_stride() as usize;
-        let sad_len = if self.has_contrast() {
-            2 * means_offset + blocks
-        } else {
-            blocks
+    /// Queues the bar search, which writes the four band words.
+    pub(crate) fn bands(&self) -> Result<(), GpuError> {
+        let values = self.spec();
+        let spec = spec_values(&MC_FIT_BANDS, &values);
+        let bindings = [
+            self.field_range(),
+            self.sad_range(),
+            self.scratch.bands.whole(),
+            self.scratch.lines.whole(),
+        ];
+        let launch = Launch {
+            kernel: &MC_FIT_BANDS,
+            spec: &spec,
+            push: &[],
+            bindings: &bindings,
+            groups: [1, 1, 1],
         };
-
-        match self.field.sad {
-            Some(sad) => bind(sad, sad_len),
-            None => bind(&self.scratch.sad_placeholder, 1),
-        }
+        self.client.dispatch(&launch)
     }
 
-    fn bands(&self) {
-        let direction_len = self.ctx.pair_direction_len() as usize;
-        let direction = self.direction();
-        let has_contrast = self.has_contrast();
-        let means_offset = self.ctx.conf_stride();
-        let cube_count = CubeCount::new_1d(1);
-        let cube_dim = CubeDim::new_1d(FIT_THREADS);
-
-        let field_arg = bind(&direction, direction_len);
-        let sad_arg = self.sad_arg();
-        let bands_arg = bind(&self.scratch.bands, FIT_BAND_WORDS as usize);
-
-        // SAFETY: each binding covers the words its buffer holds, and the kernel reads only blocks
-        // inside the grid.
-        unsafe {
-            mc_fit_bands::launch_unchecked(
-                self.client,
-                cube_count,
-                cube_dim,
-                field_arg,
-                sad_arg,
-                bands_arg,
-                has_contrast,
-                means_offset,
-                self.width,
-                self.height,
-                self.ctx.blksize,
-                self.ctx.step,
-                self.ctx.blocks_x,
-                self.ctx.blocks_y,
-            );
-        }
+    /// Queues the fused single-workgroup fit chain after [bands].
+    pub(crate) fn chain(&self, has_prior: bool) -> Result<(), GpuError> {
+        let values = self.spec();
+        let spec = spec_values(&MC_FIT_CHAIN, &values);
+        let push = [u32::from(has_prior), self.prior_slot, self.slot];
+        let bindings = [
+            self.field_range(),
+            self.sad_range(),
+            self.scratch.bands.whole(),
+            self.scratch.weights.whole(),
+            self.models.whole(),
+        ];
+        let launch = Launch {
+            kernel: &MC_FIT_CHAIN,
+            spec: &spec,
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: [1, 1, 1],
+        };
+        self.client.dispatch(&launch)
     }
 
-    fn sums(&self, stage: u32, scale: f32) {
-        let blocks = self.scratch.blocks as usize;
+    /// Queues the sums then the finish of `stage` at residual scale `scale`.
+    #[cfg(test)]
+    pub(crate) fn stage(&self, stage: u32, scale: f32) -> Result<(), GpuError> {
+        self.sums(stage, scale)?;
+
+        self.finish(stage)
+    }
+
+    /// Queues the per-workgroup sums of `stage` at residual scale `scale`.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub(crate) fn sums(&self, stage: u32, scale: f32) -> Result<(), GpuError> {
+        let kernel = FIT_STAGES[stage as usize].sums;
+        let values = self.spec();
+        let spec = spec_values(kernel, &values);
+        // The weigh entry reads neither push word, so its build strips the block.
+        let push = [scale.to_bits(), self.prior_slot];
+        let push_bytes: &[u8] = bytemuck::cast_slice(&push);
+        let used_push = &push_bytes[..kernel.push_bytes as usize];
+        let bindings = [
+            self.field_range(),
+            self.sad_range(),
+            self.scratch.bands.whole(),
+            self.scratch.weights.whole(),
+            self.scratch.state.whole(),
+            self.models.whole(),
+            self.scratch.partials.whole(),
+        ];
         let partial_count = self.scratch.partial_count();
-        let partial_words = (partial_count * FIT_LANES) as usize;
-        let direction_len = self.ctx.pair_direction_len() as usize;
-        let direction = self.direction();
-        let older_to_newer = self.field.direction == 0;
-        let has_sad = self.field.sad.is_some();
-        let has_contrast = self.has_contrast();
-        let means_offset = self.ctx.conf_stride();
-        let cube_count = CubeCount::new_1d(partial_count);
-        let cube_dim = CubeDim::new_1d(FIT_THREADS);
-
-        let field_arg = bind(&direction, direction_len);
-        let sad_arg = self.sad_arg();
-        let bands_arg = bind(&self.scratch.bands, FIT_BAND_WORDS as usize);
-        let weights_arg = bind(&self.scratch.weights, blocks);
-        let state_arg = bind(&self.scratch.state, FIT_STATE_WORDS as usize);
-        let models_arg = bind(self.ring.handle(), self.ring.words());
-        let partials_arg = bind(&self.scratch.partials, partial_words);
-
-        // SAFETY: each binding covers the words its buffer holds, and the kernel guards every block
-        // index against the grid.
-        unsafe {
-            mc_fit_sums::launch_unchecked(
-                self.client,
-                cube_count,
-                cube_dim,
-                field_arg,
-                sad_arg,
-                bands_arg,
-                weights_arg,
-                state_arg,
-                models_arg,
-                partials_arg,
-                scale,
-                self.prior_slot(),
-                stage,
-                has_sad,
-                has_contrast,
-                means_offset,
-                older_to_newer,
-                self.width,
-                self.height,
-                self.ctx.blksize,
-                self.ctx.step,
-                self.ctx.blocks_x,
-                self.ctx.blocks_y,
-            );
-        }
+        let launch = Launch {
+            kernel,
+            spec: &spec,
+            push: used_push,
+            bindings: &bindings,
+            groups: [partial_count, 1, 1],
+        };
+        self.client.dispatch(&launch)
     }
 
-    fn finish(&self, stage: u32) {
+    /// Queues the one-workgroup reduction and update of `stage`.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub(crate) fn finish(&self, stage: u32) -> Result<(), GpuError> {
+        let kernel = FIT_STAGES[stage as usize].finish;
+        let values = self.spec();
+        let spec = spec_values(kernel, &values);
         let partial_count = self.scratch.partial_count();
-        let partial_words = (partial_count * FIT_LANES) as usize;
-        let cube_count = CubeCount::new_1d(1);
-        let cube_dim = CubeDim::new_1d(FIT_THREADS);
-
-        let partials_arg = bind(&self.scratch.partials, partial_words);
-        let state_arg = bind(&self.scratch.state, FIT_STATE_WORDS as usize);
-        let models_arg = bind(self.ring.handle(), self.ring.words());
-
-        // SAFETY: each binding covers the words its buffer holds, and the prior and fit slots lie in
-        // the ring.
-        unsafe {
-            mc_fit_finish::launch_unchecked(
-                self.client,
-                cube_count,
-                cube_dim,
-                partials_arg,
-                state_arg,
-                models_arg,
-                partial_count,
-                self.prior_slot(),
-                self.slot,
-                stage,
-                self.width,
-                self.height,
-            );
-        }
+        let push = [partial_count, self.prior_slot, self.slot];
+        let all_bindings = [
+            self.scratch.partials.whole(),
+            self.scratch.state.whole(),
+            self.models.whole(),
+        ];
+        let slots = kernel.binding_slots() as usize;
+        let launch = Launch {
+            kernel,
+            spec: &spec,
+            push: bytemuck::cast_slice(&push),
+            bindings: &all_bindings[..slots],
+            groups: [1, 1, 1],
+        };
+        self.client.dispatch(&launch)
     }
 }

@@ -1,312 +1,275 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
+use super::GrainGeometry;
 use super::consts::{
     CELL,
-    CHROMA_LAGS,
-    CHROMA_PLANES,
-    CHROMA_RECORD_LEN,
-    CHUNK_FRAMES,
-    FRAME_RECORD_LEN,
     HISTORY_ENTRY_LEN,
     HISTORY_FRAMES,
     LAG_RECORD_LEN,
-    PATTERNS,
     PERSIST_BLOCK_CELLS,
     PERSIST_THREADS,
-    PERSISTENCE_LAGS,
     PROJECTIONS,
     REDUCE_THREADS,
 };
-use super::export::{CompletedFrame, GrainGeometry};
-use crate::nl4d::kernels::{grain_persist, grain_persist_reduce, grain_project};
+use super::kernels::check_index;
+use crate::gpu::shader_index::{GRAIN_PERSIST, GRAIN_PERSIST_REDUCE, GRAIN_PROJECT};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::noise::check_bytes;
 
 /// The pattern words the project kernel reads, two per projection.
-const PATTERN_WORDS_LEN: usize = 2 * PROJECTIONS;
+const PATTERN_WORDS: u64 = 2 * PROJECTIONS as u64;
 
-/// The projection patterns split into words, the low 32 bits of each pattern first.
-pub(crate) fn pattern_words() -> Vec<u32> {
-    let mut words = Vec::with_capacity(PATTERN_WORDS_LEN);
-    for pattern in PATTERNS {
-        let low_word = pattern as u32;
-        let high_word = (pattern >> 32) as u32;
-        words.push(low_word);
-        words.push(high_word);
-    }
+const _: () = assert!(
+    GRAIN_PROJECT.workgroup[0] == CELL && GRAIN_PROJECT.workgroup[1] == CELL,
+    "grain_project runs one thread per pixel of a cell"
+);
+const _: () = assert!(
+    GRAIN_PERSIST.workgroup[0] == PERSIST_THREADS,
+    "grain_persist adds a block of cells on the kernel's threads"
+);
+const _: () = assert!(
+    GRAIN_PERSIST_REDUCE.workgroup[0] == REDUCE_THREADS,
+    "grain_persist_reduce reduces one lag on the kernel's threads"
+);
 
-    words
-}
-
-/// The whole 8x8 cells of a `width` by `height` plane.
-pub(super) fn cell_count(width: u32, height: u32) -> u64 {
-    u64::from(width / CELL) * u64::from(height / CELL)
-}
-
-/// Blocks of cells the persist kernel covers.
-pub(super) fn persist_blocks(width: u32, height: u32) -> u64 {
-    let cells = cell_count(width, height);
-    cells.div_ceil(u64::from(PERSIST_BLOCK_CELLS))
-}
-
-/// Values in the persistence history of one channel, an entry per cell for each history frame.
-pub(crate) fn persistence_history_len(width: u32, height: u32) -> u64 {
-    let cells = cell_count(width, height);
-    cells * u64::from(HISTORY_FRAMES) * HISTORY_ENTRY_LEN as u64
-}
-
-/// Values in the persistence partials of one channel, one lag record part per block and lag.
-pub(crate) fn persistence_partials_len(width: u32, height: u32, lags: usize) -> u64 {
-    let blocks = persist_blocks(width, height);
-    blocks * (lags * LAG_RECORD_LEN) as u64
-}
-
-/// The planes a persistence measurement reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MeasuredPlanes {
-    /// The luma plane, every lag from 1 to [PERSISTENCE_LAGS].
-    Luma,
-    /// Both chroma planes, lag 1 only.
-    Chroma,
-}
-
-impl MeasuredPlanes {
-    /// Values in one frame's record.
-    pub(crate) fn frame_record_len(self) -> usize {
-        match self {
-            MeasuredPlanes::Luma => FRAME_RECORD_LEN,
-            MeasuredPlanes::Chroma => CHROMA_RECORD_LEN,
-        }
-    }
-
-    fn channel_plans(self) -> Vec<ChannelPlan> {
-        match self {
-            MeasuredPlanes::Luma => {
-                let luma = ChannelPlan {
-                    channel: 0,
-                    lags: PERSISTENCE_LAGS,
-                    luma_band: true,
-                    record_offset: 0,
-                };
-                vec![luma]
-            },
-            MeasuredPlanes::Chroma => {
-                let plans = (0..CHROMA_PLANES).map(|plane| ChannelPlan {
-                    channel: plane as u32,
-                    lags: CHROMA_LAGS,
-                    luma_band: false,
-                    record_offset: plane * CHROMA_LAGS * LAG_RECORD_LEN,
-                });
-                plans.collect()
-            },
-        }
-    }
-
-    /// The history and partials values the measurement holds over every channel it reads.
-    pub(crate) fn buffer_lens(self, width: u32, height: u32) -> (u64, u64) {
-        let plans = self.channel_plans();
-        let history_len = persistence_history_len(width, height);
-
-        let mut history = 0;
-        let mut partials = 0;
-        for plan in plans {
-            history += history_len;
-            partials += persistence_partials_len(width, height, plan.lags);
-        }
-
-        (history, partials)
-    }
-}
-
-/// How one channel is measured.
-#[derive(Clone, Copy)]
-struct ChannelPlan {
+/// How one channel's persistence is measured.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PersistPlan {
     /// The channel read from each pixel.
-    channel: u32,
+    pub channel: u32,
     /// How many lags the channel measures, from lag 1.
-    lags: usize,
+    pub lags: u32,
     /// Whether a cell must sit inside the luma band to count.
-    luma_band: bool,
+    pub luma_band: bool,
     /// Where the channel's sums start in a frame record.
-    record_offset: usize,
+    pub record_offset: u32,
 }
 
 /// One channel's persistence buffers.
-struct ChannelMeasure {
-    plan: ChannelPlan,
+pub(crate) struct PersistChannel<'a> {
+    /// How the channel is measured.
+    pub plan: PersistPlan,
     /// Each cell's projections and flat flag for the last [HISTORY_FRAMES] completed frames.
-    history: Handle,
+    pub history: &'a GpuBuffer,
     /// Each lag's persistence sums per block of cells, before they add into a frame record.
-    partials: Handle,
+    pub partials: &'a GpuBuffer,
 }
 
-impl ChannelMeasure {
-    fn new(client: &Client, geometry: &GrainGeometry, plan: ChannelPlan) -> Self {
-        let history_len = geometry.history_len();
-        let partials_len = geometry.persist_partials_len(plan.lags);
-        let history_bytes = history_len.max(1) * size_of::<f32>();
-        let history = client.empty(history_bytes);
-        let partials_bytes = partials_len.max(1) * size_of::<f32>();
-        let partials = client.empty(partials_bytes);
-
-        Self {
-            plan,
-            history,
-            partials,
-        }
-    }
+/// One completed frame's source and denoised output.
+pub(crate) struct ProjectFrame<'a> {
+    /// The noisy ring, `geometry.channels` interleaved samples per pixel.
+    pub input: &'a GpuBuffer,
+    /// The frame's denoised output.
+    pub output: &'a GpuBuffer,
+    /// The frame's ring slot.
+    pub frame_slot: u32,
 }
 
-/// Where one frame's projections and sums land.
-struct FrameTarget<'a> {
-    frame_record: &'a Handle,
+/// Where one frame's persistence sums go.
+pub(crate) struct PersistTarget<'a> {
+    /// The chunk's frame records.
+    pub frame_record: BufferRange<'a>,
     /// The record's first value for this frame.
-    record_offset: u32,
-    history_slot: u32,
+    pub record_offset: u32,
+    /// The history slot the frame's projections go to.
+    pub history_slot: u32,
     /// Completed frames measured in this stream before this one.
-    frames_in_stream: u32,
+    pub frames_in_stream: u32,
 }
 
-/// The grain persistence measurement.
-pub(super) struct PersistenceMeasure {
-    /// The projection patterns as words, two per projection.
-    patterns: Handle,
-    channels: Vec<ChannelMeasure>,
-    /// Values in one frame's record.
-    frame_record_len: usize,
-    /// Completed frames measured since the stream started.
-    frames_in_stream: u32,
+/// The blocks of cells the persist kernel covers on a `width` by `height` plane.
+pub fn persist_blocks(width: u32, height: u32) -> u32 {
+    let cells = (width / CELL) * (height / CELL);
+
+    cells.div_ceil(PERSIST_BLOCK_CELLS)
 }
 
-impl PersistenceMeasure {
-    pub(super) fn new(client: &Client, geometry: &GrainGeometry, planes: MeasuredPlanes) -> Self {
-        let words = pattern_words();
-        let patterns_bytes = u32::as_bytes(&words);
-        let patterns = client.create_from_slice(patterns_bytes);
-        let plans = planes.channel_plans();
-        let channels = plans
-            .into_iter()
-            .map(|plan| ChannelMeasure::new(client, geometry, plan))
-            .collect();
+/// Queues the projections and flat flags of `frame` into history slot `history_slot`.
+pub(crate) fn run_grain_project(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &ProjectFrame,
+    plan: &PersistPlan,
+    patterns: &GpuBuffer,
+    history: &GpuBuffer,
+    history_slot: u32,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_PROJECT;
+    check_index(kernel, "ring frames", frame.frame_slot, geometry.ring_frames)?;
+    check_index(kernel, "channels", plan.channel, geometry.channels)?;
+    check_index(kernel, "history frames", history_slot, HISTORY_FRAMES)?;
 
-        Self {
-            patterns,
-            channels,
-            frame_record_len: planes.frame_record_len(),
-            frames_in_stream: 0,
-        }
+    let width = geometry.width;
+    let height = geometry.height;
+    let cells_x = width / CELL;
+    let cells_y = height / CELL;
+    let frame_bytes = u64::from(width * height * geometry.channels) * WORD_BYTES;
+    let ring_bytes = frame_bytes * u64::from(geometry.ring_frames);
+    let patterns_bytes = PATTERN_WORDS * WORD_BYTES;
+    let history_bytes = history_len(width, height) * WORD_BYTES;
+
+    let checks = [
+        ("ring bytes", ring_bytes, frame.input),
+        ("output bytes", frame_bytes, frame.output),
+        ("pattern bytes", patterns_bytes, patterns),
+        ("history bytes", history_bytes, history),
+    ];
+    for (what, bytes, buffer) in checks {
+        check_bytes(kernel.name, what, bytes, buffer.whole())?;
     }
 
-    pub(super) fn frame_record_len(&self) -> usize {
-        self.frame_record_len
+    if (cells_x == 0) | (cells_y == 0) {
+        return Ok(());
     }
 
-    fn chunk_record_len(&self) -> usize {
-        CHUNK_FRAMES as usize * self.frame_record_len
+    let spec = [
+        width,
+        height,
+        geometry.channels,
+        plan.channel,
+        u32::from(plan.luma_band),
+    ];
+    let push = [frame.frame_slot, history_slot];
+    let bindings = [
+        frame.input.range(0, ring_bytes),
+        frame.output.range(0, frame_bytes),
+        patterns.range(0, patterns_bytes),
+        history.range(0, history_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Values in one channel's history, an entry per cell for each history frame.
+fn history_len(width: u32, height: u32) -> u64 {
+    let cells = u64::from(width / CELL) * u64::from(height / CELL);
+
+    cells * u64::from(HISTORY_FRAMES) * HISTORY_ENTRY_LEN as u64
+}
+
+/// The bytes of the block partials of `lags` lags over `blocks` blocks.
+fn partials_bytes(blocks: u32, lags: u32) -> u64 {
+    let words = u64::from(blocks * lags) * LAG_RECORD_LEN as u64;
+
+    words * WORD_BYTES
+}
+
+/// Queues the block partials of history slot `now_slot` against each of the `lags` slots before
+/// it.
+pub fn run_grain_persist(
+    client: &GpuClient,
+    history: BufferRange<'_>,
+    partials: BufferRange<'_>,
+    now_slot: u32,
+    cells: u32,
+    lags: u32,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_PERSIST;
+    check_index(kernel, "history frames", now_slot, HISTORY_FRAMES)?;
+    check_index(kernel, "history frames", lags, HISTORY_FRAMES)?;
+
+    let blocks = cells.div_ceil(PERSIST_BLOCK_CELLS);
+    let entries = u64::from(cells) * u64::from(HISTORY_FRAMES);
+    let history_bytes = entries * HISTORY_ENTRY_LEN as u64 * WORD_BYTES;
+    let block_bytes = partials_bytes(blocks, lags);
+    check_bytes(kernel.name, "history bytes", history_bytes, history)?;
+    check_bytes(kernel.name, "partial bytes", block_bytes, partials)?;
+
+    if (blocks == 0) | (lags == 0) {
+        return Ok(());
     }
 
-    /// Projects the completed frame into each channel's history and adds its pairs into the
-    /// frame's record.
-    ///
-    /// `chunk_frames` is how many frames the chunk held before this one.
-    pub(super) fn measure(
-        &mut self,
-        client: &Client,
-        geometry: &GrainGeometry,
-        frame: &CompletedFrame,
-        frame_record: &Handle,
-        chunk_frames: u32,
-    ) {
-        let record_offset = chunk_frames * self.frame_record_len as u32;
-        let target = FrameTarget {
-            frame_record,
-            record_offset,
-            history_slot: self.frames_in_stream % HISTORY_FRAMES,
-            frames_in_stream: self.frames_in_stream,
-        };
+    let push = [now_slot, cells, blocks];
+    let bindings = [history, partials];
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [blocks, lags, 1],
+    };
 
-        for channel in &self.channels {
-            self.launch(client, geometry, frame, channel, &target);
-        }
+    client.dispatch(&launch)
+}
 
-        self.frames_in_stream += 1;
+/// Queues the add of each of `lags` lags' block partials into `record` at `record_offset`.
+pub fn run_grain_persist_reduce(
+    client: &GpuClient,
+    partials: BufferRange<'_>,
+    record: BufferRange<'_>,
+    record_offset: u32,
+    blocks: u32,
+    lags: u32,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_PERSIST_REDUCE;
+    let block_bytes = partials_bytes(blocks, lags);
+    let record_end = u64::from(record_offset) + u64::from(lags) * LAG_RECORD_LEN as u64;
+    let record_bytes = record_end * WORD_BYTES;
+    check_bytes(kernel.name, "partial bytes", block_bytes, partials)?;
+    check_bytes(kernel.name, "record bytes", record_bytes, record)?;
+
+    if lags == 0 {
+        return Ok(());
     }
 
-    /// Launches the channel's projection, then each of its lags whose earlier frame is in this
-    /// stream.
-    fn launch(
-        &self,
-        client: &Client,
-        geometry: &GrainGeometry,
-        frame: &CompletedFrame,
-        channel: &ChannelMeasure,
-        target: &FrameTarget,
-    ) {
-        let plan = channel.plan;
-        let history_len = geometry.history_len();
-        let earlier_frames = target.frames_in_stream.min(plan.lags as u32);
-        let output = &frame.outputs[frame.output_slot];
+    let push = [record_offset, blocks];
+    let bindings = [partials, record];
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [lags, 1, 1],
+    };
 
-        unsafe {
-            grain_project::launch_unchecked(
-                client,
-                CubeCount::new_2d(geometry.cells_x(), geometry.cells_y()),
-                CubeDim::new_2d(CELL, CELL),
-                geometry.channels as usize,
-                BufferArg::from_raw_parts(frame.input.clone(), geometry.ring_len()),
-                BufferArg::from_raw_parts(output.clone(), geometry.frame_len()),
-                BufferArg::from_raw_parts(self.patterns.clone(), PATTERN_WORDS_LEN),
-                BufferArg::from_raw_parts(channel.history.clone(), history_len),
-                frame.frame_slot,
-                target.history_slot,
-                geometry.width,
-                geometry.height,
-                geometry.channels,
-                plan.channel,
-                plan.luma_band,
-            );
-        }
+    client.dispatch(&launch)
+}
 
-        if earlier_frames == 0 {
-            return;
-        }
+/// Queues the channel's projection of `frame`, then each of its lags whose earlier frame is in
+/// this stream.
+pub(crate) fn run_grain_persistence(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &ProjectFrame,
+    channel: &PersistChannel,
+    patterns: &GpuBuffer,
+    target: &PersistTarget,
+) -> Result<(), GpuError> {
+    let plan = &channel.plan;
+    let history_slot = target.history_slot;
+    run_grain_project(
+        client,
+        geometry,
+        frame,
+        plan,
+        patterns,
+        channel.history,
+        history_slot,
+    )?;
 
-        let blocks = persist_blocks(geometry.width, geometry.height) as u32;
-        let partials_len = geometry.persist_partials_len(plan.lags);
-        let record_offset = target.record_offset + plan.record_offset as u32;
-        let chunk_record_len = self.chunk_record_len();
-
-        unsafe {
-            grain_persist::launch_unchecked(
-                client,
-                CubeCount::new_2d(blocks, earlier_frames),
-                CubeDim::new_1d(PERSIST_THREADS),
-                BufferArg::from_raw_parts(channel.history.clone(), history_len),
-                BufferArg::from_raw_parts(channel.partials.clone(), partials_len),
-                target.history_slot,
-                geometry.cells(),
-                blocks,
-            );
-
-            grain_persist_reduce::launch_unchecked(
-                client,
-                CubeCount::new_1d(earlier_frames),
-                CubeDim::new_1d(REDUCE_THREADS),
-                BufferArg::from_raw_parts(channel.partials.clone(), partials_len),
-                BufferArg::from_raw_parts(target.frame_record.clone(), chunk_record_len),
-                record_offset,
-                blocks,
-            );
-        }
+    let earlier_frames = target.frames_in_stream.min(plan.lags);
+    if earlier_frames == 0 {
+        return Ok(());
     }
 
-    pub(super) fn reset_stream(&mut self) {
-        self.frames_in_stream = 0;
-    }
+    let cells = (geometry.width / CELL) * (geometry.height / CELL);
+    let blocks = persist_blocks(geometry.width, geometry.height);
+    let record_offset = target.record_offset + plan.record_offset;
+    let history = channel.history.whole();
+    let partials = channel.partials.whole();
 
-    pub(super) fn open_chunk(&self, client: &Client) -> Handle {
-        let record_host = vec![0.0f32; self.chunk_record_len()];
-        let record_bytes = f32::as_bytes(&record_host);
-
-        client.create_from_slice(record_bytes)
-    }
+    run_grain_persist(client, history, partials, history_slot, cells, earlier_frames)?;
+    run_grain_persist_reduce(
+        client,
+        partials,
+        target.frame_record,
+        record_offset,
+        blocks,
+        earlier_frames,
+    )
 }

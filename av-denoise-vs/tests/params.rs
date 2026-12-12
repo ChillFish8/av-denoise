@@ -307,29 +307,6 @@ fn search_radius_is_rejected_for_nl4d() {
 }
 
 #[test]
-fn the_nl4d_mismatch_error_wins_over_the_stack_guard() {
-    // SAFETY: single-threaded test, no denoiser thread exists yet.
-    unsafe { std::env::remove_var("RUST_MIN_STACK") };
-
-    let raw = RawParams {
-        search_radius: Some(6),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
-        .unwrap_err()
-        .to_string();
-
-    assert!(
-        err.to_lowercase().contains("nl4d"),
-        "search_radius on nl4d should fail as a mismatched parameter before the stack guard runs, got {err}"
-    );
-    assert!(
-        !err.contains("RUST_MIN_STACK"),
-        "the mismatch rejection should run first, so RUST_MIN_STACK should never be mentioned, got {err}"
-    );
-}
-
-#[test]
 fn per_plane_overrides_reach_plane_options() {
     let raw = RawParams {
         luma_strength: Some(0.6),
@@ -417,22 +394,6 @@ fn nlmeans_explicit_zero_temporal_radius_stays_spacial() {
     let opts = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
 
     assert_eq!(opts.mode, DenoisingMode::Spacial);
-}
-
-#[test]
-fn a_large_search_radius_is_rejected_when_the_stack_is_not_raised() {
-    // SAFETY: single-threaded test, no denoiser thread exists yet.
-    unsafe { std::env::remove_var("RUST_MIN_STACK") };
-
-    let raw = RawParams {
-        search_radius: Some(6),
-        ..RawParams::default()
-    };
-    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
-        .unwrap_err()
-        .to_string();
-
-    assert!(err.contains("RUST_MIN_STACK"), "got {err}");
 }
 
 // --- sigma_scale ---

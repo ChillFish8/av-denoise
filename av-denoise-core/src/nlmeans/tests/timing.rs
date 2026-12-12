@@ -1,5 +1,3 @@
-use cubecl::profile::TimingMethod;
-
 use super::helpers::{make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
@@ -24,7 +22,7 @@ fn hq_params(radius: u32) -> NlmParams {
 /// Runs a stream through `params` and returns every output frame.
 fn stream_outputs(params: NlmParams, sample_every: u32) -> Vec<Vec<f32>> {
     let client = make_client();
-    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE);
+    let mut denoiser = NlmDenoiser::new(&client, params, SIZE, SIZE).expect("build denoiser");
     denoiser.sample_device_time(sample_every);
 
     let mut outputs = Vec::new();
@@ -41,8 +39,7 @@ fn stream_outputs(params: NlmParams, sample_every: u32) -> Vec<Vec<f32>> {
         .flush(|frame| outputs.push(frame.to_vec()))
         .expect("flush");
 
-    let properties = client.properties();
-    let has_device_timing = properties.timing_method == TimingMethod::Device;
+    let has_device_timing = client.has_timestamps();
     if sample_every > 0 && has_device_timing {
         let timing = denoiser.timing();
         assert!(timing.device_samples > 0, "no frame was sampled");

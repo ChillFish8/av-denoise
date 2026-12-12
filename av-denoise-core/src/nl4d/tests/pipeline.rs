@@ -1,5 +1,3 @@
-use cubecl::prelude::*;
-
 use super::helpers::{
     C_MIN,
     LAMBDA_HT,
@@ -15,25 +13,24 @@ use super::helpers::{
     textured_base,
 };
 use crate::bench_api::HostIo;
-use crate::collab::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
-use crate::collab::kernels::aggregate::{
+use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
+use crate::collab::constants::{
     ACCUM_SCALE,
-    collab_normalise,
-    collab_zero_accum,
+    CollabVariant,
     cross_frame_accum_scale,
+    dct_noise_profile,
     kaiser_window,
     weight_scale,
 };
-use crate::collab::kernels::fused::{CollabVariant, collab_fused};
-use crate::collab::kernels::transforms::dct_noise_profile;
-use crate::collab::{MAX_K, MAX_TEMPORAL_RADIUS, PATCH_SIZE, grid_frames, nan_cell_map};
+use crate::collab::fused::CollabFusedLaunch;
+use crate::collab::geometry::ref_count;
+use crate::collab::{CollabClientExt, MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
+use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
+use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};
 use crate::nlmeans::tests::helpers::noisy_field_over;
-use crate::nlmeans::{BLOCK_X, BLOCK_Y, ChannelMode, NlmDenoiser, NlmParams};
-use crate::noise::tests::{CollabNoise, collab_noise_buffer};
-use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS};
-use crate::tune::gpu::zeroed_words;
+use crate::nlmeans::{ChannelMode, NlmParams};
+use crate::noise::DerivedValues;
 
 #[test]
 fn denoises_a_static_noisy_clip() {
@@ -359,16 +356,16 @@ fn nl4d_output_is_byte_identical_across_runs() {
 }
 
 /// Runs the denoiser's collaborative and aggregation kernels standalone on a single-frame ring at
-/// `radius = 0`.
+/// `radius = 1`, with both neighbours below every `c_min`.
 ///
 /// Grouping, filter, noise floor and `c_min` match the denoiser, so the only difference is that
-/// no temporal candidates exist to search.
+/// no neighbour gives a member.
 #[expect(
     clippy::too_many_arguments,
     reason = "the test helper takes the full set of parameters its cases vary"
 )]
-fn run_spatial_only(
-    client: &Client,
+fn run_centre_frame_only(
+    client: &GpuClient,
     noisy_centre: &[f32],
     width: u32,
     height: u32,
@@ -378,151 +375,103 @@ fn run_spatial_only(
     sigma: f32,
     variant: CollabVariant,
 ) -> Vec<f32> {
-    let k_max = MAX_K;
     let channels = 1u32;
-    let refs_x = refs_along(width);
-    let refs_y = refs_along(height);
     let refs = ref_count(width, height);
     let pixels = (width * height) as usize;
     let frame_len = pixels;
 
-    let centre_bytes = f32::as_bytes(noisy_centre);
-    let ring_buf = client.create_from_slice(centre_bytes);
-    let mv_dummy = client.empty(size_of::<i32>());
-    let conf_dummy = client.empty(size_of::<f32>());
-    let neighbour_slots_dummy = client.empty(size_of::<u32>());
-    let group_weight = client.empty(refs * size_of::<f32>());
+    let ring_buf = client.upload(noisy_centre).expect("upload ring");
+    let mv_dummy = client.upload(&[0i32; 4]).expect("upload mv");
+    let conf_dummy = client.upload(&[f32::NEG_INFINITY; 2]).expect("upload conf");
+    let neighbour_slots_dummy = client.upload(&[0u32; 2]).expect("upload slots");
+    let group_weight = client
+        .alloc(refs as u64 * WORD_BYTES)
+        .expect("alloc group_weight");
 
-    let sigma_values = [sigma];
     let dct_profile = dct_noise_profile(0.0);
-    let weight_norm = weight_scale(sigma, &dct_profile);
-    let noise_values = CollabNoise {
-        sigma: &sigma_values,
-        weight_scale: weight_norm,
-    };
-    let noise_buf = collab_noise_buffer(client, noise_values);
+    let mut derived = DerivedValues::default();
+    derived.sigma[0] = sigma;
+    derived.weight_scale = weight_scale(sigma, &dct_profile);
+    let noise_words = derived.to_words();
+    let noise_buf = client.upload(&noise_words).expect("upload noise");
 
     let kaiser = kaiser_window(0.0);
-    let unused_words = [0.0f32];
-    let dct_profile_bytes = f32::as_bytes(&dct_profile);
-    let dct_profile_buf = client.create_from_slice(dct_profile_bytes);
-    let kaiser_bytes = f32::as_bytes(&kaiser);
-    let kaiser_buf = client.create_from_slice(kaiser_bytes);
-    let unused_bytes = f32::as_bytes(&unused_words);
-    let unused_colour = client.create_from_slice(unused_bytes);
-    let unused_table = zeroed_words(client, GRAIN_AUTOCOV_WORDS as usize);
-    let noise_map = nan_cell_map(client, width, height);
-    let noise_map_len = cell_map_len(width, height);
+    let dct_profile_buf = client.upload(&dct_profile).expect("upload profile");
+    let kaiser_buf = client.upload(&kaiser).expect("upload kaiser");
+    let noise_map = nan_cell_map(client, width, height).expect("noise map");
 
-    let accum = client.empty(frame_len * size_of::<i32>());
-    let wsum = client.empty(pixels * size_of::<i32>());
-    let output = client.empty(frame_len * size_of::<f32>());
+    let accum = client.alloc(frame_len as u64 * WORD_BYTES).expect("alloc accum");
+    let wsum = client.alloc(pixels as u64 * WORD_BYTES).expect("alloc wsum");
+    let output = client.alloc(frame_len as u64 * WORD_BYTES).expect("alloc output");
 
-    let agg_cubes_x = width.div_ceil(BLOCK_X);
-    let agg_cubes_y = height.div_ceil(BLOCK_Y);
-    let agg_grid = CubeCount::new_2d(agg_cubes_x, agg_cubes_y);
-    let agg_dim = CubeDim::new_2d(BLOCK_X, BLOCK_Y);
-    let zero_dim = 256u32;
-    let zero_workgroups = (frame_len as u32).div_ceil(zero_dim);
-    let zero_grid = CubeCount::new_1d(zero_workgroups);
-    let zero_cube_dim = CubeDim::new_1d(zero_dim);
+    let frame = CollabFrame {
+        width,
+        height,
+        channels,
+    };
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
+    };
+    client
+        .run_collab_zero_accum(&accumulators, 0, pixels as u32, channels)
+        .expect("zero region");
 
-    let fused_x = fused_cubes_x(width, variant.groups);
-    let fused_grid = CubeCount::new_2d(fused_x, refs_y);
-    let fused_dim = CubeDim::new_1d(variant.lanes());
-    let grid_frame_count = grid_frames(0);
-    let centre_slot = 0u32;
+    let grid_frame_count = grid_frames(1);
+    let launch = CollabFusedLaunch {
+        ring: &ring_buf,
+        search_ring: None,
+        mv_field: &mv_dummy,
+        confidence: &conf_dummy,
+        neighbour_slots: &neighbour_slots_dummy,
+        noise: &noise_buf,
+        colour_gains: None,
+        colour_means: None,
+        noise_map: Some(&noise_map),
+        dct_profile: &dct_profile_buf,
+        kaiser: &kaiser_buf,
+        grain_autocov: None,
+        accum: &accum,
+        wsum: &wsum,
+        group_weight: &group_weight,
+        centre_slot: 0,
+        c_min,
+        lambda_ht,
+        accum_scale: ACCUM_SCALE,
+        colour_scale: 0.0,
+        colour_on: false,
+        pool_ratio: 0.0,
+        radius: 1,
+        grid_frames: grid_frame_count,
+        mv_stride: 2,
+        conf_stride: 1,
+        blk_step: 8,
+        blksize: 8,
+        blocks_x: 1,
+        blocks_y: 1,
+        width,
+        height,
+        channels,
+        spatial_radius,
+        pooled: false,
+    };
+    client.run_collab_fused(&launch, variant).expect("collab_fused");
 
-    unsafe {
-        collab_zero_accum::launch_unchecked(
-            client,
-            zero_grid,
-            zero_cube_dim,
-            BufferArg::from_raw_parts(accum.clone(), frame_len),
-            BufferArg::from_raw_parts(wsum.clone(), pixels),
-            0u32,
-            pixels as u32,
-            channels,
-            zero_workgroups * zero_dim,
-        );
+    client
+        .run_collab_normalise(&accumulators, &kaiser_buf, &output, 0, frame)
+        .expect("normalise");
 
-        let ring_scalar = BufferArg::from_raw_parts(ring_buf.clone(), noisy_centre.len());
-        collab_fused::launch_unchecked::<f32>(
-            client,
-            fused_grid,
-            fused_dim,
-            channels as usize,
-            BufferArg::from_raw_parts(ring_buf.clone(), noisy_centre.len()),
-            ring_scalar,
-            BufferArg::from_raw_parts(ring_buf, channels as usize),
-            BufferArg::from_raw_parts(mv_dummy, 1),
-            BufferArg::from_raw_parts(conf_dummy, 1),
-            BufferArg::from_raw_parts(neighbour_slots_dummy, 1),
-            BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-            BufferArg::from_raw_parts(unused_colour.clone(), 1),
-            BufferArg::from_raw_parts(unused_colour, 1),
-            BufferArg::from_raw_parts(noise_map, noise_map_len),
-            BufferArg::from_raw_parts(dct_profile_buf, 8),
-            BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
-            BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
-            BufferArg::from_raw_parts(accum.clone(), frame_len),
-            BufferArg::from_raw_parts(wsum.clone(), pixels),
-            BufferArg::from_raw_parts(group_weight, refs),
-            centre_slot,
-            c_min,
-            lambda_ht,
-            ACCUM_SCALE,
-            0.0f32,
-            0u32,
-            false,
-            0u32,
-            grid_frame_count,
-            1u32,
-            1u32,
-            8u32,
-            8u32,
-            1u32,
-            1u32,
-            width,
-            height,
-            channels,
-            k_max,
-            spatial_radius,
-            refs_x,
-            0.0f32,
-            false,
-            false,
-            variant,
-        );
-
-        collab_normalise::launch_unchecked(
-            client,
-            agg_grid,
-            agg_dim,
-            channels as usize,
-            BufferArg::from_raw_parts(accum, frame_len),
-            BufferArg::from_raw_parts(wsum, pixels),
-            BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),
-            BufferArg::from_raw_parts(output.clone(), frame_len),
-            0u32,
-            width,
-            height,
-            channels,
-        );
-    }
-
-    let bytes = client.read_one(output).expect("readback failed");
-    f32::from_bytes(&bytes).to_vec()
+    client.read(&output).expect("readback failed")
 }
 
-/// On a static clip, grouping across the temporal window cancels more grain than a spatial-only
-/// search on the same frame.
+/// On a static clip, grouping across the temporal window cancels more grain than grouping within
+/// the centre frame alone.
 ///
 /// Both arms run the same kernel with the same `spatial_radius`, `c_min`, `lambda_ht` and fixed
 /// `sigma` over the same noisy centre frame. Frame `radius` emits `radius` passes after its own,
 /// so `3 * radius + 1` frames are pushed.
 #[test]
-fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
+fn temporal_grouping_beats_centre_frame_grouping_on_a_static_clip() {
     let client = make_client();
     let (width, height) = (64u32, 64u32);
     let radius = 2u32;
@@ -548,8 +497,8 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
         .expect("enough frames were pushed for frame `radius`'s own output to have emitted")
         .clone();
 
-    let variant = CollabVariant::for_client(&client);
-    let spatial_out = run_spatial_only(
+    let variant = CollabVariant::BASELINE;
+    let centre_out = run_centre_frame_only(
         &client,
         &noisy_frames[centre_index],
         width,
@@ -562,18 +511,18 @@ fn temporal_grouping_beats_spatial_only_on_a_static_clip() {
     );
 
     let temporal_psnr = psnr(&temporal_out, &base);
-    let spatial_psnr = psnr(&spatial_out, &base);
+    let centre_psnr = psnr(&centre_out, &base);
 
     eprintln!(
-        "temporal_grouping_beats_spatial_only_on_a_static_clip: radius=2 PSNR={temporal_psnr:.4} dB, \
-         radius=0 PSNR={spatial_psnr:.4} dB, delta={:.4} dB",
-        temporal_psnr - spatial_psnr
+        "temporal_grouping_beats_centre_frame_grouping_on_a_static_clip: radius=2 \
+         PSNR={temporal_psnr:.4} dB, centre frame PSNR={centre_psnr:.4} dB, delta={:.4} dB",
+        temporal_psnr - centre_psnr
     );
 
     assert!(
-        temporal_psnr > spatial_psnr + 0.5,
-        "expected the radius-2 arm to beat the radius-0 arm by at least 0.5 dB, got \
-         radius-2={temporal_psnr:.4} dB radius-0={spatial_psnr:.4} dB"
+        temporal_psnr > centre_psnr + 0.5,
+        "expected the radius-2 arm to beat the centre-frame arm by at least 0.5 dB, got \
+         radius-2={temporal_psnr:.4} dB centre frame={centre_psnr:.4} dB"
     );
 }
 
@@ -616,12 +565,10 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
     let clip_params = static_clip_params(radius);
     let mut nlm_params = clip_params.nlm;
     nlm_params.temporal_radius = radius;
-    let mut front = NlmDenoiser::new(&client, nlm_params, width, height);
+    let mut front = NlmDenoiser::new(&client, nlm_params, width, height).expect("front");
 
     let pixels = (width * height) as usize;
-    let refs_x = refs_along(width);
     let refs = ref_count(width, height);
-    let k_max = MAX_K;
     let total_frames = 1 + 2 * radius;
 
     let mut centre_only_out: Option<Vec<f32>> = None;
@@ -639,131 +586,96 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         }
 
         let centre_slot = view.centre_slot;
-        let ring_len = pixels * total_frames as usize;
-        let neighbours = 2 * radius;
-        let mv_len = (neighbours * view.mv_stride) as usize;
-        let conf_len = (neighbours * view.conf_stride) as usize;
-        let slots_bytes = u32::as_bytes(&view.neighbour_slots);
-        let neighbour_slots_buf = client.create_from_slice(slots_bytes);
+        let neighbour_slots_buf = client.upload(&view.neighbour_slots).expect("upload slots");
 
         let sigmas = front.current_sigmas_temporal_only();
-        let sigma = [sigmas[0]];
         let profile = dct_noise_profile(0.0);
-        let weight_norm = weight_scale(sigmas[0], &profile);
-        let noise_values = CollabNoise {
-            sigma: &sigma,
-            weight_scale: weight_norm,
-        };
-        let noise_buf = collab_noise_buffer(&client, noise_values);
+        let mut derived = DerivedValues::default();
+        derived.sigma[0] = sigmas[0];
+        derived.weight_scale = weight_scale(sigmas[0], &profile);
+        let noise_words = derived.to_words();
+        let noise_buf = client.upload(&noise_words).expect("upload noise");
 
         let kaiser = kaiser_window(0.0);
-        let unused_words = [0.0f32];
-        let profile_bytes = f32::as_bytes(&profile);
-        let profile_buf = client.create_from_slice(profile_bytes);
-        let kaiser_bytes = f32::as_bytes(&kaiser);
-        let kaiser_buf = client.create_from_slice(kaiser_bytes);
-        let unused_bytes = f32::as_bytes(&unused_words);
-        let unused_colour = client.create_from_slice(unused_bytes);
-        let unused_table = zeroed_words(&client, GRAIN_AUTOCOV_WORDS as usize);
-        let noise_map = nan_cell_map(&client, width, height);
-        let noise_map_len = cell_map_len(width, height);
+        let profile_buf = client.upload(&profile).expect("upload profile");
+        let kaiser_buf = client.upload(&kaiser).expect("upload kaiser");
+        let noise_map = nan_cell_map(&client, width, height).expect("noise map");
 
         let accum_scale = cross_frame_accum_scale(SPATIAL_RADIUS, radius);
 
-        let group_weight = client.empty(refs * size_of::<f32>());
-        // The whole ring, because a member matched in a neighbour frame scatters into that
-        // frame's region. Reading back only the centre slot is what makes this the centre-only
-        // arm.
+        let group_weight = client
+            .alloc(refs as u64 * WORD_BYTES)
+            .expect("alloc group_weight");
         let zeroed_accum = vec![0i32; pixels * total_frames as usize];
         let zeroed_wsum = vec![0i32; pixels * total_frames as usize];
-        let accum_bytes = i32::as_bytes(&zeroed_accum);
-        let accum = client.create_from_slice(accum_bytes);
-        let wsum_bytes = i32::as_bytes(&zeroed_wsum);
-        let wsum = client.create_from_slice(wsum_bytes);
-        let output = client.empty(pixels * size_of::<f32>());
+        let accum = client.upload(&zeroed_accum).expect("upload accum");
+        let wsum = client.upload(&zeroed_wsum).expect("upload wsum");
+        let output = client.alloc(pixels as u64 * WORD_BYTES).expect("alloc output");
 
         let motion = front.grouping_ctx();
-
-        let variant = CollabVariant::for_client(&client);
-        let fused_x = fused_cubes_x(width, variant.groups);
-        let refs_y = refs_along(height);
-        let fused_grid = CubeCount::new_2d(fused_x, refs_y);
-        let fused_dim = CubeDim::new_1d(variant.lanes());
         let grid_frame_count = grid_frames(radius);
-        let agg_cubes_x = width.div_ceil(BLOCK_X);
-        let agg_cubes_y = height.div_ceil(BLOCK_Y);
-        let agg_grid = CubeCount::new_2d(agg_cubes_x, agg_cubes_y);
-        let agg_dim = CubeDim::new_2d(BLOCK_X, BLOCK_Y);
-        let channels = 1usize;
 
-        unsafe {
-            let ring_scalar = BufferArg::from_raw_parts(view.input.clone(), ring_len);
-            collab_fused::launch_unchecked::<f32>(
-                &client,
-                fused_grid,
-                fused_dim,
-                channels,
-                BufferArg::from_raw_parts(view.input.clone(), ring_len),
-                ring_scalar,
-                BufferArg::from_raw_parts(view.input.clone(), channels),
-                BufferArg::from_raw_parts(view.mv_field.clone(), mv_len.max(1)),
-                BufferArg::from_raw_parts(view.confidence.clone(), conf_len.max(1)),
-                BufferArg::from_raw_parts(neighbour_slots_buf, view.neighbour_slots.len().max(1)),
-                BufferArg::from_raw_parts(noise_buf, DERIVED_WORDS as usize),
-                BufferArg::from_raw_parts(unused_colour.clone(), 1),
-                BufferArg::from_raw_parts(unused_colour, 1),
-                BufferArg::from_raw_parts(noise_map, noise_map_len),
-                BufferArg::from_raw_parts(profile_buf, 8),
-                BufferArg::from_raw_parts(kaiser_buf.clone(), PATCH_SIZE as usize),
-                BufferArg::from_raw_parts(unused_table, GRAIN_AUTOCOV_WORDS as usize),
-                BufferArg::from_raw_parts(accum.clone(), pixels * total_frames as usize),
-                BufferArg::from_raw_parts(wsum.clone(), pixels * total_frames as usize),
-                BufferArg::from_raw_parts(group_weight, refs),
-                centre_slot,
-                C_MIN,
-                LAMBDA_HT,
-                accum_scale,
-                0.0f32,
-                0u32,
-                false,
-                radius,
-                grid_frame_count,
-                view.mv_stride,
-                view.conf_stride,
-                motion.step,
-                motion.blksize,
-                motion.blocks_x,
-                motion.blocks_y,
-                width,
-                height,
-                1u32,
-                k_max,
-                SPATIAL_RADIUS,
-                refs_x,
-                0.0f32,
-                false,
-                false,
-                variant,
-            );
+        let launch = CollabFusedLaunch {
+            ring: &view.input,
+            search_ring: None,
+            mv_field: &view.mv_field,
+            confidence: &view.confidence,
+            neighbour_slots: &neighbour_slots_buf,
+            noise: &noise_buf,
+            colour_gains: None,
+            colour_means: None,
+            noise_map: Some(&noise_map),
+            dct_profile: &profile_buf,
+            kaiser: &kaiser_buf,
+            grain_autocov: None,
+            accum: &accum,
+            wsum: &wsum,
+            group_weight: &group_weight,
+            centre_slot,
+            c_min: C_MIN,
+            lambda_ht: LAMBDA_HT,
+            accum_scale,
+            colour_scale: 0.0,
+            colour_on: false,
+            pool_ratio: 0.0,
+            radius,
+            grid_frames: grid_frame_count,
+            mv_stride: view.mv_stride,
+            conf_stride: view.conf_stride,
+            blk_step: motion.step,
+            blksize: motion.blksize,
+            blocks_x: motion.blocks_x,
+            blocks_y: motion.blocks_y,
+            width,
+            height,
+            channels: 1,
+            spatial_radius: SPATIAL_RADIUS,
+            pooled: false,
+        };
+        client
+            .run_collab_fused(&launch, CollabVariant::BASELINE)
+            .expect("collab_fused");
 
-            collab_normalise::launch_unchecked(
-                &client,
-                agg_grid,
-                agg_dim,
-                1usize,
-                BufferArg::from_raw_parts(accum, pixels * total_frames as usize),
-                BufferArg::from_raw_parts(wsum, pixels * total_frames as usize),
-                BufferArg::from_raw_parts(kaiser_buf, PATCH_SIZE as usize),
-                BufferArg::from_raw_parts(output.clone(), pixels),
+        let frame_desc = CollabFrame {
+            width,
+            height,
+            channels: 1,
+        };
+        let accumulators = CollabAccumulators {
+            accum: &accum,
+            wsum: &wsum,
+        };
+        client
+            .run_collab_normalise(
+                &accumulators,
+                &kaiser_buf,
+                &output,
                 centre_slot * pixels as u32,
-                width,
-                height,
-                1u32,
-            );
-        }
+                frame_desc,
+            )
+            .expect("normalise");
 
-        let output_bytes = client.read_one(output).expect("readback failed");
-        let centre_only = f32::from_bytes(&output_bytes)[..pixels].to_vec();
+        let centre_only: Vec<f32> = client.read(&output).expect("readback failed");
         assert!(
             centre_only.iter().all(|value| value.is_finite()),
             "the centre-only arm left a pixel with no contribution at all"
@@ -817,14 +729,20 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
 
     let params = static_clip_params(radius);
     let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("construction failed");
-    assert!(denoiser.motion_snapshot().is_none(), "no pass has run yet");
+    assert!(
+        denoiser.motion_snapshot().expect("snapshot").is_none(),
+        "no pass has run yet"
+    );
 
     for frame in &frames {
         denoiser.push_frame(frame);
         let _ = denoiser.denoise().expect("denoise failed");
     }
 
-    let snapshot = denoiser.motion_snapshot().expect("a pass has run");
+    let snapshot = denoiser
+        .motion_snapshot()
+        .expect("snapshot")
+        .expect("a pass has run");
     assert_eq!(snapshot.offsets, vec![-2, -1, 1, 2]);
     assert_eq!(snapshot.step, 4);
     assert_eq!(snapshot.blksize, 8);
@@ -880,7 +798,10 @@ fn shipped_defaults_denoise_a_static_clip_and_track_its_field_as_zero() {
         let _ = clean_denoiser.denoise().expect("denoise failed");
     }
 
-    let snapshot = clean_denoiser.motion_snapshot().expect("a pass ran");
+    let snapshot = clean_denoiser
+        .motion_snapshot()
+        .expect("snapshot")
+        .expect("a pass ran");
 
     // Block (2, 2) spans pixels 16..32 on both axes, away from any edge clamping.
     let interior_block = (2 * snapshot.blocks_x + 2) as usize;

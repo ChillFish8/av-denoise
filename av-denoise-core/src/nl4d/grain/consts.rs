@@ -32,11 +32,17 @@ pub(crate) const AR_OFFSETS: [(i32, i32); AR_COEFFS] = ar_offset_table();
 // A measured block needs a motion confidence of at least CONF_MIN, a denoised range below
 // FLAT_RANGE, a denoised mean between LUMA_LOW and LUMA_HIGH, no pixel past CLIP_LOW or CLIP_HIGH,
 // and a grain std above STD_MIN. A chroma persistence cell skips the luma band.
+#[cfg(test)]
 pub(crate) const FLAT_RANGE: f32 = 5.0 / 255.0;
+#[cfg(test)]
 pub(crate) const LUMA_LOW: f32 = 20.0 / 255.0;
+#[cfg(test)]
 pub(crate) const LUMA_HIGH: f32 = 235.0 / 255.0;
+#[cfg(test)]
 pub(crate) const CLIP_LOW: f32 = 4.0 / 255.0;
+#[cfg(test)]
 pub(crate) const CLIP_HIGH: f32 = 251.0 / 255.0;
+#[cfg(test)]
 pub(crate) const CONF_MIN: f32 = 0.8;
 pub(crate) const STD_MIN: f32 = 0.05 / 255.0;
 /// The top std bucket edge.
@@ -145,4 +151,110 @@ const fn ar_offset_table() -> [(i32, i32); AR_COEFFS] {
     }
 
     table
+}
+
+/// The projection patterns split into words, the low 32 bits of each pattern first.
+#[cfg(test)]
+pub(crate) fn pattern_words() -> Vec<u32> {
+    let mut words = Vec::with_capacity(2 * PROJECTIONS);
+    for pattern in PATTERNS {
+        let low_word = pattern as u32;
+        let high_word = (pattern >> 32) as u32;
+        words.push(low_word);
+        words.push(high_word);
+    }
+
+    words
+}
+
+/// The whole 8x8 cells of a `width` by `height` plane.
+pub(crate) fn cell_count(width: u32, height: u32) -> u64 {
+    u64::from(width / CELL) * u64::from(height / CELL)
+}
+
+/// Blocks of cells the persist kernel covers.
+pub(crate) fn persist_blocks(width: u32, height: u32) -> u64 {
+    let cells = cell_count(width, height);
+    cells.div_ceil(u64::from(PERSIST_BLOCK_CELLS))
+}
+
+/// Values in the persistence history of one channel, an entry per cell for each history frame.
+pub(crate) fn persistence_history_len(width: u32, height: u32) -> u64 {
+    let cells = cell_count(width, height);
+    cells * u64::from(HISTORY_FRAMES) * HISTORY_ENTRY_LEN as u64
+}
+
+/// Values in the persistence partials of one channel, one lag record part per block and lag.
+pub(crate) fn persistence_partials_len(width: u32, height: u32, lags: usize) -> u64 {
+    let blocks = persist_blocks(width, height);
+    blocks * (lags * LAG_RECORD_LEN) as u64
+}
+
+/// The planes a persistence measurement reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeasuredPlanes {
+    /// The luma plane, every lag from 1 to [PERSISTENCE_LAGS].
+    Luma,
+    /// Both chroma planes, lag 1 only.
+    Chroma,
+}
+
+impl MeasuredPlanes {
+    /// Values in one frame's record.
+    pub(crate) fn frame_record_len(self) -> usize {
+        match self {
+            MeasuredPlanes::Luma => FRAME_RECORD_LEN,
+            MeasuredPlanes::Chroma => CHROMA_RECORD_LEN,
+        }
+    }
+
+    /// The history and partials values the measurement holds over every channel it reads.
+    pub(crate) fn buffer_lens(self, width: u32, height: u32) -> (u64, u64) {
+        let history_len = persistence_history_len(width, height);
+
+        match self {
+            MeasuredPlanes::Luma => {
+                let partials = persistence_partials_len(width, height, PERSISTENCE_LAGS);
+                (history_len, partials)
+            },
+            MeasuredPlanes::Chroma => {
+                let history = history_len * CHROMA_PLANES as u64;
+                let partials = persistence_partials_len(width, height, CHROMA_LAGS) * CHROMA_PLANES as u64;
+                (history, partials)
+            },
+        }
+    }
+}
+
+/// Which measurements a grain export runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GrainParts {
+    /// The planes the pass measures.
+    pub planes: MeasuredPlanes,
+    /// Whether each frame keeps the legacy noise reading it was filtered with.
+    pub noise: bool,
+    /// Whether each frame keeps the scene frame sigma and cell noise map.
+    pub scene: bool,
+}
+
+/// The geometry a grain export is built for.
+pub(crate) struct GrainGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub blocks_x: u32,
+    pub blocks_y: u32,
+    /// The motion grid's step.
+    ///
+    /// A cell reads the block whose step cell holds the cell's first pixel.
+    pub step: u32,
+    pub ring_frames: u32,
+}
+
+/// Words a colour fit snapshot holds per frame for `planes` planes.
+#[cfg(any(test, feature = "avds"))]
+pub(crate) fn colour_frame_len(planes: u32) -> usize {
+    let plane_len = 2 * crate::noise::colour::COLOUR_CELLS as usize
+        + crate::noise::colour::COLOUR_FIT_PLANE_WORDS as usize;
+    planes as usize * plane_len
 }

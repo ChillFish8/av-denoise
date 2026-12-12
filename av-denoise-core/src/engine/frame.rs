@@ -1,8 +1,6 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::{DevicePlane, SampleFormat};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
 
 /// How a frame stores its colour planes.
@@ -110,24 +108,32 @@ impl Geometry {
         format.plane_bytes(pixels) as usize
     }
 
-    /// New handles for every plane of one frame in `format`, whole words each.
-    pub(crate) fn empty_planes(&self, client: &Client, format: SampleFormat) -> Vec<Handle> {
-        (0..self.chroma.plane_count())
-            .map(|index| {
-                let bytes = self.plane_bytes(index, format);
-                client.empty(bytes)
-            })
-            .collect()
+    /// New GPU buffers for every plane of one frame in `format`, whole words each.
+    pub(crate) fn empty_planes(
+        &self,
+        client: &GpuClient,
+        format: SampleFormat,
+    ) -> Result<Vec<GpuBuffer>, Error> {
+        let count = self.chroma.plane_count();
+        let mut buffers = Vec::with_capacity(count);
+
+        for index in 0..count {
+            let bytes = self.plane_bytes(index, format) as u64;
+            let buffer = client.alloc(bytes)?;
+            buffers.push(buffer);
+        }
+
+        Ok(buffers)
     }
 
-    /// `handles` as planes `first` onwards, each at its own size.
-    pub(crate) fn device_planes<'a>(&self, first: usize, handles: &'a [Handle]) -> Vec<DevicePlane<'a>> {
-        handles
+    /// `buffers` as planes `first` onwards, each at its own size.
+    pub(crate) fn device_planes<'a>(&self, first: usize, buffers: &'a [GpuBuffer]) -> Vec<DevicePlane<'a>> {
+        buffers
             .iter()
             .enumerate()
-            .map(|(offset, handle)| {
+            .map(|(offset, buffer)| {
                 let (width, height) = self.plane_dims(first + offset);
-                DevicePlane::new(handle, width, height)
+                DevicePlane::new(buffer, width, height)
             })
             .collect()
     }
@@ -164,9 +170,9 @@ impl Geometry {
             }
 
             let needed = self.plane_bytes(index, format) as u64;
-            let available = plane.handle().size_in_used();
+            let available = plane.buffer().bytes();
             if available < needed {
-                let message = format!("plane {index} handle holds {available} bytes, needs {needed}");
+                let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
                 return Err(Error::PlaneMismatch(message));
             }
         }

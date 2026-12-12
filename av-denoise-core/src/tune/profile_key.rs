@@ -1,5 +1,5 @@
-use super::consts::TUNE_EXTRA_FRAMES;
-use super::key::bucket_dim;
+use av_gpu_client::tune::{TUNE_EXTRA_FRAMES, bucket_dim};
+
 use crate::engine::{EngineSpec, PassSpec, SampleFormat};
 use crate::nlmeans::DenoisingMode;
 

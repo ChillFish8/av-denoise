@@ -1,18 +1,15 @@
-mod channels;
-mod gating;
+pub(crate) mod channels;
+pub(crate) mod gating;
 mod layout;
-mod moved;
-mod recorded;
-
-use cubecl::prelude::*;
+pub(crate) mod moved;
+pub(crate) mod recorded;
 
 use super::records::{BlockSpec, frame_records, hashed_unit, static_block, ulp_gap};
-use crate::engine::align::StorageAlign;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::reading::ReadingRecord;
 use crate::noise::select::{RankRule, SelectQuery};
-use crate::noise::spatial::{RESULTS_PER_SLOT, sigma_block_p25_from_partials};
-use crate::noise::state::{BLOCK_ACCEPTED, NoiseShape, NoiseState, ReadingSettings};
+use crate::noise::settings::BLOCK_ACCEPTED;
+use crate::noise::spatial::sigma_block_p25_from_partials;
 use crate::noise::temporal::{
     STATIC_GATE,
     TemporalNoiseSample,
@@ -20,18 +17,32 @@ use crate::noise::temporal::{
     aggregate_temporal_noise_stats,
     temporal_stats_blocks,
 };
-use crate::tune::tests::runtime::test_client;
 
-const MAX_ULPS: u32 = 2;
-const RESULTS_ROW: [f32; RESULTS_PER_SLOT] = [0.0; RESULTS_PER_SLOT];
+pub(crate) const MAX_ULPS: u32 = 2;
 
 /// The geometry of one plane a test reads.
 #[derive(Debug, Clone, Copy)]
-struct Plane {
-    width: u32,
-    height: u32,
-    channels: u32,
+pub(crate) struct Plane {
+    /// The frame width in pixels.
+    pub(crate) width: u32,
+    /// The frame height in pixels.
+    pub(crate) height: u32,
+    /// The interleaved channels, one or two.
+    pub(crate) channels: u32,
 }
+
+/// What one slot's reading leaves behind.
+pub(crate) struct ReadingOutput {
+    /// The reading of the slot.
+    pub(crate) reading: ReadingRecord,
+    /// Each block's flag word, empty without temporal stats.
+    pub(crate) block_flags: Vec<u32>,
+    /// Each lane's tag in the sample batch, empty without temporal stats.
+    pub(crate) sample_tags: Vec<u32>,
+}
+
+/// Reads slot 0 of a plane whose slot holds `partials` and, with temporal stats, `records`.
+pub(crate) type ReadingRunner = fn(Plane, bool, &[f32], &[f32]) -> ReadingOutput;
 
 const LUMA_1080P: Plane = Plane {
     width: 1920,
@@ -46,7 +57,7 @@ const CHROMA_1080P: Plane = Plane {
 };
 
 impl Plane {
-    fn luma(width: u32, height: u32) -> Self {
+    pub(crate) fn luma(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
@@ -54,7 +65,7 @@ impl Plane {
         }
     }
 
-    fn chroma(width: u32, height: u32) -> Self {
+    pub(crate) fn chroma(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
@@ -62,24 +73,27 @@ impl Plane {
         }
     }
 
-    fn blocks(self) -> usize {
+    pub(crate) fn blocks(self) -> usize {
         let (blocks_x, blocks_y) = temporal_stats_blocks(self.width, self.height);
         (blocks_x * blocks_y) as usize
     }
 
-    fn records(self, blocks: &[BlockSpec]) -> Vec<f32> {
+    pub(crate) fn records(self, blocks: &[BlockSpec]) -> Vec<f32> {
         frame_records(self.width, self.height, self.channels, blocks)
     }
 }
 
 /// What the host reference reads from one slot's stats.
-struct HostReading {
-    immerkaer_low: [f32; NOISE_CHANNELS as usize],
-    sample: Option<TemporalNoiseSample>,
-    accepted: Vec<usize>,
+pub(crate) struct HostReading {
+    /// Each channel's lower quartile of its cube sigmas.
+    pub(crate) immerkaer_low: [f32; NOISE_CHANNELS as usize],
+    /// The temporal sample, when any channel has one.
+    pub(crate) sample: Option<TemporalNoiseSample>,
+    /// The blocks channel 0 accepts.
+    pub(crate) accepted: Vec<usize>,
 }
 
-fn host_reading(plane: Plane, partials: &[f32], records: &[f32]) -> HostReading {
+pub(crate) fn host_reading(plane: Plane, partials: &[f32], records: &[f32]) -> HostReading {
     let immerkaer_low = sigma_block_p25_from_partials(partials, plane.channels, plane.width, plane.height);
     let sample = aggregate_temporal_noise_stats(records, plane.channels, plane.width, plane.height);
     let accepted_indices = accepted_channel_indices(records, plane.channels, plane.width, plane.height, 0);
@@ -92,57 +106,21 @@ fn host_reading(plane: Plane, partials: &[f32], records: &[f32]) -> HostReading 
     }
 }
 
-fn shape_for(client: &Client, plane: Plane, temporal: bool) -> NoiseShape {
-    NoiseShape {
-        width: plane.width,
-        height: plane.height,
-        channels: plane.channels,
-        frames: 3,
-        ring_radius: 1,
-        temporal,
-        align: StorageAlign::from_client(client),
-    }
-}
-
-fn state_for(
-    client: &Client,
-    plane: Plane,
-    temporal: bool,
-    settings: ReadingSettings,
-    partials: &[f32],
-    records: &[f32],
-) -> NoiseState {
-    let shape = shape_for(client, plane, temporal);
-
-    NoiseState::from_stats_for_test(client, shape, settings, partials, RESULTS_ROW, records)
-}
-
-/// The reading of `slot` and, with temporal stats, the indices of the blocks the last reading
-/// accepted.
-fn read_back(state: &NoiseState, slot: u32) -> (ReadingRecord, Vec<usize>) {
-    let reading = state.read_reading(slot);
-    let flags = state.read_block_flags();
-    let accepted = accepted_indices(&flags);
-
-    (reading, accepted)
-}
-
-/// The GPU reading of slot 0 and the indices of the blocks it accepted.
+/// The reading `run` gives slot 0 and the indices of the blocks it accepted.
 fn gpu_reading(
-    client: &Client,
+    run: ReadingRunner,
     plane: Plane,
     temporal: bool,
     partials: &[f32],
     records: &[f32],
 ) -> (ReadingRecord, Vec<usize>) {
-    let settings = ReadingSettings::default();
-    let state = state_for(client, plane, temporal, settings, partials, records);
-    state.queue_reading(0).expect("the reading queues");
+    let output = run(plane, temporal, partials, records);
+    let accepted = accepted_indices(&output.block_flags);
 
-    read_back(&state, 0)
+    (output.reading, accepted)
 }
 
-fn accepted_indices(flags: &[u32]) -> Vec<usize> {
+pub(crate) fn accepted_indices(flags: &[u32]) -> Vec<usize> {
     flags
         .iter()
         .enumerate()
@@ -156,7 +134,7 @@ fn assert_close(gpu: f32, host: f32, max_ulps: u32, what: &str) {
     assert!(gap <= max_ulps, "{what}: gpu {gpu} host {host}, {gap} ulp apart");
 }
 
-fn assert_immerkaer_matches(gpu: &ReadingRecord, host: &HostReading) {
+pub(crate) fn assert_immerkaer_matches(gpu: &ReadingRecord, host: &HostReading) {
     for channel in 0..NOISE_CHANNELS as usize {
         let what = format!("immerkaer_low[{channel}]");
         assert_close(
@@ -168,7 +146,11 @@ fn assert_immerkaer_matches(gpu: &ReadingRecord, host: &HostReading) {
     }
 }
 
-fn assert_sample_matches(gpu: Option<TemporalNoiseSample>, host: Option<TemporalNoiseSample>, max_ulps: u32) {
+pub(crate) fn assert_sample_matches(
+    gpu: Option<TemporalNoiseSample>,
+    host: Option<TemporalNoiseSample>,
+    max_ulps: u32,
+) {
     let (gpu, host) = match (gpu, host) {
         (Some(gpu), Some(host)) => (gpu, host),
         (None, None) => return,
@@ -198,7 +180,7 @@ fn assert_sample_matches(gpu: Option<TemporalNoiseSample>, host: Option<Temporal
     );
 }
 
-fn assert_reading_matches(gpu: &ReadingRecord, gpu_accepted: &[usize], host: &HostReading) {
+pub(crate) fn assert_reading_matches(gpu: &ReadingRecord, gpu_accepted: &[usize], host: &HostReading) {
     let host_accepted = host.accepted.len() as u32;
 
     assert_immerkaer_matches(gpu, host);
@@ -216,10 +198,14 @@ fn assert_sampled(gpu: &ReadingRecord, host: &HostReading, expected: bool) {
     assert_eq!(host_sampled, expected, "host sample");
 }
 
-/// Runs one plane on the GPU and on the host and checks they agree.
-fn check_plane(plane: Plane, partials: &[f32], records: &[f32]) -> (ReadingRecord, HostReading) {
-    let client = test_client();
-    let (gpu, gpu_accepted) = gpu_reading(&client, plane, true, partials, records);
+/// Runs one plane through `run` and on the host and checks they agree.
+fn check_plane(
+    run: ReadingRunner,
+    plane: Plane,
+    partials: &[f32],
+    records: &[f32],
+) -> (ReadingRecord, HostReading) {
+    let (gpu, gpu_accepted) = gpu_reading(run, plane, true, partials, records);
     let host = host_reading(plane, partials, records);
 
     assert_reading_matches(&gpu, &gpu_accepted, &host);
@@ -228,11 +214,11 @@ fn check_plane(plane: Plane, partials: &[f32], records: &[f32]) -> (ReadingRecor
 }
 
 /// A block whose mean residual is far past the static gate.
-fn moving_block(sigma: f32) -> BlockSpec {
+pub(crate) fn moving_block(sigma: f32) -> BlockSpec {
     BlockSpec::uniform(4.0 * STATIC_GATE, sigma, 0.2)
 }
 
-fn static_blocks(plane: Plane, seed: u32) -> Vec<BlockSpec> {
+pub(crate) fn static_blocks(plane: Plane, seed: u32) -> Vec<BlockSpec> {
     let count = plane.blocks() as u32;
     (0..count).map(|index| static_block(seed, index)).collect()
 }
@@ -248,7 +234,7 @@ fn assert_query_run(queries: &[SelectQuery], first: u32, tag: u32, rules: &[Rank
 }
 
 /// Static blocks where two in three moved, and every fifth carries a high texture at a raised sigma.
-fn moved_blocks(plane: Plane, seed: u32) -> Vec<BlockSpec> {
+pub(crate) fn moved_blocks(plane: Plane, seed: u32) -> Vec<BlockSpec> {
     let mut blocks = static_blocks(plane, seed);
 
     for (index, block) in blocks.iter_mut().enumerate() {

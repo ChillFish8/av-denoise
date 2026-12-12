@@ -1,4 +1,4 @@
-#![cfg(any(feature = "vulkan", feature = "metal", feature = "cuda", feature = "rocm"))]
+#![cfg(any(feature = "vulkan", feature = "metal"))]
 
 use av_denoise::{
     Algorithm,
@@ -103,7 +103,7 @@ fn driver(options: &PlaneOptions, frame_layout: FrameLayout) -> StreamDriver {
         threads: 1,
     };
 
-    StreamDriver::new(options, shape, None).expect("the driver builds")
+    StreamDriver::new(options, shape).expect("the driver builds")
 }
 
 /// Requests output `n` the way the VapourSynth filter does.

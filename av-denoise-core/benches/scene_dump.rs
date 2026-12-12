@@ -12,11 +12,10 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use av_denoise_core::bench_api::Device;
+use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::scene::dump_scene;
-use av_denoise_core::testing;
 use clap::Parser;
 
-/// An 8-bit y4m clip's luma planes as normalised samples.
 struct LumaClip {
     width: u32,
     height: u32,
@@ -86,10 +85,8 @@ struct Cli {
 fn main() {
     let cli = Cli::parse();
 
-    let accelerator = testing::test_accelerator();
-    let device = testing::device_on(accelerator, cli.device);
-    eprintln!("device: {device:?}");
-    let client = device.client();
+    let client = GpuClient::open(cli.device).expect("opening GPU device");
+    eprintln!("device: {}", client.properties().name);
 
     let clip = read_luma(&cli.input, cli.frames);
     let dumped = dump_scene(

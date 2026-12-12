@@ -1,34 +1,26 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
+use crate::engine::SampleFormat;
 pub(super) use crate::engine::align::StorageAlign;
-use crate::engine::{DevicePlane, IngestTarget, SampleFormat, ingest};
-use crate::nlmeans::ChannelMode;
+use crate::engine::io::{IngestTarget, ingest};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::nlmeans::tests::reference::HostAccum;
+use crate::nlmeans::{AccumBuffers, ChannelMode};
 #[cfg(feature = "vulkan")]
 use crate::nlmeans::{DenoisingMode, NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
-use crate::noise::tests::read_temporal_stats_slot;
-use crate::noise::{
-    NOISE_CHANNELS,
-    StillField,
-    TemporalStatsCtx,
-    aggregate_temporal_noise_stats,
-    run_temporal_noise_stats,
-    temporal_stats_buf_bytes,
-};
+use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
+use crate::noise::{FrameGeometry, NOISE_CHANNELS, aggregate_temporal_noise_stats, temporal_stats_slot_len};
 pub(crate) use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, seeded_unit_gaussian};
 
 /// The sigma of the texture [panning_frames] slides.
 const PAN_TEXTURE_SIGMA: f32 = 24.0 / 255.0;
 
-pub(crate) fn make_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+pub(crate) fn make_client() -> GpuClient {
+    crate::testing::test_gpu_client()
 }
 
 /// Buffer-binding alignment the test runtime reports, which `NlmDenoiser` lays its slots out against.
 pub(super) fn test_align() -> StorageAlign {
     let client = make_client();
-    StorageAlign::from_client(&client)
+    StorageAlign::from_gpu_client(&client)
 }
 
 pub(super) fn make_uniform_frame(width: u32, height: u32, channels: u32, value: f32) -> Vec<f32> {
@@ -199,7 +191,7 @@ pub(super) fn test_denoiser(radius: u32, width: u32, height: u32) -> NlmDenoiser
     let params = resolve_params(&algorithm, ChannelMode::Luma);
     let client = make_client();
 
-    NlmDenoiser::new(&client, params, width, height)
+    NlmDenoiser::new(&client, params, width, height).expect("build test denoiser")
 }
 
 /// A frame that ramps from `0.2` to `0.8` and shifts a little with `frame_index`.
@@ -220,12 +212,11 @@ pub(super) fn ramp_frame(width: u32, height: u32, frame_index: usize) -> Vec<f32
 }
 
 /// Splits an interleaved host frame into one uploaded plane per channel.
-pub(crate) fn upload_planes(client: &Client, frame: &[f32], channels: usize) -> Vec<Handle> {
+pub(crate) fn upload_planes(client: &GpuClient, frame: &[f32], channels: usize) -> Vec<GpuBuffer> {
     (0..channels)
         .map(|channel| {
             let plane: Vec<f32> = frame.iter().skip(channel).step_by(channels).copied().collect();
-            let bytes = f32::as_bytes(&plane);
-            client.create_from_slice(bytes)
+            client.upload(&plane).expect("upload plane")
         })
         .collect()
 }
@@ -252,13 +243,10 @@ pub(crate) fn uncentre(frame: &mut [f32], channel_count: usize) {
     }
 }
 
-pub(crate) fn read_interleaved(client: &Client, planes: &[Handle]) -> Vec<f32> {
+pub(crate) fn read_interleaved(client: &GpuClient, planes: &[GpuBuffer]) -> Vec<f32> {
     let channels: Vec<Vec<f32>> = planes
         .iter()
-        .map(|handle| {
-            let bytes = client.read_one(handle.clone()).expect("read plane");
-            f32::from_bytes(&bytes).to_vec()
-        })
+        .map(|buffer| client.read(buffer).expect("read plane"))
         .collect();
 
     let pixels = channels[0].len();
@@ -273,25 +261,25 @@ pub(crate) fn read_interleaved(client: &Client, planes: &[Handle]) -> Vec<f32> {
 }
 
 /// The f32 samples the real ingest kernel produces for one plane of `u8` codes.
-pub(crate) fn normalise_with_ingest(client: &Client, codes: &[u8], width: u32, height: u32) -> Vec<f32> {
+pub(crate) fn normalise_with_ingest(client: &GpuClient, codes: &[u8], width: u32, height: u32) -> Vec<f32> {
     let pixels = width * height;
-    let input = client.create_from_slice(codes);
-    let planes = [DevicePlane::new(&input, width, height)];
-    let placeholder = client.create_from_slice(&[0u8; 4]);
-    let scratch = client.empty(pixels as usize * 4);
+    let input = client.upload(codes).expect("upload u8 codes");
+    let planes = [input];
+    let placeholder = client.upload(&[0u32]).expect("upload placeholder");
+    let scratch = client
+        .alloc(u64::from(pixels) * WORD_BYTES)
+        .expect("alloc scratch");
     let target = IngestTarget {
         ring: &scratch,
-        ring_len: pixels as usize,
         offset: 0,
         pixels,
         channels: 1,
         bias: 0.0,
     };
 
-    ingest(client, &planes, SampleFormat::U8, &placeholder, target);
+    ingest(client, &planes, SampleFormat::U8, &placeholder, target).expect("ingest u8");
 
-    let bytes = client.read_one(scratch).expect("read ingest");
-    f32::from_bytes(&bytes).to_vec()
+    client.read(&scratch).expect("read ingest")
 }
 
 /// `count` frames of one seeded fine texture sliding `shift` pixels per frame, each with fresh
@@ -355,44 +343,57 @@ pub(crate) fn raw_reading_sigma(
     channels: u32,
 ) -> Option<[f32; NOISE_CHANNELS as usize]> {
     let client = make_client();
-    let frame_count = 2u32;
-    let align = StorageAlign::from_client(&client);
-
     let mut ring = previous.to_vec();
     ring.extend_from_slice(new);
-    let ring_bytes = f32::as_bytes(&ring);
-    let input_buf = client.create_from_slice(ring_bytes);
+    let input_buf = client.upload(&ring).expect("upload ring");
 
-    let stats_bytes = temporal_stats_buf_bytes(width, height, channels, frame_count, align);
-    let stats_buf = client.empty(stats_bytes);
+    let slot_words = temporal_stats_slot_len(width, height, channels);
+    let slot_bytes = slot_words as u64 * WORD_BYTES;
+    let stats_buf = client.alloc(slot_bytes).expect("alloc stats");
+    let mv_field = client.upload(&[0i32; 2]).expect("upload still mv field");
 
-    let still = StillField::new(&client);
-    let ctx = TemporalStatsCtx {
-        width,
-        height,
-        channels,
-        frame_count,
-        slot_new: 1,
-        slot_prev: 0,
-        input_buf: &input_buf,
-        stats_buf: &stats_buf,
-        align,
-        motion: still.motion(),
-    };
-    run_temporal_noise_stats(&client, &ctx).expect("temporal noise stats dispatch failed");
-
-    let records = read_temporal_stats_slot(
+    let geometry = FrameGeometry { width, height };
+    let slots = StatsSlots { new: 1, prev: 0 };
+    run_temporal_noise_stats(
         &client,
-        &stats_buf,
-        width,
-        height,
+        &input_buf,
+        &mv_field,
+        stats_buf.range(0, slot_bytes),
+        geometry,
         channels,
-        frame_count,
-        1,
-        align,
+        MotionFieldShape::STILL,
+        slots,
     )
-    .expect("the records read back");
+    .expect("temporal noise stats dispatch failed");
+
+    let records: Vec<f32> = client.read(&stats_buf).expect("the records read back");
     let sample = aggregate_temporal_noise_stats(&records, channels, width, height);
 
     sample.map(|sample| sample.sigma)
+}
+
+/// Uploads `sums` into writable GPU accumulators.
+pub(crate) fn upload_sums(client: &GpuClient, sums: &HostAccum) -> Result<AccumBuffers, GpuError> {
+    let accum = client.upload(&sums.accum)?;
+    let weight_sum = client.upload(&sums.weight_sum)?;
+    let max_weight = client.upload(&sums.max_weight)?;
+
+    Ok(AccumBuffers {
+        accum,
+        weight_sum,
+        max_weight,
+    })
+}
+
+/// Reads the GPU accumulators back into host sums.
+pub(crate) fn read_sums(client: &GpuClient, sums: &AccumBuffers) -> Result<HostAccum, GpuError> {
+    let accum = client.read(&sums.accum)?;
+    let weight_sum = client.read(&sums.weight_sum)?;
+    let max_weight = client.read(&sums.max_weight)?;
+
+    Ok(HostAccum {
+        accum,
+        weight_sum,
+        max_weight,
+    })
 }

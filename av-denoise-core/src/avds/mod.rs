@@ -70,12 +70,13 @@ pub struct AvdsFrame {
     pub persistence: Option<Vec<f64>>,
     /// The chroma persistence sums, 6 values, Cb then Cr, `None` when not measured.
     pub chroma_persistence: Option<Vec<f64>>,
-    /// The luma pass's noise reading, 30 values, `None` when not measured.
-    pub noise: Option<Vec<f32>>,
-    /// The chroma pass's noise reading, 30 values, `None` when not measured.
+    /// The luma scene frame sigma, `None` when not measured.
+    pub frame_sigma: Option<f32>,
+    /// The chroma pass's noise reading, 11 values, `None` when not measured.
     pub chroma_noise: Option<Vec<f32>>,
-    /// The luma colour fit, 1974 values, `None` when not measured.
-    pub colour: Option<Vec<f32>>,
+    /// The luma cell noise map, one value per 8x8 cell in row-major order, `None` when not
+    /// measured.
+    pub noise_map: Option<Vec<f32>>,
     /// The chroma colour fit, 1974 values per plane, Cb then Cr, `None` when not measured.
     pub chroma_colour: Option<Vec<f32>>,
 }
@@ -91,26 +92,24 @@ impl AvdsFrame {
             chroma_table: None,
             persistence: None,
             chroma_persistence: None,
-            noise: None,
+            frame_sigma: None,
             chroma_noise: None,
-            colour: None,
+            noise_map: None,
             chroma_colour: None,
         }
     }
 
     /// The values of a group stored as `f32`, `None` for a group stored as `f64`.
     fn floats(&self, group: AvdsGroup) -> Option<&[f32]> {
-        let values = match group {
-            AvdsGroup::Table => &self.table,
-            AvdsGroup::ChromaTable => &self.chroma_table,
-            AvdsGroup::Noise => &self.noise,
-            AvdsGroup::ChromaNoise => &self.chroma_noise,
-            AvdsGroup::Colour => &self.colour,
-            AvdsGroup::ChromaColour => &self.chroma_colour,
-            AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => return None,
-        };
-
-        values.as_deref()
+        match group {
+            AvdsGroup::Table => self.table.as_deref(),
+            AvdsGroup::ChromaTable => self.chroma_table.as_deref(),
+            AvdsGroup::FrameSigma => self.frame_sigma.as_ref().map(std::slice::from_ref),
+            AvdsGroup::ChromaNoise => self.chroma_noise.as_deref(),
+            AvdsGroup::NoiseMap => self.noise_map.as_deref(),
+            AvdsGroup::ChromaColour => self.chroma_colour.as_deref(),
+            AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
+        }
     }
 
     /// The values of a group stored as `f64`, `None` for a group stored as `f32`.
@@ -120,9 +119,9 @@ impl AvdsFrame {
             AvdsGroup::ChromaPersistence => &self.chroma_persistence,
             AvdsGroup::Table
             | AvdsGroup::ChromaTable
-            | AvdsGroup::Noise
+            | AvdsGroup::FrameSigma
             | AvdsGroup::ChromaNoise
-            | AvdsGroup::Colour
+            | AvdsGroup::NoiseMap
             | AvdsGroup::ChromaColour => {
                 return None;
             },
@@ -135,11 +134,10 @@ impl AvdsFrame {
         match group {
             AvdsGroup::Table => Some(&mut self.table),
             AvdsGroup::ChromaTable => Some(&mut self.chroma_table),
-            AvdsGroup::Noise => Some(&mut self.noise),
             AvdsGroup::ChromaNoise => Some(&mut self.chroma_noise),
-            AvdsGroup::Colour => Some(&mut self.colour),
+            AvdsGroup::NoiseMap => Some(&mut self.noise_map),
             AvdsGroup::ChromaColour => Some(&mut self.chroma_colour),
-            AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
+            AvdsGroup::FrameSigma | AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
         }
     }
 
@@ -149,9 +147,9 @@ impl AvdsFrame {
             AvdsGroup::ChromaPersistence => Some(&mut self.chroma_persistence),
             AvdsGroup::Table
             | AvdsGroup::ChromaTable
-            | AvdsGroup::Noise
+            | AvdsGroup::FrameSigma
             | AvdsGroup::ChromaNoise
-            | AvdsGroup::Colour
+            | AvdsGroup::NoiseMap
             | AvdsGroup::ChromaColour => None,
         }
     }

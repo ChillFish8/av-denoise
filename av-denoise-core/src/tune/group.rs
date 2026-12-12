@@ -1,18 +1,14 @@
 use std::collections::VecDeque;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_gpu_client::tune::{DeviceProfile, SearchMode, TuningConfig, TuningMode};
 
-use super::config::{TuningConfig, TuningMode};
-use super::device::{DeviceLimits, DeviceProfile};
 use super::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned_on, tune_frames};
 use super::frame::{TuningFrame, check_engine_count};
-use super::identity::describe;
 use super::profile_key::{profile_key, tuning_frame_count};
-use super::search::SearchMode;
-use super::setup::{KernelSetup, engine_kernels};
-use crate::engine::{DevicePlane, Engine, EngineSpec, PassTimings, WindowSpan, copy_words_into};
+use super::setup::{KernelSetup, device_profile, engine_kernels};
+use crate::engine::{DevicePlane, Engine, EngineSpec, PassTimings, WindowSpan};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::grain::GrainChunks;
 
 /// Where a [TunedGroup] is in its stream.
@@ -22,7 +18,7 @@ enum State {
     /// Handing out the frames the buffered frames produced, oldest first.
     ///
     /// Each entry holds every engine's planes back to back, in group order.
-    Replaying { ready: VecDeque<Vec<Handle>> },
+    Replaying { ready: VecDeque<Vec<GpuBuffer>> },
     /// Forwarding every call to the engines.
     Settled,
 }
@@ -37,8 +33,7 @@ enum State {
 /// the [Engine](crate::Engine) contract. A failed tune is logged and the stream carries on with the
 /// stored results.
 pub struct TunedGroup {
-    device: cubecl::Device,
-    client: Client,
+    client: GpuClient,
     profile: DeviceProfile,
     specs: Vec<EngineSpec>,
     config: TuningConfig,
@@ -50,26 +45,18 @@ pub struct TunedGroup {
 }
 
 impl TunedGroup {
-    /// Prepares a group of one engine per spec on `client`, which runs on `device`.
+    /// Prepares a group of one engine per spec on `client`.
     ///
     /// Empty `specs` are an [Error::InvalidOptions].
-    pub fn new(
-        device: &cubecl::Device,
-        client: &Client,
-        specs: Vec<EngineSpec>,
-        config: TuningConfig,
-    ) -> Result<Self, Error> {
+    pub fn new(client: &GpuClient, specs: Vec<EngineSpec>, config: TuningConfig) -> Result<Self, Error> {
         if specs.is_empty() {
             let message = "a tuned group needs at least one engine".to_string();
             return Err(Error::InvalidOptions(message));
         }
 
-        let identity = describe(device, client);
-        let limits = DeviceLimits::from_client(client);
-        let profile = DeviceProfile { identity, limits };
+        let profile = device_profile(client);
 
         let mut group = Self {
-            device: device.clone(),
             client: client.clone(),
             profile,
             specs,
@@ -162,7 +149,7 @@ impl TunedGroup {
                     self.state = State::Settled;
                 }
 
-                copy_frame(&self.client, &self.specs, &frame, planes);
+                copy_frame(&self.client, &self.specs, &frame, planes)?;
 
                 Ok(())
             },
@@ -341,14 +328,7 @@ impl TunedGroup {
             mode: SearchMode::Families,
         };
 
-        let report = tune_frames(
-            &self.device,
-            &self.client,
-            &self.specs,
-            &tuning_frames,
-            &self.config,
-            &request,
-        );
+        let report = tune_frames(&self.client, &self.specs, &tuning_frames, &self.config, &request);
 
         if let TuneOutcome::Skipped(reason) = &report.outcome {
             tracing::warn!(%reason, "kernel tuning did not run, using the stored results");
@@ -360,7 +340,7 @@ impl TunedGroup {
     /// Builds the settled engines and pushes `frames` through them, keeping every ready frame.
     ///
     /// Each frame is dropped once it is pushed, so the buffer shrinks as the replay outputs grow.
-    fn replay(&mut self, frames: Vec<(TuningFrame, bool)>) -> Result<VecDeque<Vec<Handle>>, Error> {
+    fn replay(&mut self, frames: Vec<(TuningFrame, bool)>) -> Result<VecDeque<Vec<GpuBuffer>>, Error> {
         let mode = self.config.mode.after_tuning();
         self.engines = self.build_engines(mode)?;
 
@@ -397,17 +377,17 @@ impl TunedGroup {
         self.push_engines(&planes)
     }
 
-    /// Emits one frame from every engine into new handles, every engine's planes back to back.
-    fn emit_owned(&mut self) -> Result<Vec<Handle>, Error> {
+    /// Emits one frame from every engine into new buffers, every engine's planes back to back.
+    fn emit_owned(&mut self) -> Result<Vec<GpuBuffer>, Error> {
         let mut owned = Vec::new();
 
         for (spec, engine) in self.specs.iter().zip(&mut self.engines) {
             let geometry = spec.geometry();
-            let handles = geometry.empty_planes(&self.client, geometry.output);
-            let planes = geometry.device_planes(0, &handles);
+            let buffers = geometry.empty_planes(&self.client, geometry.output)?;
+            let planes = geometry.device_planes(0, &buffers);
 
             engine.emit_into(&planes)?;
-            owned.extend(handles);
+            owned.extend(buffers);
         }
 
         Ok(owned)
@@ -479,7 +459,12 @@ fn in_step(counts: &[usize]) -> Result<usize, Error> {
 }
 
 /// Copies a replayed frame, every engine's planes back to back, into the caller's `planes`.
-fn copy_frame(client: &Client, specs: &[EngineSpec], frame: &[Handle], planes: &[&[DevicePlane<'_>]]) {
+fn copy_frame(
+    client: &GpuClient,
+    specs: &[EngineSpec],
+    frame: &[GpuBuffer],
+    planes: &[&[DevicePlane<'_>]],
+) -> Result<(), Error> {
     let mut sources = frame.iter();
 
     for (spec, engine_planes) in specs.iter().zip(planes) {
@@ -490,8 +475,12 @@ fn copy_frame(client: &Client, specs: &[EngineSpec], frame: &[Handle], planes: &
             let source = sources
                 .next()
                 .expect("a replayed frame holds every engine's planes");
-            let words = geometry.plane_bytes(index, output) / 4;
-            copy_words_into(client, source, plane.handle(), words);
+            let bytes = geometry.plane_bytes(index, output) as u64;
+            let src = source.range(0, bytes);
+            let dst = plane.buffer().range(0, bytes);
+            client.copy_range(src, dst)?;
         }
     }
+
+    Ok(())
 }

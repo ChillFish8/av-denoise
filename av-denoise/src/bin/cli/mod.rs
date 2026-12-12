@@ -37,11 +37,9 @@ pub struct RunOptions {
     pub progress: bool,
     /// Where to write the grain data file, when one was asked for.
     pub avds: Option<PathBuf>,
-    /// Seconds tuning may take, when the user set a budget.
-    pub tune_budget: Option<f64>,
     /// Whether to print the timing report at the end of the run.
     pub timing_report: bool,
-    /// Whether every worker shares one wgpu device.
+    /// Whether every worker shares one GPU device.
     pub shared_device: bool,
 }
 
@@ -112,7 +110,7 @@ pub struct Args {
     /// The first backend that initialises is used. If none work the
     /// program exits with an error.
     ///
-    /// The list is comma-separated, for example `cuda,vulkan`.
+    /// The list is comma-separated, for example `vulkan` or `metal`.
     #[arg(
         short = 'A',
         long,

@@ -33,8 +33,8 @@ use crate::{ChromaLayout, GrainChunk, SceneGrain, build_table, frame_rows};
 
 const LUMA_ONLY: Measured = Measured {
     persistence: true,
-    noise: true,
-    colour: true,
+    frame_sigma: true,
+    noise_map: true,
     chroma: false,
 };
 

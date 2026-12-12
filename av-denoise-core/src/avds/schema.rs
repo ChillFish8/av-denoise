@@ -6,6 +6,7 @@ use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use parquet::schema::types::ColumnPath;
 
+use crate::collab::geometry::cell_map_len;
 use crate::nl4d::grain::consts::{
     AUTOCOV_LEN,
     CHROMA_LAGS,
@@ -18,8 +19,8 @@ use crate::nl4d::grain::consts::{
     LAG_RECORD_LEN,
     PERSISTENCE_LAGS,
     STRENGTH_GROUPS,
+    colour_frame_len,
 };
-use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{
     NOISE_CHANNELS,
@@ -54,12 +55,12 @@ pub enum AvdsGroup {
     /// The chroma persistence sums,
     /// [AvdsFrame::chroma_persistence](crate::avds::AvdsFrame::chroma_persistence).
     ChromaPersistence,
-    /// The luma noise reading, [AvdsFrame::noise](crate::avds::AvdsFrame::noise).
-    Noise,
+    /// The luma scene frame sigma, [AvdsFrame::frame_sigma](crate::avds::AvdsFrame::frame_sigma).
+    FrameSigma,
     /// The chroma noise reading, [AvdsFrame::chroma_noise](crate::avds::AvdsFrame::chroma_noise).
     ChromaNoise,
-    /// The luma colour fit, [AvdsFrame::colour](crate::avds::AvdsFrame::colour).
-    Colour,
+    /// The luma cell noise map, [AvdsFrame::noise_map](crate::avds::AvdsFrame::noise_map).
+    NoiseMap,
     /// The chroma colour fit, [AvdsFrame::chroma_colour](crate::avds::AvdsFrame::chroma_colour).
     ChromaColour,
     /// The chroma table statistics,
@@ -94,21 +95,22 @@ impl AvdsGroup {
         AvdsGroup::Table,
         AvdsGroup::Persistence,
         AvdsGroup::ChromaPersistence,
-        AvdsGroup::Noise,
+        AvdsGroup::FrameSigma,
         AvdsGroup::ChromaNoise,
-        AvdsGroup::Colour,
+        AvdsGroup::NoiseMap,
         AvdsGroup::ChromaColour,
         AvdsGroup::ChromaTable,
     ];
 
-    /// Values in one frame of the group.
-    pub(super) fn len(self) -> usize {
+    /// Values in one frame of the group, for a `width` by `height` video.
+    pub(super) fn len(self, width: u32, height: u32) -> usize {
         match self {
             AvdsGroup::Table => FRAME_TABLE_LEN,
             AvdsGroup::Persistence => FRAME_RECORD_LEN,
             AvdsGroup::ChromaPersistence => CHROMA_RECORD_LEN,
-            AvdsGroup::Noise | AvdsGroup::ChromaNoise => READING_AVDS_WORDS as usize,
-            AvdsGroup::Colour => colour_frame_len(1),
+            AvdsGroup::FrameSigma => 1,
+            AvdsGroup::ChromaNoise => READING_AVDS_WORDS as usize,
+            AvdsGroup::NoiseMap => cell_map_len(width, height),
             AvdsGroup::ChromaColour => colour_frame_len(CHROMA_PLANES as u32),
             AvdsGroup::ChromaTable => CHROMA_PLANES * FRAME_TABLE_LEN,
         }
@@ -119,9 +121,9 @@ impl AvdsGroup {
             AvdsGroup::Table => "table statistics",
             AvdsGroup::Persistence => "persistence",
             AvdsGroup::ChromaPersistence => "chroma persistence",
-            AvdsGroup::Noise => "noise reading",
+            AvdsGroup::FrameSigma => "frame sigma",
             AvdsGroup::ChromaNoise => "chroma noise reading",
-            AvdsGroup::Colour => "colour fit",
+            AvdsGroup::NoiseMap => "noise map",
             AvdsGroup::ChromaColour => "chroma colour fit",
             AvdsGroup::ChromaTable => "chroma table statistics",
         }
@@ -147,6 +149,20 @@ impl Column {
         let indices = (start..start + len).collect();
 
         Self::new(name, group, value, indices)
+    }
+
+    /// A fixed-size list column of `len` values from `start` of the group's values, even when
+    /// `len` is 1.
+    fn list_span(name: impl Into<String>, group: AvdsGroup, value: Value, start: usize, len: usize) -> Self {
+        let indices = (start..start + len).collect();
+
+        Self {
+            name: name.into(),
+            group,
+            value,
+            indices,
+            list: true,
+        }
     }
 
     /// The Parquet path of the column's values, which sit under `list.item` in a list.
@@ -191,20 +207,21 @@ pub(super) fn list_item(item_type: DataType) -> Arc<Field> {
     Arc::new(field)
 }
 
-/// Every measurement column, grouped and in file order.
-pub(super) fn columns() -> Vec<Column> {
+/// Every measurement column, grouped and in file order, for a `width` by `height` video.
+pub(super) fn columns(width: u32, height: u32) -> Vec<Column> {
     let mut columns = table_columns();
     columns.extend(persistence_columns());
     columns.extend(chroma_persistence_columns());
 
-    let noise = noise_columns(AvdsGroup::Noise, "noise");
-    columns.extend(noise);
+    let frame_sigma = Column::span("frame_sigma", AvdsGroup::FrameSigma, Value::Float, 0, 1);
+    columns.push(frame_sigma);
 
     let chroma_noise = noise_columns(AvdsGroup::ChromaNoise, "chroma_noise");
     columns.extend(chroma_noise);
 
-    let colour = colour_columns(AvdsGroup::Colour, &["luma"]);
-    columns.extend(colour);
+    let map_len = cell_map_len(width, height);
+    let noise_map = Column::list_span("noise_map", AvdsGroup::NoiseMap, Value::Float, 0, map_len);
+    columns.push(noise_map);
 
     let chroma_colour = colour_columns(AvdsGroup::ChromaColour, &["cb", "cr"]);
     columns.extend(chroma_colour);

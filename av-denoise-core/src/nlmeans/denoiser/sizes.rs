@@ -1,9 +1,9 @@
-use cubecl::prelude::*;
-
+use super::lookahead::{lookahead_depth_for, lookahead_frames};
 use super::noise::{measured_noise_shape, runs_motion_pass};
-use super::{lookahead_depth_for, lookahead_frames, motion_pass_sizes};
+use super::pass::motion_pass_sizes;
 pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
+use crate::gpu::GpuClient;
 use crate::motion;
 use crate::nlmeans::params::NlmParams;
 use crate::noise::{
@@ -18,7 +18,7 @@ use crate::noise::{
 /// Bytes in one element of every buffer sized here, which all hold `f32`, `i32` or `u32`.
 const ELEMENT_BYTES: u64 = 4;
 
-/// The geometry-sized buffers of an [NlmDenoiser](super::NlmDenoiser) beyond its frame rings.
+/// The geometry-sized buffers of a [NlmDenoiser](super::NlmDenoiser) beyond its frame rings.
 pub(crate) struct FrontSizes {
     pub buffers: Vec<BufferSize>,
 }
@@ -46,53 +46,47 @@ fn pyramid_ring(width: u32, height: u32, levels: u32, align: StorageAlign, slots
     times(per_frame, slots)
 }
 
-/// The element count of every buffer [NlmDenoiser::new](super::NlmDenoiser::new) sizes from the frame,
-/// other than the frame rings.
-///
-/// It also counts the noise buffers only the reading setters allocate, which are far smaller than
-/// the frame ring, and the motion pass's buffers. With `reads_luma_motion`, the motion buffers are
-/// those a front that refines the luma pass's motion keeps.
-///
-/// Each count repeats its allocation's formula in checked `u64`. The geometry must have passed
-/// [PassGeometry::check_ring_fits](crate::engine::PassGeometry::check_ring_fits) for the frame ring, which
-/// keeps the pixel count within `u32` so the shared size helpers called here cannot overflow.
+/// The element count of every buffer [NlmDenoiser::new](super::NlmDenoiser::new) sizes from
+/// the frame, other than the frame rings.
 pub(crate) fn front_buffer_sizes(
-    client: &Client,
+    client: &GpuClient,
     params: &NlmParams,
     width: u32,
     height: u32,
     reads_luma_motion: bool,
 ) -> FrontSizes {
-    let align = StorageAlign::from_client(client);
+    let align = StorageAlign::from_gpu_client(client);
     let channels = params.channels.count();
     let total_frames = u64::from(params.total_frames());
     let mut buffers = Vec::new();
 
     let noise_shape = measured_noise_shape(params, width, height, align);
     let held_frames = lookahead_frames(params.temporal_radius);
-    let lookahead_frames = u64::from(held_frames);
+    let lookahead_count = u64::from(held_frames);
     if noise_shape.is_some() {
         let pixels = u64::from(width).checked_mul(u64::from(height));
         let frame_len = times(pixels, u64::from(channels));
-        let lookahead = times(frame_len, lookahead_frames);
+        let lookahead = times(frame_len, lookahead_count);
         buffers.push(("noise look-ahead ring", lookahead));
+    }
 
+    if noise_shape.is_some_and(|shape| !shape.scene_driven) {
         let cubes_x = u64::from(width.div_ceil(IMMERKAER_BLOCK_X));
         let cubes_y = u64::from(height.div_ceil(IMMERKAER_BLOCK_Y));
         let lanes = u64::from(IMMERKAER_LANES);
         let partials = times(cubes_x.checked_mul(cubes_y), lanes);
         let slot_bytes = padded_slot_bytes(partials, align);
-        let ring = slot_ring(slot_bytes, lookahead_frames);
+        let ring = slot_ring(slot_bytes, lookahead_count);
         buffers.push(("noise partials ring", ring));
     }
 
-    if noise_shape.is_some_and(|shape| shape.temporal) {
+    if noise_shape.is_some_and(|shape| shape.temporal && !shape.scene_driven) {
         let (blocks_x, blocks_y) = temporal_stats_blocks(width, height);
         let blocks = u64::from(blocks_x).checked_mul(u64::from(blocks_y));
         let record_len = u64::from(temporal_stats_record_len(channels));
         let slot_len = times(blocks, record_len);
         let slot_bytes = padded_slot_bytes(slot_len, align);
-        let ring = slot_ring(slot_bytes, lookahead_frames);
+        let ring = slot_ring(slot_bytes, lookahead_count);
         buffers.push(("temporal stats ring", ring));
     }
 
@@ -105,13 +99,12 @@ pub(crate) fn front_buffer_sizes(
         return FrontSizes { buffers };
     }
 
-    // A front that refines the luma pass's motion keeps one full-resolution level per frame.
     if reads_luma_motion {
         let pyramid = pyramid_ring(width, height, 1, align, total_frames);
         buffers.push(("motion pyramid ring", pyramid));
 
         if noise_shape.is_some() {
-            let lookahead_pyramid = pyramid_ring(width, height, 1, align, lookahead_frames);
+            let lookahead_pyramid = pyramid_ring(width, height, 1, align, lookahead_count);
             buffers.push(("look-ahead pyramid ring", lookahead_pyramid));
         }
     }

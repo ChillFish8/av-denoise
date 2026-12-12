@@ -1,10 +1,9 @@
-use super::{Plane, check_plane, gpu_reading, state_for, static_blocks};
+use super::{Plane, ReadingRunner, check_plane, gpu_reading, static_blocks};
 use crate::noise::reading::TAG_ACCEPTED;
-use crate::noise::state::{BLOCK_ACCEPTED, ReadingSettings, SAMPLE_RUN_ACCEPTED, channel_flag};
+use crate::noise::settings::{BLOCK_ACCEPTED, SAMPLE_RUN_ACCEPTED, channel_flag};
 use crate::noise::stats::{lower_quartile, median};
 use crate::noise::temporal::{RHO_SIGMA_GATE, STATIC_GATE, TemporalNoiseSample, accepted_channel_indices};
 use crate::noise::tests::records::{BlockSpec, hashed_partials};
-use crate::tune::tests::runtime::test_client;
 
 /// The median and lower quartile of channel `channel`'s sigma over every block not in `left_out`.
 fn expected_channel_sigma(blocks: &[BlockSpec], channel: usize, left_out: &[usize]) -> (f32, f32) {
@@ -67,14 +66,15 @@ fn channel_1_textured_blocks(plane: Plane, seed: u32) -> (Vec<BlockSpec>, Vec<us
 
 /// Asserts each channel's accepted flags and accepted lanes name the blocks the host accepts, and
 /// returns how many blocks each channel accepted.
-fn assert_channel_accepted(plane: Plane, partials: &[f32], records: &[f32]) -> Vec<usize> {
-    let client = test_client();
-    let settings = ReadingSettings::default();
-    let state = state_for(&client, plane, true, settings, partials, records);
-    state.queue_reading(0).expect("the reading queues");
-
-    let flags = state.read_block_flags();
-    let sample_tags = state.read_sample_tags();
+fn assert_channel_accepted(
+    run: ReadingRunner,
+    plane: Plane,
+    partials: &[f32],
+    records: &[f32],
+) -> Vec<usize> {
+    let output = run(plane, true, partials, records);
+    let flags = output.block_flags;
+    let sample_tags = output.sample_tags;
     let block_count = plane.blocks();
     let mut counts = Vec::new();
 
@@ -100,15 +100,13 @@ fn assert_channel_accepted(plane: Plane, partials: &[f32], records: &[f32]) -> V
     counts
 }
 
-#[test]
-fn a_channel_1_moving_texture_block_is_excluded_from_channel_1_only() {
-    let client = test_client();
+pub(crate) fn check_a_channel_1_moving_texture_block_is_excluded_from_channel_1_only(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let luma = Plane::luma(plane.width, plane.height);
     let partials = hashed_partials(plane.width, plane.height, 103);
     let (blocks, textured) = channel_1_textured_blocks(plane, 103);
     let records = plane.records(&blocks);
-    let (gpu, host) = check_plane(plane, &partials, &records);
+    let (gpu, host) = check_plane(run, plane, &partials, &records);
 
     let sample = gpu.sample.expect("the chroma frame has a sample");
     let host_sample = host.sample.expect("the host has a sample");
@@ -117,7 +115,7 @@ fn a_channel_1_moving_texture_block_is_excluded_from_channel_1_only() {
     assert_channel_excludes(sample, &blocks, 0, &[]);
 
     let luma_records = luma.records(&blocks);
-    let (luma_gpu, _) = gpu_reading(&client, luma, true, &partials, &luma_records);
+    let (luma_gpu, _) = gpu_reading(run, luma, true, &partials, &luma_records);
     let luma_sample = luma_gpu.sample.expect("the channel 0 frame has a sample");
 
     assert_eq!(sample.sigma[0].to_bits(), luma_sample.sigma[0].to_bits());
@@ -130,7 +128,7 @@ fn a_channel_1_moving_texture_block_is_excluded_from_channel_1_only() {
     assert_eq!(gpu.accepted, luma_gpu.accepted);
 
     let block_count = plane.blocks();
-    let counts = assert_channel_accepted(plane, &partials, &records);
+    let counts = assert_channel_accepted(run, plane, &partials, &records);
     assert_eq!(counts, [block_count, block_count - textured.len()]);
 }
 
@@ -155,13 +153,12 @@ fn channel_1_moved_texture_blocks(plane: Plane, seed: u32) -> (Vec<BlockSpec>, V
     (blocks, textured)
 }
 
-#[test]
-fn a_channel_1_only_moved_texture_block_is_excluded_from_channel_1() {
+pub(crate) fn check_a_channel_1_only_moved_texture_block_is_excluded_from_channel_1(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 109);
     let (blocks, textured) = channel_1_moved_texture_blocks(plane, 109);
     let records = plane.records(&blocks);
-    let (gpu, host) = check_plane(plane, &partials, &records);
+    let (gpu, host) = check_plane(run, plane, &partials, &records);
 
     let sample = gpu.sample.expect("the chroma frame has a sample");
     let host_sample = host.sample.expect("the host has a sample");
@@ -170,12 +167,11 @@ fn a_channel_1_only_moved_texture_block_is_excluded_from_channel_1() {
     assert_channel_excludes(sample, &blocks, 0, &[]);
 
     let block_count = plane.blocks();
-    let counts = assert_channel_accepted(plane, &partials, &records);
+    let counts = assert_channel_accepted(run, plane, &partials, &records);
     assert_eq!(counts, [block_count, block_count]);
 }
 
-#[test]
-fn each_channel_rejects_its_own_outliers() {
+pub(crate) fn check_each_channel_rejects_its_own_outliers(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 107);
     let mut blocks = static_blocks(plane, 107);
@@ -191,7 +187,7 @@ fn each_channel_rejects_its_own_outliers() {
     }
 
     let records = plane.records(&blocks);
-    let (gpu, host) = check_plane(plane, &partials, &records);
+    let (gpu, host) = check_plane(run, plane, &partials, &records);
 
     let sample = gpu.sample.expect("the chroma frame has a sample");
     let host_sample = host.sample.expect("the host has a sample");
@@ -201,7 +197,7 @@ fn each_channel_rejects_its_own_outliers() {
     assert_channel_excludes(host_sample, &blocks, 1, &channel_1_outliers);
 
     let block_count = plane.blocks();
-    let counts = assert_channel_accepted(plane, &partials, &records);
+    let counts = assert_channel_accepted(run, plane, &partials, &records);
     assert_eq!(counts, [block_count - 4, block_count - 4]);
 }
 
@@ -219,23 +215,26 @@ fn untrusted_channel_blocks(plane: Plane, seed: u32, channel: usize) -> Vec<Bloc
     blocks
 }
 
-/// Asserts the GPU flags no block as accepted by channel `channel`.
-fn assert_channel_accepts_nothing(plane: Plane, partials: &[f32], records: &[f32], channel: u32) {
-    let client = test_client();
-    let settings = ReadingSettings::default();
-    let state = state_for(&client, plane, true, settings, partials, records);
-    state.queue_reading(0).expect("the reading queues");
-
-    let flags = state.read_block_flags();
+/// Asserts the reading flags no block as accepted by channel `channel`.
+fn assert_channel_accepts_nothing(
+    run: ReadingRunner,
+    plane: Plane,
+    partials: &[f32],
+    records: &[f32],
+    channel: u32,
+) {
+    let output = run(plane, true, partials, records);
     let flag = channel_flag(BLOCK_ACCEPTED, channel);
-    let flagged = flags.iter().filter(|&&flags| flags & flag != 0).count();
+    let flagged = output
+        .block_flags
+        .iter()
+        .filter(|&&flags| flags & flag != 0)
+        .count();
 
     assert_eq!(flagged, 0, "channel {channel} accepted flags");
 }
 
-#[test]
-fn a_starved_channel_1_leaves_channel_0_valid() {
-    let client = test_client();
+pub(crate) fn check_a_starved_channel_1_leaves_channel_0_valid(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let luma = Plane::luma(plane.width, plane.height);
     let partials = hashed_partials(plane.width, plane.height, 109);
@@ -246,12 +245,12 @@ fn a_starved_channel_1_leaves_channel_0_valid() {
     }
 
     let records = plane.records(&blocks);
-    let (gpu, host) = check_plane(plane, &partials, &records);
+    let (gpu, host) = check_plane(run, plane, &partials, &records);
     let sample = gpu.sample.expect("channel 0 keeps its sample");
     let host_sample = host.sample.expect("the host keeps channel 0's sample");
 
     let luma_records = luma.records(&blocks);
-    let (luma_gpu, _) = gpu_reading(&client, luma, true, &partials, &luma_records);
+    let (luma_gpu, _) = gpu_reading(run, luma, true, &partials, &luma_records);
     let luma_sample = luma_gpu.sample.expect("the channel 0 frame has a sample");
 
     assert_eq!(sample.valid, [true, false]);
@@ -262,8 +261,7 @@ fn a_starved_channel_1_leaves_channel_0_valid() {
     assert_eq!((sample.sigma[1], sample.sigma_low[1]), (0.0, 0.0));
 }
 
-#[test]
-fn an_untrusted_channel_1_reference_matches_the_host() {
+pub(crate) fn check_an_untrusted_channel_1_reference_matches_the_host(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 113);
     let blocks = untrusted_channel_blocks(plane, 113, 1);
@@ -271,21 +269,20 @@ fn an_untrusted_channel_1_reference_matches_the_host() {
     let host_indices = accepted_channel_indices(&records, plane.channels, plane.width, plane.height, 1);
     assert_eq!(host_indices, None, "channel 1's ceiling is not trusted");
 
-    let (gpu, _) = check_plane(plane, &partials, &records);
+    let (gpu, _) = check_plane(run, plane, &partials, &records);
     let sample = gpu.sample.expect("channel 0 keeps its sample");
 
     assert_eq!(sample.valid, [true, false]);
-    assert_channel_accepts_nothing(plane, &partials, &records, 1);
+    assert_channel_accepts_nothing(run, plane, &partials, &records, 1);
 }
 
-#[test]
-fn an_untrusted_channel_0_leaves_channel_1_valid() {
+pub(crate) fn check_an_untrusted_channel_0_leaves_channel_1_valid(run: ReadingRunner) {
     let plane = Plane::chroma(256, 192);
     let partials = hashed_partials(plane.width, plane.height, 127);
     let blocks = untrusted_channel_blocks(plane, 127, 0);
     let records = plane.records(&blocks);
 
-    let (gpu, _) = check_plane(plane, &partials, &records);
+    let (gpu, _) = check_plane(run, plane, &partials, &records);
     let sample = gpu.sample.expect("channel 1 keeps its sample");
 
     assert_eq!(sample.valid, [false, true]);
@@ -293,5 +290,5 @@ fn an_untrusted_channel_0_leaves_channel_1_valid() {
     assert_eq!((sample.rho, sample.static_fraction), (0.0, 0.0));
     assert_eq!(gpu.accepted, 0);
     assert_channel_excludes(sample, &blocks, 1, &[]);
-    assert_channel_accepts_nothing(plane, &partials, &records, 0);
+    assert_channel_accepts_nothing(run, plane, &partials, &records, 0);
 }

@@ -18,6 +18,8 @@ pub struct AvdsWriter<W: Write + Send> {
     writer: ArrowWriter<W>,
     schema: Arc<Schema>,
     columns: Vec<Column>,
+    width: u32,
+    height: u32,
     /// The frame the next row must hold, which is also the rows written so far.
     next_frame: u64,
 }
@@ -26,7 +28,7 @@ impl<W: Write + Send> AvdsWriter<W> {
     /// Starts a file in `writer` with the metadata of `meta`.
     pub fn new(writer: W, meta: &AvdsMeta) -> Result<Self, anyhow::Error> {
         let pairs = metadata_pairs(meta);
-        let columns = columns();
+        let columns = columns(meta.width, meta.height);
         let schema = arrow_schema(&columns);
         let schema = Arc::new(schema);
         let properties = writer_properties(&columns, pairs);
@@ -38,6 +40,8 @@ impl<W: Write + Send> AvdsWriter<W> {
             writer,
             schema,
             columns,
+            width: meta.width,
+            height: meta.height,
             next_frame: 0,
         })
     }
@@ -53,7 +57,7 @@ impl<W: Write + Send> AvdsWriter<W> {
                 anyhow::bail!("grain data rows must be in frame order, got frame {got} for frame {expected}");
             }
 
-            check_lengths(row)?;
+            check_lengths(row, self.width, self.height)?;
         }
 
         let batch = record_batch(&self.schema, &self.columns, rows)?;
@@ -99,7 +103,7 @@ pub fn write_avds<W: Write + Send>(
 }
 
 /// Refuses a row whose measured groups hold the wrong number of values.
-fn check_lengths(row: &AvdsFrame) -> Result<(), anyhow::Error> {
+fn check_lengths(row: &AvdsFrame, width: u32, height: u32) -> Result<(), anyhow::Error> {
     for group in AvdsGroup::ALL {
         let float_len = row.floats(group).map(<[f32]>::len);
         let double_len = row.doubles(group).map(<[f64]>::len);
@@ -107,7 +111,7 @@ fn check_lengths(row: &AvdsFrame) -> Result<(), anyhow::Error> {
             continue;
         };
 
-        let expected = group.len();
+        let expected = group.len(width, height);
         if len != expected {
             let name = group.name();
             let frame = row.frame;

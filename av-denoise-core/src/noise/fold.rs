@@ -1,18 +1,20 @@
-use std::sync::atomic::Ordering;
-
-use anyhow::ensure;
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
-use super::correlation::{CORRELATION_FACTOR_TABLE, build_spatial_offset_lut, spatial_offset_lut_len};
-use super::derived::{DERIVED_WORDS, DerivedCoefficients, DerivedValues, NoiseConsumer};
-use super::history::{NOISE_WINDOW_LEN, ReadingHistory, WindowBounds};
-use super::kernels::noise_window_fold;
-use super::reading::READING_WORDS;
-use super::spatial::{RESULTS_PER_SLOT, immerkaer_sigma_scale};
-use super::state::{NoiseShape, NoiseState, ReadingSettings};
-use super::{NOISE_BLOCK_1D, NOISE_CHANNELS};
-use crate::tune::gpu::bind;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::NOISE_BLOCK_1D;
+use super::NOISE_CHANNELS;
+use super::correlation::CORRELATION_FACTOR_TABLE;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::correlation::build_spatial_offset_lut;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::derived::DerivedValues;
+use super::derived::{DerivedCoefficients, NoiseConsumer};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::history::{ReadingHistory, WindowBounds};
+use super::settings::ReadingSettings;
+use super::spatial::immerkaer_sigma_scale;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::NOISE_WINDOW_FOLD;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// The factor each frame's combined reading is scaled by before the median.
 pub(crate) const FOLD_SIGMA_SCALE: u32 = 0;
@@ -36,6 +38,7 @@ pub(crate) const FOLD_SPECTRUM: u32 = 13;
 pub(crate) const FOLD_WORDS: u32 = 14;
 
 /// The scene sigma a fold takes when no scene reading replaces the luma chains.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 const NO_SCENE_SIGMA: f32 = -1.0;
 
 /// The words of one chain, its valid flag then one sigma per channel.
@@ -56,6 +59,18 @@ pub(crate) const STATE_RHO_VALID: u32 = STATE_TEMPORAL_ONLY + STATE_CHAIN_WORDS;
 pub(crate) const STATE_RHO: u32 = STATE_RHO_VALID + 1;
 /// The `f32` words of the stream state.
 pub(crate) const STATE_WORDS: u32 = STATE_RHO + 1;
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    NOISE_WINDOW_FOLD.workgroup[0] == NOISE_BLOCK_1D,
+    "the window fold runs on the expected workgroup size"
+);
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    NOISE_WINDOW_FOLD.binds_densely(7),
+    "the window fold reads every binding"
+);
 
 /// How a stream folds its readings.
 ///
@@ -83,31 +98,6 @@ impl Default for FoldSettings {
     }
 }
 
-/// The NLM noise-floor tables of one search window, one entry per candidate.
-pub(super) struct OffsetTables {
-    pub(super) radius: u32,
-    /// The main pass's noise offset scaled by the spatial offset factor at the folded rho.
-    pub(super) spatial: Handle,
-    /// The input noise offset with a zero centre, which the NLM pilot reads.
-    pub(super) pilot: Handle,
-}
-
-impl OffsetTables {
-    /// The tables of a `radius` window built on the host from `derived` at a rho of 0.
-    pub(super) fn from_host(client: &Client, radius: u32, derived: DerivedValues) -> Self {
-        let spatial_entries = build_spatial_offset_lut(radius, 0.0, derived.noise_offset);
-        let spatial_bytes = f32::as_bytes(&spatial_entries);
-        let pilot_entries = build_spatial_offset_lut(radius, 0.0, derived.input_noise_offset);
-        let pilot_bytes = f32::as_bytes(&pilot_entries);
-
-        Self {
-            radius,
-            spatial: client.create_from_slice(spatial_bytes),
-            pilot: client.create_from_slice(pilot_bytes),
-        }
-    }
-}
-
 /// The settings a noise state is built with.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct NoiseSettings {
@@ -115,13 +105,12 @@ pub(crate) struct NoiseSettings {
     pub fold: FoldSettings,
 }
 
-/// The fold settings buffer's words for `settings` on a plane of `shape`.
-pub(super) fn fold_words(shape: NoiseShape, settings: NoiseSettings) -> [f32; FOLD_WORDS as usize] {
-    let fold = settings.fold;
+/// The fold settings buffer's words for `fold` on a `width` by `height` plane.
+pub(super) fn fold_words(width: u32, height: u32, fold: FoldSettings) -> [f32; FOLD_WORDS as usize] {
     let coefficients = fold.coefficients;
     let mut words = [0.0f32; FOLD_WORDS as usize];
 
-    let interior = ((shape.width - 2) as f32) * ((shape.height - 2) as f32);
+    let interior = ((width - 2) as f32) * ((height - 2) as f32);
     let immerkaer_divisor = 6.0 * interior;
 
     words[FOLD_SIGMA_SCALE as usize] = fold.sigma_scale;
@@ -148,135 +137,151 @@ fn flag(on: bool) -> f32 {
     if on { 1.0 } else { 0.0 }
 }
 
-impl NoiseState {
-    /// Queues one fold of the recorded frames `bounds` names into the stream state, the derived
-    /// values and the offset tables, in one launch.
-    ///
-    /// A state that pools colour cells also sums the same frames' cells and fits the grain model
-    /// from them. A state that holds fixed values queues nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `bounds` reaches past the frames recorded since the last reset.
-    pub(crate) fn queue_window_fold(&self, bounds: WindowBounds) -> Result<(), anyhow::Error> {
-        self.queue_fold(bounds, None)
-    }
+/// The NLM noise-floor tables of one search window, one entry per candidate.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+struct OffsetTables {
+    /// The search radius the tables cover.
+    radius: u32,
+    /// The main pass's noise offset scaled by the spatial offset factor at the folded rho.
+    spatial: GpuBuffer,
+    /// The input noise offset with a zero centre, which the NLM pilot reads.
+    pilot: GpuBuffer,
+}
 
-    /// [Self::queue_window_fold] with `luma_sigma`, the scene reading's frame sigma, in place of
-    /// channel 0's chains in the derived values.
-    pub(crate) fn queue_scene_fold(
-        &self,
-        bounds: WindowBounds,
-        luma_sigma: f32,
-    ) -> Result<(), anyhow::Error> {
-        self.queue_fold(bounds, Some(luma_sigma))
-    }
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl OffsetTables {
+    /// The tables of a `radius` window built on the host from `derived` at a rho of 0.
+    fn from_host(client: &GpuClient, radius: u32, derived: DerivedValues) -> Result<Self, GpuError> {
+        let spatial_entries = build_spatial_offset_lut(radius, 0.0, derived.noise_offset);
+        let pilot_entries = build_spatial_offset_lut(radius, 0.0, derived.input_noise_offset);
 
-    fn queue_fold(&self, bounds: WindowBounds, luma_sigma: Option<f32>) -> Result<(), anyhow::Error> {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return Ok(());
+        let tables = OffsetTables {
+            radius,
+            spatial: client.upload(&spatial_entries)?,
+            pilot: client.upload(&pilot_entries)?,
         };
 
-        self.check_recorded(bounds)?;
-        self.fold_history(&measurement.history, bounds, luma_sigma)?;
-        self.queue_colour_window(bounds);
-
-        Ok(())
-    }
-
-    /// Queues one fold of the history frames `bounds` names into the stream state, the derived
-    /// values and the offset tables, in one launch.
-    ///
-    /// `luma_sigma`, when set, replaces channel 0's chains in the derived values. A state that
-    /// holds fixed values queues nothing.
-    pub(super) fn fold_history(
-        &self,
-        history: &ReadingHistory,
-        bounds: WindowBounds,
-        luma_sigma: Option<f32>,
-    ) -> Result<(), anyhow::Error> {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return Ok(());
-        };
-
-        let frames = bounds.len();
-        ensure!(
-            frames <= NOISE_WINDOW_LEN,
-            "a window of {frames} frames is past the {NOISE_WINDOW_LEN} a fold reads"
-        );
-
-        let capacity = history.capacity();
-        ensure!(
-            frames <= capacity,
-            "a window of {frames} frames is past the {capacity} history slots"
-        );
-
-        let records_len = (capacity * READING_WORDS) as usize;
-        let results_len = capacity as usize * RESULTS_PER_SLOT;
-        let records = history.records();
-        let results = history.results();
-        let table_args = self.table_args();
-        let scene_sigma = luma_sigma.unwrap_or(NO_SCENE_SIGMA);
-
-        unsafe {
-            noise_window_fold::launch_unchecked(
-                &self.client,
-                CubeCount::new_1d(1),
-                CubeDim::new_1d(NOISE_BLOCK_1D),
-                bind(records, records_len),
-                bind(results, results_len),
-                bind(&measurement.fold_settings, FOLD_WORDS as usize),
-                bind(&measurement.fold_state, STATE_WORDS as usize),
-                bind(&self.derived, DERIVED_WORDS as usize),
-                table_args.spatial,
-                table_args.pilot,
-                bounds.centre(),
-                bounds.first(),
-                bounds.last(),
-                scene_sigma,
-                capacity,
-                self.shape.channels,
-                table_args.radius,
-            );
-        }
-
-        Ok(())
-    }
-
-    /// Starts a new stream, so the next fold reads only frames recorded after this call.
-    pub(crate) fn reset_stream(&self) {
-        let Some(measurement) = self.measurement.as_ref() else {
-            return;
-        };
-
-        measurement.recorded.store(0, Ordering::Relaxed);
-    }
-
-    /// The offset tables and their search radius.
-    ///
-    /// Without tables the kernel never touches them, so the derived buffer stands in.
-    fn table_args(&self) -> TableArgs {
-        let Some(tables) = self.offset_tables.as_ref() else {
-            return TableArgs {
-                spatial: bind(&self.derived, DERIVED_WORDS as usize),
-                pilot: bind(&self.derived, DERIVED_WORDS as usize),
-                radius: 0,
-            };
-        };
-
-        let table_len = spatial_offset_lut_len(tables.radius);
-
-        TableArgs {
-            spatial: bind(&tables.spatial, table_len),
-            pilot: bind(&tables.pilot, table_len),
-            radius: tables.radius,
-        }
+        Ok(tables)
     }
 }
 
-/// The fold's offset table bindings and their search radius, 0 without tables.
-struct TableArgs {
-    spatial: BufferArg,
-    pilot: BufferArg,
-    radius: u32,
+/// The buffers a noise stream's window folds write, and the settings they fold with.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub struct NoiseFold {
+    /// The channels each fold covers.
+    channels: u32,
+    /// The fold settings words.
+    settings: GpuBuffer,
+    /// The windowed chains and rho.
+    state: GpuBuffer,
+    /// The derived values every noise consumer reads.
+    derived: GpuBuffer,
+    /// The offset tables, when the stream keeps them.
+    tables: Option<OffsetTables>,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl NoiseFold {
+    /// The fold of a `width` by `height` plane with `channels` channels under `fold`.
+    ///
+    /// The derived values start at `initial`. The offset tables start as the host builds them from
+    /// `initial` at a rho of 0.
+    pub fn new(
+        client: &GpuClient,
+        width: u32,
+        height: u32,
+        channels: u32,
+        fold: FoldSettings,
+        initial: DerivedValues,
+    ) -> Result<Self, GpuError> {
+        check_channels(&NOISE_WINDOW_FOLD, channels)?;
+
+        let settings_words = fold_words(width, height, fold);
+        let state_words = [0.0_f32; STATE_WORDS as usize];
+        let derived_words = initial.to_words();
+        let tables = fold
+            .offset_tables
+            .map(|radius| OffsetTables::from_host(client, radius, initial));
+
+        let noise_fold = NoiseFold {
+            channels,
+            settings: client.upload(&settings_words)?,
+            state: client.upload(&state_words)?,
+            derived: client.upload(&derived_words)?,
+            tables: tables.transpose()?,
+        };
+
+        Ok(noise_fold)
+    }
+
+    /// The windowed chains and rho, as the stream state lays them out.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the parity tests read the state back")
+    )]
+    pub fn state(&self) -> &GpuBuffer {
+        &self.state
+    }
+
+    /// The derived values, as the derived buffer lays them out.
+    pub fn derived(&self) -> &GpuBuffer {
+        &self.derived
+    }
+
+    /// The spatial offset table, `None` without tables.
+    pub fn spatial_offsets(&self) -> Option<&GpuBuffer> {
+        self.tables.as_ref().map(|tables| &tables.spatial)
+    }
+
+    /// The pilot offset table, `None` without tables.
+    pub fn pilot_offsets(&self) -> Option<&GpuBuffer> {
+        self.tables.as_ref().map(|tables| &tables.pilot)
+    }
+}
+
+/// Queues one fold of the history frames `bounds` names into the stream state, the derived values
+/// and the offset tables, in one launch.
+///
+/// `luma_sigma`, when set, replaces channel 0's chains in the derived values. Without tables, both
+/// table bindings take the client's dummy buffer, which the kernel never touches.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub fn fold_history(
+    client: &GpuClient,
+    fold: &NoiseFold,
+    history: &ReadingHistory,
+    bounds: WindowBounds,
+    luma_sigma: Option<f32>,
+) -> Result<(), GpuError> {
+    let capacity = history.capacity();
+    let dummy = client.dummy_buffer();
+    let (radius, spatial, pilot) = match &fold.tables {
+        Some(tables) => (tables.radius, &tables.spatial, &tables.pilot),
+        None => (0, dummy, dummy),
+    };
+
+    let scene_sigma = luma_sigma.unwrap_or(NO_SCENE_SIGMA);
+    let spec = [capacity, fold.channels, radius];
+    let push = [
+        bounds.centre(),
+        bounds.first(),
+        bounds.last(),
+        scene_sigma.to_bits(),
+    ];
+    let bindings = [
+        history.records().whole(),
+        history.results().whole(),
+        fold.settings.whole(),
+        fold.state.whole(),
+        fold.derived.whole(),
+        spatial.whole(),
+        pilot.whole(),
+    ];
+    let launch = Launch {
+        kernel: &NOISE_WINDOW_FOLD,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch)
 }

@@ -1,40 +1,24 @@
 use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
 use std::sync::Mutex;
 
-use cubecl::prelude::Client;
+use av_denoise_core::GpuClient;
 
 use super::accelerate::Accelerator;
-#[cfg(feature = "cuda")]
-use super::cuda_check::open_checked;
+use super::device::Device;
+use crate::cache::open_options;
 
 /// Backends already reported as unavailable, and the lock guarding the panic hook.
-///
-/// The hook is process-wide, so two probes running at once would race to restore each other's.
-/// Holding this for the length of a probe keeps them in single file, and the list inside it stops a
-/// backend from warning again every time it is probed.
 pub(super) static PROBED: Mutex<Vec<Accelerator>> = Mutex::new(Vec::new());
 
-/// Opens a client for `accelerator` on `device`, or reports that the backend cannot run here.
-///
-/// The client is synchronised before it is handed back. CUDA also compiles and runs a test kernel
-/// first, as a driver that starts can still fail to compile. Other backends rely on `sync()` alone.
-///
-/// Some backends report missing driver libraries by panicking. The CUDA runtime loads `libcuda` on
-/// its own worker thread and panics there, which reaches the caller as a second panic when cubecl
-/// unwraps the dead worker's channel. Catching that lets one binary with several backends enabled
-/// run on a machine that has only one of them.
-pub(crate) fn open_client(accelerator: Accelerator, device: &cubecl::Device) -> Option<Client> {
+/// Opens a GPU client for `accelerator` on `device`, or reports that the backend cannot run here.
+pub(crate) fn open_client(accelerator: Accelerator, device: Device) -> Option<GpuClient> {
     let mut probed = PROBED.lock().unwrap_or_else(|err| err.into_inner());
-
-    #[cfg(feature = "cuda")]
-    if accelerator == Accelerator::Cuda {
-        return open_cuda(&mut probed, device);
-    }
+    let options = open_options(accelerator.gpu_api());
 
     let opened = quiet_panics(|| {
-        let client = device.client();
-        let synced = client.sync();
-        cubecl::future::block_on(synced).map(|()| client)
+        let client = GpuClient::open_with(device, options)?;
+        client.sync()?;
+        Ok::<GpuClient, av_denoise_core::GpuError>(client)
     });
 
     match opened {
@@ -44,8 +28,6 @@ pub(crate) fn open_client(accelerator: Accelerator, device: &cubecl::Device) -> 
             None
         },
         Err(_) => {
-            // A denoise run probes once per denoiser it builds, and a missing driver is worth one
-            // line rather than one per scene.
             if !probed.contains(&accelerator) {
                 probed.push(accelerator);
                 tracing::warn!(
@@ -57,31 +39,7 @@ pub(crate) fn open_client(accelerator: Accelerator, device: &cubecl::Device) -> 
     }
 }
 
-#[cfg(feature = "cuda")]
-fn open_cuda(probed: &mut Vec<Accelerator>, device: &cubecl::Device) -> Option<Client> {
-    let reason = match open_checked(device) {
-        Ok(client) => return Some(client),
-        Err(reason) => reason,
-    };
-
-    if reason.is_quiet() {
-        tracing::debug!("could not use the cuda runtime: {reason}");
-        return None;
-    }
-
-    if !probed.contains(&Accelerator::Cuda) {
-        probed.push(Accelerator::Cuda);
-        tracing::warn!("CUDA is unavailable, falling back: {reason}");
-    }
-
-    None
-}
-
 /// Runs `work`, turning a panic into an `Err` and routing the panic message to the debug log.
-///
-/// A failing backend prints its own panic from its worker thread before the caller sees one, so the
-/// hook is quietened while `work` runs and put back afterwards. Callers hold [PROBED] across this so
-/// two probes cannot race to restore each other's hook.
 pub(super) fn quiet_panics<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
     let previous = panic::take_hook();
     let quiet_hook = Box::new(|info: &PanicHookInfo<'_>| tracing::debug!("{info}"));
@@ -111,10 +69,6 @@ mod tests {
         assert_eq!(returned.unwrap(), 7);
     }
 
-    /// The hook has to come back however the probe ended, or every later panic reports at debug level.
-    ///
-    /// Holding [PROBED], as [open_client] does, keeps a probe on another thread from swapping the hook
-    /// mid-test.
     #[test]
     fn the_panic_hook_is_restored() {
         let _probed = PROBED.lock().unwrap_or_else(|err| err.into_inner());

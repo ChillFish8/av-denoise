@@ -1,41 +1,147 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use av_gpu_client::tune::{
+    CensusEntry,
+    DeviceIdentity,
+    MIN_SITE_SHARE,
+    SiteKey,
+    TuneLedger,
+    TunePhase,
+    TuneResult,
+    TuningConfig,
+    WARM_MAX,
+    WARM_MIN,
+    WARM_TOLERANCE,
+    WARM_WINDOW,
+    median,
+};
+
 use super::TuneRequest;
 use super::profiles::{ProfilePhase, compare_profiles};
-use crate::tune::budget::{
-    Budget,
-    BudgetRequest,
-    KeyValue,
-    WarmUpState,
-    WarmUpTracker,
-    can_afford,
-    key_values,
-    pending_keys,
-    site_min_cost,
-    timing_spent,
-    tuning_budget,
-    tuning_order,
-};
-use crate::tune::config::TuningConfig;
-use crate::tune::consts::{HARD_SITE_CAP, SITE_CAP, TUNE_EXHAUSTIVE};
-use crate::tune::device::DeviceIdentity;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::frame::TuningFrame;
-use crate::tune::key::SiteKey;
-use crate::tune::ledger::{CensusEntry, TuneLedger, TunePhase};
-use crate::tune::result::TuneResult;
-use crate::tune::search::SearchMode;
 
 /// How many passes over the tuning frames a target key gets to be reached and tuned.
 pub(super) const PASSES_PER_KEY: usize = 2;
 
-/// Candidates a site is assumed to have when costing a site not yet seen.
-pub(super) const TYPICAL_CANDIDATES: usize = 3;
+/// A site key and what it costs per frame on the baseline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyValue {
+    pub key: SiteKey,
+    pub per_frame: Duration,
+    /// How many candidates the key has on this device.
+    pub candidates: usize,
+}
 
-/// Time a target may take beyond its site caps, for its re-warm, pre-screen and output checks.
-const SETTLE_MARGIN: Duration = Duration::from_secs(5);
+/// Orders keys most valuable first.
+///
+/// When `significant_only` is set, keys under [MIN_SITE_SHARE](crate::tune::MIN_SITE_SHARE) of
+/// `frame_time` are dropped.
+pub fn tuning_order(
+    mut values: Vec<KeyValue>,
+    frame_time: Duration,
+    significant_only: bool,
+) -> Vec<KeyValue> {
+    if significant_only {
+        let threshold = frame_time.as_secs_f64() * MIN_SITE_SHARE;
+        values.retain(|value| value.per_frame.as_secs_f64() >= threshold);
+    }
+
+    values.sort_by_key(|value| Reverse(value.per_frame));
+    values
+}
+
+/// Each census key with its cost per frame and candidate count.
+pub fn key_values(census: &BTreeMap<SiteKey, CensusEntry>) -> Vec<KeyValue> {
+    census
+        .iter()
+        .map(|(key, entry)| KeyValue {
+            key: key.clone(),
+            per_frame: entry.total,
+            candidates: entry.candidates,
+        })
+        .collect()
+}
+
+/// The census keys not yet settled in `known`, most valuable first.
+///
+/// Keys with a partial ranking come after every unranked key.
+pub fn pending_keys(census: &BTreeMap<SiteKey, CensusEntry>, known: &TuneResult) -> Vec<KeyValue> {
+    let mut values = key_values(census);
+    values.retain(|value| !known.is_settled(&value.key));
+
+    let (partial, unranked): (Vec<KeyValue>, Vec<KeyValue>) =
+        values.into_iter().partition(|value| known.is_partial(&value.key));
+    let mut order = tuning_order(unranked, Duration::ZERO, false);
+    let retries = tuning_order(partial, Duration::ZERO, false);
+    order.extend(retries);
+
+    order
+}
+
+/// Where the warm-up stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmUpState {
+    Warming,
+    /// Frame time held steady, at this median.
+    Stable(Duration),
+    /// The warm-up ran out of time, with this median over the last frames.
+    Capped(Duration),
+}
+
+/// Watches per-frame times until they hold steady.
+///
+/// Times are steady when the last [WARM_WINDOW](crate::tune::WARM_WINDOW) frames are within
+/// [WARM_TOLERANCE](crate::tune::WARM_TOLERANCE) of each other, at least
+/// [WARM_MIN](crate::tune::WARM_MIN) into the warm-up. At [WARM_MAX](crate::tune::WARM_MAX) the
+/// warm-up ends regardless.
+#[derive(Debug, Clone, Default)]
+pub struct WarmUpTracker {
+    recent: Vec<Duration>,
+}
+
+impl WarmUpTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one frame's time and how long the warm-up has run.
+    pub fn push(&mut self, frame_time: Duration, elapsed: Duration) -> WarmUpState {
+        self.recent.push(frame_time);
+        if self.recent.len() > WARM_WINDOW {
+            self.recent.remove(0);
+        }
+
+        let recent_median = median(&self.recent);
+
+        if elapsed >= WARM_MAX {
+            return WarmUpState::Capped(recent_median);
+        }
+
+        let window_full = self.recent.len() == WARM_WINDOW;
+        if window_full && elapsed >= WARM_MIN && self.is_steady() {
+            return WarmUpState::Stable(recent_median);
+        }
+
+        WarmUpState::Warming
+    }
+
+    fn is_steady(&self) -> bool {
+        let fastest = self.recent.iter().min().copied().unwrap_or_default();
+        let slowest = self.recent.iter().max().copied().unwrap_or_default();
+        let fastest_seconds = fastest.as_secs_f64();
+
+        if fastest_seconds == 0.0 {
+            return false;
+        }
+
+        let spread = slowest.as_secs_f64() / fastest_seconds - 1.0;
+        spread <= WARM_TOLERANCE
+    }
+}
 
 /// Hands out a fixed set of frames in order, starting over at the end.
 pub(crate) struct FrameCycle<'a> {
@@ -67,16 +173,6 @@ pub(super) struct PassInputs<'a> {
     pub(super) stored: &'a TuneResult,
     pub(super) config: &'a TuningConfig,
     pub(super) request: &'a TuneRequest,
-    /// When the budget clock started, which is once the tune lock is held.
-    pub(super) started: Instant,
-}
-
-/// What the warm-up measured.
-pub(super) struct WarmUpReading {
-    /// The steady per-frame wall time.
-    pub(super) frame_time: Duration,
-    /// How long the first frames took, which is mostly kernel compilation.
-    pub(super) priming: Duration,
 }
 
 /// What tuning a list of keys did.
@@ -97,19 +193,7 @@ pub(super) struct PassSummary {
 
 pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<PassSummary, anyhow::Error> {
     let mut cycle = FrameCycle::new(inputs.frames);
-    let warmed = warm_up(set, &mut cycle, inputs)?;
-    let Some(reading) = warmed else {
-        anyhow::bail!("the tuning budget runs out during the warm-up");
-    };
-
-    let frame_time = reading.frame_time;
-    let budget = pass_budget(inputs.config.budget, inputs.request.mode);
-
-    let spent = inputs.started.elapsed();
-    let one_site = site_min_cost(TYPICAL_CANDIDATES);
-    if !can_afford(&budget, spent, one_site) {
-        anyhow::bail!("the tuning budget does not cover the warm-up and one site");
-    }
+    let frame_time = warm_up(set, &mut cycle)?;
 
     tracing::info!(
         adapter = %inputs.identity.adapter,
@@ -117,25 +201,21 @@ pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<P
         "tuning kernels for this device, this takes a while once per device and configuration"
     );
 
-    let compile_ceiling = match inputs.request.mode {
-        SearchMode::Families => budget.total,
-        SearchMode::Exhaustive => Duration::MAX,
-    };
-    inputs.ledger.begin_compile_pass(compile_ceiling);
+    inputs.ledger.begin_prebuild_pass();
 
     let census = take_census(set, inputs.ledger, &mut cycle)?;
     let census_measured = check_census(&census);
     let census_time = census_frame_time(&census);
     let significant = significant_keys(&census, census_time);
     let known = known_keys(inputs);
-    let order = pending_keys(&census, &known, census_time, budget.full);
-    let tuned = tune_keys(set, inputs.ledger, &mut cycle, &order, &budget, inputs.started);
+    let order = pending_keys(&census, &known);
+    let tuned = tune_keys(set, inputs.ledger, &mut cycle, &order);
 
     let profiles = match tuned.frame_error {
         Some(_) => ProfilePhase::Unfinished,
         None => {
             let mode = inputs.ledger.search_mode();
-            compare_profiles(set, inputs, &budget, &reading, mode)
+            compare_profiles(set, inputs, mode)
         },
     };
 
@@ -145,19 +225,6 @@ pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<P
         census_measured,
         profiles,
     })
-}
-
-/// The budget `request` gets in `mode`.
-///
-/// An exhaustive pass always gets [TUNE_EXHAUSTIVE](crate::tune::TUNE_EXHAUSTIVE).
-fn pass_budget(request: BudgetRequest, mode: SearchMode) -> Budget {
-    match mode {
-        SearchMode::Families => tuning_budget(request),
-        SearchMode::Exhaustive => Budget {
-            total: TUNE_EXHAUSTIVE,
-            full: true,
-        },
-    }
 }
 
 /// Runs the next frame through `set` and returns the time it took.
@@ -175,34 +242,24 @@ pub(super) fn timed_frame(
 
 /// Pushes frames until the first denoised frame comes out.
 ///
-/// The first frames compile the kernels, so the warm-up starts timing only after them. Returns how
-/// long priming took.
-fn prime(set: &mut EngineSet, cycle: &mut FrameCycle<'_>) -> Result<Duration, anyhow::Error> {
-    let started = Instant::now();
+/// The first frames compile the kernels, so the warm-up starts timing only after them.
+fn prime(set: &mut EngineSet, cycle: &mut FrameCycle<'_>) -> Result<(), anyhow::Error> {
     let span = set.window_span();
     let frame_limit = span.frame_count() * 2;
 
     for _ in 0..frame_limit {
         let timed = timed_frame(set, cycle)?;
         if timed.is_some() {
-            let priming = started.elapsed();
-            return Ok(priming);
+            return Ok(());
         }
     }
 
     anyhow::bail!("the engines produced no frame to time")
 }
 
-/// Runs frames until per-frame time holds steady, and returns its median with the priming time.
-///
-/// Returns `None` once the budget no longer covers the time spent plus one site.
-fn warm_up(
-    set: &mut EngineSet,
-    cycle: &mut FrameCycle<'_>,
-    inputs: &PassInputs<'_>,
-) -> Result<Option<WarmUpReading>, anyhow::Error> {
-    let budget = inputs.config.budget;
-    let priming = prime(set, cycle)?;
+/// Runs frames until per-frame time holds steady, and returns its median.
+fn warm_up(set: &mut EngineSet, cycle: &mut FrameCycle<'_>) -> Result<Duration, anyhow::Error> {
+    prime(set, cycle)?;
 
     let started = Instant::now();
     let mut tracker = WarmUpTracker::new();
@@ -217,29 +274,10 @@ fn warm_up(
         let state = tracker.push(frame_time, elapsed);
 
         match state {
-            WarmUpState::Stable(median) | WarmUpState::Capped(median) => {
-                let reading = WarmUpReading {
-                    frame_time: median,
-                    priming,
-                };
-                return Ok(Some(reading));
-            },
+            WarmUpState::Stable(median) | WarmUpState::Capped(median) => return Ok(median),
             WarmUpState::Warming => {},
         }
-
-        let spent = inputs.started.elapsed();
-        if warm_up_overruns(budget, spent) {
-            return Ok(None);
-        }
     }
-}
-
-/// Whether the warm-up has spent so much of the budget that one site no longer fits after it.
-pub(crate) fn warm_up_overruns(request: BudgetRequest, spent: Duration) -> bool {
-    let budget = tuning_budget(request);
-
-    let one_site = site_min_cost(TYPICAL_CANDIDATES);
-    !can_afford(&budget, spent, one_site)
 }
 
 /// Times every launch of one frame and returns each key's cost.
@@ -284,7 +322,7 @@ pub(super) fn significant_keys(
     frame_time: Duration,
 ) -> Vec<SiteKey> {
     let values = key_values(census);
-    let order = tuning_order(values, frame_time, false);
+    let order = tuning_order(values, frame_time, true);
 
     order.into_iter().map(|value| value.key).collect()
 }
@@ -304,7 +342,7 @@ pub(super) fn known_keys(inputs: &PassInputs<'_>) -> TuneResult {
     known
 }
 
-/// Tunes each key in `order` in place while the budget and the compile ceiling last.
+/// Tunes each key in `order` in place.
 ///
 /// A frame that fails ends tuning, keeping the keys ranked before it.
 pub(crate) fn tune_keys(
@@ -312,38 +350,16 @@ pub(crate) fn tune_keys(
     ledger: &TuneLedger,
     cycle: &mut FrameCycle<'_>,
     order: &[KeyValue],
-    budget: &Budget,
-    started: Instant,
 ) -> TunedKeys {
     let frame_limit = cycle.len() * PASSES_PER_KEY + 1;
     let mut frame_error = None;
     ledger.set_phase(TunePhase::Tune);
 
-    for (position, value) in order.iter().enumerate() {
-        let spent = budget_spent(ledger, started);
-        let needed = site_min_cost(value.candidates);
-        if !can_afford(budget, spent, needed) {
-            tracing::info!("the tuning budget is spent, the remaining keys run their baseline");
-            break;
-        }
-
-        if ledger.compile_left().is_zero() {
-            let skipped = key_names(&order[position..]);
-            tracing::info!(
-                ?skipped,
-                "the compile ceiling is spent, the remaining keys run their baseline"
-            );
-            break;
-        }
-
-        let remaining = budget.total.saturating_sub(spent);
-        let deadline = Instant::now() + remaining;
-        let site_cap = SITE_CAP.min(remaining);
-        let wait_limit = site_cap + HARD_SITE_CAP + SETTLE_MARGIN;
-        ledger.set_target(value.key.clone(), deadline);
+    for value in order {
+        ledger.set_target(value.key.clone());
         tracing::info!(key = %value.key, candidates = value.candidates, "tuning a launch site");
 
-        let reached = drive_until_settled(set, ledger, cycle, frame_limit, wait_limit);
+        let reached = drive_until_settled(set, ledger, cycle, frame_limit);
         match reached {
             Ok(true) => {},
             Ok(false) => {
@@ -363,41 +379,21 @@ pub(crate) fn tune_keys(
     TunedKeys { frame_error }
 }
 
-fn key_names(values: &[KeyValue]) -> Vec<String> {
-    values.iter().map(|value| value.key.to_string()).collect()
-}
-
-/// The budget spent since `started`, leaving out the time spent compiling candidates.
-pub(super) fn budget_spent(ledger: &TuneLedger, started: Instant) -> Duration {
-    let elapsed = started.elapsed();
-    let compile = ledger.compile_time();
-
-    timing_spent(elapsed, compile)
-}
-
 /// Pushes frames until the ledger's target settles. Returns whether it did.
 ///
-/// It gives up after `frame_limit` frames, or once `wait_limit` has passed between frames. A
-/// target settles inside the frame that reaches it, so the limits only end a wait for a site the
-/// frames never reach.
+/// It gives up after `frame_limit` frames. A target settles inside the frame that reaches it, so
+/// the limit only ends a wait for a site the frames never reach.
 fn drive_until_settled(
     set: &mut EngineSet,
     ledger: &TuneLedger,
     cycle: &mut FrameCycle<'_>,
     frame_limit: usize,
-    wait_limit: Duration,
 ) -> Result<bool, anyhow::Error> {
-    let started = Instant::now();
-
     for _ in 0..frame_limit {
         timed_frame(set, cycle)?;
 
         if ledger.target_settled() {
             return Ok(true);
-        }
-
-        if started.elapsed() >= wait_limit {
-            return Ok(false);
         }
     }
 

@@ -1,15 +1,20 @@
 mod chroma;
 mod chunk;
 pub(crate) mod consts;
-mod export;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod export;
 mod fit;
 mod gaussian;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod kernels;
 mod modes;
-mod persistence;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod persistence;
 mod repeat;
 mod report;
 mod seeds;
 mod segment;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod snapshot;
 mod table;
 mod template;
@@ -18,12 +23,14 @@ mod template;
 mod tests;
 
 pub use self::chunk::{GrainChunk, GrainChunks};
-pub(crate) use self::export::{GrainExport, GrainGeometry, GrainParts};
+pub(crate) use self::consts::{GrainGeometry, GrainParts, MeasuredPlanes};
+#[cfg(test)]
+pub(crate) use self::consts::{pattern_words, persistence_history_len, persistence_partials_len};
+#[cfg(test)]
+pub(crate) use self::fit::bucket_edges;
 pub use self::modes::{GrainMode, GrainRun, StaticGrain};
-pub(crate) use self::persistence::MeasuredPlanes;
 pub use self::report::{FrameGrain, frame_rows};
 pub use self::segment::SceneGrain;
-pub(crate) use self::snapshot::PassSources;
 pub use self::table::{
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,

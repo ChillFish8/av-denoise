@@ -1,17 +1,7 @@
-use std::time::{Duration, Instant};
-
-use cubecl::profile::{ProfileDuration, ProfileTicks, TimingMethod};
+use std::time::Duration;
 
 use crate::engine::timing::DeviceTimer;
 use crate::tune::{TuneLedger, TunePhase};
-
-fn device_span(length: Duration) -> ProfileDuration {
-    let start = Instant::now();
-    let end = start + length;
-    let future = async move { ProfileTicks::from_start_end(start, end) };
-
-    ProfileDuration::new_device_time(future)
-}
 
 #[test]
 fn one_frame_in_every_n_is_sampled() {
@@ -48,14 +38,11 @@ fn every_span_of_a_sampled_frame_adds_up() {
     let third_length = Duration::from_millis(4);
 
     timer.begin_frame();
-    let first = device_span(first_length);
-    timer.record(first);
-    let second = device_span(second_length);
-    timer.record(second);
+    timer.record(first_length);
+    timer.record(second_length);
 
     timer.begin_frame();
-    let third = device_span(third_length);
-    timer.record(third);
+    timer.record(third_length);
 
     let (total, frames) = timer.settle();
     assert_eq!(total, Duration::from_millis(9));
@@ -66,28 +53,13 @@ fn every_span_of_a_sampled_frame_adds_up() {
 fn a_device_without_timestamps_samples_nothing() {
     let mut timer = DeviceTimer::default();
     timer.set_every(1);
-    timer.set_timing_method(TimingMethod::System);
+    timer.set_has_timestamps(false);
 
     timer.begin_frame();
 
     assert!(!timer.is_sampling());
 
-    let (total, frames) = timer.settle();
-    assert_eq!(total, Duration::ZERO);
-    assert_eq!(frames, 0);
-}
-
-#[test]
-fn system_time_spans_are_not_counted() {
-    let mut timer = DeviceTimer::default();
-    timer.set_every(1);
-    timer.begin_frame();
-
-    let start = Instant::now();
-    let end = start + Duration::from_millis(5);
-    let system = ProfileDuration::new_system_time(start, end);
-    timer.record(system);
-
+    timer.record(Duration::from_millis(5));
     let (total, frames) = timer.settle();
     assert_eq!(total, Duration::ZERO);
     assert_eq!(frames, 0);

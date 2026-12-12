@@ -1,8 +1,7 @@
-use crate::collab::kernels::transforms::RECIPROCAL_FLOOR;
+use crate::collab::constants::RECIPROCAL_FLOOR;
 use crate::noise::NOISE_CHANNELS;
 use crate::noise::correlation::correlation_factor;
-use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer};
-use crate::noise::estimator::SIGMA_FLOOR;
+use crate::noise::derived::{DerivedCoefficients, DerivedValues, NoiseConsumer, SIGMA_FLOOR};
 use crate::noise::fold::NoiseSettings;
 use crate::noise::history::WindowBounds;
 use crate::noise::reading::ReadingRecord;

@@ -1,17 +1,16 @@
+use crate::motion::pass::constants::UNRELATED_PART;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
-use crate::motion::pass::kernels::{
-    COARSE_AREA_SHARE,
-    COARSE_V_SHARE,
-    LK_NARROW,
-    LK_WIDE,
-    MAX_RHO,
-    MIN_NOISE_ENERGY,
-    NO_MATCH_COST,
-    UNRELATED_PART,
-};
 use crate::motion::pass::params::{COARSE_SCALE, FINE, LEVEL3, LEVELS, LevelSpec, PassParams, V_FLOOR};
 use crate::motion::pass::stats::{AREA_LEVEL, QUICK_LEVEL};
+
+const NO_MATCH_COST: f32 = f32::MAX;
+const MIN_NOISE_ENERGY: f32 = 1.0e-12;
+const COARSE_V_SHARE: f32 = 0.2;
+const COARSE_AREA_SHARE: f32 = 0.05;
+const LK_WIDE: u32 = 32;
+const LK_NARROW: u32 = 16;
+const MAX_RHO: f32 = 0.95;
 
 /// A plane of samples in row order.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,10 +217,36 @@ fn block_samples(plane: &Plane, origin: (i32, i32), block: u32) -> Vec<f32> {
     samples
 }
 
+/// Even-strided `(2x, 2y)` samples of a `block` square of `plane` at `origin` in row order.
+fn block_samples_stride2(plane: &Plane, origin: (i32, i32), block: u32) -> Vec<f32> {
+    let side = (block / 2) as i32;
+    let mut samples = Vec::with_capacity((side * side) as usize);
+    for pixel_y in 0..side {
+        for pixel_x in 0..side {
+            let sample = plane.at(origin.0 + pixel_x * 2, origin.1 + pixel_y * 2);
+            samples.push(sample);
+        }
+    }
+
+    samples
+}
+
 /// The penalty per pixel of distance from the predictor, as the search kernels weigh it.
 fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> f32 {
-    let block_pixels = samples.len() as f32;
-    let inverse_pixels = 1.0f32 / block_pixels;
+    deviation_weight_scaled(samples, samples.len() as f32, 1.0, v, area, params)
+}
+
+/// The penalty per pixel of distance from the predictor, with optional stride-2 energy scaling.
+fn deviation_weight_scaled(
+    samples: &[f32],
+    block_pixels: f32,
+    energy_scale: f32,
+    v: f32,
+    area: f32,
+    params: &PassParams,
+) -> f32 {
+    let sample_pixels = samples.len() as f32;
+    let inverse_pixels = 1.0f32 / sample_pixels;
 
     let mut total = 0.0f32;
     for sample in samples {
@@ -229,12 +254,13 @@ fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> 
     }
 
     let mean = total * inverse_pixels;
-    let mut energy = 0.0f32;
+    let mut raw_energy = 0.0f32;
     for sample in samples {
         let deviation = sample - mean;
-        energy += deviation * deviation;
+        raw_energy = deviation.mul_add(deviation, raw_energy);
     }
 
+    let energy = raw_energy * energy_scale;
     let noise_energy = (v * block_pixels).max(MIN_NOISE_ENERGY);
     let ratio = energy / noise_energy;
     let raw_lambda = params.lambda_flat / (1.0 + ratio / params.ratio_knee);
@@ -245,6 +271,8 @@ fn deviation_weight(samples: &[f32], v: f32, area: f32, params: &PassParams) -> 
 }
 
 /// The SSD between `samples` and the `neighbour` block at `origin` moved by `vector`.
+///
+/// Each square fuses onto the sum in row order with one rounding, as the shaders' Fma does.
 fn candidate_ssd(
     neighbour: &Plane,
     samples: &[f32],
@@ -260,14 +288,38 @@ fn candidate_ssd(
             let moved = neighbour.at(moved_x, moved_y);
             let index = (pixel_y * block as i32 + pixel_x) as usize;
             let difference = moved - samples[index];
-            ssd += difference * difference;
+            ssd = difference.mul_add(difference, ssd);
         }
     }
 
     ssd
 }
 
-/// The scaled vector of the coarse block's 3x3 neighbourhood whose SSD on `samples` is lowest.
+/// Strided `(2x, 2y)` SSD between `samples_stride2` and `neighbour` moved by `vector`, scaled by 4.
+fn candidate_ssd_stride2(
+    neighbour: &Plane,
+    samples_stride2: &[f32],
+    origin: (i32, i32),
+    vector: [i32; 2],
+    block: u32,
+) -> f32 {
+    let side = (block / 2) as i32;
+    let mut ssd = 0.0f32;
+    for pixel_y in 0..side {
+        for pixel_x in 0..side {
+            let moved_x = origin.0 + vector[0] + pixel_x * 2;
+            let moved_y = origin.1 + vector[1] + pixel_y * 2;
+            let moved = neighbour.at(moved_x, moved_y);
+            let index = (pixel_y * side + pixel_x) as usize;
+            let difference = moved - samples_stride2[index];
+            ssd = difference.mul_add(difference, ssd);
+        }
+    }
+
+    ssd * 4.0
+}
+
+/// The scaled vector of the coarse block's 3x3 neighbourhood whose exact SSD is lowest.
 ///
 /// The coarse block itself comes first, then its neighbours in row order from the one after it.
 /// Ties keep the earlier vector.
@@ -298,6 +350,181 @@ fn closest_coarse(
 
     let (vector, _) = best.expect("the neighbourhood holds nine vectors");
     vector
+}
+
+/// One ranked candidate for the 2-stage wide-level host reference.
+#[derive(Clone, Copy)]
+struct RankedCandidate {
+    cost: f32,
+    deviation: u32,
+    index: u32,
+    vector: [i32; 2],
+}
+
+/// Reports whether `lhs` beats `rhs` in strict `(cost, deviation, index)` order.
+fn ranked_better(lhs: RankedCandidate, rhs: RankedCandidate) -> bool {
+    let cheaper = lhs.cost < rhs.cost;
+    let same_cost = lhs.cost == rhs.cost;
+    let closer = lhs.deviation < rhs.deviation;
+    let same_dev = lhs.deviation == rhs.deviation;
+    let earlier = lhs.index < rhs.index;
+    cheaper || (same_cost && (closer || (same_dev && earlier)))
+}
+
+/// Two-stage stride-2 plus filtered 1-px search with exact Top-4 finalist re-scoring.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the wide-level GPU search parameters"
+)]
+fn wide_level_search(
+    full_samples: &[f32],
+    neighbour: &Plane,
+    samples_stride2: &[f32],
+    origin: (i32, i32),
+    block: u32,
+    radius: i32,
+    predictor: [i32; 2],
+    weight: f32,
+    starts: &[[i32; 2]],
+) -> ([i32; 2], f32) {
+    let mut distinct: Vec<[i32; 2]> = Vec::new();
+    for &start in starts {
+        if !distinct.contains(&start) {
+            distinct.push(start);
+        }
+    }
+
+    let coarse_side = radius + 1;
+    let coarse_window = (coarse_side * coarse_side) as u32;
+    let mut stage_a: Vec<RankedCandidate> = Vec::new();
+
+    for (start_idx, &window) in distinct.iter().enumerate() {
+        for ky in 0..coarse_side {
+            for kx in 0..coarse_side {
+                let cand_x = window[0] + kx * 2 - radius;
+                let cand_y = window[1] + ky * 2 - radius;
+                let seen = distinct[..start_idx].iter().any(|earlier| {
+                    let dx = cand_x - earlier[0];
+                    let dy = cand_y - earlier[1];
+                    (dx & 1) == 0 && (dy & 1) == 0 && dx.abs() <= radius && dy.abs() <= radius
+                });
+                if seen {
+                    continue;
+                }
+
+                let ssd = candidate_ssd_stride2(neighbour, samples_stride2, origin, [cand_x, cand_y], block);
+                let dev_x = (cand_x - predictor[0]).unsigned_abs();
+                let dev_y = (cand_y - predictor[1]).unsigned_abs();
+                let deviation = dev_x + dev_y;
+                let cost = weight.mul_add(deviation as f32, ssd);
+                if cost < NO_COST {
+                    let offset = (ky * coarse_side + kx) as u32;
+                    let entry = RankedCandidate {
+                        cost,
+                        deviation,
+                        index: start_idx as u32 * coarse_window + offset,
+                        vector: [cand_x, cand_y],
+                    };
+                    stage_a.push(entry);
+                }
+            }
+        }
+    }
+
+    stage_a.sort_by(|lhs, rhs| {
+        if ranked_better(*lhs, *rhs) {
+            std::cmp::Ordering::Less
+        } else if ranked_better(*rhs, *lhs) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    stage_a.truncate(4);
+
+    let full_side = (2 * radius + 1) as u32;
+    let full_window = full_side * full_side;
+    let mut stage_b: Vec<RankedCandidate> = Vec::new();
+
+    for (peak_slot, peak) in stage_a.iter().enumerate() {
+        for oy in -2..=2 {
+            for ox in -2..=2 {
+                let cand_x = peak.vector[0] + ox;
+                let cand_y = peak.vector[1] + oy;
+                let dup = stage_a[..peak_slot].iter().any(|earlier| {
+                    let dx = (cand_x - earlier.vector[0]).abs();
+                    let dy = (cand_y - earlier.vector[1]).abs();
+                    dx <= 2 && dy <= 2
+                });
+                if dup {
+                    continue;
+                }
+
+                let mut win_idx = None;
+                for (start_idx, &window) in distinct.iter().enumerate() {
+                    let dx = cand_x - window[0];
+                    let dy = cand_y - window[1];
+                    if dx.abs() <= radius && dy.abs() <= radius {
+                        let col = (dx + radius) as u32;
+                        let row = (dy + radius) as u32;
+                        win_idx = Some(start_idx as u32 * full_window + row * full_side + col);
+                        break;
+                    }
+                }
+                let Some(win_idx) = win_idx else {
+                    continue;
+                };
+
+                let ssd = candidate_ssd_stride2(neighbour, samples_stride2, origin, [cand_x, cand_y], block);
+                let dev_x = (cand_x - predictor[0]).unsigned_abs();
+                let dev_y = (cand_y - predictor[1]).unsigned_abs();
+                let deviation = dev_x + dev_y;
+                let cost = weight.mul_add(deviation as f32, ssd);
+                if cost < NO_COST {
+                    stage_b.push(RankedCandidate {
+                        cost,
+                        deviation,
+                        index: win_idx,
+                        vector: [cand_x, cand_y],
+                    });
+                }
+            }
+        }
+    }
+
+    stage_b.sort_by(|lhs, rhs| {
+        if ranked_better(*lhs, *rhs) {
+            std::cmp::Ordering::Less
+        } else if ranked_better(*rhs, *lhs) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    stage_b.truncate(4);
+
+    let mut best: Option<(RankedCandidate, f32)> = None;
+    for finalist in stage_b {
+        let exact_ssd = candidate_ssd(neighbour, full_samples, origin, finalist.vector, block);
+        let exact_cost = weight.mul_add(finalist.deviation as f32, exact_ssd);
+        if exact_cost < NO_COST {
+            let entry = RankedCandidate {
+                cost: exact_cost,
+                deviation: finalist.deviation,
+                index: finalist.index,
+                vector: finalist.vector,
+            };
+            let beats = best.is_none_or(|(cur, _)| ranked_better(entry, cur));
+            if beats {
+                best = Some((entry, exact_ssd));
+            }
+        }
+    }
+
+    match best {
+        Some((winner, exact_ssd)) => (winner.vector, exact_ssd),
+        None => (predictor, NO_MATCH_COST),
+    }
 }
 
 /// One block's window search, as the kernels' shared search runs it.
@@ -399,8 +626,18 @@ pub(crate) fn host_level_search(
     for block_y in 0..grid.blocks_y {
         for block_x in 0..grid.blocks_x {
             let origin = grid.block_origin(block_x, block_y);
-            let samples = block_samples(centre, origin, block);
-            let weight = deviation_weight(&samples, v, area, params);
+            let full_samples = block_samples(centre, origin, block);
+            let stride2 = matches!(starts, HostStarts::Camera { .. });
+            let samples_stride2 = if stride2 {
+                block_samples_stride2(centre, origin, block)
+            } else {
+                Vec::new()
+            };
+            let weight = if stride2 {
+                deviation_weight_scaled(&samples_stride2, (block * block) as f32, 4.0, v, area, params)
+            } else {
+                deviation_weight(&full_samples, v, area, params)
+            };
 
             let centre_x = (block_x * step + step / 2) as f32;
             let centre_y = (block_y * step + step / 2) as f32;
@@ -422,8 +659,14 @@ pub(crate) fn host_level_search(
                     }
 
                     if let Some(coarse) = coarse {
-                        let closest =
-                            closest_coarse(neighbour, &samples, origin, coarse, (parent_x, parent_y), block);
+                        let closest = closest_coarse(
+                            neighbour,
+                            &full_samples,
+                            origin,
+                            coarse,
+                            (parent_x, parent_y),
+                            block,
+                        );
                         block_starts.push(closest);
                     }
 
@@ -438,16 +681,31 @@ pub(crate) fn host_level_search(
                 },
             };
 
-            let search = WindowSearch {
-                neighbour,
-                samples: &samples,
-                origin,
-                block,
-                radius: level.radius as i32,
-                predictor,
-                weight,
+            let (vector, cost) = match starts {
+                HostStarts::Camera { .. } => wide_level_search(
+                    &full_samples,
+                    neighbour,
+                    &samples_stride2,
+                    origin,
+                    block,
+                    level.radius as i32,
+                    predictor,
+                    weight,
+                    &block_starts,
+                ),
+                HostStarts::Coarse | HostStarts::Parent(_) => {
+                    let search = WindowSearch {
+                        neighbour,
+                        samples: &full_samples,
+                        origin,
+                        block,
+                        radius: level.radius as i32,
+                        predictor,
+                        weight,
+                    };
+                    search.run(&block_starts)
+                },
             };
-            let (vector, cost) = search.run(&block_starts);
             vectors.push(vector);
             costs.push(cost);
         }
@@ -674,7 +932,7 @@ fn bilinear(plane: &Plane, whole: (i32, i32), fraction: (f32, f32)) -> f32 {
 }
 
 /// Whether any of a block's eight neighbours differs from its vector by at least `edge_px` (L1).
-fn is_motion_edge(field: &VectorField, block_x: i32, block_y: i32, edge_px: u32) -> bool {
+pub(crate) fn is_motion_edge(field: &VectorField, block_x: i32, block_y: i32, edge_px: u32) -> bool {
     let own = field.at(block_x, block_y);
 
     let mut largest = 0u32;
@@ -991,7 +1249,7 @@ pub(crate) fn host_quick_noise(
                         let moved_y = origin_y + candidate_y + pixel_y;
                         let moved = neighbour.at(moved_x, moved_y);
                         let difference = moved - reference;
-                        ssd += difference * difference;
+                        ssd = difference.mul_add(difference, ssd);
                     }
                 }
 

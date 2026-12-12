@@ -1,51 +1,77 @@
-mod block_match;
-mod chroma_map;
-mod compensate;
+pub(crate) mod block_match;
+pub(crate) mod chroma_map;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod compensate;
 mod context;
-mod global;
-pub(crate) mod kernels;
-mod luma_ring;
+pub(crate) mod global;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod luma_ring;
 pub(crate) mod pass;
-mod pyramid;
+pub(crate) mod pyramid;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod shared;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use self::block_match::{MatchTargets, run_block_search, run_seeded_refine};
-pub(crate) use self::chroma_map::{
-    ConfidencePlanes,
-    FieldLayout,
-    Subsampling,
-    map_luma_confidence,
-    map_luma_fields,
-};
-pub(crate) use self::compensate::run_compensate;
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::block_match::coarse_level;
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::chroma_map::FieldLayout;
+pub(crate) use self::chroma_map::Subsampling;
 pub(crate) use self::context::{MotionCtx, confidence_byte_offset, neighbour_idx_for_k};
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) use self::global::HIGH_PASS_RADIUS;
+pub use self::global::{AFFINE_WORDS, FIT_LANES, FIT_THREADS, MODEL_WORDS, compose_gaps};
+#[cfg(any(test, feature = "bench-api"))]
 pub use self::global::{
-    AFFINE_WORDS,
-    FIT_BAND_WORDS,
     FIT_INLIER_CAP,
-    FIT_LANES,
-    FIT_SCALES,
     FIT_STAGE_GATE,
     FIT_STAGE_POLISH,
     FIT_STAGE_SCORE,
     FIT_STAGE_SOLVE,
     FIT_STAGE_WEIGH,
-    FIT_STATE_WORDS,
-    FIT_THREADS,
-    FitScratch,
-    MAX_ROLL_TAN,
-    MODEL_WORDS,
-    ModelRing,
-    NO_PAIR,
-    PairModelProducer,
-    compose_gaps,
-    run_compose_models,
 };
-pub(crate) use self::global::{SharedMotion, producer_buffer_sizes};
-pub(crate) use self::luma_ring::{LumaMotionRing, RingRole};
+pub(crate) use self::global::{PRODUCER_BLKSIZE, PRODUCER_STEP};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::pyramid::{level_dims, pyramid_slot_pixels};
-pub(crate) use self::pyramid::{pyramid_pixels_per_frame, run_pyramid_build};
+pub(crate) use self::pyramid::level_dims;
+pub(crate) use self::pyramid::pyramid_pixels_per_frame;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuError, KernelEntry};
+
+/// The side of the square workgroup every motion image kernel runs.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) const IMAGE_TILE: u32 = 16;
+
+/// The workgroups that cover a `width` by `height` image one [IMAGE_TILE] square each.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn image_groups(width: u32, height: u32) -> [u32; 3] {
+    let groups_x = width.div_ceil(IMAGE_TILE);
+    let groups_y = height.div_ceil(IMAGE_TILE);
+
+    [groups_x, groups_y, 1]
+}
+
+/// The value of each of `kernel`'s spec ids, taken from `values` by id.
+///
+/// An entry that never reads a spec constant has it stripped, so its ids may skip some values.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn spec_values(kernel: &KernelEntry, values: &[u32]) -> Vec<u32> {
+    kernel.spec_ids.iter().map(|id| values[*id as usize]).collect()
+}
+
+/// Fails with a frame slot mismatch of `kernel` unless `slot` is one of a ring's `frame_count`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn check_frame_slot(kernel: &KernelEntry, slot: u32, frame_count: u32) -> Result<(), GpuError> {
+    if slot < frame_count {
+        return Ok(());
+    }
+
+    Err(GpuError::LaunchMismatch {
+        name: kernel.name,
+        what: "frame slots",
+        expected: slot as usize + 1,
+        got: frame_count as usize,
+    })
+}

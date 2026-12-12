@@ -10,13 +10,13 @@
 //! - [tune_planes] runs a tuning pass, and [is_tuned] says whether one is needed
 
 mod mode;
-mod store;
 
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 pub use av_denoise_core::tune::{
-    BudgetRequest,
     DeviceIdentity,
     DeviceProfile,
     PipelineProfile,
@@ -34,12 +34,17 @@ pub use av_denoise_core::tune::{
 #[cfg(test)]
 pub(crate) use self::mode::resolve_mode;
 pub use self::mode::{TUNE_ENV, tuning_frame_count, tuning_mode_from_env};
-pub use self::store::default_store_dir;
 use crate::backend::selected_client;
 pub use crate::backend::selected_device;
+use crate::cache::tune_store_dir;
 use crate::planar::{FrameLayout, PlanarDenoiser, PlaneOptions, Planes, plane_spec};
 
-/// The tuning config for `options`, with the default budget.
+/// The directory tuning results are stored in, `None` when caching is off.
+pub fn default_store_dir() -> Option<PathBuf> {
+    tune_store_dir()
+}
+
+/// The tuning config for `options`.
 ///
 /// [TUNE_ENV] overrides the mode, and results go in the [default_store_dir].
 pub fn tuning_config(options: &PlaneOptions) -> TuningConfig {
@@ -49,12 +54,11 @@ pub fn tuning_config(options: &PlaneOptions) -> TuningConfig {
     TuningConfig {
         mode,
         store,
-        budget: BudgetRequest::default(),
         deterministic: options.deterministic,
     }
 }
 
-/// Tunes the planes `options` denoises at `layout` on `frames` within `budget`, and saves the result.
+/// Tunes the planes `options` denoises at `layout` on `frames`, and saves the result.
 ///
 /// The frames are uploaded through a denoiser of its own, which is dropped before the pass runs.
 /// [TuningMode::Off] tunes nothing, and any other mode tunes.
@@ -62,11 +66,9 @@ pub fn tune_planes(
     options: &PlaneOptions,
     layout: FrameLayout,
     frames: &[Planes],
-    budget: BudgetRequest,
     request: &TuneRequest,
 ) -> TuneReport {
-    let defaults = tuning_config(options);
-    let config = TuningConfig { budget, ..defaults };
+    let config = tuning_config(options);
 
     if config.mode == TuningMode::Off {
         return TuneReport::skipped("tuning is off");
@@ -99,11 +101,11 @@ pub fn is_tuned(options: &PlaneOptions, layout: FrameLayout) -> bool {
     }
 
     let opened = selected_client(&options.accelerators, &options.device);
-    let Ok((device, client)) = opened else {
+    let Ok(client) = opened else {
         return true;
     };
 
     let spec = plane_spec(options, layout);
     let specs = [spec];
-    av_denoise_core::tune::is_tuned(&device, &client, &specs, &config)
+    av_denoise_core::tune::is_tuned(&client, &specs, &config)
 }

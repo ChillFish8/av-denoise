@@ -222,13 +222,10 @@ pub fn run_options(
     globals: &Args,
     planes: PlaneOptions,
 ) -> Result<RunOptions, anyhow::Error> {
-    let tune_budget = common.checked_tune_budget()?;
-
     Ok(RunOptions {
         planes,
         progress: globals.progress,
         avds: None,
-        tune_budget,
         timing_report: common.timing_report,
         shared_device: common.shared_device,
     })
@@ -258,7 +255,7 @@ impl NlmeansArgs {
 
         let planes = PlaneOptions {
             accelerators: globals.accelerators.clone(),
-            device: globals.device.clone(),
+            device: globals.device,
             intent,
             mode,
             algorithm: av_denoise::Algorithm::Nlmeans(nlm),

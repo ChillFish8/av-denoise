@@ -7,15 +7,22 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use av_denoise_core::tune::{TuningConfig, TuningFrame, tune_frames};
-use av_denoise_core::{ChromaLayout, ChromaSiting, DenoisingMode, EngineSpec, GrainChunks, WindowSpan};
-use cubecl::prelude::Client;
+use av_denoise_core::{
+    ChromaLayout,
+    ChromaSiting,
+    DenoisingMode,
+    EngineSpec,
+    GpuClient,
+    GrainChunks,
+    WindowSpan,
+};
 
 pub use self::reseed::ReseedWindow;
 use crate::backend::accelerate::Accelerator;
 use crate::backend::{Device, DevicePlacement};
 pub use crate::host::ChannelIntent;
 use crate::host::{Algorithm, DenoiserError, DenoiserOptions, Depth, HostDenoiser, PlanarTiming};
-use crate::tune::{BudgetRequest, TuneReport, TuneRequest, TuningMode, tuning_config};
+use crate::tune::{TuneReport, TuneRequest, TuningMode, tuning_config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subsampling {
@@ -244,8 +251,7 @@ type WirePush = fn(&mut HostDenoiser, &[&[u8]]) -> Result<(), DenoiserError>;
 
 /// The device, engine and uploaded frames one tuning pass runs on.
 struct TuningPass {
-    device: cubecl::Device,
-    client: Client,
+    client: GpuClient,
     spec: EngineSpec,
     frames: Vec<TuningFrame>,
 }
@@ -254,21 +260,15 @@ impl TuningPass {
     fn run(&self, config: &TuningConfig, request: &TuneRequest) -> TuneReport {
         let specs = [self.spec];
 
-        tune_frames(&self.device, &self.client, &specs, &self.frames, config, request)
+        tune_frames(&self.client, &specs, &self.frames, config, request)
     }
 
-    /// Frees the uploaded frames, then returns the pool pages the pass grew to the driver.
-    ///
-    /// The pass sizes its pages to its largest buffers and they stay reserved after the buffers are
-    /// gone, so without a cleanup the run that follows starts with the pass's whole peak still held.
-    /// On a 4K source that is about 3.7 GB, more than a 4 GB card can spare for the run.
     fn release(self) {
         let Self { client, frames, .. } = self;
         drop(frames);
 
-        let cleaned = client.memory_cleanup();
-        if let Err(error) = cleaned {
-            tracing::warn!(?error, "the tuning pass's memory cleanup failed");
+        if let Err(error) = client.sync() {
+            tracing::warn!(?error, "the tuning pass's device sync failed");
         }
     }
 }
@@ -297,17 +297,52 @@ impl PlanarDenoiser {
         Self::create_placed(options, layout, &placement)
     }
 
-    /// [Self::create] on a wgpu device of its own when the denoiser runs on Vulkan.
+    /// [Self::create] on a dedicated GPU device when the denoiser runs on Vulkan.
     ///
     /// The device sits on the adapter `options.device` selects and has its own queue, so this
     /// denoiser's readbacks never wait behind another denoiser's work. It loads the same tuning
     /// results as the shared device, and [Self::tune] keeps it on this device. Other runtimes build
     /// exactly as [Self::create] does.
-    ///
-    /// Each call opens a new device, which stays open until the process exits because CubeCL never
-    /// frees a client.
     pub fn create_on_own_device(options: &PlaneOptions, layout: FrameLayout) -> Result<Self, anyhow::Error> {
         let placement = DevicePlacement::own();
+        let placement = Arc::new(placement);
+        Self::create_placed(options, layout, &placement)
+    }
+
+    /// [Self::create] for worker `worker` of `workers` sharing one device, on a queue lane of its own.
+    ///
+    /// The shared device opens one hardware queue per worker when the GPU has them, so workers
+    /// never wait on each other's submissions. With `deterministic` set, or on a GPU with one
+    /// queue, every worker shares the one queue and the output is bit identical.
+    pub fn create_on_lane(
+        options: &PlaneOptions,
+        layout: FrameLayout,
+        worker: usize,
+        workers: usize,
+    ) -> Result<Self, anyhow::Error> {
+        let lanes = if options.deterministic { 1 } else { workers };
+        let placement = DevicePlacement::shared_lane(worker, lanes);
+        let placement = Arc::new(placement);
+        Self::create_placed(options, layout, &placement)
+    }
+
+    /// [Self::create_on_lane], falling back to a dedicated device for workers after worker 0
+    /// when the GPU exposes only one compute queue and `deterministic` is unset.
+    ///
+    /// On GPUs with two or more compute queues, every worker shares one device with its own
+    /// queue lane. With `deterministic` set or `workers <= 1`, every worker stays on the single
+    /// shared queue.
+    pub fn create_on_lane_or_own(
+        options: &PlaneOptions,
+        layout: FrameLayout,
+        worker: usize,
+        workers: usize,
+    ) -> Result<Self, anyhow::Error> {
+        let placement = if options.deterministic || workers <= 1 {
+            DevicePlacement::shared_lane(worker, 1)
+        } else {
+            DevicePlacement::shared_lane_or_own(worker, workers)
+        };
         let placement = Arc::new(placement);
         Self::create_placed(options, layout, &placement)
     }
@@ -373,7 +408,7 @@ impl PlanarDenoiser {
         self.host.as_mut()
     }
 
-    /// Tunes this denoiser's engine on `frames` within `budget`, and saves the result.
+    /// Tunes this denoiser's engine on `frames`, and saves the result.
     ///
     /// The pass reads the [tuning_config](crate::tune::tuning_config) of this denoiser's options, so it
     /// shares a store and the deterministic flag with the rebuild. The frames are looped as often as
@@ -382,14 +417,8 @@ impl PlanarDenoiser {
     /// that is skipped up front leaves the host untouched.
     ///
     /// A failed rebuild is an error, and the denoiser then rejects every push.
-    pub fn tune(
-        &mut self,
-        frames: &[Planes],
-        budget: BudgetRequest,
-        request: &TuneRequest,
-    ) -> Result<TuneReport, anyhow::Error> {
-        let defaults = tuning_config(&self.options);
-        let config = TuningConfig { budget, ..defaults };
+    pub fn tune(&mut self, frames: &[Planes], request: &TuneRequest) -> Result<TuneReport, anyhow::Error> {
+        let config = tuning_config(&self.options);
 
         let prepared = self.prepare_tuning(frames, &config);
         let pass = match prepared {
@@ -448,13 +477,14 @@ impl PlanarDenoiser {
                 return Err(format!("{error:#}"));
             }
 
-            let handles = host.upload_frame(&[&planes.y, &planes.u, &planes.v]);
-            let frame = TuningFrame::new(vec![handles]);
+            let buffers = host
+                .upload_frame(&[&planes.y, &planes.u, &planes.v])
+                .map_err(|error| format!("{error:#}"))?;
+            let frame = TuningFrame::new(vec![buffers]);
             uploaded.push(frame);
         }
 
         Ok(TuningPass {
-            device: host.selected().clone(),
             client: host.client().clone(),
             spec: host.spec(),
             frames: uploaded,

@@ -9,6 +9,22 @@ use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 /// accumulators resolve.
 pub const MAX_KAISER_BETA: f32 = 8.0;
 
+/// The motion field and confidence the last collaborative pass read, copied back to the host.
+///
+/// This exists for measurement tooling. It is not a stable interface.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg(any(test, feature = "bench-api"))]
+pub struct MotionSnapshot {
+    pub blocks_x: u32,
+    pub blocks_y: u32,
+    pub step: u32,
+    pub blksize: u32,
+    pub offsets: Vec<i32>,
+    pub vectors: Vec<Vec<[i32; 2]>>,
+    pub confidence: Vec<Vec<f32>>,
+}
+
 /// Tuning for the nl4d denoiser.
 ///
 /// `nlm` configures the front end that builds the frame ring, motion field and confidence scores.

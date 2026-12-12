@@ -1,18 +1,13 @@
-use cubecl::prelude::*;
-
-use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::engine::planar::PlanarEngine;
+use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::scene::cells::clip_limits;
+use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 const BIT_DEPTH: u8 = 10;
-
-fn client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
-}
 
 fn geometry(full_range: bool) -> Geometry {
     let format = SampleFormat::U16 { depth: BIT_DEPTH };
@@ -55,14 +50,13 @@ fn hq_spec(full_range: bool) -> EngineSpec {
 
 /// The clip limits of the scene reading of an engine built from `spec`, once it takes a frame.
 fn limits_after_first_push(spec: EngineSpec) -> (f32, f32) {
-    let client = client();
-    let mut engine = spec.build_planar_for_test(&client).expect("the engine builds");
+    let client = test_gpu_client();
+    let mut engine = PlanarEngine::from_spec(&client, &spec).expect("the engine builds");
 
     let samples = vec![512u16; (WIDTH * HEIGHT) as usize];
     let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-    let handle = client.create_from_slice(&bytes);
-    let planes = [DevicePlane::new(&handle, WIDTH, HEIGHT)];
-    engine.push(&planes).expect("push");
+    let buffer = client.upload(&bytes).expect("upload plane");
+    engine.push(&[buffer]).expect("push");
 
     engine
         .scene_limits_for_test()

@@ -1,8 +1,5 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use super::mirror::{StillStream, mirror_still_chunks};
 use super::snapshot::{ColourRun, HEIGHT as COLOUR_RUN_HEIGHT, WIDTH as COLOUR_RUN_WIDTH};
 use super::synthetic::{
@@ -14,9 +11,14 @@ use super::synthetic::{
     table_text,
 };
 use crate::bench_api::HostIo;
+use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::gpu::{GpuBuffer, GpuClient};
+use crate::motion::Subsampling;
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::{LumaMotionRing, RingRole, SharedMotion, Subsampling};
+use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
 use crate::nl4d::grain::consts::{
@@ -32,15 +34,15 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
+use crate::nl4d::grain::export::{GrainExport, LastFields};
 use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
 use crate::nl4d::grain::segment::SceneGrain;
-use crate::nl4d::grain::{FitOptions, GrainExport, GrainGeometry, GrainParts, MeasuredPlanes};
-use crate::nl4d::snapshot::LastFields;
+use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
 use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
-use crate::nlmeans::tests::models::ModelFitter;
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
+use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;
@@ -66,6 +68,7 @@ const DIRECT_RING_FRAMES: u32 = 3;
 const LUMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Luma,
     noise: false,
+    scene: false,
 };
 const BANDED_SIZE: u32 = 128;
 /// The height of each luma band, four cell rows.
@@ -88,6 +91,7 @@ const LONE_FRAME: u32 = 3;
 const CHROMA_PASS: GrainParts = GrainParts {
     planes: MeasuredPlanes::Chroma,
     noise: false,
+    scene: false,
 };
 /// The Cr grain std of a direct chroma stream, twice the Cb grain.
 const CR_SIGMA: f32 = 2.0 * SIGMA;
@@ -108,9 +112,8 @@ const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_y: 1,
 };
 
-fn make_client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+fn make_client() -> GpuClient {
+    test_gpu_client()
 }
 
 fn params(grain_data: bool) -> Nl4dParams {
@@ -567,19 +570,16 @@ fn grain_data_measures_the_table_and_persistence_on_luma() {
     assert!(names.contains(&PERSISTENCE_PARTIALS));
 }
 
-fn upload(client: &Client, values: &[f32]) -> Handle {
-    let bytes = f32::as_bytes(values);
-    client.create_from_slice(bytes)
+fn upload(client: &GpuClient, values: &[f32]) -> GpuBuffer {
+    client.upload(values).expect("upload")
 }
 
 /// Zero vectors at full confidence for every block, as one neighbour.
-fn still_fields(client: &Client, blocks: u32) -> LastFields {
+fn still_fields(client: &GpuClient, blocks: u32) -> LastFields {
     let vectors = vec![0i32; 2 * blocks as usize];
     let confidence = vec![1.0f32; blocks as usize];
-    let vector_bytes = i32::as_bytes(&vectors);
-    let confidence_bytes = f32::as_bytes(&confidence);
-    let mv_field = client.create_from_slice(vector_bytes);
-    let confidence = client.create_from_slice(confidence_bytes);
+    let mv_field = client.upload(&vectors).expect("upload vectors");
+    let confidence = client.upload(&confidence).expect("upload confidence");
 
     LastFields {
         centre_slot: 0,
@@ -629,7 +629,7 @@ fn export_frames(
     let frame_len = sources[0].len();
     let frame_count = sources.len();
     let mut ring = vec![0.0f32; frame_len * DIRECT_RING_FRAMES as usize];
-    let mut export = GrainExport::new(&client, geometry, parts);
+    let mut export = GrainExport::new(&client, geometry, parts).expect("export");
 
     for index in 0..frame_count {
         let slot = ring_slot(index);
@@ -653,16 +653,20 @@ fn export_frames(
         };
 
         let stream_frame = index as u32;
-        export.save_vectors(&client, &fields, slot, next_neighbour);
-        export.measure(
-            &client,
-            &input,
-            &outputs,
-            slot,
-            next_slot,
-            output_slot,
-            stream_frame,
-        );
+        export
+            .save_vectors(&client, &fields, slot, next_neighbour)
+            .expect("save vectors");
+        export
+            .measure(
+                &client,
+                &input,
+                &outputs,
+                slot,
+                next_slot,
+                output_slot,
+                stream_frame,
+            )
+            .expect("measure");
     }
 
     export.drain(&client).expect("drain")
@@ -975,16 +979,6 @@ fn tiled_pan(pan: u32) -> Vec<(Vec<f32>, Vec<f32>)> {
     frames
 }
 
-/// The camera models of `fitter`, playing `role` in a luma motion ring.
-fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
-    let motion = fitter.motion();
-
-    SharedMotion {
-        luma_motion: Some(role),
-        ..motion
-    }
-}
-
 /// Streams [tiled_pan] through a luma pass and a grain-measuring chroma pass that reads its motion,
 /// and drains the chroma pass's chunks.
 fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
@@ -1001,26 +995,32 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
         ..defaults
     };
 
-    let align = StorageAlign::from_client(&client);
+    let align = StorageAlign::from_gpu_client(&client);
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots);
-    let mut fitter = ModelFitter::new(&client, GRID_WIDTH, GRID_HEIGHT);
+    let ring =
+        LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring");
+    let model_depth = 32;
+    let mut producer =
+        PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
+            .expect("model producer");
+    let model_ring = ModelRing::from_buffer(producer.models().clone(), model_depth);
+    let (luma_motion, chroma_motion) = SharedMotion::pair(model_ring, Some(ring));
+
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
         .expect("chroma pass");
 
-    let writer = RingRole::Writer(ring.clone());
-    let reader = RingRole::Reader(ring);
-    let luma_motion = shared_motion(&fitter, writer);
-    let chroma_motion = shared_motion(&fitter, reader);
-    luma.set_shared_motion(luma_motion);
-    chroma.set_shared_motion(chroma_motion);
+    luma.set_shared_motion(luma_motion).expect("luma motion");
+    chroma.set_shared_motion(chroma_motion).expect("chroma motion");
 
     let clip = tiled_pan(pan);
-    for (luma_frame, chroma_frame) in &clip {
-        fitter.fit(luma_frame);
+    for (frame_index, (luma_frame, chroma_frame)) in clip.iter().enumerate() {
+        let luma_buf = upload(&client, luma_frame);
+        producer
+            .push(&client, &luma_buf, frame_index as u32)
+            .expect("model push");
         luma.push_frame(luma_frame);
         luma.denoise().expect("luma denoise");
 

@@ -1,4 +1,5 @@
-use cubecl::prelude::*;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::GpuClient;
 
 /// The byte alignment every per-slot buffer binding must start on, read from the runtime.
 ///
@@ -11,12 +12,10 @@ use cubecl::prelude::*;
 pub(crate) struct StorageAlign(u64);
 
 impl StorageAlign {
-    /// The alignment `client`'s runtime requires.
-    ///
-    /// cubecl aligns every allocation to the same value, so a slot offset that is a multiple of it
-    /// always lands on a boundary the backend accepts.
-    pub(crate) fn from_client(client: &Client) -> Self {
-        let alignment = client.properties().memory.alignment;
+    /// The alignment `client`'s device requires for ranged storage bindings.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn from_gpu_client(client: &GpuClient) -> Self {
+        let alignment = client.properties().storage_offset_alignment;
         Self::new(alignment)
     }
 
@@ -27,6 +26,11 @@ impl StorageAlign {
             "storage alignment {bytes} is not a power of two"
         );
         Self(bytes.max(1))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(self) -> u64 {
+        self.0
     }
 
     pub(crate) fn pad_bytes(self, bytes: u64) -> u64 {

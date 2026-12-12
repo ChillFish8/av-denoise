@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["av-denoise-shaders", "builder"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+spirv-std = { git = "https://github.com/Rust-GPU/rust-gpu", rev = "e907ee281d65b3bc706ff57e287a3b1cb32c857f" }
+spirv-builder = { git = "https://github.com/Rust-GPU/rust-gpu", rev = "e907ee281d65b3bc706ff57e287a3b1cb32c857f", default-features = false, features = ["use-compiled-tools"] }

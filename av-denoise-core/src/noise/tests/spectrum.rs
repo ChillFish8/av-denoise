@@ -1,15 +1,34 @@
-use cubecl::prelude::*;
-
-use crate::collab::kernels::transforms::dct8_basis;
+use super::NoiseParityCase;
+use crate::collab::constants::dct8_basis;
 use crate::engine::align::StorageAlign;
+use crate::gpu::parity::assert_bits_eq;
+use crate::gpu::shader_index::DCT8_BASIS_PROBE;
+use crate::gpu::{GpuClient, GpuError, Launch};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::{HqParams, NlmDenoiser, NlmParams};
+use crate::noise::FrameGeometry;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
-use crate::noise::reading::SPECTRUM_BANDS;
-use crate::noise::state::{NoiseShape, NoiseState, ReadingSettings};
-use crate::tune::tests::fixtures::{seeded_unit_gaussian, upload};
-use crate::tune::tests::runtime::test_client;
+use crate::noise::reading::{
+    READING_BANDS,
+    READING_FLAT_CUT,
+    READING_WORDS,
+    SPECTRUM_BANDS,
+    SPECTRUM_QUERY,
+    SPECTRUM_TAGS,
+};
+use crate::noise::select::{RankRule, SelectBatch, SelectQuery};
+use crate::noise::settings::{NoiseShape, ReadingSettings, frame_spectrum_lanes};
+use crate::noise::spectrum::{
+    BatchShape,
+    check_batch_shape,
+    queue_spectrum,
+    spectrum_batch,
+    spectrum_cells_bytes,
+};
+use crate::noise::state::NoiseState;
+use crate::testing::test_gpu_client;
+use crate::tune::tests::fixtures::seeded_unit_gaussian;
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -25,9 +44,11 @@ type CellEnergy = [f64; BANDS + 1];
 
 /// The size of one luma frame a test reads.
 #[derive(Debug, Clone, Copy)]
-struct Plane {
-    width: u32,
-    height: u32,
+pub(crate) struct Plane {
+    /// The frame width in pixels.
+    pub(crate) width: u32,
+    /// The frame height in pixels.
+    pub(crate) height: u32,
 }
 
 const FULL_HD: Plane = Plane {
@@ -45,7 +66,18 @@ impl Plane {
     }
 }
 
-fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
+/// The band rms and the flat cut one spectrum run writes into its reading.
+pub(crate) struct SpectrumReading {
+    /// The rms of each spectrum band.
+    pub(crate) bands: Vec<f32>,
+    /// The flat cut the bands set.
+    pub(crate) flat_cut: f32,
+}
+
+/// Runs the spectrum chain over one single-frame luma ring and reads back its reading.
+pub(crate) type SpectrumRunner = fn(Plane, &[f32]) -> SpectrumReading;
+
+fn luma_shape(client: &GpuClient, plane: Plane) -> NoiseShape {
     NoiseShape {
         width: plane.width,
         height: plane.height,
@@ -53,11 +85,12 @@ fn luma_shape(client: &Client, plane: Plane) -> NoiseShape {
         frames: 1,
         ring_radius: 1,
         temporal: false,
-        align: StorageAlign::from_client(client),
+        scene_driven: false,
+        align: StorageAlign::from_gpu_client(client),
     }
 }
 
-fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState {
+fn luma_state(client: &GpuClient, plane: Plane, frame_spectrum: bool) -> NoiseState {
     let shape = luma_shape(client, plane);
     let reading = ReadingSettings { frame_spectrum };
     let settings = NoiseSettings {
@@ -65,17 +98,19 @@ fn luma_state(client: &Client, plane: Plane, frame_spectrum: bool) -> NoiseState
         ..NoiseSettings::default()
     };
 
-    NoiseState::new(client, shape, settings, DerivedValues::default())
+    NoiseState::new(client, shape, settings, DerivedValues::default()).expect("gpu noise state")
 }
 
-fn gpu_bands(plane: Plane, frame: &[f32]) -> Vec<f32> {
-    let client = test_client();
+fn run_spectrum(plane: Plane, frame: &[f32]) -> SpectrumReading {
+    let client = test_gpu_client();
     let state = luma_state(&client, plane, true);
-    let ring = upload(&client, frame);
+    let ring = client.upload(frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
 
-    state.read_bands(0)
+    let bands = state.read_bands(0);
+    let flat_cut = state.read_flat_cut(0);
+    SpectrumReading { bands, flat_cut }
 }
 
 fn noise_frame(plane: Plane, seed: u32) -> Vec<f32> {
@@ -161,16 +196,6 @@ fn host_flat_cut(cells: &[CellEnergy], rank: usize) -> f32 {
     ac[rank] as f32
 }
 
-fn gpu_flat_cut(plane: Plane, frame: &[f32]) -> f32 {
-    let client = test_client();
-    let state = luma_state(&client, plane, true);
-    let ring = upload(&client, frame);
-
-    state.queue_spatial_stats(&ring, 0).expect("the stats queue");
-
-    state.read_flat_cut(0)
-}
-
 fn quartile_rank(cells: usize) -> usize {
     (cells - 1) / 4
 }
@@ -188,8 +213,42 @@ fn assert_within(got: &[f32], expected: &[f32], tolerance: f32, what: &str) {
 
 #[test]
 fn white_noise_reads_the_same_rms_in_every_band() {
+    check_white_noise_reads_the_same_rms_in_every_band(run_spectrum);
+}
+
+#[test]
+fn texture_outside_the_flattest_quarter_is_ignored() {
+    check_texture_outside_the_flattest_quarter_is_ignored(run_spectrum);
+}
+
+#[test]
+fn fine_grain_reads_higher_in_the_high_bands() {
+    check_fine_grain_reads_higher_in_the_high_bands(run_spectrum);
+}
+
+#[test]
+fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+    check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run_spectrum);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+    check_a_frame_smaller_than_one_cell_writes_a_zero_flat_cut(run_spectrum);
+}
+
+#[test]
+fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
+    check_a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells(run_spectrum);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_zero_bands() {
+    check_a_frame_smaller_than_one_cell_writes_zero_bands(run_spectrum);
+}
+
+pub(crate) fn check_white_noise_reads_the_same_rms_in_every_band(run: SpectrumRunner) {
     let frame = noise_frame(FULL_HD, 7);
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let cells = cell_energies(FULL_HD, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -202,8 +261,7 @@ fn white_noise_reads_the_same_rms_in_every_band() {
     assert_within(&bands, &flat, 0.05, "the band mean");
 }
 
-#[test]
-fn texture_outside_the_flattest_quarter_is_ignored() {
+pub(crate) fn check_texture_outside_the_flattest_quarter_is_ignored(run: SpectrumRunner) {
     let mut frame = noise_frame(FULL_HD, 11);
     let half = (WIDTH / 2) as usize;
 
@@ -215,7 +273,7 @@ fn texture_outside_the_flattest_quarter_is_ignored() {
         }
     }
 
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let all_cells = FULL_HD.cells_x() * FULL_HD.cells_y();
     let flat_cells = cell_energies(FULL_HD, &frame, half / CELL);
     let rank = quartile_rank(all_cells);
@@ -224,8 +282,7 @@ fn texture_outside_the_flattest_quarter_is_ignored() {
     assert_within(&bands, &expected, 0.01, "the flat half alone");
 }
 
-#[test]
-fn fine_grain_reads_higher_in_the_high_bands() {
+pub(crate) fn check_fine_grain_reads_higher_in_the_high_bands(run: SpectrumRunner) {
     let width = WIDTH as usize;
     let mut frame = vec![0.0f32; width * HEIGHT as usize];
     let cells_x = FULL_HD.cells_x();
@@ -238,7 +295,7 @@ fn fine_grain_reads_higher_in_the_high_bands() {
         }
     }
 
-    let bands = gpu_bands(FULL_HD, &frame);
+    let bands = run(FULL_HD, &frame).bands;
     let cells = cell_energies(FULL_HD, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -296,10 +353,10 @@ fn write_fine_grain_cell(frame: &mut [f32], origin: usize, cell: u32) {
 
 #[test]
 fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = test_gpu_client();
     let state = luma_state(&client, FULL_HD, false);
     let frame = noise_frame(FULL_HD, 5);
-    let ring = upload(&client, &frame);
+    let ring = client.upload(&frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
     let bands = state.read_bands(0);
@@ -308,8 +365,7 @@ fn the_band_words_stay_zero_with_the_frame_spectrum_off() {
     assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
 }
 
-#[test]
-fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
+pub(crate) fn check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run: SpectrumRunner) {
     let white = noise_frame(FULL_HD, 7);
     let mut fine = vec![0.0f32; white.len()];
     let width = WIDTH as usize;
@@ -327,7 +383,7 @@ fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
         let cells = cell_energies(FULL_HD, &frame, 0);
         let rank = quartile_rank(cells.len());
         let expected = host_flat_cut(&cells, rank);
-        let cut = gpu_flat_cut(FULL_HD, &frame);
+        let cut = run(FULL_HD, &frame).flat_cut;
 
         assert!(expected > 0.0, "{name} has a host cut");
         assert!(
@@ -339,32 +395,31 @@ fn the_flat_cut_is_the_lower_quartile_cell_ac_energy() {
 
 #[test]
 fn the_flat_cut_stays_zero_with_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = test_gpu_client();
     let state = luma_state(&client, FULL_HD, false);
     let frame = noise_frame(FULL_HD, 5);
-    let ring = upload(&client, &frame);
+    let ring = client.upload(&frame).expect("upload frame");
 
     state.queue_spatial_stats(&ring, 0).expect("the stats queue");
 
     assert_eq!(state.read_flat_cut(0), 0.0);
 }
 
-#[test]
-fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut() {
+pub(crate) fn check_a_frame_smaller_than_one_cell_writes_a_zero_flat_cut(run: SpectrumRunner) {
     let plane = Plane { width: 6, height: 5 };
     let frame = noise_frame(plane, 17);
+    let cut = run(plane, &frame).flat_cut;
 
-    assert_eq!(gpu_flat_cut(plane, &frame), 0.0);
+    assert_eq!(cut, 0.0);
 }
 
-#[test]
-fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
+pub(crate) fn check_a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells(run: SpectrumRunner) {
     let plane = Plane {
         width: 61,
         height: 45,
     };
     let frame = noise_frame(plane, 13);
-    let bands = gpu_bands(plane, &frame);
+    let bands = run(plane, &frame).bands;
     let cells = cell_energies(plane, &frame, 0);
     let rank = quartile_rank(cells.len());
     let expected = host_bands(&cells, rank);
@@ -373,11 +428,10 @@ fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells() {
     assert_within(&bands, &expected, 0.001, "the whole cells alone");
 }
 
-#[test]
-fn a_frame_smaller_than_one_cell_writes_zero_bands() {
+pub(crate) fn check_a_frame_smaller_than_one_cell_writes_zero_bands(run: SpectrumRunner) {
     let plane = Plane { width: 6, height: 5 };
     let frame = noise_frame(plane, 17);
-    let bands = gpu_bands(plane, &frame);
+    let bands = run(plane, &frame).bands;
 
     assert_eq!(bands.len(), BANDS);
     assert!(bands.iter().all(|&band| band == 0.0), "the bands read {bands:?}");
@@ -386,14 +440,352 @@ fn a_frame_smaller_than_one_cell_writes_zero_bands() {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[test]
 fn a_plain_front_leaves_the_frame_spectrum_off() {
-    let client = test_client();
+    let client = crate::testing::test_gpu_client();
     let params = NlmParams {
         temporal_radius: 1,
         hq: Some(HqParams::default()),
         ..NlmParams::default()
     };
-    let denoiser = NlmDenoiser::new(&client, params, 64, 48);
+    let denoiser = NlmDenoiser::new(&client, params, 64, 48).expect("build denoiser");
     let noise = denoiser.measured_noise().expect("the noise is measured");
 
     assert!(!noise.has_spectrum());
+}
+
+/// The entries of the 8-point DCT basis.
+const BASIS_ENTRIES: u32 = 64;
+
+/// Frames in each parity ring, so the transformed frame sits past the first.
+const RING_FRAMES: u32 = 2;
+
+/// The ring slot each parity case transforms.
+const PARITY_SLOT: u32 = 1;
+
+/// The workgroup size of the finish the twins run on.
+const TWIN_THREADS: u32 = 1024;
+
+/// A frame of two whole cells.
+const SMALL_PLANE: Plane = Plane { width: 16, height: 8 };
+
+/// The frame of [SMALL_PLANE].
+const SMALL_FRAME: FrameGeometry = FrameGeometry {
+    width: SMALL_PLANE.width,
+    height: SMALL_PLANE.height,
+};
+
+/// The launches one spectrum queue takes.
+const SPECTRUM_LAUNCHES: u32 = 5;
+
+/// The starting value of every cell word, below any energy a cell writes.
+const CELLS_FILL: f32 = -1.0;
+
+/// The starting value of every reading word, so a word the finish writes in error shows.
+const READING_FILL: f32 = -3.0;
+
+/// Every slot's reading from one spectrum chain.
+struct ChainOutput {
+    /// Every slot's reading.
+    readings: Vec<f32>,
+}
+
+fn spectrum_lanes(plane: Plane) -> u32 {
+    frame_spectrum_lanes(plane.width, plane.height)
+}
+
+fn geometry(plane: Plane) -> FrameGeometry {
+    FrameGeometry {
+        width: plane.width,
+        height: plane.height,
+    }
+}
+
+fn reading_slot(readings: &[f32], slot: u32) -> SpectrumReading {
+    let start = (slot * READING_WORDS) as usize;
+    let bands_start = start + READING_BANDS as usize;
+    let flat_cut = start + READING_FLAT_CUT as usize;
+
+    SpectrumReading {
+        bands: readings[bands_start..flat_cut].to_vec(),
+        flat_cut: readings[flat_cut],
+    }
+}
+
+fn rust_gpu_chain(client: &GpuClient, plane: Plane, ring: &[f32], slot: u32, threads: u32) -> ChainOutput {
+    let frames = ring.len() as u32 / (plane.width * plane.height);
+    let frame = geometry(plane);
+    let cells_bytes = spectrum_cells_bytes(frame);
+    let cells_words = cells_bytes as usize / size_of::<f32>();
+    let cells_fill = vec![CELLS_FILL; cells_words];
+    let readings_fill = vec![READING_FILL; (frames * READING_WORDS) as usize];
+
+    let input = client.upload(ring).expect("upload the ring");
+    let cells = client.upload(&cells_fill).expect("upload the cells");
+    let readings = client.upload(&readings_fill).expect("upload the readings");
+    let batch = spectrum_batch(client, geometry(plane)).expect("build the batch");
+
+    let queued = queue_spectrum(
+        client,
+        &input,
+        cells.whole(),
+        readings.whole(),
+        &batch,
+        geometry(plane),
+        slot,
+        threads,
+    );
+    let launches = queued.expect("the spectrum queues");
+    assert_eq!(launches, SPECTRUM_LAUNCHES);
+
+    let readings = client.read(&readings);
+
+    ChainOutput {
+        readings: readings.expect("read the readings"),
+    }
+}
+
+fn parity_ring(plane: Plane) -> Vec<f32> {
+    let case = NoiseParityCase {
+        width: plane.width,
+        height: plane.height,
+        channels: 1,
+    };
+
+    case.noisy_ring(RING_FRAMES, 0x5eed)
+}
+
+fn run_spectrum_on_rust_gpu(plane: Plane, frame: &[f32]) -> SpectrumReading {
+    let client = test_gpu_client();
+    let output = rust_gpu_chain(&client, plane, frame, 0, TWIN_THREADS);
+
+    reading_slot(&output.readings, 0)
+}
+
+#[test]
+fn dct8_basis_literal_matches_host_table() {
+    let client = test_gpu_client();
+    let zeros = vec![0_u32; BASIS_ENTRIES as usize];
+    let outputs = client.upload(&zeros).unwrap();
+
+    let launch = Launch {
+        kernel: &DCT8_BASIS_PROBE,
+        spec: &[],
+        push: &[],
+        bindings: &[outputs.whole()],
+        groups: [1, 1, 1],
+    };
+    client.dispatch(&launch).unwrap();
+    let got = client.read::<u32>(&outputs).unwrap();
+
+    let expected: Vec<u32> = (0..BASIS_ENTRIES)
+        .map(|entry| {
+            let basis = dct8_basis(entry / 8, entry % 8) as f32;
+            basis.to_bits()
+        })
+        .collect();
+    assert_bits_eq("the dct8 basis", &expected, &got);
+}
+
+#[test]
+fn the_reading_of_another_slot_stays_untouched() {
+    let client = test_gpu_client();
+    let plane = Plane {
+        width: 641,
+        height: 359,
+    };
+    let ring = parity_ring(plane);
+    let output = rust_gpu_chain(&client, plane, &ring, PARITY_SLOT, TWIN_THREADS);
+    let other = &output.readings[..READING_WORDS as usize];
+
+    assert!(
+        other.iter().all(|&word| word == READING_FILL),
+        "slot 0 reads {other:?}"
+    );
+}
+
+/// Queues the spectrum of a two-cell frame through `batch` on `threads` threads.
+fn queue_small_frame(client: &GpuClient, batch: &SelectBatch, threads: u32) -> Result<u32, GpuError> {
+    let ring = vec![0.5_f32; (SMALL_PLANE.width * SMALL_PLANE.height) as usize];
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
+    let cells_fill = vec![CELLS_FILL; cells_words];
+    let readings_fill = vec![READING_FILL; READING_WORDS as usize];
+
+    let input = client.upload(&ring).unwrap();
+    let cells = client.upload(&cells_fill).unwrap();
+    let readings = client.upload(&readings_fill).unwrap();
+
+    queue_spectrum(
+        client,
+        &input,
+        cells.whole(),
+        readings.whole(),
+        batch,
+        SMALL_FRAME,
+        0,
+        threads,
+    )
+}
+
+#[test]
+fn a_finish_size_without_an_entry_is_refused() {
+    let client = test_gpu_client();
+    let batch = spectrum_batch(&client, SMALL_FRAME).unwrap();
+
+    let queued = queue_small_frame(&client, &batch, 512);
+
+    assert!(
+        matches!(queued, Err(GpuError::MissingVariant { .. })),
+        "{queued:?}"
+    );
+}
+
+#[test]
+fn a_batch_of_the_wrong_length_is_refused() {
+    let client = test_gpu_client();
+    let lanes = spectrum_lanes(SMALL_PLANE);
+    let min_counts = [0_u32; SPECTRUM_TAGS as usize];
+    let batch = SelectBatch::new(&client, lanes + 1, &min_counts, &[SPECTRUM_QUERY]).unwrap();
+
+    let queued = queue_small_frame(&client, &batch, TWIN_THREADS);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a lanes mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "spectrum batch lanes");
+}
+
+#[test]
+fn a_batch_of_another_shape_is_refused() {
+    let client = test_gpu_client();
+    let lanes = spectrum_lanes(SMALL_PLANE);
+    let queries = [
+        SelectQuery {
+            tag: 0,
+            rule: RankRule::QuartileLow,
+        },
+        SelectQuery {
+            tag: 0,
+            rule: RankRule::QuartileHigh,
+        },
+        SelectQuery {
+            tag: 1,
+            rule: RankRule::QuartileLow,
+        },
+        SelectQuery {
+            tag: 1,
+            rule: RankRule::QuartileHigh,
+        },
+    ];
+    let batch = SelectBatch::new(&client, lanes, &[0, 0], &queries).unwrap();
+
+    let queued = queue_small_frame(&client, &batch, TWIN_THREADS);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a shape mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "spectrum batch tags");
+}
+
+/// No histogram entry takes one tag with two queries, so the shape is checked without a batch.
+#[test]
+fn a_batch_with_more_queries_is_refused() {
+    let lanes = spectrum_lanes(SMALL_PLANE);
+    let shape = BatchShape {
+        len: lanes,
+        tag_count: SPECTRUM_TAGS,
+        query_count: 2,
+    };
+
+    let checked = check_batch_shape(shape, lanes);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = checked else {
+        panic!("expected a queries mismatch, got {checked:?}");
+    };
+    assert_eq!(what, "spectrum batch queries");
+}
+
+/// Queues the spectrum of a two-cell frame into `cells_words` cell words and `readings_words`
+/// reading words.
+fn queue_into(client: &GpuClient, cells_words: usize, readings_words: usize) -> Result<u32, GpuError> {
+    let ring = vec![0.5_f32; (SMALL_PLANE.width * SMALL_PLANE.height) as usize];
+    let cells_fill = vec![CELLS_FILL; cells_words];
+    let readings_fill = vec![READING_FILL; readings_words];
+
+    let input = client.upload(&ring).unwrap();
+    let cells = client.upload(&cells_fill).unwrap();
+    let readings = client.upload(&readings_fill).unwrap();
+    let batch = spectrum_batch(client, SMALL_FRAME).unwrap();
+
+    queue_spectrum(
+        client,
+        &input,
+        cells.whole(),
+        readings.whole(),
+        &batch,
+        SMALL_FRAME,
+        PARITY_SLOT,
+        TWIN_THREADS,
+    )
+}
+
+#[test]
+fn short_cells_are_refused() {
+    let client = test_gpu_client();
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
+    let readings_words = (RING_FRAMES * READING_WORDS) as usize;
+
+    let queued = queue_into(&client, cells_words - 1, readings_words);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a cells mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "cells bytes");
+}
+
+#[test]
+fn readings_without_the_slot_are_refused() {
+    let client = test_gpu_client();
+    let cells_words = spectrum_cells_bytes(SMALL_FRAME) as usize / size_of::<f32>();
+    let readings_words = (PARITY_SLOT * READING_WORDS) as usize;
+
+    let queued = queue_into(&client, cells_words, readings_words);
+
+    let Err(GpuError::LaunchMismatch { what, .. }) = queued else {
+        panic!("expected a readings mismatch, got {queued:?}");
+    };
+    assert_eq!(what, "readings bytes");
+}
+
+#[test]
+fn white_noise_reads_the_same_rms_in_every_band_on_rust_gpu() {
+    check_white_noise_reads_the_same_rms_in_every_band(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn texture_outside_the_flattest_quarter_is_ignored_on_rust_gpu() {
+    check_texture_outside_the_flattest_quarter_is_ignored(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn fine_grain_reads_higher_in_the_high_bands_on_rust_gpu() {
+    check_fine_grain_reads_higher_in_the_high_bands(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn the_flat_cut_is_the_lower_quartile_cell_ac_energy_on_rust_gpu() {
+    check_the_flat_cut_is_the_lower_quartile_cell_ac_energy(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_a_zero_flat_cut_on_rust_gpu() {
+    check_a_frame_smaller_than_one_cell_writes_a_zero_flat_cut(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells_on_rust_gpu() {
+    check_a_frame_whose_size_is_not_a_multiple_of_eight_ignores_partial_cells(run_spectrum_on_rust_gpu);
+}
+
+#[test]
+fn a_frame_smaller_than_one_cell_writes_zero_bands_on_rust_gpu() {
+    check_a_frame_smaller_than_one_cell_writes_zero_bands(run_spectrum_on_rust_gpu);
 }

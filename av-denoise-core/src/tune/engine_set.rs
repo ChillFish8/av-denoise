@@ -1,40 +1,31 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_gpu_client::tune::{DeviceProfile, PipelineProfile, TuneLedger, TuningConfig};
 
-use super::config::TuningConfig;
-use super::device::{DeviceLimits, DeviceProfile};
 use super::frame::TuningFrame;
-use super::gpu::sync;
-use super::identity::describe;
-use super::ledger::TuneLedger;
-use super::plan::PipelineProfile;
 use super::profile_key::{profile_key, spec_profile_keys};
-use super::setup::{KernelSetup, engine_kernels};
+use super::setup::{KernelSetup, device_profile, engine_kernels};
 use crate::engine::{Engine, EngineSpec, WindowSpan};
 use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 
 /// The engines of one group, driven together on one device.
 pub(crate) struct EngineSet {
-    client: Client,
-    device: cubecl::Device,
+    client: GpuClient,
     profile: DeviceProfile,
     specs: Vec<EngineSpec>,
     engines: Vec<Box<dyn Engine>>,
-    scratch: Vec<Vec<Handle>>,
+    scratch: Vec<Vec<GpuBuffer>>,
     ledger: Option<Arc<TuneLedger>>,
 }
 
 impl EngineSet {
     /// Builds an engine per spec from the store's picks, wired to `setup`.
     ///
-    /// On a Vulkan device with a ledger, the ledger also compiles candidates on helper clients.
     /// Empty `specs` are an [Error::InvalidOptions].
     pub(crate) fn build(
-        device: &cubecl::Device,
-        client: &Client,
+        client: &GpuClient,
         specs: &[EngineSpec],
         config: &TuningConfig,
         setup: &KernelSetup,
@@ -44,17 +35,7 @@ impl EngineSet {
             return Err(Error::InvalidOptions(message));
         }
 
-        let identity = describe(device, client);
-        let limits = DeviceLimits::from_client(client);
-        let profile = DeviceProfile { identity, limits };
-
-        #[cfg(feature = "vulkan")]
-        if let (Some(ledger), cubecl::Device::Wgpu(wgpu_device)) = (&setup.ledger, device)
-            && wgpu_device.backend == cubecl::device::WgpuBackend::Vulkan
-        {
-            super::compile_helpers::install_compile_helpers(ledger, wgpu_device);
-        }
-
+        let profile = device_profile(client);
         let mut engines = Vec::with_capacity(specs.len());
         let mut scratch = Vec::with_capacity(specs.len());
 
@@ -66,13 +47,12 @@ impl EngineSet {
             engines.push(engine);
 
             let geometry = spec.geometry();
-            let handles = geometry.empty_planes(client, geometry.output);
-            scratch.push(handles);
+            let buffers = geometry.empty_planes(client, geometry.output)?;
+            scratch.push(buffers);
         }
 
         Ok(Self {
             client: client.clone(),
-            device: device.clone(),
             profile,
             specs: specs.to_vec(),
             engines,
@@ -86,7 +66,7 @@ impl EngineSet {
     /// Returns the time that took, or `None` when no engine had a frame ready. The set needs a
     /// [Self::reset] after an error.
     pub(crate) fn timed_frame(&mut self, frame: &TuningFrame) -> Result<Option<Duration>, Error> {
-        sync(&self.client)?;
+        self.client.sync()?;
 
         let started = Instant::now();
         let mut ready_counts = Vec::with_capacity(self.engines.len());
@@ -117,7 +97,7 @@ impl EngineSet {
             }
         }
 
-        sync(&self.client)?;
+        self.client.sync()?;
 
         Ok(Some(started.elapsed()))
     }
@@ -178,6 +158,6 @@ impl EngineSet {
             profile_override: Some(profile),
         };
 
-        Self::build(&self.device, &self.client, &self.specs, config, &setup)
+        Self::build(&self.client, &self.specs, config, &setup)
     }
 }

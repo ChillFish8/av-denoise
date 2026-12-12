@@ -30,10 +30,8 @@ The following (non-accelerator) features are available:
 ### Release binaries
 
 Each [GitHub release](https://github.com/ChillFish8/av-denoise/releases) carries a prebuilt CLI for
-Linux x86, Windows x86 and macOS on Apple Silicon. BestSource and FFmpeg are linked statically, so
-it is not required to have FFmpeg installed on your host system, however, the JIT will still
-attempt to dynamically load the CUDA headers and compiler system from your system if you attempt to use
-CUDA.
+Linux x86, Windows x86 and macOS on Apple Silicon. BestSource and FFmpeg are linked statically and
+GPU shaders are precompiled, so neither FFmpeg nor a GPU SDK is required on your host system.
 
 ### Cargo install
 
@@ -72,7 +70,7 @@ These are global, so they work on either side of the subcommand.
 |------------------------------------|------------------------------------------------------------------------------------------------------------------|---------------|
 | `--preset <veryfast..veryslow>`    | Speed vs quality for `nlmeans` and `nlmeans-hq`, see the ladder below. `nl4d` runs only `base`.                  | `base`        |
 | `--channel-mode <luma,chroma>`     | Which planes to clean.                                                                                           | `luma,chroma` |
-| `-A, --accelerators <list>`        | Backends to try, in order. Comma-separated, for example `cuda,vulkan`.                                           | `vulkan`      |
+| `-A, --accelerators <list>`        | Backends to try, in order. Comma-separated, for example `vulkan` or `metal`.                                     | `vulkan`      |
 | `-d, --device <spec>`              | `default`, `discrete[:N]`, `integrated[:N]`, `virtual[:N]`, or `cpu`.                                            | `default`     |
 | `--progress`                       | Draws a progress bar. Off by default, because anything else writing to the terminal scrambles it.                | off           |
 
@@ -96,10 +94,9 @@ av-denoise list-devices
 
 ```text
 DEVICE        BACKENDS
-default       rocm, vulkan
-discrete:0    rocm, vulkan
-discrete:1    rocm, vulkan
-discrete:2    rocm
+default       vulkan
+discrete:0    vulkan
+discrete:1    vulkan
 integrated:0  vulkan
 ```
 
@@ -107,9 +104,8 @@ integrated:0  vulkan
 enables but the machine cannot start is named under the table.
 
 > [!NOTE]
-> Ordinals are counted per backend. `discrete:1` under ROCm and `discrete:1`
-> under Vulkan are each that backend's second discrete GPU, which is not
-> always the same card.
+> Ordinals are counted per device class (`discrete:0`, `discrete:1`,
+> `integrated:0`, etc.) in the order the backend enumerates them.
 
 ### `nl4d` options
 
@@ -436,11 +432,11 @@ calibration and debugging recipes rather than a starting point. If your goal is 
 result, the dials above are the ones to reach for first. See
 [What not to touch in NLMeans-HQ](TUNING-CLI.md#what-not-to-touch-in-nlmeans-hq).
 
-**Y/UV Denoise - ROCm/Vulkan - On GPU 1 - Light Denoise - Spatial - strength=luma:0.3,choma:0.6**
+**Y/UV Denoise - Vulkan - On GPU 1 - Light Denoise - Spatial - strength=luma:0.3,choma:0.6**
 ```bash
 av-denoise nlmeans \
   --preset veryfast \
-  --accelerators rocm,vulkan \
+  --accelerators vulkan \
   --device discrete:1 \
   --channel-mode luma,chroma \
   --strength 1.2 \

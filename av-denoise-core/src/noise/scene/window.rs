@@ -38,6 +38,12 @@ impl<T> FrameSlots<T> {
     }
 }
 
+/// One frame's raw cell readings and pre-converted window samples.
+struct FrameRecord {
+    readings: Vec<f32>,
+    sampled: Vec<CellSample>,
+}
+
 /// The cell readings of the latest stream frames.
 ///
 /// Each frame holds [FIELDS](crate::noise::scene::cells::cell_fields::FIELDS) values per cell, cells
@@ -47,7 +53,7 @@ pub(crate) struct CellHistory {
     rows: u32,
     /// The cells a window samples from each frame, the same for every frame.
     sampled: Vec<usize>,
-    frames: FrameSlots<Vec<f32>>,
+    frames: FrameSlots<FrameRecord>,
 }
 
 impl CellHistory {
@@ -71,15 +77,30 @@ impl CellHistory {
     /// Panics when `readings` does not hold one reading per cell.
     pub(crate) fn record(&mut self, frame: u64, readings: Vec<f32>) {
         let cells = (self.columns * self.rows) as usize;
-        let expected = cells * cell_fields::FIELDS as usize;
+        let fields = cell_fields::FIELDS as usize;
+        let expected = cells * fields;
         assert_eq!(readings.len(), expected, "the readings hold one reading per cell");
 
-        self.frames.insert(frame, readings);
+        let mut sampled = Vec::with_capacity(self.sampled.len());
+        for &cell in &self.sampled {
+            let start = cell * fields;
+            let reading = &readings[start..start + fields];
+            let sample = cell_sample(reading);
+            sampled.push(sample);
+        }
+
+        let entry = FrameRecord { readings, sampled };
+        self.frames.insert(frame, entry);
     }
 
     pub(crate) fn readings(&self, frame: u64) -> Option<&[f32]> {
-        let readings = self.frames.get(frame)?;
-        Some(readings.as_slice())
+        let entry = self.frames.get(frame)?;
+        Some(entry.readings.as_slice())
+    }
+
+    fn sampled(&self, frame: u64) -> Option<&[CellSample]> {
+        let entry = self.frames.get(frame)?;
+        Some(entry.sampled.as_slice())
     }
 }
 
@@ -118,11 +139,11 @@ pub(crate) fn window_samples(
     cuts: &CutHistory,
     radius: u32,
 ) -> Vec<CellSample> {
-    let Some(centre_readings) = cells.readings(centre) else {
+    let Some(centre_samples) = cells.sampled(centre) else {
         return Vec::new();
     };
 
-    let mut frames = vec![centre_readings];
+    let mut frames = vec![centre_samples];
     let reach = u64::from(radius);
 
     let earliest = centre.saturating_sub(reach);
@@ -131,11 +152,11 @@ pub(crate) fn window_samples(
             break;
         }
 
-        let Some(readings) = cells.readings(frame) else {
+        let Some(frame_samples) = cells.sampled(frame) else {
             break;
         };
 
-        frames.push(readings);
+        frames.push(frame_samples);
     }
 
     let latest = centre.saturating_add(reach);
@@ -144,22 +165,16 @@ pub(crate) fn window_samples(
             break;
         }
 
-        let Some(readings) = cells.readings(frame) else {
+        let Some(frame_samples) = cells.sampled(frame) else {
             break;
         };
 
-        frames.push(readings);
+        frames.push(frame_samples);
     }
 
-    let fields = cell_fields::FIELDS as usize;
     let mut samples = Vec::with_capacity(frames.len() * cells.sampled.len());
-    for readings in frames {
-        for &cell in &cells.sampled {
-            let start = cell * fields;
-            let reading = &readings[start..start + fields];
-            let sample = cell_sample(reading);
-            samples.push(sample);
-        }
+    for frame_samples in frames {
+        samples.extend_from_slice(frame_samples);
     }
 
     samples

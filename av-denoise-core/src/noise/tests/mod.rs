@@ -1,15 +1,32 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour;
+mod colour_checks;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour_fit;
+mod colour_fit_checks;
 mod correlation;
 mod cut_gate;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod fold;
+mod fold_backend;
+mod fold_checks;
 mod fold_frames;
 pub(crate) mod fold_reference;
 pub(crate) mod frames;
 mod grain_autocov;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod history;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod noise_stream;
 mod records;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod reference;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod ring;
 mod sample;
-mod select;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod sample_kernels;
+pub(crate) mod select;
 mod spatial;
 mod spectrum;
 mod spectrum_fold;
@@ -17,110 +34,28 @@ mod state;
 mod stats;
 mod tables;
 mod temporal;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod temporal_kernels;
 mod window;
 mod y4m;
 
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::temporal::temporal_stats_slot_view;
-use super::{
-    DERIVED_FLAT_CUT,
-    DERIVED_NOISE_OFFSET,
-    DERIVED_SIGMA,
-    DERIVED_SIGMA_SCALE,
-    DERIVED_SPECTRUM,
-    DERIVED_WEIGHT_SCALE,
-    DERIVED_WORDS,
-    DerivedValues,
-    SPECTRUM_FACTORS,
-};
+use super::FrameGeometry;
+use super::{DERIVED_NOISE_OFFSET, DERIVED_WORDS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::engine::align::StorageAlign;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::GpuClient;
 
 /// The step between the values a test derived buffer holds in the words its kernel must not read.
 const UNREAD_WORD_STEP: f32 = -1.0e4;
 
-/// A derived buffer whose word `h2_field` holds `h2_inv_norm` and whose noise offset word holds
+/// A derived buffer's words with `h2_field` holding `h2_inv_norm` and the noise offset word holding
 /// `noise_offset`.
-///
-/// Every other word holds its own large negative value, so an NLM kernel that reads the wrong word
-/// gives infinite or zero weights.
-pub(crate) fn nlm_noise_buffer(
-    client: &Client,
-    h2_field: u32,
-    h2_inv_norm: f32,
-    noise_offset: f32,
-) -> Handle {
+pub(crate) fn nlm_noise_words(h2_field: u32, h2_inv_norm: f32, noise_offset: f32) -> Vec<f32> {
     let mut words = unread_words();
     words[h2_field as usize] = h2_inv_norm;
     words[DERIVED_NOISE_OFFSET as usize] = noise_offset;
-    let bytes = f32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
-
-/// The values the collab filter reads from the derived buffer.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CollabNoise<'a> {
-    /// One sigma per live channel.
-    pub(crate) sigma: &'a [f32],
-    pub(crate) weight_scale: f32,
-}
-
-/// A derived buffer holding `noise` in the words the collab filter reads, with every band factor
-/// at 1 and a flat cut of 0.
-///
-/// Every other word, the sigma of each channel past the live ones included, holds its own large
-/// negative value. A kernel that reads the wrong word then thresholds with a nonsense sigma or
-/// scatters a negative weight.
-pub(crate) fn collab_noise_buffer(client: &Client, noise: CollabNoise) -> Handle {
-    let unit_spectrum = DerivedValues::default().spectrum;
-    collab_spectrum_buffer(client, noise, &unit_spectrum, 0.0)
-}
-
-/// [collab_noise_buffer] with `spectrum` as the band factors and `flat_cut` as the flat cut.
-pub(crate) fn collab_spectrum_buffer(
-    client: &Client,
-    noise: CollabNoise,
-    spectrum: &[f32; SPECTRUM_FACTORS as usize],
-    flat_cut: f32,
-) -> Handle {
-    let words = collab_words(noise, spectrum, flat_cut);
-    let bytes = f32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
-
-/// [collab_spectrum_buffer] with the sigma scale word set to `sigma_scale`.
-pub(crate) fn collab_scaled_buffer(
-    client: &Client,
-    noise: CollabNoise,
-    spectrum: &[f32; SPECTRUM_FACTORS as usize],
-    flat_cut: f32,
-    sigma_scale: f32,
-) -> Handle {
-    let mut words = collab_words(noise, spectrum, flat_cut);
-    words[DERIVED_SIGMA_SCALE as usize] = sigma_scale;
-    let bytes = f32::as_bytes(&words);
-
-    client.create_from_slice(bytes)
-}
-
-fn collab_words(noise: CollabNoise, spectrum: &[f32; SPECTRUM_FACTORS as usize], flat_cut: f32) -> Vec<f32> {
-    let mut words = unread_words();
-
-    let spectrum_start = DERIVED_SPECTRUM as usize;
-    let spectrum_end = spectrum_start + spectrum.len();
-    words[spectrum_start..spectrum_end].copy_from_slice(spectrum);
-    words[DERIVED_FLAT_CUT as usize] = flat_cut;
-
-    let sigma_start = DERIVED_SIGMA as usize;
-    let sigma_end = sigma_start + noise.sigma.len();
-    words[sigma_start..sigma_end].copy_from_slice(noise.sigma);
-
-    words[DERIVED_WEIGHT_SCALE as usize] = noise.weight_scale;
 
     words
 }
@@ -132,29 +67,72 @@ fn unread_words() -> Vec<f32> {
         .collect()
 }
 
-/// Reads one ring slot's temporal-stats region back.
-///
-/// The ring handle is sliced to the slot, so the transfer skips the rest of the ring.
+/// Width and height of each noise test case.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the readback needs the ring handle plus every shape value that locates one slot in it"
-)]
-pub(crate) fn read_temporal_stats_slot(
-    client: &Client,
-    stats_buf: &Handle,
-    width: u32,
-    height: u32,
-    channels: u32,
-    frame_count: u32,
-    slot: u32,
-    align: StorageAlign,
-) -> Result<Vec<f32>, anyhow::Error> {
-    let sliced = temporal_stats_slot_view(stats_buf, width, height, channels, frame_count, slot, align);
-    let bytes = client
-        .read_one(sliced)
-        .map_err(|error| anyhow::anyhow!("temporal noise stats readback failed: {error}"))?;
-    let records = f32::from_bytes(&bytes).to_vec();
+pub(crate) const NOISE_PARITY_SIZES: [(u32, u32); 3] = [(1920, 1080), (641, 359), (8, 8)];
 
-    Ok(records)
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const GOLDEN_RATIO_HASH: u32 = 2_654_435_761;
+
+/// One frame shape a noise test runs.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoiseParityCase {
+    /// The frame width in pixels.
+    pub width: u32,
+    /// The frame height in pixels.
+    pub height: u32,
+    /// The number of interleaved channels, 1 for luma or 2 for chroma.
+    pub channels: u32,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl NoiseParityCase {
+    /// Every size of [NOISE_PARITY_SIZES] at one and at two channels.
+    pub(crate) fn all() -> Vec<NoiseParityCase> {
+        let mut cases = Vec::with_capacity(NOISE_PARITY_SIZES.len() * 2);
+
+        for (width, height) in NOISE_PARITY_SIZES {
+            for channels in [1, 2] {
+                cases.push(NoiseParityCase {
+                    width,
+                    height,
+                    channels,
+                });
+            }
+        }
+
+        cases
+    }
+
+    pub(crate) fn pixels(&self) -> usize {
+        self.width as usize * self.height as usize
+    }
+
+    pub(crate) fn geometry(&self) -> FrameGeometry {
+        FrameGeometry {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// `frames` interleaved frames of hashed samples between 0 and 1.
+    pub(crate) fn noisy_ring(&self, frames: u32, seed: u32) -> Vec<f32> {
+        let samples = self.pixels() * frames as usize * self.channels as usize;
+
+        (0..samples as u32)
+            .map(|index| {
+                let hash = (index ^ seed).wrapping_mul(GOLDEN_RATIO_HASH);
+                let top_bits = hash >> 8;
+                top_bits as f32 / (1 << 24) as f32
+            })
+            .collect()
+    }
+}
+
+/// The device's own storage alignment, which pads ring slots as little as possible.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn device_align(client: &GpuClient) -> StorageAlign {
+    let alignment = client.properties().storage_offset_alignment;
+    StorageAlign::new(alignment)
 }

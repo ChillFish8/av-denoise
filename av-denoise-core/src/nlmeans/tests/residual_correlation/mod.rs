@@ -2,9 +2,8 @@ mod parameters;
 mod regions;
 mod search_radius;
 
-use cubecl::prelude::Client;
-
 use crate::bench_api::HostIo;
+use crate::gpu::GpuClient as Client;
 use crate::nlmeans::*;
 
 /// Residual correlation and smoothing measured for one configuration.
@@ -157,7 +156,7 @@ fn run_front_end(
         prefilter: PrefilterMode::None,
         hq: Some(HqParams::with_sigma(sigma)),
     };
-    let mut denoiser = NlmDenoiser::new(client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(client, params, width, height).expect("build denoiser");
 
     let push_count = 2 * temporal_radius + 1;
     let mut center_noisy: Option<Vec<f32>> = None;

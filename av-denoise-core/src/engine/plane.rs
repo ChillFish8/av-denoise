@@ -1,6 +1,5 @@
-use cubecl::server::Handle;
-
 use crate::error::Error;
+use crate::gpu::GpuBuffer;
 use crate::nlmeans::ChannelMode;
 
 /// How samples are stored in a plane.
@@ -53,27 +52,27 @@ impl SampleFormat {
 
 /// One plane of samples on the GPU, tightly packed with a stride equal to its width.
 ///
-/// The handle must hold whole 4-byte words, which is `SampleFormat::plane_bytes(width * height)` bytes.
-/// [PassEngine::emit_into](crate::engine::PassEngine::emit_into) writes zeros into the padding past the
+/// The buffer must hold whole 4-byte words, which is `SampleFormat::plane_bytes(width * height)` bytes.
+/// [Engine::emit_into](crate::engine::Engine::emit_into) writes zeros into the padding past the
 /// last sample.
 #[derive(Debug, Clone, Copy)]
 pub struct DevicePlane<'a> {
-    handle: &'a Handle,
+    buffer: &'a GpuBuffer,
     width: u32,
     height: u32,
 }
 
 impl<'a> DevicePlane<'a> {
-    pub fn new(handle: &'a Handle, width: u32, height: u32) -> Self {
+    pub fn new(buffer: &'a GpuBuffer, width: u32, height: u32) -> Self {
         Self {
-            handle,
+            buffer,
             width,
             height,
         }
     }
 
-    pub fn handle(&self) -> &'a Handle {
-        self.handle
+    pub fn buffer(&self) -> &'a GpuBuffer {
+        self.buffer
     }
 
     pub fn width(&self) -> u32 {
@@ -136,7 +135,8 @@ impl PassGeometry {
         Ok(())
     }
 
-    /// Checks plane count, dimensions, and that every handle covers its whole words.
+    /// Checks plane count, dimensions, and that every buffer covers its whole words.
+    #[cfg(test)]
     pub(crate) fn check_planes(&self, planes: &[DevicePlane<'_>], format: SampleFormat) -> Result<(), Error> {
         let expected = self.channels.count() as usize;
         if planes.len() != expected {
@@ -157,9 +157,9 @@ impl PassGeometry {
                 return Err(Error::PlaneMismatch(message));
             }
 
-            let available = plane.handle.size_in_used();
+            let available = plane.buffer.bytes();
             if available < needed {
-                let message = format!("plane {index} handle holds {available} bytes, needs {needed}");
+                let message = format!("plane {index} buffer holds {available} bytes, needs {needed}");
                 return Err(Error::PlaneMismatch(message));
             }
         }

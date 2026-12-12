@@ -1,0 +1,37 @@
+use av_denoise_core::bench_api::io::{GpuClient, GpuError};
+use av_denoise_core::bench_api::nlmeans::{NlmGeometry, run_bilateral};
+
+use super::{BILATERAL_SIGMA_R, CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
+
+/// The spatial sigmas with a row each, the default radius 6 and the largest radius 22.
+const SIGMAS_S: [f32; 2] = [3.0, 11.0];
+
+pub fn run_all(gpu: &GpuClient) {
+    for sigma_s in SIGMAS_S {
+        for &(channels, channel_name) in CHANNELS {
+            let name = format!("nlm_bilateral_s{sigma_s:.0}_1080p_{channel_name}");
+            let launch = bilateral_launch(gpu, channels, sigma_s);
+            measure_or_report(&name, gpu, launch);
+        }
+    }
+}
+
+fn bilateral_launch(
+    gpu: &GpuClient,
+    channels: u32,
+    sigma_s: f32,
+) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
+    let geometry = NlmGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+        channels,
+    };
+    let frame = make_synthetic_frame(WIDTH, HEIGHT, channels);
+    let input = gpu.upload(&frame)?;
+    let output = gpu.upload(&frame)?;
+
+    let launch =
+        move |gpu: &GpuClient| run_bilateral(gpu, geometry, &input, &output, 0, sigma_s, BILATERAL_SIGMA_R);
+
+    Ok(launch)
+}

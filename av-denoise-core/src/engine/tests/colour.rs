@@ -1,17 +1,7 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
-
 use crate::engine::planar::PlanarEngine;
-use crate::engine::{
-    ChromaLayout,
-    ChromaSiting,
-    DevicePlane,
-    Engine,
-    EngineSpec,
-    Geometry,
-    PlaneSource,
-    SampleFormat,
-};
+use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PlaneSource, SampleFormat};
+use crate::error::Error;
+use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dOptions;
 use crate::noise::colour::{
@@ -21,7 +11,6 @@ use crate::noise::colour::{
     COLOUR_CELLS_PER_BRIGHTNESS,
     ColourCells,
 };
-use crate::tune::gpu::{read_f32, read_i32};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -54,13 +43,12 @@ const COLOURED: FrameColour = FrameColour {
     cr: 90,
 };
 
-fn client() -> Client {
-    crate::tests::compilation_cache::install_test_compilation_cache();
-    crate::testing::test_client()
+fn client() -> GpuClient {
+    crate::testing::test_gpu_client()
 }
 
 /// A radius 1 engine whose luma pass exports grain, so both passes pool colour cells.
-fn engine(client: &Client) -> PlanarEngine {
+fn engine(client: &GpuClient) -> PlanarEngine {
     let options = Nl4dOptions {
         temporal_radius: 1,
         ..Nl4dOptions::default()
@@ -84,7 +72,7 @@ fn engine(client: &Client) -> PlanarEngine {
         geometry,
     };
 
-    spec.build_planar_for_test(client).expect("the engine builds")
+    PlanarEngine::from_spec(client, &spec).expect("the engine builds")
 }
 
 /// A value between 0 and 1 from a hash of `seed` and `index`.
@@ -118,75 +106,63 @@ fn frame(colour: FrameColour, index: u32) -> Planes {
     ]
 }
 
-fn upload(client: &Client, planes: &Planes) -> Vec<Handle> {
+fn upload(client: &GpuClient, planes: &Planes) -> Vec<GpuBuffer> {
     planes
         .iter()
-        .map(|plane| client.create_from_slice(plane))
+        .map(|plane| client.upload(plane).expect("upload plane"))
         .collect()
 }
 
-fn as_planes(handles: &[Handle]) -> Vec<DevicePlane<'_>> {
+/// Writes out `ready` frames, discarding them.
+fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) {
     let dims = [
         (WIDTH, HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
     ];
-    handles
-        .iter()
-        .zip(dims)
-        .map(|(handle, (width, height))| DevicePlane::new(handle, width, height))
-        .collect()
-}
-
-/// Writes out `ready` frames, discarding them.
-fn emit(engine: &mut PlanarEngine, client: &Client, ready: usize) {
     for _ in 0..ready {
-        let outputs: Vec<Handle> = [
-            (WIDTH, HEIGHT),
-            (CHROMA_WIDTH, CHROMA_HEIGHT),
-            (CHROMA_WIDTH, CHROMA_HEIGHT),
-        ]
-        .iter()
-        .map(|&(width, height)| {
-            let pixels = u64::from(width * height);
-            let bytes = SampleFormat::U8.plane_bytes(pixels);
-            client.empty(bytes as usize)
-        })
-        .collect();
-        let planes = as_planes(&outputs);
-        engine.emit_into(&planes).expect("emit");
+        let outputs: Vec<GpuBuffer> = dims
+            .iter()
+            .map(|&(width, height)| {
+                let pixels = u64::from(width * height);
+                let bytes = SampleFormat::U8.plane_bytes(pixels);
+                client.alloc(bytes).expect("alloc output plane")
+            })
+            .collect();
+        engine.emit_into(&outputs).expect("emit");
     }
 }
 
-fn push(engine: &mut PlanarEngine, client: &Client, planes: &Planes) {
-    let handles = upload(client, planes);
-    let device = as_planes(&handles);
-    let ready = engine.push(&device).expect("push");
+fn push(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
+    let buffers = upload(client, planes);
+    let ready = engine.push(&buffers).expect("push");
     emit(engine, client, ready);
 }
 
-fn push_context(engine: &mut PlanarEngine, client: &Client, planes: &Planes) {
-    let handles = upload(client, planes);
-    let device = as_planes(&handles);
-    engine.push_context(&device).expect("push_context");
+fn push_context(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
+    let buffers = upload(client, planes);
+    engine.push_context(&buffers).expect("push_context");
 }
 
 /// Hands a frame's planes over one group at a time.
 struct Source<'a> {
-    client: &'a Client,
+    client: &'a GpuClient,
     planes: &'a Planes,
 }
 
 impl PlaneSource for Source<'_> {
-    fn upload(&mut self, planes: std::ops::Range<usize>) -> Vec<Handle> {
-        self.planes[planes]
-            .iter()
-            .map(|plane| self.client.create_from_slice(plane))
-            .collect()
+    fn upload(&mut self, planes: std::ops::Range<usize>) -> Result<Vec<GpuBuffer>, Error> {
+        let mut uploaded = Vec::with_capacity(planes.len());
+        for plane in &self.planes[planes] {
+            let buffer = self.client.upload(plane)?;
+            uploaded.push(buffer);
+        }
+
+        Ok(uploaded)
     }
 }
 
-fn push_from(engine: &mut PlanarEngine, client: &Client, planes: &Planes) {
+fn push_from(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
     let mut source = Source { client, planes };
     let ready = engine.push_from(&mut source).expect("push_from");
     emit(engine, client, ready);
@@ -200,13 +176,13 @@ fn both_cells(engine: &PlanarEngine) -> [&ColourCells; 2] {
 }
 
 /// The blocks stream frame `frame` pooled into the colour cells of every plane of `cells`.
-fn frame_blocks(client: &Client, cells: &ColourCells, frame: u32) -> i32 {
+fn frame_blocks(client: &GpuClient, cells: &ColourCells, frame: u32) -> i32 {
     let words = cells.words();
     let slot = cells.slot(frame) as usize;
-    let ring_len = words * (slot + 1);
-    let ring = read_i32(client, cells.frames(), ring_len).expect("the ring reads back");
+    let ring: Vec<i32> = client.read(cells.frames()).expect("the ring reads back");
     let slot_words = &ring[slot * words..(slot + 1) * words];
-    let planes = cells.records() / COLOUR_CELLS;
+    let records = (cells.words() / COLOUR_CELL_WORDS as usize) as u32;
+    let planes = records / COLOUR_CELLS;
     let colour_words = (planes * COLOUR_CELLS * COLOUR_CELL_WORDS) as usize;
 
     slot_words[..colour_words]
@@ -216,19 +192,18 @@ fn frame_blocks(client: &Client, cells: &ColourCells, frame: u32) -> i32 {
 }
 
 /// Both passes' log gain tables, luma's one zeroed plane and chroma's two.
-fn both_gains(client: &Client, engine: &PlanarEngine) -> [Vec<f32>; 2] {
+fn both_gains(client: &GpuClient, engine: &PlanarEngine) -> [Vec<f32>; 2] {
     let [luma, chroma] = engine
         .colour_gains_for_test()
         .map(|gains| gains.expect("both passes fit gains"));
-    let cells = COLOUR_CELLS as usize;
-    let luma_gains = read_f32(client, luma, cells).expect("the luma gains read back");
-    let chroma_gains = read_f32(client, chroma, 2 * cells).expect("the chroma gains read back");
+    let luma_gains: Vec<f32> = client.read(luma).expect("the luma gains read back");
+    let chroma_gains: Vec<f32> = client.read(chroma).expect("the chroma gains read back");
 
     [luma_gains, chroma_gains]
 }
 
-fn window(client: &Client, cells: &ColourCells) -> Vec<f32> {
-    read_f32(client, cells.window(), cells.words()).expect("the window reads back")
+fn window(client: &GpuClient, cells: &ColourCells) -> Vec<f32> {
+    client.read(cells.window()).expect("the window reads back")
 }
 
 /// The window's blocks in colour cell record `cell`.
@@ -282,7 +257,7 @@ fn every_push_path_pools_both_passes() {
 
 /// Runs a neutral stream, ends it with `end`, then pushes a coloured stream and checks its window
 /// holds only the coloured frames.
-fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &Client)) {
+fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &GpuClient)) {
     let client = client();
     let mut engine = engine(&client);
     let (neutral, coloured) = neutral_and_coloured_cells();
@@ -308,7 +283,8 @@ fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &Client)) {
 
     for cells in both_cells(&engine) {
         let sums = window(&client, cells);
-        let planes = cells.records() / COLOUR_CELLS;
+        let records = (cells.words() / COLOUR_CELL_WORDS as usize) as u32;
+        let planes = records / COLOUR_CELLS;
         for plane in 0..planes as usize {
             let base = plane * COLOUR_CELLS as usize;
             let old = window_cell_blocks(&sums, base + neutral);

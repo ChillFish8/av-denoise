@@ -1,6 +1,6 @@
 use crate::bench_api::motion_pass::{fine_grid_dims, pass_fields};
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, grain};
-use crate::testing::test_client;
+use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 192;
@@ -25,7 +25,7 @@ fn pass_fields_track_a_pan() {
         })
         .collect();
 
-    let client = test_client();
+    let client = test_gpu_client();
     let centres = pass_fields(&client, WIDTH, HEIGHT, &frames, 2).expect("the pass runs");
     assert_eq!(centres.len(), FRAMES as usize);
 

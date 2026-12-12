@@ -47,7 +47,7 @@ fn motion_compensation_uniform_passthrough() {
         hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
@@ -84,7 +84,7 @@ fn motion_compensation_with_bilateral_finite() {
         hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
@@ -126,7 +126,7 @@ fn motion_compensation_translating_square_preserves_centre() {
         hq: Some(HqParams::with_sigma(PINNED_SIGMA)),
     };
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&previous_frame);
     denoiser.push_frame(&centre_frame);
     denoiser.push_frame(&next_frame);
@@ -190,7 +190,7 @@ fn motion_compensation_odd_block_count_dispatch_succeeds() {
         "test premise: this geometry gives an odd block count"
     );
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);

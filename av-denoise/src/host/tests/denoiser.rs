@@ -117,7 +117,7 @@ fn a_host_keeps_what_core_needs_to_rebuild_its_engine() {
         ..TuningConfig::default()
     };
 
-    let rebuilt = build_engine(denoiser.selected(), denoiser.client(), spec, &config);
+    let rebuilt = build_engine(denoiser.client(), spec, &config);
     let rebuilt = rebuilt.expect("core rebuilds the engine");
 
     assert_eq!(spec.geometry().width, 16);
@@ -552,13 +552,13 @@ fn window_span_is_doubled_and_looks_ahead_on_both_sides_for_nl4d() {
 
     let span = denoiser.window_span();
 
-    // Twice the radius, plus the 8 frames and the radius the noise look-ahead holds.
+    // Twice the radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
     assert_eq!(
-        span.behind, 17,
+        span.behind, 18,
         "behind should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 17,
+        span.ahead, 18,
         "ahead should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Shifted);
@@ -577,13 +577,13 @@ fn window_span_adds_the_lookahead_for_nlmeans_hq() {
 
     let span = denoiser.window_span();
 
-    // The radius, plus the 8 frames and the radius the noise look-ahead holds.
+    // The radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
     assert_eq!(
-        span.behind, 14,
+        span.behind, 15,
         "behind should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 14,
+        span.ahead, 15,
         "ahead should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Repeat);

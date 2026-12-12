@@ -2,15 +2,13 @@ use anyhow::Context;
 
 use super::NlmDenoiser;
 use crate::engine::timing::timed;
-use crate::motion::run_pyramid_build;
-use crate::nlmeans::prefilter::{PrefilterCtx, PrefilterMode, run_prefilter};
+use crate::motion::pyramid::run_pyramid_build;
+use crate::nlmeans::bilateral::run_bilateral;
+use crate::nlmeans::prefilter::PrefilterMode;
 
 impl NlmDenoiser {
     /// Runs every per-frame stage on the frame just written to ring `slot`, through to the ring
     /// advance.
-    ///
-    /// The GPU stages run in a device span when the frame is sampled. The stream's first frame
-    /// seeds the noise estimate before them.
     pub(super) fn run_post_upload_stages(&mut self, slot: usize) -> Result<(), anyhow::Error> {
         let client = self.client.clone();
         let frame = self.real_pushes as u32;
@@ -26,9 +24,6 @@ impl NlmDenoiser {
     }
 
     /// The motion pass frame of stream frame `frame` as it enters the ring.
-    ///
-    /// The stream's first frame takes the first pass frame, and the ring copies that follow it
-    /// take the copies the pass added with it.
     fn ring_pass_frame(&self, frame: u32) -> u64 {
         let Some(pass) = self.frame_pass.as_ref() else {
             return u64::from(frame);
@@ -41,7 +36,8 @@ impl NlmDenoiser {
         pass.pass_frame(frame)
     }
 
-    /// Queues the prefilter for `slot`, and its pyramids on a front refining the luma pass's motion.
+    /// Queues the prefilter for `slot`, and its pyramids on a front refining the luma pass's
+    /// motion.
     fn run_reference_stages(&mut self, slot: usize) -> Result<(), anyhow::Error> {
         if let PrefilterMode::NlmSpatial { .. } = self.params.prefilter {
             self.run_nlm_spatial_pilot(slot as u32)
@@ -50,7 +46,6 @@ impl NlmDenoiser {
             self.run_prefilter_for_slot(slot)?;
         }
 
-        // A front that reads the luma pass's fields refines them on its own pyramids.
         if self.reads_pass_fields() {
             self.build_pyramids_for_slot(slot as u32)?;
         }
@@ -59,37 +54,39 @@ impl NlmDenoiser {
     }
 
     fn run_prefilter_for_slot(&self, slot: usize) -> Result<(), anyhow::Error> {
+        let PrefilterMode::Bilateral { sigma_s, sigma_r } = self.params.prefilter else {
+            return Ok(());
+        };
+
         let reference_buf = self
             .reference_buf
             .as_ref()
             .expect("reference buffer must exist for GPU prefilter");
+        let geometry = self.geometry();
 
-        let prefilter_ctx = PrefilterCtx {
-            width: self.width,
-            height: self.height,
-            channels: self.params.channels.count(),
-            frame_count: self.params.total_frames(),
-            frame: slot as u32,
-            input_buf: &self.input_buf,
+        run_bilateral(
+            &self.client,
+            geometry,
+            &self.input_buf,
             reference_buf,
-        };
-
-        run_prefilter(self.params.prefilter, &self.client, &prefilter_ctx)
-            .context("prefilter dispatch failed")
+            slot as u32,
+            sigma_s,
+            sigma_r,
+        )
+        .context("bilateral prefilter dispatch failed")
     }
 
-    /// Builds the refine pyramids for `slot` on the input ring and, when present, the reference ring.
+    /// Builds the refine pyramids for `slot` on the input ring and, when present, the reference
+    /// ring.
     pub(super) fn build_pyramids_for_slot(&self, slot: u32) -> Result<(), anyhow::Error> {
         let refine_ctx = self.mapped_refine_ctx();
-        let motion_ctx = &refine_ctx;
-
         let channels = self.params.channels.count();
         let frame_count = self.params.total_frames();
 
         if let Some(input_pyramid) = self.pyramid_input.as_ref() {
             run_pyramid_build(
                 &self.client,
-                motion_ctx,
+                &refine_ctx,
                 self.width,
                 self.height,
                 frame_count,
@@ -106,7 +103,7 @@ impl NlmDenoiser {
         {
             run_pyramid_build(
                 &self.client,
-                motion_ctx,
+                &refine_ctx,
                 self.width,
                 self.height,
                 frame_count,

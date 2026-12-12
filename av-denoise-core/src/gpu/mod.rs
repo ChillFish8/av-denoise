@@ -1,0 +1,13 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(test)]
+mod arena;
+#[cfg(test)]
+pub(crate) mod parity;
+pub(crate) mod shader_index;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+#[cfg(all(test, feature = "vulkan"))]
+pub(crate) use av_gpu_client::test_support::vulkan;
+pub use av_gpu_client::*;

@@ -1,19 +1,21 @@
-use cubecl::server::Handle;
-
-use super::{NlmDenoiser, lookahead_frames};
-use crate::collab::kernels::aggregate::weight_scale_with_g_max;
+use super::NlmDenoiser;
+use super::dispatch::pilot_h2_inv_norm;
+use super::lookahead::lookahead_frames;
+use crate::collab::constants::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
-use crate::nlmeans::dispatch::pilot_h2_inv_norm;
+use crate::gpu::{GpuBuffer, GpuError};
 use crate::nlmeans::params::{ChannelMode, NlmParams};
 use crate::nlmeans::prefilter::PrefilterMode;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[cfg(test)]
 use crate::noise::NoiseSnapshot;
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-use crate::noise::NoiseState;
-use crate::noise::colour::{ColourFit, ColourGainInputs, ColourSource};
-use crate::noise::scene::SceneReading;
+use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
+use crate::noise::colour_fit::ColourFit;
+use crate::noise::history::ReadingHistory;
+use crate::noise::scene::state::SceneReading;
+#[cfg(test)]
+use crate::noise::state::NoiseState;
 use crate::noise::{
     DerivedCoefficients,
     DerivedValues,
@@ -22,14 +24,12 @@ use crate::noise::{
     NoiseConsumer,
     NoiseSettings,
     NoiseShape,
-    ReadingHistory,
     ReadingSettings,
     WindowBounds,
 };
 
-/// The geometry the front's noise state measures.
-///
-/// `None` unless the noise is estimated automatically.
+/// The geometry the front's noise state measures, `None` unless the noise is estimated
+/// automatically.
 pub(super) fn measured_noise_shape(
     params: &NlmParams,
     width: u32,
@@ -50,8 +50,6 @@ pub(super) fn measures_noise(params: &NlmParams) -> bool {
 }
 
 /// Whether a front built from `params` reads its luma sigma from a scene reading.
-///
-/// Every luma front that measures the noise does, at any temporal radius.
 pub(crate) fn reads_scene(params: &NlmParams) -> bool {
     let luma = params.channels == ChannelMode::Luma;
 
@@ -59,9 +57,6 @@ pub(crate) fn reads_scene(params: &NlmParams) -> bool {
 }
 
 /// Whether a front built from `params` runs or reads the shared motion pass.
-///
-/// A front that compensates motion groups along the pass, and one that reads the scene measures
-/// its cells along it.
 pub(crate) fn runs_motion_pass(params: &NlmParams) -> bool {
     params.compensates_motion() || reads_scene(params)
 }
@@ -74,8 +69,8 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
         channels: params.channels.count(),
         frames: lookahead_frames(params.temporal_radius),
         ring_radius: params.temporal_radius,
-        // The temporal estimator needs a neighbour frame to take a difference against.
         temporal: params.temporal_radius >= 1,
+        scene_driven: reads_scene(params),
         align,
     }
 }
@@ -98,65 +93,59 @@ impl NlmDenoiser {
     }
 
     pub(crate) fn sample_device_time(&mut self, every: u32) {
-        let timing_method = self.client.properties().timing_method;
-        self.device_timer.set_timing_method(timing_method);
+        let has_timestamps = self.client.has_timestamps();
+        self.device_timer.set_has_timestamps(has_timestamps);
         self.device_timer.set_every(every);
     }
 
     /// Applies `change` to the noise settings and refreshes the fixed derived values to match.
-    fn change_noise_settings(&mut self, change: impl FnOnce(&mut NoiseSettings)) {
+    fn change_noise_settings(&mut self, change: impl FnOnce(&mut NoiseSettings)) -> Result<(), GpuError> {
         let mut settings = self.noise.settings();
         change(&mut settings);
-        self.noise.set_settings(settings);
+        self.noise.set_settings(settings)?;
 
-        self.refresh_fixed_derived();
+        self.refresh_fixed_derived()
     }
 
     /// Sets what the consuming denoiser makes of the noise, before the first push.
-    pub(crate) fn set_noise_consumer(&mut self, consumer: NoiseConsumer) {
-        self.change_noise_settings(|settings| settings.fold.consumer = consumer);
+    pub(crate) fn set_noise_consumer(&mut self, consumer: NoiseConsumer) -> Result<(), GpuError> {
+        self.change_noise_settings(|settings| settings.fold.consumer = consumer)
     }
 
     /// Sets whether the noise state keeps the NLM offset tables of the search window, before the
     /// first push.
-    pub(crate) fn set_offset_tables(&mut self, on: bool) {
+    pub(crate) fn set_offset_tables(&mut self, on: bool) -> Result<(), GpuError> {
         let radius = on.then_some(self.params.search_radius);
-        self.change_noise_settings(|settings| settings.fold.offset_tables = radius);
+        self.change_noise_settings(|settings| settings.fold.offset_tables = radius)
     }
 
     /// Sets whether a luma noise state reads each frame's band rms and folds it into band factors,
     /// before the first push.
-    pub(crate) fn set_frame_spectrum(&mut self, on: bool) {
+    pub(crate) fn set_frame_spectrum(&mut self, on: bool) -> Result<(), GpuError> {
         self.change_noise_settings(|settings| {
             settings.reading.frame_spectrum = on;
             settings.fold.spectrum = on;
-        });
+        })
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    fn gpu_snapshot_for_test(&self) -> NoiseSnapshot {
+    #[cfg(test)]
+    fn snapshot_for_test(&self) -> NoiseSnapshot {
         self.noise.snapshot().expect("the GPU noise state reads back")
     }
 
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn noise_settings_for_test(&self) -> NoiseSettings {
         self.noise.settings()
     }
 
     /// The noise state, `None` unless it measures the noise.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn measured_noise(&self) -> Option<&NoiseState> {
         let measured = self.noise.is_measured();
         measured.then_some(&self.noise)
     }
 
     /// Folds the window around the stream's first frame as it enters the ring, for the NLM pilot.
-    ///
-    /// The pilot runs on each frame entering the ring and reads the derived values, and the first
-    /// frame enters before any pass folds an estimate. The window reaches the frames the
-    /// look-ahead has read so far.
-    ///
-    /// It must run before `advance_ring` moves `frames_loaded`, which the first-frame check reads.
     pub(super) fn seed_noise_estimate_if_first_frame(&mut self) -> Result<(), anyhow::Error> {
         let runs_pilot = matches!(self.params.prefilter, PrefilterMode::NlmSpatial { .. });
         if !runs_pilot || self.frames_loaded != 0 || !self.noise.is_measured() {
@@ -170,10 +159,6 @@ impl NlmDenoiser {
     }
 
     /// Folds the noise window around the stream frame at logical ring position `center_t`.
-    ///
-    /// The window reaches every recorded frame ahead, up to the window radius. The look-ahead
-    /// records every frame the window reaches before the centre is cleaned, so the window is
-    /// complete unless the stream ends sooner.
     pub(in crate::nlmeans) fn update_noise_estimate(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
@@ -190,9 +175,6 @@ impl NlmDenoiser {
     }
 
     /// Folds the noise window `bounds`, whose frames reach stream frame `newest` at most.
-    ///
-    /// A front with a scene reading first fits the scene of the window's centre, whose frame sigma
-    /// then stands in for the luma chains.
     fn fold_noise_window(&mut self, bounds: WindowBounds, newest: u32) -> Result<(), anyhow::Error> {
         let Some(scene) = self.scene.as_mut() else {
             return self.noise.queue_window_fold(bounds);
@@ -205,8 +187,7 @@ impl NlmDenoiser {
         self.noise.queue_scene_fold(bounds, sigma)
     }
 
-    /// The noise settings a new noise state starts from, with the default reading and consumer and
-    /// the offset tables of the search window.
+    /// The noise settings a new noise state starts from.
     pub(super) fn initial_noise_settings(&self) -> NoiseSettings {
         let sigma_scale = self.params.hq.map_or(1.0, |hq| hq.sigma_scale);
         let coefficients = self.derived_coefficients();
@@ -225,16 +206,12 @@ impl NlmDenoiser {
     }
 
     /// The factors the GPU fold turns folded sigmas into derived values with.
-    ///
-    /// Each factor is a host formula evaluated at a sigma of 1, which the fold then scales by the
-    /// folded sigmas. A factor whose pass does not run is 0.
     fn derived_coefficients(&self) -> DerivedCoefficients {
         let params = &self.params;
         let auto_strength = params.hq.is_some_and(|hq| hq.auto_strength);
         let h2_per_inverse_variance = auto_strength.then(|| params.h2_inv_norm_with(Some(1.0)));
         let h2_fixed = params.h2_inv_norm_with(None);
 
-        // One channel at a sigma of 1, which the fold scales by the sum of squared sigmas.
         let unit_sigma = [1.0f32];
         let offset_per_variance = params.noise_offset_with(Some(&unit_sigma));
 
@@ -256,62 +233,49 @@ impl NlmDenoiser {
     }
 
     /// Fills the noise state's settings and derived values from the front's parameters.
-    ///
-    /// With `measured` set the state starts measuring the noise, and its folds write the derived
-    /// values from then on.
-    pub(super) fn init_noise(&mut self, measured: bool) {
+    pub(super) fn init_noise(&mut self, measured: bool) -> Result<(), GpuError> {
         let settings = self.initial_noise_settings();
-        self.noise.set_settings(settings);
+        self.noise.set_settings(settings)?;
 
         let initial = self.fixed_derived_values();
-        self.noise.set_fixed(initial);
+        self.noise.set_fixed(initial)?;
 
         if measured {
-            self.noise.start_measuring();
+            self.noise.start_measuring()?;
         }
+
+        Ok(())
     }
 
     /// Writes the fixed derived values into a fixed noise state.
-    ///
-    /// A measured state's folds write its own derived values.
-    fn refresh_fixed_derived(&mut self) {
+    fn refresh_fixed_derived(&mut self) -> Result<(), GpuError> {
         if self.noise.is_measured() {
-            return;
+            return Ok(());
         }
 
         let values = self.fixed_derived_values();
-        self.noise.set_fixed(values);
+        self.noise.set_fixed(values)
     }
 
     /// Pools the look-ahead's grain into colour cells with the block means `source` holds.
-    ///
-    /// A front that does not measure the noise pools nothing.
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
-        self.noise.measure_colour(source);
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
+        self.noise.measure_colour(source)
     }
 
     /// The colour gain tables and stream frame `frame`'s block means, `None` for a front that
     /// pools no colour cells.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the block means of `frame` are not held.
     pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
         self.noise.colour_gain_inputs(frame)
     }
 
     /// Makes the scene reading predict the luma map, before the first push.
-    ///
-    /// It does nothing on a front without a scene reading.
     pub(crate) fn set_scene_map(&mut self) {
         if let Some(scene) = self.scene.as_mut() {
             scene.write_map();
         }
     }
 
-    /// Hands the scene reading the block means `source` holds, which give each cell its colour.
-    ///
-    /// It does nothing on a front without a scene reading.
+    /// Hands the scene reading the block means `source` holds.
     pub(crate) fn read_scene_colour(&mut self, source: ColourSource) {
         if let Some(scene) = self.scene.as_mut() {
             scene.read_colour(source);
@@ -319,8 +283,6 @@ impl NlmDenoiser {
     }
 
     /// Sets whether the frames use the full code range, before the first push.
-    ///
-    /// It does nothing on a front without a scene reading.
     pub(crate) fn set_full_range(&mut self, full_range: bool) {
         if let Some(scene) = self.scene.as_mut() {
             scene.set_full_range(full_range);
@@ -332,6 +294,7 @@ impl NlmDenoiser {
         self.scene.as_ref()
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.scene.as_mut()
     }
@@ -346,17 +309,23 @@ impl NlmDenoiser {
         self.noise.colour_fit()
     }
 
-    /// The derived values buffer the kernels bind, the noise state's own.
-    pub(crate) fn derived_handle(&self) -> Handle {
+    #[cfg(test)]
+    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::colour::ColourCells> {
+        self.noise.colour_cells()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn colour_gains(&self) -> Option<&GpuBuffer> {
+        self.noise.colour_gains()
+    }
+
+    /// The derived values buffer the kernels bind.
+    pub(crate) fn derived_buffer(&self) -> GpuBuffer {
         self.noise.derived().clone()
     }
 
     /// The main pass's noise-floor table, one entry per search candidate.
-    ///
-    /// # Panics
-    ///
-    /// Panics on a front whose noise state keeps no offset tables.
-    pub(in crate::nlmeans) fn spatial_offsets_handle(&self) -> Handle {
+    pub(in crate::nlmeans) fn spatial_offsets_buffer(&self) -> GpuBuffer {
         let offsets = self
             .noise
             .spatial_offsets()
@@ -366,11 +335,7 @@ impl NlmDenoiser {
     }
 
     /// The NLM pilot's noise-floor table, one entry per search candidate.
-    ///
-    /// # Panics
-    ///
-    /// Panics on a front whose noise state keeps no offset tables.
-    pub(in crate::nlmeans) fn pilot_offsets_handle(&self) -> Handle {
+    pub(in crate::nlmeans) fn pilot_offsets_buffer(&self) -> GpuBuffer {
         let offsets = self
             .noise
             .pilot_offsets()
@@ -380,8 +345,6 @@ impl NlmDenoiser {
     }
 
     /// The derived values of a front with no estimate, at the pinned sigma or at zero.
-    ///
-    /// A pinned or fast front keeps these values, and the grain reads as white noise.
     pub(super) fn fixed_derived_values(&self) -> DerivedValues {
         let params = &self.params;
         let consumer = self.noise.settings().fold.consumer;
@@ -391,7 +354,6 @@ impl NlmDenoiser {
 
         let h2_inv_norm = params.h2_inv_norm();
         let input_noise_offset = params.noise_offset();
-        // Under `NlmSpatial` the main pass compares pilot outputs, which carry no noise floor.
         let (pilot_h2, noise_offset) = match params.prefilter {
             PrefilterMode::NlmSpatial { strength_scale } => {
                 let pilot = pilot_h2_inv_norm(h2_inv_norm, strength_scale);
@@ -414,13 +376,7 @@ impl NlmDenoiser {
     }
 
     /// The GPU noise state and derived values.
-    ///
-    /// A front with fixed values has no chains. It waits for every queued fold.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the readback fails.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn noise_snapshot(&self) -> Option<NoiseSnapshot> {
         let snapshot = self.noise.snapshot().expect("the GPU noise state reads back");
 
@@ -428,49 +384,40 @@ impl NlmDenoiser {
     }
 
     /// The median chain's folded per-channel sigma.
-    ///
-    /// A fixed `sigma_override` is returned for every channel. Before the first estimate, and
-    /// on the fast path, it is zero.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn current_sigmas(&self) -> [f32; NOISE_CHANNELS as usize] {
         if let Some(sigma) = self.params.hq.and_then(|hq| hq.sigma_override) {
             return [sigma; NOISE_CHANNELS as usize];
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let median = snapshot.median.unwrap_or_default();
         leading_channels(median, channels)
     }
 
     /// The low chain's folded per-channel sigma without the correlation boost.
-    ///
-    /// A fixed `sigma_override` is returned for every channel. Before the first estimate, and
-    /// on the fast path, it is zero.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn current_sigmas_low_unboosted(&self) -> [f32; NOISE_CHANNELS as usize] {
         if let Some(sigma) = self.params.hq.and_then(|hq| hq.sigma_override) {
             return [sigma; NOISE_CHANNELS as usize];
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let low_unboosted = snapshot.low_unboosted.unwrap_or_default();
         leading_channels(low_unboosted, channels)
     }
 
     /// The temporal median's folded per-channel sigma.
-    ///
-    /// A fixed `sigma_override` is returned for every channel. Until a trustworthy temporal
-    /// reading lands, this falls back to the unboosted low chain, since zero would under-filter.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+    #[cfg(test)]
     pub(crate) fn current_sigmas_temporal_only(&self) -> [f32; NOISE_CHANNELS as usize] {
         if let Some(sigma) = self.params.hq.and_then(|hq| hq.sigma_override) {
             return [sigma; NOISE_CHANNELS as usize];
         }
 
         let channels = self.params.channels.count() as usize;
-        let snapshot = self.gpu_snapshot_for_test();
+        let snapshot = self.snapshot_for_test();
         let low_unboosted = snapshot.low_unboosted.unwrap_or_default();
         let temporal_only = snapshot.temporal_only.unwrap_or(low_unboosted);
         leading_channels(temporal_only, channels)
@@ -478,7 +425,7 @@ impl NlmDenoiser {
 }
 
 /// The first `channels` values of `sigmas`, with the rest at zero.
-#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[cfg(test)]
 fn leading_channels(
     sigmas: [f32; NOISE_CHANNELS as usize],
     channels: usize,

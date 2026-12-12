@@ -1,20 +1,18 @@
-use cubecl::prelude::*;
-use cubecl::server::Handle;
+use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{LaunchShape, SiteKey, VariantSite};
 
-use super::{AccumOutputs, NLM_WINDOW, allocate_accum, clear_accum, compare_accum};
-use crate::nlmeans::kernels::{
-    hsum_elements,
-    nlm_fused_pair_accumulate_window,
-    nlm_fused_pair_accumulate_window_ref,
-    nlm_fused_single_window,
-    nlm_fused_single_window_ref,
-};
-use crate::noise::DERIVED_WORDS;
-use crate::tune::family::{Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::{CompareResult, Fidelity, PlaneDiff, diff_plane};
-use crate::tune::gpu::{bind, read_f32};
-use crate::tune::key::SiteKey;
-use crate::tune::site::{LaunchShape, SiteCandidate, VariantSite};
+use super::NLM_WINDOW;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::buckets::{WindowBucket, window_shared_words};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, WindowWriteMode, window_entry};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::zero::zero_accumulators;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 
 /// The lowest PSNR a separable candidate may show against the baseline on any plane.
 pub const SEPARABLE_MIN_PSNR: f64 = 80.0;
@@ -110,370 +108,6 @@ impl SiteCandidate for WindowCandidate {
     }
 }
 
-/// Which windowed kernel a launch runs.
-#[derive(Debug, Clone)]
-pub enum WindowPass {
-    /// The frame against itself, with one noise offset per search candidate in `offsets`.
-    Single { offsets: Handle, offsets_len: usize },
-    /// A forward and a backward temporal neighbour.
-    Pair {
-        frame_fwd: u32,
-        frame_bwd: u32,
-        confidence: ConfidenceBinding,
-    },
-}
-
-/// The per-block confidence slices a temporal pair weights by.
-///
-/// With `enabled` off the kernel never reads `forward` or `backward`.
-#[derive(Debug, Clone)]
-pub struct ConfidenceBinding {
-    pub enabled: bool,
-    pub forward: Handle,
-    pub backward: Handle,
-    /// Elements in each slice, one per motion block.
-    pub len: usize,
-    pub step: u32,
-    pub blocks_x: u32,
-    pub blocks_y: u32,
-}
-
-/// One windowed NLM launch over the whole search window.
-#[derive(Clone)]
-pub struct WindowSite {
-    pub client: Client,
-    pub pass: WindowPass,
-    pub input: Handle,
-    /// The prefiltered ring the distances read, when the pipeline has one.
-    pub reference: Option<Handle>,
-    /// Elements in `input`, and in `reference` when it is set.
-    pub ring_len: usize,
-    pub outputs: AccumOutputs,
-    pub frame_t: u32,
-    /// The derived buffer, which holds the noise offset and the strength.
-    pub noise: Handle,
-    /// The derived buffer word the strength is read from.
-    pub h2_field: u32,
-    pub width: u32,
-    pub height: u32,
-    pub channels: u32,
-    pub patch_radius: u32,
-    pub search_radius: u32,
-}
-
-/// The grid and cube one candidate launches.
-struct WindowGrid {
-    cube_count: CubeCount,
-    cube_dim: CubeDim,
-    block_x: u32,
-    block_y: u32,
-    separable: bool,
-}
-
-impl WindowSite {
-    fn grid(&self, candidate: WindowCandidate) -> WindowGrid {
-        let (block_x, block_y) = candidate.block();
-        let cubes_x = self.width.div_ceil(block_x);
-        let cubes_y = self.height.div_ceil(block_y);
-
-        WindowGrid {
-            cube_count: CubeCount::new_2d(cubes_x, cubes_y),
-            cube_dim: CubeDim::new_2d(block_x, block_y),
-            block_x,
-            block_y,
-            separable: candidate.separable(),
-        }
-    }
-
-    fn launch_single(&self, grid: WindowGrid, offsets: &Handle, offsets_len: usize, outputs: &AccumOutputs) {
-        let vector_size = self.channels as usize;
-        let input = bind(&self.input, self.ring_len);
-        let accum = bind(&outputs.accum, outputs.accum_len);
-        let weight_sum = bind(&outputs.weight_sum, outputs.pixels);
-        let max_weight = bind(&outputs.max_weight, outputs.pixels);
-        let offsets = bind(offsets, offsets_len);
-        let noise = bind(&self.noise, DERIVED_WORDS as usize);
-
-        match &self.reference {
-            Some(reference) => {
-                let reference = bind(reference, self.ring_len);
-
-                unsafe {
-                    nlm_fused_single_window_ref::launch_unchecked(
-                        &self.client,
-                        grid.cube_count,
-                        grid.cube_dim,
-                        vector_size,
-                        input,
-                        reference,
-                        accum,
-                        weight_sum,
-                        max_weight,
-                        self.frame_t,
-                        noise,
-                        self.h2_field,
-                        offsets,
-                        self.width,
-                        self.height,
-                        self.channels,
-                        self.patch_radius,
-                        self.search_radius,
-                        grid.block_x,
-                        grid.block_y,
-                        grid.separable,
-                    );
-                }
-            },
-            None => unsafe {
-                nlm_fused_single_window::launch_unchecked(
-                    &self.client,
-                    grid.cube_count,
-                    grid.cube_dim,
-                    vector_size,
-                    input,
-                    accum,
-                    weight_sum,
-                    max_weight,
-                    self.frame_t,
-                    noise,
-                    self.h2_field,
-                    offsets,
-                    self.width,
-                    self.height,
-                    self.channels,
-                    self.patch_radius,
-                    self.search_radius,
-                    grid.block_x,
-                    grid.block_y,
-                    grid.separable,
-                );
-            },
-        }
-    }
-
-    fn launch_pair(
-        &self,
-        grid: WindowGrid,
-        frames: (u32, u32),
-        confidence: &ConfidenceBinding,
-        outputs: &AccumOutputs,
-    ) {
-        let (frame_fwd, frame_bwd) = frames;
-        let vector_size = self.channels as usize;
-        let input = bind(&self.input, self.ring_len);
-        let accum = bind(&outputs.accum, outputs.accum_len);
-        let weight_sum = bind(&outputs.weight_sum, outputs.pixels);
-        let max_weight = bind(&outputs.max_weight, outputs.pixels);
-        let conf_fwd = bind(&confidence.forward, confidence.len);
-        let conf_bwd = bind(&confidence.backward, confidence.len);
-        let noise = bind(&self.noise, DERIVED_WORDS as usize);
-
-        match &self.reference {
-            Some(reference) => {
-                let reference = bind(reference, self.ring_len);
-
-                unsafe {
-                    nlm_fused_pair_accumulate_window_ref::launch_unchecked(
-                        &self.client,
-                        grid.cube_count,
-                        grid.cube_dim,
-                        vector_size,
-                        input,
-                        reference,
-                        accum,
-                        weight_sum,
-                        max_weight,
-                        conf_fwd,
-                        conf_bwd,
-                        confidence.enabled,
-                        self.frame_t,
-                        frame_fwd,
-                        frame_bwd,
-                        noise,
-                        self.h2_field,
-                        self.width,
-                        self.height,
-                        self.channels,
-                        self.patch_radius,
-                        self.search_radius,
-                        grid.block_x,
-                        grid.block_y,
-                        grid.separable,
-                        confidence.step,
-                        confidence.blocks_x,
-                        confidence.blocks_y,
-                    );
-                }
-            },
-            None => unsafe {
-                nlm_fused_pair_accumulate_window::launch_unchecked(
-                    &self.client,
-                    grid.cube_count,
-                    grid.cube_dim,
-                    vector_size,
-                    input,
-                    accum,
-                    weight_sum,
-                    max_weight,
-                    conf_fwd,
-                    conf_bwd,
-                    confidence.enabled,
-                    self.frame_t,
-                    frame_fwd,
-                    frame_bwd,
-                    noise,
-                    self.h2_field,
-                    self.width,
-                    self.height,
-                    self.channels,
-                    self.patch_radius,
-                    self.search_radius,
-                    grid.block_x,
-                    grid.block_y,
-                    grid.separable,
-                    confidence.step,
-                    confidence.blocks_x,
-                    confidence.blocks_y,
-                );
-            },
-        }
-    }
-}
-
-impl VariantSite for WindowSite {
-    type Candidate = WindowCandidate;
-    type Outputs = AccumOutputs;
-
-    const PRESCREEN: bool = true;
-
-    fn client(&self) -> &Client {
-        &self.client
-    }
-
-    fn key(&self) -> SiteKey {
-        let (kernel, confidence, step) = match &self.pass {
-            WindowPass::Single { .. } => ("single", false, 0),
-            WindowPass::Pair { confidence, .. } => ("pair", confidence.enabled, confidence.step),
-        };
-        let has_reference = self.reference.is_some();
-
-        SiteKey::builder(NLM_WINDOW, self.width, self.height)
-            .param("kernel", kernel)
-            .param("ref", u8::from(has_reference))
-            .param("conf", u8::from(confidence))
-            .param("step", step)
-            .param("ch", self.channels)
-            .param("pr", self.patch_radius)
-            .param("sr", self.search_radius)
-            .build()
-    }
-
-    fn shape(&self, candidate: WindowCandidate) -> LaunchShape {
-        let (x, y) = candidate.block();
-        LaunchShape { x, y }
-    }
-
-    fn shared_bytes(&self, candidate: WindowCandidate) -> usize {
-        let (block_x, block_y) = candidate.block();
-        let separable = candidate.separable();
-        let halo = 2 * self.patch_radius;
-        let reach = halo + 2 * self.search_radius;
-        let expanded = ((block_x + reach) * (block_y + reach)) as usize;
-        let tile = ((block_x + halo) * (block_y + halo)) as usize;
-        let hsum = hsum_elements(separable, block_x, block_y, self.patch_radius) as usize;
-        let vector_bytes = self.channels as usize * size_of::<f32>();
-        let distance_tiles = match self.pass {
-            WindowPass::Single { .. } => 1,
-            WindowPass::Pair { .. } => 2,
-        };
-
-        expanded * vector_bytes + distance_tiles * (tile + hsum) * size_of::<f32>()
-    }
-
-    fn output_handles(&self, outputs: &AccumOutputs) -> Vec<Handle> {
-        outputs.handles()
-    }
-
-    fn launch(&self, candidate: WindowCandidate, outputs: &AccumOutputs) {
-        let grid = self.grid(candidate);
-
-        match &self.pass {
-            WindowPass::Single { offsets, offsets_len } => {
-                self.launch_single(grid, offsets, *offsets_len, outputs);
-            },
-            WindowPass::Pair {
-                frame_fwd,
-                frame_bwd,
-                confidence,
-            } => {
-                let frames = (*frame_fwd, *frame_bwd);
-                self.launch_pair(grid, frames, confidence, outputs);
-            },
-        }
-    }
-
-    fn real_outputs(&self) -> AccumOutputs {
-        self.outputs.clone()
-    }
-
-    fn scratch_outputs(&self) -> AccumOutputs {
-        allocate_accum(&self.client, self.outputs.accum_len, self.outputs.pixels)
-    }
-
-    fn clear_outputs(&self, outputs: &AccumOutputs) {
-        clear_accum(&self.client, outputs);
-    }
-
-    fn compare(
-        &self,
-        baseline: &AccumOutputs,
-        candidate: &AccumOutputs,
-        fidelity: Fidelity,
-    ) -> Result<CompareResult, anyhow::Error> {
-        match fidelity {
-            Fidelity::Exact => compare_accum(&self.client, baseline, candidate, fidelity),
-            _ => compare_estimates(&self.client, baseline, candidate, self.channels, fidelity),
-        }
-    }
-}
-
-/// Compares the estimates two sets of accumulators normalise to, plane by plane under `fidelity`.
-///
-/// Raw sums grow with the number of weights a pixel gathers, so a bound on the output's 0..1 range
-/// is checked on each sum divided by its pixel's weight sum instead.
-fn compare_estimates(
-    client: &Client,
-    baseline: &AccumOutputs,
-    candidate: &AccumOutputs,
-    channels: u32,
-    fidelity: Fidelity,
-) -> Result<CompareResult, anyhow::Error> {
-    let expected = normalised_planes(client, baseline, channels)?;
-    let actual = normalised_planes(client, candidate, channels)?;
-    let diffs: Vec<PlaneDiff> = expected
-        .iter()
-        .zip(&actual)
-        .map(|(expected_plane, actual_plane)| diff_plane(expected_plane, actual_plane))
-        .collect();
-    let verdict = fidelity.judge(&diffs);
-
-    Ok(verdict)
-}
-
-/// Reads `outputs` back and splits them into normalised estimate planes.
-fn normalised_planes(
-    client: &Client,
-    outputs: &AccumOutputs,
-    channels: u32,
-) -> Result<Vec<Vec<f32>>, anyhow::Error> {
-    let accum = read_f32(client, &outputs.accum, outputs.accum_len)?;
-    let weight_sum = read_f32(client, &outputs.weight_sum, outputs.pixels)?;
-    let max_weight = read_f32(client, &outputs.max_weight, outputs.pixels)?;
-    let planes = estimate_planes(&accum, &weight_sum, &max_weight, channels);
-
-    Ok(planes)
-}
-
 /// Divides each pixel's `channels` sums and largest weight by its weight sum, one plane each.
 ///
 /// A pixel with a zero weight sum reads as zero in every plane.
@@ -501,4 +135,263 @@ pub(crate) fn estimate_planes(
     }
 
     planes
+}
+
+/// Per-block confidence slices a temporal pair weights by on [GpuClient](crate::gpu::GpuClient).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub struct ConfidenceBinding {
+    /// Forward neighbour confidence buffer.
+    pub forward: GpuBuffer,
+    /// Byte offset of the forward slice in `forward`.
+    pub forward_offset: u64,
+    /// Backward neighbour confidence buffer.
+    pub backward: GpuBuffer,
+    /// Byte offset of the backward slice in `backward`.
+    pub backward_offset: u64,
+    /// Byte length of each confidence slice.
+    pub bytes: u64,
+    /// Pixels between neighbouring motion blocks.
+    pub step: u32,
+    /// Motion blocks across the frame.
+    pub blocks_x: u32,
+    /// Motion blocks down the frame.
+    pub blocks_y: u32,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl ConfidenceBinding {
+    fn views(&self) -> ConfidenceViews<'_> {
+        let forward = self.forward.range(self.forward_offset, self.bytes);
+        let backward = self.backward.range(self.backward_offset, self.bytes);
+
+        ConfidenceViews {
+            forward,
+            backward,
+            step: self.step,
+            blocks_x: self.blocks_x,
+            blocks_y: self.blocks_y,
+        }
+    }
+}
+
+/// Which windowed kernel a [WindowSite] launches.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub enum WindowPass {
+    /// The frame against itself, with one noise offset per search candidate in `offsets`.
+    Single { offsets: GpuBuffer },
+    /// A forward and a backward temporal neighbour.
+    Pair {
+        frame_fwd: u32,
+        frame_bwd: u32,
+        confidence: Option<ConfidenceBinding>,
+    },
+}
+
+/// One windowed NLM launch over the whole search window on [GpuClient](crate::gpu::GpuClient).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Clone)]
+pub struct WindowSite {
+    pub client: GpuClient,
+    pub pass: WindowPass,
+    pub input: GpuBuffer,
+    /// The prefiltered ring the distances read, when the pipeline has one.
+    pub reference: Option<GpuBuffer>,
+    pub outputs: AccumBuffers,
+    pub frame_t: u32,
+    /// The derived buffer holding the noise offset and the strength.
+    pub noise: GpuBuffer,
+    /// The derived buffer word the strength is read from.
+    pub h2_field: u32,
+    pub geometry: NlmGeometry,
+    pub radii: WindowRadii,
+    /// Whether the launch overwrites accumulators instead of adding into them.
+    pub write_mode: WindowWriteMode,
+    bucket: WindowBucket,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl WindowSite {
+    /// Validates `radii` against the window size buckets and constructs a [WindowSite].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument corresponds to one field of the window launch"
+    )]
+    pub fn new(
+        client: GpuClient,
+        pass: WindowPass,
+        input: GpuBuffer,
+        reference: Option<GpuBuffer>,
+        outputs: AccumBuffers,
+        frame_t: u32,
+        noise: GpuBuffer,
+        h2_field: u32,
+        geometry: NlmGeometry,
+        radii: WindowRadii,
+    ) -> Result<Self, GpuError> {
+        let bucket = WindowBucket::for_radii(radii.patch_radius, radii.search_radius)?;
+
+        Ok(Self {
+            client,
+            pass,
+            input,
+            reference,
+            outputs,
+            frame_t,
+            noise,
+            h2_field,
+            geometry,
+            radii,
+            write_mode: WindowWriteMode::Accumulate,
+            bucket,
+        })
+    }
+
+    /// Sets how the launch writes into the accumulator buffers.
+    pub fn with_write_mode(mut self, write_mode: WindowWriteMode) -> Self {
+        self.write_mode = write_mode;
+        self
+    }
+
+    fn kind(&self) -> WindowKind {
+        match (&self.pass, &self.reference) {
+            (WindowPass::Single { .. }, None) => WindowKind::Single,
+            (WindowPass::Single { .. }, Some(_)) => WindowKind::SingleRef,
+            (WindowPass::Pair { .. }, None) => WindowKind::Pair,
+            (WindowPass::Pair { .. }, Some(_)) => WindowKind::PairRef,
+        }
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl VariantSite for WindowSite {
+    type Candidate = WindowCandidate;
+    type Outputs = AccumBuffers;
+
+    const PRESCREEN: bool = true;
+
+    fn client(&self) -> &GpuClient {
+        &self.client
+    }
+
+    fn key(&self) -> SiteKey {
+        let (kernel, confidence, step) = match &self.pass {
+            WindowPass::Single { .. } => ("single", false, 0),
+            WindowPass::Pair { confidence, .. } => {
+                let enabled = confidence.is_some();
+                let step = confidence.as_ref().map_or(0, |binding| binding.step);
+                ("pair", enabled, step)
+            },
+        };
+        let has_reference = self.reference.is_some();
+
+        SiteKey::builder(NLM_WINDOW, self.geometry.width, self.geometry.height)
+            .param("kernel", kernel)
+            .param("ref", u8::from(has_reference))
+            .param("conf", u8::from(confidence))
+            .param("step", step)
+            .param("ch", self.geometry.channels)
+            .param("pr", self.radii.patch_radius)
+            .param("sr", self.radii.search_radius)
+            .build()
+    }
+
+    fn shape(&self, candidate: WindowCandidate) -> LaunchShape {
+        let (x, y) = candidate.block();
+        LaunchShape { x, y }
+    }
+
+    fn shared_bytes(&self, candidate: WindowCandidate) -> usize {
+        let pair = matches!(self.pass, WindowPass::Pair { .. });
+        let words = window_shared_words(self.bucket, candidate, self.geometry.channels, pair);
+        words as usize * WORD_BYTES as usize
+    }
+
+    fn entry(&self, candidate: WindowCandidate) -> &'static KernelEntry {
+        window_entry(self.kind(), self.geometry.channels, candidate, self.bucket)
+    }
+
+    fn spec(&self, _candidate: WindowCandidate) -> Vec<u32> {
+        let width = self.geometry.width;
+        let height = self.geometry.height;
+        let patch_radius = self.radii.patch_radius;
+        let search_radius = self.radii.search_radius;
+
+        match &self.pass {
+            WindowPass::Single { .. } => vec![width, height, patch_radius, search_radius],
+            WindowPass::Pair { confidence, .. } => {
+                let (use_confidence, step, blocks_x, blocks_y) = match confidence {
+                    Some(binding) => (1_u32, binding.step, binding.blocks_x, binding.blocks_y),
+                    None => (0_u32, 1_u32, 1_u32, 1_u32),
+                };
+                vec![
+                    width,
+                    height,
+                    patch_radius,
+                    search_radius,
+                    use_confidence,
+                    step,
+                    blocks_x,
+                    blocks_y,
+                ]
+            },
+        }
+    }
+
+    fn launch(&self, candidate: WindowCandidate, outputs: &AccumBuffers) -> Result<(), GpuError> {
+        let launch = WindowLaunch {
+            candidate,
+            geometry: self.geometry,
+            radii: self.radii,
+            input: &self.input,
+            reference: self.reference.as_ref(),
+            noise: &self.noise,
+            frame_t: self.frame_t,
+            h2_field: self.h2_field,
+        };
+
+        match &self.pass {
+            WindowPass::Single { offsets } => {
+                launch.single_mode(&self.client, offsets, outputs, self.write_mode)
+            },
+            WindowPass::Pair {
+                frame_fwd,
+                frame_bwd,
+                confidence,
+            } => {
+                let views = confidence.as_ref().map(ConfidenceBinding::views);
+                launch.pair_mode(
+                    &self.client,
+                    (*frame_fwd, *frame_bwd),
+                    views,
+                    outputs,
+                    self.write_mode,
+                )
+            },
+        }
+    }
+
+    fn real_outputs(&self) -> AccumBuffers {
+        self.outputs.clone()
+    }
+
+    fn scratch_outputs(&self) -> Result<AccumBuffers, GpuError> {
+        let outputs = AccumBuffers::alloc(&self.client, self.geometry)?;
+        zero_accumulators(&self.client, &outputs)?;
+        Ok(outputs)
+    }
+
+    fn clear_outputs(&self, outputs: &AccumBuffers) -> Result<(), GpuError> {
+        zero_accumulators(&self.client, outputs)
+    }
+
+    fn read_planes(&self, outputs: &AccumBuffers) -> Result<Vec<Vec<f32>>, GpuError> {
+        let accum: Vec<f32> = self.client.read(&outputs.accum)?;
+        let weight_sum: Vec<f32> = self.client.read(&outputs.weight_sum)?;
+        let max_weight: Vec<f32> = self.client.read(&outputs.max_weight)?;
+        let planes = estimate_planes(&accum, &weight_sum, &max_weight, self.geometry.channels);
+
+        Ok(planes)
+    }
 }

@@ -2,6 +2,7 @@
 /// code value squared.
 ///
 /// A clean clip reads a variance near zero, which would treat every residual as a mismatch.
+#[cfg(test)]
 pub(crate) const V_FLOOR: f32 = (1.0 / 255.0) * (1.0 / 255.0);
 
 /// The knobs of the hierarchical motion pass.

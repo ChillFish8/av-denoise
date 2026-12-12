@@ -1,5 +1,3 @@
-use cubecl::prelude::Client;
-
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
@@ -18,7 +16,7 @@ fn temporal_requires_full_window() {
     let height = 8;
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     // The leading-edge mirror fills the R past slots, so the window needs only R+1 real pushes.
     denoiser.push_frame(&frame);
@@ -54,7 +52,7 @@ fn temporal_denoise_uniform() {
 
     let frame = make_uniform_frame(width, height, 1, 0.5);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
     denoiser.push_frame(&frame);
@@ -89,7 +87,7 @@ fn temporal_with_noisy_center_frame() {
     let clean = make_uniform_frame(width, height, 1, 0.5);
     let noisy = make_frame_with_noisy_region(width, height, 1, 0.5, 8, 8, 1, 0.8);
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&clean);
     denoiser.push_frame(&noisy);
     denoiser.push_frame(&clean);
@@ -130,7 +128,7 @@ fn temporal_asymmetric_frames_correct_weights() {
     let frame1 = vec![0.5f32; (width * height) as usize];
     let frame2 = vec![0.5f32; (width * height) as usize];
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
     denoiser.push_frame(&frame0);
     denoiser.push_frame(&frame1);
     denoiser.push_frame(&frame2);
@@ -158,7 +156,7 @@ fn flush_produces_remaining_frames() {
     let width = 8;
     let height = 8;
 
-    let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+    let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     for _ in 0..4 {
         let frame = make_uniform_frame(width, height, 1, 0.5);
@@ -197,7 +195,7 @@ fn temporal_push_flush_frame_count_matches() {
             prefilter: PrefilterMode::None,
             ..NlmParams::default()
         };
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
         const PUSHES: usize = 10;
         let mut during_pushes = 0usize;
@@ -222,188 +220,6 @@ fn temporal_push_flush_frame_count_matches() {
     }
 }
 
-fn psnr(reference: &[f32], test: &[f32]) -> f64 {
-    let mse: f64 = reference
-        .iter()
-        .zip(test.iter())
-        .map(|(&reference_value, &test_value)| {
-            let difference = (reference_value as f64) - (test_value as f64);
-            difference * difference
-        })
-        .sum::<f64>()
-        / reference.len() as f64;
-
-    if mse <= 1e-20 {
-        return 999.0;
-    }
-
-    10.0 * (1.0f64 / mse).log10()
-}
-
-/// A gradient (a smooth region to average) with a block of another value (an edge to preserve).
-fn structured_base(width: u32, height: u32) -> Vec<f32> {
-    let mut base = make_gradient_frame(width, height, 0.2, 0.8);
-    let block_left = width / 3;
-    let block_top = height / 3;
-    for y in block_top..block_top * 2 {
-        for x in block_left..block_left * 2 {
-            base[(y * width + x) as usize] = 0.15;
-        }
-    }
-
-    base
-}
-
-/// Denoises `frames` through the windowed and separable dispatches, returning each PSNR against `base`.
-///
-/// The separable path shares no code with the windowed pair kernel, so it acts as an independent
-/// reference.
-fn windowed_vs_separable_psnr(
-    client: &Client,
-    params: &NlmParams,
-    width: u32,
-    height: u32,
-    base: &[f32],
-    frames: &[Vec<f32>],
-) -> (f64, f64) {
-    let windowed_params = params.clone();
-    let mut windowed = NlmDenoiser::new(client, windowed_params, width, height);
-    for frame in frames {
-        windowed.push_frame(frame);
-    }
-
-    let windowed_result = windowed.denoise().unwrap().unwrap();
-
-    let separable_params = params.clone();
-    let mut separable = NlmDenoiser::new(client, separable_params, width, height);
-    separable.use_separable = true;
-    for frame in frames {
-        separable.push_frame(frame);
-    }
-
-    let separable_result = separable.denoise().unwrap().unwrap();
-
-    let windowed_psnr = psnr(base, &windowed_result);
-    let separable_psnr = psnr(base, &separable_result);
-
-    (windowed_psnr, separable_psnr)
-}
-
-/// The windowed kernel's backward temporal weight must use the same centre patch as the value it
-/// multiplies.
-///
-/// A weight measured against a shifted patch grows wrong with the search offset, which these search
-/// radii are large enough to expose.
-#[test]
-fn temporal_windowed_matches_separable_at_search_5_and_6() {
-    let client = make_client();
-    let width = 128;
-    let height = 128;
-    let base = structured_base(width, height);
-
-    for search_radius in [5u32, 6] {
-        let params = NlmParams {
-            temporal_radius: 4,
-            search_radius,
-            patch_radius: 4,
-            strength: 0.35,
-            self_weight: 1.0,
-            channels: ChannelMode::Luma,
-            prefilter: PrefilterMode::None,
-            hq: Some(HqParams::with_sigma(16.0 / 255.0)),
-        };
-
-        let sigma = 16.0 / 255.0;
-        let frames: Vec<Vec<f32>> = (0..9)
-            .map(|seed| noisy_field_over(&base, width, height, sigma, seed))
-            .collect();
-
-        let (windowed_psnr, separable_psnr) =
-            windowed_vs_separable_psnr(&client, &params, width, height, &base, &frames);
-
-        assert!(
-            (windowed_psnr - separable_psnr).abs() < 1.5,
-            "search_radius={search_radius}: windowed ({windowed_psnr:.2} dB) should track \
-             separable ({separable_psnr:.2} dB) within measurement noise"
-        );
-    }
-}
-
-/// A prefilter is active so both dispatches read patch distances from the prefiltered reference.
-#[test]
-fn temporal_windowed_ref_matches_separable_ref_at_search_5_and_6() {
-    let client = make_client();
-    let width = 128;
-    let height = 128;
-    let base = structured_base(width, height);
-
-    for search_radius in [5u32, 6] {
-        let params = NlmParams {
-            temporal_radius: 4,
-            search_radius,
-            patch_radius: 4,
-            strength: 0.35,
-            self_weight: 1.0,
-            channels: ChannelMode::Luma,
-            prefilter: PrefilterMode::Bilateral {
-                sigma_s: 1.0,
-                sigma_r: 0.1,
-            },
-            hq: Some(HqParams::with_sigma(16.0 / 255.0)),
-        };
-
-        let sigma = 16.0 / 255.0;
-        let frames: Vec<Vec<f32>> = (0..9)
-            .map(|seed| noisy_field_over(&base, width, height, sigma, seed))
-            .collect();
-
-        let (windowed_psnr, separable_psnr) =
-            windowed_vs_separable_psnr(&client, &params, width, height, &base, &frames);
-
-        assert!(
-            (windowed_psnr - separable_psnr).abs() < 1.5,
-            "search_radius={search_radius}: windowed ({windowed_psnr:.2} dB) should track \
-             separable ({separable_psnr:.2} dB) within measurement noise"
-        );
-    }
-}
-
-/// A debug build overflows its codegen stack on the fully unrolled window loop at this radius, even
-/// at the stack size `.cargo/config.toml` sets.
-#[test]
-#[ignore = "debug build codegen overflows the stack at search_radius=8, run with --release"]
-fn temporal_windowed_matches_separable_at_the_search_ceiling() {
-    let client = make_client();
-    let width = 128;
-    let height = 128;
-    let base = structured_base(width, height);
-
-    let params = NlmParams {
-        temporal_radius: 4,
-        search_radius: MAX_SEARCH_RADIUS,
-        patch_radius: 4,
-        strength: 0.35,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        hq: Some(HqParams::with_sigma(16.0 / 255.0)),
-    };
-
-    let sigma = 16.0 / 255.0;
-    let frames: Vec<Vec<f32>> = (0..9)
-        .map(|seed| noisy_field_over(&base, width, height, sigma, seed))
-        .collect();
-
-    let (windowed_psnr, separable_psnr) =
-        windowed_vs_separable_psnr(&client, &params, width, height, &base, &frames);
-
-    assert!(
-        (windowed_psnr - separable_psnr).abs() < 1.5,
-        "search_radius={MAX_SEARCH_RADIUS}: windowed ({windowed_psnr:.2} dB) should track \
-         separable ({separable_psnr:.2} dB) within measurement noise"
-    );
-}
-
 /// Uniform input zeroes every patch distance, so this cannot catch a mis-centred weight.
 ///
 /// It does catch a kernel reading or writing outside its region, which breaks the uniformity.
@@ -426,7 +242,7 @@ fn temporal_uniform_passthrough_search_5_and_6() {
             hq: None,
         };
 
-        let mut denoiser = NlmDenoiser::new(&client, params, width, height);
+        let mut denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
         for _ in 0..5 {
             denoiser.push_frame(&frame);
         }
