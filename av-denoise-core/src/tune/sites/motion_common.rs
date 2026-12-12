@@ -102,7 +102,6 @@ impl<'a> MotionSearchOutputs<'a> {
 
 /// Where a level's deviation predictor comes from on the GPU.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 pub(crate) enum PredictorSource<'a> {
     Camera {
         buffer: &'a GpuBuffer,

@@ -275,7 +275,6 @@ fn check_words(
 }
 
 /// Returns the default level-1 search kernel for `seeded` and `use_f16`.
-#[expect(dead_code, reason = "used by motion level-1 tuner site")]
 pub(crate) fn default_level1_kernel(seeded: bool, use_f16: bool) -> &'static KernelEntry {
     match (seeded, use_f16) {
         (false, false) => &PASS_LEVEL_SEARCH_LEVEL1,
