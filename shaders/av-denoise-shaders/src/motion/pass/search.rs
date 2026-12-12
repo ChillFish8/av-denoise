@@ -5,21 +5,12 @@ use super::common::{
     LevelVector,
     MAX_PLANES,
     MAX_STARTS,
-    NO_MATCH_COST,
-    PenaltyInputs,
     SEARCH_UNITS,
     SubgroupInfo,
     UNSEARCHED_INDEX,
-    WindowSearch,
-    WinnerLanes,
     clamp_position,
-    parallel_deviation_weight,
-    scaled_camera_vector,
-    search_windows,
-    stage_block_and_sum,
     sum_planes,
 };
-use super::{STATS_QUICK_AREA, STATS_QUICK_V};
 use crate::helpers::{
     fadd_unfused,
     ffma,
@@ -28,7 +19,6 @@ use crate::helpers::{
     plane_sum,
     read_unchecked,
     sync_cube,
-    udiv_unchecked,
     unroll,
     write_unchecked,
 };
@@ -692,112 +682,15 @@ macro_rules! wide_search_entries {
     };
 }
 
-/// Exact 1-px coarse search for diagnosing coarse vs level1 accuracy.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[inline(always)]
-fn pass_level_search_coarse_exact<const RADIUS: u32, const EXTRA_CANDIDATES: usize>(
-    block_id: UVec3,
-    grid: UVec3,
-    unit: u32,
-    plane_dim: u32,
-    plane_lane: u32,
-    params: &LevelSearchParams,
-    centre: &[f32],
-    neighbour: &[f32],
-    camera: &[f32],
-    guide_stats: &[f32],
-    out_vectors: &mut [i32],
-    out_costs: &mut [f32],
-    samples: &mut [f32; SAMPLE_PIXELS],
-    unique_indices: &mut [u32; EXTRA_CANDIDATES],
-    unique_count: &mut [u32; 1],
-    costs: &mut [f32; MAX_PLANES],
-    deviations: &mut [u32; MAX_PLANES],
-    indices: &mut [u32; MAX_PLANES],
-    ssds: &mut [f32; MAX_PLANES],
-) {
-    let block_x = block_id.x;
-    let block_y = block_id.y;
-    let blocks_x = grid.x;
-    let width = params.width;
-    let height = params.height;
-    let origin_x = (block_x * 16) as i32 - 8;
-    let origin_y = (block_y * 16) as i32 - 8;
-    let block_index = block_y * blocks_x + block_x;
-    let plane = udiv_unchecked(unit, plane_dim);
-    let planes = udiv_unchecked(SEARCH_UNITS, plane_dim);
-    let subgroup = SubgroupInfo {
-        unit,
-        plane,
-        plane_lane,
-        planes,
-    };
-
-    let local_total =
-        stage_block_and_sum::<32, SAMPLE_PIXELS>(unit, centre, samples, origin_x, origin_y, width, height);
-    let quick_v = read_unchecked(guide_stats, STATS_QUICK_V);
-    let quick_area = read_unchecked(guide_stats, STATS_QUICK_AREA);
-    let penalty = PenaltyInputs {
-        v: quick_v * 0.2,
-        area: quick_area * 0.05,
-        lambda_flat: params.lambda_flat,
-        ratio_knee: params.ratio_knee,
-        lambda_min: params.lambda_min,
-    };
-    let weight =
-        parallel_deviation_weight::<SAMPLE_PIXELS>(subgroup, local_total, samples, penalty, costs, ssds);
-    let camera_start =
-        scaled_camera_vector::<16, 4>(camera, params.camera_index, block_x, block_y, width, height);
-    let start_x = [camera_start.dx, 0];
-    let start_y = [camera_start.dy, 0];
-    let search = WindowSearch {
-        origin_x,
-        origin_y,
-        width,
-        height,
-        loop_base: params.loop_base,
-        predictor: camera_start,
-        weight,
-    };
-    let lanes = WinnerLanes {
-        costs,
-        deviations,
-        indices,
-        ssds,
-    };
-    let winner = search_windows::<32, SAMPLE_PIXELS, RADIUS, 2, EXTRA_CANDIDATES>(
-        subgroup,
-        neighbour,
-        samples,
-        &start_x,
-        &start_y,
-        search,
-        unique_indices,
-        unique_count,
-        lanes,
-    );
-
-    if unit == 0 {
-        let vector = if winner.found { winner.vector } else { camera_start };
-        let cost = if winner.found { winner.ssd } else { NO_MATCH_COST };
-        let vector_index = block_index * 2;
-        write_unchecked(out_vectors, vector_index, vector.dx);
-        write_unchecked(out_vectors, vector_index + 1, vector.dy);
-        write_unchecked(out_costs, block_index, cost);
-    }
-}
-
-macro_rules! coarse_exact_entries {
-    ($(($suffix:ident, $radius:literal, $extra:literal)),* $(,)?) => {
+/// Emits one coarse `pass_level_search` entry per row, delegating to `search_coarse`.
+macro_rules! coarse_search_entries {
+    ($(($suffix:ident, $radius:literal, $units:literal, $group:literal, $tile_side:literal, $tile_stride:literal, $tile_pixels:literal)),* $(,)?) => {
         $(
             #[expect(
                 clippy::too_many_arguments,
                 reason = "every argument is a binding, a builtin or a shared array"
             )]
-            #[spirv(compute(threads(128)))]
+            #[spirv(compute(threads($units)))]
             pub fn ${concat(pass_level_search_, $suffix)}(
                 #[spirv(workgroup_id)] block_id: UVec3,
                 #[spirv(num_workgroups)] grid: UVec3,
@@ -812,14 +705,26 @@ macro_rules! coarse_exact_entries {
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_vectors: &mut [i32],
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_costs: &mut [f32],
                 #[spirv(workgroup)] samples: &mut [f32; SAMPLE_PIXELS],
-                #[spirv(workgroup)] unique_indices: &mut [u32; $extra],
-                #[spirv(workgroup)] unique_count: &mut [u32; 1],
-                #[spirv(workgroup)] costs: &mut [f32; MAX_PLANES],
-                #[spirv(workgroup)] deviations: &mut [u32; MAX_PLANES],
-                #[spirv(workgroup)] indices: &mut [u32; MAX_PLANES],
-                #[spirv(workgroup)] ssds: &mut [f32; MAX_PLANES],
+                #[spirv(workgroup)] tile: &mut [f32; $tile_pixels],
+                #[spirv(workgroup)] costs: &mut [f32; super::search_coarse::COARSE_MAX_PLANES],
+                #[spirv(workgroup)] deviations: &mut [u32; super::search_coarse::COARSE_MAX_PLANES],
+                #[spirv(workgroup)] indices: &mut [u32; super::search_coarse::COARSE_MAX_PLANES],
+                #[spirv(workgroup)] ssds: &mut [f32; super::search_coarse::COARSE_MAX_PLANES],
             ) {
-                pass_level_search_coarse_exact::<$radius, $extra>(
+                let scratch = super::search_coarse::CoarseScratch {
+                    costs,
+                    deviations,
+                    indices,
+                    ssds,
+                };
+                super::search_coarse::pass_level_search_coarse_tiled::<
+                    $radius,
+                    $units,
+                    $group,
+                    $tile_side,
+                    $tile_stride,
+                    $tile_pixels,
+                >(
                     block_id,
                     grid,
                     unit,
@@ -833,19 +738,18 @@ macro_rules! coarse_exact_entries {
                     out_vectors,
                     out_costs,
                     samples,
-                    unique_indices,
-                    unique_count,
-                    costs,
-                    deviations,
-                    indices,
-                    ssds,
+                    tile,
+                    scratch,
                 );
             }
         )*
     };
 }
 
-coarse_exact_entries!((coarse, 24, 2401), (coarse_step, 12, 625));
+coarse_search_entries!(
+    (coarse, 24, 256, 10, 80, 81, 6480),
+    (coarse_step, 12, 128, 5, 56, 57, 3192),
+);
 
 wide_search_entries!(
     (level1, 64, 32, 12, false, true, 1, 4, 3, 1936),

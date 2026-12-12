@@ -16,6 +16,9 @@ use crate::motion::AFFINE_WORDS;
 /// The binding slots of the `pass_level_search` entries.
 const SEARCH_SLOTS: u32 = 8;
 
+/// Units in one cube of `pass_level_search_coarse`.
+const COARSE_SEARCH_UNITS: u32 = 256;
+
 /// The start of every block SSD's row counter.
 ///
 /// It reaches the shader as a push constant, so the compiler keeps the row loop and its exit stays
@@ -93,10 +96,15 @@ pub(crate) static SEARCH_VARIANTS: [SearchVariant; 6] = [
 const _: () = {
     let mut index = 0;
     while index < SEARCH_VARIANTS.len() {
-        let kernel = SEARCH_VARIANTS[index].kernel;
+        let variant = &SEARCH_VARIANTS[index];
+        let kernel = variant.kernel;
+        let expected_units = match variant.starts {
+            SearchStarts::Coarse if variant.level.radius == COARSE.radius => COARSE_SEARCH_UNITS,
+            _ => SEARCH_UNITS,
+        };
         assert!(
-            kernel.workgroup[0] == SEARCH_UNITS,
-            "every level search entry runs the search kernel's units"
+            kernel.workgroup[0] == expected_units,
+            "every level search entry runs its expected workgroup size"
         );
         assert!(
             kernel.binding_slots() == SEARCH_SLOTS,
