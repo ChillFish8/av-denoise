@@ -5,6 +5,7 @@ pub mod gather;
 pub mod guide;
 pub mod plane;
 mod quantile;
+pub mod quick_search_warp32;
 pub mod recalc;
 pub mod recalc_warp32;
 pub mod search;

@@ -6,6 +6,7 @@ pub(crate) mod motion_common;
 mod motion_level1;
 mod motion_level2;
 mod motion_level3;
+mod motion_quick_search;
 mod motion_recalculate;
 mod motion_subpixel;
 mod window;
@@ -37,6 +38,9 @@ pub use self::motion_level2::{Level2Candidate, MOTION_LEVEL2};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::motion_level3::MotionLevel3Site;
 pub use self::motion_level3::{Level3Candidate, MOTION_LEVEL3};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::motion_quick_search::MotionQuickSearchSite;
+pub use self::motion_quick_search::{MOTION_QUICK_SEARCH, QuickSearchCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::motion_recalculate::MotionRecalculateSite;
 pub use self::motion_recalculate::{MOTION_RECALCULATE, RecalculateCandidate};
@@ -73,6 +77,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         MOTION_LEVEL1 => Level1Candidate::from_name(name).is_some(),
         MOTION_LEVEL2 => Level2Candidate::from_name(name).is_some(),
         MOTION_LEVEL3 => Level3Candidate::from_name(name).is_some(),
+        MOTION_QUICK_SEARCH => QuickSearchCandidate::from_name(name).is_some(),
         MOTION_RECALCULATE => RecalculateCandidate::from_name(name).is_some(),
         MOTION_SUBPIXEL => SubpixelCandidate::from_name(name).is_some(),
         _ => false,

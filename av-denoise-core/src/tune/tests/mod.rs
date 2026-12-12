@@ -18,6 +18,7 @@ mod motion_common;
 mod motion_level1;
 mod motion_level2;
 mod motion_level3;
+mod motion_quick_search;
 mod motion_recalculate;
 mod motion_subpixel;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -14,6 +14,7 @@ use crate::tune::sites::{
     Level1Candidate,
     Level2Candidate,
     Level3Candidate,
+    QuickSearchCandidate,
     RecalculateCandidate,
     SubpixelCandidate,
     WindowCandidate,
@@ -65,6 +66,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<Level1Candidate>();
     assert_all_known::<Level2Candidate>();
     assert_all_known::<Level3Candidate>();
+    assert_all_known::<QuickSearchCandidate>();
     assert_all_known::<RecalculateCandidate>();
     assert_all_known::<SubpixelCandidate>();
 }

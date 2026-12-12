@@ -11,6 +11,7 @@ const MOTION_COARSE: &str = "motion_coarse";
 const MOTION_LEVEL1: &str = "motion_level1";
 const MOTION_LEVEL2: &str = "motion_level2";
 const MOTION_LEVEL3: &str = "motion_level3";
+const MOTION_QUICK_SEARCH: &str = "motion_quick_search";
 const MOTION_RECALCULATE: &str = "motion_recalculate";
 const MOTION_SUBPIXEL: &str = "motion_subpixel";
 
@@ -152,6 +153,17 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
         },
         // No timings, expected order
         SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("quick_128_global"),
+                FamilyId("warp32_7wide"),
+                FamilyId("warp32_c49"),
+            ],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
             site: MOTION_RECALCULATE,
             basis: Basis::Expected,
             order: &[
@@ -225,6 +237,7 @@ const NVIDIA: PriorityTable = PriorityTable {
         NVIDIA_MOTION_LEVEL1,
         NVIDIA_MOTION_LEVEL2,
         NVIDIA_MOTION_LEVEL3,
+        NVIDIA_MOTION_QUICK_SEARCH,
         NVIDIA_MOTION_RECALCULATE,
         NVIDIA_MOTION_SUBPIXEL,
     ],
@@ -299,6 +312,18 @@ const NVIDIA_MOTION_LEVEL3: SitePriority = SitePriority {
         FamilyId("warp32_5wide"),
         FamilyId("warp32_c25"),
         FamilyId("fine_64_single_blk"),
+    ],
+    skip: &[],
+};
+
+// No timings, expected order
+const NVIDIA_MOTION_QUICK_SEARCH: SitePriority = SitePriority {
+    site: MOTION_QUICK_SEARCH,
+    basis: Basis::Expected,
+    order: &[
+        FamilyId("warp32_7wide"),
+        FamilyId("warp32_c49"),
+        FamilyId("quick_128_global"),
     ],
     skip: &[],
 };
@@ -416,6 +441,17 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
                 FamilyId("fine_64_single_blk"),
                 FamilyId("warp32_5wide"),
                 FamilyId("warp32_c25"),
+            ],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("quick_128_global"),
+                FamilyId("warp32_7wide"),
+                FamilyId("warp32_c49"),
             ],
             skip: &[],
         },
@@ -550,6 +586,17 @@ const APPLE: PriorityTable = PriorityTable {
         },
         // No timings, expected order
         SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("quick_128_global"),
+                FamilyId("warp32_7wide"),
+                FamilyId("warp32_c49"),
+            ],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
             site: MOTION_RECALCULATE,
             basis: Basis::Expected,
             order: &[
@@ -671,6 +718,17 @@ const INTEL: PriorityTable = PriorityTable {
                 FamilyId("fine_64_single_blk"),
                 FamilyId("warp32_5wide"),
                 FamilyId("warp32_c25"),
+            ],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("quick_128_global"),
+                FamilyId("warp32_7wide"),
+                FamilyId("warp32_c49"),
             ],
             skip: &[],
         },
