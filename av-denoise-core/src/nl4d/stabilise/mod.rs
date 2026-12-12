@@ -1,3 +1,17 @@
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod kernels;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod state;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+mod tests;
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "wired into Nl4dDenoiser in Task 5")
+)]
+pub(crate) use self::state::{stabilise_buffer_sizes, Stabiliser};
+
 /// Strength preset for post-denoising temporal stabilisation.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum StabiliseStrength {
@@ -9,7 +23,10 @@ pub enum StabiliseStrength {
 }
 
 /// Per-preset parameters for the temporal stabilisation pass.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by the stabiliser stage"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub(crate) struct StabilisePreset {
     pub th_mad: f32,
@@ -19,7 +36,10 @@ pub(crate) struct StabilisePreset {
 
 impl StabiliseStrength {
     /// Returns the MAD threshold, maximum neighbour blend, and confidence floor for this preset.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by the stabiliser stage"))]
+    #[cfg_attr(
+        not(any(test, feature = "vulkan", feature = "metal")),
+        expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+    )]
     pub(crate) fn preset(self) -> StabilisePreset {
         match self {
             Self::VeryLow => StabilisePreset {
@@ -52,7 +72,7 @@ impl StabiliseStrength {
 }
 
 #[cfg(test)]
-mod tests {
+mod preset_tests {
     use super::*;
 
     #[test]
