@@ -54,53 +54,40 @@ impl NormalEquations {
         }
     }
 
-    /// Adds one 4-column observation of `target`, counted `weight` times.
-    #[inline]
-    pub(crate) fn add_row_4(&mut self, row: &[f64; 4], target: f64, weight: f64) {
-        debug_assert_eq!(self.columns, 4, "add_row_4 requires 4 columns");
+    /// Builds 4-column equations directly from packed upper-triangle gram and cross vectors.
+    pub(crate) fn from_upper_4(upper: [f64; 10], cross_values: [f64; 4]) -> Self {
+        let mut equations = Self::new(4);
+        equations.cross[0] = cross_values[0];
+        equations.cross[1] = cross_values[1];
+        equations.cross[2] = cross_values[2];
+        equations.cross[3] = cross_values[3];
 
-        let w0 = weight * row[0];
-        let w1 = weight * row[1];
-        let w2 = weight * row[2];
-        let w3 = weight * row[3];
+        equations.gram[0] = upper[0];
+        equations.gram[1] = upper[1];
+        equations.gram[2] = upper[2];
+        equations.gram[3] = upper[3];
+        equations.gram[5] = upper[4];
+        equations.gram[6] = upper[5];
+        equations.gram[7] = upper[6];
+        equations.gram[10] = upper[7];
+        equations.gram[11] = upper[8];
+        equations.gram[15] = upper[9];
 
-        self.cross[0] += w0 * target;
-        self.cross[1] += w1 * target;
-        self.cross[2] += w2 * target;
-        self.cross[3] += w3 * target;
-
-        self.gram[0] += w0 * row[0];
-        self.gram[1] += w0 * row[1];
-        self.gram[2] += w0 * row[2];
-        self.gram[3] += w0 * row[3];
-
-        self.gram[5] += w1 * row[1];
-        self.gram[6] += w1 * row[2];
-        self.gram[7] += w1 * row[3];
-
-        self.gram[10] += w2 * row[2];
-        self.gram[11] += w2 * row[3];
-
-        self.gram[15] += w3 * row[3];
+        equations
     }
 
-    /// Adds one sparse observation whose non-zero columns are in `indices` in ascending order.
-    #[inline]
-    pub(crate) fn add_sparse_row(&mut self, indices: &[usize], values: &[f64], target: f64, weight: f64) {
-        let columns = self.columns;
-        let count = indices.len();
+    /// Sets an upper-triangle gram entry at `(row, col)` where `row <= col`.
+    #[inline(always)]
+    pub(crate) fn set_upper(&mut self, row: usize, col: usize, value: f64) {
+        debug_assert!(row <= col && col < self.columns);
+        self.gram[row * self.columns + col] = value;
+    }
 
-        for a in 0..count {
-            let col_i = indices[a];
-            let weighted = weight * values[a];
-            self.cross[col_i] += weighted * target;
-
-            let row_start = col_i * columns;
-            for b in a..count {
-                let col_j = indices[b];
-                self.gram[row_start + col_j] += weighted * values[b];
-            }
-        }
+    /// Sets a right-hand-side cross entry at `col`.
+    #[inline(always)]
+    pub(crate) fn set_cross(&mut self, col: usize, value: f64) {
+        debug_assert!(col < self.columns);
+        self.cross[col] = value;
     }
 
     /// The full gram matrix, its lower triangle mirrored from the upper one rows add to.

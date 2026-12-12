@@ -1,16 +1,16 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+#[cfg(target_arch = "x86_64")]
+use super::fit_accum::has_avx2_fma;
+use super::fit_accum::{GroupScratch, finalize_prep, run_fit_groups};
 use super::fit_math::{
-    dot4,
-    fast_exp,
-    fast_ln,
+    f32_total_key,
     luma_hat,
-    luma_hat_pair,
-    quantile_finite_in_place,
-    quantile_in_place,
-    weighted_median,
+    luma_hat_pair_f32,
+    quantile_u32_in_place,
+    weighted_median_keys,
 };
-use super::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
+use super::nnls::MAX_EQUATION_COLUMNS;
 
 /// The fewest usable cells a window needs for a colour fit, below which its level is flat.
 pub(crate) const SCENE_MIN_CELLS: usize = 2048;
@@ -31,13 +31,10 @@ const CALM_QUANTILE: f64 = 0.1;
 const MOTION_CAP: f64 = 4.0;
 
 /// The leak features, gradient, detail, gradient times motion and lag growth.
-const LEAK_FEATURES: usize = 4;
-
-/// The index of lag growth among the leak features.
-const LAG_GROWTH: usize = 3;
+pub(super) const LEAK_FEATURES: usize = 4;
 
 /// The rounds of the alternating leak and colour fit.
-const ITERATIONS: usize = 6;
+pub(super) const ITERATIONS: usize = 6;
 
 /// The pseudo-cells the colour fit's prior holds at each luma knot, and over the saturated hues.
 const PRIOR_CELLS: f64 = 75.0;
@@ -48,32 +45,20 @@ const ANCHOR_HUES: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0,
 /// The speed, in pixels per frame, that adds 1 to a cell's leak score.
 const LEAK_SCORE_SPEED: f64 = 2.0;
 
-/// The quantile of the cells' leak scores that reads as a typical score.
-const TYPICAL_SCORE_QUANTILE: f64 = 0.5;
-
-/// The leak score that halves a cell's calm weight, over the typical score.
-const HALVING_SPREAD: f64 = 2.0;
-
-/// The smallest leak score that halves a cell's calm weight.
-const HALVING_FLOOR: f64 = 1.0;
-
-/// How steeply the calm weight falls past the halving score.
-const HALVING_POWER: i32 = 4;
-
 /// The ridge added to the colour fit's gram diagonal.
-const RIDGE: f64 = 1.0e-3;
+pub(super) const RIDGE: f64 = 1.0e-3;
 
 /// The Huber threshold, in robust spreads.
-const HUBER: f64 = 1.5;
+pub(super) const HUBER: f64 = 1.5;
 
 /// The median absolute deviation's scale to a Gaussian standard deviation.
-const MAD_SCALE: f64 = 1.4826;
+pub(super) const MAD_SCALE: f64 = 1.4826;
 
 /// Added to the robust spread so a perfect fit keeps finite weights.
-const SPREAD_FLOOR: f64 = 1.0e-6;
+pub(super) const SPREAD_FLOOR: f64 = 1.0e-6;
 
 /// The share of the predicted grain a leak-corrected level never drops below.
-const CORRECTED_FLOOR: f64 = 0.25;
+pub(super) const CORRECTED_FLOOR: f64 = 0.25;
 
 /// The smallest level the fit takes the log of.
 const LEVEL_FLOOR: f64 = 1.0e-6;
@@ -95,6 +80,9 @@ pub(super) const CHROMA_RANGE: f32 = 112.0;
 
 /// Background workers for the seven non-constant colour group subsets.
 const WORKER_COUNT: usize = ColourGroups::SUBSETS.len() - 1;
+
+/// Number of workers participating in parallel quantile preparation.
+const PREP_WORKERS: usize = 3;
 
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,47 +134,13 @@ impl CellSample {
 }
 
 /// One pseudo-cell of the colour fit's prior.
-struct PriorRow {
+pub(super) struct PriorRow {
     /// The design row of the pseudo-cell's colour.
-    row: [f64; MAX_COLUMNS],
+    pub(super) row: [f64; MAX_COLUMNS],
     /// Whether it reads the flat level, or else 0.
-    reads_flat: bool,
+    pub(super) reads_flat: bool,
     /// The cells it counts as.
-    weight: f64,
-}
-
-/// Compact sparse colour basis for one cell.
-#[derive(Clone, Copy)]
-struct CellBasis {
-    /// Active luma hat segment index in 0..=3, touching columns `luma_seg` and `luma_seg + 1`.
-    luma_seg: u8,
-    luma_w0: f64,
-    luma_w1: f64,
-    sat: f64,
-    sat2: f64,
-    hue_cos: f64,
-    hue_sin: f64,
-}
-
-impl CellBasis {
-    #[inline]
-    fn from_sample(sample: &CellSample) -> Self {
-        let luma = f64::from(sample.luma);
-        let (luma_seg, luma_w0, luma_w1) = luma_hat_pair(luma);
-        let sat = f64::from(sample.saturation);
-        let hue_cos = f64::from(sample.hue_cos);
-        let hue_sin = f64::from(sample.hue_sin);
-
-        Self {
-            luma_seg,
-            luma_w0,
-            luma_w1,
-            sat,
-            sat2: sat * sat,
-            hue_cos,
-            hue_sin,
-        }
-    }
+    pub(super) weight: f64,
 }
 
 /// The colour groups a scene fit keeps.
@@ -258,70 +212,6 @@ impl ColourGroups {
         columns
     }
 
-    /// Writes the active design columns from a precomputed sparse basis into `equations`.
-    #[inline]
-    fn add_basis_row<const LUMA: bool, const SAT: bool, const HUE: bool>(
-        equations: &mut NormalEquations,
-        basis: &CellBasis,
-        target: f64,
-        weight: f64,
-    ) {
-        let mut indices = [0usize; 6];
-        let mut values = [0.0f64; 6];
-
-        let mut count = if LUMA {
-            let seg = usize::from(basis.luma_seg);
-            (indices[0], values[0]) = (seg, basis.luma_w0);
-            (indices[1], values[1]) = (seg + 1, basis.luma_w1);
-            2
-        } else {
-            (indices[0], values[0]) = (0, 1.0);
-            1
-        };
-
-        let mut offset = if LUMA { LUMA_KNOTS.len() } else { 1 };
-        if SAT {
-            (indices[count], values[count]) = (offset, basis.sat);
-            (indices[count + 1], values[count + 1]) = (offset + 1, basis.sat2);
-            count += 2;
-            offset += 2;
-        }
-
-        if HUE {
-            (indices[count], values[count]) = (offset, basis.hue_cos);
-            (indices[count + 1], values[count + 1]) = (offset + 1, basis.hue_sin);
-            count += 2;
-        }
-
-        equations.add_sparse_row(&indices[..count], &values[..count], target, weight);
-    }
-
-    /// Evaluates the dot product of the active design columns with `beta`.
-    #[inline]
-    fn eval_eta_const<const LUMA: bool, const SAT: bool, const HUE: bool>(
-        basis: &CellBasis,
-        beta: &[f64; MAX_COLUMNS],
-    ) -> f64 {
-        let (mut sum, mut columns) = if LUMA {
-            let seg = usize::from(basis.luma_seg);
-            let luma_sum = basis.luma_w0 * beta[seg] + basis.luma_w1 * beta[seg + 1];
-            (luma_sum, 5)
-        } else {
-            (beta[0], 1)
-        };
-
-        if SAT {
-            sum += basis.sat * beta[columns] + basis.sat2 * beta[columns + 1];
-            columns += 2;
-        }
-
-        if HUE {
-            sum += basis.hue_cos * beta[columns] + basis.hue_sin * beta[columns + 1];
-        }
-
-        sum
-    }
-
     fn luma_columns(self) -> usize {
         if self.luma { LUMA_KNOTS.len() } else { 1 }
     }
@@ -390,17 +280,6 @@ struct Colour {
     hue_sin: f64,
 }
 
-impl Colour {
-    fn new(luma: f32, saturation: f32, hue_cos: f32, hue_sin: f32) -> Self {
-        Self {
-            luma: f64::from(luma),
-            saturation: f64::from(saturation),
-            hue_cos: f64::from(hue_cos),
-            hue_sin: f64::from(hue_sin),
-        }
-    }
-}
-
 /// A scene's grain level as a function of colour.
 ///
 /// The level is `exp(eta)`, with `eta` linear in the kept groups' design columns. A flat fit holds
@@ -443,14 +322,26 @@ impl SceneFit {
             return level;
         }
 
-        let colour = Colour::new(luma, saturation, hue_cos, hue_sin);
-        let mut row = [0.0; MAX_COLUMNS];
-        let columns = self.groups.design_row(&colour, &mut row);
-        let eta: f64 = row[..columns]
-            .iter()
-            .zip(&self.beta)
-            .map(|(value, weight)| value * f64::from(*weight))
-            .sum();
+        let (mut eta, mut column) = if self.groups.luma {
+            let (seg, w0, w1) = luma_hat_pair_f32(luma);
+            let seg = usize::from(seg);
+            let luma_eta =
+                f64::from(w0) * f64::from(self.beta[seg]) + f64::from(w1) * f64::from(self.beta[seg + 1]);
+            (luma_eta, LUMA_KNOTS.len())
+        } else {
+            (f64::from(self.beta[0]), 1)
+        };
+
+        if self.groups.saturation {
+            let sat = f64::from(saturation);
+            eta += sat * f64::from(self.beta[column]) + sat * sat * f64::from(self.beta[column + 1]);
+            column += 2;
+        }
+
+        if self.groups.hue {
+            eta += f64::from(hue_cos) * f64::from(self.beta[column])
+                + f64::from(hue_sin) * f64::from(self.beta[column + 1]);
+        }
 
         eta.exp() as f32
     }
@@ -472,44 +363,11 @@ pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
 /// Reusable scratch buffers for preparing [SceneCells] without per-frame allocations.
 #[derive(Default)]
 struct PrepScratch {
-    grain_in_mean: Vec<f64>,
-    gradients: Vec<f64>,
-    details: Vec<f64>,
-    growth: Vec<f64>,
-    speeds: Vec<f64>,
-    still: Vec<f64>,
-    scores: Vec<f64>,
-    scratch_f64: Vec<f64>,
-    pairs: Vec<(f64, f64)>,
-}
-
-/// Reusable per-worker scratch buffers for [fit_groups].
-#[derive(Default)]
-struct GroupScratch {
-    eta: Vec<f64>,
-    grain: Vec<f64>,
-    inv_grain: Vec<f64>,
-    targets: Vec<f64>,
-    weights: Vec<f64>,
-    deviations: Vec<f64>,
-    median_buf: Vec<f64>,
-}
-
-impl GroupScratch {
-    fn reset(&mut self, len: usize, start_eta: f64, start_median: f64, trust: &[f64]) {
-        self.eta.clear();
-        self.eta.resize(len, start_eta);
-        self.grain.clear();
-        self.grain.resize(len, start_median);
-        self.inv_grain.clear();
-        self.inv_grain.resize(len, 1.0 / start_median);
-        self.targets.resize(len, 0.0);
-        self.weights.clear();
-        self.weights.extend_from_slice(trust);
-        self.deviations.resize(len, 0.0);
-        self.median_buf
-            .reserve(len.saturating_sub(self.median_buf.capacity()));
-    }
+    seg_indices: [Vec<u32>; 4],
+    untrusted_indices: Vec<u32>,
+    scores: Vec<f32>,
+    scratch_u32: Vec<u32>,
+    pairs: Vec<(u32, f32)>,
 }
 
 /// Coordinator-owned reusable buffers, serialized across concurrent callers.
@@ -519,11 +377,23 @@ struct CoordinatorState {
     main_scratch: GroupScratch,
 }
 
+/// Phase executed by persistent worker threads on each generation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchJob {
+    PrepQuantiles,
+    FitGroups,
+}
+
 /// Shared job state between the coordinator and the seven persistent worker threads.
 struct DispatchState {
     generation: u64,
+    job: DispatchJob,
     cells: Option<Arc<SceneCells>>,
     remaining: usize,
+    prep_detail: f32,
+    prep_growth: f32,
+    prep_level: f32,
+    prep_start_median: f64,
     results: [Option<GroupFit>; WORKER_COUNT],
 }
 
@@ -544,8 +414,13 @@ impl FitPool {
     fn new() -> Self {
         let state = DispatchState {
             generation: 0,
+            job: DispatchJob::FitGroups,
             cells: None,
             remaining: 0,
+            prep_detail: 0.0,
+            prep_growth: 0.0,
+            prep_level: 0.0,
+            prep_start_median: 0.0,
             results: std::array::from_fn(|_| None),
         };
         let dispatch = Arc::new(SharedDispatch {
@@ -579,16 +454,67 @@ impl FitPool {
     fn fit_scene(&self, samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
         let mut coordinator = self.coordinator.lock().expect("scene fit coordinator poisoned");
         let mut cells = coordinator.cells.take().unwrap_or_default();
-        let populated = cells.populate(samples, limits, &mut coordinator.prep);
+        let ingested = cells.ingest_samples(samples, limits, &mut coordinator.prep);
 
-        let PreparedOutcome::Ready = populated else {
+        let PreparedOutcome::Ready = ingested else {
             coordinator.cells = Some(cells);
-            return match populated {
+            return match ingested {
                 PreparedOutcome::Empty => SceneFit::flat(0.0),
                 PreparedOutcome::Flat(level) => SceneFit::flat(level),
                 PreparedOutcome::Ready => unreachable!(),
             };
         };
+
+        let prep_arc = Arc::new(cells);
+        {
+            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
+            state.job = DispatchJob::PrepQuantiles;
+            state.cells = Some(Arc::clone(&prep_arc));
+            state.remaining = PREP_WORKERS;
+            state.generation += 1;
+            self.dispatch.work_ready.notify_all();
+        }
+
+        let grad_per_unit = ratio_quantile(
+            &prep_arc.gradients,
+            &prep_arc.grain_in_mean,
+            CALM_QUANTILE,
+            &mut coordinator.prep.scratch_u32,
+        );
+
+        let (detail_per_unit, growth_median, level, start_median) = {
+            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
+            while state.remaining > 0 {
+                state = self
+                    .dispatch
+                    .all_done
+                    .wait(state)
+                    .expect("scene fit dispatch poisoned");
+            }
+            state.cells = None;
+            (
+                state.prep_detail,
+                state.prep_growth,
+                state.prep_level,
+                state.prep_start_median,
+            )
+        };
+
+        let mut cells = Arc::try_unwrap(prep_arc)
+            .ok()
+            .expect("all scene fit prep workers dropped their cells reference");
+        let prep = &mut coordinator.prep;
+        finalize_prep(
+            &mut cells,
+            grad_per_unit,
+            detail_per_unit,
+            growth_median,
+            level,
+            start_median,
+            &mut prep.scores,
+            &mut prep.scratch_u32,
+            &mut prep.pairs,
+        );
 
         let usable = cells.usable as f64;
         let count = (usable / CELL_CORRELATION).max(MIN_COUNT);
@@ -596,6 +522,7 @@ impl FitPool {
 
         {
             let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
+            state.job = DispatchJob::FitGroups;
             state.cells = Some(Arc::clone(&cells_arc));
             state.remaining = WORKER_COUNT;
             state.generation += 1;
@@ -671,7 +598,7 @@ fn fit_worker_loop(dispatch: Arc<SharedDispatch>, worker_index: usize, groups: C
     let mut scratch = GroupScratch::default();
 
     loop {
-        let cells = {
+        let (job, cells) = {
             let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
             while state.generation == seen_generation {
                 state = dispatch
@@ -681,18 +608,71 @@ fn fit_worker_loop(dispatch: Arc<SharedDispatch>, worker_index: usize, groups: C
             }
 
             seen_generation = state.generation;
+            let job = state.job;
+            if job == DispatchJob::PrepQuantiles && worker_index >= PREP_WORKERS {
+                continue;
+            }
+
             let cells_ref = state.cells.as_ref().expect("cells present for generation");
-            Arc::clone(cells_ref)
+            (job, Arc::clone(cells_ref))
         };
 
-        let fitted = fit_groups(&cells, groups, &mut scratch);
-        drop(cells);
+        match job {
+            DispatchJob::PrepQuantiles => match worker_index {
+                0 => {
+                    let detail = ratio_quantile(
+                        &cells.details,
+                        &cells.grain_in_mean,
+                        CALM_QUANTILE,
+                        &mut scratch.median_buf,
+                    );
+                    drop(cells);
+                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
+                    state.prep_detail = detail;
+                    state.remaining -= 1;
+                    if state.remaining == 0 {
+                        dispatch.all_done.notify_one();
+                    }
+                },
+                1 => {
+                    let growth = finite_median(&cells.growth, &mut scratch.median_buf);
+                    drop(cells);
+                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
+                    state.prep_growth = growth;
+                    state.remaining -= 1;
+                    if state.remaining == 0 {
+                        dispatch.all_done.notify_one();
+                    }
+                },
+                2 => {
+                    let (level, start_median) = compute_level_and_start_median(
+                        &cells.values,
+                        &cells.speeds,
+                        cells.usable,
+                        &mut scratch,
+                    );
+                    drop(cells);
+                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
+                    state.prep_level = level;
+                    state.prep_start_median = start_median;
+                    state.remaining -= 1;
+                    if state.remaining == 0 {
+                        dispatch.all_done.notify_one();
+                    }
+                },
+                _ => unreachable!(),
+            },
+            DispatchJob::FitGroups => {
+                let fitted = fit_groups(&cells, groups, &mut scratch);
+                drop(cells);
 
-        let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-        state.results[worker_index] = Some(fitted);
-        state.remaining -= 1;
-        if state.remaining == 0 {
-            dispatch.all_done.notify_one();
+                let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
+                state.results[worker_index] = Some(fitted);
+                state.remaining -= 1;
+                if state.remaining == 0 {
+                    dispatch.all_done.notify_one();
+                }
+            },
         }
     }
 }
@@ -704,367 +684,321 @@ enum PreparedOutcome {
     Ready,
 }
 
-/// The finite cells of a window, prepared for the fit.
+/// The finite cells of a window in compacted SoA layout, usable cells bucketed by luma segment.
 #[derive(Default)]
-struct SceneCells {
+pub(super) struct SceneCells {
     /// Each level, floored so its log is finite.
-    values: Vec<f64>,
-    /// Precomputed sparse colour basis for each cell.
-    basis: Vec<CellBasis>,
-    leak: Vec<[f64; LEAK_FEATURES]>,
-    /// 1 for a usable cell, 0 for one that touches the clip limits or reads 0.
-    trust: Vec<f64>,
-    usable: usize,
-    /// Each cell's calm weight, 1 for the calmest and near 0 for a leaking one.
-    calm: Vec<f64>,
+    pub(super) values: Vec<f32>,
+    /// Contiguous segment boundaries within `0..usable`, where `seg_offsets[4] == usable`.
+    pub(super) seg_offsets: [usize; 5],
+    /// Luma segment indices for untrusted finite cells at `usable..len`.
+    pub(super) untrusted_luma_seg: Vec<u8>,
+    pub(super) luma_w0: Vec<f32>,
+    pub(super) luma_w1: Vec<f32>,
+    pub(super) sat: Vec<f32>,
+    pub(super) hue_cos: Vec<f32>,
+    pub(super) hue_sin: Vec<f32>,
+    pub(super) grain_in_mean: Vec<f32>,
+    pub(super) gradients: Vec<f32>,
+    pub(super) details: Vec<f32>,
+    pub(super) growth: Vec<f32>,
+    pub(super) motion_capped: Vec<f32>,
+    pub(super) speeds: Vec<f32>,
+    pub(super) leak0: Vec<f32>,
+    pub(super) leak1: Vec<f32>,
+    pub(super) leak2: Vec<f32>,
+    pub(super) leak3: Vec<f32>,
+    /// Number of usable cells stored at indices `0..usable`.
+    pub(super) usable: usize,
+    /// Calm weights for usable cells `0..usable`.
+    pub(super) calm: Vec<f32>,
     /// The log level of the calm cells, which colours without calm support predict.
-    flat_eta: f64,
-    /// Median of `values`, shared as the starting grain across every subset.
-    start_median: f64,
-    /// Natural log of `start_median`.
-    start_eta: f64,
+    pub(super) flat_eta: f64,
+    /// Shared iteration-0 leak weights.
+    pub(super) gamma_0: [f64; LEAK_FEATURES],
+    /// Shared iteration-0 log targets for all finite cells `0..len`.
+    pub(super) targets_0: Vec<f32>,
+    /// Shared iteration-0 solve weights for usable cells `0..usable`.
+    pub(super) solve_weights_0: Vec<f32>,
 }
 
 impl SceneCells {
-    /// Populates `self` from `samples` using reusable `prep` scratch buffers.
-    fn populate(
+    fn resize_cell_arrays(&mut self, len: usize) {
+        self.values.resize(len, 0.0);
+        self.luma_w0.resize(len, 0.0);
+        self.luma_w1.resize(len, 0.0);
+        self.sat.resize(len, 0.0);
+        self.hue_cos.resize(len, 0.0);
+        self.hue_sin.resize(len, 0.0);
+        self.grain_in_mean.resize(len, 0.0);
+        self.gradients.resize(len, 0.0);
+        self.details.resize(len, 0.0);
+        self.growth.resize(len, 0.0);
+        self.motion_capped.resize(len, 0.0);
+        self.speeds.resize(len, 0.0);
+    }
+
+    #[inline(always)]
+    fn write_sample(&mut self, dst: usize, sample: &CellSample) -> u8 {
+        let floored = sample.level.max(LEVEL_FLOOR as f32);
+        self.values[dst] = floored;
+
+        let (seg, w0, w1) = luma_hat_pair_f32(sample.luma);
+        self.luma_w0[dst] = w0;
+        self.luma_w1[dst] = w1;
+        self.sat[dst] = sample.saturation;
+        self.hue_cos[dst] = sample.hue_cos;
+        self.hue_sin[dst] = sample.hue_sin;
+
+        self.grain_in_mean[dst] = floored * (1.0 / STACK_FRAMES as f32);
+        self.gradients[dst] = sample.gradient;
+        self.details[dst] = sample.detail;
+        self.growth[dst] = sample.lag2 - sample.lag1;
+
+        let motion = sample.motion;
+        self.motion_capped[dst] = motion.min(MOTION_CAP as f32);
+        self.speeds[dst] = if motion.is_finite() {
+            motion * (1.0 / LEAK_SCORE_SPEED as f32)
+        } else {
+            f32::INFINITY
+        };
+
+        seg
+    }
+
+    /// Ingests finite `samples` into compacted segment-bucketed SoA arrays.
+    fn ingest_samples(
         &mut self,
         samples: &[CellSample],
         limits: (f32, f32),
         prep: &mut PrepScratch,
     ) -> PreparedOutcome {
         let (low, high) = limits;
-        self.values.clear();
-        self.trust.clear();
-        self.basis.clear();
-        prep.scratch_f64.clear();
-        prep.grain_in_mean.clear();
-        prep.gradients.clear();
-        prep.details.clear();
-        prep.growth.clear();
-        prep.speeds.clear();
+        for bucket in &mut prep.seg_indices {
+            bucket.clear();
+        }
+        prep.untrusted_indices.clear();
 
-        let mut usable = 0usize;
-        for sample in samples {
+        for (index, sample) in samples.iter().enumerate() {
             if !sample.level.is_finite() {
                 continue;
             }
 
-            let raw_level = f64::from(sample.level);
-            let floored = raw_level.max(LEVEL_FLOOR);
-            prep.scratch_f64.push(raw_level);
-            self.values.push(floored);
-
             let inside = sample.luma_min > low && sample.luma_max < high;
-            let cell_usable = inside && sample.level > 0.0;
-            if cell_usable {
-                self.trust.push(1.0);
-                usable += 1;
+            if inside && sample.level > 0.0 {
+                let seg = if sample.luma <= 0.0 {
+                    0
+                } else if sample.luma >= 255.0 {
+                    3
+                } else {
+                    ((sample.luma * (1.0 / 64.0)) as usize).min(3)
+                };
+                prep.seg_indices[seg].push(index as u32);
             } else {
-                self.trust.push(0.0);
+                prep.untrusted_indices.push(index as u32);
             }
-
-            let basis_row = CellBasis::from_sample(sample);
-            self.basis.push(basis_row);
-            prep.grain_in_mean.push(floored / STACK_FRAMES);
-            prep.gradients.push(f64::from(sample.gradient));
-            prep.details.push(f64::from(sample.detail));
-            prep.growth.push(f64::from(sample.lag2) - f64::from(sample.lag1));
-
-            let motion = f64::from(sample.motion);
-            let speed = if motion.is_finite() {
-                motion / LEAK_SCORE_SPEED
-            } else {
-                f64::INFINITY
-            };
-            prep.speeds.push(speed);
         }
 
-        if self.values.is_empty() {
+        let c0 = prep.seg_indices[0].len();
+        let c1 = prep.seg_indices[1].len();
+        let c2 = prep.seg_indices[2].len();
+        let c3 = prep.seg_indices[3].len();
+        let usable = c0 + c1 + c2 + c3;
+        let total = usable + prep.untrusted_indices.len();
+        if total == 0 {
             return PreparedOutcome::Empty;
         }
 
         if usable < SCENE_MIN_CELLS {
-            let level = quantile_in_place(&mut prep.scratch_f64, 0.5);
+            prep.scratch_u32.clear();
+            for sample in samples {
+                if sample.level.is_finite() {
+                    prep.scratch_u32.push(f32_total_key(sample.level));
+                }
+            }
+
+            let level = quantile_u32_in_place(&mut prep.scratch_u32, 0.5);
             return PreparedOutcome::Flat(level as f32);
         }
 
-        populate_leak_features(samples, prep, &mut self.leak);
-        populate_calm_weights(&self.values, &self.leak, &self.trust, prep, &mut self.calm);
-
-        let flat_level = weighted_median(&self.values, &self.calm, &self.trust, &mut prep.pairs);
-        self.flat_eta = flat_level.ln();
         self.usable = usable;
+        self.seg_offsets = [0, c0, c0 + c1, c0 + c1 + c2, usable];
+        self.resize_cell_arrays(total);
+        self.untrusted_luma_seg.clear();
+        self.untrusted_luma_seg.reserve(
+            prep.untrusted_indices
+                .len()
+                .saturating_sub(self.untrusted_luma_seg.capacity()),
+        );
 
-        prep.scratch_f64.clear();
-        prep.scratch_f64.extend_from_slice(&self.values);
-        self.start_median = quantile_finite_in_place(&mut prep.scratch_f64, 0.5);
-        self.start_eta = self.start_median.ln();
+        let mut dst = 0usize;
+        for seg in 0..4 {
+            let count = prep.seg_indices[seg].len();
+            for pos in 0..count {
+                let sample_index = prep.seg_indices[seg][pos] as usize;
+                self.write_sample(dst, &samples[sample_index]);
+                dst += 1;
+            }
+        }
+
+        for offset in 0..prep.untrusted_indices.len() {
+            let sample_index = prep.untrusted_indices[offset] as usize;
+            let seg = self.write_sample(usable + offset, &samples[sample_index]);
+            self.untrusted_luma_seg.push(seg);
+        }
 
         PreparedOutcome::Ready
     }
 }
 
-/// Populates each finite cell's non-negative leak features.
-fn populate_leak_features(
-    samples: &[CellSample],
-    prep: &mut PrepScratch,
-    out: &mut Vec<[f64; LEAK_FEATURES]>,
-) {
-    let grad_per_unit = signal_ratio_quantile(&prep.gradients, &prep.grain_in_mean, &mut prep.scratch_f64);
-    let detail_per_unit = signal_ratio_quantile(&prep.details, &prep.grain_in_mean, &mut prep.scratch_f64);
-
-    prep.scratch_f64.clear();
-    for &value in &prep.growth {
-        if value.is_finite() {
-            prep.scratch_f64.push(value);
-        }
-    }
-    let growth_median = if prep.scratch_f64.is_empty() {
-        0.0
-    } else {
-        quantile_finite_in_place(&mut prep.scratch_f64, 0.5)
-    };
-
-    out.clear();
-    out.reserve(prep.grain_in_mean.len().saturating_sub(out.capacity()));
-
-    let mut index = 0usize;
-    for sample in samples {
-        if !sample.level.is_finite() {
-            continue;
-        }
-
-        let grain_mean = prep.grain_in_mean[index];
-        let gradient = (prep.gradients[index] - grad_per_unit * grain_mean).max(0.0);
-        let detail = (prep.details[index] - detail_per_unit * grain_mean).max(0.0);
-        let motion = f64::from(sample.motion).min(MOTION_CAP);
-        let excess = prep.growth[index] - growth_median;
-        let lag_growth = if excess.is_finite() { excess.max(0.0) } else { 0.0 };
-
-        out.push([gradient, detail, gradient * motion, lag_growth]);
-        index += 1;
-    }
-}
-
-/// Computes the calm quantile of `feature / grain_in_mean` using reusable `scratch`.
-fn signal_ratio_quantile(feature: &[f64], grain_in_mean: &[f64], scratch: &mut Vec<f64>) -> f64 {
-    scratch.clear();
-    scratch.reserve(feature.len().saturating_sub(scratch.capacity()));
-    for (&value, &grain) in feature.iter().zip(grain_in_mean) {
-        scratch.push(value / grain);
-    }
-
-    quantile_in_place(scratch, CALM_QUANTILE)
-}
-
-/// Populates each cell's calm weight into `out`.
-fn populate_calm_weights(
-    values: &[f64],
-    leak: &[[f64; LEAK_FEATURES]],
-    trust: &[f64],
-    prep: &mut PrepScratch,
-    out: &mut Vec<f64>,
-) {
-    prep.still.clear();
-    prep.still
-        .reserve(prep.speeds.len().saturating_sub(prep.still.capacity()));
-    for &speed in &prep.speeds {
-        prep.still.push(1.0 / (1.0 + speed * speed));
-    }
-
-    let level = weighted_median(values, &prep.still, trust, &mut prep.pairs);
-
-    prep.scores.clear();
-    prep.scores
-        .reserve(prep.speeds.len().saturating_sub(prep.scores.capacity()));
-    prep.scratch_f64.clear();
-
-    for ((&speed, features), &cell_trust) in prep.speeds.iter().zip(leak).zip(trust) {
-        let score = speed * speed + features[LAG_GROWTH] / level;
-        prep.scores.push(score);
-        if cell_trust > 0.0 && score.is_finite() {
-            prep.scratch_f64.push(score);
-        }
-    }
-
-    let typical = quantile_finite_in_place(&mut prep.scratch_f64, TYPICAL_SCORE_QUANTILE);
-    let halving = (HALVING_SPREAD * typical).max(HALVING_FLOOR);
-    let inv_halving = 1.0 / halving;
-
-    out.clear();
-    out.reserve(prep.scores.len().saturating_sub(out.capacity()));
-    for &score in &prep.scores {
-        let relative = score * inv_halving;
-        out.push(1.0 / (1.0 + relative.powi(HALVING_POWER)));
-    }
-}
-
 /// One colour group set's fit.
-struct GroupFit {
-    beta: [f64; MAX_COLUMNS],
-    columns: usize,
-    gamma: [f64; LEAK_FEATURES],
+pub(super) struct GroupFit {
+    pub(super) beta: [f64; MAX_COLUMNS],
+    pub(super) columns: usize,
+    pub(super) gamma: [f64; LEAK_FEATURES],
     /// The weighted mean squared log residual.
-    rss: f64,
+    pub(super) rss: f64,
 }
 
 /// Alternately fits the non-negative leak weights and the Huber-weighted colour curve.
 fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
-    match (groups.luma, groups.saturation, groups.hue) {
-        (false, false, false) => fit_groups_const::<false, false, false>(cells, groups, scratch),
-        (true, false, false) => fit_groups_const::<true, false, false>(cells, groups, scratch),
-        (false, true, false) => fit_groups_const::<false, true, false>(cells, groups, scratch),
-        (false, false, true) => fit_groups_const::<false, false, true>(cells, groups, scratch),
-        (true, true, false) => fit_groups_const::<true, true, false>(cells, groups, scratch),
-        (true, false, true) => fit_groups_const::<true, false, true>(cells, groups, scratch),
-        (false, true, true) => fit_groups_const::<false, true, true>(cells, groups, scratch),
-        (true, true, true) => fit_groups_const::<true, true, true>(cells, groups, scratch),
-    }
-}
-
-fn fit_groups_const<const LUMA: bool, const SAT: bool, const HUE: bool>(
-    cells: &SceneCells,
-    groups: ColourGroups,
-    scratch: &mut GroupScratch,
-) -> GroupFit {
     let columns = groups.columns();
-    let len = cells.values.len();
-    scratch.reset(len, cells.start_eta, cells.start_median, &cells.trust);
-
-    let mut gamma = [0.0; LEAK_FEATURES];
-    let mut beta = [0.0; MAX_COLUMNS];
     let prior = groups.prior_rows();
 
-    for _ in 0..ITERATIONS {
-        gamma = fit_leak(cells, &scratch.grain, &scratch.inv_grain);
-
-        let mut equations = NormalEquations::new(columns);
-
-        for index in 0..len {
-            let features = &cells.leak[index];
-            let leak = dot4(features, &gamma);
-            let grain = scratch.grain[index];
-            let floor = CORRECTED_FLOOR * grain;
-            let corrected = (cells.values[index] - leak).max(floor);
-            let target = fast_ln(corrected);
-            scratch.targets[index] = target;
-
-            let weight = scratch.weights[index];
-            if weight == 0.0 {
-                continue;
-            }
-
-            let share = leak * scratch.inv_grain[index];
-            let solve_weight = weight / (1.0 + share * share) * cells.calm[index];
-            if solve_weight == 0.0 {
-                continue;
-            }
-
-            ColourGroups::add_basis_row::<LUMA, SAT, HUE>(
-                &mut equations,
-                &cells.basis[index],
-                target,
-                solve_weight,
-            );
-        }
-
-        for pseudo in &prior {
-            let target = if pseudo.reads_flat { cells.flat_eta } else { 0.0 };
-            equations.add_row(&pseudo.row[..columns], target, pseudo.weight);
-        }
-
-        equations.solve_ridge_into(RIDGE, &mut beta);
-
-        if !LUMA && !SAT && !HUE {
-            let constant_eta = beta[0];
-            let constant_grain = fast_exp(constant_eta);
-            let constant_inv = 1.0 / constant_grain;
-            for index in 0..len {
-                scratch.eta[index] = constant_eta;
-                scratch.grain[index] = constant_grain;
-                scratch.inv_grain[index] = constant_inv;
-                scratch.deviations[index] = (scratch.targets[index] - constant_eta).abs();
-            }
-        } else {
-            for index in 0..len {
-                let fitted = ColourGroups::eval_eta_const::<LUMA, SAT, HUE>(&cells.basis[index], &beta);
-                let cell_grain = fast_exp(fitted);
-                scratch.eta[index] = fitted;
-                scratch.grain[index] = cell_grain;
-                scratch.inv_grain[index] = 1.0 / cell_grain;
-                scratch.deviations[index] = (scratch.targets[index] - fitted).abs();
-            }
-        }
-
-        scratch.median_buf.clear();
-        scratch.median_buf.extend_from_slice(&scratch.deviations);
-        let spread = MAD_SCALE * quantile_finite_in_place(&mut scratch.median_buf, 0.5) + SPREAD_FLOOR;
-        let inv_threshold = 1.0 / (HUBER * spread);
-
-        for index in 0..len {
-            let scaled = scratch.deviations[index] * inv_threshold;
-            let huber = if scaled <= 1.0 { 1.0 } else { 1.0 / scaled };
-            scratch.weights[index] = cells.trust[index] * huber;
-        }
-    }
-
-    let mut weighted_sum = 0.0;
-    let mut weight_total = 0.0;
-    for index in 0..len {
-        let weight = scratch.weights[index];
-        if weight == 0.0 {
-            continue;
-        }
-
-        let features = &cells.leak[index];
-        let leak = dot4(features, &gamma);
-        let grain = scratch.grain[index];
-        let floor = CORRECTED_FLOOR * grain;
-        let corrected = (cells.values[index] - leak).max(floor);
-        let target = fast_ln(corrected);
-        let share = leak * scratch.inv_grain[index];
-        let score_weight = weight / (1.0 + share * share) * cells.calm[index];
-        let residual = target - scratch.eta[index];
-
-        weighted_sum += score_weight * residual * residual;
-        weight_total += score_weight;
-    }
-
-    GroupFit {
-        beta,
-        columns,
-        gamma,
-        rss: weighted_sum / weight_total,
+    match (groups.luma, groups.saturation, groups.hue) {
+        (false, false, false) => run_fit_groups::<false, false, false>(cells, columns, &prior, scratch),
+        (true, false, false) => run_fit_groups::<true, false, false>(cells, columns, &prior, scratch),
+        (false, true, false) => run_fit_groups::<false, true, false>(cells, columns, &prior, scratch),
+        (false, false, true) => run_fit_groups::<false, false, true>(cells, columns, &prior, scratch),
+        (true, true, false) => run_fit_groups::<true, true, false>(cells, columns, &prior, scratch),
+        (true, false, true) => run_fit_groups::<true, false, true>(cells, columns, &prior, scratch),
+        (false, true, true) => run_fit_groups::<false, true, true>(cells, columns, &prior, scratch),
+        (true, true, true) => run_fit_groups::<true, true, true>(cells, columns, &prior, scratch),
     }
 }
 
-/// The leak weights, a non-negative least squares fit of each level's excess over the grain.
-///
-/// Rows are divided by the grain, so every cell counts by its relative excess.
-fn fit_leak(cells: &SceneCells, grain: &[f64], inv_grain: &[f64]) -> [f64; LEAK_FEATURES] {
-    let mut equations = NormalEquations::new(LEAK_FEATURES);
+/// Computes the `quantile` of `feature[i] / grain[i]` using reusable `keys` scratch.
+fn ratio_quantile(feature: &[f32], grain: &[f32], quantile: f64, keys: &mut Vec<u32>) -> f32 {
+    keys.resize(feature.len(), 0);
 
-    for index in 0..cells.values.len() {
-        let trust = cells.trust[index];
-        if trust == 0.0 {
-            continue;
-        }
-
-        let features = &cells.leak[index];
-        let scale = inv_grain[index];
-        let row = [
-            features[0] * scale,
-            features[1] * scale,
-            features[2] * scale,
-            features[3] * scale,
-        ];
-        let excess = (cells.values[index] - grain[index]) * scale;
-        equations.add_row_4(&row, excess, trust);
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support on this CPU.
+        unsafe { fill_ratio_keys_avx2(feature, grain, keys) };
+        return quantile_u32_in_place(keys, quantile) as f32;
     }
 
-    let mut solution = [0.0; MAX_COLUMNS];
-    equations.solve_nonnegative_into(&mut solution);
+    for i in 0..feature.len() {
+        keys[i] = f32_total_key(feature[i] / grain[i]);
+    }
+    quantile_u32_in_place(keys, quantile) as f32
+}
 
-    [solution[0], solution[1], solution[2], solution[3]]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn fill_ratio_keys_avx2(feature: &[f32], grain: &[f32], out: &mut [u32]) {
+    let len = feature.len();
+    let f_s = &feature[..len];
+    let g_s = &grain[..len];
+    let o_s = &mut out[..len];
+
+    for i in 0..len {
+        o_s[i] = f32_total_key(f_s[i] / g_s[i]);
+    }
+}
+
+/// Computes the median of finite `values` using reusable `keys` scratch.
+fn finite_median(values: &[f32], keys: &mut Vec<u32>) -> f32 {
+    keys.clear();
+    keys.reserve(values.len().saturating_sub(keys.capacity()));
+    for &value in values {
+        if value.is_finite() {
+            keys.push(f32_total_key(value));
+        }
+    }
+
+    if keys.is_empty() {
+        0.0
+    } else {
+        quantile_u32_in_place(keys, 0.5) as f32
+    }
+}
+
+/// Computes the still-weighted median level and overall starting median in one worker pass.
+fn compute_level_and_start_median(
+    values: &[f32],
+    speeds: &[f32],
+    usable: usize,
+    scratch: &mut GroupScratch,
+) -> (f32, f64) {
+    scratch.median_buf.resize(values.len(), 0);
+    scratch.weights.resize(usable, 0.0);
+
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support on this CPU.
+        unsafe {
+            fill_value_keys_and_still_avx2(
+                values,
+                speeds,
+                usable,
+                &mut scratch.median_buf,
+                &mut scratch.weights,
+            );
+        }
+    } else {
+        fill_value_keys_and_still_scalar(
+            values,
+            speeds,
+            usable,
+            &mut scratch.median_buf,
+            &mut scratch.weights,
+        );
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fill_value_keys_and_still_scalar(
+        values,
+        speeds,
+        usable,
+        &mut scratch.median_buf,
+        &mut scratch.weights,
+    );
+
+    let level = weighted_median_keys(
+        &scratch.median_buf[..usable],
+        &scratch.weights[..usable],
+        &mut scratch.pairs,
+    ) as f32;
+    let start_median = quantile_u32_in_place(&mut scratch.median_buf, 0.5);
+
+    (level, start_median)
+}
+
+fn fill_value_keys_and_still_scalar(
+    values: &[f32],
+    speeds: &[f32],
+    usable: usize,
+    keys_out: &mut [u32],
+    still_out: &mut [f32],
+) {
+    for i in 0..values.len() {
+        keys_out[i] = f32_total_key(values[i]);
+    }
+    for i in 0..usable {
+        let speed = speeds[i];
+        still_out[i] = 1.0 / (1.0 + speed * speed);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn fill_value_keys_and_still_avx2(
+    values: &[f32],
+    speeds: &[f32],
+    usable: usize,
+    keys_out: &mut [u32],
+    still_out: &mut [f32],
+) {
+    fill_value_keys_and_still_scalar(values, speeds, usable, keys_out, still_out);
 }

@@ -9,6 +9,7 @@ use super::constants::{
     COEFF_WORDS,
 };
 use super::fit::SceneFit;
+use super::fit_math::{f32_total_key, median_u32_in_place};
 use super::window::cell_sample;
 
 /// The largest 8-bit code, which turns a level in codes into a normalised sigma.
@@ -62,28 +63,29 @@ fn fitted_cell(reading: &[f32], limits: (f32, f32)) -> bool {
 pub(crate) fn frame_sigma(fit: &SceneFit, readings: &[f32], limits: (f32, f32)) -> f32 {
     let fields = FIELDS as usize;
     let cell_count = readings.len() / fields;
-    let mut fitted = Vec::with_capacity(cell_count);
+    let mut fitted: Vec<u32> = Vec::with_capacity(cell_count);
 
     for reading in readings.chunks_exact(fields) {
         if fitted_cell(reading, limits) {
             let deviation = predicted_deviation(fit, reading);
-            fitted.push(deviation);
+            fitted.push(f32_total_key(deviation));
         }
     }
 
     if fitted.is_empty() {
         for reading in readings.chunks_exact(fields) {
             let deviation = predicted_deviation(fit, reading);
-            fitted.push(deviation);
+            fitted.push(f32_total_key(deviation));
         }
     }
 
-    let median = median_of(&mut fitted);
+    let median = median_u32_in_place(&mut fitted);
 
     median / CODE_RANGE
 }
 
 /// The median of `values`, the mean of the middle two for an even count and 0 when empty.
+#[cfg(test)]
 pub(crate) fn median_of(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
@@ -91,14 +93,15 @@ pub(crate) fn median_of(values: &mut [f32]) -> f32 {
 
     let count = values.len();
     let upper_index = count / 2;
-    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, f32::total_cmp);
+    let cmp = |left: &f32, right: &f32| f32_total_key(*left).cmp(&f32_total_key(*right));
+    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, cmp);
     let upper = *upper_ref;
 
     if !count.is_multiple_of(2) {
         return (upper + upper) * 0.5;
     }
 
-    let lower = below.iter().copied().max_by(f32::total_cmp).unwrap_or(upper);
+    let lower = below.iter().copied().max_by(cmp).unwrap_or(upper);
 
     (lower + upper) * 0.5
 }

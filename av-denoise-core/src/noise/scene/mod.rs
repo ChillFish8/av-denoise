@@ -1,6 +1,7 @@
 pub(crate) mod cells;
 pub(crate) mod constants;
 pub(crate) mod fit;
+mod fit_accum;
 mod fit_math;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod kernels;
