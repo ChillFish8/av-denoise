@@ -17,6 +17,8 @@ pub struct WorkerSettings {
     pub device_timing: bool,
     /// Whether each worker builds its denoiser on a GPU device of its own.
     pub own_device: bool,
+    /// How many workers the run has, which sets how many queue lanes a shared device opens.
+    pub workers: usize,
 }
 
 impl WorkerSettings {
@@ -27,6 +29,7 @@ impl WorkerSettings {
         Self {
             device_timing: timing_report,
             own_device: workers > 1 && !shared_device,
+            workers,
         }
     }
 }
@@ -118,7 +121,7 @@ pub fn run_worker(
             let mut denoiser = if settings.own_device {
                 PlanarDenoiser::create_on_own_device(&opts, layout)?
             } else {
-                PlanarDenoiser::create(&opts, layout)?
+                PlanarDenoiser::create_on_lane(&opts, layout, worker_id, settings.workers)?
             };
             if settings.device_timing {
                 denoiser.sample_device_time(DEVICE_SAMPLE_EVERY);

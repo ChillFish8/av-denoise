@@ -15,6 +15,8 @@ mod helpers;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod kernels;
 #[cfg(feature = "vulkan")]
+mod lanes;
+#[cfg(feature = "vulkan")]
 mod memory;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod metal;

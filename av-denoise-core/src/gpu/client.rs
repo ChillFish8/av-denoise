@@ -145,6 +145,12 @@ pub struct OpenOptions {
     ///
     /// Tests use it to run on a device that refuses f16 pipelines.
     pub disable_f16: bool,
+    /// How many independent hardware queues to open, one per worker. Zero and one mean one queue.
+    ///
+    /// Fewer open when the device has no compute family with that many, and the
+    /// `AVD_VULKAN_QUEUES` environment variable caps it. Use [GpuClient::for_worker] to give each
+    /// worker its own queue.
+    pub requested_queues: u32,
 }
 
 /// Where a buffer's memory lives and how the host fills it.
@@ -166,6 +172,14 @@ pub enum Placement {
 pub struct GpuClient {
     pub(super) backend: Arc<Backend>,
     /// A 4-byte buffer bound to kernel slots a launch never touches.
+    dummy: GpuBuffer,
+    /// Every queue lane's backend and dummy buffer, in lane order. This client is one of them.
+    lanes: Arc<Vec<Lane>>,
+}
+
+/// One queue lane of a client: its backend and the dummy buffer made on it.
+struct Lane {
+    backend: Arc<Backend>,
     dummy: GpuBuffer,
 }
 
@@ -352,26 +366,53 @@ impl GpuClient {
     /// Opens the device `device` names with `options`.
     pub fn open_with(device: Device, options: OpenOptions) -> Result<GpuClient, GpuError> {
         let api = options.api.unwrap_or_default();
-        let backend = match api {
+        let backends = match api {
             #[cfg(feature = "vulkan")]
             GpuApi::Vulkan => {
-                let vulkan = VulkanBackend::open(device, &options)?;
-                Backend::Vulkan(vulkan)
+                let opened = VulkanBackend::open(device, &options)?;
+                opened.into_iter().map(Backend::Vulkan).collect::<Vec<_>>()
             },
             #[cfg(feature = "metal")]
             GpuApi::Metal => {
                 let metal = MetalBackend::open(device, &options)?;
-                Backend::Metal(metal)
+                vec![Backend::Metal(metal)]
             },
         };
 
-        let dummy_memory = alloc_memory(&backend, DUMMY_BYTES)?;
-        let dummy = GpuBuffer::new(dummy_memory);
+        let mut lanes = Vec::with_capacity(backends.len());
+        for backend in backends {
+            let dummy_memory = alloc_memory(&backend, DUMMY_BYTES)?;
+            let dummy = GpuBuffer::new(dummy_memory);
+            let backend = Arc::new(backend);
+            lanes.push(Lane { backend, dummy });
+        }
 
+        let first = &lanes[0];
         Ok(GpuClient {
-            backend: Arc::new(backend),
-            dummy,
+            backend: Arc::clone(&first.backend),
+            dummy: first.dummy.clone(),
+            lanes: Arc::new(lanes),
         })
+    }
+
+    /// How many independent queue lanes the device was opened with.
+    pub fn queue_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    /// A client for worker `worker`, bound to queue lane `worker % queue_count()`.
+    ///
+    /// It costs a few reference counts. Each lane has its own queue, command recorder, timeline
+    /// and staging rings, so clients of different lanes never wait on each other. Buffers belong
+    /// to the lane that made them and cannot be used on another, so workers must not share them.
+    pub fn for_worker(&self, worker: usize) -> GpuClient {
+        let lane = &self.lanes[worker % self.lanes.len()];
+
+        GpuClient {
+            backend: Arc::clone(&lane.backend),
+            dummy: lane.dummy.clone(),
+            lanes: Arc::clone(&self.lanes),
+        }
     }
 
     /// The client's shared 4-byte buffer, bound in place of a buffer a launch never touches.

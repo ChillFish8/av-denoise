@@ -39,6 +39,7 @@ fn summary(luma_busy: Option<u64>) -> RunSummary {
         wall: Duration::from_secs(2),
         frames: 50,
         workers: vec![worker],
+        per_worker_queues: false,
     }
 }
 

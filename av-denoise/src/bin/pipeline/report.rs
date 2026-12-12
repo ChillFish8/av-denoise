@@ -42,6 +42,8 @@ pub struct RunSummary {
     /// Frames written.
     pub frames: u64,
     pub workers: Vec<WorkerTiming>,
+    /// Whether workers sharing one device each asked for a queue of their own.
+    pub per_worker_queues: bool,
 }
 
 /// The shared host time summed over every worker.
@@ -130,7 +132,8 @@ pub fn format_report(summary: &RunSummary) -> String {
     let worker_count = summary.workers.len();
     let worker_noun = if worker_count == 1 { "worker" } else { "workers" };
     let accelerator = summary.workers.iter().find_map(|worker| worker.accelerator);
-    let shares_queue = accelerator.is_none_or(|accelerator| accelerator.shares_device_queue());
+    let shares_queue =
+        !summary.per_worker_queues && accelerator.is_none_or(|accelerator| accelerator.shares_device_queue());
     let streams = busy_streams(shares_queue, worker_count);
 
     let heading = format!(
@@ -175,7 +178,12 @@ pub fn format_report(summary: &RunSummary) -> String {
     push_line(&mut report, &legend);
 
     if let Some(accelerator) = accelerator {
-        let queue = if accelerator.shares_device_queue() {
+        let queue = if summary.per_worker_queues {
+            format!(
+                "On {accelerator} each worker submits to its own queue on the shared device (one queue \
+                 when the GPU has no more), so GPU busy is the mean over the workers' queues."
+            )
+        } else if accelerator.shares_device_queue() {
             format!("On {accelerator} every worker submits to the device's one queue.")
         } else {
             format!(

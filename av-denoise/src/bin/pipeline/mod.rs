@@ -236,6 +236,7 @@ where
         wall: started.elapsed(),
         frames: staged.unwrap_or_default(),
         workers: worker_timings,
+        per_worker_queues: workers > 1 && shared_device && !worker_planes.deterministic,
     };
 
     Ok(summary)

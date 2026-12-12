@@ -17,7 +17,7 @@ pub(super) enum QueueRole {
 
 /// The device's queues, the role each serves, and the timeline semaphore every submission signals.
 ///
-/// Every role maps to the one compute queue.
+/// Every role maps to the lane's one queue, and each lane has its own timeline.
 pub(super) struct QueueSet {
     family: u32,
     queues: Vec<vk::Queue>,
@@ -25,9 +25,10 @@ pub(super) struct QueueSet {
 }
 
 impl QueueSet {
-    pub fn new(device: &ash::Device, family: u32) -> Result<QueueSet, GpuError> {
-        // SAFETY: the device was created with one queue in `family`.
-        let compute = unsafe { device.get_device_queue(family, 0) };
+    /// Takes queue `index` of `family` for one lane.
+    pub fn new(device: &ash::Device, family: u32, index: u32) -> Result<QueueSet, GpuError> {
+        // SAFETY: the device was created with more than `index` queues in `family`.
+        let compute = unsafe { device.get_device_queue(family, index) };
 
         let mut timeline_info = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)

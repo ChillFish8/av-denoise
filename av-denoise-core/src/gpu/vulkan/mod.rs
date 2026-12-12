@@ -7,6 +7,7 @@ mod timestamps;
 mod transfer;
 
 use std::mem::ManuallyDrop;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
@@ -51,7 +52,7 @@ use crate::gpu::{
     Placement,
 };
 
-/// The Vulkan side of a [GpuClient](crate::gpu::GpuClient).
+/// The Vulkan side of a [GpuClient](crate::gpu::GpuClient), bound to one queue lane.
 pub(crate) struct VulkanBackend {
     core: Arc<Core>,
 }
@@ -156,22 +157,42 @@ impl Drop for VulkanPendingBatch {
     }
 }
 
-/// The device and everything made on it, shared by a client and its buffers.
-struct Core {
+/// What every queue lane of a device shares.
+struct Shared {
+    memory: Mutex<Memory>,
+    pipelines: Pipelines,
     device: VulkanDevice,
+}
+
+/// What allocating changes, guarded by one lock. Taken after a lane's own lock, never before.
+struct Memory {
+    allocator: ManuallyDrop<Allocator>,
+    fit: FitCheck,
+}
+
+/// One queue lane: its queue, timeline, staging rings and recorder, plus the shared device.
+///
+/// Each worker's client submits to its own lane, so lanes never contend with each other.
+struct Core {
     queues: QueueSet,
     staging: Ring,
     readback: ReadbackPool,
-    pipelines: Pipelines,
     timestamps: Timestamps,
     async_timestamps: AsyncTimestamps,
     state: Mutex<State>,
+    shared: Arc<Shared>,
 }
 
-/// What recording and allocating change, guarded by one lock.
+impl Deref for Core {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+
+/// What recording changes on one lane, guarded by one lock.
 struct State {
-    allocator: ManuallyDrop<Allocator>,
-    fit: FitCheck,
     /// One recorder per queue, in [QueueSet::queues] order.
     recorders: Vec<Recorder>,
     /// The timeline value of the latest submission.
@@ -205,9 +226,11 @@ impl VulkanBackend {
         VulkanDevice::enumerate()
     }
 
-    pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<VulkanBackend, GpuError> {
-        let device = VulkanDevice::open(selector, options.disable_f16)?;
-        let queues = QueueSet::new(&device.device, device.family)?;
+    /// Opens the device and returns one backend per queue lane.
+    pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<Vec<VulkanBackend>, GpuError> {
+        let requested = requested_queues(options);
+        let device = VulkanDevice::open(selector, options.disable_f16, requested)?;
+        let lanes = device.queue_count;
 
         let resolved_cache_dir = if options.disable_pipeline_cache {
             None
@@ -218,14 +241,7 @@ impl VulkanBackend {
                 .or_else(pipeline_cache::default_dir)
         };
         let cache_dir = resolved_cache_dir.as_deref();
-        let created = Pipelines::new(&device, cache_dir);
-        let mut pipelines = match created {
-            Ok(pipelines) => pipelines,
-            Err(error) => {
-                queues.destroy(&device.device);
-                return Err(error);
-            },
-        };
+        let mut pipelines = Pipelines::new(&device, cache_dir)?;
 
         let allocator_info = AllocatorCreateDesc {
             instance: device.instance.clone(),
@@ -240,41 +256,29 @@ impl VulkanBackend {
             Ok(allocator) => allocator,
             Err(error) => {
                 pipelines.destroy(&device.device);
-                queues.destroy(&device.device);
                 let message = format!("cannot create the allocator, {error}");
                 return Err(GpuError::Device(message));
             },
         };
 
         let fit = FitCheck::new(&device.memory, options.heap_budget_override);
-        let state = State {
+        let memory = Memory {
             allocator: ManuallyDrop::new(allocator),
             fit,
-            recorders: Vec::new(),
-            submitted: 0,
-            retired: Vec::new(),
         };
-        let core = Core {
-            device,
-            queues,
-            staging: Ring::new(),
-            readback: ReadbackPool::new(),
+        let shared = Arc::new(Shared {
+            memory: Mutex::new(memory),
             pipelines,
-            timestamps: Timestamps::new(),
-            async_timestamps: AsyncTimestamps::new(),
-            state: Mutex::new(state),
-        };
+            device,
+        });
 
-        {
-            let mut state = lock(&core.state);
-            for queue in core.queues.queues() {
-                let recorder = Recorder::new(&core.device.device, &core.queues, *queue)?;
-                state.recorders.push(recorder);
-            }
+        let mut backends = Vec::with_capacity(lanes as usize);
+        for index in 0..lanes {
+            let core = Core::new(&shared, index)?;
+            backends.push(VulkanBackend { core: Arc::new(core) });
         }
 
-        let core = Arc::new(core);
-        Ok(VulkanBackend { core })
+        Ok(backends)
     }
 
     pub(crate) fn properties(&self) -> &DeviceProperties {
@@ -295,9 +299,9 @@ impl VulkanBackend {
         let bytes = data.len() as u64;
 
         let placement = {
-            let mut state = lock(&self.core.state);
-            self.core.refresh_budgets(&mut state);
-            state.fit.choose(bytes, Intent::HostWrite)
+            let mut memory = lock(&self.core.memory);
+            self.core.refresh_budgets(&mut memory);
+            memory.fit.choose(bytes, Intent::HostWrite)
         };
 
         if placement == Placement::HostMappedDevice {
@@ -693,9 +697,9 @@ impl VulkanBackend {
     /// Bytes the transfer rings and one-off read slots hold.
     #[cfg(test)]
     pub(crate) fn transfer_bytes(&self) -> u64 {
-        let state = lock(&self.core.state);
-        let heap = state.fit.transfer_heap();
-        state.fit.tracked_in(heap)
+        let memory = lock(&self.core.memory);
+        let heap = memory.fit.transfer_heap();
+        memory.fit.tracked_in(heap)
     }
 
     /// Pipeline barriers emitted across all recorders so far.
@@ -728,27 +732,29 @@ impl VulkanBackend {
         let device = &self.core.device.device;
 
         let memory = {
-            let mut state = lock(&self.core.state);
+            let mut memory = lock(&self.core.memory);
             let created = BufferMemory::new(
                 device,
-                &mut state.allocator,
+                &mut memory.allocator,
                 bytes,
                 MemoryLocation::CpuToGpu,
                 true,
             );
-            let memory = match created {
-                Ok(memory) => memory,
+            let buffer_memory = match created {
+                Ok(buffer_memory) => buffer_memory,
                 Err(GpuError::OutOfMemory { .. }) => return Ok(None),
                 Err(other) => return Err(other),
             };
 
-            if !memory.is_device_local() {
-                memory.destroy(device, &mut state.allocator);
+            if !buffer_memory.is_device_local() {
+                buffer_memory.destroy(device, &mut memory.allocator);
                 return Ok(None);
             }
 
-            state.fit.track(Placement::HostMappedDevice, memory.size());
             memory
+                .fit
+                .track(Placement::HostMappedDevice, buffer_memory.size());
+            buffer_memory
         };
 
         let mut buffer = self.wrap(memory, bytes, Placement::HostMappedDevice);
@@ -773,16 +779,16 @@ impl VulkanBackend {
         let device = &self.core.device.device;
 
         let memory = {
-            let mut state = lock(&self.core.state);
-            let memory = BufferMemory::new(
+            let mut memory = lock(&self.core.memory);
+            let buffer_memory = BufferMemory::new(
                 device,
-                &mut state.allocator,
+                &mut memory.allocator,
                 bytes,
                 MemoryLocation::GpuOnly,
                 false,
             )?;
-            state.fit.track(placement, memory.size());
-            memory
+            memory.fit.track(placement, buffer_memory.size());
+            buffer_memory
         };
 
         Ok(self.wrap(memory, bytes, placement))
@@ -905,23 +911,23 @@ impl Core {
         }
 
         let device = &self.device.device;
-        let mut state = lock(&self.state);
-        let heap = state.fit.transfer_heap();
+        let mut memory = lock(&self.memory);
+        let heap = memory.fit.transfer_heap();
         if let Some(previous) = slot.memory.take() {
             let previous_bytes = previous.size();
-            previous.destroy(device, &mut state.allocator);
-            state.fit.untrack_heap(heap, previous_bytes);
+            previous.destroy(device, &mut memory.allocator);
+            memory.fit.untrack_heap(heap, previous_bytes);
         }
 
-        let memory = BufferMemory::new(
+        let created = BufferMemory::new(
             device,
-            &mut state.allocator,
+            &mut memory.allocator,
             grown,
             MemoryLocation::GpuToCpu,
             false,
         )?;
-        state.fit.track_heap(heap, memory.size());
-        slot.memory = Some(memory);
+        memory.fit.track_heap(heap, created.size());
+        slot.memory = Some(created);
 
         Ok(())
     }
@@ -933,25 +939,25 @@ impl Core {
         };
 
         let mut state = lock(&self.state);
-        let heap = state.fit.transfer_heap();
+        let heap = lock(&self.memory).fit.transfer_heap();
         self.retire(&mut state, memory, heap, slot.last_use);
     }
 
     /// Updates the fit check with the heap budgets the driver reports, when it reports them.
-    fn refresh_budgets(&self, state: &mut State) {
+    fn refresh_budgets(&self, memory: &mut Memory) {
         if !self.device.memory_budget {
             return;
         }
 
         let budgets = query_budgets(&self.device.instance, self.device.physical);
-        state.fit.set_budgets(budgets);
+        memory.fit.set_budgets(budgets);
     }
 
     /// Frees a dropped buffer now, or once the GPU finishes the work that may use it.
     fn release(&self, memory: BufferMemory, placement: Placement) {
         let mut state = lock(&self.state);
         let last_use = state.pending_value();
-        let heap = state.fit.heap_of(placement);
+        let heap = lock(&self.memory).fit.heap_of(placement);
         self.retire(&mut state, memory, heap, last_use);
     }
 
@@ -992,17 +998,45 @@ impl Core {
 
             let retired = state.retired.swap_remove(index);
             let bytes = retired.memory.size();
-            retired.memory.destroy(device, &mut state.allocator);
-            state.fit.untrack_heap(retired.heap, bytes);
+            let mut memory = lock(&self.memory);
+            retired.memory.destroy(device, &mut memory.allocator);
+            memory.fit.untrack_heap(retired.heap, bytes);
         }
 
         Ok(())
     }
 }
 
+impl Core {
+    fn new(shared: &Arc<Shared>, index: u32) -> Result<Core, GpuError> {
+        let queues = QueueSet::new(&shared.device.device, shared.device.family, index)?;
+        let state = State {
+            recorders: Vec::new(),
+            submitted: 0,
+            retired: Vec::new(),
+        };
+        let core = Core {
+            queues,
+            staging: Ring::new(),
+            readback: ReadbackPool::new(),
+            timestamps: Timestamps::new(),
+            async_timestamps: AsyncTimestamps::new(),
+            state: Mutex::new(state),
+            shared: Arc::clone(shared),
+        };
+
+        for queue in core.queues.queues() {
+            let recorder = Recorder::new(&core.device.device, &core.queues, *queue)?;
+            lock(&core.state).recorders.push(recorder);
+        }
+
+        Ok(core)
+    }
+}
+
 impl Drop for Core {
     fn drop(&mut self) {
-        let device = &self.device.device;
+        let device = &self.shared.device.device;
 
         // SAFETY: waiting for idle has no preconditions beyond a live device.
         let idle = unsafe { device.device_wait_idle() };
@@ -1010,22 +1044,21 @@ impl Drop for Core {
             tracing::warn!("cannot wait for the GPU to finish, {error}");
         }
 
-        self.pipelines.save_if_changed(device);
-        self.pipelines.destroy(device);
         self.timestamps.destroy(device);
         self.async_timestamps.destroy(device);
 
         let state = self.state.get_mut();
         let state = state.unwrap_or_else(PoisonError::into_inner);
+        let mut memory = lock(&self.shared.memory);
 
         for retired in state.retired.drain(..) {
-            retired.memory.destroy(device, &mut state.allocator);
+            retired.memory.destroy(device, &mut memory.allocator);
         }
 
         let slots = self.staging.slots_mut().chain(self.readback.slots_mut());
         for slot in slots {
-            if let Some(memory) = slot.memory.take() {
-                memory.destroy(device, &mut state.allocator);
+            if let Some(buffer_memory) = slot.memory.take() {
+                buffer_memory.destroy(device, &mut memory.allocator);
             }
         }
 
@@ -1034,11 +1067,32 @@ impl Drop for Core {
         }
 
         self.queues.destroy(device);
-
-        // SAFETY: every allocation is freed above and the allocator is never used again. It is
-        // dropped before the device it was made on.
-        unsafe { ManuallyDrop::drop(&mut state.allocator) };
     }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let device = &self.device.device;
+
+        self.pipelines.save_if_changed(device);
+        self.pipelines.destroy(device);
+
+        let memory = self.memory.get_mut();
+        let memory = memory.unwrap_or_else(PoisonError::into_inner);
+
+        // SAFETY: every lane freed its allocations before this drop, and the allocator is never
+        // used again. It is dropped before the device it was made on.
+        unsafe { ManuallyDrop::drop(&mut memory.allocator) };
+    }
+}
+
+/// The queue count a client asks for: its request, capped by `AVD_VULKAN_QUEUES` when set.
+fn requested_queues(options: &OpenOptions) -> u32 {
+    let requested = options.requested_queues.max(1);
+    let forced = std::env::var("AVD_VULKAN_QUEUES").ok();
+    let cap = forced.and_then(|value| value.trim().parse::<u32>().ok());
+
+    cap.map_or(requested, |cap| requested.min(cap.max(1)))
 }
 
 /// Locks `mutex`, carrying on past a panic on another thread.

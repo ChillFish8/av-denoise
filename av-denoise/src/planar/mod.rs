@@ -309,6 +309,23 @@ impl PlanarDenoiser {
         Self::create_placed(options, layout, &placement)
     }
 
+    /// [Self::create] for worker `worker` of `workers` sharing one device, on a queue lane of its own.
+    ///
+    /// The shared device opens one hardware queue per worker when the GPU has them, so workers
+    /// never wait on each other's submissions. With `deterministic` set, or on a GPU with one
+    /// queue, every worker shares the one queue and the output is bit identical.
+    pub fn create_on_lane(
+        options: &PlaneOptions,
+        layout: FrameLayout,
+        worker: usize,
+        workers: usize,
+    ) -> Result<Self, anyhow::Error> {
+        let lanes = if options.deterministic { 1 } else { workers };
+        let placement = DevicePlacement::shared_lane(worker, lanes);
+        let placement = Arc::new(placement);
+        Self::create_placed(options, layout, &placement)
+    }
+
     /// [Self::create] on the client `placement` gives.
     fn create_placed(
         options: &PlaneOptions,

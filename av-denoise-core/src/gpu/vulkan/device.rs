@@ -25,6 +25,8 @@ pub(super) struct VulkanDevice {
     pub device: ash::Device,
     /// The queue family every queue comes from.
     pub family: u32,
+    /// How many queues of `family` the device was created with.
+    pub queue_count: u32,
     /// Whether `VK_EXT_memory_budget` is enabled.
     pub memory_budget: bool,
     pub memory: vk::PhysicalDeviceMemoryProperties,
@@ -61,20 +63,25 @@ impl VulkanDevice {
     /// Opens the device `selector` names, with every feature the shader modules need.
     ///
     /// f16 is turned on when the device has it, unless `disable_f16` is set.
-    pub fn open(selector: Device, disable_f16: bool) -> Result<VulkanDevice, GpuError> {
+    pub fn open(
+        selector: Device,
+        disable_f16: bool,
+        requested_queues: u32,
+    ) -> Result<VulkanDevice, GpuError> {
         // SAFETY: loading the Vulkan loader runs its initialisation code, which is sound for any
         // conforming loader. The entry is kept alive for as long as the instance.
         let loaded = unsafe { ash::Entry::load() };
         let entry = loaded.map_err(|error| device_error("load Vulkan", error))?;
         let instance = create_instance(&entry)?;
 
-        let opened = open_on(&instance, selector, disable_f16);
+        let opened = open_on(&instance, selector, disable_f16, requested_queues);
         match opened {
             Ok(parts) => Ok(VulkanDevice {
                 instance,
                 physical: parts.physical,
                 device: parts.device,
                 family: parts.family,
+                queue_count: parts.queue_count,
                 memory_budget: parts.memory_budget,
                 memory: parts.memory,
                 properties: parts.properties,
@@ -110,6 +117,7 @@ struct DeviceParts {
     physical: vk::PhysicalDevice,
     device: ash::Device,
     family: u32,
+    queue_count: u32,
     memory_budget: bool,
     memory: vk::PhysicalDeviceMemoryProperties,
     properties: DeviceProperties,
@@ -132,19 +140,24 @@ fn create_instance(entry: &ash::Entry) -> Result<ash::Instance, GpuError> {
     created.map_err(|error| device_error("create a Vulkan instance", error))
 }
 
-fn open_on(instance: &ash::Instance, selector: Device, disable_f16: bool) -> Result<DeviceParts, GpuError> {
+fn open_on(
+    instance: &ash::Instance,
+    selector: Device,
+    disable_f16: bool,
+    requested_queues: u32,
+) -> Result<DeviceParts, GpuError> {
     let physical = select_physical(instance, selector)?;
     let support = Support::query(instance, physical)?;
     support.check()?;
 
-    let family = compute_family(instance, physical)?;
+    let (family, queue_count) = compute_family(instance, physical, requested_queues)?;
     let timestamp_valid_bits = timestamp_valid_bits(instance, physical, family);
     let features = EnabledFeatures {
         memory_budget: support.memory_budget,
         subgroup_sizes: support.subgroup_control.pinnable_sizes(),
         f16: support.has_f16() && !disable_f16,
     };
-    let device = create_device(instance, physical, family, features)?;
+    let device = create_device(instance, physical, family, queue_count, features)?;
 
     // SAFETY: `physical` came from this instance.
     let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
@@ -155,6 +168,7 @@ fn open_on(instance: &ash::Instance, selector: Device, disable_f16: bool) -> Res
         physical,
         device,
         family,
+        queue_count,
         memory_budget: support.memory_budget,
         memory,
         properties,
@@ -467,20 +481,44 @@ impl SubgroupControl {
     }
 }
 
-/// The first queue family with compute support.
-fn compute_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<u32, GpuError> {
+/// The queue family to open and how many of its queues to create.
+///
+/// One queue (or none asked for) takes the first compute family, as a single-queue client always
+/// did. More take the compute family with the most queues up to `requested`, when it has at
+/// least two, and fall back to one queue of the first compute family otherwise.
+fn compute_family(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    requested: u32,
+) -> Result<(u32, u32), GpuError> {
     // SAFETY: `physical` came from this instance.
     let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
     let position = families
         .iter()
         .position(|family| family.queue_flags.contains(vk::QueueFlags::COMPUTE));
 
-    let Some(index) = position else {
+    let Some(first) = position else {
         let message = "the device has no compute queue".to_string();
         return Err(GpuError::Device(message));
     };
 
-    Ok(index as u32)
+    if requested <= 1 {
+        return Ok((first as u32, 1));
+    }
+
+    let mut best = (first as u32, 1);
+    for (index, family) in families.iter().enumerate() {
+        if !family.queue_flags.contains(vk::QueueFlags::COMPUTE) {
+            continue;
+        }
+
+        let count = family.queue_count.min(requested);
+        if count >= 2 && count > best.1 {
+            best = (index as u32, count);
+        }
+    }
+
+    Ok(best)
 }
 
 /// The bits a timestamp written on a queue of `family` carries.
@@ -508,9 +546,10 @@ fn create_device(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     family: u32,
+    queue_count: u32,
     features: EnabledFeatures,
 ) -> Result<ash::Device, GpuError> {
-    let priorities = [1.0];
+    let priorities = vec![1.0; queue_count as usize];
     let queue_info = vk::DeviceQueueCreateInfo::default()
         .queue_family_index(family)
         .queue_priorities(&priorities);

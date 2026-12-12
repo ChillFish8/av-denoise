@@ -9,7 +9,8 @@ use super::accelerate::Accelerator;
 use super::device::Device;
 use crate::cache::open_options;
 
-type SharedKey = (GpuApi, Device);
+/// The API, the device, and how many queue lanes the shared client opened.
+type SharedKey = (GpuApi, Device, u32);
 
 static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, GpuClient>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -17,6 +18,8 @@ static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, GpuClient>>> =
 /// Whether a denoiser's engines share the process's client or open a device of their own.
 pub(crate) struct DevicePlacement {
     own: bool,
+    /// The worker whose queue lane a shared client binds, and how many lanes the run opens.
+    lane: (usize, u32),
     opened: OnceLock<GpuClient>,
     #[cfg(test)]
     handed_out: AtomicUsize,
@@ -35,17 +38,25 @@ impl std::fmt::Debug for DevicePlacement {
 impl DevicePlacement {
     /// Every engine shares the process-wide client for the selected `(accelerator, device)`.
     pub(crate) fn shared() -> Self {
-        Self::new(false)
+        Self::new(false, (0, 1))
+    }
+
+    /// Like [Self::shared], but worker `worker` of `workers` gets its own queue lane on the
+    /// shared device. One worker, or a device with one queue, is the same as [Self::shared].
+    pub(crate) fn shared_lane(worker: usize, workers: usize) -> Self {
+        let queues = workers.clamp(1, u32::MAX as usize) as u32;
+        Self::new(false, (worker, queues))
     }
 
     /// Opens one dedicated GPU client for this placement and reuses it across its engines.
     pub(crate) fn own() -> Self {
-        Self::new(true)
+        Self::new(true, (0, 1))
     }
 
-    fn new(own: bool) -> Self {
+    fn new(own: bool, lane: (usize, u32)) -> Self {
         Self {
             own,
+            lane,
             opened: OnceLock::new(),
             #[cfg(test)]
             handed_out: AtomicUsize::new(0),
@@ -57,7 +68,9 @@ impl DevicePlacement {
         let api = accelerator.gpu_api();
 
         if !self.own {
-            return open_shared(api, device);
+            let (worker, queues) = self.lane;
+            let client = open_shared(api, device, queues)?;
+            return Ok(client.for_worker(worker));
         }
 
         if let Some(existing) = self.opened.get() {
@@ -85,8 +98,8 @@ impl DevicePlacement {
     }
 }
 
-fn open_shared(api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
-    let key = (api, device);
+fn open_shared(api: GpuApi, device: Device, queues: u32) -> Result<GpuClient, GpuError> {
+    let key = (api, device, queues);
 
     {
         let clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
@@ -95,7 +108,8 @@ fn open_shared(api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
         }
     }
 
-    let options = open_options(api);
+    let mut options = open_options(api);
+    options.requested_queues = queues;
     let client = GpuClient::open_with(device, options)?;
 
     let mut clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
