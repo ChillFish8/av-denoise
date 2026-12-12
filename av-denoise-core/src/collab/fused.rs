@@ -131,6 +131,13 @@ pub(crate) fn fused_kernel(
     search: SearchType,
     variant: CollabVariant,
 ) -> Result<&'static KernelEntry, GpuError> {
+    if variant.centre == Centre::StripShared {
+        return Err(GpuError::MissingVariant {
+            name: "collab_fused",
+            variant: "strip_shared".to_string(),
+        });
+    }
+
     let bucket = RadiusBucket::for_radius(spatial_radius)?;
     let tiled = variant.centre == Centre::Tiled;
     let entry_bucket = if tiled | (channels == 1) {
@@ -166,6 +173,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Global => 0,
         Centre::Tiled => 1,
         Centre::Sliding => 2,
+        Centre::StripShared => unreachable!("strip_shared is search-only"),
     }
 }
 

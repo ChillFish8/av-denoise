@@ -183,6 +183,49 @@ pub fn search_group<
         shape,
     );
 
+    finish_search_group::<S, C>(
+        ring,
+        search_ring,
+        mv_field,
+        confidence,
+        neighbour_slots,
+        current,
+        cursor,
+        c_min,
+        grid_frames,
+        shape.width,
+        shape.height,
+        motion,
+        n_live,
+        best_pos,
+        member_pos,
+    )
+}
+
+/// Converts a group's centre-search winner lanes into `member_pos` and optional temporal volume
+/// grid, returning the encoded group word.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, search cursor or motion grid parameter"
+)]
+pub fn finish_search_group<S: Search, const C: u32>(
+    ring: &[f32],
+    search_ring: &[S::Elem],
+    mv_field: &[i32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    current: &[f32; 16],
+    cursor: &SearchCursor,
+    c_min: f32,
+    grid_frames: u32,
+    width: u32,
+    height: u32,
+    motion: MotionGrid,
+    n_live: u32,
+    best_pos: u32,
+    member_pos: &mut [u32; 8],
+) -> u32 {
     let mut k_use = 1_u32;
     let mut next_k = 2_u32;
 
@@ -210,8 +253,8 @@ pub fn search_group<
             current,
             cursor,
             c_min,
-            shape.width,
-            shape.height,
+            width,
+            height,
             motion,
             member_pos,
             &mut k_use,
@@ -226,8 +269,8 @@ pub fn search_group<
             current,
             cursor,
             c_min,
-            shape.width,
-            shape.height,
+            width,
+            height,
             motion,
             member_pos,
             &mut k_use,

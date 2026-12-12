@@ -31,13 +31,13 @@ use crate::tune::{DeviceLimits, Legality};
 const GROUP_OPTIONS: [u32; 3] = [BASELINE_GROUPS, 4, 16];
 
 /// Walks, the clipped baseline first.
-const WALK_OPTIONS: [Walk; 2] = [Walk::Clipped, Walk::Uniform];
+pub(super) const WALK_OPTIONS: [Walk; 2] = [Walk::Clipped, Walk::Uniform];
 
 /// Centre sources, the global baseline first.
 const CENTRE_OPTIONS: [Centre; 3] = [Centre::Global, Centre::Tiled, Centre::Sliding];
 
 /// Batched centre sums off, the baseline, then on.
-const BATCHED_OPTIONS: [bool; 2] = [false, true];
+pub(super) const BATCHED_OPTIONS: [bool; 2] = [false, true];
 
 /// Whether a combination of dimensions is a variant the kernel builds.
 ///
@@ -254,7 +254,7 @@ const fn listed_variants() -> [CollabVariant; VARIANT_COUNT] {
 
 /// `groups<g>_<walk>` with the centre's suffix and `_batched` where they apply, for example
 /// `groups8_uniform_tiled_batched`.
-fn variant_name(variant: CollabVariant) -> String {
+pub(super) fn variant_name(variant: CollabVariant) -> String {
     let walk = variant.walk.name();
     let centre = variant.centre.name_suffix();
     let batched = if variant.batched { "_batched" } else { "" };

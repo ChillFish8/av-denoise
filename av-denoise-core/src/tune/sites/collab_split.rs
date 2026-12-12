@@ -1,14 +1,14 @@
+use std::sync::LazyLock;
+
 use super::collab::{
     BATCHED_DIMENSION,
-    CENTRE_DIMENSION,
+    BATCHED_OPTIONS,
     CollabShape,
     CollabValues,
-    VARIANT_COUNT,
-    VARIANTS,
     WALK_DIMENSION,
-    collab_compose,
+    WALK_OPTIONS,
     collab_key_builder,
-    collab_value_of,
+    variant_name,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::collab::{
@@ -37,7 +37,7 @@ use crate::collab::search::{CollabSearchLaunch, search_kernel, search_spec};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::zero::zero_words;
-use crate::tune::family::{Dimension, DimensionFamilies, Families, FamilyId, FlatFamily};
+use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId, FlatFamily};
 use crate::tune::fidelity::Fidelity;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::key::SiteKey;
@@ -52,56 +52,146 @@ pub const COLLAB_SEARCH: &str = "collab_search";
 /// The collab filter kernel.
 pub const COLLAB_FILTER: &str = "collab_filter";
 
-/// How many search variants exist, the collab variants with 8 groups per cube.
-pub const SEARCH_VARIANT_COUNT: usize = VARIANT_COUNT / 3;
+/// Centre sources the split search kernel builds, the global baseline first.
+const SEARCH_CENTRE_OPTIONS: [Centre; 4] = [
+    Centre::Global,
+    Centre::Tiled,
+    Centre::Sliding,
+    Centre::StripShared,
+];
+
+/// Whether a centre and batched combination is built by the split search kernel.
+const fn builds_search(centre: Centre, batched: bool) -> bool {
+    let unbatched_only = matches!(centre, Centre::Sliding | Centre::StripShared);
+    !(unbatched_only && batched)
+}
+
+const fn count_search_variants() -> usize {
+    let mut count = 0;
+    let mut centre_index = 0;
+
+    while centre_index < SEARCH_CENTRE_OPTIONS.as_slice().len() {
+        let mut batched_index = 0;
+
+        while batched_index < BATCHED_OPTIONS.as_slice().len() {
+            let centre = SEARCH_CENTRE_OPTIONS[centre_index];
+            let batched = BATCHED_OPTIONS[batched_index];
+            if builds_search(centre, batched) {
+                count += 1;
+            }
+
+            batched_index += 1;
+        }
+
+        centre_index += 1;
+    }
+
+    count * WALK_OPTIONS.as_slice().len()
+}
+
+/// How many search variants exist at 8 groups per cube.
+pub const SEARCH_VARIANT_COUNT: usize = count_search_variants();
 
 const fn search_variants() -> [SearchVariant; SEARCH_VARIANT_COUNT] {
-    let mut variants = [SearchVariant(VARIANTS[0]); SEARCH_VARIANT_COUNT];
-    let mut index = 0;
+    let mut variants = [SearchVariant(CollabVariant::BASELINE); SEARCH_VARIANT_COUNT];
+    let mut next = 0;
+    let mut walk_index = 0;
 
-    while index < SEARCH_VARIANT_COUNT {
-        variants[index] = SearchVariant(VARIANTS[index]);
-        index += 1;
+    while walk_index < WALK_OPTIONS.as_slice().len() {
+        let mut centre_index = 0;
+
+        while centre_index < SEARCH_CENTRE_OPTIONS.as_slice().len() {
+            let mut batched_index = 0;
+
+            while batched_index < BATCHED_OPTIONS.as_slice().len() {
+                let centre = SEARCH_CENTRE_OPTIONS[centre_index];
+                let batched = BATCHED_OPTIONS[batched_index];
+
+                if builds_search(centre, batched) {
+                    variants[next] = SearchVariant(CollabVariant {
+                        groups: SEARCH_GROUPS,
+                        walk: WALK_OPTIONS[walk_index],
+                        centre,
+                        batched,
+                    });
+                    next += 1;
+                }
+
+                batched_index += 1;
+            }
+
+            centre_index += 1;
+        }
+
+        walk_index += 1;
     }
 
     variants
 }
 
-const fn leading_variants_have_search_groups() -> bool {
-    let mut index = 0;
-
-    while index < SEARCH_VARIANT_COUNT {
-        if VARIANTS[index].groups != SEARCH_GROUPS {
-            return false;
-        }
-
-        index += 1;
-    }
-
-    true
-}
-
-// The collab listing varies the group count outermost, so its first third is every 8-group variant.
+// Keeps the default baseline first.
 const _: () = assert!(
-    leading_variants_have_search_groups(),
-    "the first SEARCH_VARIANT_COUNT collab variants must all run 8 groups per cube"
+    SEARCH_VARIANTS[0].0.groups == CollabVariant::BASELINE.groups
+        && SEARCH_VARIANTS[0].0.walk as u8 == CollabVariant::BASELINE.walk as u8
+        && SEARCH_VARIANTS[0].0.centre as u8 == CollabVariant::BASELINE.centre as u8
+        && SEARCH_VARIANTS[0].0.batched == CollabVariant::BASELINE.batched,
+    "the first listed search variant must be CollabVariant::BASELINE"
 );
 
 /// Every search variant, baseline first.
 pub const SEARCH_VARIANTS: [SearchVariant; SEARCH_VARIANT_COUNT] = search_variants();
 
+/// Every search variant's stored name, in [SEARCH_VARIANTS] order.
+static SEARCH_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    SEARCH_VARIANTS
+        .iter()
+        .map(|&variant| {
+            let name = variant_name(variant.0);
+            let leaked: &'static str = name.leak();
+            leaked
+        })
+        .collect()
+});
+
+/// One centre source family per entry of [SEARCH_CENTRE_OPTIONS].
+const SEARCH_CENTRE_DIMENSION: Dimension = Dimension {
+    name: "centre",
+    values: &[
+        DimensionValue {
+            id: FamilyId("centre_global"),
+        },
+        DimensionValue {
+            id: FamilyId("centre_tiled"),
+        },
+        DimensionValue {
+            id: FamilyId("centre_sliding"),
+        },
+        DimensionValue {
+            id: FamilyId("centre_stripshared"),
+        },
+    ],
+};
+
 /// The collab dimensions the search varies, which leave out the group count.
-const SEARCH_DIMENSIONS: &[Dimension] = &[CENTRE_DIMENSION, BATCHED_DIMENSION, WALK_DIMENSION];
+const SEARCH_DIMENSIONS: &[Dimension] = &[SEARCH_CENTRE_DIMENSION, BATCHED_DIMENSION, WALK_DIMENSION];
 
-/// The collab dimension index of each search dimension.
-const COLLAB_DIMENSION_OF: [usize; 3] = [0, 1, 3];
+const _: () = assert!(
+    SEARCH_CENTRE_DIMENSION.values.len() == SEARCH_CENTRE_OPTIONS.as_slice().len(),
+    "search centre dimension must have one family per option"
+);
 
-/// The collab group option index the search runs, its baseline's.
-const SEARCH_GROUP_INDEX: usize = 0;
+fn search_option_index<T: PartialEq>(options: &[T], option: &T) -> usize {
+    let position = options.iter().position(|candidate| candidate == option);
+    position.expect("every search variant takes listed options")
+}
 
 fn search_value_of(variant: SearchVariant, dimension: usize) -> usize {
-    let collab_dimension = COLLAB_DIMENSION_OF[dimension];
-    collab_value_of(variant.0, collab_dimension)
+    match dimension {
+        0 => search_option_index(&SEARCH_CENTRE_OPTIONS, &variant.0.centre),
+        1 => search_option_index(&BATCHED_OPTIONS, &variant.0.batched),
+        2 => search_option_index(&WALK_OPTIONS, &variant.0.walk),
+        _ => panic!("search has three dimensions"),
+    }
 }
 
 /// The search variant with the given centre, batched and walk option indices, or `None` if the kernel
@@ -111,8 +201,18 @@ fn search_compose(values: &[usize]) -> Option<SearchVariant> {
         panic!("a search variant takes three option indices");
     };
 
-    let collab_values = [centre, batched, SEARCH_GROUP_INDEX, walk];
-    let variant = collab_compose(&collab_values)?;
+    let centre = SEARCH_CENTRE_OPTIONS[centre];
+    let batched = BATCHED_OPTIONS[batched];
+    if !builds_search(centre, batched) {
+        return None;
+    }
+
+    let variant = CollabVariant {
+        groups: SEARCH_GROUPS,
+        walk: WALK_OPTIONS[walk],
+        centre,
+        batched,
+    };
 
     Some(SearchVariant(variant))
 }
@@ -126,11 +226,13 @@ impl SiteCandidate for SearchVariant {
     const ALL: &'static [Self] = &SEARCH_VARIANTS;
 
     fn name(self) -> &'static str {
-        self.0.name()
+        let position = SEARCH_VARIANTS.iter().position(|&variant| variant == self);
+        let index = position.expect("every search candidate is a listed variant");
+        SEARCH_NAMES[index]
     }
 
     fn fidelity(self) -> Fidelity {
-        self.0.fidelity()
+        Fidelity::Exact
     }
 
     fn families() -> Families<Self> {
@@ -303,6 +405,17 @@ impl CollabSearchSite {
     }
 
     fn entry_key(&self, candidate: SearchVariant) -> CollabEntryKey {
+        if candidate.0.centre == Centre::StripShared {
+            return CollabEntryKey {
+                kind: CollabKind::SearchStrip,
+                groups: SEARCH_GROUPS,
+                channels: self.shape.channels,
+                search: self.search_type(),
+                tiled: false,
+                bucket: None,
+            };
+        }
+
         let tiled = candidate.0.centre == Centre::Tiled;
         let bucket = if tiled || self.shape.channels == 1 {
             Some(self.bucket)

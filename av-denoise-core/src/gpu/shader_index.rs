@@ -1512,6 +1512,90 @@ pub(crate) const COLLAB_SEARCH_C2_F32: KernelEntry = KernelEntry {
     source_hash: 0xedce73ac1ec5af4f,
 };
 
+pub(crate) const COLLAB_SEARCH_STRIP_C1_F16: KernelEntry = KernelEntry {
+    name: "collab_search_strip_c1_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::split_search::collab_search_strip_c1_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_strip_c1_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_split_search_collab_search_strip_c1_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_strip_c1_f16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xa256613bf397e5b8,
+};
+
+pub(crate) const COLLAB_SEARCH_STRIP_C1_F32: KernelEntry = KernelEntry {
+    name: "collab_search_strip_c1_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::split_search::collab_search_strip_c1_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_strip_c1_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_split_search_collab_search_strip_c1_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_strip_c1_f32.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x4c1c16811af8d254,
+};
+
+pub(crate) const COLLAB_SEARCH_STRIP_C2_F16: KernelEntry = KernelEntry {
+    name: "collab_search_strip_c2_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::split_search::collab_search_strip_c2_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_strip_c2_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_split_search_collab_search_strip_c2_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_strip_c2_f16.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    bindings: &[0, 1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: true,
+    source_hash: 0xf0d440cd49e9035a,
+};
+
+pub(crate) const COLLAB_SEARCH_STRIP_C2_F32: KernelEntry = KernelEntry {
+    name: "collab_search_strip_c2_f32",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::split_search::collab_search_strip_c2_f32",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_strip_c2_f32.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_split_search_collab_search_strip_c2_f32",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_strip_c2_f32.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    bindings: &[0, 1, 2, 3, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 8,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: Some(64),
+    needs_f16: false,
+    source_hash: 0x55bad617730bf9a0,
+};
+
 pub(crate) const COLLAB_SEARCH_TILED_C1_F16_R16: KernelEntry = KernelEntry {
     name: "collab_search_tiled_c1_f16_r16",
     #[cfg(feature = "vulkan")]
@@ -9458,6 +9542,10 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_SEARCH_C1_F32_R9,
     &COLLAB_SEARCH_C2_F16,
     &COLLAB_SEARCH_C2_F32,
+    &COLLAB_SEARCH_STRIP_C1_F16,
+    &COLLAB_SEARCH_STRIP_C1_F32,
+    &COLLAB_SEARCH_STRIP_C2_F16,
+    &COLLAB_SEARCH_STRIP_C2_F32,
     &COLLAB_SEARCH_TILED_C1_F16_R16,
     &COLLAB_SEARCH_TILED_C1_F16_R9,
     &COLLAB_SEARCH_TILED_C1_F32_R16,

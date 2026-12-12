@@ -1,17 +1,21 @@
 use bytemuck::Pod;
+use half::f16;
 
 use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::constants::{
+    Centre,
     CollabVariant,
     GROUP_SIZE_MASK,
     GROUP_USES_GRID,
     MEMBER_WORDS,
+    Walk,
     unpack_pos_host,
     unpack_t_host,
 };
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
 use crate::collab::search::CollabSearchLaunch;
 use crate::collab::{MAX_K, STEP, grid_frames};
+use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::noise::GRAIN_AUTOCOV_WORDS;
 use crate::testing::test_gpu_client;
@@ -373,5 +377,151 @@ fn temporal_members_follow_mv_prediction_and_confidence_gate_on_rust_gpu() {
             0,
             "fallback members are all in centre frame"
         );
+    }
+}
+
+/// Runs `collab_search` with optional f16 search ring and reads back the member words.
+fn run_search_mode(
+    client: &GpuClient,
+    case: &SearchCase,
+    variant: SearchVariant,
+    f16_search: bool,
+) -> Vec<u32> {
+    let ring = upload_ro(client, &case.ring);
+    let search_ring = if f16_search {
+        let half_ring: Vec<f16> = case.ring.iter().copied().map(f16::from_f32).collect();
+        let buffer = upload_ro(client, &half_ring);
+        Some(buffer)
+    } else {
+        None
+    };
+    let mv_field = upload_ro(client, &case.mv_field);
+    let confidence = upload_ro(client, &case.confidence);
+    let neighbour_slots = upload_ro(client, &case.neighbour_slots);
+    let grain_buf = case.grain_autocov.as_ref().map(|table| upload_ro(client, table));
+
+    let refs = ref_count(case.width, case.height);
+    let words = refs * MEMBER_WORDS as usize;
+    let members_bytes = words as u64 * WORD_BYTES;
+    let members = client.alloc(members_bytes).expect("alloc members");
+
+    let launch = CollabSearchLaunch {
+        ring: &ring,
+        search_ring: search_ring.as_ref(),
+        mv_field: &mv_field,
+        confidence: &confidence,
+        neighbour_slots: &neighbour_slots,
+        grain_autocov: grain_buf.as_ref(),
+        members: &members,
+        centre_slot: case.centre_slot,
+        c_min: case.c_min,
+        radius: case.radius,
+        grid_frames: case.grid_frames,
+        mv_stride: case.mv_stride,
+        conf_stride: case.conf_stride,
+        blk_step: case.blk_step,
+        blksize: case.blksize,
+        blocks_x: case.blocks_x,
+        blocks_y: case.blocks_y,
+        width: case.width,
+        height: case.height,
+        channels: case.channels,
+        spatial_radius: case.spatial_radius,
+    };
+
+    client
+        .run_collab_search(&launch, variant)
+        .expect("run_collab_search failed");
+
+    client.read(&members).expect("read members")
+}
+
+fn assert_strip_shared_matches_baseline(gpu: &GpuClient, label: &str, case: &SearchCase, f16_search: bool) {
+    let baseline = SearchVariant(CollabVariant::BASELINE);
+    let clipped_strip = SearchVariant(CollabVariant {
+        centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
+    let uniform_strip = SearchVariant(CollabVariant {
+        walk: Walk::Uniform,
+        centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
+
+    let expected = run_search_mode(gpu, case, baseline, f16_search);
+    for (walk_label, variant) in [("clipped", clipped_strip), ("uniform", uniform_strip)] {
+        let got = run_search_mode(gpu, case, variant, f16_search);
+        let case_label = format!("{label} strip_shared {walk_label} f16={f16_search}");
+        assert_bits_eq(&case_label, &expected, &got);
+    }
+}
+
+#[test]
+fn strip_shared_matches_baseline_across_channels_radii_and_precision() {
+    let gpu = test_gpu_client();
+    let supports_f16 = gpu.properties().supports_f16;
+    let modes: &[bool] = if supports_f16 { &[false, true] } else { &[false] };
+
+    for &f16_search in modes {
+        for channels in [1_u32, 2] {
+            for spatial_radius in [9_u32, 16] {
+                let case = SearchCase::synthetic(128, 48, channels, 2, spatial_radius, false);
+                let label = format!("c{channels}_r{spatial_radius}");
+                assert_strip_shared_matches_baseline(&gpu, &label, &case, f16_search);
+
+                if channels == 1 {
+                    let grain_case = SearchCase::synthetic(128, 48, 1, 2, spatial_radius, true);
+                    let grain_label = format!("c1_r{spatial_radius}_grain");
+                    assert_strip_shared_matches_baseline(&gpu, &grain_label, &grain_case, f16_search);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn strip_shared_matches_baseline_on_non_multiple_of_four_widths() {
+    let gpu = test_gpu_client();
+    let supports_f16 = gpu.properties().supports_f16;
+
+    for (width, height) in [(37_u32, 25_u32), (65, 33), (101, 41), (1922, 24)] {
+        let case = SearchCase::synthetic(width, height, 1, 1, 9, false);
+        let label = format!("odd_{width}x{height}_c1");
+        assert_strip_shared_matches_baseline(&gpu, &label, &case, false);
+
+        if supports_f16 {
+            assert_strip_shared_matches_baseline(&gpu, &label, &case, true);
+        }
+    }
+}
+
+#[test]
+fn strip_shared_matches_baseline_on_flat_and_letterbox_tie_breakers() {
+    let gpu = test_gpu_client();
+    let (width, height) = (128_u32, 48_u32);
+
+    let mut flat = SearchCase::synthetic(width, height, 1, 1, 9, false);
+    flat.ring.fill(0.5);
+    flat.c_min = 2.0;
+    assert_strip_shared_matches_baseline(&gpu, "flat_c1", &flat, false);
+
+    let mut letterbox = SearchCase::synthetic(width, height, 1, 1, 9, false);
+    let frames = 2 * letterbox.radius + 1;
+    let pixels = (width * height) as usize;
+    for slot in 0..frames as usize {
+        for y in 0..height as usize {
+            if y < 12 || y >= (height as usize - 12) {
+                let row_start = slot * pixels + y * width as usize;
+                let row_end = row_start + width as usize;
+                letterbox.ring[row_start..row_end].fill(0.0);
+            }
+        }
+    }
+    letterbox.c_min = 2.0;
+    assert_strip_shared_matches_baseline(&gpu, "letterbox_c1", &letterbox, false);
+
+    if gpu.properties().supports_f16 {
+        assert_strip_shared_matches_baseline(&gpu, "flat_c1", &flat, true);
+        assert_strip_shared_matches_baseline(&gpu, "letterbox_c1", &letterbox, true);
     }
 }

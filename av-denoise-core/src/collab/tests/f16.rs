@@ -222,8 +222,8 @@ fn f32_search_entries_need_no_f16() {
         }
     }
 
-    assert_eq!(f32_count, 7, "expected 7 f32 collab_search entries");
-    assert_eq!(f16_count, 7, "expected 7 f16 collab_search entries");
+    assert_eq!(f32_count, 9, "expected 9 f32 collab_search entries");
+    assert_eq!(f16_count, 9, "expected 9 f16 collab_search entries");
 }
 
 #[test]
@@ -234,6 +234,10 @@ fn f16_entries_are_refused_without_f16() {
     let baseline = SearchVariant(CollabVariant::BASELINE);
     let tiled = SearchVariant(CollabVariant {
         centre: Centre::Tiled,
+        ..CollabVariant::BASELINE
+    });
+    let strip_shared = SearchVariant(CollabVariant {
+        centre: Centre::StripShared,
         ..CollabVariant::BASELINE
     });
 
@@ -283,6 +287,8 @@ fn f16_entries_are_refused_without_f16() {
         (1, 16, tiled),
         (2, 9, tiled),
         (2, 16, tiled),
+        (1, 9, strip_shared),
+        (2, 9, strip_shared),
     ];
     let builds_before = gpu.pipeline_builds();
 

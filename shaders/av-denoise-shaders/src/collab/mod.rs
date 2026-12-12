@@ -21,6 +21,7 @@ pub mod sliding;
 pub mod split_filter;
 #[cfg(feature = "core")]
 pub mod split_search;
+pub mod strip_shared;
 pub mod tile;
 pub mod transforms;
 

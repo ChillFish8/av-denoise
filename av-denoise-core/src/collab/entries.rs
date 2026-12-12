@@ -1,5 +1,10 @@
 use super::SEARCH_GROUPS;
-use super::constants::{TRANSPOSE_STRIDE9_PINGPONG_FLOATS, tile_height, tile_width};
+use super::constants::{
+    STRIP_SHARED_QUAD_FLOATS,
+    TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
+    tile_height,
+    tile_width,
+};
 use crate::gpu::GpuError;
 use crate::noise::GRAIN_LAGS;
 
@@ -41,6 +46,8 @@ pub(crate) enum CollabKind {
     Fused,
     /// The search alone, writing each reference's members.
     Search,
+    /// The search alone sharing 36 unique column partials across eight horizontal references.
+    SearchStrip,
     /// The filter alone with subgroup-shuffle transpose, reading the members the search wrote.
     Filter,
     /// The filter alone with stride-9 LDS transpose, reading the members the search wrote.
@@ -187,6 +194,12 @@ const SEARCH_TILED: [[[&str; 2]; 2]; 2] = [
     ],
 ];
 
+/// Strip-shared search entries, by channels and search type.
+const SEARCH_STRIP: [[&str; 2]; 2] = [
+    ["collab_search_strip_c1_f32", "collab_search_strip_c1_f16"],
+    ["collab_search_strip_c2_f32", "collab_search_strip_c2_f16"],
+];
+
 /// Filter entries, by group count and channels.
 const FILTER: [[&str; 2]; 3] = [
     ["collab_filter_g4_c1", "collab_filter_g4_c2"],
@@ -210,6 +223,7 @@ pub(crate) fn collab_entry_name(key: CollabEntryKey) -> Result<&'static str, Gpu
     let name = match key.kind {
         CollabKind::Fused => fused_name(key),
         CollabKind::Search => search_name(key),
+        CollabKind::SearchStrip => search_strip_name(key),
         CollabKind::Filter => filter_name(key, &FILTER),
         CollabKind::FilterLds => filter_name(key, &FILTER_LDS),
     };
@@ -260,6 +274,17 @@ fn search_name(key: CollabEntryKey) -> Option<&'static str> {
         (2, None) => Some(SEARCH_CHROMA[search]),
         _ => None,
     }
+}
+
+fn search_strip_name(key: CollabEntryKey) -> Option<&'static str> {
+    let valid = (key.groups == SEARCH_GROUPS) & !key.tiled & key.bucket.is_none();
+    if !valid {
+        return None;
+    }
+
+    let channels = channels_index(key.channels)?;
+    let search = search_index(key.search);
+    Some(SEARCH_STRIP[channels][search])
 }
 
 /// The filter reads the f32 ring and has no tile, so only an untiled f32 key without a bucket
@@ -317,9 +342,13 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
         SearchType::F16 => size_of::<half::f16>(),
     };
 
+    if key.kind == CollabKind::SearchStrip {
+        return STRIP_SHARED_QUAD_FLOATS as usize * word_bytes;
+    }
+
     let transpose_bytes = match key.kind {
         CollabKind::FilterLds => (key.groups * TRANSPOSE_STRIDE9_PINGPONG_FLOATS) as usize * word_bytes,
-        CollabKind::Fused | CollabKind::Filter | CollabKind::Search => 0,
+        CollabKind::Fused | CollabKind::Filter | CollabKind::Search | CollabKind::SearchStrip => 0,
     };
 
     let is_filter = matches!(key.kind, CollabKind::Filter | CollabKind::FilterLds);
@@ -346,6 +375,7 @@ fn missing_entry(key: CollabEntryKey) -> GpuError {
     let name = match key.kind {
         CollabKind::Fused => "collab_fused",
         CollabKind::Search => "collab_search",
+        CollabKind::SearchStrip => "collab_search_strip",
         CollabKind::Filter => "collab_filter",
         CollabKind::FilterLds => "collab_filter_lds",
     };

@@ -4,6 +4,7 @@ use crate::collab::constants::{
     ACCUM_SCALE,
     Centre,
     CollabVariant,
+    STRIP_SHARED_QUAD_FLOATS,
     TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
     Walk,
     dct_noise_profile,
@@ -109,6 +110,35 @@ fn the_listed_variants_cross_every_dimension() {
         ..CollabVariant::BASELINE
     };
     assert_eq!(sliding.name(), "groups8_clipped_sliding");
+}
+
+#[test]
+fn search_variant_inventory_includes_strip_shared() {
+    assert_eq!(SearchVariant::ALL.len(), 12);
+
+    let mut seen = HashSet::new();
+    for &variant in SearchVariant::ALL {
+        let name = variant.name();
+        let parsed = SearchVariant::from_name(name);
+        assert_eq!(parsed, Some(variant), "{name}");
+        assert!(seen.insert(name), "{name} names two search variants");
+    }
+
+    let clipped_strip = SearchVariant(CollabVariant {
+        centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
+    let uniform_strip = SearchVariant(CollabVariant {
+        walk: Walk::Uniform,
+        centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
+    assert_eq!(clipped_strip.name(), "groups8_clipped_strip_shared");
+    assert_eq!(uniform_strip.name(), "groups8_uniform_strip_shared");
+    assert!(SearchVariant::ALL.contains(&clipped_strip));
+    assert!(SearchVariant::ALL.contains(&uniform_strip));
+    assert!(!CollabVariant::ALL.contains(&clipped_strip.0));
+    assert!(!CollabVariant::ALL.contains(&uniform_strip.0));
 }
 
 #[test]
@@ -541,7 +571,12 @@ fn fit_uses_entry_shared_bytes() {
         centre: Centre::Tiled,
         ..baseline
     };
+    let strip_g8 = SearchVariant(CollabVariant {
+        centre: Centre::StripShared,
+        ..baseline
+    });
     let expected_lds_transpose = (8 * TRANSPOSE_STRIDE9_PINGPONG_FLOATS) as usize * size_of::<f32>();
+    let expected_strip_lds = STRIP_SHARED_QUAD_FLOATS as usize * size_of::<f32>();
     let expected_grain_r9 = ((2 * 9 + 1) * GRAIN_LAGS) as usize * size_of::<f32>();
     let expected_tile_r9 = (tile_width(8, 9) * tile_height(9)) as usize * size_of::<f32>();
     let runtime_tile_r5 = (tile_width(8, 5) * tile_height(5)) as usize * size_of::<f32>();
@@ -550,6 +585,7 @@ fn fit_uses_entry_shared_bytes() {
     assert_eq!(fused.shared_bytes(tiled_g8), expected_tile_r9);
     assert_eq!(search.shared_bytes(SearchVariant(baseline)), expected_grain_r9);
     assert_eq!(search.shared_bytes(SearchVariant(tiled_g8)), expected_tile_r9);
+    assert_eq!(search.shared_bytes(strip_g8), expected_strip_lds);
     assert_eq!(filter.shared_bytes(FilterCandidate::Groups8), 0);
     assert_eq!(
         filter.shared_bytes(FilterCandidate::Groups8Lds),

@@ -94,20 +94,32 @@ pub(crate) fn search_kernel(
     variant: SearchVariant,
 ) -> Result<&'static KernelEntry, GpuError> {
     let bucket = RadiusBucket::for_radius(spatial_radius)?;
-    let tiled = variant.0.centre == Centre::Tiled;
-    let entry_bucket = if tiled | (channels == 1) {
-        Some(bucket)
-    } else {
-        None
-    };
 
-    let key = CollabEntryKey {
-        kind: CollabKind::Search,
-        groups: SEARCH_GROUPS,
-        channels,
-        search,
-        tiled,
-        bucket: entry_bucket,
+    let key = if variant.0.centre == Centre::StripShared {
+        CollabEntryKey {
+            kind: CollabKind::SearchStrip,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: None,
+        }
+    } else {
+        let tiled = variant.0.centre == Centre::Tiled;
+        let entry_bucket = if tiled | (channels == 1) {
+            Some(bucket)
+        } else {
+            None
+        };
+
+        CollabEntryKey {
+            kind: CollabKind::Search,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled,
+            bucket: entry_bucket,
+        }
     };
     let name = collab_entry_name(key)?;
 
@@ -128,6 +140,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Global => 0,
         Centre::Tiled => 1,
         Centre::Sliding => 2,
+        Centre::StripShared => 3,
     }
 }
 

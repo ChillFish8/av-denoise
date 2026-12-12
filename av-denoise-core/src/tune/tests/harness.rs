@@ -199,7 +199,8 @@ fn device_limits_and_identity_read_from_gpu_client() {
 fn fit_uses_the_rust_gpu_shared_limit() {
     let client = test_gpu_client();
     let site = make_gpu_window_site(&client, 64, 48, 2, 8, 8, true);
-    let limits = small_device_limits();
+    let mut limits = small_device_limits();
+    limits.max_shared_bytes = 30 * 1024;
     let legality = Legality::default();
 
     let fitted = legal_candidates(&site, &limits, &legality).expect("baseline fits");

@@ -7,6 +7,9 @@ pub const GROUP_LANES: u32 = 8;
 /// Floats in each group's stride-9 ping-pong transpose region.
 pub const TRANSPOSE_STRIDE9_PINGPONG_FLOATS: u32 = 144;
 
+/// Double-buffered quad-sum floats shared by strip-shared `collab_search`.
+pub const STRIP_SHARED_QUAD_FLOATS: u32 = 18;
+
 /// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterTranspose {
@@ -49,6 +52,8 @@ pub enum Centre {
     Tiled,
     /// Walks the centre window column by column, keeping each lane's eight rows in registers.
     Sliding,
+    /// Shares 36 unique column partials across eight horizontal references via a 72-byte LDS buffer.
+    StripShared,
 }
 
 impl Centre {
@@ -58,6 +63,7 @@ impl Centre {
             Centre::Global => "",
             Centre::Tiled => "_tiled",
             Centre::Sliding => "_sliding",
+            Centre::StripShared => "_strip_shared",
         }
     }
 }

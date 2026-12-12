@@ -100,11 +100,15 @@ fn run_search_rows(gpu: &GpuClient, f16_search: bool) {
         centre: Centre::Tiled,
         ..CollabVariant::BASELINE
     });
+    let strip_shared = SearchVariant(CollabVariant {
+        centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
     let suffix = if f16_search { "_f16" } else { "" };
 
     for &(channels, channel_name) in CHANNELS {
         for spatial_radius in [SPATIAL_RADIUS, 16] {
-            for variant in [baseline, tiled] {
+            for variant in [baseline, tiled, strip_shared] {
                 let candidate_name = variant.name();
                 let name =
                     format!("collab_search/{candidate_name}/1080p_{channel_name}{suffix}_r{spatial_radius}");

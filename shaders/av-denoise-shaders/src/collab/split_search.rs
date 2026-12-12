@@ -1,13 +1,22 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::centre::{SearchCursor, SearchShape, tile_height, tile_width};
+use super::centre::{
+    CENTRE_GLOBAL,
+    SearchCursor,
+    SearchShape,
+    WALK_UNIFORM,
+    centre_search,
+    tile_height,
+    tile_width,
+};
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search, Search};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::group::clamp_top_left;
 use super::motion_members::MotionGrid;
 use super::plane_ops::group_base;
-use super::search::{load_reference_column, search_group};
+use super::search::{finish_search_group, load_reference_column, search_group};
+use super::strip_shared::{STRIP_QUAD_BUF_FLOATS, is_interior_strip, strip_shared_centre_search};
 use super::tile::load_centre_tile;
 use super::{
     BASELINE_GROUPS,
@@ -16,6 +25,7 @@ use super::{
     MEMBER_WORDS,
     PATCH_SIZE,
     STEP,
+    UNFILLED_DISTANCE,
     channel_scale,
     grain_rows_words,
     tile_words,
@@ -428,3 +438,313 @@ f16_search_entry!(
     1,
     true
 );
+
+/// Shared body for every 1D column-partial sharing `collab_search` entry point.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a spirv builtin, binding, spec constant or push constant"
+)]
+fn collab_search_strip_body<S: Search, const C: u32>(
+    local_id: UVec3,
+    group_id: UVec3,
+    subgroup_lane: u32,
+    ring: &[f32],
+    search_ring: &[S::Elem],
+    mv_field: &[i32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    grain_autocov: &[f32],
+    members: &mut [u32],
+    quad_buf: &mut [f32; STRIP_QUAD_BUF_FLOATS],
+    push: &SearchPush,
+    radius: u32,
+    grid_frames: u32,
+    mv_stride: u32,
+    conf_stride: u32,
+    blk_step: u32,
+    blksize: u32,
+    blocks_x: u32,
+    blocks_y: u32,
+    width: u32,
+    height: u32,
+    refs_x: u32,
+    spatial_radius: u32,
+    walk: u32,
+    grain_matching: u32,
+) {
+    let thread_id = local_id.x;
+    let group = thread_id / GROUP_LANES;
+    let sub = thread_id % GROUP_LANES;
+    let base = group_base(subgroup_lane);
+
+    let max_x = width - PATCH_SIZE;
+    let max_y = height - PATCH_SIZE;
+    let grain_on = (C == 1) & (grain_matching != 0);
+    let shape = SearchShape {
+        width,
+        height,
+        spatial_radius,
+        walk,
+        centre: CENTRE_GLOBAL,
+        batched: false,
+        grain_matching: grain_on,
+    };
+
+    let ref_x_index = group_id.x * BASELINE_GROUPS + group;
+    let live = ref_x_index < refs_x;
+    let last_ref_x = refs_x - 1;
+    let ref_x_clamped = ref_x_index.min(last_ref_x);
+
+    let ref_x_raw = ref_x_clamped * STEP;
+    let ref_y_raw = group_id.y * STEP;
+    let ref_x = ref_x_raw.min(max_x);
+    let ref_y = ref_y_raw.min(max_y);
+
+    let scale = channel_scale(C);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, grain_on);
+
+    let cursor = SearchCursor {
+        rx: ref_x,
+        ry: ref_y,
+        tile_x0: 0,
+        tile_y0: 0,
+        centre_slot: push.centre_slot,
+        sub,
+        base,
+        scale,
+        grain_unit,
+        grain_zero,
+        local_id: thread_id,
+    };
+
+    let motion = MotionGrid {
+        radius,
+        mv_stride,
+        conf_stride,
+        blk_step,
+        blksize,
+        blocks_x,
+        blocks_y,
+    };
+
+    let interior = is_interior_strip(group_id.x, spatial_radius, width);
+    let mut best_d = UNFILLED_DISTANCE;
+    let mut best_pos = 0_u32;
+    let n_live: u32;
+    let current: [f32; 16];
+
+    if interior {
+        let x0 = group_id.x * BASELINE_GROUPS * STEP;
+        n_live = strip_shared_centre_search::<S, C>(
+            ring,
+            search_ring,
+            quad_buf,
+            grain_autocov,
+            x0,
+            group,
+            &cursor,
+            &mut best_d,
+            &mut best_pos,
+            shape,
+        );
+        current = load_reference_column::<C>(ring, ref_x, ref_y, push.centre_slot, sub, width, height);
+    } else {
+        current = load_reference_column::<C>(ring, ref_x, ref_y, push.centre_slot, sub, width, height);
+        let dummy_tile = [S::Elem::default(); 1];
+        let mut dummy_grain = [0.0_f32; 1];
+        let edge_shape = SearchShape {
+            walk: WALK_UNIFORM,
+            centre: CENTRE_GLOBAL,
+            batched: false,
+            ..shape
+        };
+        n_live = centre_search::<S, C, BASELINE_GROUPS, 1, 1, false>(
+            ring,
+            search_ring,
+            &dummy_tile,
+            &mut dummy_grain,
+            &current,
+            grain_autocov,
+            &cursor,
+            &mut best_d,
+            &mut best_pos,
+            edge_shape,
+        );
+    }
+
+    let mut member_pos = [0_u32; 8];
+    let group_word = finish_search_group::<S, C>(
+        ring,
+        search_ring,
+        mv_field,
+        confidence,
+        neighbour_slots,
+        &current,
+        &cursor,
+        push.c_min,
+        grid_frames,
+        width,
+        height,
+        motion,
+        n_live,
+        best_pos,
+        &mut member_pos,
+    );
+
+    let ref_idx = group_id.y * refs_x + ref_x_clamped;
+    let first_word = ref_idx * MEMBER_WORDS;
+
+    if live {
+        unroll!(M in 0..8 => {
+            if sub == M {
+                write_unchecked(members, first_word + M, member_pos[M as usize]);
+            }
+        });
+
+        if sub == 0 {
+            write_unchecked(members, first_word + MAX_K, group_word);
+        }
+    }
+}
+
+/// Emits one 64-thread f32 strip-shared `collab_search` compute entry point.
+macro_rules! f32_strip_search_entry {
+    ($name:ident, $channels:literal) => {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "spirv compute entry declares all bindings, builtins and spec constants"
+        )]
+        #[spirv(compute(threads(64)))]
+        pub fn $name(
+            #[spirv(local_invocation_id)] local_id: UVec3,
+            #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] mv_field: &[i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] grain_autocov: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] members: &mut [u32],
+            #[spirv(workgroup)] quad_buf: &mut [f32; STRIP_QUAD_BUF_FLOATS],
+            #[spirv(push_constant)] push: &SearchPush,
+            #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
+            #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
+            #[spirv(spec_constant(id = 2, default = 1))] mv_stride: u32,
+            #[spirv(spec_constant(id = 3, default = 1))] conf_stride: u32,
+            #[spirv(spec_constant(id = 4, default = 8))] blk_step: u32,
+            #[spirv(spec_constant(id = 5, default = 16))] blksize: u32,
+            #[spirv(spec_constant(id = 6, default = 1))] blocks_x: u32,
+            #[spirv(spec_constant(id = 7, default = 1))] blocks_y: u32,
+            #[spirv(spec_constant(id = 8, default = 64))] width: u32,
+            #[spirv(spec_constant(id = 9, default = 64))] height: u32,
+            #[spirv(spec_constant(id = 10, default = 1))] refs_x: u32,
+            #[spirv(spec_constant(id = 11, default = 9))] spatial_radius: u32,
+            #[spirv(spec_constant(id = 12, default = 0))] walk: u32,
+            #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
+        ) {
+            collab_search_strip_body::<F32Search, $channels>(
+                local_id,
+                group_id,
+                subgroup_lane,
+                ring,
+                ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                grain_autocov,
+                members,
+                quad_buf,
+                push,
+                radius,
+                grid_frames,
+                mv_stride,
+                conf_stride,
+                blk_step,
+                blksize,
+                blocks_x,
+                blocks_y,
+                width,
+                height,
+                refs_x,
+                spatial_radius,
+                walk,
+                grain_matching,
+            );
+        }
+    };
+}
+
+/// Emits one 64-thread f16 strip-shared `collab_search` compute entry point.
+macro_rules! f16_strip_search_entry {
+    ($name:ident, $search:ty, $elem:ty, $channels:literal) => {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "spirv compute entry declares all bindings, builtins and spec constants"
+        )]
+        #[spirv(compute(threads(64)))]
+        pub fn $name(
+            #[spirv(local_invocation_id)] local_id: UVec3,
+            #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[$elem],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] mv_field: &[i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] confidence: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] neighbour_slots: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] grain_autocov: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] members: &mut [u32],
+            #[spirv(workgroup)] quad_buf: &mut [f32; STRIP_QUAD_BUF_FLOATS],
+            #[spirv(push_constant)] push: &SearchPush,
+            #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
+            #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
+            #[spirv(spec_constant(id = 2, default = 1))] mv_stride: u32,
+            #[spirv(spec_constant(id = 3, default = 1))] conf_stride: u32,
+            #[spirv(spec_constant(id = 4, default = 8))] blk_step: u32,
+            #[spirv(spec_constant(id = 5, default = 16))] blksize: u32,
+            #[spirv(spec_constant(id = 6, default = 1))] blocks_x: u32,
+            #[spirv(spec_constant(id = 7, default = 1))] blocks_y: u32,
+            #[spirv(spec_constant(id = 8, default = 64))] width: u32,
+            #[spirv(spec_constant(id = 9, default = 64))] height: u32,
+            #[spirv(spec_constant(id = 10, default = 1))] refs_x: u32,
+            #[spirv(spec_constant(id = 11, default = 9))] spatial_radius: u32,
+            #[spirv(spec_constant(id = 12, default = 0))] walk: u32,
+            #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
+        ) {
+            collab_search_strip_body::<$search, $channels>(
+                local_id,
+                group_id,
+                subgroup_lane,
+                ring,
+                search_ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                grain_autocov,
+                members,
+                quad_buf,
+                push,
+                radius,
+                grid_frames,
+                mv_stride,
+                conf_stride,
+                blk_step,
+                blksize,
+                blocks_x,
+                blocks_y,
+                width,
+                height,
+                refs_x,
+                spatial_radius,
+                walk,
+                grain_matching,
+            );
+        }
+    };
+}
+
+f32_strip_search_entry!(collab_search_strip_c1_f32, 1);
+f32_strip_search_entry!(collab_search_strip_c2_f32, 2);
+f16_strip_search_entry!(collab_search_strip_c1_f16, F16LumaSearch, f16, 1);
+f16_strip_search_entry!(collab_search_strip_c2_f16, F16ChromaSearch, u32, 2);
