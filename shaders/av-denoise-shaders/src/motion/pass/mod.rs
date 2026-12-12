@@ -14,6 +14,7 @@ mod search_wide_levels;
 pub mod seed;
 pub mod stats;
 pub mod subpixel;
+pub mod subpixel_warp32;
 pub mod unrelated;
 
 /// The least `v` a block's recalculation threshold or confidence reads, one code value in 8 bits

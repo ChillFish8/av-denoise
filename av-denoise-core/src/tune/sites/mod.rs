@@ -2,6 +2,7 @@ mod accumulate;
 mod collab;
 mod collab_split;
 pub(crate) mod motion_common;
+mod motion_subpixel;
 mod window;
 
 use av_gpu_client::tune::SiteCandidate;
@@ -19,6 +20,9 @@ pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 pub(crate) use self::collab_split::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
 #[cfg(any(test, feature = "bench-api"))]
 pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::motion_subpixel::MotionSubpixelSite;
+pub use self::motion_subpixel::{MOTION_SUBPIXEL, SubpixelCandidate};
 pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
@@ -45,6 +49,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_FUSED => CollabVariant::from_name(name).is_some(),
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
+        MOTION_SUBPIXEL => SubpixelCandidate::from_name(name).is_some(),
         _ => false,
     }
 }

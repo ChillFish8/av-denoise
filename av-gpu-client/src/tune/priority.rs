@@ -7,6 +7,7 @@ const COLLAB_SEARCH: &str = "collab_search";
 const COLLAB_FILTER: &str = "collab_filter";
 const NLM_WINDOW: &str = "nlm_window";
 const NLM_ACCUMULATE: &str = "nlm_accumulate";
+const MOTION_SUBPIXEL: &str = "motion_subpixel";
 
 /// Where a table entry's order comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,13 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
+            skip: &[],
+        },
     ],
     // split -7%, baseline 0%, f32 +3%
     profiles_basis: Basis::Measured,
@@ -151,6 +159,7 @@ const NVIDIA: PriorityTable = PriorityTable {
         },
         NVIDIA_WINDOW,
         NVIDIA_ACCUMULATE,
+        NVIDIA_MOTION_SUBPIXEL,
     ],
     // split_search fastest, then f32_search
     profiles_basis: Basis::Measured,
@@ -174,6 +183,14 @@ const NVIDIA_ACCUMULATE: SitePriority = SitePriority {
     site: NLM_ACCUMULATE,
     basis: Basis::Expected,
     order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
+    skip: &[],
+};
+
+// No timings, expected order
+const NVIDIA_MOTION_SUBPIXEL: SitePriority = SitePriority {
+    site: MOTION_SUBPIXEL,
+    basis: Basis::Expected,
+    order: &[FamilyId("warp32_dual_tile"), FamilyId("single_tile_256")],
     skip: &[],
 };
 
@@ -225,6 +242,13 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
             site: NLM_ACCUMULATE,
             basis: Basis::Expected,
             order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
             skip: &[],
         },
     ],
@@ -292,6 +316,13 @@ const APPLE: PriorityTable = PriorityTable {
             order: &[FamilyId("thin32x8"), FamilyId("thin32x16")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
+            skip: &[],
+        },
     ],
     // No timings, expected order
     profiles_basis: Basis::Expected,
@@ -352,6 +383,13 @@ const INTEL: PriorityTable = PriorityTable {
             site: NLM_ACCUMULATE,
             basis: Basis::Expected,
             order: &[FamilyId("thin32x8"), FamilyId("thin32x16")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
             skip: &[],
         },
     ],

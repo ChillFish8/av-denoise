@@ -7,7 +7,13 @@ use tempfile::TempDir;
 
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{AccumulateCandidate, CollabVariant, WindowCandidate, candidate_known};
+use crate::tune::sites::{
+    AccumulateCandidate,
+    CollabVariant,
+    SubpixelCandidate,
+    WindowCandidate,
+    candidate_known,
+};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
@@ -50,6 +56,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
+    assert_all_known::<SubpixelCandidate>();
 }
 
 #[test]

@@ -7,6 +7,7 @@ use crate::tune::sites::{
     NLM_ACCUMULATE,
     NLM_WINDOW,
     SearchVariant,
+    SubpixelCandidate,
     WindowCandidate,
 };
 use crate::tune::{
@@ -104,6 +105,7 @@ fn every_site() -> Vec<SiteFamilies> {
         site_families(&[FilterCandidate::baseline()]),
         site_families(&[WindowCandidate::baseline()]),
         site_families(&[AccumulateCandidate::baseline()]),
+        site_families(&[SubpixelCandidate::baseline()]),
     ]
 }
 

@@ -16,21 +16,18 @@ const MIN_NOISE_ENERGY: f32 = 1.0e-12;
 const SSD_CHECK_ABS: f32 = 1.0e-4;
 
 /// Whether the device supports 32-lane subgroups.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by motion tuner sites"))]
 pub(crate) fn supports_warp32(limits: &DeviceLimits) -> bool {
     limits.plane_size_min <= 32 && limits.plane_size_max >= 32
 }
 
 /// A buffer range that is either borrowed from a caller or owned as scratch.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 pub(crate) enum OwnedBufferRange<'a> {
     Borrowed(BufferRange<'a>),
     Owned(GpuBuffer),
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[expect(dead_code, reason = "used by motion tuner sites")]
 impl<'a> OwnedBufferRange<'a> {
     /// Allocates a scratch buffer of `bytes` bytes and zeroes it on the GPU.
     pub(crate) fn alloc_zeroed(client: &GpuClient, bytes: u64) -> Result<Self, GpuError> {
