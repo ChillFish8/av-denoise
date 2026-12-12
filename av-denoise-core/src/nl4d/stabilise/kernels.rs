@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::StabilisePreset;
 use crate::gpu::shader_index::{NL4D_STABILISE_BLEND, NL4D_STABILISE_WEIGHTS};
-use crate::gpu::{check_channels, BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::{check_frame_slot, spec_values};
 use crate::noise::check_bytes;
 

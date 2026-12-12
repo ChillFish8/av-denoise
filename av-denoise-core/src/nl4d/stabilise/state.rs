@@ -1,12 +1,12 @@
 use std::collections::VecDeque;
 
 use super::kernels::{
-    launch_stabilise_blend,
-    launch_stabilise_weights,
+    MAX_NEIGHBOURS,
     StabiliseBlendBindings,
     StabiliseGeometry,
     StabiliseWeightsBindings,
-    MAX_NEIGHBOURS,
+    launch_stabilise_blend,
+    launch_stabilise_weights,
 };
 use super::{StabilisePreset, StabiliseStrength};
 use crate::engine::BufferSize;

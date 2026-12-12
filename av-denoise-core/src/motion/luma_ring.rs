@@ -114,9 +114,7 @@ impl LumaMotionRing {
     pub(crate) fn subpixel_slot(&self, frame: u32) -> Option<GpuBuffer> {
         let index = self.slot_index(frame);
 
-        self.subpixel_fields
-            .as_ref()
-            .map(|fields| fields[index].clone())
+        self.subpixel_fields.as_ref().map(|fields| fields[index].clone())
     }
 
     /// The confidence planes of the window slot of centre stream frame `frame`.

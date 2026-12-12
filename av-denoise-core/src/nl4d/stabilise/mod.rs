@@ -6,7 +6,7 @@ mod state;
 mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::state::{stabilise_buffer_sizes, Stabiliser};
+pub(crate) use self::state::{Stabiliser, stabilise_buffer_sizes};
 
 /// Strength preset for post-denoising temporal stabilisation.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]

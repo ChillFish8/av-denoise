@@ -1,11 +1,11 @@
 use super::kernels::{
-    launch_stabilise_blend,
-    launch_stabilise_weights,
     StabiliseBlendBindings,
     StabiliseGeometry,
     StabiliseWeightsBindings,
+    launch_stabilise_blend,
+    launch_stabilise_weights,
 };
-use super::{stabilise_buffer_sizes, StabilisePreset, StabiliseStrength, Stabiliser};
+use super::{StabilisePreset, StabiliseStrength, Stabiliser, stabilise_buffer_sizes};
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
 use crate::motion::pass::grid::fine_motion_ctx;
