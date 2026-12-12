@@ -204,6 +204,7 @@ impl FieldBound {
     }
 
     /// A bound relative to each expected value, with a floor for values near zero.
+    #[cfg(feature = "vulkan")]
     pub(crate) const fn with_floor(relative: f32, absolute: f32) -> Self {
         Self { relative, absolute }
     }
@@ -290,6 +291,7 @@ fn assert_bounded(label: &str, expected: &[f32], got: &[f32], bound: &FieldBound
 /// How far a chain's final pixels may stray between two GPU runs.
 ///
 /// Planes are normalised to 0..=1 and PSNR uses a peak of 1.0.
+#[cfg(feature = "vulkan")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelBound {
     /// The lowest PSNR in dB the two planes may show.
@@ -301,6 +303,7 @@ pub(crate) struct PixelBound {
 }
 
 /// One 16-bit output code on a plane normalised to 0..=1.
+#[cfg(feature = "vulkan")]
 const SIXTEEN_BIT_CODE: f32 = 1.0 / 65535.0;
 
 /// The bound for a chain whose stages read identical inputs on both sides.
@@ -309,6 +312,7 @@ const SIXTEEN_BIT_CODE: f32 = 1.0 / 65535.0;
 /// in a thousand flips on noisy content, which touches about 0.4% of the pixels, so a 1% cap leaves
 /// 2.5x headroom. At that cap the PSNR stays near 62 dB. A defect that touches every group leaves
 /// about 39 dB.
+#[cfg(feature = "vulkan")]
 pub(crate) const CHAIN_PIXEL_BOUND: PixelBound = PixelBound {
     min_psnr_db: 60.0,
     max_differing_fraction: 0.01,
@@ -320,6 +324,7 @@ pub(crate) const CHAIN_PIXEL_BOUND: PixelBound = PixelBound {
 ///
 /// Sigma and members then shift a little every frame. Five times the chain's pixels at up to 3/255
 /// gives about 51.6 dB, still 11 dB clear of the 39 dB a defect leaves.
+#[cfg(feature = "vulkan")]
 pub(crate) const STREAM_PIXEL_BOUND: PixelBound = PixelBound {
     min_psnr_db: 50.0,
     max_differing_fraction: 0.05,
@@ -327,6 +332,7 @@ pub(crate) const STREAM_PIXEL_BOUND: PixelBound = PixelBound {
 };
 
 /// What [assert_pixel_parity] measured between two planes.
+#[cfg(feature = "vulkan")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelReport {
     /// The PSNR in dB with a peak of 1.0, infinite for identical planes.
@@ -342,6 +348,7 @@ pub(crate) struct PixelReport {
 /// It prints the report, then panics when the PSNR is below the bound or too many pixels differ.
 /// A NaN on one side only counts as an infinite gap. On Metal a pixel differs only past the code
 /// step plus [METAL_F32_TOLERANCE].
+#[cfg(feature = "vulkan")]
 pub(crate) fn assert_pixel_parity(
     api: GpuApi,
     label: &str,
@@ -396,6 +403,7 @@ pub(crate) fn assert_pixel_parity(
 }
 
 /// The gap between two pixels, infinite when only one of them is NaN.
+#[cfg(feature = "vulkan")]
 fn pixel_gap(expected: f32, got: f32) -> f32 {
     let expected_nan = expected.is_nan();
     let got_nan = got.is_nan();
