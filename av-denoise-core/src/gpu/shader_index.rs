@@ -9048,7 +9048,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc9d1fdcbcec58df5,
+    source_hash: 0x93d60c0b1574fddd,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
@@ -9069,7 +9069,28 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0f1bc203e7d36486,
+    source_hash: 0x9fb81d36bb77f46a,
+};
+
+pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
+    name: "pass_level_search_level1_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::search::pass_level_search_level1_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_level_search_level1_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_search_pass_level_search_level1_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_level_search_level1_f16.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0x12eff9113f846dde,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -9090,7 +9111,28 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7fea38ed39081f31,
+    source_hash: 0xc25bd20155b0b713,
+};
+
+pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry {
+    name: "pass_level_search_level1_seeded_f16",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::pass::search::pass_level_search_level1_seeded_f16",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/pass_level_search_level1_seeded_f16.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_pass_search_pass_level_search_level1_seeded_f16",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/pass_level_search_level1_seeded_f16.msl.zst"),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
+    push_bytes: 28,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0xa035bf492d2fde0c,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -10028,7 +10070,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_LEVEL_SEARCH_COARSE,
     &PASS_LEVEL_SEARCH_COARSE_STEP,
     &PASS_LEVEL_SEARCH_LEVEL1,
+    &PASS_LEVEL_SEARCH_LEVEL1_F16,
     &PASS_LEVEL_SEARCH_LEVEL1_SEEDED,
+    &PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16,
     &PASS_LEVEL_SEARCH_LEVEL2,
     &PASS_LEVEL_SEARCH_LEVEL3,
     &PASS_POOL_QUICK,

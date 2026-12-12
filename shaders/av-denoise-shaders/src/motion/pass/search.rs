@@ -600,10 +600,11 @@ fn median_of_nine(values: &[i32; 9]) -> i32 {
     median
 }
 
-/// Emits one wide-level `pass_level_search` entry per row, delegating to `search_wide_levels`.
+/// Emits one wide-level `pass_level_search` entry per row, delegating to `$module::$func`.
 macro_rules! wide_search_entries {
     ($((
         $suffix:ident,
+        $module:ident :: $func:ident,
         $block:literal,
         $step:literal,
         $radius:literal,
@@ -648,7 +649,7 @@ macro_rules! wide_search_entries {
                     plane_costs,
                     plane_ssds,
                 };
-                super::search_wide_levels::pass_level_search_wide::<
+                super::$module::$func::<
                     $block,
                     $step,
                     $radius,
@@ -752,8 +753,58 @@ coarse_search_entries!(
 );
 
 wide_search_entries!(
-    (level1, 64, 32, 12, false, true, 1, 4, 3, 1936),
-    (level1_seeded, 64, 32, 12, true, true, 1, 4, 4, 1936),
+    (
+        level1,
+        search_wide_levels::pass_level_search_wide,
+        64,
+        32,
+        12,
+        false,
+        true,
+        1,
+        4,
+        3,
+        1936
+    ),
+    (
+        level1_seeded,
+        search_wide_levels::pass_level_search_wide,
+        64,
+        32,
+        12,
+        true,
+        true,
+        1,
+        4,
+        4,
+        1936
+    ),
+    (
+        level1_f16,
+        search_wide_f16::pass_level_search_wide_f16,
+        64,
+        32,
+        12,
+        false,
+        true,
+        1,
+        4,
+        3,
+        1936
+    ),
+    (
+        level1_seeded_f16,
+        search_wide_f16::pass_level_search_wide_f16,
+        64,
+        32,
+        12,
+        true,
+        true,
+        1,
+        4,
+        4,
+        1936
+    ),
 );
 
 /// Emits one fine radius-2 `pass_level_search` entry per row, delegating to `search_fine_levels`.

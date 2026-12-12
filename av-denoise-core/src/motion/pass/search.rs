@@ -6,7 +6,9 @@ use crate::gpu::shader_index::{
     PASS_LEVEL_SEARCH_COARSE,
     PASS_LEVEL_SEARCH_COARSE_STEP,
     PASS_LEVEL_SEARCH_LEVEL1,
+    PASS_LEVEL_SEARCH_LEVEL1_F16,
     PASS_LEVEL_SEARCH_LEVEL1_SEEDED,
+    PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16,
     PASS_LEVEL_SEARCH_LEVEL2,
     PASS_LEVEL_SEARCH_LEVEL3,
 };
@@ -51,6 +53,8 @@ pub(crate) struct SearchVariant {
     pub starts: SearchStarts,
     /// The entry.
     pub kernel: &'static KernelEntry,
+    /// The packed 16-bit entry when one exists.
+    pub kernel_f16: Option<&'static KernelEntry>,
 }
 
 /// Every level and set of starts the search has an entry for.
@@ -59,11 +63,13 @@ pub(crate) static SEARCH_VARIANTS: [SearchVariant; 6] = [
         level: COARSE,
         starts: SearchStarts::Coarse,
         kernel: &PASS_LEVEL_SEARCH_COARSE,
+        kernel_f16: None,
     },
     SearchVariant {
         level: COARSE_STEP,
         starts: SearchStarts::Coarse,
         kernel: &PASS_LEVEL_SEARCH_COARSE_STEP,
+        kernel_f16: None,
     },
     SearchVariant {
         level: LEVELS[0],
@@ -72,6 +78,7 @@ pub(crate) static SEARCH_VARIANTS: [SearchVariant; 6] = [
             parented: true,
         },
         kernel: &PASS_LEVEL_SEARCH_LEVEL1,
+        kernel_f16: Some(&PASS_LEVEL_SEARCH_LEVEL1_F16),
     },
     SearchVariant {
         level: LEVELS[0],
@@ -80,16 +87,19 @@ pub(crate) static SEARCH_VARIANTS: [SearchVariant; 6] = [
             parented: true,
         },
         kernel: &PASS_LEVEL_SEARCH_LEVEL1_SEEDED,
+        kernel_f16: Some(&PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16),
     },
     SearchVariant {
         level: LEVELS[1],
         starts: SearchStarts::Parent,
         kernel: &PASS_LEVEL_SEARCH_LEVEL2,
+        kernel_f16: None,
     },
     SearchVariant {
         level: LEVELS[2],
         starts: SearchStarts::Parent,
         kernel: &PASS_LEVEL_SEARCH_LEVEL3,
+        kernel_f16: None,
     },
 ];
 
@@ -110,6 +120,16 @@ const _: () = {
             kernel.binding_slots() == SEARCH_SLOTS,
             "every level search entry binds its eight slots"
         );
+        if let Some(kernel_f16) = SEARCH_VARIANTS[index].kernel_f16 {
+            assert!(
+                kernel_f16.workgroup[0] == SEARCH_UNITS,
+                "every f16 level search entry runs the search kernel's units"
+            );
+            assert!(
+                kernel_f16.binding_slots() == SEARCH_SLOTS,
+                "every f16 level search entry binds its eight slots"
+            );
+        }
         index += 1;
     }
 };
@@ -260,7 +280,11 @@ pub(crate) fn run_level_search(
     let height = inputs.height;
     let starts = inputs.starts.kind();
     let variant = search_variant(level, starts)?;
-    let kernel = variant.kernel;
+    let kernel = if client.properties().supports_f16 {
+        variant.kernel_f16.unwrap_or(variant.kernel)
+    } else {
+        variant.kernel
+    };
 
     let grid = PassGrid::for_level(width, height, level);
     let blocks = grid.blocks();

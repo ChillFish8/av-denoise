@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, shader_index};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, OpenOptions, WORD_BYTES, shader_index};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::{LevelGuide, coarse_dims, run_downsample};
 use crate::motion::pass::params::{COARSE, COARSE_STEP, LEVELS, LevelSpec, PassParams};
@@ -30,7 +30,7 @@ use crate::motion::pass::tests::levels_checks::{
 };
 use crate::motion::pass::tests::reference::{Plane, VectorField, host_downsample};
 use crate::motion::tests::hashed_values;
-use crate::testing::test_gpu_client;
+use crate::testing::{test_gpu_client, test_gpu_client_with};
 
 /// The model every search reads, after [JUNK_CAMERA].
 const CAMERA_INDEX: u32 = 1;
@@ -167,9 +167,8 @@ fn search_one_level(
     }
 }
 
-/// Runs the coarse level and levels 1 to 3 on rust-gpu, each level seeded by the one before.
-fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
-    let client = test_gpu_client();
+/// Runs the coarse level and levels 1 to 3 on `client`, each level seeded by the one before.
+fn levels_on_client(client: &GpuClient, case: &LevelsCase) -> Vec<LevelRun> {
     let width = case.centre.width;
     let height = case.centre.height;
     let centre_plane = client
@@ -188,21 +187,21 @@ fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
 
     let mut guides = Vec::with_capacity(LEVELS.len());
     for level in &LEVELS {
-        let centre = rust_gpu_guide(&client, &centre_plane, width, height, level);
-        let neighbour = rust_gpu_guide(&client, &neighbour_plane, width, height, level);
+        let centre = rust_gpu_guide(client, &centre_plane, width, height, level);
+        let neighbour = rust_gpu_guide(client, &neighbour_plane, width, height, level);
         guides.push(GuidePlanes { centre, neighbour });
     }
 
     let first = &guides[0];
-    let centre_coarse = rust_gpu_coarse_guide(&client, &first.centre.buffer, width, height);
-    let neighbour_coarse = rust_gpu_coarse_guide(&client, &first.neighbour.buffer, width, height);
+    let centre_coarse = rust_gpu_coarse_guide(client, &first.centre.buffer, width, height);
+    let neighbour_coarse = rust_gpu_coarse_guide(client, &first.neighbour.buffer, width, height);
     let coarse_size = coarse_dims(width, height);
     let coarse_guides = LevelGuides {
         centre: &centre_coarse.buffer,
         neighbour: &neighbour_coarse.buffer,
     };
     let coarse = search_one_level(
-        &client,
+        client,
         &COARSE,
         coarse_guides,
         LevelStarts::Coarse,
@@ -232,7 +231,7 @@ fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
             centre: &level_planes.centre.buffer,
             neighbour: &level_planes.neighbour.buffer,
         };
-        let result = search_one_level(&client, level, level_guides, starts, &shared, (width, height));
+        let result = search_one_level(client, level, level_guides, starts, &shared, (width, height));
         let parent = runs.last().map(|run| run.field.clone());
 
         runs.push(LevelRun {
@@ -249,9 +248,30 @@ fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
     runs
 }
 
+/// Runs the coarse level and levels 1 to 3 on rust-gpu, each level seeded by the one before.
+fn levels_on_rust_gpu(case: &LevelsCase) -> Vec<LevelRun> {
+    let client = test_gpu_client();
+    levels_on_client(&client, case)
+}
+
+/// Runs the coarse level and levels 1 to 3 on rust-gpu with 16-bit floats disabled.
+fn levels_on_rust_gpu_without_f16(case: &LevelsCase) -> Vec<LevelRun> {
+    let options = OpenOptions {
+        disable_f16: true,
+        ..OpenOptions::default()
+    };
+    let client = test_gpu_client_with(options);
+    levels_on_client(&client, case)
+}
+
 #[test]
 fn whole_pixel_pan_is_found_at_every_level_on_rust_gpu() {
     check_whole_pixel_pan_is_found_at_every_level(levels_on_rust_gpu);
+}
+
+#[test]
+fn whole_pixel_pan_is_found_at_every_level_without_f16_on_rust_gpu() {
+    check_whole_pixel_pan_is_found_at_every_level(levels_on_rust_gpu_without_f16);
 }
 
 #[test]
@@ -413,23 +433,30 @@ fn parity_covers_every_level_search_entry() {
     for case in &SEARCH_CASES {
         let variant = search_variant(&case.level, case.starts).expect("every case has an entry");
         covered.push(variant.kernel.name);
+        if let Some(kernel_f16) = variant.kernel_f16 {
+            covered.push(kernel_f16.name);
+        }
     }
 
-    let mut every_entry: Vec<&str> = SEARCH_VARIANTS
-        .iter()
-        .map(|variant| variant.kernel.name)
-        .collect();
+    let mut every_entry = Vec::new();
+    for variant in &SEARCH_VARIANTS {
+        every_entry.push(variant.kernel.name);
+        if let Some(kernel_f16) = variant.kernel_f16 {
+            every_entry.push(kernel_f16.name);
+        }
+    }
     let mut indexed: Vec<&str> = shader_index::ALL
         .iter()
         .map(|entry| entry.name)
         .filter(|name| name.starts_with("pass_level_search"))
         .collect();
 
+    let expected_count = every_entry.len();
     covered.sort_unstable();
     covered.dedup();
     every_entry.sort_unstable();
     indexed.sort_unstable();
-    assert_eq!(covered.len(), SEARCH_CASES.len(), "every case runs its own entry");
+    assert_eq!(covered.len(), expected_count, "every case runs its own entry");
     assert_eq!(covered, every_entry);
     assert_eq!(covered, indexed);
 }
