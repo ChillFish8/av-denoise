@@ -17,8 +17,14 @@ use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::motion::pass::stats::{
     Level3Inputs,
     QuickInputs,
+    ResidualLaunch,
     STATS_VARIANTS,
+    StatsFinish,
     StatsScratch,
+    VectorSource,
+    queue_finish,
+    queue_quick_search,
+    queue_scope,
     run_level3_stats,
     run_quick_noise,
     run_quick_noise_if_unpooled,
@@ -484,4 +490,183 @@ fn quick_noise_skips_on_gpu_when_pooled_flag_is_set() {
     assert_close("unpooled", "quick v", run_words[0], host_v);
     assert_close("unpooled", "quick area", run_words[1], host_area);
     assert_eq!(&run_words[2..], &[SENTINEL; 3]);
+}
+
+/// Runs quick and level-3 stats with `cube_threads` threads and returns both word vectors.
+fn run_stats_with_threads(
+    client: &GpuClient,
+    centre: &Plane,
+    neighbour: &Plane,
+    camera: &Affine,
+    field: &VectorField,
+    cube_threads: u32,
+) -> (Vec<f32>, Vec<f32>) {
+    let (width, height) = (centre.width, centre.height);
+    let (centre_guide, _) = rust_gpu_guide(client, centre);
+    let (neighbour_guide, _) = rust_gpu_guide(client, neighbour);
+    let models = camera_models(camera);
+    let camera_buffer = client.upload_read_only(&models).unwrap();
+    let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
+    let vectors = client.upload_read_only(&words).unwrap();
+    let sentinels = vec![SENTINEL; PAIR_STATS_WORDS as usize];
+    let stats = client.upload(&sentinels).unwrap();
+    let scratch = StatsScratch::new(client, width, height, cube_threads).unwrap();
+
+    let quick = QuickInputs {
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        camera: &camera_buffer,
+        camera_index: CAMERA_INDEX,
+        width,
+        height,
+        quantile: PassParams::default().guide_quantile,
+    };
+    run_quick_noise(client, &quick, &scratch, stats.whole()).unwrap();
+    let quick_words: Vec<f32> = client.read(&stats).unwrap();
+
+    let level3 = Level3Inputs {
+        vectors: &vectors,
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        width,
+        height,
+    };
+    run_level3_stats(client, &level3, &scratch, stats.whole()).unwrap();
+    let level3_words: Vec<f32> = client.read(&stats).unwrap();
+
+    (quick_words, level3_words)
+}
+
+#[test]
+fn stats_256_and_1024_variants_match_bit_for_bit_across_edge_cases() {
+    let client = test_gpu_client();
+    let camera: Affine = [1.004, 0.0, 0.0, 1.004, 2.6, -1.4];
+
+    for (width, height) in [(9, 9), (16, 16), (200, 136)] {
+        let (centre, neighbour, _) = panned_pair(width, height, [3, -2], 0.0);
+        let field = jittered_field(width, height, [3, -2], 61);
+        let (q256, l256) = run_stats_with_threads(&client, &centre, &neighbour, &camera, &field, 256);
+        let (q1024, l1024) = run_stats_with_threads(&client, &centre, &neighbour, &camera, &field, 1024);
+
+        let q256_bits: Vec<u32> = q256.iter().map(|value| value.to_bits()).collect();
+        let q1024_bits: Vec<u32> = q1024.iter().map(|value| value.to_bits()).collect();
+        let l256_bits: Vec<u32> = l256.iter().map(|value| value.to_bits()).collect();
+        let l1024_bits: Vec<u32> = l1024.iter().map(|value| value.to_bits()).collect();
+
+        assert_eq!(q256_bits, q1024_bits, "{width}x{height} quick mismatch");
+        assert_eq!(l256_bits, l1024_bits, "{width}x{height} level3 mismatch");
+    }
+
+    let (width, height) = (200, 136);
+    let plates = fbm_frames(width, height, &[(0, 0)]);
+    let centre = grain_right_of(&plates[0], 120, 71);
+    let neighbour = grain_right_of(&plates[0], 120, 72);
+    let field = uniform_field(width, height, [0, 0]);
+    let (q256, l256) = run_stats_with_threads(&client, &centre, &neighbour, &IDENTITY, &field, 256);
+    let (q1024, l1024) = run_stats_with_threads(&client, &centre, &neighbour, &IDENTITY, &field, 1024);
+
+    let q256_bits: Vec<u32> = q256.iter().map(|value| value.to_bits()).collect();
+    let q1024_bits: Vec<u32> = q1024.iter().map(|value| value.to_bits()).collect();
+    let l256_bits: Vec<u32> = l256.iter().map(|value| value.to_bits()).collect();
+    let l1024_bits: Vec<u32> = l1024.iter().map(|value| value.to_bits()).collect();
+    assert_eq!(q256_bits, q1024_bits, "tied-energy quick mismatch");
+    assert_eq!(l256_bits, l1024_bits, "tied-energy level3 mismatch");
+}
+
+#[test]
+fn repeated_finish_reads_hist_without_mutating_it() {
+    let client = test_gpu_client();
+    let (width, height) = (64, 48);
+    let (centre, neighbour, _) = panned_pair(width, height, [2, -1], 0.0);
+    let (centre_guide, _) = rust_gpu_guide(&client, &centre);
+    let (neighbour_guide, _) = rust_gpu_guide(&client, &neighbour);
+    let camera: Affine = translation(2.0, -1.0);
+    let models = camera_models(&camera);
+    let camera_buffer = client.upload_read_only(&models).unwrap();
+    let field = jittered_field(width, height, [2, -1], 61);
+    let words: Vec<i32> = field.vectors.iter().flatten().copied().collect();
+    let vectors = client.upload_read_only(&words).unwrap();
+    let scratch = StatsScratch::new(&client, width, height, TWIN_THREADS).unwrap();
+    let quantile = PassParams::default().guide_quantile;
+    let sentinels = vec![SENTINEL; PAIR_STATS_WORDS as usize];
+
+    let quick_inputs = QuickInputs {
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        camera: &camera_buffer,
+        camera_index: CAMERA_INDEX,
+        width,
+        height,
+        quantile,
+    };
+    let never_pooled = &scratch.never_pooled;
+    queue_quick_search(&client, &quick_inputs, &scratch, never_pooled).unwrap();
+    let area_residuals = ResidualLaunch {
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        source: VectorSource::Camera {
+            camera: &camera_buffer,
+            index: CAMERA_INDEX,
+        },
+        width,
+        height,
+    };
+    area_residuals.queue(&client, &scratch, never_pooled).unwrap();
+    let quick_finish = StatsFinish::quick(width, height, quantile);
+    queue_scope(&client, &scratch, &quick_finish, never_pooled).unwrap();
+
+    let first_quick = client.upload(&sentinels).unwrap();
+    let second_quick = client.upload(&sentinels).unwrap();
+    queue_finish(
+        &client,
+        &scratch,
+        &quick_finish,
+        never_pooled,
+        first_quick.whole(),
+    )
+    .unwrap();
+    queue_finish(
+        &client,
+        &scratch,
+        &quick_finish,
+        never_pooled,
+        second_quick.whole(),
+    )
+    .unwrap();
+    let quick_a: Vec<f32> = client.read(&first_quick).unwrap();
+    let quick_b: Vec<f32> = client.read(&second_quick).unwrap();
+    assert_eq!(quick_a, quick_b);
+
+    let level3_residuals = ResidualLaunch {
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        source: VectorSource::Vectors(&vectors),
+        width,
+        height,
+    };
+    level3_residuals.queue(&client, &scratch, never_pooled).unwrap();
+    let level3_finish = StatsFinish::level3(width, height);
+    queue_scope(&client, &scratch, &level3_finish, never_pooled).unwrap();
+
+    let first_level3 = client.upload(&sentinels).unwrap();
+    let second_level3 = client.upload(&sentinels).unwrap();
+    queue_finish(
+        &client,
+        &scratch,
+        &level3_finish,
+        never_pooled,
+        first_level3.whole(),
+    )
+    .unwrap();
+    queue_finish(
+        &client,
+        &scratch,
+        &level3_finish,
+        never_pooled,
+        second_level3.whole(),
+    )
+    .unwrap();
+    let level3_a: Vec<f32> = client.read(&first_level3).unwrap();
+    let level3_b: Vec<f32> = client.read(&second_level3).unwrap();
+    assert_eq!(level3_a, level3_b);
 }

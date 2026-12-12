@@ -16,8 +16,8 @@ use crate::gpu::shader_index::{
     PASS_STATS_FINISH_LEVEL3_1024,
     PASS_STATS_FINISH_QUICK_256,
     PASS_STATS_FINISH_QUICK_1024,
-    PASS_STATS_SCOPE_256,
-    PASS_STATS_SCOPE_1024,
+    PASS_STATS_HIST,
+    PASS_STATS_RADIX_HIST,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
@@ -48,13 +48,41 @@ const SEARCH_SLOTS: u32 = 5;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const RESIDUAL_SLOTS: u32 = 8;
 
-/// The binding slots of the `pass_stats_scope` entries.
+/// The binding slots of `pass_stats_hist`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const SCOPE_SLOTS: u32 = 3;
+const SCOPE_SLOTS: u32 = 5;
+
+/// The binding slots of `pass_stats_radix_hist`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const RADIX_SLOTS: u32 = 7;
 
 /// The binding slots of the `pass_stats_finish` entries.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const FINISH_SLOTS: u32 = 6;
+const FINISH_SLOTS: u32 = 5;
+
+/// Threads in one `pass_stats_hist` or `pass_stats_radix_hist` workgroup.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const STATS_HIST_THREADS: u32 = 256;
+
+/// Maximum workgroups dispatched by `pass_stats_hist` and `pass_stats_radix_hist`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const STATS_HIST_GROUPS: u32 = 64;
+
+/// Words in the pass-0 histogram buffer holding `inside_count` and three 256-bin histograms.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const STATS_HIST_WORDS: u64 = 1 + 3 * 256;
+
+/// Words in the per-stage finish histogram buffer (four 256-bin histograms).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FINISH_HIST_WORDS: u64 = 4 * 256;
+
+/// Words in the finish state buffer carried between radix stages.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const FINISH_STATE_WORDS: u64 = 16;
+
+/// Zeroed pass-0 histogram buffer written before each histogram pass.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const ZERO_HIST: [u32; STATS_HIST_WORDS as usize] = [0; STATS_HIST_WORDS as usize];
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const fn runs_level(entry: &KernelEntry, level: &LevelSpec) -> bool {
@@ -125,13 +153,13 @@ pub(crate) struct StatsVariant {
 pub(crate) static STATS_VARIANTS: [StatsVariant; 2] = [
     StatsVariant {
         threads: 256,
-        scope: &PASS_STATS_SCOPE_256,
+        scope: &PASS_STATS_HIST,
         quick_finish: &PASS_STATS_FINISH_QUICK_256,
         level3_finish: &PASS_STATS_FINISH_LEVEL3_256,
     },
     StatsVariant {
         threads: 1024,
-        scope: &PASS_STATS_SCOPE_1024,
+        scope: &PASS_STATS_HIST,
         quick_finish: &PASS_STATS_FINISH_QUICK_1024,
         level3_finish: &PASS_STATS_FINISH_LEVEL3_1024,
     },
@@ -139,20 +167,37 @@ pub(crate) static STATS_VARIANTS: [StatsVariant; 2] = [
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = {
+    assert!(
+        PASS_STATS_HIST.workgroup[0] == STATS_HIST_THREADS,
+        "pass_stats_hist runs 256 threads per workgroup"
+    );
+    assert!(
+        PASS_STATS_HIST.binds_densely(SCOPE_SLOTS),
+        "pass_stats_hist binds its five slots"
+    );
+    assert!(
+        PASS_STATS_RADIX_HIST.workgroup[0] == STATS_HIST_THREADS,
+        "pass_stats_radix_hist runs 256 threads per workgroup"
+    );
+    assert!(
+        PASS_STATS_RADIX_HIST.binds_densely(RADIX_SLOTS),
+        "pass_stats_radix_hist binds its seven slots"
+    );
+
     let mut index = 0;
     while index < STATS_VARIANTS.len() {
         let variant = &STATS_VARIANTS[index];
         assert!(
             variant.scope.binding_slots() == SCOPE_SLOTS,
-            "every scope entry binds its three slots"
+            "every scope entry binds its five slots"
         );
         assert!(
             variant.quick_finish.binding_slots() == FINISH_SLOTS,
-            "every quick finish entry binds its six slots"
+            "every quick finish entry binds its five slots"
         );
         assert!(
             variant.level3_finish.binding_slots() == FINISH_SLOTS,
-            "every level-3 finish entry binds its six slots"
+            "every level-3 finish entry binds its five slots"
         );
         index += 1;
     }
@@ -193,6 +238,12 @@ pub(crate) struct StatsScratch {
     pub rhos: GpuBuffer,
     /// Each block's energy, or a value past the inside limit when its footprint leaves the frame.
     pub gates: GpuBuffer,
+    /// Global pass-0 histograms and inside-frame count written by `pass_stats_hist`.
+    pub hist: GpuBuffer,
+    /// Per-stage histograms written by `pass_stats_radix_hist` and cleared by `pass_stats_finish`.
+    pub finish_hist: GpuBuffer,
+    /// Radix state words carried between `pass_stats_finish` and `pass_stats_radix_hist` stages.
+    pub finish_state: GpuBuffer,
     /// A static zeroed pooled buffer so unconditional launches share the same bindings.
     pub never_pooled: GpuBuffer,
 }
@@ -215,6 +266,9 @@ impl StatsScratch {
         let residual_blocks = area_grid.blocks().max(level3_grid.blocks());
         let quick_bytes = quick_grid.blocks() * WORD_BYTES;
         let residual_bytes = residual_blocks * WORD_BYTES;
+        let hist_bytes = STATS_HIST_WORDS * WORD_BYTES;
+        let finish_hist_bytes = FINISH_HIST_WORDS * WORD_BYTES;
+        let finish_state_bytes = FINISH_STATE_WORDS * WORD_BYTES;
         let never_pooled_words = [0.0_f32; POOLED_WORDS as usize];
 
         Ok(Self {
@@ -225,6 +279,9 @@ impl StatsScratch {
             energies: client.alloc(residual_bytes)?,
             rhos: client.alloc(residual_bytes)?,
             gates: client.alloc(residual_bytes)?,
+            hist: client.alloc(hist_bytes)?,
+            finish_hist: client.alloc(finish_hist_bytes)?,
+            finish_state: client.alloc(finish_state_bytes)?,
             never_pooled: client.upload_read_only(&never_pooled_words)?,
         })
     }
@@ -550,7 +607,7 @@ impl StatsFinish {
     }
 }
 
-/// Queues the scope over the blocks `finish` reduces.
+/// Queues the pass-0 histogram and scope count over the blocks `finish` reduces.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn queue_scope(
     client: &GpuClient,
@@ -558,22 +615,34 @@ pub(crate) fn queue_scope(
     finish: &StatsFinish,
     pooled: &GpuBuffer,
 ) -> Result<(), GpuError> {
-    let count = finish.residuals;
-    let block_bytes = u64::from(count) * WORD_BYTES;
-    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
+    client.write_small(&scratch.hist, &ZERO_HIST)?;
 
-    let push = [count];
+    let values_bytes = u64::from(finish.values) * WORD_BYTES;
+    let block_bytes = u64::from(finish.residuals) * WORD_BYTES;
+    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
+    let hist_bytes = STATS_HIST_WORDS * WORD_BYTES;
+    let values = if finish.quick {
+        scratch.block_values.range(0, values_bytes)
+    } else {
+        client.dummy_buffer().whole()
+    };
+
+    let max_count = finish.residuals.max(finish.values);
+    let groups = max_count.div_ceil(STATS_HIST_THREADS).clamp(1, STATS_HIST_GROUPS);
+    let push = [finish.values, finish.residuals, u32::from(finish.quick)];
     let bindings = [
+        values,
         scratch.energies.range(0, block_bytes),
         scratch.gates.range(0, block_bytes),
         pooled.range(0, pooled_bytes),
+        scratch.hist.range(0, hist_bytes),
     ];
     let launch = Launch {
         kernel: scratch.variant.scope,
         spec: &[],
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,
-        groups: [1, 1, 1],
+        groups: [groups, 1, 1],
     };
 
     client.dispatch(&launch)
@@ -606,6 +675,9 @@ pub(crate) fn queue_finish(
 
     let values_bytes = u64::from(finish.values) * WORD_BYTES;
     let block_bytes = u64::from(finish.residuals) * WORD_BYTES;
+    let hist_bytes = STATS_HIST_WORDS * WORD_BYTES;
+    let finish_hist_bytes = FINISH_HIST_WORDS * WORD_BYTES;
+    let finish_state_bytes = FINISH_STATE_WORDS * WORD_BYTES;
     let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
     let values = if finish.quick {
         scratch.block_values.range(0, values_bytes)
@@ -613,22 +685,59 @@ pub(crate) fn queue_finish(
         client.dummy_buffer().whole()
     };
 
-    let push = [finish.values, finish.residuals, finish.quantile.to_bits()];
-    let bindings = [
+    let max_count = finish.residuals.max(finish.values);
+    let groups = max_count.div_ceil(STATS_HIST_THREADS).clamp(1, STATS_HIST_GROUPS);
+    let quick_flag = u32::from(finish.quick);
+    let quantile_bits = finish.quantile.to_bits();
+
+    let finish_bindings = [
+        scratch.hist.range(0, hist_bytes),
+        scratch.finish_hist.range(0, finish_hist_bytes),
+        scratch.finish_state.range(0, finish_state_bytes),
+        out_stats,
+        pooled.range(0, pooled_bytes),
+    ];
+    let radix_bindings = [
         values,
         scratch.energies.range(0, block_bytes),
         scratch.rhos.range(0, block_bytes),
         scratch.gates.range(0, block_bytes),
-        out_stats,
         pooled.range(0, pooled_bytes),
+        scratch.finish_state.range(0, finish_state_bytes),
+        scratch.finish_hist.range(0, finish_hist_bytes),
     ];
-    let launch = Launch {
+
+    let push_stage0 = [finish.values, finish.residuals, quantile_bits, 0];
+    let launch_stage0 = Launch {
         kernel,
         spec: &[],
-        push: bytemuck::cast_slice(&push),
-        bindings: &bindings,
+        push: bytemuck::cast_slice(&push_stage0),
+        bindings: &finish_bindings,
         groups: [1, 1, 1],
     };
+    client.dispatch(&launch_stage0)?;
 
-    client.dispatch(&launch)
+    for stage in 1..=7_u32 {
+        let radix_push = [finish.values, finish.residuals, stage, quick_flag];
+        let radix_launch = Launch {
+            kernel: &PASS_STATS_RADIX_HIST,
+            spec: &[],
+            push: bytemuck::cast_slice(&radix_push),
+            bindings: &radix_bindings,
+            groups: [groups, 1, 1],
+        };
+        client.dispatch(&radix_launch)?;
+
+        let finish_push = [finish.values, finish.residuals, quantile_bits, stage];
+        let finish_launch = Launch {
+            kernel,
+            spec: &[],
+            push: bytemuck::cast_slice(&finish_push),
+            bindings: &finish_bindings,
+            groups: [1, 1, 1],
+        };
+        client.dispatch(&finish_launch)?;
+    }
+
+    Ok(())
 }
