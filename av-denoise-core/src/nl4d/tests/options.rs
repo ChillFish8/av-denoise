@@ -1,5 +1,12 @@
 use crate::error::Error;
-use crate::nl4d::{Nl4dOptions, Nl4dParams, nl4d_default_lambda_ht, nl4d_pool_ratio, resolve_params};
+use crate::nl4d::{
+    Nl4dOptions,
+    Nl4dParams,
+    StabiliseStrength,
+    nl4d_default_lambda_ht,
+    nl4d_pool_ratio,
+    resolve_params,
+};
 use crate::nlmeans::{ChannelMode, NlmParams, PrefilterMode};
 
 const ALL_CHANNELS: [ChannelMode; 2] = [ChannelMode::Luma, ChannelMode::Chroma];
@@ -216,4 +223,71 @@ fn the_temporal_radius_reaches_both_the_front_end_and_the_grouping_stage() {
 
     assert_eq!(params.temporal_radius, 3);
     assert_eq!(params.nlm.temporal_radius, 3);
+}
+
+#[test]
+fn nl4d_options_default_to_stabilise_none() {
+    let options = Nl4dOptions::default();
+    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
+
+    assert_eq!(options.stabilise, None);
+    assert_eq!(Nl4dParams::default().stabilise, None);
+    assert_eq!(params.stabilise, None);
+}
+
+#[test]
+fn resolve_params_propagates_stabilise_for_both_planes() {
+    let options = Nl4dOptions {
+        stabilise: Some(StabiliseStrength::High),
+        ..Nl4dOptions::default()
+    };
+
+    for channels in ALL_CHANNELS {
+        let params = resolve_params(&options, channels).expect("resolve");
+        assert_eq!(
+            params.stabilise,
+            Some(StabiliseStrength::High),
+            "channels {channels:?}"
+        );
+    }
+}
+
+#[test]
+fn stabilise_strength_presets_match_spec() {
+    let expected = [
+        (StabiliseStrength::VeryLow, 60.0 / 16320.0, 0.25, 0.50),
+        (StabiliseStrength::Low, 100.0 / 16320.0, 0.40, 0.40),
+        (StabiliseStrength::Medium, 150.0 / 16320.0, 0.55, 0.30),
+        (StabiliseStrength::High, 220.0 / 16320.0, 0.70, 0.25),
+        (StabiliseStrength::VeryHigh, 320.0 / 16320.0, 0.85, 0.20),
+    ];
+
+    let presets: Vec<_> = expected
+        .iter()
+        .map(|(strength, th_mad, max_blend, conf_floor)| {
+            let preset = strength.preset();
+            assert!(
+                (preset.th_mad - th_mad).abs() < f32::EPSILON,
+                "{strength:?} th_mad: got {}, want {th_mad}",
+                preset.th_mad
+            );
+            assert!(
+                (preset.max_blend - max_blend).abs() < f32::EPSILON,
+                "{strength:?} max_blend: got {}, want {max_blend}",
+                preset.max_blend
+            );
+            assert!(
+                (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
+                "{strength:?} conf_floor: got {}, want {conf_floor}",
+                preset.conf_floor
+            );
+            preset
+        })
+        .collect();
+
+    for pair in presets.windows(2) {
+        assert!(pair[0].th_mad < pair[1].th_mad);
+        assert!(pair[0].max_blend < pair[1].max_blend);
+        assert!(pair[0].conf_floor > pair[1].conf_floor);
+    }
 }

@@ -52,7 +52,6 @@ pub use self::gpu::{
     PendingBatchRead,
     PendingRead,
 };
-pub use self::nl4d::Nl4dOptions;
 pub use self::nl4d::grain::{
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,
@@ -69,6 +68,7 @@ pub use self::nl4d::grain::{
     build_table,
     frame_rows,
 };
+pub use self::nl4d::{Nl4dOptions, StabiliseStrength};
 pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     DenoisingMode,
