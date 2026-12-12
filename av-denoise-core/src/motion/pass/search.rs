@@ -21,6 +21,12 @@ const SEARCH_SLOTS: u32 = 8;
 /// Units in one cube of `pass_level_search_coarse`.
 const COARSE_SEARCH_UNITS: u32 = 256;
 
+/// Units in one cube of `pass_level_search_level2`.
+const LEVEL2_SEARCH_UNITS: u32 = 128;
+
+/// Units in one cube of `pass_level_search_level3`.
+const LEVEL3_SEARCH_UNITS: u32 = 64;
+
 /// The start of every block SSD's row counter.
 ///
 /// It reaches the shader as a push constant, so the compiler keeps the row loop and its exit stays
@@ -110,6 +116,8 @@ const _: () = {
         let kernel = variant.kernel;
         let expected_units = match variant.starts {
             SearchStarts::Coarse if variant.level.radius == COARSE.radius => COARSE_SEARCH_UNITS,
+            SearchStarts::Parent if variant.level.block == LEVELS[1].block => LEVEL2_SEARCH_UNITS,
+            SearchStarts::Parent if variant.level.block == LEVELS[2].block => LEVEL3_SEARCH_UNITS,
             _ => SEARCH_UNITS,
         };
         assert!(

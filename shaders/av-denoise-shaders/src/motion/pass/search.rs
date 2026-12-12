@@ -561,43 +561,55 @@ pub(super) fn parent_median(
     }
 }
 
-/// How many of nine values lie below one value, and how many at or below it.
-#[derive(Copy, Clone)]
-struct Rank {
-    below: u32,
-    up_to: u32,
-}
-
-/// The rank of `value` among `values`.
+/// Branchless median of three signed integers.
 #[inline(always)]
-fn rank_of(values: &[i32; 9], value: i32) -> Rank {
-    let mut below = 0_u32;
-    let mut up_to = 0_u32;
-
-    unroll!(OTHER in 0..9 => {
-        let other = read_unchecked(values, OTHER);
-        below += u32::from(other < value);
-        up_to += u32::from(other <= value);
-    });
-
-    Rank { below, up_to }
+fn median_of_three(a: i32, b: i32, c: i32) -> i32 {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let mid = hi.min(c);
+    lo.max(mid)
 }
 
-/// The fifth smallest of nine values.
+/// The fifth smallest of nine values via Paeth's branchless 3x3 triple network.
 #[inline(always)]
 fn median_of_nine(values: &[i32; 9]) -> i32 {
-    let mut median = read_unchecked(values, 0);
+    let v0 = read_unchecked(values, 0);
+    let v1 = read_unchecked(values, 1);
+    let v2 = read_unchecked(values, 2);
+    let a0 = v0.min(v1);
+    let a2 = v0.max(v1);
+    let min0 = a0.min(v2);
+    let t0 = a0.max(v2);
+    let mid0 = t0.min(a2);
+    let max0 = t0.max(a2);
 
-    unroll!(CANDIDATE in 0..9 => {
-        let value = read_unchecked(values, CANDIDATE);
-        let rank = rank_of(values, value);
+    let v3 = read_unchecked(values, 3);
+    let v4 = read_unchecked(values, 4);
+    let v5 = read_unchecked(values, 5);
+    let b0 = v3.min(v4);
+    let b2 = v3.max(v4);
+    let min1 = b0.min(v5);
+    let t1 = b0.max(v5);
+    let mid1 = t1.min(b2);
+    let max1 = t1.max(b2);
 
-        if (rank.below <= 4) & (4 < rank.up_to) {
-            median = value;
-        }
-    });
+    let v6 = read_unchecked(values, 6);
+    let v7 = read_unchecked(values, 7);
+    let v8 = read_unchecked(values, 8);
+    let c0 = v6.min(v7);
+    let c2 = v6.max(v7);
+    let min2 = c0.min(v8);
+    let t2 = c0.max(v8);
+    let mid2 = t2.min(c2);
+    let max2 = t2.max(c2);
 
-    median
+    let max_m01 = min0.max(min1);
+    let max_of_mins = max_m01.max(min2);
+    let min_x01 = max0.min(max1);
+    let min_of_maxs = min_x01.min(max2);
+    let med_of_mids = median_of_three(mid0, mid1, mid2);
+
+    median_of_three(max_of_mins, med_of_mids, min_of_maxs)
 }
 
 /// Emits one wide-level `pass_level_search` entry per row, delegating to `$module::$func`.
@@ -809,13 +821,13 @@ wide_search_entries!(
 
 /// Emits one fine radius-2 `pass_level_search` entry per row, delegating to `search_fine_levels`.
 macro_rules! fine_search_entries {
-    ($(($suffix:ident, $block:literal, $step:literal, $pixels:literal, $tile_pixels:literal)),* $(,)?) => {
+    ($(($suffix:ident, $block:literal, $step:literal, $pixels:literal, $tile_pixels:literal, $units:literal)),* $(,)?) => {
         $(
             #[expect(
                 clippy::too_many_arguments,
                 reason = "every argument is a binding, a builtin or a shared array"
             )]
-            #[spirv(compute(threads(128)))]
+            #[spirv(compute(threads($units)))]
             pub fn ${concat(pass_level_search_, $suffix)}(
                 #[spirv(workgroup_id)] block_id: UVec3,
                 #[spirv(num_workgroups)] grid: UVec3,
@@ -843,7 +855,13 @@ macro_rules! fine_search_entries {
                     indices: plane_indices,
                     ssds: plane_ssds,
                 };
-                super::search_fine_levels::pass_level_search_fine::<$block, $step, $pixels, $tile_pixels>(
+                super::search_fine_levels::pass_level_search_fine::<
+                    $block,
+                    $step,
+                    $pixels,
+                    $tile_pixels,
+                    $units,
+                >(
                     block_id,
                     grid,
                     unit,
@@ -866,4 +884,4 @@ macro_rules! fine_search_entries {
     };
 }
 
-fine_search_entries!((level2, 32, 16, 1024, 1296), (level3, 16, 8, 256, 400),);
+fine_search_entries!((level2, 32, 16, 1056, 1332, 128), (level3, 16, 8, 272, 420, 64),);
