@@ -15,6 +15,7 @@ use av_denoise::{
     PlaneOptions,
     PrefilterMode,
     Preset,
+    StabiliseStrength,
     Subsampling,
     TuningMode,
     nlmeans_search_radius_for,
@@ -153,6 +154,8 @@ pub struct RawParams {
     pub chroma_sigma_scale: Option<f64>,
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
+    pub stabilise: Option<bool>,
+    pub stabilise_strength: Option<String>,
 }
 
 fn nonnegative(value: i64, field: &str) -> Result<u32, anyhow::Error> {
@@ -171,6 +174,24 @@ fn parse_channel_mode(raw: &str) -> Result<ChannelIntent, anyhow::Error> {
     };
 
     Ok(intent)
+}
+
+/// Parses a `stabilise_strength` name.
+fn parse_stabilise_strength(raw: &str) -> Result<StabiliseStrength, anyhow::Error> {
+    let strength = match raw.to_ascii_lowercase().as_str() {
+        "verylow" => StabiliseStrength::VeryLow,
+        "low" => StabiliseStrength::Low,
+        "medium" => StabiliseStrength::Medium,
+        "high" => StabiliseStrength::High,
+        "veryhigh" => StabiliseStrength::VeryHigh,
+        other => {
+            anyhow::bail!(
+                "unknown stabilise_strength '{other}', expected one of verylow, low, medium, high, veryhigh"
+            );
+        },
+    };
+
+    Ok(strength)
 }
 
 /// Rejects a parameter set on an algorithm that never reads it.
@@ -202,6 +223,8 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("spatial_radius", raw.spatial_radius.is_some()),
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
+        ("stabilise", raw.stabilise.is_some()),
+        ("stabilise_strength", raw.stabilise_strength.is_some()),
     ];
 
     match algorithm_kind {
@@ -380,6 +403,20 @@ pub fn plane_options_from(
             }
         },
         AlgorithmKind::Nl4d => {
+            let stabilise_enabled = raw.stabilise.unwrap_or(false);
+            if raw.stabilise_strength.is_some() && !stabilise_enabled {
+                anyhow::bail!("stabilise_strength requires stabilise=True");
+            }
+            let stabilise = if stabilise_enabled {
+                let strength = match raw.stabilise_strength.as_deref() {
+                    Some(name) => parse_stabilise_strength(name)?,
+                    None => StabiliseStrength::Medium,
+                };
+                Some(strength)
+            } else {
+                None
+            };
+
             let options = Nl4dOptions {
                 sigma: raw.sigma.map(|value| value as f32),
                 sigma_scale: raw
@@ -403,6 +440,7 @@ pub fn plane_options_from(
                     Some(enabled) => enabled,
                     None => Nl4dOptions::default().pooled_threshold,
                 },
+                stabilise,
                 ..Nl4dOptions::default()
             };
 
