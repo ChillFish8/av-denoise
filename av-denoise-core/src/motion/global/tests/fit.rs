@@ -1,14 +1,17 @@
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::motion::MotionCtx;
-use crate::motion::global::fit::{FitField, FitScratch, run_model_fit};
+use crate::motion::global::fit::{FitField, FitScratch, run_model_fit, run_model_fit_multi};
 use crate::motion::global::tests::fit_checks::{
+    DETAILED,
     FIT_SLOT,
     FLAT_DARK,
     FitCase,
     Fitted,
+    HEIGHT,
     PRIOR_SLOT,
     RING_DEPTH,
     Similarity,
+    WIDTH,
     block_count,
     block_matched_pair,
     camera_field,
@@ -298,4 +301,81 @@ fn fit_with_slots(prior: Option<u32>, slot: u32) -> Result<(), GpuError> {
         &inputs.models,
         slot,
     )
+}
+
+#[test]
+fn fused_fit_chain_matches_multi_dispatch_chain_with_and_without_prior() {
+    let gpu = test_gpu_client();
+    let align = gpu_align(&gpu);
+    let ctx = fit_grid(WIDTH, HEIGHT, align);
+    let camera = Similarity::about_centre(1.5, 1.02, 5.5, -3.25);
+    let field = camera_field(&ctx, camera);
+    let other = random_field(&ctx, 11);
+    let stats = vec![DETAILED; block_count(&ctx)];
+
+    for prior in [None, Some(camera)] {
+        let case = FitCase {
+            width: WIDTH,
+            height: HEIGHT,
+            field: &field,
+            other: &other,
+            stats: &stats,
+            prior,
+        };
+        let fused_models = rust_gpu_fit_models(&gpu, &ctx, &case).expect("the fused fit queues");
+        let multi_inputs = GpuFitInputs::upload(&gpu, &ctx, &case).expect("the multi inputs upload");
+        let multi_scratch = FitScratch::new(&gpu, ctx.blocks_x, ctx.blocks_y).expect("the scratch allocates");
+        let multi_field = FitField {
+            field: &multi_inputs.pairs,
+            sad: &multi_inputs.sad,
+        };
+        let prior_slot = prior.map(|_| PRIOR_SLOT);
+
+        let queued = run_model_fit_multi(
+            &gpu,
+            &ctx,
+            WIDTH,
+            HEIGHT,
+            multi_field,
+            &multi_scratch,
+            prior_slot,
+            &multi_inputs.models,
+            FIT_SLOT,
+        );
+        queued.expect("the multi-dispatch fit queues");
+
+        let multi_models: Vec<f32> = gpu.read(&multi_inputs.models).expect("the multi models read");
+        let fused = Fitted::from_ring(&fused_models);
+        let multi = Fitted::from_ring(&multi_models);
+
+        assert_eq!(
+            fused.valid, 1.0,
+            "fused fit should be accepted for prior={prior:?}"
+        );
+        assert_eq!(fused.valid, multi.valid, "validity mismatch for prior={prior:?}");
+        assert!(
+            (fused.a - multi.a).abs() < 1.0e-5,
+            "a mismatch: fused={} multi={}",
+            fused.a,
+            multi.a
+        );
+        assert!(
+            (fused.b - multi.b).abs() < 1.0e-5,
+            "b mismatch: fused={} multi={}",
+            fused.b,
+            multi.b
+        );
+        assert!(
+            (fused.tx - multi.tx).abs() < 1.0e-4,
+            "tx mismatch: fused={} multi={}",
+            fused.tx,
+            multi.tx
+        );
+        assert!(
+            (fused.ty - multi.ty).abs() < 1.0e-4,
+            "ty mismatch: fused={} multi={}",
+            fused.ty,
+            multi.ty
+        );
+    }
 }

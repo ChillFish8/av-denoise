@@ -1,11 +1,23 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::common::clamp_position;
-use crate::helpers::{ffma, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{
+    ffma,
+    plane_min_f32,
+    plane_shuffle_xor,
+    plane_sum,
+    read_unchecked,
+    sclamp,
+    sync_cube,
+    unroll,
+    write_unchecked,
+};
 
 /// Units in one workgroup of [pass_unrelated_energy], a power of two.
 const UNRELATED_UNITS: u32 = 256;
+
+/// Subgroups one workgroup may span, covering 256 threads down to a subgroup width of 8.
+const MAX_PLANES: usize = (UNRELATED_UNITS / 8) as usize;
 
 /// The side of the square parts each block is also measured in.
 const UNRELATED_PART: u32 = 8;
@@ -22,9 +34,6 @@ const UNIT_PIXELS: u32 = BLOCK * BLOCK / UNRELATED_UNITS;
 /// The units that read one part.
 const PART_UNITS: u32 = UNRELATED_PART * UNRELATED_PART / UNIT_PIXELS;
 
-/// The parts of one block.
-const PART_COUNT: u32 = (BLOCK / UNRELATED_PART) * (BLOCK / UNRELATED_PART);
-
 /// The pixels of one block, as a float.
 const PIXEL_COUNT: f32 = (BLOCK * BLOCK) as f32;
 
@@ -32,18 +41,13 @@ const PIXEL_COUNT: f32 = (BLOCK * BLOCK) as f32;
 const UNIT_PIXEL_COUNT: f32 = UNIT_PIXELS as f32;
 
 const _: () = assert!(
-    UNRELATED_UNITS.trailing_zeros() == 8,
-    "the reductions halve over 8 unrolled rounds"
-);
-const _: () = assert!(
     (BLOCK * BLOCK).is_power_of_two() && UNRELATED_PART.is_power_of_two(),
     "the means multiply by exact reciprocals"
 );
 const _: () = assert!(
-    PART_UNITS * UNIT_PIXELS == UNRELATED_PART * UNRELATED_PART,
-    "whole units cover each part"
+    UNIT_PIXELS == 16 && PART_UNITS == 4 && UNRELATED_PART == 8,
+    "each unit reads two 8-pixel rows and four units cover each part"
 );
-const _: () = assert!(PART_COUNT <= UNRELATED_UNITS, "one unit holds each part's energy");
 
 /// Push constants for [pass_unrelated_energy].
 #[repr(C)]
@@ -53,32 +57,6 @@ pub struct UnrelatedEnergyParams {
     pub width: u32,
     /// The guide's height in pixels.
     pub height: u32,
-}
-
-/// Where one block and its moved twin sit on their guides.
-#[derive(Copy, Clone)]
-struct BlockPair {
-    /// The x of the centre block's top-left pixel.
-    origin_x: i32,
-    /// The y of the centre block's top-left pixel.
-    origin_y: i32,
-    /// The x of the neighbour block's top-left pixel.
-    moved_x: i32,
-    /// The y of the neighbour block's top-left pixel.
-    moved_y: i32,
-    /// The guides' width in pixels.
-    width: u32,
-    /// The guides' height in pixels.
-    height: u32,
-}
-
-/// The centre and neighbour samples of one pixel of a block pair.
-#[derive(Copy, Clone)]
-struct PixelPair {
-    /// The centre guide's sample.
-    centre: f32,
-    /// The neighbour guide's sample.
-    moved: f32,
 }
 
 /// Writes what each level-1 block's match would cost against unrelated content.
@@ -97,20 +75,27 @@ pub fn pass_unrelated_energy(
     #[spirv(workgroup_id)] block_id: UVec3,
     #[spirv(num_workgroups)] grid: UVec3,
     #[spirv(local_invocation_index)] unit: u32,
+    #[spirv(subgroup_size)] plane_dim: u32,
+    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
     #[spirv(push_constant)] params: &UnrelatedEnergyParams,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] vectors: &[i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_energies: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_part_energies: &mut [f32],
-    #[spirv(workgroup)] centre_sums: &mut [f32; 256],
-    #[spirv(workgroup)] moved_sums: &mut [f32; 256],
-    #[spirv(workgroup)] part_sums: &mut [f32; 256],
-    #[spirv(workgroup)] part_least: &mut [f32; 256],
+    #[spirv(workgroup)] centre_planes: &mut [f32; MAX_PLANES],
+    #[spirv(workgroup)] moved_planes: &mut [f32; MAX_PLANES],
+    #[spirv(workgroup)] spread_centre_planes: &mut [f32; MAX_PLANES],
+    #[spirv(workgroup)] spread_moved_planes: &mut [f32; MAX_PLANES],
+    #[spirv(workgroup)] part_least_planes: &mut [f32; MAX_PLANES],
 ) {
     let block_x = block_id.x;
     let block_y = block_id.y;
     let block_index = block_y * grid.x + block_x;
+    let width = params.width;
+    let height = params.height;
+    let last_x = width as i32 - 1;
+    let last_y = height as i32 - 1;
     let inverse_pixels = const { 1.0 / (BLOCK * BLOCK) as f32 };
     let inverse_part_pixels = const { 1.0 / (UNRELATED_PART * UNRELATED_PART) as f32 };
     let margin = ((BLOCK - STEP) / 2) as i32;
@@ -119,238 +104,139 @@ pub fn pass_unrelated_energy(
     let vector_index = block_index * 2;
     let vector_x = read_unchecked(vectors, vector_index);
     let vector_y = read_unchecked(vectors, vector_index + 1);
-    let pair = BlockPair {
-        origin_x,
-        origin_y,
-        moved_x: origin_x + vector_x,
-        moved_y: origin_y + vector_y,
-        width: params.width,
-        height: params.height,
-    };
-    let first_pixel = unit * UNIT_PIXELS;
+    let moved_x = origin_x + vector_x;
+    let moved_y = origin_y + vector_y;
 
-    // Each plane's samples are read in a run of their own, so the loads share a descriptor and
-    // can issue as one clause.
+    let part = unit / PART_UNITS;
+    let member = unit % PART_UNITS;
+    let parts_across = BLOCK / UNRELATED_PART;
+    let part_col = part % parts_across;
+    let part_row = part / parts_across;
+    let local_x0 = (part_col * UNRELATED_PART) as i32;
+    let local_y0 = (part_row * UNRELATED_PART + member * 2) as i32;
+
+    // Each plane's samples are read in a run of their own and kept in registers for the spread pass.
+    let mut centre_pixels = [0.0_f32; UNIT_PIXELS as usize];
     let mut centre_total = 0.0_f32;
-    let mut centre_offset = 0;
-    loop {
-        let pixel = first_pixel + centre_offset;
-        let centre_sample = block_sample(centre, pair.origin_x, pair.origin_y, pair, pixel);
-        centre_total += centre_sample;
-        centre_offset += 1;
+    unroll!(ROW in 0..2 => {
+        let sample_y = sclamp(origin_y + local_y0 + ROW as i32, 0, last_y) as u32;
+        let row_base = sample_y * width;
 
-        if centre_offset >= UNIT_PIXELS {
-            break;
-        }
-    }
+        unroll!(COL in 0..8 => {
+            let sample_x = sclamp(origin_x + local_x0 + COL as i32, 0, last_x) as u32;
+            let sample = read_unchecked(centre, row_base + sample_x);
+            write_unchecked(&mut centre_pixels, ROW * 8 + COL, sample);
+            centre_total += sample;
+        });
+    });
 
+    let mut moved_pixels = [0.0_f32; UNIT_PIXELS as usize];
     let mut moved_total = 0.0_f32;
-    let mut moved_offset = 0;
-    loop {
-        let pixel = first_pixel + moved_offset;
-        let moved_sample = block_sample(neighbour, pair.moved_x, pair.moved_y, pair, pixel);
-        moved_total += moved_sample;
-        moved_offset += 1;
+    unroll!(ROW in 0..2 => {
+        let sample_y = sclamp(moved_y + local_y0 + ROW as i32, 0, last_y) as u32;
+        let row_base = sample_y * width;
 
-        if moved_offset >= UNIT_PIXELS {
-            break;
-        }
-    }
+        unroll!(COL in 0..8 => {
+            let sample_x = sclamp(moved_x + local_x0 + COL as i32, 0, last_x) as u32;
+            let sample = read_unchecked(neighbour, row_base + sample_x);
+            write_unchecked(&mut moved_pixels, ROW * 8 + COL, sample);
+            moved_total += sample;
+        });
+    });
 
-    write_unchecked(centre_sums, unit, centre_total);
-    write_unchecked(moved_sums, unit, moved_total);
-
-    sync_cube();
-
-    let lead = unit / PART_UNITS * PART_UNITS;
-    let mut centre_part_total = 0.0_f32;
-    let mut moved_part_total = 0.0_f32;
-    let mut member = 0;
-    loop {
-        let centre_member = read_unchecked(centre_sums, lead + member);
-        let moved_member = read_unchecked(moved_sums, lead + member);
-        centre_part_total += centre_member;
-        moved_part_total += moved_member;
-        member += 1;
-
-        if member >= PART_UNITS {
-            break;
-        }
-    }
-
+    let centre_pair = centre_total + plane_shuffle_xor(centre_total, 1);
+    let centre_part_total = centre_pair + plane_shuffle_xor(centre_pair, 2);
+    let moved_pair = moved_total + plane_shuffle_xor(moved_total, 1);
+    let moved_part_total = moved_pair + plane_shuffle_xor(moved_pair, 2);
     let centre_part_mean = centre_part_total * inverse_part_pixels;
     let moved_part_mean = moved_part_total * inverse_part_pixels;
 
+    let plane = unit / plane_dim;
+    let planes = UNRELATED_UNITS / plane_dim;
+    let plane_centre = plane_sum(centre_total);
+    let plane_moved = plane_sum(moved_total);
+    if plane_lane == 0 {
+        write_unchecked(centre_planes, plane, plane_centre);
+        write_unchecked(moved_planes, plane, plane_moved);
+    }
+
     sync_cube();
 
-    reduce_pair(centre_sums, moved_sums, unit);
+    let mut centre_whole = 0.0_f32;
+    let mut moved_whole = 0.0_f32;
+    let mut plane_index = 0;
+    loop {
+        centre_whole += read_unchecked(centre_planes, plane_index);
+        moved_whole += read_unchecked(moved_planes, plane_index);
+        plane_index += 1;
 
-    let centre_whole = read_unchecked(centre_sums, 0);
-    let moved_whole = read_unchecked(moved_sums, 0);
+        if plane_index >= planes {
+            break;
+        }
+    }
+
     let centre_mean = centre_whole * inverse_pixels;
     let moved_mean = moved_whole * inverse_pixels;
-
-    sync_cube();
 
     let part_gap = centre_part_mean - moved_part_mean;
     let scaled_gap = UNIT_PIXEL_COUNT * part_gap;
     let mut part_spread = scaled_gap * part_gap;
     let mut centre_spread = 0.0_f32;
     let mut moved_spread = 0.0_f32;
-    let mut spread_offset = 0;
-    loop {
-        let pixel = first_pixel + spread_offset;
-        let samples = pixel_pair(centre, neighbour, pair, pixel);
-        let centre_deviation = samples.centre - centre_mean;
-        let moved_deviation = samples.moved - moved_mean;
-        let centre_part_deviation = samples.centre - centre_part_mean;
-        let moved_part_deviation = samples.moved - moved_part_mean;
+    unroll!(PIXEL in 0..16 => {
+        let centre_sample = read_unchecked(&centre_pixels, PIXEL);
+        let moved_sample = read_unchecked(&moved_pixels, PIXEL);
+        let centre_deviation = centre_sample - centre_mean;
+        let moved_deviation = moved_sample - moved_mean;
+        let centre_part_deviation = centre_sample - centre_part_mean;
+        let moved_part_deviation = moved_sample - moved_part_mean;
         centre_spread = ffma(centre_deviation, centre_deviation, centre_spread);
         moved_spread = ffma(moved_deviation, moved_deviation, moved_spread);
         part_spread = ffma(centre_part_deviation, centre_part_deviation, part_spread);
         part_spread = ffma(moved_part_deviation, moved_part_deviation, part_spread);
-        spread_offset += 1;
+    });
 
-        if spread_offset >= UNIT_PIXELS {
-            break;
-        }
+    let part_energy_pair = part_spread + plane_shuffle_xor(part_spread, 1);
+    let part_energy = part_energy_pair + plane_shuffle_xor(part_energy_pair, 2);
+
+    let plane_centre_spread = plane_sum(centre_spread);
+    let plane_moved_spread = plane_sum(moved_spread);
+    let plane_part_least = plane_min_f32(part_energy);
+    if plane_lane == 0 {
+        write_unchecked(spread_centre_planes, plane, plane_centre_spread);
+        write_unchecked(spread_moved_planes, plane, plane_moved_spread);
+        write_unchecked(part_least_planes, plane, plane_part_least);
     }
 
-    write_unchecked(centre_sums, unit, centre_spread);
-    write_unchecked(moved_sums, unit, moved_spread);
-    write_unchecked(part_sums, unit, part_spread);
-
     sync_cube();
-
-    let holds_part = unit < PART_COUNT;
-    let part = if holds_part { unit } else { 0 };
-    let part_first = part * PART_UNITS;
-    let mut part_energy = 0.0_f32;
-    let mut part_member = 0;
-    loop {
-        let member_energy = read_unchecked(part_sums, part_first + part_member);
-        part_energy += member_energy;
-        part_member += 1;
-
-        if part_member >= PART_UNITS {
-            break;
-        }
-    }
-
-    let least_candidate = if holds_part { part_energy } else { f32::MAX };
-    write_unchecked(part_least, unit, least_candidate);
-
-    sync_cube();
-
-    reduce_pair(centre_sums, moved_sums, unit);
-    reduce_least(part_least, unit);
 
     if unit == 0 {
+        let mut centre_energy = 0.0_f32;
+        let mut moved_energy = 0.0_f32;
+        let mut least = f32::MAX;
+        let mut plane_index = 0;
+
+        loop {
+            centre_energy += read_unchecked(spread_centre_planes, plane_index);
+            moved_energy += read_unchecked(spread_moved_planes, plane_index);
+            let candidate = read_unchecked(part_least_planes, plane_index);
+            if candidate < least {
+                least = candidate;
+            }
+
+            plane_index += 1;
+
+            if plane_index >= planes {
+                break;
+            }
+        }
+
         let mean_gap = centre_mean - moved_mean;
         let scaled_mean_gap = PIXEL_COUNT * mean_gap;
-        let centre_energy = read_unchecked(centre_sums, 0);
-        let moved_energy = read_unchecked(moved_sums, 0);
         let spread_energy = centre_energy + moved_energy;
         let energy = ffma(scaled_mean_gap, mean_gap, spread_energy);
-        let least = read_unchecked(part_least, 0);
 
         write_unchecked(out_energies, block_index, energy);
         write_unchecked(out_part_energies, block_index, least);
     }
-}
-
-/// The centre and neighbour samples of the `pixel`th pixel of `pair`, read part by part.
-#[inline(always)]
-fn pixel_pair(centre: &[f32], neighbour: &[f32], pair: BlockPair, pixel: u32) -> PixelPair {
-    let centre_sample = block_sample(centre, pair.origin_x, pair.origin_y, pair, pixel);
-    let moved_sample = block_sample(neighbour, pair.moved_x, pair.moved_y, pair, pixel);
-
-    PixelPair {
-        centre: centre_sample,
-        moved: moved_sample,
-    }
-}
-
-/// The `plane` sample of the `pixel`th pixel of the block at `(base_x, base_y)`, read part by part.
-#[inline(always)]
-fn block_sample(plane: &[f32], base_x: i32, base_y: i32, pair: BlockPair, pixel: u32) -> f32 {
-    let pixel_x = part_major_x(pixel);
-    let pixel_y = part_major_y(pixel);
-    let sample_x = base_x + pixel_x;
-    let sample_y = base_y + pixel_y;
-
-    sample(plane, sample_x, sample_y, pair.width, pair.height)
-}
-
-/// The column in its block of the `pixel`th pixel when the block is read part by part.
-#[inline(always)]
-fn part_major_x(pixel: u32) -> i32 {
-    let part_pixels = UNRELATED_PART * UNRELATED_PART;
-    let parts_across = BLOCK / UNRELATED_PART;
-    let part = pixel / part_pixels;
-    let within = pixel % part_pixels;
-    let part_column = part % parts_across;
-
-    (part_column * UNRELATED_PART + within % UNRELATED_PART) as i32
-}
-
-/// The row in its block of the `pixel`th pixel when the block is read part by part.
-#[inline(always)]
-fn part_major_y(pixel: u32) -> i32 {
-    let part_pixels = UNRELATED_PART * UNRELATED_PART;
-    let parts_across = BLOCK / UNRELATED_PART;
-    let part = pixel / part_pixels;
-    let within = pixel % part_pixels;
-    let part_row = part / parts_across;
-
-    (part_row * UNRELATED_PART + within / UNRELATED_PART) as i32
-}
-
-/// The `plane` sample at `(x, y)`, clamped to the plane.
-#[inline(always)]
-fn sample(plane: &[f32], x: i32, y: i32, width: u32, height: u32) -> f32 {
-    let clamped_x = clamp_position(x, width);
-    let clamped_y = clamp_position(y, height);
-
-    read_unchecked(plane, clamped_y * width + clamped_x)
-}
-
-/// Sums both arrays of [UNRELATED_UNITS] partials into their first slot.
-#[inline(always)]
-fn reduce_pair(first: &mut [f32; 256], second: &mut [f32; 256], unit: u32) {
-    unroll!(ROUND in 0..8 => {
-        const STRIDE: u32 = UNRELATED_UNITS >> (ROUND + 1);
-
-        if unit < STRIDE {
-            let partner = unit + STRIDE;
-            let first_own = read_unchecked(first, unit);
-            let first_partner = read_unchecked(first, partner);
-            let first_total = first_own + first_partner;
-            write_unchecked(first, unit, first_total);
-
-            let second_own = read_unchecked(second, unit);
-            let second_partner = read_unchecked(second, partner);
-            let second_total = second_own + second_partner;
-            write_unchecked(second, unit, second_total);
-        }
-
-        sync_cube();
-    });
-}
-
-/// Moves the least of [UNRELATED_UNITS] values into the first slot.
-#[inline(always)]
-fn reduce_least(values: &mut [f32; 256], unit: u32) {
-    unroll!(ROUND in 0..8 => {
-        const STRIDE: u32 = UNRELATED_UNITS >> (ROUND + 1);
-
-        if unit < STRIDE {
-            let partner = read_unchecked(values, unit + STRIDE);
-            let current = read_unchecked(values, unit);
-            let least = if partner < current { partner } else { current };
-            write_unchecked(values, unit, least);
-        }
-
-        sync_cube();
-    });
 }

@@ -1,6 +1,7 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::shader_index::{
     MC_FIT_BANDS,
+    MC_FIT_CHAIN,
     MC_FIT_FINISH_GATE,
     MC_FIT_FINISH_POLISH,
     MC_FIT_FINISH_SCORE,
@@ -48,6 +49,7 @@ pub const FIT_BAND_WORDS: u32 = 4;
 ///
 /// Each pass weights a block by `1 / (1 + (residual / scale)^2)^2` against the previous pass's
 /// model, so blocks moving on their own fade out as the scale shrinks.
+#[cfg(test)]
 pub const FIT_SCALES: [f32; 4] = [16.0, 8.0, 4.0, 2.0];
 
 /// The residual, in luma pixels, within which a block counts as an inlier when polishing and
@@ -69,6 +71,10 @@ const SUMS_SLOTS: u32 = 7;
 /// The highest binding slots of the `mc_fit_finish` entries, which bind the models last.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const FINISH_SLOTS: u32 = 3;
+
+/// The binding slots of `mc_fit_chain`, the field, the SADs, the bands, the weights and the models.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const CHAIN_SLOTS: u32 = 5;
 
 /// The divisor of a block's neighbour agreement, four neighbours plus the prior of one half.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -124,6 +130,16 @@ const _: () = assert!(
 const _: () = assert!(
     MC_FIT_BANDS.binds_densely(BANDS_SLOTS),
     "mc_fit_bands binds the field, the SADs, the bands and the line counts"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_CHAIN.workgroup[0] == 1024,
+    "mc_fit_chain runs a 1024-thread workgroup"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    MC_FIT_CHAIN.binds_densely(CHAIN_SLOTS),
+    "mc_fit_chain binds the field, the SADs, the bands, the weights and the models"
 );
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = {
@@ -231,15 +247,55 @@ pub(crate) struct FitField<'a> {
 
 /// Queues a similarity camera model fit of one motion field into ring slot `slot` of `models`.
 ///
-/// It runs the bands, then a sums and a finish dispatch for weigh, gate, each of [FIT_SCALES]
-/// in solve, polish and score. The gate stage runs only from a `prior` slot. A scratch for another
-/// grid, or a slot past the ring, is refused.
+/// It runs the bands and then the fused fit chain covering weigh, optional prior gate, four
+/// reweighted solve passes, polish and score. A scratch for another grid, or a slot past the
+/// ring, is refused.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "the fit threads through every buffer and shape the kernels bind"
 )]
 pub(crate) fn run_model_fit(
+    client: &GpuClient,
+    ctx: &MotionCtx,
+    width: u32,
+    height: u32,
+    field: FitField<'_>,
+    scratch: &FitScratch,
+    prior: Option<u32>,
+    models: &GpuBuffer,
+    slot: u32,
+) -> Result<(), GpuError> {
+    scratch.check(&MC_FIT_BANDS, ctx)?;
+
+    let prior_slot = prior.unwrap_or(0);
+    let highest_slot = slot.max(prior_slot);
+    check_model_slot(models, highest_slot)?;
+
+    let launch = FitLaunch {
+        client,
+        ctx,
+        width,
+        height,
+        field,
+        scratch,
+        models,
+        prior_slot,
+        slot,
+    };
+
+    launch.bands()?;
+
+    launch.chain(prior.is_some())
+}
+
+/// Queues the multi-dispatch camera model fit chain for parity testing against [run_model_fit].
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fit threads through every buffer and shape the kernels bind"
+)]
+pub(crate) fn run_model_fit_multi(
     client: &GpuClient,
     ctx: &MotionCtx,
     width: u32,
@@ -380,7 +436,30 @@ impl FitLaunch<'_> {
         self.client.dispatch(&launch)
     }
 
+    /// Queues the fused single-workgroup fit chain after [bands].
+    pub(crate) fn chain(&self, has_prior: bool) -> Result<(), GpuError> {
+        let values = self.spec();
+        let spec = spec_values(&MC_FIT_CHAIN, &values);
+        let push = [u32::from(has_prior), self.prior_slot, self.slot];
+        let bindings = [
+            self.field_range(),
+            self.sad_range(),
+            self.scratch.bands.whole(),
+            self.scratch.weights.whole(),
+            self.models.whole(),
+        ];
+        let launch = Launch {
+            kernel: &MC_FIT_CHAIN,
+            spec: &spec,
+            push: bytemuck::cast_slice(&push),
+            bindings: &bindings,
+            groups: [1, 1, 1],
+        };
+        self.client.dispatch(&launch)
+    }
+
     /// Queues the sums then the finish of `stage` at residual scale `scale`.
+    #[cfg(test)]
     pub(crate) fn stage(&self, stage: u32, scale: f32) -> Result<(), GpuError> {
         self.sums(stage, scale)?;
 

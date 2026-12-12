@@ -2328,7 +2328,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_DEEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x908aa02e9f257a02,
+    source_hash: 0x7a0fedd8d7cb6131,
 };
 
 pub(crate) const MC_BLOCK_MATCH_COARSE_REFIT: KernelEntry = KernelEntry {
@@ -2349,7 +2349,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_REFIT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xea19504ae761ba9d,
+    source_hash: 0xeebbba9a9704ef86,
 };
 
 pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
@@ -2370,7 +2370,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xba28f9ef633d49e4,
+    source_hash: 0x80cced1ff8ba4472,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
@@ -2391,7 +2391,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x94a6c5cf196f9b5d,
+    source_hash: 0x56c8d7b9635c3a36,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_SAD: KernelEntry = KernelEntry {
@@ -2412,7 +2412,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x78f4e1aabe961770,
+    source_hash: 0x3a9ced93a0d2c97b,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
@@ -2433,7 +2433,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xbd7797e31f1e8fc7,
+    source_hash: 0xbfb911f494ddfd77,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
@@ -2454,7 +2454,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x02e8c40055d7adbc,
+    source_hash: 0x2c874dd93762a7a8,
 };
 
 pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
@@ -2475,7 +2475,7 @@ pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x61bcf26c4b139b0a,
+    source_hash: 0xdad93d3e89f55873,
 };
 
 pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
@@ -2496,7 +2496,7 @@ pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf4545c304a4bcd5d,
+    source_hash: 0xc0d019d6dc8937f9,
 };
 
 pub(crate) const MC_COMPOSE_MODELS: KernelEntry = KernelEntry {
@@ -2581,6 +2581,27 @@ pub(crate) const MC_FIT_BANDS: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0x2d958ac368f09912,
+};
+
+pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
+    name: "mc_fit_chain",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::global::fit_chain::mc_fit_chain",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/mc_fit_chain.spv.zst"),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_global_fit_chain_mc_fit_chain",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/mc_fit_chain.msl.zst"),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000018,
+    push_bytes: 12,
+    workgroup: [1024, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x4b3b26fb2fe57e67,
 };
 
 pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
@@ -2811,7 +2832,7 @@ pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x240847c7b933202d,
+    source_hash: 0x658fb42de31cd782,
 };
 
 pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV420: KernelEntry = KernelEntry {
@@ -8880,7 +8901,7 @@ pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9bfa8ef8166af3df,
+    source_hash: 0x54c8cbf35f01853e,
 };
 
 pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
@@ -8901,7 +8922,7 @@ pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x47dc0cef3c951670,
+    source_hash: 0x8d0fd52b07ade3f1,
 };
 
 pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
@@ -8922,7 +8943,7 @@ pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x26ad02b62109533e,
+    source_hash: 0x035e20c0d814fc66,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
@@ -8943,7 +8964,7 @@ pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7e5bb9ac99ded192,
+    source_hash: 0x8d3096991f1c94d5,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
@@ -8964,7 +8985,7 @@ pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5d8863729fe9ee4d,
+    source_hash: 0xf0b5133e84e5acaf,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
@@ -8985,7 +9006,7 @@ pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6b969af6c31bd0f3,
+    source_hash: 0x518c1f238886d813,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
@@ -9405,7 +9426,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x825d99e4847b4909,
+    source_hash: 0x56500a4abd11855d,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -9698,6 +9719,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &MC_DOWNSCALE,
     &MC_EXTRACT_LUMA,
     &MC_FIT_BANDS,
+    &MC_FIT_CHAIN,
     &MC_FIT_FINISH_GATE,
     &MC_FIT_FINISH_POLISH,
     &MC_FIT_FINISH_SCORE,

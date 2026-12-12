@@ -1,6 +1,7 @@
 pub mod bands;
 pub mod compose;
 pub mod fit;
+pub mod fit_chain;
 pub mod means;
 pub mod model;
 

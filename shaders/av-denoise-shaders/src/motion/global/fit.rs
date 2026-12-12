@@ -1,3 +1,4 @@
+use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
@@ -16,7 +17,7 @@ use crate::motion::MODEL_WORDS;
 use crate::sized::sized_entries;
 
 /// The weighted sums each fit workgroup reduces.
-const FIT_LANES: u32 = 8;
+pub(super) const FIT_LANES: u32 = 8;
 
 /// The words of the reduction scratch, one per lane and thread.
 const SCRATCH_WORDS: usize = (FIT_LANES * FIT_THREADS) as usize;
@@ -40,55 +41,55 @@ const FIT_STAGE_POLISH: u32 = 3;
 const FIT_STAGE_SCORE: u32 = 4;
 
 /// Weigh lane holding the base weight.
-const LANE_BASE: u32 = 0;
+pub(super) const LANE_BASE: u32 = 0;
 
 /// Weigh lane holding the base-weighted SAD.
-const LANE_BASE_SAD: u32 = 1;
+pub(super) const LANE_BASE_SAD: u32 = 1;
 
 /// Solve lane holding the weight.
-const LANE_WEIGHT: u32 = 0;
+pub(super) const LANE_WEIGHT: u32 = 0;
 
 /// Solve lane holding the weighted point's x.
-const LANE_POINT_X: u32 = 1;
+pub(super) const LANE_POINT_X: u32 = 1;
 
 /// Solve lane holding the weighted point's y.
-const LANE_POINT_Y: u32 = 2;
+pub(super) const LANE_POINT_Y: u32 = 2;
 
 /// Solve lane holding the weighted motion's x.
-const LANE_MOTION_X: u32 = 3;
+pub(super) const LANE_MOTION_X: u32 = 3;
 
 /// Solve lane holding the weighted motion's y.
-const LANE_MOTION_Y: u32 = 4;
+pub(super) const LANE_MOTION_Y: u32 = 4;
 
 /// Solve lane holding the weighted dot product of point and motion.
-const LANE_DOT: u32 = 5;
+pub(super) const LANE_DOT: u32 = 5;
 
 /// Solve lane holding the weighted cross product of point and motion.
-const LANE_CROSS: u32 = 6;
+pub(super) const LANE_CROSS: u32 = 6;
 
 /// Solve lane holding the weighted squared distance of the point.
-const LANE_SPREAD: u32 = 7;
+pub(super) const LANE_SPREAD: u32 = 7;
 
 /// Score lane holding the weighted capped squared residual of the model.
-const LANE_MODEL_SCORE: u32 = 0;
+pub(super) const LANE_MODEL_SCORE: u32 = 0;
 
 /// Score lane holding the weighted capped squared motion, the residual of no motion.
-const LANE_STILL_SCORE: u32 = 1;
+pub(super) const LANE_STILL_SCORE: u32 = 1;
 
 /// Score lane holding the weight.
-const LANE_SCORE_WEIGHT: u32 = 2;
+pub(super) const LANE_SCORE_WEIGHT: u32 = 2;
 
 /// Fit state word holding the field's mean SAD, or 0 when it has none.
-const STATE_SAD_SCALE: u32 = 0;
+pub(super) const STATE_SAD_SCALE: u32 = 0;
 
 /// Fit state word that is 1 when the reference model words hold a model.
-const STATE_REFERENCE_VALID: u32 = 1;
+pub(super) const STATE_REFERENCE_VALID: u32 = 1;
 
 /// The first of the reference model's `a, b, tx, ty` state words, with `t` about the frame centre.
-const STATE_REFERENCE: u32 = 2;
+pub(super) const STATE_REFERENCE: u32 = 2;
 
 /// Fit state word holding the largest residual scale the solve passes use.
-const STATE_SCALE_LIMIT: u32 = 6;
+pub(super) const STATE_SCALE_LIMIT: u32 = 6;
 
 /// The model word that is non-zero when the model holds motion.
 const MODEL_VALID: u32 = 4;
@@ -98,16 +99,16 @@ const UNLIMITED_SCALE: f32 = 1.0e30;
 
 /// The residual, in luma pixels, within which a block counts as an inlier when polishing and
 /// scoring.
-const FIT_INLIER_CAP: f32 = 2.0;
+pub(super) const FIT_INLIER_CAP: f32 = 2.0;
 
 /// The tangent of the largest roll a model may carry, 15 degrees.
 const MAX_ROLL_TAN: f32 = 0.267_949_2;
 
 /// The smallest SAD scale the SAD weight divides by.
-const MIN_SAD_SCALE: f32 = 1e-12;
+pub(super) const MIN_SAD_SCALE: f32 = 1e-12;
 
 /// How much a zero vector counts in a solve, so static overlays cannot anchor a moving fit.
-const ZERO_VECTOR_WEIGHT: f32 = 0.2;
+pub(super) const ZERO_VECTOR_WEIGHT: f32 = 0.2;
 
 /// Agreeing neighbours added to every block's count, so a block no neighbour agrees with keeps a
 /// little weight.
@@ -155,36 +156,36 @@ pub struct FitFinishParams {
 
 /// The block grid of the fitted field.
 #[derive(Copy, Clone)]
-struct FitGrid {
+pub(super) struct FitGrid {
     /// The frame width in pixels.
-    width: u32,
+    pub(super) width: u32,
     /// The frame height in pixels.
-    height: u32,
+    pub(super) height: u32,
     /// The side of one block in pixels.
-    blksize: u32,
+    pub(super) blksize: u32,
     /// The pixels between blocks.
-    step: u32,
+    pub(super) step: u32,
     /// Blocks along x.
-    blocks_x: u32,
+    pub(super) blocks_x: u32,
     /// Blocks along y.
-    blocks_y: u32,
+    pub(super) blocks_y: u32,
 }
 
 /// One block of the field, with its motion in luma pixels.
 #[derive(Copy, Clone)]
-struct FitBlock {
+pub(super) struct FitBlock {
     /// The block's column.
-    col: u32,
+    pub(super) col: u32,
     /// The block's row.
-    row: u32,
+    pub(super) row: u32,
     /// The vector's x.
-    mvx: i32,
+    pub(super) mvx: i32,
     /// The vector's y.
-    mvy: i32,
+    pub(super) mvy: i32,
     /// The vector's x as a float.
-    motion_x: f32,
+    pub(super) motion_x: f32,
     /// The vector's y as a float.
-    motion_y: f32,
+    pub(super) motion_y: f32,
 }
 
 /// Accumulates one stage of the camera-model fit over a pair field.
@@ -472,13 +473,19 @@ fn mc_fit_finish<const STAGE: u32>(
 fn finish_weigh(scratch: &[f32; SCRATCH_WORDS], state: &mut [f32]) {
     let base = lane_total(scratch, LANE_BASE);
     let base_sad = lane_total(scratch, LANE_BASE_SAD);
+
+    weigh_from_totals(base, base_sad, state);
+}
+
+/// Computes the mean SAD from reduced totals and initializes `state`.
+#[inline(always)]
+pub(super) fn weigh_from_totals<S: IndexUnchecked<f32> + ?Sized>(base: f32, base_sad: f32, state: &mut S) {
     let safe_base = fmax(base, MIN_SAD_SCALE);
     let mean_sad = base_sad / safe_base;
     let sad_scale = if base > 0.0 { mean_sad } else { 0.0 };
 
     write_unchecked(state, STATE_SAD_SCALE, sad_scale);
     write_unchecked(state, STATE_SCALE_LIMIT, UNLIMITED_SCALE);
-
     write_reference(state, 0.0, Similarity::IDENTITY);
 }
 
@@ -495,6 +502,35 @@ fn finish_gate(
     let model_score = lane_total(scratch, LANE_MODEL_SCORE);
     let still_score = lane_total(scratch, LANE_STILL_SCORE);
     let weight = lane_total(scratch, LANE_SCORE_WEIGHT);
+
+    gate_from_totals(
+        model_score,
+        still_score,
+        weight,
+        state,
+        models,
+        prior_slot,
+        centre_x,
+        centre_y,
+    );
+}
+
+/// Adopts the prior in `prior_slot` into `state` when it is valid and beats no motion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes the reduced gate totals, state slice, ring buffer and frame centre"
+)]
+#[inline(always)]
+pub(super) fn gate_from_totals<S: IndexUnchecked<f32> + ?Sized>(
+    model_score: f32,
+    still_score: f32,
+    weight: f32,
+    state: &mut S,
+    models: &[f32],
+    prior_slot: u32,
+    centre_x: f32,
+    centre_y: f32,
+) {
     let base = prior_slot * MODEL_WORDS;
     let prior_valid = read_unchecked(models, base + MODEL_VALID) != 0.0;
     let passes = beats_still(model_score, still_score, weight);
@@ -532,6 +568,28 @@ fn finish_solve(scratch: &[f32; SCRATCH_WORDS], state: &mut [f32]) {
     let sum_cross = lane_total(scratch, LANE_CROSS);
     let sum_spread = lane_total(scratch, LANE_SPREAD);
 
+    solve_from_totals(
+        weight, sum_px, sum_py, sum_dx, sum_dy, sum_dot, sum_cross, sum_spread, state,
+    );
+}
+
+/// Computes the closed-form least-squares similarity from reduced totals and writes it to `state`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes the eight reduced solve lanes and the target state slice"
+)]
+#[inline(always)]
+pub(super) fn solve_from_totals<S: IndexUnchecked<f32> + ?Sized>(
+    weight: f32,
+    sum_px: f32,
+    sum_py: f32,
+    sum_dx: f32,
+    sum_dy: f32,
+    sum_dot: f32,
+    sum_cross: f32,
+    sum_spread: f32,
+    state: &mut S,
+) {
     let safe_weight = fmax(weight, MIN_FIT_WEIGHT);
     let inverse_weight = 1.0 / safe_weight;
     let mean_px = sum_px * inverse_weight;
@@ -584,6 +642,35 @@ fn finish_score(
     let model_score = lane_total(scratch, LANE_MODEL_SCORE);
     let still_score = lane_total(scratch, LANE_STILL_SCORE);
     let weight = lane_total(scratch, LANE_SCORE_WEIGHT);
+
+    score_from_totals(
+        model_score,
+        still_score,
+        weight,
+        state,
+        models,
+        slot,
+        width,
+        height,
+    );
+}
+
+/// Writes the scored reference or identity to ring slot `slot`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes the reduced score totals, state slice, ring buffer and frame dimensions"
+)]
+#[inline(always)]
+pub(super) fn score_from_totals<S: IndexUnchecked<f32> + ?Sized>(
+    model_score: f32,
+    still_score: f32,
+    weight: f32,
+    state: &S,
+    models: &mut [f32],
+    slot: u32,
+    width: u32,
+    height: u32,
+) {
     let centre_x = width as f32 * 0.5;
     let centre_y = height as f32 * 0.5;
 
@@ -682,7 +769,7 @@ fn beats_still(model_score: f32, still_score: f32, weight: f32) -> bool {
 /// A winner of zero SAD counts fully when the window holds any other SAD, and not at all when the
 /// whole window is zero.
 #[inline(always)]
-fn contrast_weight(best_sad: f32, mean_sad: f32) -> f32 {
+pub(super) fn contrast_weight(best_sad: f32, mean_sad: f32) -> f32 {
     let contrast = block_contrast(best_sad, mean_sad);
 
     contrast / (contrast + CONTRAST_HALF_WEIGHT)
@@ -693,7 +780,7 @@ fn contrast_weight(best_sad: f32, mean_sad: f32) -> f32 {
 /// Border blocks, bar blocks, blocks reaching past the frame and blocks whose match lands outside
 /// it weigh nothing. The rest weigh by how many of their four neighbours agree with them.
 #[inline(always)]
-fn block_base_weight(
+pub(super) fn block_base_weight(
     field: &[i32],
     bands: &[u32],
     grid: &FitGrid,
@@ -806,7 +893,7 @@ fn reduce_lanes(scratch: &mut [f32; SCRATCH_WORDS], thread_id: u32) {
 
 /// The `a, b, tx, ty` words of `words` from `base`.
 #[inline(always)]
-fn read_model(words: &[f32], base: u32) -> Similarity {
+pub(super) fn read_model<S: IndexUnchecked<f32> + ?Sized>(words: &S, base: u32) -> Similarity {
     Similarity {
         a: read_unchecked(words, base),
         b: read_unchecked(words, base + 1),
@@ -817,7 +904,7 @@ fn read_model(words: &[f32], base: u32) -> Similarity {
 
 /// Writes the reference model words of the fit state.
 #[inline(always)]
-fn write_reference(state: &mut [f32], valid: f32, model: Similarity) {
+fn write_reference<S: IndexUnchecked<f32> + ?Sized>(state: &mut S, valid: f32, model: Similarity) {
     write_unchecked(state, STATE_REFERENCE_VALID, valid);
     write_unchecked(state, STATE_REFERENCE, model.a);
     write_unchecked(state, STATE_REFERENCE + 1, model.b);
@@ -827,7 +914,7 @@ fn write_reference(state: &mut [f32], valid: f32, model: Similarity) {
 
 /// The squared distance between `(motion_x, motion_y)` and the motion `model` gives `(x, y)`.
 #[inline(always)]
-fn residual_sq(model: Similarity, x: f32, y: f32, motion_x: f32, motion_y: f32) -> f32 {
+pub(super) fn residual_sq(model: Similarity, x: f32, y: f32, motion_x: f32, motion_y: f32) -> f32 {
     let stretch = model.a - 1.0;
     let rolled_y = model.b * y;
     let stretched_y = stretch * y;

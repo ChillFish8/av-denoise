@@ -2,8 +2,15 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::candidates::{BlockVector, WindowBest, model_centre, model_displacement, predicts_motion};
-use super::helpers::clamp_i32;
-use crate::helpers::{plane_min_f32, plane_min_u32, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{
+    plane_min_f32,
+    plane_min_u32,
+    read_unchecked,
+    sclamp,
+    sync_cube,
+    unroll,
+    write_unchecked,
+};
 use crate::sized::sized_entries;
 
 /// The threads of one fine block-match workgroup.
@@ -701,30 +708,45 @@ fn stage_centre<const BLKSIZE: u32, const THREADS: u32, const BLOCK_PIXELS: usiz
     site: &BlockSite,
     level: &SearchLevel,
 ) {
+    let block_pixels = BLOCK_PIXELS as u32;
     let width = level.width as i32;
     let height = level.height as i32;
+    let interior_x = (site.origin_x >= 0) & (site.origin_x + BLKSIZE as i32 <= width);
+    let interior_y = (site.origin_y >= 0) & (site.origin_y + BLKSIZE as i32 <= height);
 
-    if site.thread_id < BLKSIZE {
-        let mut pixel_y = 0;
-        loop {
-            let mut pixel_x = site.thread_id;
+    let mut index = site.thread_id;
+    if index < block_pixels {
+        if interior_x & interior_y {
+            let base = site.centre_base + (site.origin_y as u32) * level.width + (site.origin_x as u32);
+
             loop {
-                let clamped_x = clamp_i32(site.origin_x + pixel_x as i32, width);
-                let clamped_y = clamp_i32(site.origin_y + pixel_y as i32, height);
-                let pixel_index = (clamped_y * width + clamped_x) as u32;
-                let value = read_unchecked(pyramid, site.centre_base + pixel_index);
-                write_unchecked(centre_smem, pixel_y * BLKSIZE + pixel_x, value);
-                pixel_x += THREADS;
+                let pixel_y = index / BLKSIZE;
+                let pixel_x = index % BLKSIZE;
+                let value = read_unchecked(pyramid, base + pixel_y * level.width + pixel_x);
+                write_unchecked(centre_smem, index, value);
+                index += THREADS;
 
-                if pixel_x >= BLKSIZE {
+                if index >= block_pixels {
                     break;
                 }
             }
+        } else {
+            let last_x = width - 1;
+            let last_y = height - 1;
 
-            pixel_y += 1;
+            loop {
+                let pixel_y = index / BLKSIZE;
+                let pixel_x = index % BLKSIZE;
+                let clamped_x = sclamp(site.origin_x + pixel_x as i32, 0, last_x) as u32;
+                let clamped_y = sclamp(site.origin_y + pixel_y as i32, 0, last_y) as u32;
+                let pixel_index = clamped_y * level.width + clamped_x;
+                let value = read_unchecked(pyramid, site.centre_base + pixel_index);
+                write_unchecked(centre_smem, index, value);
+                index += THREADS;
 
-            if pixel_y >= BLKSIZE {
-                break;
+                if index >= block_pixels {
+                    break;
+                }
             }
         }
     }
@@ -885,25 +907,47 @@ fn stage_window<const BLKSIZE: u32, const RADIUS: u32, const THREADS: u32, const
     thread_id: u32,
     level: &SearchLevel,
 ) {
-    let stride = window_stride(BLKSIZE, RADIUS);
+    let stride = const { window_stride(BLKSIZE, RADIUS) };
+    let rows = const { BLKSIZE + 2 * RADIUS };
     let area = WINDOW_AREA as u32;
     let width = level.width as i32;
     let height = level.height as i32;
+    let interior_x = (window_x0 >= 0) & (window_x0 + stride as i32 <= width);
+    let interior_y = (window_y0 >= 0) & (window_y0 + rows as i32 <= height);
 
     let mut index = thread_id;
     if index < area {
-        loop {
-            let window_y = index / stride;
-            let window_x = index % stride;
-            let source_x = clamp_i32(window_x0 + window_x as i32, width);
-            let source_y = clamp_i32(window_y0 + window_y as i32, height);
-            let pixel_index = (source_y * width + source_x) as u32;
-            let value = read_unchecked(pyramid, neighbour_base + pixel_index);
-            write_unchecked(window, index, value);
-            index += THREADS;
+        if interior_x & interior_y {
+            let base = neighbour_base + (window_y0 as u32) * level.width + (window_x0 as u32);
 
-            if index >= area {
-                break;
+            loop {
+                let window_y = index / stride;
+                let window_x = index % stride;
+                let value = read_unchecked(pyramid, base + window_y * level.width + window_x);
+                write_unchecked(window, index, value);
+                index += THREADS;
+
+                if index >= area {
+                    break;
+                }
+            }
+        } else {
+            let last_x = width - 1;
+            let last_y = height - 1;
+
+            loop {
+                let window_y = index / stride;
+                let window_x = index % stride;
+                let source_x = sclamp(window_x0 + window_x as i32, 0, last_x) as u32;
+                let source_y = sclamp(window_y0 + window_y as i32, 0, last_y) as u32;
+                let pixel_index = source_y * level.width + source_x;
+                let value = read_unchecked(pyramid, neighbour_base + pixel_index);
+                write_unchecked(window, index, value);
+                index += THREADS;
+
+                if index >= area {
+                    break;
+                }
             }
         }
     }
