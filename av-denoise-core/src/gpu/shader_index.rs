@@ -20,6 +20,7 @@ pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_cell_map_probe.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -40,6 +41,7 @@ pub(crate) const COLLAB_DIVERGENT_SHUFFLE_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_divergent_shuffle_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -60,6 +62,7 @@ pub(crate) const COLLAB_FILTER_G16_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g16_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -80,6 +83,7 @@ pub(crate) const COLLAB_FILTER_G16_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g16_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -100,6 +104,7 @@ pub(crate) const COLLAB_FILTER_G4_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g4_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -120,6 +125,7 @@ pub(crate) const COLLAB_FILTER_G4_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g4_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -140,6 +146,7 @@ pub(crate) const COLLAB_FILTER_G8_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g8_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -160,6 +167,7 @@ pub(crate) const COLLAB_FILTER_G8_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_g8_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -180,6 +188,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g16_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -200,6 +209,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g16_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -220,6 +230,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g4_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -240,6 +251,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g4_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -260,6 +272,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g8_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -280,6 +293,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter_lds_g8_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11],
+    writable_bindings: 0x00000e00,
     push_bytes: 24,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -300,6 +314,7 @@ pub(crate) const COLLAB_FMA_F16_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fma_f16_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -320,6 +335,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -340,6 +356,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -360,6 +377,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -380,6 +398,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -402,6 +421,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -424,6 +444,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -444,6 +465,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -464,6 +486,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -484,6 +507,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -504,6 +528,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -526,6 +551,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -548,6 +574,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -568,6 +595,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -588,6 +616,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -608,6 +637,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -628,6 +658,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -650,6 +681,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -672,6 +704,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -692,6 +725,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -712,6 +746,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -732,6 +767,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -752,6 +788,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -774,6 +811,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -796,6 +834,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -818,6 +857,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -838,6 +878,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -858,6 +899,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -878,6 +920,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -898,6 +941,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -920,6 +964,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -942,6 +987,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -964,6 +1010,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -986,6 +1033,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1006,6 +1054,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1026,6 +1075,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1046,6 +1096,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1066,6 +1117,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1088,6 +1140,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1110,6 +1163,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 12, 13, 14],
+    writable_bindings: 0x00007000,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1132,6 +1186,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1154,6 +1209,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22,
     ],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 13],
+    writable_bindings: 0x00003800,
     push_bytes: 28,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1174,6 +1230,7 @@ pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_grain_distance_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1194,6 +1251,7 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_grid_probe.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1214,6 +1272,7 @@ pub(crate) const COLLAB_GROUP_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_group_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x000000e0,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1234,6 +1293,7 @@ pub(crate) const COLLAB_INSERT_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_insert_probe.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000003c,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1254,6 +1314,7 @@ pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_normalise.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000009,
     push_bytes: 4,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -1274,6 +1335,7 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_pooled_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000030,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1294,6 +1356,7 @@ pub(crate) const COLLAB_REDUCE_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_reduce_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1314,6 +1377,7 @@ pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_scatter_probe.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000018,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1334,6 +1398,7 @@ pub(crate) const COLLAB_SEARCH_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1354,6 +1419,7 @@ pub(crate) const COLLAB_SEARCH_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1374,6 +1440,7 @@ pub(crate) const COLLAB_SEARCH_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1394,6 +1461,7 @@ pub(crate) const COLLAB_SEARCH_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1414,6 +1482,7 @@ pub(crate) const COLLAB_SEARCH_C2_F16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c2_f16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1434,6 +1503,7 @@ pub(crate) const COLLAB_SEARCH_C2_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_c2_f32.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     bindings: &[0, 1, 2, 3, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1454,6 +1524,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1474,6 +1545,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1494,6 +1566,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1514,6 +1587,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1534,6 +1608,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1554,6 +1629,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1574,6 +1650,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1594,6 +1671,7 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r9.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 5],
+    writable_bindings: 0x00000020,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1614,6 +1692,7 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_transform_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1634,6 +1713,7 @@ pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_transpose_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1654,6 +1734,7 @@ pub(crate) const COLLAB_VOTE_PROBE_32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_vote_probe_32.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1674,6 +1755,7 @@ pub(crate) const COLLAB_VOTE_PROBE_64: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_vote_probe_64.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1694,6 +1776,7 @@ pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_zero_accum.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000003,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1714,6 +1797,7 @@ pub(crate) const COLOUR_GAIN_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/colour_gain_probe.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1734,6 +1818,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/copy_words.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1754,6 +1839,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/dct8_basis_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [1, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1774,6 +1860,7 @@ pub(crate) const DCT8_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/dct8_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1794,6 +1881,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/egress_f32.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1814,6 +1902,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/egress_words.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1834,6 +1923,7 @@ pub(crate) const GAP_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/gap_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1854,6 +1944,7 @@ pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_autocov.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1874,6 +1965,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_measure.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 24,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -1894,6 +1986,7 @@ pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_persist.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1914,6 +2007,7 @@ pub(crate) const GRAIN_PERSIST_REDUCE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_persist_reduce.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1934,6 +2028,7 @@ pub(crate) const GRAIN_PROJECT: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_project.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 8,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -1954,6 +2049,7 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_reduce_partials.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1974,6 +2070,7 @@ pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_save_vectors.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -1994,6 +2091,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/helper_probe.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2014,6 +2112,7 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/ingest_f32.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2034,6 +2133,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/ingest_words.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2054,6 +2154,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_DEEP: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_coarse_deep.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 4,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2074,6 +2175,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_REFIT: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_coarse_refit.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000004,
     push_bytes: 4,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2094,6 +2196,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_coarse_serial_probe.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000004,
     push_bytes: 4,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2114,6 +2217,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_fine_refine.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2134,6 +2238,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_fine_sad.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 8,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2154,6 +2259,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_fine_sad_model.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x0000000c,
     push_bytes: 8,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2174,6 +2280,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_match_fine_serial_probe.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 8,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2194,6 +2301,7 @@ pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_block_means.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2214,6 +2322,7 @@ pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_box_rows.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2234,6 +2343,7 @@ pub(crate) const MC_COMPOSE_MODELS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_compose_models.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2254,6 +2364,7 @@ pub(crate) const MC_DOWNSCALE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_downscale.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2274,6 +2385,7 @@ pub(crate) const MC_EXTRACT_LUMA: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_extract_luma.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2294,6 +2406,7 @@ pub(crate) const MC_FIT_BANDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_bands.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2314,6 +2427,7 @@ pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_finish_gate.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2334,6 +2448,7 @@ pub(crate) const MC_FIT_FINISH_POLISH: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_finish_polish.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2354,6 +2469,7 @@ pub(crate) const MC_FIT_FINISH_SCORE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_finish_score.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2374,6 +2490,7 @@ pub(crate) const MC_FIT_FINISH_SOLVE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_finish_solve.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2394,6 +2511,7 @@ pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_finish_weigh.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2414,6 +2532,7 @@ pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_sums_gate.msl.zst"),
     spec_ids: &[2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 5, 6],
+    writable_bindings: 0x00000048,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2434,6 +2553,7 @@ pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_sums_polish.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
+    writable_bindings: 0x00000048,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2454,6 +2574,7 @@ pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_sums_score.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
+    writable_bindings: 0x00000048,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2474,6 +2595,7 @@ pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_sums_solve.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
+    writable_bindings: 0x00000048,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2494,6 +2616,7 @@ pub(crate) const MC_FIT_SUMS_WEIGH: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_fit_sums_weigh.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 6],
+    writable_bindings: 0x00000048,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2514,6 +2637,7 @@ pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_high_pass_cols.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 0,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2534,6 +2658,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV420: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv420.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2554,6 +2679,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV422: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv422.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2574,6 +2700,7 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV444: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv444.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2594,6 +2721,7 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV420: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv420.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2614,6 +2742,7 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV422: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv422.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2634,6 +2763,7 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV444: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv444.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2654,6 +2784,7 @@ pub(crate) const MC_MODEL_IDENTITY: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_model_identity.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 4,
     workgroup: [1, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -2674,6 +2805,7 @@ pub(crate) const MC_WARP: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/mc_warp.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2694,6 +2826,7 @@ pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_accumulate_c1_32x16.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000016,
     push_bytes: 12,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2714,6 +2847,7 @@ pub(crate) const NLM_ACCUMULATE_C1_32X8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_accumulate_c1_32x8.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000016,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2734,6 +2868,7 @@ pub(crate) const NLM_ACCUMULATE_C2_32X16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_accumulate_c2_32x16.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000016,
     push_bytes: 12,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -2754,6 +2889,7 @@ pub(crate) const NLM_ACCUMULATE_C2_32X8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_accumulate_c2_32x8.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000016,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2774,6 +2910,7 @@ pub(crate) const NLM_BILATERAL_C1_R13: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r13.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2794,6 +2931,7 @@ pub(crate) const NLM_BILATERAL_C1_R17: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r17.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2814,6 +2952,7 @@ pub(crate) const NLM_BILATERAL_C1_R2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r2.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2834,6 +2973,7 @@ pub(crate) const NLM_BILATERAL_C1_R22: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r22.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2854,6 +2994,7 @@ pub(crate) const NLM_BILATERAL_C1_R4: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r4.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2874,6 +3015,7 @@ pub(crate) const NLM_BILATERAL_C1_R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r6.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2894,6 +3036,7 @@ pub(crate) const NLM_BILATERAL_C1_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c1_r9.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2914,6 +3057,7 @@ pub(crate) const NLM_BILATERAL_C2_R13: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r13.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2934,6 +3078,7 @@ pub(crate) const NLM_BILATERAL_C2_R17: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r17.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2954,6 +3099,7 @@ pub(crate) const NLM_BILATERAL_C2_R2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r2.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2974,6 +3120,7 @@ pub(crate) const NLM_BILATERAL_C2_R22: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r22.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -2994,6 +3141,7 @@ pub(crate) const NLM_BILATERAL_C2_R4: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r4.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3014,6 +3162,7 @@ pub(crate) const NLM_BILATERAL_C2_R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r6.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3034,6 +3183,7 @@ pub(crate) const NLM_BILATERAL_C2_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_bilateral_c2_r9.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3054,6 +3204,7 @@ pub(crate) const NLM_CAST_F16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_cast_f16.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -3074,6 +3225,7 @@ pub(crate) const NLM_DISTANCE_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_distance_c1.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3094,6 +3246,7 @@ pub(crate) const NLM_DISTANCE_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_distance_c2.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3114,6 +3267,7 @@ pub(crate) const NLM_DISTANCE_PAIR_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_distance_pair_c1.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3134,6 +3288,7 @@ pub(crate) const NLM_DISTANCE_PAIR_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_distance_pair_c2.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
     push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3154,6 +3309,7 @@ pub(crate) const NLM_FINISH_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_finish_c1.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3174,6 +3330,7 @@ pub(crate) const NLM_FINISH_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_finish_c2.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3194,6 +3351,7 @@ pub(crate) const NLM_HSUM_P12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_hsum_p12.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3214,6 +3372,7 @@ pub(crate) const NLM_HSUM_P16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_hsum_p16.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3234,6 +3393,7 @@ pub(crate) const NLM_HSUM_PAIR_P12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_hsum_pair_p12.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 0,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3254,6 +3414,7 @@ pub(crate) const NLM_HSUM_PAIR_P16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_hsum_pair_p16.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 0,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3274,6 +3435,7 @@ pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_noise_partial.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3294,6 +3456,7 @@ pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_noise_reduce.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -3314,6 +3477,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3334,6 +3498,7 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3354,6 +3519,7 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_temporal_stats_zero.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -3374,6 +3540,7 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -3394,6 +3561,7 @@ pub(crate) const NLM_VWEIGHT_P12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_p12.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3414,6 +3582,7 @@ pub(crate) const NLM_VWEIGHT_P16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_p16.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3434,6 +3603,7 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    writable_bindings: 0x00000038,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3454,6 +3624,7 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    writable_bindings: 0x00000038,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3474,6 +3645,7 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    writable_bindings: 0x00000038,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3494,6 +3666,7 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    writable_bindings: 0x00000038,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3514,6 +3687,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3534,6 +3708,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3554,6 +3729,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3574,6 +3750,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3594,6 +3771,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3614,6 +3792,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3634,6 +3813,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3654,6 +3834,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3674,6 +3855,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3694,6 +3876,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3714,6 +3897,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3734,6 +3918,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3754,6 +3939,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3774,6 +3960,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3794,6 +3981,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3814,6 +4002,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3834,6 +4023,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3854,6 +4044,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3874,6 +4065,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3894,6 +4086,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -3914,6 +4107,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3934,6 +4128,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3954,6 +4149,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3974,6 +4170,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -3994,6 +4191,7 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4014,6 +4212,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4034,6 +4233,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4054,6 +4254,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4074,6 +4275,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4094,6 +4296,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4114,6 +4317,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4134,6 +4338,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4154,6 +4359,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4174,6 +4380,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4194,6 +4401,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4214,6 +4422,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4234,6 +4443,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4254,6 +4464,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4274,6 +4485,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4294,6 +4506,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4314,6 +4527,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4334,6 +4548,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4354,6 +4569,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4374,6 +4590,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4394,6 +4611,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4414,6 +4632,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4434,6 +4653,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4454,6 +4674,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4474,6 +4695,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4494,6 +4716,7 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000000e,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4514,6 +4737,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4534,6 +4758,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4554,6 +4779,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4574,6 +4800,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4594,6 +4821,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4614,6 +4842,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4634,6 +4863,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4654,6 +4884,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4674,6 +4905,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4694,6 +4926,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4714,6 +4947,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4734,6 +4968,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4754,6 +4989,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4774,6 +5010,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4794,6 +5031,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4814,6 +5052,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4834,6 +5073,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4854,6 +5094,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4874,6 +5115,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4894,6 +5136,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -4914,6 +5157,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4934,6 +5178,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4954,6 +5199,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4974,6 +5220,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -4994,6 +5241,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5014,6 +5262,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5034,6 +5283,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5054,6 +5304,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5074,6 +5325,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5094,6 +5346,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5114,6 +5367,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5134,6 +5388,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5154,6 +5409,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5174,6 +5430,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5194,6 +5451,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5214,6 +5472,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5234,6 +5493,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5254,6 +5514,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5274,6 +5535,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5294,6 +5556,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5314,6 +5577,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5334,6 +5598,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5354,6 +5619,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5374,6 +5640,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5394,6 +5661,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5414,6 +5682,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5434,6 +5703,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5454,6 +5724,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5474,6 +5745,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5494,6 +5766,7 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x0000001c,
     push_bytes: 16,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5514,6 +5787,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5534,6 +5808,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5554,6 +5829,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5574,6 +5850,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5594,6 +5871,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5614,6 +5892,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5634,6 +5913,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5654,6 +5934,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5674,6 +5955,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5694,6 +5976,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5714,6 +5997,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5734,6 +6018,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5754,6 +6039,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5774,6 +6060,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5794,6 +6081,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5814,6 +6102,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5834,6 +6123,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5854,6 +6144,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5874,6 +6165,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5894,6 +6186,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -5914,6 +6207,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5934,6 +6228,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5954,6 +6249,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5974,6 +6270,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -5994,6 +6291,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6014,6 +6312,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6034,6 +6333,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6054,6 +6354,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6074,6 +6375,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6094,6 +6396,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6114,6 +6417,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6134,6 +6438,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6154,6 +6459,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6174,6 +6480,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6194,6 +6501,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6214,6 +6522,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6234,6 +6543,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6254,6 +6564,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6274,6 +6585,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6294,6 +6606,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6314,6 +6627,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6334,6 +6648,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6354,6 +6669,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6374,6 +6690,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6394,6 +6711,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6414,6 +6732,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6434,6 +6753,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6454,6 +6774,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6474,6 +6795,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6494,6 +6816,7 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000000e,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6514,6 +6837,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6534,6 +6858,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6554,6 +6879,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6574,6 +6900,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6594,6 +6921,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6614,6 +6942,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6634,6 +6963,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6654,6 +6984,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6674,6 +7005,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6694,6 +7026,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6714,6 +7047,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6734,6 +7068,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6754,6 +7089,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6774,6 +7110,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6794,6 +7131,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6814,6 +7152,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6834,6 +7173,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6854,6 +7194,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6874,6 +7215,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6894,6 +7236,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -6914,6 +7257,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6934,6 +7278,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6954,6 +7299,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6974,6 +7320,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -6994,6 +7341,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7014,6 +7362,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7034,6 +7383,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7054,6 +7404,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7074,6 +7425,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7094,6 +7446,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7114,6 +7467,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7134,6 +7488,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7154,6 +7509,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7174,6 +7530,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7194,6 +7551,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7214,6 +7572,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7234,6 +7593,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7254,6 +7614,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7274,6 +7635,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7294,6 +7656,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7314,6 +7677,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7334,6 +7698,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7354,6 +7719,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7374,6 +7740,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7394,6 +7761,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntr
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -7414,6 +7782,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r6.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7434,6 +7803,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry 
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r8.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7454,6 +7824,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p6r10.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7474,6 +7845,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r12.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7494,6 +7866,7 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry
     msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r16.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x0000001c,
     push_bytes: 8,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
@@ -7514,6 +7887,7 @@ pub(crate) const NLM_ZERO_ACCUMULATORS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/nlm_zero_accumulators.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000007,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7534,6 +7908,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_block_accept_c1.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000064,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7554,6 +7929,7 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_block_accept_c2.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000064,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7574,6 +7950,7 @@ pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_block_derive.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    writable_bindings: 0x000003fc,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7594,6 +7971,7 @@ pub(crate) const NOISE_COLOUR_ACCUMULATE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_accumulate.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7614,6 +7992,7 @@ pub(crate) const NOISE_COLOUR_CLEAR: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_clear.msl.zst"),
     spec_ids: &[0],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7634,6 +8013,7 @@ pub(crate) const NOISE_COLOUR_FIT_BASE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_fit_base.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7654,6 +8034,7 @@ pub(crate) const NOISE_COLOUR_FIT_CEILINGS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_fit_ceilings.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7674,6 +8055,7 @@ pub(crate) const NOISE_COLOUR_FIT_GAINS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_fit_gains.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7694,6 +8076,7 @@ pub(crate) const NOISE_COLOUR_FIT_KERNEL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_fit_kernel.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7714,6 +8097,7 @@ pub(crate) const NOISE_COLOUR_FIT_TABLE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_fit_table.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7734,6 +8118,7 @@ pub(crate) const NOISE_COLOUR_LEVELS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_levels.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7754,6 +8139,7 @@ pub(crate) const NOISE_COLOUR_MEANS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_means.msl.zst"),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000018,
     push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7774,6 +8160,7 @@ pub(crate) const NOISE_COLOUR_WINDOW: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_colour_window.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7794,6 +8181,7 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_record.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000c,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7814,6 +8202,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7834,6 +8223,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7854,6 +8244,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7874,6 +8265,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7894,6 +8286,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7914,6 +8307,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7934,6 +8328,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7954,6 +8349,7 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000004,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7974,6 +8370,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t1_q1.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -7994,6 +8391,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t2_q4.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8014,6 +8412,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t4_q11.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8034,6 +8433,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t5_q10.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8054,6 +8454,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t5_q12.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8074,6 +8475,7 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_select_histogram_t8_q16.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000060,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8094,6 +8496,7 @@ pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_spectrum_cells.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x0000003e,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8114,6 +8517,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_spectrum_finish_1024.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 4,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8134,6 +8538,7 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_spectrum_finish_256.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8154,6 +8559,7 @@ pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise_window_fold.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000078,
     push_bytes: 16,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8174,6 +8580,7 @@ pub(crate) const PASS_CLEAR_LAG: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_clear_lag.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x0000000f,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8194,6 +8601,7 @@ pub(crate) const PASS_CUT_FLAGS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_cut_flags.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000030,
     push_bytes: 56,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8214,6 +8622,7 @@ pub(crate) const PASS_DOWNSAMPLE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_downsample.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 16,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8234,6 +8643,7 @@ pub(crate) const PASS_EXTRAPOLATE_SEEDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_extrapolate_seeds.msl.zst"),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 16,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8254,6 +8664,7 @@ pub(crate) const PASS_FRAME_PLANE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_frame_plane.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8274,6 +8685,7 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_gather_lags.msl.zst"),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000030,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8294,6 +8706,7 @@ pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_cols_r3.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8314,6 +8727,7 @@ pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_cols_r5.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8334,6 +8748,7 @@ pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_cols_r6.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8354,6 +8769,7 @@ pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_rows_r3.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8374,6 +8790,7 @@ pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_rows_r5.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8394,6 +8811,7 @@ pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_guide_rows_r6.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 8,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
@@ -8414,6 +8832,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_coarse.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8434,6 +8853,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_coarse_step.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8454,6 +8874,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_level1.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8474,6 +8895,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_level1_seeded.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8494,6 +8916,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_level2.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8514,6 +8937,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_level_search_level3.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
+    writable_bindings: 0x000000c0,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8534,6 +8958,7 @@ pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_pool_quick.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 0,
     workgroup: [1, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8554,6 +8979,7 @@ pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_quick_search.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
+    writable_bindings: 0x00000008,
     push_bytes: 12,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8574,6 +9000,7 @@ pub(crate) const PASS_RECALCULATE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_recalculate.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000030,
     push_bytes: 28,
     workgroup: [128, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8594,6 +9021,7 @@ pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_residual_stats_area.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 4, 5, 6],
+    writable_bindings: 0x00000070,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8614,6 +9042,7 @@ pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_residual_stats_level3.msl.zst"),
     spec_ids: &[0],
     bindings: &[0, 1, 3, 4, 5, 6],
+    writable_bindings: 0x00000070,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8634,6 +9063,7 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_finish_level3_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[1, 2, 3, 4],
+    writable_bindings: 0x00000010,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8654,6 +9084,7 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_finish_level3_256.msl.zst"),
     spec_ids: &[],
     bindings: &[1, 2, 3, 4],
+    writable_bindings: 0x00000010,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8674,6 +9105,7 @@ pub(crate) const PASS_STATS_FINISH_QUICK_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_finish_quick_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000010,
     push_bytes: 12,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8694,6 +9126,7 @@ pub(crate) const PASS_STATS_FINISH_QUICK_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_finish_quick_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000010,
     push_bytes: 12,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8714,6 +9147,7 @@ pub(crate) const PASS_STATS_SCOPE_1024: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_scope_1024.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [1024, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8734,6 +9168,7 @@ pub(crate) const PASS_STATS_SCOPE_256: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_stats_scope_256.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 4,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8754,6 +9189,7 @@ pub(crate) const PASS_SUBPIXEL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_subpixel.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000010,
     push_bytes: 20,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8774,6 +9210,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/pass_unrelated_energy.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
+    writable_bindings: 0x00000018,
     push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8794,6 +9231,7 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/scene_cell_colour.msl.zst"),
     spec_ids: &[],
     bindings: &[0, 1],
+    writable_bindings: 0x00000002,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8814,6 +9252,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/scene_cell_readings.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    writable_bindings: 0x00000100,
     push_bytes: 80,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8834,6 +9273,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/scene_map_predict.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
     push_bytes: 4,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8854,6 +9294,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/sized_probe_narrow.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8874,6 +9315,7 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/sized_probe_tile.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [8, 4, 1],
     #[cfg(feature = "vulkan")]
@@ -8894,6 +9336,7 @@ pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/subgroup_probe_full.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 12,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8914,6 +9357,7 @@ pub(crate) const SUBGROUP_PROBE_PARTIAL: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/subgroup_probe_partial.msl.zst"),
     spec_ids: &[],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 12,
     workgroup: [32, 1, 1],
     #[cfg(feature = "vulkan")]
@@ -8934,6 +9378,7 @@ pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/zero_words.msl.zst"),
     spec_ids: &[0, 1],
     bindings: &[0],
+    writable_bindings: 0x00000001,
     push_bytes: 0,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]

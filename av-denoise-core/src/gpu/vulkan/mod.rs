@@ -279,10 +279,16 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core
-            .record(&mut state, QueueRole::Compute, |command_buffer| {
+        self.core.record(
+            &mut state,
+            QueueRole::Compute,
+            &[source.buffer],
+            &[target.buffer],
+            vk::PipelineStageFlags::TRANSFER,
+            |command_buffer, _| {
                 record_copy_region(device, command_buffer, source.buffer, target.buffer, copy);
-            })?;
+            },
+        )?;
 
         Ok(())
     }
@@ -296,10 +302,16 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core
-            .record(&mut state, QueueRole::Compute, |command_buffer| {
+        self.core.record(
+            &mut state,
+            QueueRole::Compute,
+            &[],
+            &[target.buffer],
+            vk::PipelineStageFlags::TRANSFER,
+            |command_buffer, _| {
                 record_update_buffer(device, command_buffer, target.buffer, data);
-            })?;
+            },
+        )?;
 
         Ok(())
     }
@@ -328,28 +340,51 @@ impl VulkanBackend {
         }
 
         let mut infos = [vk::DescriptorBufferInfo::default(); MAX_BINDINGS];
+        let mut reads = [vk::Buffer::null(); MAX_BINDINGS];
+        let mut read_count = 0;
+        let mut writes = [vk::Buffer::null(); MAX_BINDINGS];
+        let mut write_count = 0;
+
         for (slot, &binding) in infos[..count].iter_mut().zip(kernel.bindings) {
             let bound = &buffers[binding as usize];
             self.check_owned(bound.buffer)?;
 
+            let raw = bound.buffer.buffer;
             let range = if bound.whole { vk::WHOLE_SIZE } else { bound.bytes };
             *slot = vk::DescriptorBufferInfo {
-                buffer: bound.buffer.buffer,
+                buffer: raw,
                 offset: bound.offset,
                 range,
             };
+
+            if kernel.is_writable_binding(binding) {
+                writes[write_count] = raw;
+                write_count += 1;
+            } else {
+                reads[read_count] = raw;
+                read_count += 1;
+            }
         }
 
         let device = &self.core.device;
         let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
         let infos = &infos[..count];
+        let reads = &reads[..read_count];
+        let writes = &writes[..write_count];
 
         let mut state = lock(&self.core.state);
-        self.core
-            .record(&mut state, QueueRole::Compute, |command_buffer| {
+        self.core.record(
+            &mut state,
+            QueueRole::Compute,
+            reads,
+            writes,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            |command_buffer, recorder| {
+                let bind = recorder.select_pipeline(pipeline.pipeline);
                 let descriptors = kernel.bindings.iter().copied().zip(infos);
-                record_dispatch(device, command_buffer, pipeline, descriptors, push, groups);
-            })?;
+                record_dispatch(device, command_buffer, pipeline, bind, descriptors, push, groups);
+            },
+        )?;
 
         Ok(())
     }
@@ -411,12 +446,17 @@ impl VulkanBackend {
 
         let value = {
             let mut state = lock(&self.core.state);
-            let last_use = self
-                .core
-                .record(&mut state, QueueRole::Readback, |command_buffer| {
+            let last_use = self.core.record(
+                &mut state,
+                QueueRole::Readback,
+                &[buffer.buffer],
+                &[slot_buffer],
+                vk::PipelineStageFlags::TRANSFER,
+                |command_buffer, _| {
                     record_copy(device, command_buffer, buffer.buffer, slot_buffer, buffer.bytes);
                     record_host_read_barrier(device, command_buffer);
-                })?;
+                },
+            )?;
             slot.last_use = last_use;
             self.core.flush(&mut state)?;
 
@@ -436,6 +476,13 @@ impl VulkanBackend {
         let state = lock(&self.core.state);
         let heap = state.fit.transfer_heap();
         state.fit.tracked_in(heap)
+    }
+
+    /// Pipeline barriers emitted across all recorders so far.
+    #[cfg(test)]
+    pub(crate) fn barriers_emitted(&self) -> u64 {
+        let state = lock(&self.core.state);
+        state.recorders.iter().map(Recorder::barriers_emitted).sum()
     }
 
     /// Submits everything queued and waits for the GPU to finish it.
@@ -511,11 +558,16 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        let last_use = self
-            .core
-            .record(&mut state, QueueRole::Upload, |command_buffer| {
+        let last_use = self.core.record(
+            &mut state,
+            QueueRole::Upload,
+            &[slot_buffer],
+            &[buffer.buffer],
+            vk::PipelineStageFlags::TRANSFER,
+            |command_buffer, _| {
                 record_copy(device, command_buffer, slot_buffer, buffer.buffer, bytes);
-            })?;
+            },
+        )?;
         slot.last_use = last_use;
 
         Ok(buffer)
@@ -561,17 +613,34 @@ impl VulkanBackend {
 }
 
 impl Core {
-    /// Records one command for `role` and returns the timeline value that marks it finished.
+    /// Records one command for `role` with hazard-tracked barriers and returns its timeline value.
     fn record(
         &self,
         state: &mut State,
         role: QueueRole,
-        command: impl FnOnce(vk::CommandBuffer),
+        reads: &[vk::Buffer],
+        writes: &[vk::Buffer],
+        dst_stage: vk::PipelineStageFlags,
+        command: impl FnOnce(vk::CommandBuffer, &mut Recorder),
     ) -> Result<u64, GpuError> {
-        self.record_command(state, role, true, command)
+        let device = &self.device.device;
+        let lane = self.queues.lane(role);
+
+        let recorder = &mut state.recorders[lane];
+        let command_buffer = recorder.begin_command(device, &self.queues, reads, writes, dst_stage)?;
+        command(command_buffer, recorder);
+        recorder.finish_command();
+        let full = recorder.is_full();
+
+        let last_use = state.pending_value();
+        if full {
+            self.flush(state)?;
+        }
+
+        Ok(last_use)
     }
 
-    /// [Core::record] without the barrier before the command.
+    /// Records a command without buffer hazard tracking or barriers.
     ///
     /// Only for a command that needs no ordering against earlier writes.
     fn record_unbarriered(
@@ -580,25 +649,11 @@ impl Core {
         role: QueueRole,
         command: impl FnOnce(vk::CommandBuffer),
     ) -> Result<u64, GpuError> {
-        self.record_command(state, role, false, command)
-    }
-
-    fn record_command(
-        &self,
-        state: &mut State,
-        role: QueueRole,
-        barrier: bool,
-        command: impl FnOnce(vk::CommandBuffer),
-    ) -> Result<u64, GpuError> {
         let device = &self.device.device;
         let lane = self.queues.lane(role);
 
         let recorder = &mut state.recorders[lane];
-        let command_buffer = if barrier {
-            recorder.begin_command(device, &self.queues)?
-        } else {
-            recorder.begin_unbarriered_command(device, &self.queues)?
-        };
+        let command_buffer = recorder.begin_unbarriered_command(device, &self.queues)?;
         command(command_buffer);
         recorder.finish_command();
         let full = recorder.is_full();

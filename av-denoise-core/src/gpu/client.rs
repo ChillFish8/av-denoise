@@ -693,6 +693,17 @@ impl GpuClient {
         }
     }
 
+    /// Pipeline barriers emitted on this client so far, which only Vulkan tracks explicitly.
+    #[cfg(test)]
+    pub(crate) fn barriers_emitted(&self) -> u64 {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.barriers_emitted(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(_) => 0,
+        }
+    }
+
     /// The Metal backend under the client, if it runs on Metal.
     #[cfg(all(test, feature = "metal"))]
     pub(crate) fn metal_backend(&self) -> Option<&MetalBackend> {

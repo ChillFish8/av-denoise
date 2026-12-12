@@ -116,8 +116,8 @@ impl QueueSet {
 
 /// Records commands for one queue into an open command buffer.
 ///
-/// A memory barrier comes before every command but a profile's end timestamp, so each command sees
-/// the writes of every command submitted before it.
+/// Tracks per-buffer reads and writes inside the open command buffer and emits barriers only when
+/// an access hazard or submission boundary requires one.
 pub(super) struct Recorder {
     queue: vk::Queue,
     pool: vk::CommandPool,
@@ -127,6 +127,19 @@ pub(super) struct Recorder {
     in_flight: VecDeque<(vk::CommandBuffer, u64)>,
     /// The timestamp query the next command writes after its barrier, with its pool.
     start_stamp: Option<(vk::QueryPool, u32)>,
+    /// Buffers written in the open command buffer since the last full barrier, with their stage.
+    pending_writes: Vec<(vk::Buffer, vk::PipelineStageFlags)>,
+    /// Buffers read in the open command buffer since the last covering barrier, with their stage.
+    pending_reads: Vec<(vk::Buffer, vk::PipelineStageFlags)>,
+    /// Whether an earlier submission may have writes not yet made visible in this command buffer.
+    needs_cross_submit_barrier: bool,
+    /// Whether any command buffer has been submitted on this recorder.
+    has_submitted: bool,
+    /// The compute pipeline currently bound in the open command buffer.
+    bound_pipeline: Option<vk::Pipeline>,
+    /// Pipeline barriers emitted on this recorder.
+    #[cfg(test)]
+    barriers_emitted: u64,
 }
 
 impl Recorder {
@@ -145,6 +158,13 @@ impl Recorder {
             commands: 0,
             in_flight: VecDeque::new(),
             start_stamp: None,
+            pending_writes: Vec::with_capacity(64),
+            pending_reads: Vec::with_capacity(64),
+            needs_cross_submit_barrier: false,
+            has_submitted: false,
+            bound_pipeline: None,
+            #[cfg(test)]
+            barriers_emitted: 0,
         })
     }
 
@@ -156,44 +176,155 @@ impl Recorder {
         self.commands >= COMMANDS_PER_SUBMIT
     }
 
-    /// Opens a command buffer if none is, and records the barrier that comes before a command.
+    /// Pipeline barriers emitted on this recorder so far.
+    #[cfg(test)]
+    pub fn barriers_emitted(&self) -> u64 {
+        self.barriers_emitted
+    }
+
+    /// Marks `pipeline` as bound in the open command buffer and returns whether a bind is needed.
+    pub fn select_pipeline(&mut self, pipeline: vk::Pipeline) -> bool {
+        if self.bound_pipeline == Some(pipeline) {
+            return false;
+        }
+
+        self.bound_pipeline = Some(pipeline);
+        true
+    }
+
+    /// Opens a command buffer if none is, and emits any barrier needed for `reads` and `writes`.
     ///
     /// The returned command buffer takes exactly one command, then [Recorder::finish_command].
     pub fn begin_command(
         &mut self,
         device: &ash::Device,
         queues: &QueueSet,
+        reads: &[vk::Buffer],
+        writes: &[vk::Buffer],
+        dst_stage: vk::PipelineStageFlags,
     ) -> Result<vk::CommandBuffer, GpuError> {
         let command_buffer = match self.open {
             Some(open) => open,
             None => self.open_command_buffer(device, queues)?,
         };
 
-        let barrier = vk::MemoryBarrier::default()
-            .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(
-                vk::AccessFlags::SHADER_READ
-                    | vk::AccessFlags::SHADER_WRITE
-                    | vk::AccessFlags::TRANSFER_READ
-                    | vk::AccessFlags::TRANSFER_WRITE,
-            );
-        let stages = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
-
-        // SAFETY: the command buffer is in the recording state and only used under the lock.
-        unsafe {
-            device.cmd_pipeline_barrier(
-                command_buffer,
-                stages,
-                stages,
-                vk::DependencyFlags::empty(),
-                &[barrier],
-                &[],
-                &[],
-            );
-        }
-
+        self.prepare_access(device, command_buffer, reads, writes, dst_stage);
         self.write_start_stamp(device, command_buffer);
         Ok(command_buffer)
+    }
+
+    /// Emits the minimal barrier needed before a command at `dst_stage` accesses `reads` and `writes`.
+    fn prepare_access(
+        &mut self,
+        device: &ash::Device,
+        command_buffer: vk::CommandBuffer,
+        reads: &[vk::Buffer],
+        writes: &[vk::Buffer],
+        dst_stage: vk::PipelineStageFlags,
+    ) {
+        let read_after_write = reads
+            .iter()
+            .any(|buffer| has_pending(&self.pending_writes, *buffer));
+        let write_after_write = writes
+            .iter()
+            .any(|buffer| has_pending(&self.pending_writes, *buffer));
+        let raw_or_waw = self.needs_cross_submit_barrier || read_after_write || write_after_write;
+        let war = writes
+            .iter()
+            .any(|buffer| has_pending(&self.pending_reads, *buffer));
+
+        let all_stages = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+
+        if raw_or_waw {
+            let mut src_stage = if self.needs_cross_submit_barrier {
+                all_stages
+            } else {
+                vk::PipelineStageFlags::empty()
+            };
+            for &(_, stage) in &self.pending_writes {
+                src_stage |= stage;
+            }
+
+            if war {
+                for &(buffer, stage) in &self.pending_reads {
+                    if writes.contains(&buffer) {
+                        src_stage |= stage;
+                    }
+                }
+            }
+
+            let mut src_access = vk::AccessFlags::empty();
+            if src_stage.contains(vk::PipelineStageFlags::COMPUTE_SHADER) {
+                src_access |= vk::AccessFlags::SHADER_WRITE;
+            }
+            if src_stage.contains(vk::PipelineStageFlags::TRANSFER) {
+                src_access |= vk::AccessFlags::TRANSFER_WRITE;
+            }
+
+            let full_dst_access = vk::AccessFlags::SHADER_READ
+                | vk::AccessFlags::SHADER_WRITE
+                | vk::AccessFlags::TRANSFER_READ
+                | vk::AccessFlags::TRANSFER_WRITE;
+            let barrier = vk::MemoryBarrier::default()
+                .src_access_mask(src_access)
+                .dst_access_mask(full_dst_access);
+
+            // SAFETY: the command buffer is in the recording state and only used under the lock.
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    src_stage,
+                    all_stages,
+                    vk::DependencyFlags::empty(),
+                    &[barrier],
+                    &[],
+                    &[],
+                );
+            }
+
+            #[cfg(test)]
+            {
+                self.barriers_emitted += 1;
+            }
+            self.pending_writes.clear();
+            self.pending_reads
+                .retain(|(_, stage)| !src_stage.contains(*stage));
+            self.needs_cross_submit_barrier = false;
+        } else if war {
+            let mut src_stage = vk::PipelineStageFlags::empty();
+            for &(buffer, stage) in &self.pending_reads {
+                if writes.contains(&buffer) {
+                    src_stage |= stage;
+                }
+            }
+
+            // SAFETY: the command buffer is in the recording state and only used under the lock.
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    src_stage,
+                    all_stages,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[],
+                );
+            }
+
+            #[cfg(test)]
+            {
+                self.barriers_emitted += 1;
+            }
+            self.pending_reads
+                .retain(|(_, stage)| !src_stage.contains(*stage));
+        }
+
+        for &buffer in reads {
+            record_pending(&mut self.pending_reads, buffer, dst_stage);
+        }
+        for &buffer in writes {
+            record_pending(&mut self.pending_writes, buffer, dst_stage);
+        }
     }
 
     /// Opens a command buffer if none is, without the barrier [Recorder::begin_command] records.
@@ -260,6 +391,9 @@ impl Recorder {
             return Ok(false);
         };
         self.commands = 0;
+        self.pending_writes.clear();
+        self.pending_reads.clear();
+        self.bound_pipeline = None;
 
         // SAFETY: the command buffer is in the recording state.
         let ended = unsafe { device.end_command_buffer(command_buffer) };
@@ -267,6 +401,7 @@ impl Recorder {
 
         queues.submit(device, self.queue, command_buffer, value)?;
         self.in_flight.push_back((command_buffer, value));
+        self.has_submitted = true;
 
         Ok(true)
     }
@@ -304,6 +439,10 @@ impl Recorder {
         begun.map_err(|error| backend_error("begin a command buffer", error))?;
 
         self.open = Some(command_buffer);
+        self.pending_writes.clear();
+        self.pending_reads.clear();
+        self.bound_pipeline = None;
+        self.needs_cross_submit_barrier = self.has_submitted;
         Ok(command_buffer)
     }
 
@@ -332,6 +471,25 @@ impl Recorder {
         unsafe { device.destroy_command_pool(self.pool, None) };
         self.open = None;
         self.in_flight.clear();
+        self.pending_writes.clear();
+        self.pending_reads.clear();
+        self.bound_pipeline = None;
+        self.needs_cross_submit_barrier = false;
+    }
+}
+
+fn has_pending(entries: &[(vk::Buffer, vk::PipelineStageFlags)], buffer: vk::Buffer) -> bool {
+    entries.iter().any(|(pending, _)| *pending == buffer)
+}
+
+fn record_pending(
+    entries: &mut Vec<(vk::Buffer, vk::PipelineStageFlags)>,
+    buffer: vk::Buffer,
+    stage: vk::PipelineStageFlags,
+) {
+    let entry = (buffer, stage);
+    if !entries.contains(&entry) {
+        entries.push(entry);
     }
 }
 

@@ -318,6 +318,7 @@ pub(super) fn record_dispatch<'a>(
     device: &VulkanDevice,
     command_buffer: vk::CommandBuffer,
     pipeline: BoundPipeline,
+    bind_pipeline: bool,
     descriptors: impl Iterator<Item = (u32, &'a vk::DescriptorBufferInfo)>,
     push: &[u8],
     groups: [u32; 3],
@@ -338,9 +339,11 @@ pub(super) fn record_dispatch<'a>(
     // SAFETY: the command buffer is recording under the lock, the pipeline and layout are live
     // until the device is idle, and every buffer outlives the submission that uses it.
     unsafe {
-        device
-            .device
-            .cmd_bind_pipeline(command_buffer, bind_point, pipeline.pipeline);
+        if bind_pipeline {
+            device
+                .device
+                .cmd_bind_pipeline(command_buffer, bind_point, pipeline.pipeline);
+        }
 
         if !writes.is_empty() {
             device.push_descriptor.cmd_push_descriptor_set(

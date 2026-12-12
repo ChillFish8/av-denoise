@@ -230,3 +230,155 @@ fn dispatch_output_feeds_a_later_dispatch() {
 
     assert_eq!(copied, source_words);
 }
+
+#[test]
+fn independent_dispatches_skip_redundant_barriers() {
+    let client = test_gpu_client();
+    let words = 2048;
+    let patterns: Vec<Vec<u32>> = (0..4)
+        .map(|lane| {
+            hashed_words(words)
+                .into_iter()
+                .map(|word| word.wrapping_add(lane * 17))
+                .collect()
+        })
+        .collect();
+    let sources: Vec<_> = patterns
+        .iter()
+        .map(|pattern| client.upload(pattern).unwrap())
+        .collect();
+    let targets: Vec<_> = sources
+        .iter()
+        .map(|source| client.alloc(source.bytes()).unwrap())
+        .collect();
+    client.sync().unwrap();
+
+    let barriers_before = client.barriers_emitted();
+    for (source, target) in sources.iter().zip(&targets) {
+        dispatch_copy_words(&client, source, target, 4).unwrap();
+    }
+    let barriers_added = client.barriers_emitted() - barriers_before;
+
+    assert!(
+        barriers_added <= 1,
+        "four independent dispatches emitted {barriers_added} barriers"
+    );
+
+    for (target, expected) in targets.iter().zip(&patterns) {
+        let actual = client.read::<u32>(target).unwrap();
+        assert_eq!(&actual, expected);
+    }
+}
+
+#[test]
+fn waw_overwrite_preserves_later_write() {
+    let client = test_gpu_client();
+    let words = 4096;
+    let first_words = hashed_words(words);
+    let second_words: Vec<u32> = first_words.iter().map(|word| !word).collect();
+    let first = client.upload(&first_words).unwrap();
+    let second = client.upload(&second_words).unwrap();
+    let target = client.alloc(first.bytes()).unwrap();
+    client.sync().unwrap();
+
+    dispatch_copy_words(&client, &first, &target, 8).unwrap();
+    dispatch_copy_words(&client, &second, &target, 8).unwrap();
+
+    let actual = client.read::<u32>(&target).unwrap();
+    assert_eq!(actual, second_words);
+}
+
+#[test]
+fn pure_war_preserves_unrelated_pending_write() {
+    let client = test_gpu_client();
+    let words = 4096;
+    let data_a = hashed_words(words);
+    let data_b: Vec<u32> = data_a.iter().map(|word| word ^ 0x55aa_55aa).collect();
+    let data_d: Vec<u32> = data_a.iter().map(|word| word.wrapping_add(0x1234_5678)).collect();
+
+    let buf_a = client.upload(&data_a).unwrap();
+    let buf_b = client.upload(&data_b).unwrap();
+    let src_d = client.upload(&data_d).unwrap();
+    let dst_a = client.alloc(buf_a.bytes()).unwrap();
+    let dst_d = client.alloc(src_d.bytes()).unwrap();
+    let dst_d2 = client.alloc(src_d.bytes()).unwrap();
+    client.sync().unwrap();
+
+    dispatch_copy_words(&client, &src_d, &dst_d, 8).unwrap();
+    dispatch_copy_words(&client, &buf_a, &dst_a, 8).unwrap();
+    dispatch_copy_words(&client, &buf_b, &buf_a, 8).unwrap();
+    dispatch_copy_words(&client, &dst_d, &dst_d2, 8).unwrap();
+
+    let actual_dst_a = client.read::<u32>(&dst_a).unwrap();
+    let actual_buf_a = client.read::<u32>(&buf_a).unwrap();
+    let actual_dst_d2 = client.read::<u32>(&dst_d2).unwrap();
+    assert_eq!(actual_dst_a, data_a);
+    assert_eq!(actual_buf_a, data_b);
+    assert_eq!(actual_dst_d2, data_d);
+}
+
+#[test]
+fn cross_stage_compute_transfer_compute_is_visible() {
+    let client = test_gpu_client();
+    let words = 2048;
+    let source_words = hashed_words(words);
+    let small_words = hashed_words(64);
+    let small_bytes = (small_words.len() * 4) as u64;
+
+    let source = client.upload(&source_words).unwrap();
+    let mid_a = client.alloc(source.bytes()).unwrap();
+    let mid_b = client.alloc(source.bytes()).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+    let small_src = client.alloc(small_bytes).unwrap();
+    let small_dst = client.alloc(small_bytes).unwrap();
+
+    dispatch_copy_words(&client, &source, &mid_a, 4).unwrap();
+    client.copy_range(mid_a.whole(), mid_b.whole()).unwrap();
+    client.write_small(&small_src, &small_words).unwrap();
+    dispatch_copy_words(&client, &mid_b, &target, 4).unwrap();
+    dispatch_copy_words(&client, &small_src, &small_dst, 1).unwrap();
+
+    let actual_target = client.read::<u32>(&target).unwrap();
+    let actual_small = client.read::<u32>(&small_dst).unwrap();
+    assert_eq!(actual_target, source_words);
+    assert_eq!(actual_small, small_words);
+}
+
+#[test]
+fn aliased_sub_range_hazard_on_same_buffer() {
+    let client = test_gpu_client();
+    let alignment = client.properties().storage_offset_alignment.max(4);
+    let slice_bytes = (1024_u64 * 4).next_multiple_of(alignment);
+    let words = (slice_bytes / 4) as usize;
+    let source_words = hashed_words(words);
+
+    let source = client.upload(&source_words).unwrap();
+    let arena = client.alloc(slice_bytes * 2).unwrap();
+    let target = client.alloc(slice_bytes).unwrap();
+
+    let first_half = arena.range(0, slice_bytes);
+    let second_half = arena.range(slice_bytes, slice_bytes);
+    client.copy_range(source.whole(), first_half).unwrap();
+
+    let push = [words as u32, 4 * BLOCK_1D];
+    let first_launch = Launch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[first_half, second_half],
+        groups: [4, 1, 1],
+    };
+    client.dispatch(&first_launch).unwrap();
+
+    let second_launch = Launch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[second_half, target.whole()],
+        groups: [4, 1, 1],
+    };
+    client.dispatch(&second_launch).unwrap();
+
+    let actual = client.read::<u32>(&target).unwrap();
+    assert_eq!(actual, source_words);
+}

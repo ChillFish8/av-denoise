@@ -94,6 +94,54 @@ fn reflect_rejects_shared_binding_numbers() {
 }
 
 #[test]
+fn reflect_marks_undecorated_storage_buffers_writable() {
+    let words = assemble(GAP_PROBE);
+
+    let layout = reflect(&words).unwrap();
+
+    assert_eq!(layout.writable_bindings, (1 << 0) | (1 << 2));
+}
+
+#[test]
+fn reflect_clears_writable_bit_for_non_writable_storage_buffer() {
+    let readonly_input = GAP_PROBE.replacen(
+        "OpDecorate %inputs Binding 0",
+        "OpDecorate %inputs Binding 0\nOpDecorate %inputs NonWritable",
+        1,
+    );
+    let words = assemble(&readonly_input);
+
+    let layout = reflect(&words).unwrap();
+
+    assert_eq!(layout.writable_bindings, 1 << 2);
+}
+
+#[test]
+fn reflect_clears_writable_bit_for_non_writable_block_member() {
+    let readonly_member = GAP_PROBE.replacen(
+        "OpMemberDecorate %block 0 Offset 0",
+        "OpMemberDecorate %block 0 Offset 0\nOpMemberDecorate %block 0 NonWritable",
+        1,
+    );
+    let words = assemble(&readonly_member);
+
+    let layout = reflect(&words).unwrap();
+
+    assert_eq!(layout.writable_bindings, 0);
+}
+
+#[test]
+fn reflect_rejects_binding_number_above_31() {
+    let high_binding = GAP_PROBE.replace("Binding 2", "Binding 32");
+    let words = assemble(&high_binding);
+
+    let result = reflect(&words);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("exceeds 31"), "{error}");
+}
+
+#[test]
 fn merge_batches_sorts_entries_deterministically() {
     let merged = merge_batches([
         (

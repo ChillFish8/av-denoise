@@ -3,6 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use spirv_builder::{Capability, SpirvBuilder, SpirvMetadata};
+use spirv_cross2::handle::{Handle, VariableId};
 use spirv_cross2::reflect::{AllResources, DecorationValue, ExecutionModeArguments};
 use spirv_cross2::spirv::{Decoration, ExecutionMode};
 use spirv_cross2::targets::None as Reflection;
@@ -54,6 +55,8 @@ pub struct Layout {
     ///
     /// A binding the compiled entry never reads is stripped, so the numbers may have gaps.
     pub bindings: Vec<u32>,
+    /// Bitmask of storage buffer bindings without `NonWritable` decoration.
+    pub writable_bindings: u32,
     pub push_bytes: u32,
     pub workgroup: [u32; 3],
     /// FNV-1a hash of the uncompressed SPIR-V.
@@ -295,6 +298,7 @@ pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
     reject_unbound_resources(&all)?;
 
     let mut buffer_bindings = Vec::new();
+    let mut writable_bindings = 0_u32;
     for buffer in &all.storage_buffers {
         let set = compiler.decoration(buffer.id, Decoration::DescriptorSet)?;
         if set != Some(DecorationValue::Literal(0)) {
@@ -305,7 +309,16 @@ pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
         let Some(DecorationValue::Literal(binding)) = binding else {
             bail!("storage buffer `{}` has no binding", buffer.name);
         };
+        if binding >= 32 {
+            bail!("storage buffer `{}` binding {binding} exceeds 31", buffer.name);
+        }
+
         buffer_bindings.push(binding);
+
+        let non_writable = is_non_writable(&compiler, buffer.id)?;
+        if !non_writable {
+            writable_bindings |= 1_u32 << binding;
+        }
     }
 
     buffer_bindings.sort_unstable();
@@ -337,10 +350,23 @@ pub fn reflect(words: &[u32]) -> anyhow::Result<Layout> {
     Ok(Layout {
         spec_ids,
         bindings: buffer_bindings,
+        writable_bindings,
         push_bytes,
         workgroup,
         source_hash,
     })
+}
+
+/// Whether storage buffer variable `id` carries `NonWritable` directly or on its block members.
+fn is_non_writable(compiler: &Compiler<Reflection>, id: Handle<VariableId>) -> anyhow::Result<bool> {
+    let direct = compiler.decoration(id, Decoration::NonWritable)?;
+    if direct.is_some() {
+        return Ok(true);
+    }
+
+    let block = compiler.buffer_block_decorations(id)?;
+    let block_non_writable = block.is_some_and(|decorations| decorations.contains(&Decoration::NonWritable));
+    Ok(block_non_writable)
 }
 
 /// Fails on any resource other than storage buffers and push constants.

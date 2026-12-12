@@ -109,6 +109,7 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
     msl: include_bytes!(\"../../shaders/{name}.msl.zst\"),
     spec_ids: &[{spec_ids}],
     bindings: &[{bindings}],
+    writable_bindings: 0x{writable_bindings:08x},
     push_bytes: {push_bytes},
     workgroup: [{x}, {y}, {z}],
     #[cfg(feature = \"vulkan\")]
@@ -119,6 +120,7 @@ pub(crate) const {const_name}: KernelEntry = KernelEntry {{
 ",
         spirv_entry = entry.entry,
         msl_entry = entry.msl_entry,
+        writable_bindings = layout.writable_bindings,
         needs_f16 = entry.needs_f16,
         push_bytes = layout.push_bytes,
         source_hash = layout.source_hash,

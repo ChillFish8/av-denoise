@@ -5,6 +5,7 @@ fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
     let layout = Layout {
         spec_ids,
         bindings: vec![0, 2, 3],
+        writable_bindings: 0x0000_000c,
         push_bytes: 8,
         workgroup: [64, 1, 1],
         source_hash: 0x0123_4567_89ab_cdef,
@@ -97,6 +98,7 @@ fn index_lists_entries_in_name_order() {
         "{rendered}"
     );
     assert!(rendered.contains("bindings: &[0, 2, 3],"), "{rendered}");
+    assert!(rendered.contains("writable_bindings: 0x0000000c,"), "{rendered}");
     assert!(rendered.contains("workgroup: [64, 1, 1],"), "{rendered}");
     assert!(
         rendered.contains("source_hash: 0x0123456789abcdef,"),

@@ -89,7 +89,7 @@ impl VulkanBackend {
 
         let device = &core.device.device;
         let mut state = lock(&core.state);
-        core.record(&mut state, QueueRole::Compute, |command_buffer| {
+        core.record_unbarriered(&mut state, QueueRole::Compute, |command_buffer| {
             // SAFETY: the command buffer is recording under the lock, and the pool holds both
             // queries.
             unsafe { device.cmd_reset_query_pool(command_buffer, pool, 0, QUERIES) };

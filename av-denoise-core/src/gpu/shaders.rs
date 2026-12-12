@@ -21,6 +21,12 @@ pub struct KernelEntry {
     ///
     /// A binding the compiled kernel never reads is stripped, so the numbers may have gaps.
     pub(crate) bindings: &'static [u32],
+    /// Bitmask of storage buffer bindings without `NonWritable` decoration.
+    #[cfg_attr(
+        not(feature = "vulkan"),
+        expect(dead_code, reason = "used by Vulkan hazard tracking")
+    )]
+    pub(crate) writable_bindings: u32,
     pub(crate) push_bytes: u32,
     pub(crate) workgroup: [u32; 3],
     /// The subgroup size the pipeline requires, when the device can pin it.
@@ -46,6 +52,12 @@ impl KernelEntry {
     /// Whether the kernel reads every binding between 0 and `count - 1`, and no other.
     pub(crate) const fn binds_densely(&self, count: u32) -> bool {
         self.bindings.len() as u32 == count && self.binding_slots() == count
+    }
+
+    /// Whether storage buffer `binding` may be written by the kernel.
+    #[cfg(feature = "vulkan")]
+    pub(crate) const fn is_writable_binding(&self, binding: u32) -> bool {
+        binding < 32 && (self.writable_bindings & (1_u32 << binding)) != 0
     }
 }
 
