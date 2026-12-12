@@ -1,9 +1,10 @@
 use crate::gpu::parity::{FieldBound, assert_fma_field_parity, assert_sum_parity};
-use crate::gpu::{GpuApi, GpuClient, GpuError};
+use crate::gpu::{GpuApi, GpuClient, GpuError, WORD_BYTES};
 use crate::nlmeans::buckets::WindowBucket;
+use crate::nlmeans::pixel::run_finish;
 use crate::nlmeans::tests::reference::noisy_ring;
 use crate::nlmeans::tests::reference::window::{HostAccum, HostWindow, host_window_single};
-use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
+use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, WindowWriteMode, window_entry};
 use crate::nlmeans::{AccumBuffers, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, DERIVED_WORDS};
 use crate::testing::test_gpu_client;
@@ -573,9 +574,130 @@ fn single_window_entries_run_on_their_candidate_block() {
                     assert_eq!(entry.workgroup, [block_x, block_y, 1], "{}", entry.name);
                     assert!(entry.binds_densely(bindings), "{}", entry.name);
                     assert_eq!(entry.spec_ids, &[0, 1, 2, 3], "{}", entry.name);
-                    assert_eq!(entry.push_bytes, 8, "{}", entry.name);
+                    assert_eq!(entry.push_bytes, 20, "{}", entry.name);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn single_window_overwrite_ignores_dirty_accumulators() {
+    let gpu = test_gpu_client();
+    let api = gpu.api();
+
+    for (width, height) in [(96, 64), (7, 5)] {
+        for channels in [1, 2] {
+            for reference in [false, true] {
+                let mut case = SingleCase::new(width, height, channels);
+                case.reference = reference;
+                let zero_inputs = SingleInputs::with_zero_start(&case);
+                let expected = run_or_panic(&gpu, &case, WindowCandidate::Block32x8, &zero_inputs);
+
+                let dirty_inputs = SingleInputs::with_varied_start(&case);
+                let input = gpu.upload(&dirty_inputs.input).expect("upload input");
+                let ref_buf = dirty_inputs
+                    .reference
+                    .as_ref()
+                    .map(|words| gpu.upload(words).expect("upload reference"));
+                let noise = gpu.upload(&dirty_inputs.noise).expect("upload noise");
+                let offsets = gpu.upload(&dirty_inputs.offsets).expect("upload offsets");
+                let accum = AccumBuffers {
+                    accum: gpu.upload(&dirty_inputs.start.accum).expect("upload accum"),
+                    weight_sum: gpu
+                        .upload(&dirty_inputs.start.weight_sum)
+                        .expect("upload weight_sum"),
+                    max_weight: gpu
+                        .upload(&dirty_inputs.start.max_weight)
+                        .expect("upload max_weight"),
+                };
+
+                let launch = WindowLaunch {
+                    candidate: WindowCandidate::Block32x8,
+                    geometry: case.geometry,
+                    radii: case.radii,
+                    input: &input,
+                    reference: ref_buf.as_ref(),
+                    noise: &noise,
+                    frame_t: FRAME_T,
+                    h2_field: case.table.h2_field(),
+                };
+                launch
+                    .single_mode(&gpu, &offsets, &accum, WindowWriteMode::Overwrite)
+                    .expect("single overwrite");
+
+                let got = HostAccum {
+                    accum: gpu.read(&accum.accum).expect("read accum"),
+                    weight_sum: gpu.read(&accum.weight_sum).expect("read weight_sum"),
+                    max_weight: gpu.read(&accum.max_weight).expect("read max_weight"),
+                };
+                let label = format!("overwrite {width}x{height} c{channels} ref={reference}");
+                assert_same_sums(api, &label, &expected, &got);
+            }
+        }
+    }
+}
+
+#[test]
+fn single_window_finish_matches_unfused_pilot_on_odd_sizes() {
+    let gpu = test_gpu_client();
+    let api = gpu.api();
+    let wref = 1.0_f32;
+
+    for (width, height) in [(96, 64), (7, 5)] {
+        for channels in [1, 2] {
+            let mut case = SingleCase::new(width, height, channels);
+            case.table = OffsetTable::Pilot;
+            let inputs = SingleInputs::with_zero_start(&case);
+
+            let input = gpu.upload(&inputs.input).expect("upload input");
+            let noise = gpu.upload(&inputs.noise).expect("upload noise");
+            let offsets = gpu.upload(&inputs.offsets).expect("upload offsets");
+            let accum = AccumBuffers {
+                accum: gpu.upload(&inputs.start.accum).expect("upload accum"),
+                weight_sum: gpu.upload(&inputs.start.weight_sum).expect("upload weight_sum"),
+                max_weight: gpu.upload(&inputs.start.max_weight).expect("upload max_weight"),
+            };
+
+            let launch = WindowLaunch {
+                candidate: WindowCandidate::Block32x8,
+                geometry: case.geometry,
+                radii: case.radii,
+                input: &input,
+                reference: None,
+                noise: &noise,
+                frame_t: FRAME_T,
+                h2_field: case.table.h2_field(),
+            };
+            launch.single(&gpu, &offsets, &accum).expect("unfused single");
+
+            let ring_words = (case.geometry.frame_words() * u64::from(RING_FRAMES)) as usize;
+            let ring_bytes = ring_words as u64 * WORD_BYTES;
+            let unfused_ring = gpu.alloc(ring_bytes).expect("alloc unfused ring");
+            run_finish(
+                &gpu,
+                case.geometry,
+                &input,
+                &unfused_ring,
+                &accum,
+                FRAME_T,
+                FRAME_T,
+                wref,
+            )
+            .expect("unfused finish");
+
+            let fused_ring = gpu.alloc(ring_bytes).expect("alloc fused ring");
+            launch
+                .single_finish(&gpu, &offsets, &fused_ring, FRAME_T, wref)
+                .expect("fused finish");
+
+            let unfused_all: Vec<f32> = gpu.read(&unfused_ring).expect("read unfused ring");
+            let fused_all: Vec<f32> = gpu.read(&fused_ring).expect("read fused ring");
+            let frame_words = case.geometry.frame_words() as usize;
+            let start = FRAME_T as usize * frame_words;
+            let end = start + frame_words;
+            let label = format!("single_finish {width}x{height} c{channels}");
+            assert_sum_parity(api, &label, &unfused_all[start..end], &fused_all[start..end]);
         }
     }
 }

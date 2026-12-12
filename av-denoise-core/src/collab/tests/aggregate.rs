@@ -98,6 +98,44 @@ fn normalise_divides_one_accumulator_by_the_other_on_rust_gpu() {
 }
 
 #[test]
+fn zero_wsum_clears_only_target_wsum_region_on_odd_sizes() {
+    let client = test_gpu_client();
+    let pixels = 35_u32;
+    let channels = 2_u32;
+    let regions = 3_u32;
+    let region = 1_u32;
+
+    let accum_init: Vec<i32> = (0..(regions * pixels * channels) as i32)
+        .map(|value| value + 100)
+        .collect();
+    let wsum_init: Vec<i32> = (0..(regions * pixels) as i32).map(|value| value + 500).collect();
+
+    let accum = upload(&client, &accum_init);
+    let wsum = upload(&client, &wsum_init);
+    let accumulators = CollabAccumulators {
+        accum: &accum,
+        wsum: &wsum,
+    };
+    let frame_offset = region * pixels;
+    client
+        .run_collab_zero_wsum(&accumulators, frame_offset, pixels)
+        .expect("zero wsum queues");
+
+    let accum_after: Vec<i32> = client.read(&accum).expect("read accum");
+    let wsum_after: Vec<i32> = client.read(&wsum).expect("read wsum");
+    assert_eq!(accum_after, accum_init, "accum must remain untouched");
+
+    let mut expected_wsum = wsum_init;
+    let start = frame_offset as usize;
+    let end = start + pixels as usize;
+    expected_wsum[start..end].fill(0);
+    assert_eq!(
+        wsum_after, expected_wsum,
+        "only target wsum region must be zeroed"
+    );
+}
+
+#[test]
 fn normalise_cancels_the_fixed_point_scale_on_rust_gpu() {
     check_normalise_cancels_the_fixed_point_scale(normalise_on_rust_gpu);
 }

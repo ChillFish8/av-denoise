@@ -6,7 +6,7 @@ use super::separable::{
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use super::window::{WindowLaunch, WindowRadii};
+use super::window::{WindowLaunch, WindowRadii, WindowWriteMode};
 use super::zero::zero_accumulators;
 use super::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
@@ -161,8 +161,6 @@ pub fn run_main_chain_into(
         search_radius: params.search_radius,
     };
 
-    zero_accumulators(client, accum)?;
-
     let launch = WindowLaunch {
         candidate: WindowCandidate::Block32x8,
         geometry: inputs.geometry,
@@ -174,6 +172,7 @@ pub fn run_main_chain_into(
         h2_field: DERIVED_H2_INV_NORM,
     };
 
+    let mut write_mode = WindowWriteMode::Overwrite;
     let k_start = -(temporal_radius as i32);
     for q_k in k_start..0 {
         let frame_fwd = phys_frame(inputs.ring_start, total_frames, center_t + q_k);
@@ -182,10 +181,11 @@ pub fn run_main_chain_into(
             .confidence
             .as_ref()
             .map(|conf| conf.views(temporal_radius, q_k));
-        launch.pair(client, (frame_fwd, frame_bwd), confidence, accum)?;
+        launch.pair_mode(client, (frame_fwd, frame_bwd), confidence, accum, write_mode)?;
+        write_mode = WindowWriteMode::Accumulate;
     }
 
-    launch.single(client, &inputs.spatial_offsets, accum)?;
+    launch.single_mode(client, &inputs.spatial_offsets, accum, write_mode)?;
 
     run_finish(
         client,
@@ -341,22 +341,31 @@ pub fn run_separable_chain(
     Ok(scratch.output)
 }
 
-/// Runs the spatial pilot chain for `slot` into `slot` of `reference_ring` using `accum`.
+/// Runs the fused spatial pilot for `slot` directly into `slot` of `reference_ring`.
 pub fn run_pilot_chain_into(
     client: &GpuClient,
     inputs: &ChainInputs,
     params: &NlmParams,
     slot: u32,
     reference_ring: &GpuBuffer,
-    accum: &AccumBuffers,
+    _accum: &AccumBuffers,
+) -> Result<(), GpuError> {
+    run_pilot_chain(client, inputs, params, slot, reference_ring)
+}
+
+/// Runs the fused spatial pilot for `slot`, writing the denoised frame into `slot` of
+/// `reference_ring`.
+pub fn run_pilot_chain(
+    client: &GpuClient,
+    inputs: &ChainInputs,
+    params: &NlmParams,
+    slot: u32,
+    reference_ring: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let radii = WindowRadii {
         patch_radius: params.patch_radius,
         search_radius: params.search_radius,
     };
-
-    zero_accumulators(client, accum)?;
-
     let launch = WindowLaunch {
         candidate: WindowCandidate::Block32x8,
         geometry: inputs.geometry,
@@ -367,30 +376,12 @@ pub fn run_pilot_chain_into(
         frame_t: slot,
         h2_field: DERIVED_PILOT_H2_INV_NORM,
     };
-    launch.single(client, &inputs.pilot_offsets, accum)?;
 
-    run_finish(
+    launch.single_finish(
         client,
-        inputs.geometry,
-        &inputs.input_ring,
+        &inputs.pilot_offsets,
         reference_ring,
-        accum,
-        slot,
         slot,
         params.self_weight,
     )
-}
-
-/// Runs the spatial pilot chain for `slot`, writing the denoised frame into `slot` of
-/// `reference_ring`.
-pub fn run_pilot_chain(
-    client: &GpuClient,
-    inputs: &ChainInputs,
-    params: &NlmParams,
-    slot: u32,
-    reference_ring: &GpuBuffer,
-) -> Result<(), GpuError> {
-    let accum = AccumBuffers::alloc(client, inputs.geometry)?;
-
-    run_pilot_chain_into(client, inputs, params, slot, reference_ring, &accum)
 }

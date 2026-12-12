@@ -807,7 +807,7 @@ impl Nl4dDenoiser {
             frame_offset,
             frame,
         )?;
-        client.run_collab_zero_accum(&accumulators, frame_offset, pixels, channels)?;
+        client.run_collab_zero_wsum(&accumulators, frame_offset, pixels)?;
 
         self.zeroed_regions[region_slot as usize] = true;
 

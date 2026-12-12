@@ -1777,12 +1777,12 @@ pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000003,
-    push_bytes: 4,
+    push_bytes: 8,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x20b5859ed730aae4,
+    source_hash: 0x247c935684935584,
 };
 
 pub(crate) const COLOUR_GAIN_PROBE: KernelEntry = KernelEntry {
@@ -3688,12 +3688,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb947898f6a4c4afa,
+    source_hash: 0xbff127bab24a473f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -3709,12 +3709,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x14472c6ed457ffa8,
+    source_hash: 0xa9a8e3c6f526fcf9,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -3730,12 +3730,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0f9827c3db94f34f,
+    source_hash: 0xbec5f83c09888b00,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -3751,12 +3751,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x937edfd9b316d9d5,
+    source_hash: 0x444ab8aa0dafdf56,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -3772,12 +3772,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6a675e10e53d1099,
+    source_hash: 0xc727f715da092ba2,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -3793,12 +3793,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x32716d9b98ec19fd,
+    source_hash: 0x24829ff34c89da01,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -3814,12 +3814,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x57ff593613c231b7,
+    source_hash: 0xf65310a516c01147,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -3835,12 +3835,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf8987218d5797457,
+    source_hash: 0x4b2f5c6c9d5ac2bb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -3856,12 +3856,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1a10da83a77c0bde,
+    source_hash: 0xf2a64542f31128ce,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -3877,12 +3877,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd8aa1b8a767c4ef2,
+    source_hash: 0xa8a05f40094408ba,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -3898,12 +3898,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd7735f8469b3a1ad,
+    source_hash: 0xa845798af101cb24,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -3919,12 +3919,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x875c6111276be17b,
+    source_hash: 0xf5d691c289ef1d3e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -3940,12 +3940,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x61acfaabac069c11,
+    source_hash: 0x483bcb154eede373,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -3961,12 +3961,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x23cb3f9b40e63431,
+    source_hash: 0xb45a7e0756e9e08f,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -3982,12 +3982,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x99a46b451a3325dd,
+    source_hash: 0x3b9dde85fb29c58b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -4003,12 +4003,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xec275acb66927dd4,
+    source_hash: 0x42ffab7eb4a588b4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -4024,12 +4024,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x849b6b33e11897ea,
+    source_hash: 0x6accec8d86a92af6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -4045,12 +4045,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x86a2c56e5f0385ff,
+    source_hash: 0x1d3086f4707d2dc1,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -4066,12 +4066,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9349e774322ae4e4,
+    source_hash: 0x508d77faa2357b56,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -4087,12 +4087,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0ba310b872c2a090,
+    source_hash: 0x973ffe351c1ce862,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -4108,12 +4108,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdb4afebf64ec623c,
+    source_hash: 0x8373c9e969ae3fb7,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -4129,12 +4129,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8b1c68dc5b5699fa,
+    source_hash: 0xa5c9bf7743d67465,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -4150,12 +4150,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc1d2403e1baab15d,
+    source_hash: 0x898662aa500b8b77,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -4171,12 +4171,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5cc3a3abb3592e33,
+    source_hash: 0xf7b668b45524f2de,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -4192,12 +4192,12 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x121f477a33c77def,
+    source_hash: 0xe31b2b72462da90a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -4213,12 +4213,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x775863813aa707cd,
+    source_hash: 0x65f146bbac4f8feb,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -4234,12 +4234,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x66728d2a5e972893,
+    source_hash: 0x78aff308435ebe65,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -4255,12 +4255,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa5326facc2e7e63d,
+    source_hash: 0xd869835d76b19437,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -4276,12 +4276,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x78270dfdd84249a4,
+    source_hash: 0xd32a70141725c2ba,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -4297,12 +4297,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8a8a889caad2b1d8,
+    source_hash: 0xf33a114f8afa5a6e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -4318,12 +4318,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd7cc5a0c9d579da3,
+    source_hash: 0x7b1de96b05749c7e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -4339,12 +4339,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa6638229641b3c09,
+    source_hash: 0x8cc727881404f288,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -4360,12 +4360,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2b2137a688826044,
+    source_hash: 0x392e467bc4ecdcbe,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -4381,12 +4381,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5ec2d02c8388493c,
+    source_hash: 0xed912102aefdf1c6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -4402,12 +4402,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x016fc9d87c64fbb0,
+    source_hash: 0x8bea89d67a63e482,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -4423,12 +4423,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x638f870317db80ef,
+    source_hash: 0xa73f3f8a27dd7614,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -4444,12 +4444,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4794a42e644f95a5,
+    source_hash: 0x31f3a1c3b7273fe6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -4465,12 +4465,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbcb3d3e3c6d5ad9b,
+    source_hash: 0xd91123f327230981,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -4486,12 +4486,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x35d3eb80d8f5873a,
+    source_hash: 0x38767f05ca632c9c,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -4507,12 +4507,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xad5758d198d7747e,
+    source_hash: 0xdcaf2a5fefd0b5b8,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -4528,12 +4528,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0c5b72f6c7d0ea44,
+    source_hash: 0xca6b7f0d0d52f9a5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -4549,12 +4549,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x44888cdfb0b5e2da,
+    source_hash: 0x079b21025279dee3,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -4570,12 +4570,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe7c190cd8ecc57fc,
+    source_hash: 0x6d052694c6e03a65,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -4591,12 +4591,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x41f36f74d87d9b44,
+    source_hash: 0x44c12611316f9ccd,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -4612,12 +4612,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x09110b1b26665d20,
+    source_hash: 0x664470a6005f6171,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -4633,12 +4633,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x435dd0d9a367f4d0,
+    source_hash: 0x320ca4a61ac402ae,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -4654,12 +4654,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xad08a13cabbe2702,
+    source_hash: 0x0005bd9110539dd8,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -4675,12 +4675,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb0ab3a8d3206306a,
+    source_hash: 0x138a6b4114a10d52,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -4696,12 +4696,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x350e3c041c6d77f0,
+    source_hash: 0x531d0d6aafc20609,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -4717,12 +4717,12 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3fd119682d5c7624,
+    source_hash: 0x77f8c6dcfcd4df35,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -4738,12 +4738,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8d509aefc1ddafe4,
+    source_hash: 0xfa18c021e37a198a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -4759,12 +4759,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc88a2d9128ac60aa,
+    source_hash: 0x9754a8b38a9a5b2c,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -4780,12 +4780,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xced86f5016de2713,
+    source_hash: 0x9c47cf8b60c3ae53,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -4801,12 +4801,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9919d5de1f83cb5d,
+    source_hash: 0xeb5bd1bb3f32e78d,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -4822,12 +4822,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xcb340aa1d5c7e579,
+    source_hash: 0x3d1b9d6870d7f519,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -4843,12 +4843,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x55550198f30c18fb,
+    source_hash: 0xfa1b27eea62c7872,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -4864,12 +4864,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x31e5177d8d3ae2f5,
+    source_hash: 0x14065f810cbc31d4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -4885,12 +4885,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf5239e7a66afaca5,
+    source_hash: 0xa14929850e743274,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -4906,12 +4906,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x01de95a6ae54dc4c,
+    source_hash: 0xd02b6419c31e2e11,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -4927,12 +4927,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdec10a3a5340a7f0,
+    source_hash: 0xa6013f8ebfbb75cd,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -4948,12 +4948,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x056d42b78fd2feca,
+    source_hash: 0x88b04f00fd81e317,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -4969,12 +4969,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8025a6fe0120c728,
+    source_hash: 0x4976c946c8fefc71,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -4990,12 +4990,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1d6688abe716da72,
+    source_hash: 0xf0fb7c513ffdd11e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -5011,12 +5011,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf0ac1749a20cff66,
+    source_hash: 0x8d9dd0a0d1683a82,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -5032,12 +5032,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xcda42d75bfda771a,
+    source_hash: 0xda68935b4c60599e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -5053,12 +5053,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe9e620447db89966,
+    source_hash: 0xc68669a807314574,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -5074,12 +5074,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x86b42586d50f2c24,
+    source_hash: 0x585979eee9325f12,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -5095,12 +5095,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8e60716d07a8fc33,
+    source_hash: 0x81551cef7dd7b73b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -5116,12 +5116,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x337b3da38410cec4,
+    source_hash: 0x4820b9dcdae3f5b4,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -5137,12 +5137,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc460023c2b837080,
+    source_hash: 0x13bdb6ba78906590,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -5158,12 +5158,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6ec0629e6989ee6e,
+    source_hash: 0x2d93e6f7595cbce5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -5179,12 +5179,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdaf7d1cd4a3f345c,
+    source_hash: 0x2ef7177364b2790b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -5200,12 +5200,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7efde3ce98002789,
+    source_hash: 0x618a802fd38d24ad,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -5221,12 +5221,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4f4b9ab042ce5623,
+    source_hash: 0x896da337dae2b056,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -5242,12 +5242,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe99bcbfed03524ef,
+    source_hash: 0x09c184015cfd2312,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -5263,12 +5263,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2ad0f73fd42e1aca,
+    source_hash: 0x9a22f7d2a642be02,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -5284,12 +5284,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb6e930c3e5285b74,
+    source_hash: 0xf7a808566ca58974,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -5305,12 +5305,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x53c40838681b0106,
+    source_hash: 0xf339a49704c9d9aa,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -5326,12 +5326,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa8427098e9c7690b,
+    source_hash: 0x539a0eed3c2afaff,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -5347,12 +5347,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xeff85e6def2b05b7,
+    source_hash: 0xf06140838520e50b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -5368,12 +5368,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1d92d30d50423776,
+    source_hash: 0x86b1cd801304ce5b,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -5389,12 +5389,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x59bf62d294efeeb4,
+    source_hash: 0xec8a934d2cac1bfd,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -5410,12 +5410,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x28921d9f2f522a65,
+    source_hash: 0x7a7d59211b17baa5,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -5431,12 +5431,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8850560f8c41b115,
+    source_hash: 0xa51379faa995fed9,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -5452,12 +5452,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4ec2702a41546bc1,
+    source_hash: 0x03f778723b561aad,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -5473,12 +5473,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x42080e3d8803ad71,
+    source_hash: 0x6b10e641324bf6f6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -5494,12 +5494,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x857dec2e8138a293,
+    source_hash: 0x7d6f2550d2c6350c,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -5515,12 +5515,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x91d48a873490f61d,
+    source_hash: 0x6f7311989ae50c29,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -5536,12 +5536,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x81ecaf112b776a46,
+    source_hash: 0x58cbf43cd5697d82,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -5557,12 +5557,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x40db6fcca0f07082,
+    source_hash: 0x232554357880914e,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -5578,12 +5578,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6f6df2f573e1f20d,
+    source_hash: 0xd0edd7ada1e035aa,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -5599,12 +5599,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x72e5e92c8e99ea33,
+    source_hash: 0x8e7a3dd4c5958274,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -5620,12 +5620,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x700a036c66ff6631,
+    source_hash: 0x5b2f263d282bd5b2,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -5641,12 +5641,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x164bd1510dac6a69,
+    source_hash: 0x22848595a65400a6,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -5662,12 +5662,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x74cf18098861319d,
+    source_hash: 0xce6f1080c16b505a,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -5683,12 +5683,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa2d352d8b7eb6445,
+    source_hash: 0xeee2e9b6a5bf0c07,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -5704,12 +5704,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x65644aabae238d57,
+    source_hash: 0x457010b6bac1a861,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -5725,12 +5725,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x99daf2118568bebd,
+    source_hash: 0x271012fc0fce4711,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -5746,12 +5746,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xca57cd762676b325,
+    source_hash: 0xac7c69bf8f41e2a2,
 };
 
 pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -5767,12 +5767,12 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x908d718756dc3009,
+    source_hash: 0xed3d46b5d89d2476,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -5788,12 +5788,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe3bccad457f1278a,
+    source_hash: 0x78b283055513df62,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -5809,12 +5809,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1a666253982dee63,
+    source_hash: 0x034e53ae1c6f3645,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -5830,12 +5830,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x78bda56eeb019502,
+    source_hash: 0x0bf29174eec84234,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -5851,12 +5851,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc5159059e6346ef2,
+    source_hash: 0x53d73422570c1e52,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -5872,12 +5872,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6ae0e0ab4deb4042,
+    source_hash: 0x1b476b41967a6ada,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -5893,12 +5893,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x844638bb56d5d65b,
+    source_hash: 0xa8a08e7752b7f466,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -5914,12 +5914,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb38d83cc1d58da2b,
+    source_hash: 0x91794e72f4022eaa,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -5935,12 +5935,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa0d43bffd73c8846,
+    source_hash: 0xaeb697d3b16a1c83,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -5956,12 +5956,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x305a681aab535878,
+    source_hash: 0x7789315eb5ea0191,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -5977,12 +5977,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9e42de464408b0fb,
+    source_hash: 0x16dc60279bbf4922,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -5998,12 +5998,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x246dda878d26167b,
+    source_hash: 0x43c76f6fe0e9785c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -6019,12 +6019,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc796f9026b7a13a8,
+    source_hash: 0x6ed04f5c75ea2cc3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -6040,12 +6040,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9087a8920ddcec37,
+    source_hash: 0x9200b6ec62983cac,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -6061,12 +6061,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc24a7824c9e16a39,
+    source_hash: 0x97582cd8567b3868,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -6082,12 +6082,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xaf6b4b56f4b6d3f9,
+    source_hash: 0xbc51539a28293252,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -6103,12 +6103,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf19d4659f3686af3,
+    source_hash: 0xeef3bfbd8dbbbc2e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -6124,12 +6124,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x01b849d72ed971f4,
+    source_hash: 0x0fb6c0ba1c8ebfbf,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -6145,12 +6145,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x09371a2ae1862819,
+    source_hash: 0x34d4c0fc1a331dde,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -6166,12 +6166,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6323a9636d81e3ce,
+    source_hash: 0x345c2d988d23c677,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -6187,12 +6187,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd2bec1df2b03ce06,
+    source_hash: 0x1071d7dbf5c4f86f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -6208,12 +6208,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5adb4b0f9eb9a1f6,
+    source_hash: 0x87cccb1decd9cb29,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -6229,12 +6229,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd76000af97105681,
+    source_hash: 0x62cadc296e2fcbce,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -6250,12 +6250,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2d9da3f295e09098,
+    source_hash: 0xfbdd401d7b426387,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -6271,12 +6271,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x05484900eb4c07d0,
+    source_hash: 0x8568b881c093742b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -6292,12 +6292,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5819c1151a7739df,
+    source_hash: 0x40e1b77615a387b8,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -6313,12 +6313,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x988a88f20bc085a9,
+    source_hash: 0xc9a93ed6689d26c2,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -6334,12 +6334,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x29191fb69315c440,
+    source_hash: 0xfdfe13f8a0b72ebb,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -6355,12 +6355,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd61534ff5c425664,
+    source_hash: 0x6f9d3512de88c4cf,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -6376,12 +6376,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x036c6031fa73c300,
+    source_hash: 0xa43b2ebb5cd03763,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -6397,12 +6397,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9f288b0553290683,
+    source_hash: 0x903ccc8a16d4872c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -6418,12 +6418,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x930b67c6e3581721,
+    source_hash: 0x2af4fb0c1d4d3935,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -6439,12 +6439,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6c8a43ab15d9996e,
+    source_hash: 0x67d5d0ea7b2912aa,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -6460,12 +6460,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x043b04c648660102,
+    source_hash: 0x9fd6392aa3de6b7a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -6481,12 +6481,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd854a97c317f7ad7,
+    source_hash: 0x3b819fddb83e25a1,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -6502,12 +6502,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x38369a7742c63fd9,
+    source_hash: 0x72847e12d3794ed7,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -6523,12 +6523,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x63942f192c5a495f,
+    source_hash: 0x8d394239123c9eab,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -6544,12 +6544,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc7201b6e2dcac33b,
+    source_hash: 0xe96c89065b35995b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -6565,12 +6565,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb49e2889d16388a5,
+    source_hash: 0x783d4a18b8ade881,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -6586,12 +6586,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4593cb7b8995a440,
+    source_hash: 0xf8f798a2d99307d8,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -6607,12 +6607,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3e5a697d1b1b906a,
+    source_hash: 0x68a4cbd4cd91a59e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -6628,12 +6628,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0b5f5f447aa6b5f6,
+    source_hash: 0x216c050e3f32386a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -6649,12 +6649,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf879aa1807a399cf,
+    source_hash: 0xa0300ced1c6c7403,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -6670,12 +6670,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x28d9c0521ded686f,
+    source_hash: 0xe4cb48aa6004fa93,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -6691,12 +6691,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3e5a404a9608fc24,
+    source_hash: 0x1d44a503a5b370ac,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -6712,12 +6712,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xeb40b11bf67567c3,
+    source_hash: 0x12345f3c0d573797,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -6733,12 +6733,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2cbe96b7b59ab546,
+    source_hash: 0x1762c469f3ea4430,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -6754,12 +6754,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x83c2e3d4a0478111,
+    source_hash: 0x5f452ea6e77a0d93,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -6775,12 +6775,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2b5f518c5528fdd7,
+    source_hash: 0xd672473d307cc745,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -6796,12 +6796,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb04c10fa07d5a36e,
+    source_hash: 0xd6d055be56f4feb8,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -6817,12 +6817,12 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa13a357d9adf2bb4,
+    source_hash: 0x901c13948790cd6a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -6838,12 +6838,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe0dd825844dfe89d,
+    source_hash: 0x51b7d5eb15d122d6,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -6859,12 +6859,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb91a489b7ebaae02,
+    source_hash: 0x718292ab5e8d9161,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -6880,12 +6880,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbe33a0cd208e6633,
+    source_hash: 0x64046b3ab7e53c4c,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -6901,12 +6901,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x255e1a8391544461,
+    source_hash: 0xe48200b897c9ae62,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -6922,12 +6922,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7608742ea600ea79,
+    source_hash: 0x38da1cc9d318355a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -6943,12 +6943,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x87b2fe72d5776bb4,
+    source_hash: 0xf53aa70cd8880bba,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -6964,12 +6964,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xee66ff26da1d6fe1,
+    source_hash: 0xc6d7117da58a32b2,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -6985,12 +6985,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe258be435b385984,
+    source_hash: 0x54a43ce07e8c3893,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -7006,12 +7006,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe9465f8b25bbdf95,
+    source_hash: 0x5d7ade4484766cb5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -7027,12 +7027,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x66e0795a6c1f8b06,
+    source_hash: 0xbd435fd6b2a49836,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -7048,12 +7048,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfb68980a8f459044,
+    source_hash: 0x56ce705b9f24abd4,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -7069,12 +7069,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x99ef916c37c5f82b,
+    source_hash: 0xb2d7623720463b1b,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -7090,12 +7090,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8988789140832498,
+    source_hash: 0x83f722954ce21e84,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -7111,12 +7111,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1f803f7479d59978,
+    source_hash: 0x68ec635a2bae74ba,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -7132,12 +7132,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x14220daa0cab0dea,
+    source_hash: 0xb51bddb40ebc410e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -7153,12 +7153,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x52500105d9018491,
+    source_hash: 0x2746f2980a030f1f,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -7174,12 +7174,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x20e6a6725aa41e90,
+    source_hash: 0xdaaba1667818b85a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -7195,12 +7195,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1e8ee62121b1976d,
+    source_hash: 0x8016af8591f32393,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -7216,12 +7216,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x03aa0be754b7583c,
+    source_hash: 0x75c911864f0ad706,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -7237,12 +7237,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7d473e4223384164,
+    source_hash: 0x49cb5780e8b68f5e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -7258,12 +7258,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0c34e760b506fd5a,
+    source_hash: 0xd71564924565b7cb,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -7279,12 +7279,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0012e4a6a9410eb8,
+    source_hash: 0xb116df68977f9976,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -7300,12 +7300,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd3b44b4fdfbd7ae4,
+    source_hash: 0xd795b54214ca5c89,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -7321,12 +7321,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x642bb59ac85d48d6,
+    source_hash: 0xd200573ebf42ca61,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -7342,12 +7342,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3727076751ff782d,
+    source_hash: 0xc89a76373a06029a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
@@ -7363,12 +7363,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x57c397dd9a518f4a,
+    source_hash: 0x3249ce4ceea641a0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
@@ -7384,12 +7384,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x979230d0bab7e097,
+    source_hash: 0x5f4d800b82d31bd5,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry {
@@ -7405,12 +7405,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x89315ad2fa8ee677,
+    source_hash: 0x476292ea0e467245,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry {
@@ -7426,12 +7426,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x225093b66e55de6d,
+    source_hash: 0xaaaffa8e5e2ebaa3,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry {
@@ -7447,12 +7447,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd66a24318dade186,
+    source_hash: 0x2c35e33415e5e6b0,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
@@ -7468,12 +7468,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x95bde33ef00c7786,
+    source_hash: 0x45ef9627a6dd3ccd,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
@@ -7489,12 +7489,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x08992a0ebf5b0599,
+    source_hash: 0xef59eaf8551629ca,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
@@ -7510,12 +7510,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x182620eebdd7f4a1,
+    source_hash: 0xc8caed8dc32ec236,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
@@ -7531,12 +7531,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe474138e3c374926,
+    source_hash: 0xaca9de0de28ade9a,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
@@ -7552,12 +7552,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x659d092866a1fe28,
+    source_hash: 0xaab479b5ab250738,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
@@ -7573,12 +7573,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa6c5454806c5d49b,
+    source_hash: 0x3b62582d92599417,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
@@ -7594,12 +7594,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfa4563f757edb793,
+    source_hash: 0xf8e7a55af987faff,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry {
@@ -7615,12 +7615,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc7d4ce8f24a31139,
+    source_hash: 0xf46bfa0cd22cbaa9,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry {
@@ -7636,12 +7636,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0464595568babffa,
+    source_hash: 0xafff5af9f9c6d620,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry {
@@ -7657,12 +7657,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe90e2b50ab457844,
+    source_hash: 0x41219e5ddcfb87aa,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
@@ -7678,12 +7678,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3ff66aad0b07fc9a,
+    source_hash: 0xd827c29109ff3201,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
@@ -7699,12 +7699,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x447031169330c24f,
+    source_hash: 0x7bd3112e09c40b88,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry {
@@ -7720,12 +7720,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb6d096347e0b59d7,
+    source_hash: 0x49f86e7fda7a74ac,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry {
@@ -7741,12 +7741,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb03bc33e393502a2,
+    source_hash: 0x54e164d9783ef4ed,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry {
@@ -7762,12 +7762,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntr
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa416509a7d944445,
+    source_hash: 0x7d67eb144fb1fa1e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
@@ -7783,12 +7783,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8f91840d666c7500,
+    source_hash: 0x6856a35b511959ec,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
@@ -7804,12 +7804,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry 
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbd0a32bddf815fc7,
+    source_hash: 0xa2f372d479a1beb7,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
@@ -7825,12 +7825,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x981ae5486b746cad,
+    source_hash: 0xaca011125692617e,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
@@ -7846,12 +7846,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x970b63419ce65658,
+    source_hash: 0x87e6afee8ae21585,
 };
 
 pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
@@ -7867,12 +7867,12 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
-    push_bytes: 8,
+    push_bytes: 20,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6ab47f4a3a636396,
+    source_hash: 0xbc7867705ff8f793,
 };
 
 pub(crate) const NLM_ZERO_ACCUMULATORS: KernelEntry = KernelEntry {

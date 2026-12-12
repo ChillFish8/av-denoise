@@ -4,7 +4,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::buckets::{WindowBucket, window_shared_words};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, window_entry};
+use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, WindowWriteMode, window_entry};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::zero::zero_accumulators;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -209,6 +209,8 @@ pub struct WindowSite {
     pub h2_field: u32,
     pub geometry: NlmGeometry,
     pub radii: WindowRadii,
+    /// Whether the launch overwrites accumulators instead of adding into them.
+    pub write_mode: WindowWriteMode,
     bucket: WindowBucket,
 }
 
@@ -244,8 +246,15 @@ impl WindowSite {
             h2_field,
             geometry,
             radii,
+            write_mode: WindowWriteMode::Accumulate,
             bucket,
         })
+    }
+
+    /// Sets how the launch writes into the accumulator buffers.
+    pub fn with_write_mode(mut self, write_mode: WindowWriteMode) -> Self {
+        self.write_mode = write_mode;
+        self
     }
 
     fn kind(&self) -> WindowKind {
@@ -346,14 +355,22 @@ impl VariantSite for WindowSite {
         };
 
         match &self.pass {
-            WindowPass::Single { offsets } => launch.single(&self.client, offsets, outputs),
+            WindowPass::Single { offsets } => {
+                launch.single_mode(&self.client, offsets, outputs, self.write_mode)
+            },
             WindowPass::Pair {
                 frame_fwd,
                 frame_bwd,
                 confidence,
             } => {
                 let views = confidence.as_ref().map(ConfidenceBinding::views);
-                launch.pair(&self.client, (*frame_fwd, *frame_bwd), views, outputs)
+                launch.pair_mode(
+                    &self.client,
+                    (*frame_fwd, *frame_bwd),
+                    views,
+                    outputs,
+                    self.write_mode,
+                )
             },
         }
     }

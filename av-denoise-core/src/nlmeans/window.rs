@@ -16,6 +16,33 @@ use crate::motion::check_frame_slot;
 use crate::noise::DERIVED_WORDS;
 use crate::tune::sites::WindowCandidate;
 
+/// Window push-constant mode that adds into existing accumulators.
+const WINDOW_MODE_ACCUMULATE: u32 = 0;
+
+/// Window push-constant mode that overwrites accumulators without reading them.
+const WINDOW_MODE_OVERWRITE: u32 = 1;
+
+/// Window push-constant mode that normalises and writes directly to the output ring slot.
+const WINDOW_MODE_FINISH: u32 = 2;
+
+/// How a window kernel writes its sums into the accumulators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowWriteMode {
+    /// Adds into the existing accumulator buffers.
+    Accumulate,
+    /// Writes directly without reading prior accumulator contents.
+    Overwrite,
+}
+
+impl WindowWriteMode {
+    fn push_value(self) -> u32 {
+        match self {
+            WindowWriteMode::Accumulate => WINDOW_MODE_ACCUMULATE,
+            WindowWriteMode::Overwrite => WINDOW_MODE_OVERWRITE,
+        }
+    }
+}
+
 /// Rounds `words` up so the next slot's byte offset meets `alignment_bytes`.
 pub fn aligned_slot_words(words: u32, alignment_bytes: u64) -> u32 {
     let words_per_boundary = alignment_bytes.div_ceil(WORD_BYTES).max(1) as u32;
@@ -133,6 +160,17 @@ impl WindowLaunch<'_> {
         offsets: &GpuBuffer,
         accum: &AccumBuffers,
     ) -> Result<(), GpuError> {
+        self.single_mode(client, offsets, accum, WindowWriteMode::Accumulate)
+    }
+
+    /// Queues the frame weighed against itself with the given accumulator write `mode`.
+    pub fn single_mode(
+        &self,
+        client: &GpuClient,
+        offsets: &GpuBuffer,
+        accum: &AccumBuffers,
+        mode: WindowWriteMode,
+    ) -> Result<(), GpuError> {
         let channels = self.geometry.channels;
         let patch_radius = self.radii.patch_radius;
         let search_radius = self.radii.search_radius;
@@ -165,7 +203,7 @@ impl WindowLaunch<'_> {
             patch_radius,
             search_radius,
         ];
-        let push = [self.frame_t, self.h2_field];
+        let push = [self.frame_t, self.h2_field, mode.push_value(), 0, 0];
         let push_bytes = bytemuck::cast_slice(&push);
         let groups = self.groups();
 
@@ -210,6 +248,80 @@ impl WindowLaunch<'_> {
         }
     }
 
+    /// Queues the fused spatial pilot, writing the finished frame into `output_frame` of `output`.
+    ///
+    /// Binds `output.whole()` and indexes `output_frame` in the shader so odd frame sizes never
+    /// violate storage buffer alignment.
+    pub fn single_finish(
+        &self,
+        client: &GpuClient,
+        offsets: &GpuBuffer,
+        output: &GpuBuffer,
+        output_frame: u32,
+        wref: f32,
+    ) -> Result<(), GpuError> {
+        debug_assert!(
+            self.reference.is_none(),
+            "single_finish only supports the non-reference single window kernel"
+        );
+
+        let channels = self.geometry.channels;
+        let patch_radius = self.radii.patch_radius;
+        let search_radius = self.radii.search_radius;
+        let bucket = WindowBucket::for_radii(patch_radius, search_radius)?;
+        let entry = window_entry(WindowKind::Single, channels, self.candidate, bucket);
+        check_channels(entry, channels)?;
+        self.check_rings(entry)?;
+        check_h2_field(entry, self.h2_field)?;
+
+        let frame_bytes = self.geometry.frame_words() * WORD_BYTES;
+        let output_frames = output.bytes() / frame_bytes;
+        check_frame_slot(entry, output_frame, output_frames as u32)?;
+
+        let noise_bytes = u64::from(DERIVED_WORDS) * WORD_BYTES;
+        let side = u64::from(2 * search_radius + 1);
+        let offsets_bytes = side * side * WORD_BYTES;
+
+        let input_range = self.input.whole();
+        let output_range = output.whole();
+        let dummy = client.dummy_buffer().whole();
+        let noise_range = self.noise.range(0, noise_bytes);
+        let offsets_range = offsets.range(0, offsets_bytes);
+
+        let spec = [
+            self.geometry.width,
+            self.geometry.height,
+            patch_radius,
+            search_radius,
+        ];
+        let push = [
+            self.frame_t,
+            self.h2_field,
+            WINDOW_MODE_FINISH,
+            wref.to_bits(),
+            output_frame,
+        ];
+        let push_bytes = bytemuck::cast_slice(&push);
+        let groups = self.groups();
+        let bindings = [
+            input_range,
+            output_range,
+            dummy,
+            dummy,
+            noise_range,
+            offsets_range,
+        ];
+        let launch = Launch {
+            kernel: entry,
+            spec: &spec,
+            push: push_bytes,
+            bindings: &bindings,
+            groups,
+        };
+
+        client.dispatch(&launch)
+    }
+
     /// Queues a symmetric neighbour pair over the whole search window into `accum`.
     ///
     /// `frames` holds `(frame_fwd, frame_bwd)`. When `confidence` is `None`, both confidence
@@ -220,6 +332,18 @@ impl WindowLaunch<'_> {
         frames: (u32, u32),
         confidence: Option<ConfidenceViews<'_>>,
         accum: &AccumBuffers,
+    ) -> Result<(), GpuError> {
+        self.pair_mode(client, frames, confidence, accum, WindowWriteMode::Accumulate)
+    }
+
+    /// Queues a symmetric neighbour pair with the given accumulator write `mode`.
+    pub fn pair_mode(
+        &self,
+        client: &GpuClient,
+        frames: (u32, u32),
+        confidence: Option<ConfidenceViews<'_>>,
+        accum: &AccumBuffers,
+        mode: WindowWriteMode,
     ) -> Result<(), GpuError> {
         let (frame_fwd, frame_bwd) = frames;
         let channels = self.geometry.channels;
@@ -269,7 +393,13 @@ impl WindowLaunch<'_> {
             blocks_x,
             blocks_y,
         ];
-        let push = [self.frame_t, frame_fwd, frame_bwd, self.h2_field];
+        let push = [
+            self.frame_t,
+            frame_fwd,
+            frame_bwd,
+            self.h2_field,
+            mode.push_value(),
+        ];
         let push_bytes = bytemuck::cast_slice(&push);
         let groups = self.groups();
 

@@ -170,12 +170,24 @@ impl KernelSelector {
     /// legality or does not fit runs the site's baseline. With a ledger attached, a census phase
     /// times the launch and a tune phase tunes the target key in place before its real launch.
     pub fn run<S: VariantSite>(&self, site: &S) -> Result<(), anyhow::Error> {
-        let fitted = legal_candidates(site, &self.limits, &self.legality)?;
         let outputs = site.real_outputs();
+        self.run_with(site, |candidate| site.launch(candidate, &outputs))
+    }
+
+    /// Picks the planned candidate for `site` and runs `launch` with it.
+    ///
+    /// Tuning still measures `site` against its own scratch outputs, while `launch` performs the
+    /// live dispatch for the chosen candidate.
+    pub fn run_with<S, F>(&self, site: &S, launch: F) -> Result<(), anyhow::Error>
+    where
+        S: VariantSite,
+        F: Fn(S::Candidate) -> Result<(), GpuError>,
+    {
+        let fitted = legal_candidates(site, &self.limits, &self.legality)?;
 
         if self.ledger.is_none() && self.plan.is_empty() {
             let baseline = site.baseline();
-            site.launch(baseline, &outputs)?;
+            launch(baseline)?;
             return Ok(());
         }
 
@@ -184,7 +196,7 @@ impl KernelSelector {
         let Some(ledger) = self.ledger.as_ref() else {
             let named = self.plan.get(&key);
             let candidate = planned(site, &fitted, named);
-            site.launch(candidate, &outputs)?;
+            launch(candidate)?;
             return Ok(());
         };
 
@@ -196,40 +208,44 @@ impl KernelSelector {
         match observed {
             Observed::Idle => {
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                site.launch(candidate, &outputs)?;
+                launch(candidate)?;
             },
             Observed::Census => {
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                self.census_launch(site, &outputs, &key, candidate, timed, ledger)?;
+                self.census_launch(site, &key, candidate, timed, ledger, launch)?;
             },
             Observed::Tune { deadline } => {
                 self.tune_key(site, &key, &allowed, deadline, ledger, mode);
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
-                site.launch(candidate, &outputs)?;
+                launch(candidate)?;
             },
         }
 
         Ok(())
     }
 
-    fn census_launch<S: VariantSite>(
+    fn census_launch<S, F>(
         &self,
         site: &S,
-        outputs: &S::Outputs,
         key: &SiteKey,
         candidate: S::Candidate,
         candidates: usize,
         ledger: &TuneLedger,
-    ) -> Result<(), GpuError> {
+        launch: F,
+    ) -> Result<(), GpuError>
+    where
+        S: VariantSite,
+        F: Fn(S::Candidate) -> Result<(), GpuError>,
+    {
         let client = site.client();
         if !client.has_timestamps() {
-            return site.launch(candidate, outputs);
+            return launch(candidate);
         }
 
         let mut launched = false;
         let profiled = client.profile(|_| {
             launched = true;
-            site.launch(candidate, outputs)
+            launch(candidate)
         });
 
         match profiled {
@@ -237,16 +253,14 @@ impl KernelSelector {
                 ledger.add_census(key, candidates, elapsed);
                 Ok(())
             },
-            Err(GpuError::NestedProfile | GpuError::TimestampsUnsupported) if !launched => {
-                site.launch(candidate, outputs)
-            },
+            Err(GpuError::NestedProfile | GpuError::TimestampsUnsupported) if !launched => launch(candidate),
             Err(error) if launched => {
                 tracing::warn!(%error, %key, "timing a census launch failed after it ran");
                 Ok(())
             },
             Err(error) => {
                 tracing::warn!(%error, %key, "timing a census launch failed, it runs untimed");
-                site.launch(candidate, outputs)
+                launch(candidate)
             },
         }
     }

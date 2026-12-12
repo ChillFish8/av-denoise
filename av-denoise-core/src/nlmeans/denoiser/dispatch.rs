@@ -10,7 +10,7 @@ use crate::nlmeans::separable::{
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use crate::nlmeans::window::WindowRadii;
+use crate::nlmeans::window::{WindowLaunch, WindowRadii, WindowWriteMode};
 use crate::nlmeans::zero::zero_accumulators;
 use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, spatial_offset_index};
@@ -127,7 +127,7 @@ impl NlmDenoiser {
         })
     }
 
-    /// Builds a windowed launch site over `input` that adds into the frame accumulators.
+    /// Builds a windowed launch site over `input` that writes into the frame accumulators.
     fn window_site(
         &self,
         pass: WindowPass,
@@ -135,6 +135,7 @@ impl NlmDenoiser {
         reference: Option<GpuBuffer>,
         frame_t: u32,
         h2_field: u32,
+        write_mode: WindowWriteMode,
     ) -> Result<WindowSite, anyhow::Error> {
         let outputs = self.accum_buffers();
         let noise = self.derived_buffer();
@@ -154,13 +155,19 @@ impl NlmDenoiser {
             h2_field,
             geometry,
             radii,
-        )?;
+        )?
+        .with_write_mode(write_mode);
 
         Ok(site)
     }
 
     /// The windowed fused step for a temporal neighbour.
-    fn dispatch_fused_window_iter(&self, center_t: u32, q_k: i32) -> Result<(), anyhow::Error> {
+    fn dispatch_fused_window_iter(
+        &self,
+        center_t: u32,
+        q_k: i32,
+        write_mode: WindowWriteMode,
+    ) -> Result<(), anyhow::Error> {
         let frame_t = self.phys_frame(center_t as i32);
         let frame_fwd = self.phys_frame(center_t as i32 + q_k);
         let frame_bwd = self.phys_frame(center_t as i32 - q_k);
@@ -172,20 +179,24 @@ impl NlmDenoiser {
         };
         let input = self.temporal_input();
         let reference = self.temporal_reference();
-        let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM)?;
+        let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM, write_mode)?;
 
         self.kernels.run(&site)
     }
 
     /// The windowed fused step for the frame against itself.
-    fn dispatch_fused_single_window_iter(&self, center_t: u32) -> Result<(), anyhow::Error> {
+    fn dispatch_fused_single_window_iter(
+        &self,
+        center_t: u32,
+        write_mode: WindowWriteMode,
+    ) -> Result<(), anyhow::Error> {
         let frame_t = self.phys_frame(center_t as i32);
         let pass = WindowPass::Single {
             offsets: self.spatial_offsets_buffer(),
         };
         let input = self.input_buf.clone();
         let reference = self.plain_reference();
-        let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM)?;
+        let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM, write_mode)?;
 
         self.kernels.run(&site)
     }
@@ -350,22 +361,46 @@ impl NlmDenoiser {
         self.run_finish_to(center_frame, 0, output)
     }
 
-    /// Denoises a pushed frame with the windowed spatial kernel into its reference-ring slot.
+    /// Denoises a pushed frame with the fused windowed spatial kernel into its reference-ring slot.
     pub(super) fn run_nlm_spatial_pilot(&self, slot: u32) -> Result<(), anyhow::Error> {
-        self.zero_accumulators()?;
-
+        let offsets = self.pilot_offsets_buffer();
         let pass = WindowPass::Single {
-            offsets: self.pilot_offsets_buffer(),
+            offsets: offsets.clone(),
         };
         let input = self.input_buf.clone();
-        let site = self.window_site(pass, input, None, slot, DERIVED_PILOT_H2_INV_NORM)?;
-        self.kernels.run(&site)?;
-
+        let site = self.window_site(
+            pass,
+            input,
+            None,
+            slot,
+            DERIVED_PILOT_H2_INV_NORM,
+            WindowWriteMode::Overwrite,
+        )?;
         let reference_ring = self
             .reference_buf
             .as_ref()
             .expect("reference buffer must exist for the nlm spatial pilot");
-        self.run_finish_to(slot, slot, reference_ring)
+        let geometry = self.geometry();
+        let radii = WindowRadii {
+            patch_radius: self.params.patch_radius,
+            search_radius: self.params.search_radius,
+        };
+        let noise = self.derived_buffer();
+        let wref = self.params.self_weight;
+
+        self.kernels.run_with(&site, |candidate| {
+            let launch = WindowLaunch {
+                candidate,
+                geometry,
+                radii,
+                input: &self.input_buf,
+                reference: None,
+                noise: &noise,
+                frame_t: slot,
+                h2_field: DERIVED_PILOT_H2_INV_NORM,
+            };
+            launch.single_finish(&self.client, &offsets, reference_ring, slot, wref)
+        })
     }
 
     /// Queues every denoise kernel for the current window, in device spans when sampled.
@@ -401,15 +436,15 @@ impl NlmDenoiser {
     pub(in crate::nlmeans) fn run_windowed_kernels(&self, output_slot: usize) -> Result<(), anyhow::Error> {
         let temporal_radius = self.params.temporal_radius;
         let center_t = temporal_radius;
-
-        self.zero_accumulators()?;
+        let mut write_mode = WindowWriteMode::Overwrite;
 
         let k_start = -(temporal_radius as i32);
         for q_k in k_start..0 {
-            self.dispatch_fused_window_iter(center_t, q_k)?;
+            self.dispatch_fused_window_iter(center_t, q_k, write_mode)?;
+            write_mode = WindowWriteMode::Accumulate;
         }
 
-        self.dispatch_fused_single_window_iter(center_t)?;
+        self.dispatch_fused_single_window_iter(center_t, write_mode)?;
         self.run_finish_slot(center_t, output_slot)
     }
 

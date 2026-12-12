@@ -4,7 +4,7 @@ use spirv_std::spirv;
 use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, read_tile_line};
 use super::sums::{patch_sum, row_sums};
 use super::window_entries;
-use crate::helpers::{ffma, fmax, read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
+use crate::helpers::{fadd_unfused, ffma, fmax, read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
 use crate::nlmeans::helpers::{
     Line,
     distance_tile_words,
@@ -16,6 +16,15 @@ use crate::nlmeans::helpers::{
 };
 use crate::sized::sized_entries;
 
+/// Adds the window sums into the existing accumulator buffers.
+pub const WINDOW_MODE_ACCUMULATE: u32 = 0;
+
+/// Writes the window sums directly without reading the accumulator buffers.
+pub const WINDOW_MODE_OVERWRITE: u32 = 1;
+
+/// Finishes the spatial pilot directly into the output ring slot.
+pub const WINDOW_MODE_FINISH: u32 = 2;
+
 /// Push constants for the single window entries.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -24,6 +33,12 @@ pub struct SingleWindowParams {
     pub frame_t: u32,
     /// The word of the derived buffer that holds the strength.
     pub h2_field: u32,
+    /// How the epilogue writes results, 0 to accumulate, 1 to overwrite, or 2 to finish.
+    pub mode: u32,
+    /// Self-weight multiplier used when `mode` is [WINDOW_MODE_FINISH].
+    pub wref: f32,
+    /// Output ring slot written when `mode` is [WINDOW_MODE_FINISH].
+    pub output_frame: u32,
 }
 
 /// The pixel one thread weighs and its place in the workgroup.
@@ -59,6 +74,15 @@ impl WindowPixel {
             global_y,
             in_image,
         }
+    }
+
+    /// The pixel's own element in the expanded centre tile.
+    #[inline(always)]
+    pub(super) fn centre_index(&self, layout: TileLayout) -> u32 {
+        let own_x = self.local_x + layout.patch_radius;
+        let own_y = self.local_y + layout.patch_radius;
+
+        layout.centre_index(own_x, own_y)
     }
 
     /// The pixel's expanded tile element shifted by `shift_x`, `shift_y`.
@@ -158,6 +182,59 @@ impl WindowSums {
         let current_max = read_unchecked(max_weight, pixel);
         let max = fmax(current_max, self.max_weight);
         write_unchecked(max_weight, pixel, max);
+    }
+
+    /// Writes the sums directly into `accum`, `weight_sum` and `max_weight`.
+    #[inline(always)]
+    pub(super) fn overwrite<const CH: u32>(
+        &self,
+        accum: &mut [f32],
+        weight_sum: &mut [f32],
+        max_weight: &mut [f32],
+        pixel: u32,
+    ) {
+        let first_word = pixel * CH;
+        write_unchecked(accum, first_word, self.accum.first);
+
+        if CH == 2 {
+            write_unchecked(accum, first_word + 1, self.accum.second);
+        }
+
+        write_unchecked(weight_sum, pixel, self.weight_sum);
+        write_unchecked(max_weight, pixel, self.max_weight);
+    }
+
+    /// Normalises the sums with `original` and writes the denoised pixel to `output`.
+    #[inline(always)]
+    pub(super) fn finish<const CH: u32>(
+        &self,
+        output: &mut [f32],
+        output_pixel: u32,
+        original: Line,
+        wref: f32,
+    ) {
+        let self_weight = wref * self.max_weight;
+        let denominator = fadd_unfused(self_weight, self.weight_sum);
+        let first_word = output_pixel * CH;
+
+        if denominator > 1e-30 {
+            let inv_denominator = 1.0 / denominator;
+            let weighted_first = ffma(original.first, self_weight, self.accum.first);
+            let value_first = weighted_first * inv_denominator;
+            write_unchecked(output, first_word, value_first);
+
+            if CH == 2 {
+                let weighted_second = ffma(original.second, self_weight, self.accum.second);
+                let value_second = weighted_second * inv_denominator;
+                write_unchecked(output, first_word + 1, value_second);
+            }
+        } else {
+            write_unchecked(output, first_word, original.first);
+
+            if CH == 2 {
+                write_unchecked(output, first_word + 1, original.second);
+            }
+        }
     }
 }
 
@@ -386,8 +463,18 @@ pub(crate) fn nlm_window_single<
     }
 
     if pixel.in_image {
-        let pixel_index = pixel.global_y * width + pixel.global_x;
-        sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        if params.mode == WINDOW_MODE_FINISH {
+            let centre_index = pixel.centre_index(layout);
+            let original = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
+            let output_pixel = (params.output_frame * height + pixel.global_y) * width + pixel.global_x;
+            sums.finish::<CH>(accum, output_pixel, original, params.wref);
+        } else if params.mode == WINDOW_MODE_OVERWRITE {
+            let pixel_index = pixel.global_y * width + pixel.global_x;
+            sums.overwrite::<CH>(accum, weight_sum, max_weight, pixel_index);
+        } else {
+            let pixel_index = pixel.global_y * width + pixel.global_x;
+            sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        }
     }
 }
 
@@ -508,7 +595,11 @@ pub(crate) fn nlm_window_single_ref<
 
     if pixel.in_image {
         let pixel_index = pixel.global_y * width + pixel.global_x;
-        sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        if params.mode == WINDOW_MODE_OVERWRITE {
+            sums.overwrite::<CH>(accum, weight_sum, max_weight, pixel_index);
+        } else {
+            sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        }
     }
 }
 

@@ -189,12 +189,15 @@ fn add_word(words: &mut [i32], index: u32, value: i32) {
 pub struct ZeroAccumParams {
     /// The first pixel of the cleared region.
     pub frame_offset: u32,
+    /// Non-zero to zero only `wsum`, leaving `accum` untouched.
+    pub wsum_only: u32,
 }
 
 /// Zeroes `pixels` pixels of both accumulators, starting `frame_offset` pixels in.
 ///
 /// The `accum` region is `pixels * channels` words and the `wsum` region is `pixels` words.
-/// Threads stride by `total_threads`, so a grid capped at the workgroup limit still covers it.
+/// When `wsum_only` is non-zero, only `wsum` is cleared. Threads stride by `total_threads`, so a
+/// grid capped at the workgroup limit still covers it.
 #[cfg(feature = "core")]
 #[spirv(compute(threads(256)))]
 pub fn collab_zero_accum(
@@ -206,8 +209,27 @@ pub fn collab_zero_accum(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] accum: &mut [i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] wsum: &mut [i32],
 ) {
-    let words = pixels * channels;
     let first = global_id.x;
+    if params.wsum_only != 0 {
+        if first >= pixels {
+            return;
+        }
+
+        let mut index = first;
+        loop {
+            let wsum_index = params.frame_offset + index;
+            write_unchecked(wsum, wsum_index, 0);
+
+            index += total_threads;
+            if index >= pixels {
+                break;
+            }
+        }
+
+        return;
+    }
+
+    let words = pixels * channels;
     if first >= words {
         return;
     }

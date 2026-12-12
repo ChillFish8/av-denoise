@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::fill::{FrameSize, Threads, TileLayout, fill_center_tile, read_tile_line};
-use super::single::{WindowPixel, WindowSums, check_array_sizes, distance};
+use super::single::{WINDOW_MODE_OVERWRITE, WindowPixel, WindowSums, check_array_sizes, distance};
 use super::sums::{patch_sum, row_sums};
 use super::window_pair_entries;
 use crate::helpers::{read_unchecked, sync_cube, udiv_unchecked, write_unchecked};
@@ -22,6 +22,8 @@ pub struct PairWindowParams {
     pub frame_bwd: u32,
     /// The word of the derived buffer that holds the strength.
     pub h2_field: u32,
+    /// How the epilogue writes results, 0 to accumulate or 1 to overwrite.
+    pub mode: u32,
 }
 
 /// The motion confidence grid spec constants for a pair window.
@@ -314,7 +316,11 @@ pub(crate) fn nlm_window_pair<
 
     if pixel.in_image {
         let pixel_index = pixel.global_y * width + pixel.global_x;
-        sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        if params.mode == WINDOW_MODE_OVERWRITE {
+            sums.overwrite::<CH>(accum, weight_sum, max_weight, pixel_index);
+        } else {
+            sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        }
     }
 }
 
@@ -461,7 +467,11 @@ pub(crate) fn nlm_window_pair_ref<
 
     if pixel.in_image {
         let pixel_index = pixel.global_y * width + pixel.global_x;
-        sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        if params.mode == WINDOW_MODE_OVERWRITE {
+            sums.overwrite::<CH>(accum, weight_sum, max_weight, pixel_index);
+        } else {
+            sums.store::<CH>(accum, weight_sum, max_weight, pixel_index);
+        }
     }
 }
 
