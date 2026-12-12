@@ -570,8 +570,6 @@ macro_rules! coarse_entries {
 
 pub(crate) use coarse_entries;
 
-coarse_entries!((deep, 128, 8, 12, 4, false), (refit, 32, 8, 4, 2, true),);
-
 /// Searches a window around each of a block's centres and keeps the best.
 ///
 /// The first centre is the incumbent. With `MODEL` the second replaces it only when its SAD is

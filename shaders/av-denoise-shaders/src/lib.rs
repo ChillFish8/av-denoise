@@ -38,7 +38,7 @@ pub mod tests;
 /// wider than their workgroup.
 pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("mc_block_match_coarse_deep", 64),
-    ("mc_block_match_coarse_refit", 32),
+    ("mc_block_match_coarse_refit", 64),
     ("mc_block_match_coarse_serial_probe", 64),
     ("mc_block_match_fine_refine", 32),
     ("mc_block_match_fine_sad", 64),

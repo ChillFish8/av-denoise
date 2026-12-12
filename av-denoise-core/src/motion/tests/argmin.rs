@@ -518,7 +518,7 @@ fn a_wider_coarse_window_gets_more_threads() {
     let narrow = coarse_match_threads(4);
     let wide = coarse_match_threads(12);
 
-    assert_eq!(narrow, 32);
+    assert_eq!(narrow, 64);
     assert_eq!(wide, 128);
 }
 
