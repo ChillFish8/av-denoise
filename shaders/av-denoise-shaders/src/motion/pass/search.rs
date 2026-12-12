@@ -3,20 +3,22 @@ use spirv_std::spirv;
 
 use super::common::{
     LevelVector,
+    MAX_PLANES,
     NO_MATCH_COST,
     PenaltyInputs,
     SEARCH_UNITS,
+    SubgroupInfo,
     WindowSearch,
     WinnerLanes,
-    block_ssd,
     clamp_position,
-    deviation_weight,
+    parallel_deviation_weight,
     scaled_camera_vector,
     search_windows,
-    stage_block,
+    stage_block_and_sum,
+    sum_planes,
 };
 use super::{STATS_QUICK_AREA, STATS_QUICK_V};
-use crate::helpers::{read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{ffma, plane_sum, read_unchecked, sync_cube, udiv_unchecked, unroll, write_unchecked};
 use crate::sized::sized_entries;
 
 /// The share of `quick_v` the coarse guide's grain keeps after its blur and 4x4 average.
@@ -74,15 +76,15 @@ struct ParentLanes<'a> {
     vectors_x: &'a mut [i32; PARENT_CHOICES as usize],
     /// Each choice's vector along y.
     vectors_y: &'a mut [i32; PARENT_CHOICES as usize],
-    /// Each choice's SSD on the staged block.
-    ssds: &'a mut [f32; PARENT_CHOICES as usize],
+    /// Subgroup reduction scratch for cooperative parent SSDs.
+    plane_scratch: &'a mut [f32; MAX_PLANES],
 }
 
 /// Searches one level's guide for each block's motion toward the neighbour.
 ///
 /// One workgroup runs per block of the level's grid, whose `BLOCK` px blocks sit `STEP` px apart,
-/// and its units stride over the candidates. The candidates are windows `RADIUS` samples either
-/// side of each of the block's `STARTS` starts.
+/// and its units stride over the deduplicated candidates. The candidates are windows `RADIUS`
+/// samples either side of each of the block's `STARTS` starts.
 ///
 /// A `CAMERA_LED` level starts at the camera's motion at the block centre and at zero, with the
 /// camera as predictor. When `SEEDED` it also starts at the block's entry in `seeds`. When
@@ -114,10 +116,13 @@ fn pass_level_search<
     const PARENT_SCALE: u32,
     const PIXELS: usize,
     const STARTS: usize,
+    const EXTRA_CANDIDATES: usize,
 >(
     block_id: UVec3,
     grid: UVec3,
     unit: u32,
+    plane_dim: u32,
+    plane_lane: u32,
     params: &LevelSearchParams,
     centre: &[f32],
     neighbour: &[f32],
@@ -128,14 +133,14 @@ fn pass_level_search<
     out_vectors: &mut [i32],
     out_costs: &mut [f32],
     samples: &mut [f32; PIXELS],
-    shared_weight: &mut [f32; 1],
+    unique_indices: &mut [u32; EXTRA_CANDIDATES],
+    unique_count: &mut [u32; 1],
     parent_vectors_x: &mut [i32; PARENT_CHOICES as usize],
     parent_vectors_y: &mut [i32; PARENT_CHOICES as usize],
-    parent_ssds: &mut [f32; PARENT_CHOICES as usize],
-    costs: &mut [f32; SEARCH_UNITS as usize],
-    deviations: &mut [u32; SEARCH_UNITS as usize],
-    indices: &mut [u32; SEARCH_UNITS as usize],
-    ssds: &mut [f32; SEARCH_UNITS as usize],
+    costs: &mut [f32; MAX_PLANES],
+    deviations: &mut [u32; MAX_PLANES],
+    indices: &mut [u32; MAX_PLANES],
+    ssds: &mut [f32; MAX_PLANES],
 ) {
     const {
         let seed_starts = SEEDED as usize;
@@ -159,35 +164,36 @@ fn pass_level_search<
     let parent_x = block_x / 2;
     let parent_y = block_y / 2;
     let block_index = block_y * blocks_x + block_x;
+    let plane = udiv_unchecked(unit, plane_dim);
+    let planes = udiv_unchecked(SEARCH_UNITS, plane_dim);
+    let subgroup = SubgroupInfo {
+        unit,
+        plane,
+        plane_lane,
+        planes,
+    };
 
-    stage_block::<BLOCK, PIXELS>(unit, centre, samples, origin_x, origin_y, width, height);
+    let local_total =
+        stage_block_and_sum::<BLOCK, PIXELS>(unit, centre, samples, origin_x, origin_y, width, height);
 
-    sync_cube();
-
-    if unit == 0 {
-        let quick_v = read_unchecked(guide_stats, STATS_QUICK_V);
-        let quick_area = read_unchecked(guide_stats, STATS_QUICK_AREA);
-        let mut v = quick_v;
-        let mut area = quick_area;
-        if SCALE > 1 {
-            v = quick_v * COARSE_V_SHARE;
-            area = quick_area * COARSE_AREA_SHARE;
-        }
-
-        let penalty = PenaltyInputs {
-            v,
-            area,
-            lambda_flat: params.lambda_flat,
-            ratio_knee: params.ratio_knee,
-            lambda_min: params.lambda_min,
-        };
-        let weight = deviation_weight::<PIXELS>(samples, penalty);
-        write_unchecked(shared_weight, 0, weight);
+    let quick_v = read_unchecked(guide_stats, STATS_QUICK_V);
+    let quick_area = read_unchecked(guide_stats, STATS_QUICK_AREA);
+    let mut v = quick_v;
+    let mut area = quick_area;
+    if SCALE > 1 {
+        v = quick_v * COARSE_V_SHARE;
+        area = quick_area * COARSE_AREA_SHARE;
     }
 
-    sync_cube();
+    let penalty = PenaltyInputs {
+        v,
+        area,
+        lambda_flat: params.lambda_flat,
+        ratio_knee: params.ratio_knee,
+        lambda_min: params.lambda_min,
+    };
+    let weight = parallel_deviation_weight::<PIXELS>(subgroup, local_total, samples, penalty, costs, ssds);
 
-    let weight = read_unchecked(shared_weight, 0);
     let camera_start =
         scaled_camera_vector::<STEP, SCALE>(camera, params.camera_index, block_x, block_y, width, height);
 
@@ -219,21 +225,20 @@ fn pass_level_search<
                 origin_x,
                 origin_y,
             };
-            let lanes = ParentLanes {
+            let parent_lanes = ParentLanes {
                 vectors_x: parent_vectors_x,
                 vectors_y: parent_vectors_y,
-                ssds: parent_ssds,
+                plane_scratch: costs,
             };
             let closest = closest_parent::<BLOCK, PIXELS, PARENT_SCALE>(
-                unit,
+                subgroup,
                 neighbour,
                 samples,
                 parent,
                 place,
                 width,
                 height,
-                params.loop_base,
-                lanes,
+                parent_lanes,
             );
             write_unchecked(&mut start_x, parent_slot, closest.dx);
             write_unchecked(&mut start_y, parent_slot, closest.dy);
@@ -270,8 +275,16 @@ fn pass_level_search<
         indices,
         ssds,
     };
-    let winner = search_windows::<BLOCK, PIXELS, RADIUS, STARTS>(
-        unit, neighbour, samples, &start_x, &start_y, search, lanes,
+    let winner = search_windows::<BLOCK, PIXELS, RADIUS, STARTS, EXTRA_CANDIDATES>(
+        subgroup,
+        neighbour,
+        samples,
+        &start_x,
+        &start_y,
+        search,
+        unique_indices,
+        unique_count,
+        lanes,
     );
 
     if unit == 0 {
@@ -288,30 +301,28 @@ fn pass_level_search<
 /// The vector of the parent's 3x3 neighbourhood, times `PARENT_SCALE`, whose SSD on the staged
 /// block is lowest.
 ///
-/// The parent's own block comes first, then its neighbours in row order from the one after it,
-/// clamped to the parent grid. Ties and incomparable SSDs keep the earlier vector. Every unit
-/// returns the same vector.
+/// All [SEARCH_UNITS] threads cooperate on each distinct parent choice's SSD. Ties and
+/// incomparable SSDs keep the earlier vector. Every unit returns the same vector.
 #[expect(
     clippy::too_many_arguments,
     reason = "the choice binds the neighbour, the staged block, the parent field and the guide's shape"
 )]
 #[inline(always)]
 fn closest_parent<const BLOCK: u32, const PIXELS: usize, const PARENT_SCALE: u32>(
-    unit: u32,
+    subgroup: SubgroupInfo,
     neighbour: &[f32],
     samples: &[f32; PIXELS],
     parent: &[i32],
     place: ParentPlace,
     width: u32,
     height: u32,
-    loop_base: u32,
-    lanes: ParentLanes,
+    lanes: ParentLanes<'_>,
 ) -> LevelVector {
     let factor = PARENT_SCALE as i32;
 
-    if unit < PARENT_CHOICES {
+    if subgroup.unit < PARENT_CHOICES {
         // Choice 0 is the parent itself, the centre of the row-order neighbourhood.
-        let neighbour_index = (unit + 4) % PARENT_CHOICES;
+        let neighbour_index = (subgroup.unit + 4) % PARENT_CHOICES;
         let column = place.parent_x as i32 + (neighbour_index % 3) as i32 - 1;
         let row = place.parent_y as i32 + (neighbour_index / 3) as i32 - 1;
         let clamped_column = clamp_position(column, place.parent_blocks_x);
@@ -319,42 +330,121 @@ fn closest_parent<const BLOCK: u32, const PIXELS: usize, const PARENT_SCALE: u32
         let index = (clamped_row * place.parent_blocks_x + clamped_column) * 2;
         let vector_x = read_unchecked(parent, index) * factor;
         let vector_y = read_unchecked(parent, index + 1) * factor;
-        let moved_x = place.origin_x + vector_x;
-        let moved_y = place.origin_y + vector_y;
-        let ssd =
-            block_ssd::<BLOCK, PIXELS, true>(neighbour, samples, moved_x, moved_y, width, height, loop_base);
 
-        write_unchecked(lanes.vectors_x, unit, vector_x);
-        write_unchecked(lanes.vectors_y, unit, vector_y);
-        write_unchecked(lanes.ssds, unit, ssd);
+        write_unchecked(lanes.vectors_x, subgroup.unit, vector_x);
+        write_unchecked(lanes.vectors_y, subgroup.unit, vector_y);
     }
 
     sync_cube();
 
-    let mut best = 0_u32;
-    let mut best_ssd = read_unchecked(lanes.ssds, 0);
-    let mut choice = 1;
-    loop {
-        let ssd = read_unchecked(lanes.ssds, choice);
-        if ssd < best_ssd {
-            best = choice;
-            best_ssd = ssd;
+    let mut best_x = read_unchecked(lanes.vectors_x, 0);
+    let mut best_y = read_unchecked(lanes.vectors_y, 0);
+    let mut best_ssd = 0.0_f32;
+    let mut choice = 0_u32;
+
+    while choice < PARENT_CHOICES {
+        let vector_x = read_unchecked(lanes.vectors_x, choice);
+        let vector_y = read_unchecked(lanes.vectors_y, choice);
+        let mut duplicate = false;
+        let mut prev = 0_u32;
+        while prev < choice {
+            let prev_x = read_unchecked(lanes.vectors_x, prev);
+            let prev_y = read_unchecked(lanes.vectors_y, prev);
+            let same_x = prev_x == vector_x;
+            let same_y = prev_y == vector_y;
+            duplicate |= same_x & same_y;
+            prev += 1;
+        }
+
+        if !duplicate {
+            let moved_x = place.origin_x + vector_x;
+            let moved_y = place.origin_y + vector_y;
+            let local_ssd = parallel_block_ssd::<BLOCK, PIXELS>(
+                subgroup.unit,
+                neighbour,
+                samples,
+                moved_x,
+                moved_y,
+                width,
+                height,
+            );
+            let sub_ssd = plane_sum(local_ssd);
+            if choice > 0 {
+                sync_cube();
+            }
+            if subgroup.plane_lane == 0 {
+                write_unchecked(lanes.plane_scratch, subgroup.plane, sub_ssd);
+            }
+
+            sync_cube();
+
+            let ssd = sum_planes(lanes.plane_scratch, subgroup.planes);
+            if (choice == 0) | (ssd < best_ssd) {
+                best_ssd = ssd;
+                best_x = vector_x;
+                best_y = vector_y;
+            }
         }
 
         choice += 1;
-
-        if choice >= PARENT_CHOICES {
-            break;
-        }
     }
 
-    let best_x = read_unchecked(lanes.vectors_x, best);
-    let best_y = read_unchecked(lanes.vectors_y, best);
+    sync_cube();
 
     LevelVector {
         dx: best_x,
         dy: best_y,
     }
+}
+
+/// Computes this thread's strided partial SSD between the staged block and `plane` at
+/// `(moved_x, moved_y)`.
+#[inline(always)]
+fn parallel_block_ssd<const BLOCK: u32, const PIXELS: usize>(
+    unit: u32,
+    plane: &[f32],
+    samples: &[f32; PIXELS],
+    moved_x: i32,
+    moved_y: i32,
+    width: u32,
+    height: u32,
+) -> f32 {
+    let block_pixels = BLOCK * BLOCK;
+    let fits_left = moved_x >= 0;
+    let fits_top = moved_y >= 0;
+    let fits_right = moved_x + BLOCK as i32 <= width as i32;
+    let fits_bottom = moved_y + BLOCK as i32 <= height as i32;
+    let inside = fits_left & fits_top & fits_right & fits_bottom;
+    let mut local_ssd = 0.0_f32;
+    let mut pixel = unit;
+
+    if inside {
+        let base_x = moved_x as u32;
+        let base_y = moved_y as u32;
+        while pixel < block_pixels {
+            let pixel_x = pixel % BLOCK;
+            let pixel_y = pixel / BLOCK;
+            let moved = read_unchecked(plane, (base_y + pixel_y) * width + base_x + pixel_x);
+            let staged = read_unchecked(samples, pixel);
+            let diff = moved - staged;
+            local_ssd = ffma(diff, diff, local_ssd);
+            pixel += SEARCH_UNITS;
+        }
+    } else {
+        while pixel < block_pixels {
+            let pixel_x = (pixel % BLOCK) as i32;
+            let pixel_y = (pixel / BLOCK) as i32;
+            let sample_x = clamp_position(moved_x + pixel_x, width);
+            let sample_y = clamp_position(moved_y + pixel_y, height);
+            let moved = read_unchecked(plane, sample_y * width + sample_x);
+            let staged = read_unchecked(samples, pixel);
+            let diff = moved - staged;
+            local_ssd = ffma(diff, diff, local_ssd);
+            pixel += SEARCH_UNITS;
+        }
+    }
+
+    local_ssd
 }
 
 /// The per-component median of the parent's 3x3 neighbourhood, clamped to the parent grid.
@@ -431,14 +521,16 @@ fn median_of_nine(values: &[i32; 9]) -> i32 {
     median
 }
 
-/// Emits one `pass_level_search` entry per row, with its sample array sized to `pixels`.
+/// Emits one `pass_level_search` entry per row, with its sample and candidate arrays sized to
+/// `pixels` and `extra_candidates`.
 ///
-/// Each row is `(suffix, pixels, block, step, radius, camera_led, seeded, parented, scale,
-/// parent_scale, starts)`.
+/// Each row is `(suffix, pixels, extra_candidates, block, step, radius, camera_led, seeded,
+/// parented, scale, parent_scale, starts)`.
 macro_rules! search_entries {
     ($((
         $suffix:ident,
         $pixels:literal,
+        $extra_candidates:literal,
         $block:literal,
         $step:literal,
         $radius:literal,
@@ -459,6 +551,8 @@ macro_rules! search_entries {
                     #[spirv(workgroup_id)] block_id: UVec3,
                     #[spirv(num_workgroups)] grid: UVec3,
                     #[spirv(local_invocation_index)] unit: u32,
+                    #[spirv(subgroup_size)] plane_dim: u32,
+                    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
                     #[spirv(push_constant)] params: &LevelSearchParams,
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
@@ -469,14 +563,14 @@ macro_rules! search_entries {
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_vectors: &mut [i32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_costs: &mut [f32],
                     #[spirv(workgroup)] samples: &mut [f32; $pixels],
-                    #[spirv(workgroup)] shared_weight: &mut [f32; 1],
+                    #[spirv(workgroup)] unique_indices: &mut [u32; $extra_candidates],
+                    #[spirv(workgroup)] unique_count: &mut [u32; 1],
                     #[spirv(workgroup)] parent_vectors_x: &mut [i32; 9],
                     #[spirv(workgroup)] parent_vectors_y: &mut [i32; 9],
-                    #[spirv(workgroup)] parent_ssds: &mut [f32; 9],
-                    #[spirv(workgroup)] costs: &mut [f32; 128],
-                    #[spirv(workgroup)] deviations: &mut [u32; 128],
-                    #[spirv(workgroup)] indices: &mut [u32; 128],
-                    #[spirv(workgroup)] ssds: &mut [f32; 128],
+                    #[spirv(workgroup)] costs: &mut [f32; MAX_PLANES],
+                    #[spirv(workgroup)] deviations: &mut [u32; MAX_PLANES],
+                    #[spirv(workgroup)] indices: &mut [u32; MAX_PLANES],
+                    #[spirv(workgroup)] ssds: &mut [f32; MAX_PLANES],
                 ),
                 [(
                     $suffix,
@@ -490,7 +584,8 @@ macro_rules! search_entries {
                     $scale,
                     $parent_scale,
                     $pixels,
-                    $starts
+                    $starts,
+                    $extra_candidates
                 )],
             );
         )*
@@ -498,10 +593,10 @@ macro_rules! search_entries {
 }
 
 search_entries!(
-    (coarse, 1024, 32, 16, 24, true, false, false, 4, 1, 2),
-    (coarse_step, 1024, 32, 16, 12, true, false, false, 4, 1, 2),
-    (level1, 4096, 64, 32, 12, true, false, true, 1, 4, 3),
-    (level1_seeded, 4096, 64, 32, 12, true, true, true, 1, 4, 4),
+    (coarse, 1024, 2401, 32, 16, 24, true, false, false, 4, 1, 2),
+    (coarse_step, 1024, 625, 32, 16, 12, true, false, false, 4, 1, 2),
+    (level1, 4096, 1250, 64, 32, 12, true, false, true, 1, 4, 3),
+    (level1_seeded, 4096, 1875, 64, 32, 12, true, true, true, 1, 4, 4),
 );
 
 /// Emits one fine radius-2 `pass_level_search` entry per row, delegating to `search_fine_levels`.

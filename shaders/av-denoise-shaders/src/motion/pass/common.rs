@@ -1,3 +1,5 @@
+use spirv_std::arch::IndexUnchecked;
+
 use crate::helpers::{
     clamp_fast,
     fadd_unfused,
@@ -5,10 +7,21 @@ use crate::helpers::{
     ffma,
     fmax,
     fsqrt,
+    plane_ballot,
+    plane_ballot_count,
+    plane_ballot_exclusive_count,
+    plane_broadcast_u32,
+    plane_min_f32,
+    plane_min_u32,
+    plane_sum,
     read_unchecked,
+    sclamp,
     sync_cube,
     to_i32_fast,
     unroll,
+    workgroup_atomic_add_u32,
+    workgroup_atomic_load_u32,
+    workgroup_atomic_store_u32,
     write_unchecked,
 };
 use crate::motion::AFFINE_WORDS;
@@ -16,11 +29,10 @@ use crate::motion::AFFINE_WORDS;
 /// Units in one workgroup of the block searches, a power of two.
 pub(super) const SEARCH_UNITS: u32 = 128;
 
+/// Maximum subgroups one workgroup can span across 16-wide Intel and 32/64-wide AMD, NVIDIA, Apple.
+pub(super) const MAX_PLANES: usize = (SEARCH_UNITS / 16) as usize;
+
 const _: () = assert!(SEARCH_UNITS.is_power_of_two());
-const _: () = assert!(
-    SEARCH_UNITS.trailing_zeros() == 7,
-    "the block searches halve their winners over 7 unrolled rounds"
-);
 
 /// The cost every unit's search starts from, above any SSD.
 pub(super) const UNSEARCHED_COST: f32 = 1.0e30;
@@ -48,12 +60,24 @@ pub(super) struct LevelVector {
     pub dy: i32,
 }
 
+/// Subgroup geometry for one workgroup thread.
+#[derive(Copy, Clone)]
+pub(super) struct SubgroupInfo {
+    /// The thread's index within the workgroup.
+    pub unit: u32,
+    /// The subgroup index within the workgroup.
+    pub plane: u32,
+    /// The lane index within the subgroup.
+    pub plane_lane: u32,
+    /// The number of subgroups in the workgroup.
+    pub planes: u32,
+}
+
 /// Clamps `value` to a position between 0 and `limit - 1`.
 #[inline(always)]
 pub(super) fn clamp_position(value: i32, limit: u32) -> u32 {
     let last = limit as i32 - 1;
-    let capped = value.min(last);
-    let clamped = capped.max(0);
+    let clamped = sclamp(value, 0, last);
 
     clamped as u32
 }
@@ -72,9 +96,25 @@ pub(super) fn stage_block<const BLOCK: u32, const PIXELS: usize>(
     width: u32,
     height: u32,
 ) {
+    let _ = stage_block_and_sum::<BLOCK, PIXELS>(unit, plane, samples, origin_x, origin_y, width, height);
+}
+
+/// Loads the `BLOCK` square at `(origin_x, origin_y)` of `plane` into `samples` and returns this
+/// thread's sample sum.
+#[inline(always)]
+pub(super) fn stage_block_and_sum<const BLOCK: u32, const PIXELS: usize>(
+    unit: u32,
+    plane: &[f32],
+    samples: &mut [f32; PIXELS],
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+) -> f32 {
     const { assert!(PIXELS == (BLOCK * BLOCK) as usize, "one sample per block pixel") };
 
     let block_pixels = BLOCK * BLOCK;
+    let mut total = 0.0_f32;
     let mut pixel = unit;
     if pixel < block_pixels {
         loop {
@@ -84,6 +124,7 @@ pub(super) fn stage_block<const BLOCK: u32, const PIXELS: usize>(
             let sample_y = clamp_position(origin_y + pixel_y, height);
             let sample = read_unchecked(plane, sample_y * width + sample_x);
             write_unchecked(samples, pixel, sample);
+            total += sample;
             pixel += SEARCH_UNITS;
 
             if pixel >= block_pixels {
@@ -91,6 +132,22 @@ pub(super) fn stage_block<const BLOCK: u32, const PIXELS: usize>(
             }
         }
     }
+
+    total
+}
+
+/// Sums the first `planes` subgroup partial values in shared memory.
+#[inline(always)]
+pub(super) fn sum_planes(values: &[f32; MAX_PLANES], planes: u32) -> f32 {
+    let mut sum = read_unchecked(values, 0);
+    let mut plane = 1_u32;
+    while plane < planes {
+        let value = read_unchecked(values, plane);
+        sum += value;
+        plane += 1;
+    }
+
+    sum
 }
 
 /// The SSD between the staged `BLOCK` square and the `plane` block at `(origin_x, origin_y)`,
@@ -109,24 +166,115 @@ pub(super) fn block_ssd<const BLOCK: u32, const PIXELS: usize, const ROW_BASED: 
     height: u32,
     loop_base: u32,
 ) -> f32 {
-    const { assert!(PIXELS == (BLOCK * BLOCK) as usize, "one sample per block pixel") };
+    const {
+        assert!(PIXELS == (BLOCK * BLOCK) as usize, "one sample per block pixel");
+        assert!(BLOCK.is_multiple_of(4), "block width is a multiple of four");
+    };
 
-    // Every square fuses onto the sum with one rounding, so the loop form never changes the bits and
-    // is chosen for speed alone. Counting from `loop_base` measures faster on the level search than
-    // a row count from a constant 0, which unrolls fully. `loop_base` is the same for every unit, so
-    // the loop's exit is one scalar compare. The quick search measures faster counting from
-    // `origin_y`.
+    let fits_left = origin_x >= 0;
+    let fits_top = origin_y >= 0;
+    let fits_right = origin_x + BLOCK as i32 <= width as i32;
+    let fits_bottom = origin_y + BLOCK as i32 <= height as i32;
+    let inside = fits_left & fits_top & fits_right & fits_bottom;
+
+    if inside {
+        block_ssd_interior::<BLOCK, PIXELS, ROW_BASED>(
+            plane,
+            samples,
+            origin_x as u32,
+            origin_y as u32,
+            width,
+            loop_base,
+        )
+    } else {
+        block_ssd_clamped::<BLOCK, PIXELS, ROW_BASED>(
+            plane, samples, origin_x, origin_y, width, height, loop_base,
+        )
+    }
+}
+
+/// Computes the SSD of an interior block without border clamping, unrolled four pixels wide.
+#[inline(always)]
+fn block_ssd_interior<const BLOCK: u32, const PIXELS: usize, const ROW_BASED: bool>(
+    plane: &[f32],
+    samples: &[f32; PIXELS],
+    origin_x: u32,
+    origin_y: u32,
+    width: u32,
+    loop_base: u32,
+) -> f32 {
+    let end_y = origin_y + BLOCK;
+    let end_row = loop_base + BLOCK;
+    let mut ssd = 0.0_f32;
+    let mut row = loop_base;
+    let mut row_y = origin_y;
+    let mut plane_row = origin_y * width + origin_x;
+    let mut staged_row = 0_u32;
+    loop {
+        let mut pixel_x = 0_u32;
+        loop {
+            let moved0 = read_unchecked(plane, plane_row + pixel_x);
+            let moved1 = read_unchecked(plane, plane_row + pixel_x + 1);
+            let moved2 = read_unchecked(plane, plane_row + pixel_x + 2);
+            let moved3 = read_unchecked(plane, plane_row + pixel_x + 3);
+            let staged0 = read_unchecked(samples, staged_row + pixel_x);
+            let staged1 = read_unchecked(samples, staged_row + pixel_x + 1);
+            let staged2 = read_unchecked(samples, staged_row + pixel_x + 2);
+            let staged3 = read_unchecked(samples, staged_row + pixel_x + 3);
+            let diff0 = moved0 - staged0;
+            let diff1 = moved1 - staged1;
+            let diff2 = moved2 - staged2;
+            let diff3 = moved3 - staged3;
+            ssd = ffma(diff0, diff0, ssd);
+            ssd = ffma(diff1, diff1, ssd);
+            ssd = ffma(diff2, diff2, ssd);
+            ssd = ffma(diff3, diff3, ssd);
+            pixel_x += 4;
+
+            if pixel_x >= BLOCK {
+                break;
+            }
+        }
+
+        plane_row += width;
+        staged_row += BLOCK;
+        row_y += 1;
+
+        if ROW_BASED {
+            row += 1;
+        }
+
+        let finished = if ROW_BASED { row >= end_row } else { row_y >= end_y };
+        if finished {
+            break;
+        }
+    }
+
+    ssd
+}
+
+/// Computes the SSD of a block that touches or crosses the plane border, repeating edge samples.
+#[inline(always)]
+fn block_ssd_clamped<const BLOCK: u32, const PIXELS: usize, const ROW_BASED: bool>(
+    plane: &[f32],
+    samples: &[f32; PIXELS],
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+    loop_base: u32,
+) -> f32 {
     let end_y = origin_y + BLOCK as i32;
     let end_row = loop_base + BLOCK;
     let mut ssd = 0.0_f32;
     let mut row = loop_base;
     let mut row_y = origin_y;
-    let mut staged_row = 0;
+    let mut staged_row = 0_u32;
     loop {
         let sample_y = clamp_position(row_y, height);
         let row_base = sample_y * width;
 
-        let mut pixel_x = 0;
+        let mut pixel_x = 0_u32;
         loop {
             let sample_x = clamp_position(origin_x + pixel_x as i32, width);
             let moved = read_unchecked(plane, row_base + sample_x);
@@ -251,13 +399,19 @@ pub(super) struct PenaltyInputs {
     pub lambda_min: f32,
 }
 
-/// The penalty per pixel of distance from the predictor of the staged block.
+/// Computes the deviation penalty weight in parallel across all workgroup threads.
 ///
-/// It is `lambda(ratio) * v * sqrt(8 * n * area)`, with `n` the block's pixels and `ratio` the
-/// block's squared deviation from its mean over `v * n`. `lambda(ratio)` is
-/// `max(lambda_flat / (1 + ratio / ratio_knee), lambda_min)`.
+/// Reduces `local_total` across subgroups, then accumulates squared deviation from the block mean
+/// across all [SEARCH_UNITS] threads. Every thread returns the same weight.
 #[inline(always)]
-pub(super) fn deviation_weight<const PIXELS: usize>(samples: &[f32; PIXELS], inputs: PenaltyInputs) -> f32 {
+pub(super) fn parallel_deviation_weight<const PIXELS: usize>(
+    subgroup: SubgroupInfo,
+    local_total: f32,
+    samples: &[f32; PIXELS],
+    inputs: PenaltyInputs,
+    total_scratch: &mut [f32; MAX_PLANES],
+    energy_scratch: &mut [f32; MAX_PLANES],
+) -> f32 {
     const {
         assert!(
             PIXELS.is_power_of_two(),
@@ -270,36 +424,34 @@ pub(super) fn deviation_weight<const PIXELS: usize>(samples: &[f32; PIXELS], inp
     let inverse_pixels = const { 1.0 / PIXELS as f32 };
     let spread_factor = const { 8.0 * PIXELS as f32 };
 
-    let mut total = 0.0_f32;
-    let mut pixel = 0;
-    loop {
-        let sample = read_unchecked(samples, pixel);
-        total += sample;
-        pixel += 1;
-
-        if pixel >= pixels {
-            break;
-        }
+    let subgroup_total = plane_sum(local_total);
+    if subgroup.plane_lane == 0 {
+        write_unchecked(total_scratch, subgroup.plane, subgroup_total);
     }
 
-    // `inverse_pixels` is a power of two, so the mean is an exact product. Adding it rounds once,
-    // which gives the same bits as one fused `sample - total / n`. The add stays unfused, so every
-    // pixel shares the one product.
+    sync_cube();
+
+    let total = sum_planes(total_scratch, subgroup.planes);
     let negative_total = -total;
     let negative_mean = negative_total * inverse_pixels;
-    let mut energy = 0.0_f32;
-    let mut pixel = 0;
-    loop {
+
+    let mut local_energy = 0.0_f32;
+    let mut pixel = subgroup.unit;
+    while pixel < pixels {
         let sample = read_unchecked(samples, pixel);
         let deviation = fadd_unfused(sample, negative_mean);
-        energy = ffma(deviation, deviation, energy);
-        pixel += 1;
-
-        if pixel >= pixels {
-            break;
-        }
+        local_energy = ffma(deviation, deviation, local_energy);
+        pixel += SEARCH_UNITS;
     }
 
+    let subgroup_energy = plane_sum(local_energy);
+    if subgroup.plane_lane == 0 {
+        write_unchecked(energy_scratch, subgroup.plane, subgroup_energy);
+    }
+
+    sync_cube();
+
+    let energy = sum_planes(energy_scratch, subgroup.planes);
     let grain_energy = inputs.v * pixel_count;
     let noise_energy = fmax(grain_energy, MIN_NOISE_ENERGY);
     let spread_squared = spread_factor * inputs.area;
@@ -345,45 +497,57 @@ pub(super) struct WindowSearch {
     pub weight: f32,
 }
 
-/// The shared arrays a window search reduces its units' winners through, one slot per unit.
+/// The shared arrays a window search reduces its subgroup winners through, one slot per subgroup.
 pub(super) struct WinnerLanes<'a> {
-    /// Each unit's lowest cost.
-    pub costs: &'a mut [f32; SEARCH_UNITS as usize],
-    /// The distance from the predictor of each unit's winner.
-    pub deviations: &'a mut [u32; SEARCH_UNITS as usize],
-    /// The candidate index of each unit's winner.
-    pub indices: &'a mut [u32; SEARCH_UNITS as usize],
-    /// The SSD of each unit's winner.
-    pub ssds: &'a mut [f32; SEARCH_UNITS as usize],
+    /// Each subgroup's lowest cost.
+    pub costs: &'a mut [f32; MAX_PLANES],
+    /// The distance from the predictor of each subgroup's winner.
+    pub deviations: &'a mut [u32; MAX_PLANES],
+    /// The candidate index of each subgroup's winner.
+    pub indices: &'a mut [u32; MAX_PLANES],
+    /// The SSD of each subgroup's winner.
+    pub ssds: &'a mut [f32; MAX_PLANES],
 }
 
 /// Searches windows `RADIUS` samples either side of each start for the staged `BLOCK` square's
 /// motion.
 ///
-/// A candidate costs its SSD plus `weight` per pixel of L1 distance from the predictor. Ties go to
-/// the lower distance, then to the earlier candidate. A start equal to an earlier one is searched
-/// once, which leaves the winner unchanged. The [SEARCH_UNITS] units stride over the candidates and
-/// every unit returns the same winner.
+/// Deduplicates overlapping window candidates into shared memory before evaluating SSDs, keeping
+/// the earliest candidate index so tie-breaking matches an uncompacted scan. Reduces winners with
+/// subgroup minimum operations and returns the winning result on unit 0.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries subgroup info, staged block, candidate compaction scratch and winner lanes"
+)]
 #[inline(always)]
 pub(super) fn search_windows<
     const BLOCK: u32,
     const PIXELS: usize,
     const RADIUS: u32,
     const STARTS: usize,
+    const EXTRA_CANDIDATES: usize,
 >(
-    unit: u32,
+    subgroup: SubgroupInfo,
     neighbour: &[f32],
     samples: &[f32; PIXELS],
     start_x: &[i32; STARTS],
     start_y: &[i32; STARTS],
     search: WindowSearch,
-    lanes: WinnerLanes,
+    unique_indices: &mut [u32; EXTRA_CANDIDATES],
+    unique_count: &mut [u32; 1],
+    lanes: WinnerLanes<'_>,
 ) -> SearchWinner {
     const {
         assert!(
             STARTS <= MAX_STARTS,
             "the start dedupe unrolls over at most four starts"
-        )
+        );
+        let side = 2 * RADIUS + 1;
+        let window = (side * side) as usize;
+        assert!(
+            EXTRA_CANDIDATES == (STARTS - 1) * window,
+            "one extra candidate slot per candidate after the first start"
+        );
     };
 
     let side = 2 * RADIUS + 1;
@@ -409,16 +573,73 @@ pub(super) fn search_windows<
     });
 
     let candidates = distinct * window;
+    let mut extra_count = 0_u32;
 
+    if distinct > 1 {
+        let shared_count = unsafe { unique_count.index_unchecked_mut(0) };
+        if subgroup.unit == 0 {
+            workgroup_atomic_store_u32(shared_count, 0);
+        }
+
+        sync_cube();
+
+        let mut base = window;
+        while base < candidates {
+            let index = base + subgroup.unit;
+            let in_range = index < candidates;
+            let mut keep = false;
+            if in_range {
+                let start = index / window;
+                let offset = index % window;
+                let window_x = read_unchecked(&distinct_x, start);
+                let window_y = read_unchecked(&distinct_y, start);
+                let candidate_x = window_x + (offset % side) as i32 - reach;
+                let candidate_y = window_y + (offset / side) as i32 - reach;
+                let covered = covered_by_earlier::<STARTS>(
+                    start,
+                    &distinct_x,
+                    &distinct_y,
+                    candidate_x,
+                    candidate_y,
+                    reach,
+                );
+                keep = !covered;
+            }
+
+            let mask = plane_ballot(keep);
+            let count = plane_ballot_count(mask);
+            let mut plane_base = 0_u32;
+            if (count > 0) & (subgroup.plane_lane == 0) {
+                plane_base = workgroup_atomic_add_u32(shared_count, count);
+            }
+            let shared_base = plane_broadcast_u32(plane_base, 0);
+            if keep {
+                let lane_offset = plane_ballot_exclusive_count(mask);
+                write_unchecked(unique_indices, shared_base + lane_offset, index);
+            }
+
+            base += SEARCH_UNITS;
+        }
+
+        sync_cube();
+        extra_count = workgroup_atomic_load_u32(shared_count);
+    }
+
+    let total_unique = window + extra_count;
     let mut best_cost = UNSEARCHED_COST;
     let mut best_deviation = UNSEARCHED_INDEX;
     let mut best_index = UNSEARCHED_INDEX;
     let mut best_ssd = 0.0_f32;
-    let mut index = unit;
-    if index < candidates {
+    let mut slot = subgroup.unit;
+    if slot < total_unique {
         loop {
-            let start = index / window;
-            let offset = index % window;
+            let orig_index = if slot < window {
+                slot
+            } else {
+                read_unchecked(unique_indices, slot - window)
+            };
+            let start = orig_index / window;
+            let offset = orig_index % window;
             let window_x = read_unchecked(&distinct_x, start);
             let window_y = read_unchecked(&distinct_y, start);
             let candidate_x = window_x + (offset % side) as i32 - reach;
@@ -426,8 +647,10 @@ pub(super) fn search_windows<
             let moved_x = search.origin_x + candidate_x;
             let moved_y = search.origin_y + candidate_y;
 
-            let deviation_x = (candidate_x - predictor.dx).abs();
-            let deviation_y = (candidate_y - predictor.dy).abs();
+            let delta_x = candidate_x - predictor.dx;
+            let delta_y = candidate_y - predictor.dy;
+            let deviation_x = delta_x.abs();
+            let deviation_y = delta_y.abs();
             let deviation = (deviation_x + deviation_y) as u32;
             let distance = deviation as f32;
 
@@ -442,71 +665,98 @@ pub(super) fn search_windows<
             );
             let cost = ffma(search.weight, distance, ssd);
             let cheaper = cost < best_cost;
-            let tied = cost == best_cost;
+            let same_cost = cost == best_cost;
             let closer = deviation < best_deviation;
+            let same_deviation = deviation == best_deviation;
+            let earlier = orig_index < best_index;
+            let breaks_tie = closer | (same_deviation & earlier);
 
-            if cheaper | (tied & closer) {
+            if cheaper | (same_cost & breaks_tie) {
                 best_cost = cost;
                 best_deviation = deviation;
-                best_index = index;
+                best_index = orig_index;
                 best_ssd = ssd;
             }
 
-            index += SEARCH_UNITS;
+            slot += SEARCH_UNITS;
 
-            if index >= candidates {
+            if slot >= total_unique {
                 break;
             }
         }
     }
 
-    write_unchecked(lanes.costs, unit, best_cost);
-    write_unchecked(lanes.deviations, unit, best_deviation);
-    write_unchecked(lanes.indices, unit, best_index);
-    write_unchecked(lanes.ssds, unit, best_ssd);
+    let plane_cost = plane_min_f32(best_cost);
+    let tied_cost = best_cost == plane_cost;
+    let cand_deviation = if tied_cost {
+        best_deviation
+    } else {
+        UNSEARCHED_INDEX
+    };
+    let plane_deviation = plane_min_u32(cand_deviation);
+    let tied_deviation = tied_cost & (best_deviation == plane_deviation);
+    let cand_index = if tied_deviation {
+        best_index
+    } else {
+        UNSEARCHED_INDEX
+    };
+    let plane_index = plane_min_u32(cand_index);
+
+    let has_winner = plane_index != UNSEARCHED_INDEX;
+    let is_winner = has_winner & (best_index == plane_index);
+    let write_empty = !has_winner & (subgroup.plane_lane == 0);
+    if is_winner | write_empty {
+        write_unchecked(lanes.costs, subgroup.plane, plane_cost);
+        write_unchecked(lanes.deviations, subgroup.plane, plane_deviation);
+        write_unchecked(lanes.indices, subgroup.plane, plane_index);
+        write_unchecked(lanes.ssds, subgroup.plane, best_ssd);
+    }
 
     sync_cube();
 
-    unroll!(ROUND in 0..7 => {
-        const STRIDE: u32 = SEARCH_UNITS >> (ROUND + 1);
+    let mut found = false;
+    let mut found_x = 0_i32;
+    let mut found_y = 0_i32;
+    let mut winner_ssd = 0.0_f32;
 
-        if unit < STRIDE {
-            let partner = unit + STRIDE;
-            let partner_cost = read_unchecked(lanes.costs, partner);
-            let partner_deviation = read_unchecked(lanes.deviations, partner);
-            let partner_index = read_unchecked(lanes.indices, partner);
-            let own_cost = read_unchecked(lanes.costs, unit);
-            let own_deviation = read_unchecked(lanes.deviations, unit);
-            let own_index = read_unchecked(lanes.indices, unit);
-            let cheaper = partner_cost < own_cost;
-            let same_cost = partner_cost == own_cost;
-            let closer = partner_deviation < own_deviation;
-            let same_deviation = partner_deviation == own_deviation;
-            let earlier = partner_index < own_index;
+    if subgroup.unit == 0 {
+        let mut win_cost = read_unchecked(lanes.costs, 0);
+        let mut win_deviation = read_unchecked(lanes.deviations, 0);
+        let mut win_index = read_unchecked(lanes.indices, 0);
+        let mut win_ssd = read_unchecked(lanes.ssds, 0);
+        let mut other = 1_u32;
+
+        while other < subgroup.planes {
+            let other_cost = read_unchecked(lanes.costs, other);
+            let other_deviation = read_unchecked(lanes.deviations, other);
+            let other_index = read_unchecked(lanes.indices, other);
+            let cheaper = other_cost < win_cost;
+            let same_cost = other_cost == win_cost;
+            let closer = other_deviation < win_deviation;
+            let same_deviation = other_deviation == win_deviation;
+            let earlier = other_index < win_index;
             let breaks_tie = closer | (same_deviation & earlier);
 
             if cheaper | (same_cost & breaks_tie) {
-                let partner_ssd = read_unchecked(lanes.ssds, partner);
-                write_unchecked(lanes.costs, unit, partner_cost);
-                write_unchecked(lanes.deviations, unit, partner_deviation);
-                write_unchecked(lanes.indices, unit, partner_index);
-                write_unchecked(lanes.ssds, unit, partner_ssd);
+                win_cost = other_cost;
+                win_deviation = other_deviation;
+                win_index = other_index;
+                win_ssd = read_unchecked(lanes.ssds, other);
             }
+
+            other += 1;
         }
 
-        sync_cube();
-    });
-
-    let winner = read_unchecked(lanes.indices, 0);
-    let found = winner < candidates;
-    let safe_winner = if found { winner } else { 0 };
-    let start = safe_winner / window;
-    let offset = safe_winner % window;
-    let window_x = read_unchecked(&distinct_x, start);
-    let window_y = read_unchecked(&distinct_y, start);
-    let found_x = window_x + (offset % side) as i32 - reach;
-    let found_y = window_y + (offset / side) as i32 - reach;
-    let winner_ssd = read_unchecked(lanes.ssds, 0);
+        found = win_index < candidates;
+        let safe_winner = if found { win_index } else { 0 };
+        let start = safe_winner / window;
+        let offset = safe_winner % window;
+        let window_x = read_unchecked(&distinct_x, start);
+        let window_y = read_unchecked(&distinct_y, start);
+        found_x = window_x + (offset % side) as i32 - reach;
+        found_y = window_y + (offset / side) as i32 - reach;
+        winner_ssd = win_ssd;
+    }
 
     SearchWinner {
         found,
@@ -536,4 +786,28 @@ fn repeats_earlier<const START: u32, const STARTS: usize>(
     });
 
     repeated
+}
+
+/// Reports whether `(candidate_x, candidate_y)` lies inside any earlier distinct start's window.
+#[inline(always)]
+fn covered_by_earlier<const STARTS: usize>(
+    start: u32,
+    distinct_x: &[i32; STARTS],
+    distinct_y: &[i32; STARTS],
+    candidate_x: i32,
+    candidate_y: i32,
+    reach: i32,
+) -> bool {
+    let mut covered = false;
+    unroll!(EARLIER in 0..3 => {
+        if ((EARLIER as usize) < STARTS) & (EARLIER < start) {
+            let earlier_x = read_unchecked(distinct_x, EARLIER);
+            let earlier_y = read_unchecked(distinct_y, EARLIER);
+            let diff_x = (candidate_x - earlier_x).abs();
+            let diff_y = (candidate_y - earlier_y).abs();
+            covered |= (diff_x <= reach) & (diff_y <= reach);
+        }
+    });
+
+    covered
 }
