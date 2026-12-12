@@ -4,7 +4,7 @@ use super::PassRingBuffers;
 use super::clear::clear_slice;
 use super::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
 use super::cut::{self, CutOutputs, CutWindow, run_cut_flags};
-use super::fine::{FineInputs, run_fine};
+use super::fine::{FineInputs, run_fine_cell_aligned};
 use super::grid::PassGrid;
 use super::guide::{LevelGuide, coarse_dims, run_downsample};
 use super::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
@@ -275,10 +275,12 @@ impl PassRing {
         let vector_bytes = layout.vector_bytes();
         let cost_bytes = layout.cost_bytes();
         let stats_bytes = layout.stats_bytes();
+        let offset_words = (vector_bytes / WORD_BYTES) as usize;
+        let zero_offsets = vec![0.0_f32; offset_words];
 
         Ok(Self {
             vectors: client.alloc(vector_bytes)?,
-            offsets: client.alloc(vector_bytes)?,
+            offsets: client.upload(&zero_offsets)?,
             costs: client.alloc(cost_bytes)?,
             stats: client.alloc(stats_bytes)?,
             layout,
@@ -639,7 +641,7 @@ impl MotionPass {
             params: self.params,
         };
         let ring = self.ring.buffers();
-        run_fine(client, &fine, &ring, slot, lag)?;
+        run_fine_cell_aligned(client, &fine, &ring, slot, lag)?;
 
         Ok(())
     }

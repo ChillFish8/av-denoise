@@ -258,6 +258,11 @@ pub(crate) fn check_fast_pan_is_tracked_at_lag_four<B: PassBackend>(backend: &B)
     }
 }
 
+/// Whether block `(block_x, block_y)` sits on the stride-8 cell grid.
+pub(super) fn is_cell_aligned(block_x: u32, block_y: u32) -> bool {
+    block_x.is_multiple_of(2) && block_y.is_multiple_of(2)
+}
+
 /// Checks one lag of the whole-frame pan against the truth, by shares and by the worst block.
 fn assert_pan_lag_tracked(grid: &PassGrid, slice: &LagSlice, lag: i32) {
     let truth = [FAST_PAN * lag, 0];
@@ -265,22 +270,32 @@ fn assert_pan_lag_tracked(grid: &PassGrid, slice: &LagSlice, lag: i32) {
     assert!(!interior.is_empty(), "lag {lag} has no interior block");
 
     let mut exact = 0;
+    let mut aligned = 0;
     let mut close = 0;
     for (block_x, block_y) in &interior {
         let index = (block_y * grid.blocks_x + block_x) as usize;
         let vector = slice.field.vectors[index];
         let offset = slice.offsets[index];
-        let found_x = vector[0] as f32 + offset[0];
-        let found_y = vector[1] as f32 + offset[1];
-        let error_x = (found_x - truth[0] as f32).abs();
-        let error_y = (found_y - truth[1] as f32).abs();
-        assert!(
-            error_x <= WORST_TOLERANCE && error_y <= WORST_TOLERANCE,
-            "lag {lag} block ({block_x}, {block_y}) reads {vector:?} + {offset:?}"
-        );
+        if is_cell_aligned(*block_x, *block_y) {
+            let found_x = vector[0] as f32 + offset[0];
+            let found_y = vector[1] as f32 + offset[1];
+            let error_x = (found_x - truth[0] as f32).abs();
+            let error_y = (found_y - truth[1] as f32).abs();
+            assert!(
+                error_x <= WORST_TOLERANCE && error_y <= WORST_TOLERANCE,
+                "lag {lag} block ({block_x}, {block_y}) reads {vector:?} + {offset:?}"
+            );
 
-        if error_x <= SUBPIXEL_TOLERANCE && error_y <= SUBPIXEL_TOLERANCE {
-            close += 1;
+            aligned += 1;
+            if error_x <= SUBPIXEL_TOLERANCE && error_y <= SUBPIXEL_TOLERANCE {
+                close += 1;
+            }
+        } else {
+            assert_eq!(
+                offset,
+                [0.0, 0.0],
+                "lag {lag} odd block ({block_x}, {block_y}) offset is non-zero"
+            );
         }
 
         if vector == truth {
@@ -288,13 +303,14 @@ fn assert_pan_lag_tracked(grid: &PassGrid, slice: &LagSlice, lag: i32) {
         }
     }
 
-    let blocks = interior.len() as f32;
-    let close_share = close as f32 / blocks;
+    let aligned_blocks = aligned as f32;
+    let close_share = close as f32 / aligned_blocks;
     assert!(
         close_share >= SUBPIXEL_SHARE,
-        "lag {lag}: {close} of {blocks} blocks within {SUBPIXEL_TOLERANCE} px"
+        "lag {lag}: {close} of {aligned_blocks} cell-aligned blocks within {SUBPIXEL_TOLERANCE} px"
     );
 
+    let blocks = interior.len() as f32;
     let exact_share = exact as f32 / blocks;
     assert!(
         exact_share >= EXACT_SHARE,
@@ -579,6 +595,7 @@ pub(super) fn backend_guides<B: PassBackend>(backend: &B, frames: &[Plane]) -> V
 
 /// Checks the stats, costs and offsets of one lag against the host pass's, relative to each.
 fn assert_slice_close(
+    grid: &PassGrid,
     slice: &LagSlice,
     expected_stats: [f32; 4],
     expected_costs: &[f32],
@@ -604,12 +621,22 @@ fn assert_slice_close(
     }
 
     for (block, (gpu_offset, host_offset)) in slice.offsets.iter().zip(expected_offsets).enumerate() {
-        let gap_x = (gpu_offset[0] - host_offset[0]).abs();
-        let gap_y = (gpu_offset[1] - host_offset[1]).abs();
-        assert!(
-            gap_x <= 1e-3 && gap_y <= 1e-3,
-            "lag {lag} block {block}: gpu offset {gpu_offset:?} host {host_offset:?}"
-        );
+        let block_x = block as u32 % grid.blocks_x;
+        let block_y = block as u32 / grid.blocks_x;
+        if is_cell_aligned(block_x, block_y) {
+            let gap_x = (gpu_offset[0] - host_offset[0]).abs();
+            let gap_y = (gpu_offset[1] - host_offset[1]).abs();
+            assert!(
+                gap_x <= 1e-3 && gap_y <= 1e-3,
+                "lag {lag} block ({block_x}, {block_y}): gpu offset {gpu_offset:?} host {host_offset:?}"
+            );
+        } else {
+            assert_eq!(
+                *gpu_offset,
+                [0.0, 0.0],
+                "lag {lag} odd block ({block_x}, {block_y}): gpu offset {gpu_offset:?}"
+            );
+        }
     }
 }
 
@@ -668,7 +695,14 @@ fn assert_run_matches_host<B: PassBackend>(backend: &B, centre: u64, first: usiz
             expected.stats.v,
             expected.stats.area,
         ];
-        assert_slice_close(&slice, host_stats, &expected.costs, &expected.offsets, *lag);
+        assert_slice_close(
+            &grid,
+            &slice,
+            host_stats,
+            &expected.costs,
+            &expected.offsets,
+            *lag,
+        );
     }
 
     let cut_lags = host.cuts.iter().filter(|cut| **cut == 1).count();

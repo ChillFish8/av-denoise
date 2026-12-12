@@ -2,7 +2,15 @@ use super::clip::{Clip, PassBackend};
 use super::fixtures::pass_lags;
 use super::reference::{Affine, IDENTITY, Plane, VectorField, translation};
 use super::run::RustGpuPasses;
-use super::run_checks::{OBJECT_MARGIN, Rect, backend_guides, blocks_inside, grained_frames, moving_object};
+use super::run_checks::{
+    OBJECT_MARGIN,
+    Rect,
+    backend_guides,
+    blocks_inside,
+    grained_frames,
+    is_cell_aligned,
+    moving_object,
+};
 use super::run_reference::{HostWindow, host_pass};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::{FINE, PassParams};
@@ -130,14 +138,25 @@ fn assert_matches_without_coarse<B: PassBackend>(
         let expected_blocks = expected.field.vectors.iter().zip(&expected.offsets);
 
         for (block, (found, earlier)) in blocks.zip(expected_blocks).enumerate() {
-            let found_motion = block_motion(*found.0, *found.1);
-            let earlier_motion = block_motion(*earlier.0, *earlier.1);
-            let gap_x = (found_motion[0] - earlier_motion[0]).abs();
-            let gap_y = (found_motion[1] - earlier_motion[1]).abs();
-            assert!(
-                gap_x <= tolerance && gap_y <= tolerance,
-                "lag {lag} block {block}: {found:?} against {earlier:?} without the coarse level"
-            );
+            let block_x = block as u32 % grid.blocks_x;
+            let block_y = block as u32 / grid.blocks_x;
+            if is_cell_aligned(block_x, block_y) {
+                let found_motion = block_motion(*found.0, *found.1);
+                let earlier_motion = block_motion(*earlier.0, *earlier.1);
+                let gap_x = (found_motion[0] - earlier_motion[0]).abs();
+                let gap_y = (found_motion[1] - earlier_motion[1]).abs();
+                assert!(
+                    gap_x <= tolerance && gap_y <= tolerance,
+                    "lag {lag} block ({block_x}, {block_y}): {found:?} against {earlier:?} without the coarse level"
+                );
+            } else {
+                assert_eq!(
+                    *found.1,
+                    [0.0, 0.0],
+                    "lag {lag} odd block ({block_x}, {block_y}): offset {:?}",
+                    found.1
+                );
+            }
         }
 
         fields.push(slice.field);
@@ -198,4 +217,66 @@ fn a_still_scene_matches_the_pass_without_the_coarse_level_on_rust_gpu() {
 fn a_pan_matches_today_on_rust_gpu() {
     let backend = RustGpuPasses::on_test_client();
     check_a_pan_matches_today(&backend);
+}
+
+#[test]
+fn subpixel_fallback_matches_host_when_clip_reaches_two_on_rust_gpu() {
+    let backend = RustGpuPasses::on_test_client();
+    let (width, height) = (160, 120);
+    let reach = 2u32;
+    let centre = 2u64;
+    let pan = (2, 1);
+    let shifts: Vec<(i32, i32)> = (0..5).map(|frame| (pan.0 * frame, pan.1 * frame)).collect();
+    let frames = grained_frames(width, height, &shifts, 520);
+    let lags = pass_lags(reach);
+    let lag_models: Vec<Affine> = lags
+        .iter()
+        .map(|lag| translation((pan.0 * lag) as f32, (pan.1 * lag) as f32))
+        .collect();
+    let step_model = translation(pan.0 as f32, pan.1 as f32);
+    let clip = Clip::new(&backend, &frames, lag_models, step_model);
+    let params = PassParams {
+        lk_clip: 2.5,
+        ..PassParams::default()
+    };
+    let mut pass = backend.new_pass(width, height, reach, params);
+
+    clip.run_centre(&mut pass, centre, u64::from(reach));
+
+    let guides = backend_guides(&backend, &clip.frames);
+    let step_cameras = vec![clip.step_model; guides.len() - 1];
+    let window = HostWindow {
+        guides: &guides,
+        centre_index: centre as usize,
+        lags: &lags,
+        lag_cameras: &clip.lag_models,
+        step_cameras: &step_cameras,
+        coarse: true,
+    };
+    let host = host_pass(&window, &params);
+    let grid = PassGrid::for_level(width, height, &FINE);
+
+    for (index, lag) in lags.iter().enumerate() {
+        let slice = backend.read_slice(&pass, &grid, centre, *lag);
+        let expected = host.lags[index].as_ref().expect("every lag lies in the window");
+
+        for (block, (gpu_offset, host_offset)) in slice.offsets.iter().zip(&expected.offsets).enumerate() {
+            let block_x = block as u32 % grid.blocks_x;
+            let block_y = block as u32 / grid.blocks_x;
+            if is_cell_aligned(block_x, block_y) {
+                let gap_x = (gpu_offset[0] - host_offset[0]).abs();
+                let gap_y = (gpu_offset[1] - host_offset[1]).abs();
+                assert!(
+                    gap_x <= HOST_TOLERANCE && gap_y <= HOST_TOLERANCE,
+                    "lag {lag} block ({block_x}, {block_y}): gpu {gpu_offset:?} host {host_offset:?}"
+                );
+            } else {
+                assert_eq!(
+                    *gpu_offset,
+                    [0.0, 0.0],
+                    "lag {lag} odd block ({block_x}, {block_y}): offset {gpu_offset:?}"
+                );
+            }
+        }
+    }
 }

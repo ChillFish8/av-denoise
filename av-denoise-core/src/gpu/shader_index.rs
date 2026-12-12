@@ -9358,12 +9358,12 @@ pub(crate) const PASS_SUBPIXEL: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
-    push_bytes: 20,
+    push_bytes: 32,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc57610105416def2,
+    source_hash: 0xf9da95f6ef7ed5b5,
 };
 
 pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {

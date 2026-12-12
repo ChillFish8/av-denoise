@@ -12,7 +12,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::AFFINE_WORDS;
 use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::clear::clear_slice;
-use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel};
+use crate::motion::pass::fine::{FineInputs, run_recalculate, run_subpixel_cell_aligned};
 use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 pub use crate::motion::pass::guide::{LevelGuide, run_downsample};
@@ -550,7 +550,7 @@ impl BenchFine {
 
         match self.row {
             FineRow::Recalculate => run_recalculate(client, &fine, &ring, 0, FINE_ROW_LAG),
-            FineRow::Subpixel => run_subpixel(client, &fine, &ring, 0, FINE_ROW_LAG),
+            FineRow::Subpixel => run_subpixel_cell_aligned(client, &fine, &ring, 0, FINE_ROW_LAG),
             FineRow::Unrelated => self.run_unrelated(client),
         }
     }

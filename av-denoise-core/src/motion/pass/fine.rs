@@ -109,6 +109,7 @@ impl FineSlice {
 /// Queues the fine level for one centre slot and lag, writing its vectors, costs and offsets.
 ///
 /// It reads the pair's level-3 `v` and `area` from the slice's stats.
+#[cfg(test)]
 pub(crate) fn run_fine(
     client: &GpuClient,
     inputs: &FineInputs,
@@ -118,6 +119,20 @@ pub(crate) fn run_fine(
 ) -> Result<(), GpuError> {
     run_recalculate(client, inputs, ring, centre_slot, lag)?;
     run_subpixel(client, inputs, ring, centre_slot, lag)
+}
+
+/// Queues the fine level for one centre slot and lag with cell-aligned sub-pixel offsets.
+///
+/// It reads the pair's level-3 `v` and `area` from the slice's stats.
+pub(crate) fn run_fine_cell_aligned(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    ring: &PassRingBuffers<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    run_recalculate(client, inputs, ring, centre_slot, lag)?;
+    run_subpixel_cell_aligned(client, inputs, ring, centre_slot, lag)
 }
 
 /// Queues the recalculation of the level-3 field on the fine grid into the ring's vectors and
@@ -185,12 +200,37 @@ pub(crate) fn run_recalculate(
 /// Queues the sub-pixel offsets of the ring's fine vectors into the ring's offsets.
 ///
 /// A slot or lag past the ring, or a ring too small for the frame, is refused.
+#[cfg(test)]
 pub(crate) fn run_subpixel(
     client: &GpuClient,
     inputs: &FineInputs,
     ring: &PassRingBuffers<'_>,
     centre_slot: u32,
     lag: i32,
+) -> Result<(), GpuError> {
+    dispatch_subpixel(client, inputs, ring, centre_slot, lag, false)
+}
+
+/// Queues the sub-pixel offsets on the stride-8 cell grid into the ring's offsets.
+///
+/// A slot or lag past the ring, or a ring too small for the frame, is refused.
+pub(crate) fn run_subpixel_cell_aligned(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    ring: &PassRingBuffers<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    dispatch_subpixel(client, inputs, ring, centre_slot, lag, true)
+}
+
+fn dispatch_subpixel(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    ring: &PassRingBuffers<'_>,
+    centre_slot: u32,
+    lag: i32,
+    cell_aligned: bool,
 ) -> Result<(), GpuError> {
     let kernel = &PASS_SUBPIXEL;
     let width = inputs.width;
@@ -201,6 +241,16 @@ pub(crate) fn run_subpixel(
     let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
     let vector_bytes = slice.vector_bytes();
     let params = inputs.params;
+    let groups_x = if cell_aligned {
+        grid.blocks_x.div_ceil(2)
+    } else {
+        grid.blocks_x
+    };
+    let groups_y = if cell_aligned {
+        grid.blocks_y.div_ceil(2)
+    } else {
+        grid.blocks_y
+    };
 
     let push = [
         width,
@@ -208,6 +258,9 @@ pub(crate) fn run_subpixel(
         params.lk_rounds,
         params.lk_edge_px,
         params.lk_clip.to_bits(),
+        grid.blocks_x,
+        grid.blocks_y,
+        u32::from(cell_aligned),
     ];
     let bindings = [
         inputs.centre.range(0, guide_bytes),
@@ -221,7 +274,7 @@ pub(crate) fn run_subpixel(
         spec: &[],
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,
-        groups: [grid.blocks_x, grid.blocks_y, 1],
+        groups: [groups_x, groups_y, 1],
     };
 
     client.dispatch(&launch)
