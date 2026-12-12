@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(all(test, feature = "vulkan"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
@@ -33,7 +33,7 @@ pub(crate) struct DevicePlacement {
     /// The worker whose queue lane a shared client binds, and how many lanes the run opens.
     lane: (usize, u32),
     opened: OnceLock<GpuClient>,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vulkan"))]
     handed_out: AtomicUsize,
 }
 
@@ -77,7 +77,7 @@ impl DevicePlacement {
             mode,
             lane,
             opened: OnceLock::new(),
-            #[cfg(test)]
+            #[cfg(all(test, feature = "vulkan"))]
             handed_out: AtomicUsize::new(0),
         }
     }
@@ -107,7 +107,7 @@ impl DevicePlacement {
 
     fn open_own(&self, api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
         if let Some(existing) = self.opened.get() {
-            #[cfg(test)]
+            #[cfg(all(test, feature = "vulkan"))]
             self.handed_out.fetch_add(1, Ordering::Relaxed);
             return Ok(existing.clone());
         }
@@ -115,17 +115,17 @@ impl DevicePlacement {
         let options = open_options(api);
         let client = GpuClient::open_with(device, options)?;
         let stored = self.opened.get_or_init(|| client);
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vulkan"))]
         self.handed_out.fetch_add(1, Ordering::Relaxed);
         Ok(stored.clone())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vulkan"))]
     pub(crate) fn opened(&self) -> Option<&GpuClient> {
         self.opened.get()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vulkan"))]
     pub(crate) fn handed_out(&self) -> usize {
         self.handed_out.load(Ordering::Relaxed)
     }
