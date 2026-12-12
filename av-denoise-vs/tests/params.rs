@@ -955,35 +955,25 @@ fn an_unknown_tune_mode_is_rejected() {
 
 #[test]
 fn stabilise_defaults_to_none() {
-    for raw in [
+    let cases = [
         RawParams::default(),
         RawParams {
-            stabilise: Some(false),
+            stabilise_strength: Some("off".to_string()),
             ..RawParams::default()
         },
-    ] {
+        RawParams {
+            stabilise_strength: Some("OFF".to_string()),
+            ..RawParams::default()
+        },
+    ];
+
+    for raw in cases {
         let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
 
         match algorithm {
             av_denoise::Algorithm::Nl4d(nl4d) => assert_eq!(nl4d.stabilise, None),
             other => panic!("expected Nl4d, got {other:?}"),
         }
-    }
-}
-
-#[test]
-fn stabilise_true_defaults_to_medium_strength() {
-    let raw = RawParams {
-        stabilise: Some(true),
-        ..RawParams::default()
-    };
-    let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
-
-    match algorithm {
-        av_denoise::Algorithm::Nl4d(nl4d) => {
-            assert_eq!(nl4d.stabilise, Some(StabiliseStrength::Medium));
-        },
-        other => panic!("expected Nl4d, got {other:?}"),
     }
 }
 
@@ -1004,7 +994,6 @@ fn stabilise_strength_parses_all_presets_case_insensitively() {
 
     for (name, expected) in cases {
         let raw = RawParams {
-            stabilise: Some(true),
             stabilise_strength: Some(name.to_string()),
             ..RawParams::default()
         };
@@ -1022,7 +1011,6 @@ fn stabilise_strength_parses_all_presets_case_insensitively() {
 #[test]
 fn stabilise_strength_rejects_unknown_value() {
     let raw = RawParams {
-        stabilise: Some(true),
         stabilise_strength: Some("extreme".to_string()),
         ..RawParams::default()
     };
@@ -1032,52 +1020,22 @@ fn stabilise_strength_rejects_unknown_value() {
 
     assert!(err.contains("stabilise_strength"), "got {err}");
     assert!(err.contains("extreme"), "got {err}");
+    assert!(err.contains("off"), "got {err}");
 }
 
 #[test]
-fn stabilise_strength_requires_stabilise_true() {
-    for stabilise in [None, Some(false)] {
-        let raw = RawParams {
-            stabilise,
-            stabilise_strength: Some("high".to_string()),
-            ..RawParams::default()
-        };
-        let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
-            .unwrap_err()
-            .to_string();
-
-        assert!(err.contains("stabilise_strength"), "got {err}");
-        assert!(err.contains("stabilise"), "got {err}");
-    }
-}
-
-#[test]
-fn stabilise_params_are_rejected_for_nlmeans_and_nlmeans_hq() {
-    let cases = [
-        (
-            "stabilise",
-            RawParams {
-                stabilise: Some(true),
-                ..RawParams::default()
-            },
-        ),
-        (
-            "stabilise_strength",
-            RawParams {
-                stabilise_strength: Some("medium".to_string()),
-                ..RawParams::default()
-            },
-        ),
-    ];
+fn stabilise_strength_is_rejected_for_nlmeans_and_nlmeans_hq() {
+    let raw = RawParams {
+        stabilise_strength: Some("medium".to_string()),
+        ..RawParams::default()
+    };
 
     for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
-        for (name, raw) in &cases {
-            let err = plane_options_from(raw, kind).unwrap_err().to_string();
+        let err = plane_options_from(&raw, kind).unwrap_err().to_string();
 
-            assert!(
-                err.contains(name),
-                "{kind:?}: error should name {name}, got {err}"
-            );
-        }
+        assert!(
+            err.contains("stabilise_strength"),
+            "{kind:?}: error should name stabilise_strength, got {err}"
+        );
     }
 }

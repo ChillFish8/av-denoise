@@ -154,7 +154,6 @@ pub struct RawParams {
     pub chroma_sigma_scale: Option<f64>,
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
-    pub stabilise: Option<bool>,
     pub stabilise_strength: Option<String>,
 }
 
@@ -177,16 +176,17 @@ fn parse_channel_mode(raw: &str) -> Result<ChannelIntent, anyhow::Error> {
 }
 
 /// Parses a `stabilise_strength` name.
-fn parse_stabilise_strength(raw: &str) -> Result<StabiliseStrength, anyhow::Error> {
+fn parse_stabilise_strength(raw: &str) -> Result<Option<StabiliseStrength>, anyhow::Error> {
     let strength = match raw.to_ascii_lowercase().as_str() {
-        "verylow" => StabiliseStrength::VeryLow,
-        "low" => StabiliseStrength::Low,
-        "medium" => StabiliseStrength::Medium,
-        "high" => StabiliseStrength::High,
-        "veryhigh" => StabiliseStrength::VeryHigh,
+        "off" => None,
+        "verylow" => Some(StabiliseStrength::VeryLow),
+        "low" => Some(StabiliseStrength::Low),
+        "medium" => Some(StabiliseStrength::Medium),
+        "high" => Some(StabiliseStrength::High),
+        "veryhigh" => Some(StabiliseStrength::VeryHigh),
         other => {
             anyhow::bail!(
-                "unknown stabilise_strength '{other}', expected one of verylow, low, medium, high, veryhigh"
+                "unknown stabilise_strength '{other}', expected one of off, verylow, low, medium, high, veryhigh"
             );
         },
     };
@@ -223,7 +223,6 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("spatial_radius", raw.spatial_radius.is_some()),
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
-        ("stabilise", raw.stabilise.is_some()),
         ("stabilise_strength", raw.stabilise_strength.is_some()),
     ];
 
@@ -403,18 +402,9 @@ pub fn plane_options_from(
             }
         },
         AlgorithmKind::Nl4d => {
-            let stabilise_enabled = raw.stabilise.unwrap_or(false);
-            if raw.stabilise_strength.is_some() && !stabilise_enabled {
-                anyhow::bail!("stabilise_strength requires stabilise=True");
-            }
-            let stabilise = if stabilise_enabled {
-                let strength = match raw.stabilise_strength.as_deref() {
-                    Some(name) => parse_stabilise_strength(name)?,
-                    None => StabiliseStrength::Medium,
-                };
-                Some(strength)
-            } else {
-                None
+            let stabilise = match raw.stabilise_strength.as_deref() {
+                None => None,
+                Some(name) => parse_stabilise_strength(name)?,
             };
 
             let options = Nl4dOptions {

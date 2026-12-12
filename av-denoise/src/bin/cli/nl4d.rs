@@ -8,6 +8,7 @@ use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 #[derive(Debug, Copy, Clone, PartialEq, Eq, clap::ValueEnum)]
 #[value(rename_all = "lowercase")]
 pub enum CliStabiliseStrength {
+    Off,
     VeryLow,
     Low,
     Medium,
@@ -15,14 +16,15 @@ pub enum CliStabiliseStrength {
     VeryHigh,
 }
 
-impl From<CliStabiliseStrength> for StabiliseStrength {
-    fn from(strength: CliStabiliseStrength) -> Self {
-        match strength {
-            CliStabiliseStrength::VeryLow => Self::VeryLow,
-            CliStabiliseStrength::Low => Self::Low,
-            CliStabiliseStrength::Medium => Self::Medium,
-            CliStabiliseStrength::High => Self::High,
-            CliStabiliseStrength::VeryHigh => Self::VeryHigh,
+impl CliStabiliseStrength {
+    fn into_strength(self) -> Option<StabiliseStrength> {
+        match self {
+            Self::Off => None,
+            Self::VeryLow => Some(StabiliseStrength::VeryLow),
+            Self::Low => Some(StabiliseStrength::Low),
+            Self::Medium => Some(StabiliseStrength::Medium),
+            Self::High => Some(StabiliseStrength::High),
+            Self::VeryHigh => Some(StabiliseStrength::VeryHigh),
         }
     }
 }
@@ -203,12 +205,8 @@ pub struct Nl4dArgs {
     #[arg(long, value_name = "PATH")]
     pub export_avds: Option<PathBuf>,
 
-    /// Enables post-denoising temporal stabilisation across neighbouring frames.
-    #[arg(long)]
-    pub stabilise: bool,
-
-    /// Strength preset for temporal stabilisation. Defaults to `medium`.
-    #[arg(long, value_enum, requires = "stabilise")]
+    /// Post-denoising temporal stabilisation strength across neighbouring frames. Defaults to `off`.
+    #[arg(long, value_enum)]
     pub stabilise_strength: Option<CliStabiliseStrength>,
 }
 
@@ -275,10 +273,9 @@ impl Nl4dArgs {
         let temporal_radius = self.temporal_radius(&defaults)?;
 
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
-        let strength = self
+        let stabilise = self
             .stabilise_strength
-            .map_or(StabiliseStrength::Medium, StabiliseStrength::from);
-        let stabilise = self.stabilise.then_some(strength);
+            .and_then(CliStabiliseStrength::into_strength);
 
         let nl4d_options = Nl4dOptions {
             temporal_radius,
@@ -856,18 +853,18 @@ mod tests {
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert!(!nl4d.stabilise);
         assert_eq!(nl4d.stabilise_strength, None);
         assert_eq!(nl4d_options.stabilise, None);
     }
 
     #[test]
-    fn stabilise_alone_uses_medium_strength() {
-        let (args, nl4d) = parse(&["--stabilise"]);
+    fn stabilise_strength_off_maps_to_none() {
+        let (args, nl4d) = parse(&["--stabilise-strength", "off"]);
         let opts = nl4d.build_options(&args).expect("build_options should succeed");
         let nl4d_options = expect_nl4d(&opts);
 
-        assert_eq!(nl4d_options.stabilise, Some(StabiliseStrength::Medium));
+        assert_eq!(nl4d.stabilise_strength, Some(CliStabiliseStrength::Off));
+        assert_eq!(nl4d_options.stabilise, None);
     }
 
     #[test]
@@ -881,7 +878,7 @@ mod tests {
         ];
 
         for (flag, expected) in cases {
-            let (args, nl4d) = parse(&["--stabilise", "--stabilise-strength", flag]);
+            let (args, nl4d) = parse(&["--stabilise-strength", flag]);
             let opts = nl4d.build_options(&args).expect("build_options should succeed");
             let nl4d_options = expect_nl4d(&opts);
 
@@ -890,9 +887,9 @@ mod tests {
     }
 
     #[test]
-    fn stabilise_strength_without_stabilise_is_rejected() {
-        let error = parse_err(&["--stabilise-strength", "high"]);
+    fn stabilise_flag_is_rejected() {
+        let error = parse_err(&["--stabilise"]);
 
-        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 }
