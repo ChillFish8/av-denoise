@@ -1,8 +1,8 @@
 use crate::bench_api::HostIo;
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::tests::models::{
     ModelFitter,

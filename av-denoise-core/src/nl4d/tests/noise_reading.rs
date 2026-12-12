@@ -1,8 +1,8 @@
 use super::helpers::make_client;
 use crate::bench_api::HostIo;
+use crate::front::lookahead_frames;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
 use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};

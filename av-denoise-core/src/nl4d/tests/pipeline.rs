@@ -25,9 +25,10 @@ use crate::collab::constants::{
 use crate::collab::fused::CollabFusedLaunch;
 use crate::collab::geometry::ref_count;
 use crate::collab::{CollabClientExt, MAX_TEMPORAL_RADIUS, grid_frames, nan_cell_map};
+use crate::engine::SampleFormat;
+use crate::front::{FrameFront, FrontParams, lookahead_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};
 use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::DerivedValues;
@@ -531,7 +532,7 @@ fn temporal_grouping_beats_centre_frame_grouping_on_a_static_clip() {
 /// Both arms group across the same radius-2 window with the same `lambda_ht` and kernel. The
 /// cross-frame arm is the denoiser itself, which keeps every member that matched into the judged
 /// frame from any pass. The centre-only arm runs the one pass centred on that frame through the
-/// same `NlmDenoiser` front end and reads back only the centre slot's region of the ring. Each
+/// same `FrameFront` front end and reads back only the centre slot's region of the ring. Each
 /// member scatters into the region of the frame it was matched in, so that region holds exactly
 /// the members whose own frame is the centre.
 #[test]
@@ -563,9 +564,8 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         .clone();
 
     let clip_params = static_clip_params(radius);
-    let mut nlm_params = clip_params.nlm;
-    nlm_params.temporal_radius = radius;
-    let mut front = NlmDenoiser::new(&client, nlm_params, width, height).expect("front");
+    let front_params = FrontParams::new(clip_params.nlm.channels, radius, clip_params.nlm.hq);
+    let mut front = FrameFront::new(&client, front_params, width, height).expect("front");
 
     let pixels = (width * height) as usize;
     let refs = ref_count(width, height);
@@ -574,7 +574,10 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
     let mut centre_only_out: Option<Vec<f32>> = None;
     let mut pass_index = 0u32;
     for frame in &frames {
-        front.push_frame(frame);
+        let plane = client.upload(frame).expect("upload frame");
+        front
+            .push_planes(&[plane], SampleFormat::F32)
+            .expect("push_planes failed");
 
         let Some(view) = front.submit_machinery(radius).expect("submit_machinery failed") else {
             continue;

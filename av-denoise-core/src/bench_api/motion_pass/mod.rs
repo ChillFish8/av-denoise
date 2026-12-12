@@ -12,6 +12,10 @@ pub use self::search::{LevelSearchData, LevelSearchRow};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::front::pass::PassCameras;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::front::{FrontParams, lookahead_depth_for, pass_window, ring_depth};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::GpuClient;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::global::producer::PairModelProducer;
@@ -27,10 +31,8 @@ use crate::motion::shared::ModelRing;
 pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{RingLayout, pass_reach, window_lags};
-use crate::nl4d::params::Nl4dParams;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::denoiser::pass::PassCameras;
-use crate::nlmeans::denoiser::{lookahead_depth_for, pass_window, ring_depth};
+use crate::nl4d::params::Nl4dParams;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::noise::state::resolve_cube_threads;
 
@@ -140,10 +142,10 @@ impl CutFlagsWords {
 /// The bytes of the motion pass ring a default nl4d front holds for `width` by `height` frames.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn pass_ring_bytes(client: &GpuClient, width: u32, height: u32) -> u64 {
-    let mut params = Nl4dParams::default();
+    let params = Nl4dParams::default();
     let radius = params.temporal_radius;
-    params.nlm.temporal_radius = radius;
-    let lookahead = lookahead_depth_for(&params.nlm) as u32;
+    let front_params = FrontParams::new(params.nlm.channels, radius, params.nlm.hq);
+    let lookahead = lookahead_depth_for(&front_params) as u32;
     let depth = ring_depth(radius, lookahead);
     let reach = pass_reach(radius);
     let grid = PassGrid::for_level(width, height, &FINE);

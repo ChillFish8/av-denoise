@@ -1,11 +1,11 @@
 use crate::engine::SampleFormat;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::neighbour_idx_for_k;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::Nl4dParams;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 use crate::testing::test_gpu_client;

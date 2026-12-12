@@ -1,7 +1,7 @@
 use anyhow::Context;
 
 use super::noise::measures_noise;
-use super::ring::RingHooks;
+use super::ring::{NoopRingHooks, RingHooks};
 use super::{FrameFront, FrontParams};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
@@ -220,6 +220,13 @@ impl FrameFront {
         self.lookahead_mut().read += 1;
 
         Ok(())
+    }
+
+    /// Records the readings of every frame the look-ahead still holds unread, then releases its
+    /// oldest frame into the next frame-ring slot.
+    pub(crate) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
+        let mut hooks = NoopRingHooks;
+        self.release_held_frame_with(&mut hooks)
     }
 
     /// Records the readings of every frame the look-ahead still holds unread, then releases its

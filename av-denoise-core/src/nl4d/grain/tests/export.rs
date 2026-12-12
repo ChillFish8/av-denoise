@@ -13,6 +13,7 @@ use super::synthetic::{
 use crate::bench_api::HostIo;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
 use crate::motion::global::producer::PairModelProducer;
@@ -39,7 +40,6 @@ use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
 use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 use crate::testing::test_gpu_client;

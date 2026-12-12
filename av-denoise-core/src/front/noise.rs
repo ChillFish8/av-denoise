@@ -109,17 +109,6 @@ impl FrameFront {
         self.change_noise_settings(|settings| settings.fold.consumer = consumer)
     }
 
-    /// Sets whether the noise state keeps the NLM offset tables of the search window, before the
-    /// first push.
-    pub(crate) fn set_offset_tables(&mut self, on: bool) -> Result<(), GpuError> {
-        let radius = if on {
-            self.params.offset_tables_radius
-        } else {
-            None
-        };
-        self.change_noise_settings(|settings| settings.fold.offset_tables = radius)
-    }
-
     /// Sets whether a luma noise state reads each frame's band rms and folds it into band factors,
     /// before the first push.
     pub(crate) fn set_frame_spectrum(&mut self, on: bool) -> Result<(), GpuError> {

@@ -6,41 +6,33 @@ pub(in crate::nlmeans) use self::dispatch::pilot_h2_inv_norm;
 use self::stages::NlmRingHooks;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::engine::{EngineTiming, SampleFormat};
-pub(crate) use crate::front::{
-    BufferSize,
-    FrameFront,
-    FrontParams,
-    FrontSizes,
-    RingView,
-    check_u32_indexable,
-    lookahead_frames,
-};
-#[cfg(any(test, feature = "bench-api"))]
-pub(crate) use crate::front::{pass, pass_window, ring_depth};
+#[cfg(test)]
+use crate::front::RingView;
+use crate::front::{FrameFront, FrontParams};
 #[cfg(test)]
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+#[cfg(test)]
 use crate::motion::MotionCtx;
 use crate::motion::shared::SharedMotion;
 #[cfg(any(test, feature = "bench-api"))]
 use crate::nlmeans::params::ChannelMode;
 use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
 use crate::nlmeans::prefilter::PrefilterMode;
+use crate::noise::DerivedCoefficients;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
-use crate::noise::colour_fit::ColourFit;
-use crate::noise::history::ReadingHistory;
+use crate::noise::colour_blocks::ColourSource;
+#[cfg(test)]
 use crate::noise::scene::state::SceneReading;
 #[cfg(test)]
 use crate::noise::state::NoiseState;
-use crate::noise::{DerivedCoefficients, NoiseConsumer};
 #[cfg(test)]
 use crate::noise::{NOISE_CHANNELS, NoiseSettings};
 use crate::tune::KernelSelector;
 
 /// Builds [FrontParams] from NLM parameters.
-pub(crate) fn front_params_from_nlm(params: &NlmParams) -> FrontParams {
+pub(in crate::nlmeans) fn front_params_from_nlm(params: &NlmParams) -> FrontParams {
     let auto_strength = params.hq.is_some_and(|hq| hq.auto_strength);
     let h2_per_inverse_variance = auto_strength.then(|| params.h2_inv_norm_with(Some(1.0)));
     let h2_fixed = params.h2_inv_norm_with(None);
@@ -85,30 +77,6 @@ pub(crate) fn front_params_from_nlm(params: &NlmParams) -> FrontParams {
         fixed_noise_offset,
         fixed_input_noise_offset,
     }
-}
-
-/// The element count of every front-end buffer sized from the frame, other than the frame rings.
-pub(crate) fn front_buffer_sizes(
-    client: &GpuClient,
-    params: &NlmParams,
-    width: u32,
-    height: u32,
-    reads_luma_motion: bool,
-) -> FrontSizes {
-    let front_params = front_params_from_nlm(params);
-    crate::front::front_buffer_sizes(client, &front_params, width, height, reads_luma_motion)
-}
-
-/// The frames a push waits in the look-ahead of a front built from `params`.
-pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
-    let front_params = front_params_from_nlm(params);
-    crate::front::lookahead_depth_for(&front_params)
-}
-
-/// Whether a front built from `params` reads its luma sigma from a scene reading.
-pub(crate) fn reads_scene(params: &NlmParams) -> bool {
-    let front_params = front_params_from_nlm(params);
-    crate::front::reads_scene(&front_params)
 }
 
 /// A denoised frame still resident on the GPU.
@@ -254,11 +222,6 @@ impl NlmDenoiser {
         self.front.placeholder()
     }
 
-    #[cfg(test)]
-    pub(crate) fn runs_own_pass_for_test(&self) -> bool {
-        self.front.runs_own_pass_for_test()
-    }
-
     /// Replaces the kernel selector used for tunable dispatches.
     #[cfg(test)]
     pub(crate) fn set_selector(&mut self, selector: KernelSelector) {
@@ -339,7 +302,8 @@ impl NlmDenoiser {
         self.front.flush_target()
     }
 
-    pub(crate) fn real_pushes(&self) -> usize {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn real_pushes(&self) -> usize {
         self.front.real_pushes()
     }
 
@@ -365,7 +329,8 @@ impl NlmDenoiser {
     }
 
     /// Whether every ring slot holds a frame, so a pass can run at any centre.
-    pub(crate) fn window_ready(&self) -> bool {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn window_ready(&self) -> bool {
         self.front.window_ready()
     }
 
@@ -375,13 +340,9 @@ impl NlmDenoiser {
     }
 
     /// The physical slot holding logical ring position `logical`, where 0 is the oldest frame.
-    pub(crate) fn ring_slot(&self, logical: u32) -> u32 {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn ring_slot(&self, logical: u32) -> u32 {
         self.front.ring_slot(logical)
-    }
-
-    /// The stream frame ring slot `slot` holds, where a duplicate holds the frame it copies.
-    pub(crate) fn slot_frame(&self, slot: u32) -> u32 {
-        self.front.slot_frame(slot)
     }
 
     /// The stream frame at the window centre.
@@ -395,12 +356,14 @@ impl NlmDenoiser {
     }
 
     /// Turns the shifted-edge stream layout on or off.
-    pub(crate) fn set_shifted_edges(&mut self, on: bool) {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn set_shifted_edges(&mut self, on: bool) {
         self.front.set_shifted_edges(on);
     }
 
     /// Copies the last pushed frame forward until every ring slot holds a frame.
-    pub(crate) fn fill_ring_with_last_frame(&mut self) -> Result<(), anyhow::Error> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn fill_ring_with_last_frame(&mut self) -> Result<(), anyhow::Error> {
         let mut hooks = NlmRingHooks {
             params: &self.params,
             reference_buf: self.reference_buf.as_ref(),
@@ -415,7 +378,8 @@ impl NlmDenoiser {
 
     /// Records the readings of every frame the look-ahead still holds unread, then releases its
     /// oldest frame into the next frame-ring slot.
-    pub(crate) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
         let mut hooks = NlmRingHooks {
             params: &self.params,
             reference_buf: self.reference_buf.as_ref(),
@@ -428,19 +392,20 @@ impl NlmDenoiser {
         self.front.release_held_frame_with(&mut hooks)
     }
 
-    pub(crate) fn held_frames(&self) -> usize {
-        self.front.held_frames()
-    }
-
     pub(crate) fn lookahead_depth(&self) -> usize {
         self.front.lookahead_depth()
     }
 
-    pub(crate) fn enable_search_ring(&mut self) -> Result<(), GpuError> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn enable_search_ring(&mut self) -> Result<(), GpuError> {
         self.front.enable_search_ring()
     }
 
-    pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn submit_machinery(
+        &mut self,
+        center_t: u32,
+    ) -> Result<Option<RingView>, anyhow::Error> {
         self.front
             .submit_machinery_with(center_t, self.pyramid_reference.as_ref())
     }
@@ -449,12 +414,13 @@ impl NlmDenoiser {
         self.front.client()
     }
 
-    pub(crate) fn input_ring(&self) -> &GpuBuffer {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn input_ring(&self) -> &GpuBuffer {
         self.front.input_ring()
     }
 
     #[cfg(test)]
-    pub(crate) fn search_ring(&self) -> Option<&GpuBuffer> {
+    pub(in crate::nlmeans) fn search_ring(&self) -> Option<&GpuBuffer> {
         self.front.search_ring()
     }
 
@@ -464,7 +430,7 @@ impl NlmDenoiser {
     }
 
     #[cfg(test)]
-    pub(crate) fn neighbour_slots_for_test(&self) -> Option<&MirroredBuffer> {
+    pub(in crate::nlmeans) fn neighbour_slots_for_test(&self) -> Option<&MirroredBuffer> {
         self.front.neighbour_slots_for_test()
     }
 
@@ -476,38 +442,19 @@ impl NlmDenoiser {
         self.front.sample_device_time(every);
     }
 
-    pub(crate) fn set_noise_consumer(&mut self, consumer: NoiseConsumer) -> Result<(), GpuError> {
-        self.front.set_noise_consumer(consumer)
-    }
-
-    pub(crate) fn set_offset_tables(&mut self, on: bool) -> Result<(), GpuError> {
-        self.front.set_offset_tables(on)
-    }
-
-    pub(crate) fn set_frame_spectrum(&mut self, on: bool) -> Result<(), GpuError> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn set_frame_spectrum(&mut self, on: bool) -> Result<(), GpuError> {
         self.front.set_frame_spectrum(on)
     }
 
     #[cfg(test)]
-    pub(crate) fn noise_settings_for_test(&self) -> NoiseSettings {
+    pub(in crate::nlmeans) fn noise_settings_for_test(&self) -> NoiseSettings {
         self.front.noise_settings_for_test()
     }
 
     #[cfg(test)]
     pub(crate) fn measured_noise(&self) -> Option<&NoiseState> {
         self.front.measured_noise()
-    }
-
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
-        self.front.measure_colour(source)
-    }
-
-    pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
-        self.front.colour_gain_inputs(frame)
-    }
-
-    pub(crate) fn set_scene_map(&mut self) {
-        self.front.set_scene_map();
     }
 
     pub(crate) fn read_scene_colour(&mut self, source: ColourSource) {
@@ -518,54 +465,33 @@ impl NlmDenoiser {
         self.front.set_full_range(full_range);
     }
 
-    pub(crate) fn scene(&self) -> Option<&SceneReading> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn scene(&self) -> Option<&SceneReading> {
         self.front.scene()
     }
 
-    #[cfg(any(test, feature = "bench-api"))]
-    pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
-        self.front.scene_mut()
-    }
-
-    pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
-        self.front.reading_history()
-    }
-
-    pub(crate) fn colour_fit(&self) -> Option<&ColourFit> {
-        self.front.colour_fit()
-    }
-
     #[cfg(test)]
-    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::colour::ColourCells> {
-        self.front.colour_cells()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_gains(&self) -> Option<&GpuBuffer> {
-        self.front.colour_gains()
-    }
-
-    pub(crate) fn derived_buffer(&self) -> GpuBuffer {
+    pub(in crate::nlmeans) fn derived_buffer(&self) -> GpuBuffer {
         self.front.derived_buffer()
     }
 
     #[cfg(test)]
-    pub(crate) fn noise_snapshot(&self) -> Option<NoiseSnapshot> {
+    pub(in crate::nlmeans) fn noise_snapshot(&self) -> Option<NoiseSnapshot> {
         self.front.noise_snapshot()
     }
 
     #[cfg(test)]
-    pub(crate) fn current_sigmas(&self) -> [f32; NOISE_CHANNELS as usize] {
+    pub(in crate::nlmeans) fn current_sigmas(&self) -> [f32; NOISE_CHANNELS as usize] {
         self.front.current_sigmas()
     }
 
     #[cfg(test)]
-    pub(crate) fn current_sigmas_low_unboosted(&self) -> [f32; NOISE_CHANNELS as usize] {
+    pub(in crate::nlmeans) fn current_sigmas_low_unboosted(&self) -> [f32; NOISE_CHANNELS as usize] {
         self.front.current_sigmas_low_unboosted()
     }
 
     #[cfg(test)]
-    pub(crate) fn current_sigmas_temporal_only(&self) -> [f32; NOISE_CHANNELS as usize] {
+    pub(in crate::nlmeans) fn current_sigmas_temporal_only(&self) -> [f32; NOISE_CHANNELS as usize] {
         self.front.current_sigmas_temporal_only()
     }
 
@@ -579,11 +505,13 @@ impl NlmDenoiser {
         Ok(())
     }
 
-    pub(crate) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
         self.front.set_subpixel_fields(enabled)
     }
 
-    pub(crate) fn grouping_ctx(&self) -> &MotionCtx {
+    #[cfg(test)]
+    pub(in crate::nlmeans) fn grouping_ctx(&self) -> &MotionCtx {
         self.front.grouping_ctx()
     }
 }

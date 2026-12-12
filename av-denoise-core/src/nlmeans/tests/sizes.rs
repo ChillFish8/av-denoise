@@ -1,12 +1,13 @@
 use super::helpers::make_client;
 use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
+use crate::front::{BufferSize, front_buffer_sizes, lookahead_frames};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
 use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes, lookahead_frames};
+use crate::nlmeans::denoiser::front_params_from_nlm;
 use crate::nlmeans::*;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
@@ -49,7 +50,8 @@ fn assert_sizes_match_allocations(params: NlmParams) {
 
 fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<SharedMotion>) {
     let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-    let sizes = front_buffer_sizes(client, &params, WIDTH, HEIGHT, reads_luma_motion);
+    let front_params = front_params_from_nlm(&params);
+    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion);
     let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
         denoiser.set_shared_motion(motion).expect("set shared motion");

@@ -5,11 +5,11 @@ use crate::bench_api::HostIo;
 use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::{EdgePadding, PassGeometry, SampleFormat};
 use crate::error::Error;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nl4d::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, StabiliseStrength, resolve_params};
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{centre, uncentre};
 use crate::tune::EngineKernels;
 

@@ -23,12 +23,12 @@ use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
+use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::denoiser::{BufferSize, NlmDenoiser, RingView, front_buffer_sizes};
+use crate::nlmeans::ChannelMode;
 use crate::nlmeans::zero::zero_words;
-use crate::nlmeans::{ChannelMode, PrefilterMode};
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
@@ -82,7 +82,7 @@ struct StabilisedTail {
 /// Groups similar 8x8 patches across a motion-compensated window and denoises each group jointly
 /// on [GpuClient].
 pub struct Nl4dDenoiser {
-    pub(super) front: NlmDenoiser,
+    pub(super) front: FrameFront,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) channels: ChannelMode,
@@ -153,10 +153,9 @@ pub(crate) fn buffer_sizes(
     height: u32,
     reads_luma_motion: bool,
 ) -> Vec<BufferSize> {
-    let mut nlm_params = params.nlm.clone();
-    nlm_params.temporal_radius = params.temporal_radius;
-
-    let front = front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
+    let channels = params.nlm.channels;
+    let front_params = FrontParams::new(channels, params.temporal_radius, params.nlm.hq);
+    let front = front_buffer_sizes(client, &front_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
     if params.stabilise.is_some() {
@@ -168,13 +167,8 @@ pub(crate) fn buffer_sizes(
             buffers.push(("gathered subpixel motion field", subpixel));
         }
 
-        let stabiliser_buffers = stabilise_buffer_sizes(
-            width,
-            height,
-            nlm_params.channels.count(),
-            params.temporal_radius,
-            &grid,
-        );
+        let stabiliser_buffers =
+            stabilise_buffer_sizes(width, height, channels.count(), params.temporal_radius, &grid);
         buffers.extend(stabiliser_buffers);
     }
 
@@ -187,7 +181,7 @@ pub(crate) fn buffer_sizes(
         buffers.push(("grain saved vectors", saved_mv));
     }
 
-    if let Some(planes) = grain_planes(params, nlm_params.channels) {
+    if let Some(planes) = grain_planes(params, channels) {
         let (history, partials) = planes.buffer_lens(width, height);
         buffers.push(("grain persistence history", Some(history)));
         buffers.push(("grain persistence partials", Some(partials)));
@@ -260,23 +254,20 @@ impl Nl4dDenoiser {
             .validate()
             .map_err(|error| Error::InvalidOptions(error.to_string()))?;
 
-        let nlm_params = params.nlm.clone();
+        let channels = params.nlm.channels;
+        let front_params = FrontParams::new(channels, params.temporal_radius, params.nlm.hq);
         let front_kernels = kernels.clone();
-        let mut front = NlmDenoiser::with_kernels(client, nlm_params, width, height, front_kernels)?;
+        let mut front = FrameFront::with_kernels(client, front_params, width, height, front_kernels)?;
         if guides_only {
             front.set_guides_only();
         }
 
-        let channels = params.nlm.channels;
         let luma_filter = channels != ChannelMode::Chroma && !guides_only;
         let apply_spectrum = params.frame_spectrum && luma_filter;
         front.set_frame_spectrum(apply_spectrum)?;
         let colour_gains = channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
-
-        let pilot_prefilter = matches!(params.nlm.prefilter, PrefilterMode::NlmSpatial { .. });
-        front.set_offset_tables(pilot_prefilter)?;
 
         let profile_allows_f16 = kernels.profile() != PipelineProfile::F32Search;
         let legality = *kernels.legality();
@@ -1086,7 +1077,7 @@ impl Nl4dDenoiser {
     }
 
     #[cfg(test)]
-    pub(crate) fn front_for_test(&self) -> &NlmDenoiser {
+    pub(crate) fn front_for_test(&self) -> &FrameFront {
         &self.front
     }
 

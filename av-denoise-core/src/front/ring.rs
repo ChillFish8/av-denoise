@@ -20,6 +20,36 @@ pub(crate) trait RingHooks {
     fn refresh_duplicated_slot(&mut self, front: &FrameFront, slot: usize) -> Result<(), anyhow::Error>;
 }
 
+/// No-op hooks for front-ends that maintain no extra per-frame rings beyond [FrameFront].
+pub(super) struct NoopRingHooks;
+
+impl RingHooks for NoopRingHooks {
+    fn before_slot_stage(&mut self, _front: &mut FrameFront) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+
+    fn run_slot_stage(&mut self, _front: &FrameFront, _slot: usize) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+
+    fn after_input_pyramid(&mut self, _front: &FrameFront, _slot: usize) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+
+    fn copy_duplicated_slot(
+        &mut self,
+        _front: &FrameFront,
+        _last_slot: usize,
+        _next_slot: usize,
+    ) -> Result<(), GpuError> {
+        Ok(())
+    }
+
+    fn refresh_duplicated_slot(&mut self, _front: &FrameFront, _slot: usize) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+}
+
 impl FrameFront {
     pub(super) fn advance_ring(&mut self) {
         let total_frames = self.params.total_frames() as usize;

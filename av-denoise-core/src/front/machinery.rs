@@ -31,6 +31,11 @@ pub(crate) struct RingView {
 }
 
 impl FrameFront {
+    /// Runs the per-submit noise and motion estimates without an extra reference refine pyramid.
+    pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
+        self.submit_machinery_with(center_t, None)
+    }
+
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
     pub(crate) fn submit_machinery_with(
         &mut self,

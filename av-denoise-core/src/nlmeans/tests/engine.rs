@@ -10,8 +10,8 @@ use super::helpers::{
 use crate::bench_api::HostIo;
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::error::Error;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::{
     ChannelMode,
     DenoisingMode,

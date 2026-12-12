@@ -237,23 +237,20 @@ fn the_separable_offset_reads_the_spatial_table_entry() {
 }
 
 #[test]
-fn an_nl4d_pilot_strength_follows_the_gpu_state() {
+fn a_pilot_strength_follows_the_gpu_state() {
     let scene = Scene {
         flipped: false,
         seed: 13,
     };
     let frames = grain_frames(1, 6, scene);
-    let defaults = nl4d_params(ChannelMode::Luma);
     let strength_scale = DEFAULT_PILOT_STRENGTH_SCALE;
-    let nlm = NlmParams {
+    let params = NlmParams {
         prefilter: PrefilterMode::NlmSpatial { strength_scale },
-        ..defaults.nlm
+        ..hq_params(ChannelMode::Luma, 2)
     };
-    let params = Nl4dParams { nlm, ..defaults };
     let gpu_client = crate::testing::test_gpu_client();
-    let mut denoiser = Nl4dDenoiser::new(&gpu_client, params, WIDTH, HEIGHT).expect("the denoiser builds");
-    let initial_front = denoiser.front_for_test();
-    let initial_buf = initial_front.derived_buffer();
+    let mut denoiser = NlmDenoiser::new(&gpu_client, params, WIDTH, HEIGHT).expect("the denoiser builds");
+    let initial_buf = denoiser.derived_buffer();
     let initial_words: Vec<f32> = gpu_client.read(&initial_buf).expect("read derived");
     let initial = DerivedValues::from_words(&initial_words);
 
@@ -265,8 +262,7 @@ fn an_nl4d_pilot_strength_follows_the_gpu_state() {
     // The flush runs the passes the noise look-ahead holds back, and leaves their folds in place.
     denoiser.flush(|_| {}).expect("the flush runs");
 
-    let folded_front = denoiser.front_for_test();
-    let folded_buf = folded_front.derived_buffer();
+    let folded_buf = denoiser.derived_buffer();
     let folded_words: Vec<f32> = gpu_client.read(&folded_buf).expect("read derived");
     let folded = DerivedValues::from_words(&folded_words);
     let expected = pilot_h2_inv_norm(folded.h2_inv_norm, strength_scale);
@@ -436,18 +432,14 @@ fn a_pinned_front_binds_the_host_formula_values() {
     let nl4d_words: Vec<f32> = gpu_client.read(&nl4d_buf).expect("read derived");
     let bound = DerivedValues::from_words(&nl4d_words);
     let consumer = nl4d_front.noise_settings_for_test().fold.consumer;
-    let params = &nl4d_front.params;
-    let count = params.channels.count() as usize;
     let sigmas = [PINNED_SIGMA; NOISE_CHANNELS as usize];
-    let h2_inv_norm = params.h2_inv_norm_with(Some(PINNED_SIGMA));
-    let input_noise_offset = params.noise_offset_with(Some(&sigmas[..count]));
     let expected = DerivedValues {
         sigma: sigmas,
         weight_scale: weight_scale_with_g_max(PINNED_SIGMA, consumer.weight_g_max),
-        h2_inv_norm,
-        pilot_h2_inv_norm: h2_inv_norm,
-        noise_offset: input_noise_offset,
-        input_noise_offset,
+        h2_inv_norm: 0.0,
+        pilot_h2_inv_norm: 0.0,
+        noise_offset: 0.0,
+        input_noise_offset: 0.0,
         rho: 0.0,
         sigma_scale: 1.0,
         ..DerivedValues::default()

@@ -1,8 +1,8 @@
 use super::helpers::{GpuModelFitter, make_client};
 use crate::bench_api::HostIo;
+use crate::front::lookahead_frames;
 use crate::nl4d::denoiser::CompletedRegion;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::models::{
     NeighbourFit,
     PanFrame,

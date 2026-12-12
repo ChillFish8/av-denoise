@@ -2,12 +2,12 @@ use super::helpers::make_client;
 use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_clip, stays_inside};
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, Subsampling};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::tune::tests::fixtures::noisy_field_over;
 

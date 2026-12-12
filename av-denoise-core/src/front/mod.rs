@@ -15,8 +15,9 @@ use self::pass::FramePass;
 #[cfg(any(test, feature = "bench-api"))]
 pub(crate) use self::pass::{pass_window, ring_depth};
 pub(crate) use self::pass_gather::PassFields;
+use self::ring::NoopRingHooks;
 pub(crate) use self::ring::RingHooks;
-pub(crate) use self::sizes::{BufferSize, FrontSizes, check_u32_indexable, front_buffer_sizes};
+pub(crate) use self::sizes::{BufferSize, check_u32_indexable, front_buffer_sizes};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
@@ -48,6 +49,21 @@ pub(crate) struct FrontParams {
 }
 
 impl FrontParams {
+    /// Builds front-end parameters for a denoiser without NLM weighting or offset tables.
+    pub(crate) fn new(channels: ChannelMode, temporal_radius: u32, hq: Option<HqParams>) -> Self {
+        Self {
+            channels,
+            temporal_radius,
+            hq,
+            offset_tables_radius: None,
+            derived_coefficients: DerivedCoefficients::default(),
+            fixed_h2_inv_norm: 0.0,
+            fixed_pilot_h2_inv_norm: 0.0,
+            fixed_noise_offset: 0.0,
+            fixed_input_noise_offset: 0.0,
+        }
+    }
+
     /// Total frames held in the temporal ring window.
     pub(crate) fn total_frames(&self) -> u32 {
         2 * self.temporal_radius + 1
@@ -120,6 +136,18 @@ pub(crate) struct FrameFront {
 }
 
 impl FrameFront {
+    /// Builds a new shared front-end using baseline kernels.
+    #[cfg(test)]
+    pub(crate) fn new(
+        client: &GpuClient,
+        params: FrontParams,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, GpuError> {
+        let kernels = KernelSelector::baseline(client);
+        Self::with_kernels(client, params, width, height, kernels)
+    }
+
     /// Builds a new shared front-end with `kernels` for tunable launches.
     pub(crate) fn with_kernels(
         client: &GpuClient,
@@ -259,6 +287,16 @@ impl FrameFront {
         self.guides_only
     }
 
+    /// Takes in one pushed frame with no extra per-slot hooks.
+    pub(crate) fn push_planes(
+        &mut self,
+        planes: &[GpuBuffer],
+        format: SampleFormat,
+    ) -> Result<(), anyhow::Error> {
+        let mut hooks = NoopRingHooks;
+        self.push_planes_with(planes, format, &mut hooks)
+    }
+
     /// Takes in one pushed frame with per-slot `hooks`.
     pub(crate) fn push_planes_with(
         &mut self,
@@ -384,6 +422,12 @@ impl FrameFront {
     /// Turns the shifted-edge stream layout on or off.
     pub(crate) fn set_shifted_edges(&mut self, on: bool) {
         self.shifted_edges = on;
+    }
+
+    /// Copies the last pushed frame forward until every ring slot holds a frame.
+    pub(crate) fn fill_ring_with_last_frame(&mut self) -> Result<(), anyhow::Error> {
+        let mut hooks = NoopRingHooks;
+        self.fill_ring_with_last_frame_with(&mut hooks)
     }
 
     /// Copies the last pushed frame forward until every ring slot holds a frame.
