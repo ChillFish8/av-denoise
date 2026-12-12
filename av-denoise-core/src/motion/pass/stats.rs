@@ -1,5 +1,5 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::constants::SEARCH_UNITS;
+use super::constants::{POOLED_WORDS, SEARCH_UNITS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::grid::PassGrid;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -42,19 +42,19 @@ pub(crate) const AREA_LEVEL: LevelSpec = LevelSpec {
 
 /// The binding slots of `pass_quick_search`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const SEARCH_SLOTS: u32 = 4;
+const SEARCH_SLOTS: u32 = 5;
 
 /// The binding slots of the `pass_residual_stats` entries.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const RESIDUAL_SLOTS: u32 = 7;
+const RESIDUAL_SLOTS: u32 = 8;
 
 /// The binding slots of the `pass_stats_scope` entries.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const SCOPE_SLOTS: u32 = 2;
+const SCOPE_SLOTS: u32 = 3;
 
 /// The binding slots of the `pass_stats_finish` entries.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-const FINISH_SLOTS: u32 = 5;
+const FINISH_SLOTS: u32 = 6;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const fn runs_level(entry: &KernelEntry, level: &LevelSpec) -> bool {
@@ -64,7 +64,7 @@ const fn runs_level(entry: &KernelEntry, level: &LevelSpec) -> bool {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
     PASS_QUICK_SEARCH.binds_densely(SEARCH_SLOTS),
-    "pass_quick_search binds its four slots"
+    "pass_quick_search binds its five slots"
 );
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
@@ -99,12 +99,12 @@ const _: () = assert!(
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
     PASS_RESIDUAL_STATS_AREA.binding_slots() == RESIDUAL_SLOTS,
-    "the residual entries bind their seven slots"
+    "the residual entries bind their eight slots"
 );
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const _: () = assert!(
     PASS_RESIDUAL_STATS_LEVEL3.binding_slots() == RESIDUAL_SLOTS,
-    "the residual entries bind their seven slots"
+    "the residual entries bind their eight slots"
 );
 
 /// The scope and finish entries sized for one workgroup.
@@ -144,15 +144,15 @@ const _: () = {
         let variant = &STATS_VARIANTS[index];
         assert!(
             variant.scope.binding_slots() == SCOPE_SLOTS,
-            "every scope entry binds its two slots"
+            "every scope entry binds its three slots"
         );
         assert!(
             variant.quick_finish.binding_slots() == FINISH_SLOTS,
-            "every quick finish entry binds its five slots"
+            "every quick finish entry binds its six slots"
         );
         assert!(
             variant.level3_finish.binding_slots() == FINISH_SLOTS,
-            "every level-3 finish entry binds its five slots"
+            "every level-3 finish entry binds its six slots"
         );
         index += 1;
     }
@@ -193,6 +193,8 @@ pub(crate) struct StatsScratch {
     pub rhos: GpuBuffer,
     /// Each block's energy, or a value past the inside limit when its footprint leaves the frame.
     pub gates: GpuBuffer,
+    /// A static zeroed pooled buffer so unconditional launches share the same bindings.
+    pub never_pooled: GpuBuffer,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -213,6 +215,7 @@ impl StatsScratch {
         let residual_blocks = area_grid.blocks().max(level3_grid.blocks());
         let quick_bytes = quick_grid.blocks() * WORD_BYTES;
         let residual_bytes = residual_blocks * WORD_BYTES;
+        let never_pooled_words = [0.0_f32; POOLED_WORDS as usize];
 
         Ok(Self {
             width,
@@ -222,6 +225,7 @@ impl StatsScratch {
             energies: client.alloc(residual_bytes)?,
             rhos: client.alloc(residual_bytes)?,
             gates: client.alloc(residual_bytes)?,
+            never_pooled: client.upload_read_only(&never_pooled_words)?,
         })
     }
 
@@ -292,11 +296,24 @@ pub(crate) fn run_quick_noise(
     scratch: &StatsScratch,
     out_stats: BufferRange<'_>,
 ) -> Result<(), GpuError> {
+    run_quick_noise_if_unpooled(client, inputs, scratch, &scratch.never_pooled, out_stats)
+}
+
+/// Queues the pair's `quick_v` and `quick_area` into `out_stats`, skipping on the GPU when
+/// `pooled` marks the window as pooled.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn run_quick_noise_if_unpooled(
+    client: &GpuClient,
+    inputs: &QuickInputs,
+    scratch: &StatsScratch,
+    pooled: &GpuBuffer,
+    out_stats: BufferRange<'_>,
+) -> Result<(), GpuError> {
     let width = inputs.width;
     let height = inputs.height;
     scratch.check(&PASS_QUICK_SEARCH, width, height)?;
 
-    queue_quick_search(client, inputs, scratch)?;
+    queue_quick_search(client, inputs, scratch, pooled)?;
 
     let residuals = ResidualLaunch {
         centre: inputs.centre,
@@ -308,12 +325,12 @@ pub(crate) fn run_quick_noise(
         width,
         height,
     };
-    residuals.queue(client, scratch)?;
+    residuals.queue(client, scratch, pooled)?;
 
     let finish = StatsFinish::quick(width, height, inputs.quantile);
-    queue_scope(client, scratch, &finish)?;
+    queue_scope(client, scratch, &finish, pooled)?;
 
-    queue_finish(client, scratch, &finish, out_stats)
+    queue_finish(client, scratch, &finish, pooled, out_stats)
 }
 
 /// Queues the pair's level-3 `v` and `area` into `out_stats`, from the level-3 field.
@@ -343,12 +360,12 @@ pub(crate) fn run_level3_stats(
         width,
         height,
     };
-    residuals.queue(client, scratch)?;
+    residuals.queue(client, scratch, &scratch.never_pooled)?;
 
     let finish = StatsFinish::level3(width, height);
-    queue_scope(client, scratch, &finish)?;
+    queue_scope(client, scratch, &finish, &scratch.never_pooled)?;
 
-    queue_finish(client, scratch, &finish, out_stats)
+    queue_finish(client, scratch, &finish, &scratch.never_pooled, out_stats)
 }
 
 /// Queues each quick block's grain variance into the scratch's `block_values`.
@@ -357,6 +374,7 @@ pub(crate) fn queue_quick_search(
     client: &GpuClient,
     inputs: &QuickInputs,
     scratch: &StatsScratch,
+    pooled: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let width = inputs.width;
     let height = inputs.height;
@@ -364,6 +382,7 @@ pub(crate) fn queue_quick_search(
     let guide_bytes = u64::from(width * height) * WORD_BYTES;
     let camera_bytes = u64::from((inputs.camera_index + 1) * AFFINE_WORDS) * WORD_BYTES;
     let values_bytes = grid.blocks() * WORD_BYTES;
+    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
 
     let push = [width, height, inputs.camera_index];
     let bindings = [
@@ -371,6 +390,7 @@ pub(crate) fn queue_quick_search(
         inputs.neighbour.range(0, guide_bytes),
         inputs.camera.range(0, camera_bytes),
         scratch.block_values.range(0, values_bytes),
+        pooled.range(0, pooled_bytes),
     ];
     let launch = Launch {
         kernel: &PASS_QUICK_SEARCH,
@@ -428,13 +448,19 @@ impl ResidualLaunch<'_> {
     /// Queues each block's residual energy, autocorrelation and gate into the scratch.
     ///
     /// Camera vectors run the area grid and field vectors the level-3 grid.
-    pub(crate) fn queue(&self, client: &GpuClient, scratch: &StatsScratch) -> Result<(), GpuError> {
+    pub(crate) fn queue(
+        &self,
+        client: &GpuClient,
+        scratch: &StatsScratch,
+        pooled: &GpuBuffer,
+    ) -> Result<(), GpuError> {
         let width = self.width;
         let height = self.height;
         let level = self.source.level();
         let grid = PassGrid::for_level(width, height, level);
         let guide_bytes = u64::from(width * height) * WORD_BYTES;
         let block_bytes = grid.blocks() * WORD_BYTES;
+        let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
 
         let mut camera = client.dummy_buffer().whole();
         let mut vectors = client.dummy_buffer().whole();
@@ -469,6 +495,7 @@ impl ResidualLaunch<'_> {
             scratch.energies.range(0, block_bytes),
             scratch.rhos.range(0, block_bytes),
             scratch.gates.range(0, block_bytes),
+            pooled.range(0, pooled_bytes),
         ];
         let launch = Launch {
             kernel,
@@ -529,14 +556,17 @@ pub(crate) fn queue_scope(
     client: &GpuClient,
     scratch: &StatsScratch,
     finish: &StatsFinish,
+    pooled: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let count = finish.residuals;
     let block_bytes = u64::from(count) * WORD_BYTES;
+    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
 
     let push = [count];
     let bindings = [
         scratch.energies.range(0, block_bytes),
         scratch.gates.range(0, block_bytes),
+        pooled.range(0, pooled_bytes),
     ];
     let launch = Launch {
         kernel: scratch.variant.scope,
@@ -555,6 +585,7 @@ pub(crate) fn queue_finish(
     client: &GpuClient,
     scratch: &StatsScratch,
     finish: &StatsFinish,
+    pooled: &GpuBuffer,
     out_stats: BufferRange<'_>,
 ) -> Result<(), GpuError> {
     let kernel = if finish.quick {
@@ -575,6 +606,7 @@ pub(crate) fn queue_finish(
 
     let values_bytes = u64::from(finish.values) * WORD_BYTES;
     let block_bytes = u64::from(finish.residuals) * WORD_BYTES;
+    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
     let values = if finish.quick {
         scratch.block_values.range(0, values_bytes)
     } else {
@@ -588,6 +620,7 @@ pub(crate) fn queue_finish(
         scratch.rhos.range(0, block_bytes),
         scratch.gates.range(0, block_bytes),
         out_stats,
+        pooled.range(0, pooled_bytes),
     ];
     let launch = Launch {
         kernel,

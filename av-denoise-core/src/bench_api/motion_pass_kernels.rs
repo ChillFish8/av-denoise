@@ -348,25 +348,30 @@ impl BenchStats {
         let level3_finish = StatsFinish::level3(self.width, self.height);
         let stats = self.stats.whole();
 
+        let never_pooled = &self.scratch.never_pooled;
         match stage {
-            StatsStage::QuickSearch => queue_quick_search(client, &quick, &self.scratch),
+            StatsStage::QuickSearch => queue_quick_search(client, &quick, &self.scratch, never_pooled),
             StatsStage::ResidualArea => {
                 let source = VectorSource::Camera {
                     camera: &self.camera,
                     index: 0,
                 };
 
-                self.residuals(source).queue(client, &self.scratch)
+                self.residuals(source).queue(client, &self.scratch, never_pooled)
             },
             StatsStage::ResidualLevel3 => {
                 let source = VectorSource::Vectors(&self.vectors);
 
-                self.residuals(source).queue(client, &self.scratch)
+                self.residuals(source).queue(client, &self.scratch, never_pooled)
             },
-            StatsStage::ScopeArea => queue_scope(client, &self.scratch, &quick_finish),
-            StatsStage::ScopeLevel3 => queue_scope(client, &self.scratch, &level3_finish),
-            StatsStage::FinishQuick => queue_finish(client, &self.scratch, &quick_finish, stats),
-            StatsStage::FinishLevel3 => queue_finish(client, &self.scratch, &level3_finish, stats),
+            StatsStage::ScopeArea => queue_scope(client, &self.scratch, &quick_finish, never_pooled),
+            StatsStage::ScopeLevel3 => queue_scope(client, &self.scratch, &level3_finish, never_pooled),
+            StatsStage::FinishQuick => {
+                queue_finish(client, &self.scratch, &quick_finish, never_pooled, stats)
+            },
+            StatsStage::FinishLevel3 => {
+                queue_finish(client, &self.scratch, &level3_finish, never_pooled, stats)
+            },
         }
     }
 

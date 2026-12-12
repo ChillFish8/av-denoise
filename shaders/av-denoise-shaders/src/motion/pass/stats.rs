@@ -12,13 +12,16 @@ use super::common::{
     clamp_position,
     stage_block,
 };
-use super::quantile::{RADIX_BINS, count_at_or_below, linear_quantile};
+use super::quantile::{QUANTILE_STATE_WORDS, RADIX_BINS, SCAN_SUBGROUPS, linear_quantile};
 use super::{STATS_AREA, STATS_QUICK_AREA, STATS_QUICK_V, STATS_V};
 use crate::helpers::{
     clamp_fast,
     ffma,
+    plane_inclusive_add,
+    plane_sum,
     read_unchecked,
     sync_cube,
+    udiv_unchecked,
     unroll,
     workgroup_atomic_add_u32,
     workgroup_atomic_load_u32,
@@ -85,10 +88,16 @@ pub fn pass_quick_search(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] camera: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_values: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] pooled: &[f32],
     #[spirv(workgroup)] samples: &mut [f32; QUICK_PIXELS],
     #[spirv(workgroup)] costs: &mut [f32; SEARCH_UNITS as usize],
     #[spirv(workgroup)] indices: &mut [u32; SEARCH_UNITS as usize],
 ) {
+    let any_pooled = read_unchecked(pooled, 2);
+    if any_pooled > 0.5 {
+        return;
+    }
+
     let block_x = block_id.x;
     let block_y = block_id.y;
     let blocks_x = grid.x;
@@ -186,6 +195,8 @@ fn pass_residual_stats<const BLOCK: u32, const STEP: u32, const FROM_CAMERA: boo
     block_id: UVec3,
     grid: UVec3,
     unit: u32,
+    plane_dim: u32,
+    plane_lane: u32,
     params: &StatsFrameParams,
     inverse_pairs_bits: u32,
     centre: &[f32],
@@ -195,20 +206,25 @@ fn pass_residual_stats<const BLOCK: u32, const STEP: u32, const FROM_CAMERA: boo
     out_energies: &mut [f32],
     out_rhos: &mut [f32],
     out_gates: &mut [f32],
-    sums: &mut [f32; UNITS],
+    pooled: &[f32],
     centred: &mut [f32; UNITS],
-    squares: &mut [f32; UNITS],
-    along_x: &mut [f32; UNITS],
-    along_y: &mut [f32; UNITS],
+    partial_a: &mut [f32; SCAN_SUBGROUPS],
+    partial_b: &mut [f32; SCAN_SUBGROUPS],
+    partial_c: &mut [f32; SCAN_SUBGROUPS],
 ) {
     const {
         assert!(UNITS == (BLOCK * BLOCK) as usize, "one unit per block pixel");
-        assert!(UNITS.is_power_of_two(), "the sums halve a power of two");
+        assert!(BLOCK.is_power_of_two(), "block side is a power of two");
         assert!(
-            (UNITS as u32).trailing_zeros() <= 8,
-            "the sums unroll 8 halving rounds at most"
+            UNITS <= SCAN_SUBGROUPS * 16,
+            "subgroup partial sums fit in SCAN_SUBGROUPS at 16-wide subgroups"
         );
     };
+
+    let any_pooled = read_unchecked(pooled, 2);
+    if any_pooled > 0.5 {
+        return;
+    }
 
     let block_x = block_id.x;
     let block_y = block_id.y;
@@ -233,8 +249,8 @@ fn pass_residual_stats<const BLOCK: u32, const STEP: u32, const FROM_CAMERA: boo
         }
     };
 
-    let pixel_x = unit % BLOCK;
-    let pixel_y = unit / BLOCK;
+    let pixel_x = unit & (BLOCK - 1);
+    let pixel_y = unit >> const { BLOCK.trailing_zeros() };
     let centre_x = clamp_position(origin_x + pixel_x as i32, width);
     let centre_y = clamp_position(origin_y + pixel_y as i32, height);
     let moved_x = clamp_position(origin_x + vector.dx + pixel_x as i32, width);
@@ -242,24 +258,27 @@ fn pass_residual_stats<const BLOCK: u32, const STEP: u32, const FROM_CAMERA: boo
     let reference = read_unchecked(centre, centre_y * width + centre_x);
     let moved = read_unchecked(neighbour, moved_y * width + moved_x);
     let residual = moved - reference;
-    write_unchecked(sums, unit, residual);
+
+    let planes = udiv_unchecked(UNITS as u32, plane_dim).max(1);
+    let subgroup = udiv_unchecked(unit, plane_dim);
+    let residual_plane = plane_sum(residual);
+    if plane_lane == 0 {
+        write_unchecked(partial_a, subgroup, residual_plane);
+    }
 
     sync_cube();
 
-    unroll!(ROUND in 0..8 => {
-        if ROUND < const { (UNITS as u32).trailing_zeros() } {
-            let stride = const { (UNITS as u32) >> (ROUND + 1) };
-            if unit < stride {
-                let own = read_unchecked(sums, unit);
-                let partner = read_unchecked(sums, unit + stride);
-                write_unchecked(sums, unit, own + partner);
-            }
+    let mut total = 0.0_f32;
+    let mut plane_index = 0_u32;
+    loop {
+        total += read_unchecked(partial_a, plane_index);
+        plane_index += 1;
 
-            sync_cube();
+        if plane_index >= planes {
+            break;
         }
-    });
+    }
 
-    let total = read_unchecked(sums, 0);
     let negated = -total;
     let value = ffma(negated, inverse_pixels, residual);
     write_unchecked(centred, unit, value);
@@ -278,58 +297,52 @@ fn pass_residual_stats<const BLOCK: u32, const STEP: u32, const FROM_CAMERA: boo
         below = value * under;
     }
 
-    write_unchecked(squares, unit, value * value);
-    write_unchecked(along_x, unit, right);
-    write_unchecked(along_y, unit, below);
+    let square_plane = plane_sum(value * value);
+    let right_plane = plane_sum(right);
+    let below_plane = plane_sum(below);
+    if plane_lane == 0 {
+        write_unchecked(partial_a, subgroup, square_plane);
+        write_unchecked(partial_b, subgroup, right_plane);
+        write_unchecked(partial_c, subgroup, below_plane);
+    }
 
     sync_cube();
 
-    unroll!(ROUND in 0..8 => {
-        if ROUND < const { (UNITS as u32).trailing_zeros() } {
-            let stride = const { (UNITS as u32) >> (ROUND + 1) };
-            if unit < stride {
-                let partner = unit + stride;
-                add_partner(squares, unit, partner);
-                add_partner(along_x, unit, partner);
-                add_partner(along_y, unit, partner);
-            }
+    if unit < plane_dim {
+        let active = unit < planes;
+        let slot = if active { unit } else { 0 };
+        let raw_sq = read_unchecked(partial_a, slot);
+        let raw_x = read_unchecked(partial_b, slot);
+        let raw_y = read_unchecked(partial_c, slot);
+        let sq_part = if active { raw_sq } else { 0.0 };
+        let x_part = if active { raw_x } else { 0.0 };
+        let y_part = if active { raw_y } else { 0.0 };
+        let squared = plane_sum(sq_part);
+        let lagged_x = plane_sum(x_part);
+        let lagged_y = plane_sum(y_part);
 
-            sync_cube();
+        if unit == 0 {
+            let energy = squared * inverse_pixels;
+            let mean_x = lagged_x * inverse_pairs;
+            let mean_y = lagged_y * inverse_pairs;
+            let rho_x = mean_x / energy;
+            let rho_y = mean_y / energy;
+            let raw_rho = (rho_x + rho_y) * 0.5;
+            let rho = if energy > 0.0 { raw_rho } else { 0.0 };
+
+            let side = BLOCK as i32;
+            let moved_origin_x = origin_x + vector.dx;
+            let moved_origin_y = origin_y + vector.dy;
+            let centre_inside = footprint_inside(origin_x, origin_y, side, width, height);
+            let moved_inside = footprint_inside(moved_origin_x, moved_origin_y, side, width, height);
+            let inside = centre_inside & moved_inside;
+            let gate = if inside { energy } else { OUTSIDE_GATE };
+
+            write_unchecked(out_energies, block_index, energy);
+            write_unchecked(out_rhos, block_index, rho);
+            write_unchecked(out_gates, block_index, gate);
         }
-    });
-
-    if unit == 0 {
-        let squared = read_unchecked(squares, 0);
-        let lagged_x = read_unchecked(along_x, 0);
-        let lagged_y = read_unchecked(along_y, 0);
-        let energy = squared * inverse_pixels;
-        let mean_x = lagged_x * inverse_pairs;
-        let mean_y = lagged_y * inverse_pairs;
-        let rho_x = mean_x / energy;
-        let rho_y = mean_y / energy;
-        let raw_rho = (rho_x + rho_y) * 0.5;
-        let rho = if energy > 0.0 { raw_rho } else { 0.0 };
-
-        let side = BLOCK as i32;
-        let moved_origin_x = origin_x + vector.dx;
-        let moved_origin_y = origin_y + vector.dy;
-        let centre_inside = footprint_inside(origin_x, origin_y, side, width, height);
-        let moved_inside = footprint_inside(moved_origin_x, moved_origin_y, side, width, height);
-        let inside = centre_inside & moved_inside;
-        let gate = if inside { energy } else { OUTSIDE_GATE };
-
-        write_unchecked(out_energies, block_index, energy);
-        write_unchecked(out_rhos, block_index, rho);
-        write_unchecked(out_gates, block_index, gate);
     }
-}
-
-/// Adds `values[partner]` into `values[unit]`.
-#[inline(always)]
-fn add_partner<const UNITS: usize>(values: &mut [f32; UNITS], unit: u32, partner: u32) {
-    let own = read_unchecked(values, unit);
-    let other = read_unchecked(values, partner);
-    write_unchecked(values, unit, own + other);
 }
 
 /// Whether the `side` square at `(origin_x, origin_y)` lies inside the frame.
@@ -355,6 +368,8 @@ macro_rules! residual_entries {
                     #[spirv(workgroup_id)] block_id: UVec3,
                     #[spirv(num_workgroups)] grid: UVec3,
                     #[spirv(local_invocation_index)] unit: u32,
+                    #[spirv(subgroup_size)] plane_dim: u32,
+                    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
                     #[spirv(push_constant)] params: &StatsFrameParams,
                     #[spirv(spec_constant(id = 0))] inverse_pairs_bits: u32,
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
@@ -364,11 +379,11 @@ macro_rules! residual_entries {
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_energies: &mut [f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_rhos: &mut [f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_gates: &mut [f32],
-                    #[spirv(workgroup)] sums: &mut [f32; $units],
+                    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] pooled: &[f32],
                     #[spirv(workgroup)] centred: &mut [f32; $units],
-                    #[spirv(workgroup)] squares: &mut [f32; $units],
-                    #[spirv(workgroup)] along_x: &mut [f32; $units],
-                    #[spirv(workgroup)] along_y: &mut [f32; $units],
+                    #[spirv(workgroup)] partial_a: &mut [f32; SCAN_SUBGROUPS],
+                    #[spirv(workgroup)] partial_b: &mut [f32; SCAN_SUBGROUPS],
+                    #[spirv(workgroup)] partial_c: &mut [f32; SCAN_SUBGROUPS],
                 ),
                 [($suffix, $units, $block, $step, $from_camera, $units)],
             );
@@ -390,14 +405,26 @@ pub struct StatsScopeParams {
 ///
 /// One workgroup of `UNITS` units counts the gates at most [INSIDE_LIMIT]. When there are none it
 /// overwrites `gates` with `energies`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, a builtin or a shared array"
+)]
 #[inline(always)]
 fn pass_stats_scope<const UNITS: usize>(
     unit: u32,
+    plane_dim: u32,
+    plane_lane: u32,
     params: &StatsScopeParams,
     energies: &[f32],
     gates: &mut [f32],
+    pooled: &[f32],
     counter: &mut [u32; 1],
 ) {
+    let any_pooled = read_unchecked(pooled, 2);
+    if any_pooled > 0.5 {
+        return;
+    }
+
     let stride = UNITS as u32;
     let count = params.count;
     let last = count.max(1) - 1;
@@ -427,7 +454,10 @@ fn pass_stats_scope<const UNITS: usize>(
         }
     }
 
-    workgroup_atomic_add_u32(shared_count, own);
+    let subgroup_own = plane_inclusive_add(own);
+    if plane_lane + 1 == plane_dim {
+        workgroup_atomic_add_u32(shared_count, subgroup_own);
+    }
 
     sync_cube();
 
@@ -449,11 +479,18 @@ fn pass_stats_scope<const UNITS: usize>(
 }
 
 sized_entries!(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is a binding, a builtin or a shared array"
+    )]
     pass_stats_scope(
         #[spirv(local_invocation_index)] unit: u32,
+        #[spirv(subgroup_size)] plane_dim: u32,
+        #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
         #[spirv(push_constant)] params: &StatsScopeParams,
         #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] energies: &[f32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] gates: &mut [f32],
+        #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pooled: &[f32],
         #[spirv(workgroup)] counter: &mut [u32; 1],
     ),
     [(256, 256, 256), (1024, 1024, 1024)],
@@ -486,17 +523,26 @@ pub struct StatsFinishParams {
 #[inline(always)]
 fn pass_stats_finish<const UNITS: usize, const QUICK: bool>(
     unit: u32,
+    plane_dim: u32,
+    plane_lane: u32,
     params: &StatsFinishParams,
     block_values: &[f32],
     energies: &[f32],
     rhos: &[f32],
     gates: &[f32],
     stats: &mut [f32],
+    pooled: &[f32],
     low_bins: &mut [u32; RADIX_BINS as usize],
     high_bins: &mut [u32; RADIX_BINS as usize],
-    scan: &mut [u32; UNITS],
-    state: &mut [u32; 4],
+    scan_low: &mut [u32; SCAN_SUBGROUPS],
+    scan_high: &mut [u32; SCAN_SUBGROUPS],
+    state: &mut [u32; QUANTILE_STATE_WORDS],
 ) {
+    let any_pooled = read_unchecked(pooled, 2);
+    if any_pooled > 0.5 {
+        return;
+    }
+
     let block_count = params.block_count;
     let count = params.count;
 
@@ -504,46 +550,39 @@ fn pass_stats_finish<const UNITS: usize, const QUICK: bool>(
     if QUICK {
         quick_v = linear_quantile::<UNITS, false>(
             unit,
+            plane_dim,
+            plane_lane,
             block_values,
             block_values,
             0.0,
             block_count,
-            block_count,
             params.quantile,
             low_bins,
             high_bins,
-            scan,
+            scan_low,
+            scan_high,
             state,
         );
     }
 
-    let scope_count = count_scoped::<UNITS>(unit, gates, count, INSIDE_LIMIT, low_bins);
     let threshold = linear_quantile::<UNITS, true>(
         unit,
+        plane_dim,
+        plane_lane,
         energies,
         gates,
         INSIDE_LIMIT,
         count,
-        scope_count,
         0.5,
         low_bins,
         high_bins,
-        scan,
+        scan_low,
+        scan_high,
         state,
     );
-    let calm_blocks = count_scoped::<UNITS>(unit, gates, count, threshold, low_bins);
     let median_rho = linear_quantile::<UNITS, true>(
-        unit,
-        rhos,
-        gates,
-        threshold,
-        count,
-        calm_blocks,
-        0.5,
-        low_bins,
-        high_bins,
-        scan,
-        state,
+        unit, plane_dim, plane_lane, rhos, gates, threshold, count, 0.5, low_bins, high_bins, scan_low,
+        scan_high, state,
     );
     let rho = clamp_fast(median_rho, 0.0, MAX_RHO);
     let ratio = (1.0 + rho) / (1.0 - rho);
@@ -556,17 +595,8 @@ fn pass_stats_finish<const UNITS: usize, const QUICK: bool>(
         }
     } else {
         let calm_energy = linear_quantile::<UNITS, true>(
-            unit,
-            energies,
-            gates,
-            threshold,
-            count,
-            calm_blocks,
-            0.5,
-            low_bins,
-            high_bins,
-            scan,
-            state,
+            unit, plane_dim, plane_lane, energies, gates, threshold, count, 0.5, low_bins, high_bins,
+            scan_low, scan_high, state,
         );
 
         if unit == 0 {
@@ -576,23 +606,7 @@ fn pass_stats_finish<const UNITS: usize, const QUICK: bool>(
     }
 }
 
-/// [count_at_or_below] with the first low bin as its counter.
-#[inline(always)]
-fn count_scoped<const UNITS: usize>(
-    unit: u32,
-    gates: &[f32],
-    count: u32,
-    limit: f32,
-    low_bins: &mut [u32; RADIX_BINS as usize],
-) -> u32 {
-    // SAFETY: the histogram holds every bin.
-    let counter = unsafe { low_bins.index_unchecked_mut(0) };
-
-    count_at_or_below::<UNITS>(unit, gates, count, limit, counter)
-}
-
-/// Emits one `pass_stats_finish` entry per `(suffix, units, quick)` row, with its scan sized to the
-/// workgroup.
+/// Emits one `pass_stats_finish` entry per `(suffix, units, quick)` row.
 macro_rules! finish_entries {
     ($(($suffix:ident, $units:literal, $quick:literal)),* $(,)?) => {
         $(
@@ -603,16 +617,20 @@ macro_rules! finish_entries {
                 )]
                 pass_stats_finish(
                     #[spirv(local_invocation_index)] unit: u32,
+                    #[spirv(subgroup_size)] plane_dim: u32,
+                    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
                     #[spirv(push_constant)] params: &StatsFinishParams,
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] block_values: &[f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] energies: &[f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] rhos: &[f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] gates: &[f32],
                     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] stats: &mut [f32],
+                    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] pooled: &[f32],
                     #[spirv(workgroup)] low_bins: &mut [u32; RADIX_BINS as usize],
                     #[spirv(workgroup)] high_bins: &mut [u32; RADIX_BINS as usize],
-                    #[spirv(workgroup)] scan: &mut [u32; $units],
-                    #[spirv(workgroup)] state: &mut [u32; 4],
+                    #[spirv(workgroup)] scan_low: &mut [u32; SCAN_SUBGROUPS],
+                    #[spirv(workgroup)] scan_high: &mut [u32; SCAN_SUBGROUPS],
+                    #[spirv(workgroup)] state: &mut [u32; QUANTILE_STATE_WORDS],
                 ),
                 [($suffix, $units, $units, $quick)],
             );

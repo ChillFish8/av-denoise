@@ -21,6 +21,7 @@ use crate::motion::pass::stats::{
     StatsScratch,
     run_level3_stats,
     run_quick_noise,
+    run_quick_noise_if_unpooled,
     stats_variant,
 };
 use crate::motion::tests::hashed_values;
@@ -443,4 +444,44 @@ fn stats_match_host_reference_on_rust_gpu() {
 #[test]
 fn stats_match_host_reference_on_grain_free_regions_on_rust_gpu() {
     check_stats_match_host_reference_on_grain_free_regions(stats_on_rust_gpu);
+}
+
+#[test]
+fn quick_noise_skips_on_gpu_when_pooled_flag_is_set() {
+    let client = test_gpu_client();
+    let (width, height) = (64, 48);
+    let (centre, neighbour, _) = panned_pair(width, height, [2, -1], 0.0);
+    let (centre_guide, centre_samples) = rust_gpu_guide(&client, &centre);
+    let (neighbour_guide, neighbour_samples) = rust_gpu_guide(&client, &neighbour);
+    let camera: Affine = translation(2.0, -1.0);
+    let models = camera_models(&camera);
+    let camera_buffer = client.upload_read_only(&models).unwrap();
+    let scratch = StatsScratch::new(&client, width, height, TWIN_THREADS).unwrap();
+    let sentinels = vec![SENTINEL; PAIR_STATS_WORDS as usize];
+    let quantile = PassParams::default().guide_quantile;
+
+    let quick = QuickInputs {
+        centre: &centre_guide,
+        neighbour: &neighbour_guide,
+        camera: &camera_buffer,
+        camera_index: CAMERA_INDEX,
+        width,
+        height,
+        quantile,
+    };
+
+    let pooled_yes = client.upload_read_only(&[1.0_f32, 2.0, 1.0]).unwrap();
+    let stats_skipped = client.upload(&sentinels).unwrap();
+    run_quick_noise_if_unpooled(&client, &quick, &scratch, &pooled_yes, stats_skipped.whole()).unwrap();
+    let skipped_words: Vec<f32> = client.read(&stats_skipped).unwrap();
+    assert_eq!(skipped_words, sentinels);
+
+    let pooled_no = client.upload_read_only(&[1.0_f32, 2.0, 0.0]).unwrap();
+    let stats_run = client.upload(&sentinels).unwrap();
+    run_quick_noise_if_unpooled(&client, &quick, &scratch, &pooled_no, stats_run.whole()).unwrap();
+    let run_words: Vec<f32> = client.read(&stats_run).unwrap();
+    let (host_v, host_area) = host_quick_noise(&centre_samples, &neighbour_samples, &camera, quantile);
+    assert_close("unpooled", "quick v", run_words[0], host_v);
+    assert_close("unpooled", "quick area", run_words[1], host_area);
+    assert_eq!(&run_words[2..], &[SENTINEL; 3]);
 }

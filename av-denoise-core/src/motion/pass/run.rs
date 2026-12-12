@@ -12,7 +12,14 @@ use super::pool::apply_pooled;
 use super::ring::{PAIR_STATS_WORDS, RingLayout, lag_slice, pass_reach, window_lags};
 use super::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use super::seed::extrapolate_seeds;
-use super::stats::{Level3Inputs, QuickInputs, StatsScratch, run_level3_stats, run_quick_noise};
+use super::stats::{
+    Level3Inputs,
+    QuickInputs,
+    StatsScratch,
+    run_level3_stats,
+    run_quick_noise,
+    run_quick_noise_if_unpooled,
+};
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
@@ -610,7 +617,7 @@ impl MotionPass {
             first_costs: self.level_costs[0].whole(),
             coarse: Some(COARSE),
         };
-        self.run_quick(client, &search)?;
+        self.run_quick_if_unpooled(client, &search)?;
         apply_pooled(client, &self.pooled, stats)?;
         self.search_levels(client, &search, LEVELS.len())?;
 
@@ -638,7 +645,19 @@ impl MotionPass {
     }
 
     fn run_quick(&self, client: &GpuClient, search: &PairSearch) -> Result<(), GpuError> {
-        let quick = QuickInputs {
+        let quick = self.quick_inputs(search);
+
+        run_quick_noise(client, &quick, &self.stats_scratch, search.stats)
+    }
+
+    fn run_quick_if_unpooled(&self, client: &GpuClient, search: &PairSearch) -> Result<(), GpuError> {
+        let quick = self.quick_inputs(search);
+
+        run_quick_noise_if_unpooled(client, &quick, &self.stats_scratch, &self.pooled, search.stats)
+    }
+
+    fn quick_inputs<'a>(&self, search: &'a PairSearch<'a>) -> QuickInputs<'a> {
+        QuickInputs {
             centre: &search.centre.levels[FINEST],
             neighbour: &search.neighbour.levels[FINEST],
             camera: search.camera,
@@ -646,9 +665,7 @@ impl MotionPass {
             width: self.width,
             height: self.height,
             quantile: self.params.guide_quantile,
-        };
-
-        run_quick_noise(client, &quick, &self.stats_scratch, search.stats)
+        }
     }
 
     /// Queues the search of the first `depth` levels of one pair, each seeded by the one before,
