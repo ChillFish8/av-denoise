@@ -2,9 +2,16 @@ use anyhow::ensure;
 
 use super::PassRingBuffers;
 use super::clear::clear_slice;
-use super::constants::{MAX_WINDOW_STEPS, POOLED_WORDS};
+use super::constants::{MAX_WINDOW_STEPS, POOLED_WORDS, STATS_CUT};
 use super::cut::{self, CutOutputs, CutWindow, run_cut_flags};
-use super::fine::{FineInputs, RecalcScratch, run_fine_cell_aligned};
+use super::fine::{
+    FineInputs,
+    RecalcScratch,
+    reset_recalculate,
+    run_recalculate_gate,
+    run_recalculate_search,
+    run_subpixel_cell_aligned_with_stats,
+};
 use super::grid::PassGrid;
 use super::guide::{FusedGuides, coarse_dims, run_downsample};
 use super::params::{COARSE, COARSE_STEP, FINE, LEVELS, LevelSpec, PassParams};
@@ -13,12 +20,17 @@ use super::ring::{PAIR_STATS_WORDS, RingLayout, lag_slice, pass_reach, window_la
 use super::search::{LevelInputs, LevelOutputs, LevelStarts, run_level_search};
 use super::seed::extrapolate_seeds;
 use super::stats::{
-    Level3Inputs,
+    FinishItem,
     QuickInputs,
+    ResidualLaunch,
+    StatsFinish,
     StatsScratch,
-    run_level3_stats,
+    VectorSource,
+    queue_finish_batch,
+    queue_quick_search,
+    queue_scope_dispatch,
+    queue_scope_reset,
     run_quick_noise,
-    run_quick_noise_if_unpooled,
 };
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
@@ -306,10 +318,10 @@ impl PassRing {
         (frame % depth) as u32
     }
 
-    /// The pair stats of `slot` and `lag`.
-    fn stats_slice(&self, slot: u32, lag: i32) -> BufferRange<'_> {
+    /// The writable non-cut pair stats (`quick_v`, `quick_area`, `v`, `area`) of `slot` and `lag`.
+    fn stats_copy_slice(&self, slot: u32, lag: i32) -> BufferRange<'_> {
         let offset = self.layout.stats_offset(slot, lag) as u64;
-        let bytes = PAIR_STATS_WORDS * WORD_BYTES;
+        let bytes = u64::from(STATS_CUT) * WORD_BYTES;
 
         self.stats.range(offset, bytes)
     }
@@ -335,6 +347,62 @@ struct PairSearch<'a> {
     coarse: Option<LevelSpec>,
 }
 
+/// Independent per-lag scratch buffers, allocated in two lanes so symmetric lags run interleaved.
+struct LagScratch {
+    /// The per-block arrays of the grain stats.
+    stats: StatsScratch,
+    /// Worklist and indirect dispatch arguments for fine recalculation.
+    recalc: RecalcScratch,
+    /// Each level's vectors, two `i32` words per block.
+    level_vectors: Vec<GpuBuffer>,
+    /// Each level's costs, one word per block.
+    level_costs: Vec<GpuBuffer>,
+    /// The coarse level's vectors.
+    coarse_vectors: GpuBuffer,
+    /// The coarse level's costs.
+    coarse_costs: GpuBuffer,
+    /// Level 1's extra starts, extrapolated from the lags nearer the centre.
+    seeds: GpuBuffer,
+    /// Scratch pair stats (`quick_v`, `quick_area`, `v`, `area`) written before copying to the ring.
+    pair_stats: GpuBuffer,
+}
+
+impl LagScratch {
+    fn new(client: &GpuClient, width: u32, height: u32, cube_threads: u32) -> Result<Self, GpuError> {
+        let stats = StatsScratch::new(client, width, height, cube_threads)?;
+        let recalc = RecalcScratch::new(client, width, height)?;
+
+        let mut level_vectors = Vec::with_capacity(LEVELS.len());
+        let mut level_costs = Vec::with_capacity(LEVELS.len());
+        for level in &LEVELS {
+            let grid = PassGrid::for_level(width, height, level);
+            let blocks = grid.blocks();
+            let vectors = client.alloc(blocks * 2 * WORD_BYTES)?;
+            let costs = client.alloc(blocks * WORD_BYTES)?;
+            level_vectors.push(vectors);
+            level_costs.push(costs);
+        }
+
+        let first_grid = PassGrid::for_level(width, height, &LEVELS[0]);
+        let first_blocks = first_grid.blocks();
+        let (coarse_width, coarse_height) = coarse_dims(width, height);
+        let coarse_grid = PassGrid::for_level(coarse_width, coarse_height, &COARSE);
+        let coarse_blocks = coarse_grid.blocks();
+        let pair_stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+
+        Ok(Self {
+            stats,
+            recalc,
+            level_vectors,
+            level_costs,
+            coarse_vectors: client.alloc(coarse_blocks * 2 * WORD_BYTES)?,
+            coarse_costs: client.alloc(coarse_blocks * WORD_BYTES)?,
+            seeds: client.alloc(first_blocks * 2 * WORD_BYTES)?,
+            pair_stats: client.alloc(pair_stats_bytes)?,
+        })
+    }
+}
+
 /// The shared motion pass on rust-gpu, run once per centre frame for every lag.
 ///
 /// It keeps the guides of the window's frames and each adjacent pair's cut inputs, so a frame or
@@ -354,20 +422,8 @@ pub(crate) struct MotionPass {
     guides: GuideCache,
     /// The cut inputs of the window's adjacent pairs.
     steps: StepCache,
-    /// The per-block arrays of the grain stats.
-    stats_scratch: StatsScratch,
-    /// Worklist and indirect dispatch arguments for fine recalculation.
-    recalc_scratch: RecalcScratch,
-    /// Each level's vectors, two `i32` words per block.
-    level_vectors: Vec<GpuBuffer>,
-    /// Each level's costs, one word per block.
-    level_costs: Vec<GpuBuffer>,
-    /// The coarse level's vectors.
-    coarse_vectors: GpuBuffer,
-    /// The coarse level's costs.
-    coarse_costs: GpuBuffer,
-    /// Level 1's extra starts, extrapolated from the lags nearer the centre.
-    seeds: GpuBuffer,
+    /// Two independent scratch lanes for interleaving symmetric lag pairs (`-d` and `+d`).
+    lanes: [LagScratch; 2],
     /// The window's pooled quick stats, as the cut flags write them.
     pooled: GpuBuffer,
 }
@@ -399,23 +455,8 @@ impl MotionPass {
         let first_grid = PassGrid::for_level(width, height, &LEVELS[0]);
         let first_blocks = first_grid.blocks();
         let step_cache = StepCache::new(client, first_blocks, steps, align)?;
-        let stats_scratch = StatsScratch::new(client, width, height, cube_threads)?;
-        let recalc_scratch = RecalcScratch::new(client, width, height)?;
-
-        let mut level_vectors = Vec::with_capacity(LEVELS.len());
-        let mut level_costs = Vec::with_capacity(LEVELS.len());
-        for level in &LEVELS {
-            let grid = PassGrid::for_level(width, height, level);
-            let blocks = grid.blocks();
-            let vectors = client.alloc(blocks * 2 * WORD_BYTES)?;
-            let costs = client.alloc(blocks * WORD_BYTES)?;
-            level_vectors.push(vectors);
-            level_costs.push(costs);
-        }
-
-        let (coarse_width, coarse_height) = coarse_dims(width, height);
-        let coarse_grid = PassGrid::for_level(coarse_width, coarse_height, &COARSE);
-        let coarse_blocks = coarse_grid.blocks();
+        let lane0 = LagScratch::new(client, width, height, cube_threads)?;
+        let lane1 = LagScratch::new(client, width, height, cube_threads)?;
         let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
 
         Ok(Self {
@@ -426,13 +467,7 @@ impl MotionPass {
             windows: vec![None; ring_depth as usize],
             guides,
             steps: step_cache,
-            stats_scratch,
-            recalc_scratch,
-            level_vectors,
-            level_costs,
-            coarse_vectors: client.alloc(coarse_blocks * 2 * WORD_BYTES)?,
-            coarse_costs: client.alloc(coarse_blocks * WORD_BYTES)?,
-            seeds: client.alloc(first_blocks * 2 * WORD_BYTES)?,
+            lanes: [lane0, lane1],
             pooled: client.alloc(pooled_bytes)?,
         })
     }
@@ -522,8 +557,17 @@ impl MotionPass {
         let lags = window_lags(centre_index, window.frames);
         let mut order: Vec<(u32, i32)> = (0u32..).zip(lags.iter().copied()).collect();
         order.sort_by_key(|(_, lag)| (lag.unsigned_abs(), *lag));
-        for (camera_index, lag) in order {
-            self.run_lag(client, window, centre_frame, lag, camera_index)?;
+
+        let mut group_start = 0;
+        while group_start < order.len() {
+            let distance = order[group_start].1.unsigned_abs();
+            let mut group_end = group_start + 1;
+            while group_end < order.len() && order[group_end].1.unsigned_abs() == distance {
+                group_end += 1;
+            }
+            let group = &order[group_start..group_end];
+            self.run_lag_group(client, window, centre_frame, group)?;
+            group_start = group_end;
         }
 
         let slot = self.ring.slot(centre_frame);
@@ -572,11 +616,11 @@ impl MotionPass {
             first_costs: costs,
             coarse: Some(COARSE_STEP),
         };
-        self.run_quick(client, &search)?;
-        self.search_levels(client, &search, 1)?;
+        self.run_quick(client, &search, &self.lanes[0])?;
+        self.search_levels(client, &search, 1, &self.lanes[0])?;
 
         let unrelated_inputs = UnrelatedInputs {
-            vectors: &self.level_vectors[0],
+            vectors: &self.lanes[0].level_vectors[0],
             centre: &centre.levels[0],
             neighbour: &neighbour.levels[0],
             width: self.width,
@@ -595,74 +639,221 @@ impl MotionPass {
         Ok(())
     }
 
-    fn run_lag(
+    /// Queues one equal-distance lag group (either a single lag or a symmetric `(-d, +d)` pair),
+    /// interleaving every stage across the two independent scratch lanes so the GPU overlaps them
+    /// without cross-lag barriers.
+    fn run_lag_group(
         &self,
         client: &GpuClient,
         window: &WindowFrames,
         centre_frame: u64,
-        lag: i32,
-        camera_index: u32,
+        group: &[(u32, i32)],
     ) -> Result<(), anyhow::Error> {
-        let slot = self.ring.slot(centre_frame);
-        let lag_offset = i64::from(lag);
-        let neighbour_frame = centre_frame.saturating_add_signed(lag_offset);
-        let centre = self.guides.guides(centre_frame);
-        let neighbour = self.guides.guides(neighbour_frame);
-        let stats = self.ring.stats_slice(slot, lag);
+        assert!(
+            group.len() <= self.lanes.len(),
+            "at most two lags share the same distance from the centre"
+        );
 
-        let seeded = lag.unsigned_abs() >= 2;
-        if seeded {
-            let ring = self.ring.buffers();
-            extrapolate_seeds(client, &ring, slot, lag, self.width, self.height, &self.seeds)?;
+        let slot = self.ring.slot(centre_frame);
+        let centre = self.guides.guides(centre_frame);
+        let ring = self.ring.buffers();
+        let neighbours: Vec<GuideSet> = group
+            .iter()
+            .map(|&(_, lag)| {
+                let lag_offset = i64::from(lag);
+                let neighbour_frame = centre_frame.saturating_add_signed(lag_offset);
+                self.guides.guides(neighbour_frame)
+            })
+            .collect();
+
+        // Stage 0: extrapolate level-1 seeds from nearer lags (when |lag| >= 2).
+        for (lane_index, &(_, lag)) in group.iter().enumerate() {
+            if lag.unsigned_abs() >= 2 {
+                let lane = &self.lanes[lane_index];
+                extrapolate_seeds(client, &ring, slot, lag, self.width, self.height, &lane.seeds)?;
+            }
         }
 
-        let search = PairSearch {
-            centre: &centre,
-            neighbour: &neighbour,
-            seeds: seeded.then_some(&self.seeds),
-            camera: window.lag_cameras,
-            camera_index,
-            stats,
-            first_costs: self.level_costs[0].whole(),
-            coarse: Some(COARSE),
-        };
-        self.run_quick_if_unpooled(client, &search)?;
-        apply_pooled(client, &self.pooled, stats)?;
-        self.search_levels(client, &search, LEVELS.len())?;
+        let searches: Vec<PairSearch<'_>> = group
+            .iter()
+            .enumerate()
+            .map(|(lane_index, &(camera_index, lag))| {
+                let lane = &self.lanes[lane_index];
+                let seeded = lag.unsigned_abs() >= 2;
+                PairSearch {
+                    centre: &centre,
+                    neighbour: &neighbours[lane_index],
+                    seeds: seeded.then_some(&lane.seeds),
+                    camera: window.lag_cameras,
+                    camera_index,
+                    stats: lane.pair_stats.whole(),
+                    first_costs: lane.level_costs[0].whole(),
+                    coarse: Some(COARSE),
+                }
+            })
+            .collect();
 
-        let level3 = Level3Inputs {
-            vectors: &self.level_vectors[FINEST],
-            centre: &centre.levels[FINEST],
-            neighbour: &neighbour.levels[FINEST],
-            width: self.width,
-            height: self.height,
-        };
-        run_level3_stats(client, &level3, &self.stats_scratch, stats)?;
+        // Stage 1: quick noise stats (interleaved across lanes).
+        self.run_quick_group(client, &searches)?;
 
-        let fine = FineInputs {
-            parent: &self.level_vectors[FINEST],
-            centre: &centre.levels[FINEST],
-            neighbour: &neighbour.levels[FINEST],
-            width: self.width,
-            height: self.height,
-            params: self.params,
-        };
-        let ring = self.ring.buffers();
-        run_fine_cell_aligned(client, &fine, &self.recalc_scratch, &ring, slot, lag)?;
+        // Stage 2: apply pooled quick stats (interleaved across lanes).
+        for (lane_index, _) in group.iter().enumerate() {
+            let lane = &self.lanes[lane_index];
+            apply_pooled(client, &self.pooled, lane.pair_stats.whole())?;
+        }
+
+        // Stage 3: coarse and pyramid level searches (interleaved across lanes).
+        self.search_levels_group(client, &searches)?;
+
+        // Stage 4: level-3 grain stats (interleaved across lanes), hoisting indirect resets.
+        self.run_level3_stats_group(client, &searches)?;
+
+        // Stage 5: fine recalculation, pair-stats copy to ring, and cell-aligned sub-pixel.
+        let copy_bytes = u64::from(STATS_CUT) * WORD_BYTES;
+        for (lane_index, &(_, lag)) in group.iter().enumerate() {
+            let lane = &self.lanes[lane_index];
+            let pair_stats = lane.pair_stats.whole();
+            let fine = FineInputs {
+                parent: &lane.level_vectors[FINEST],
+                centre: &centre.levels[FINEST],
+                neighbour: &neighbours[lane_index].levels[FINEST],
+                width: self.width,
+                height: self.height,
+                params: self.params,
+            };
+
+            run_recalculate_gate(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
+
+            let src_stats = lane.pair_stats.range(0, copy_bytes);
+            let dst_stats = self.ring.stats_copy_slice(slot, lag);
+            client.copy_range(src_stats, dst_stats)?;
+
+            run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
+            run_subpixel_cell_aligned_with_stats(client, &fine, &ring, pair_stats, slot, lag)?;
+        }
 
         Ok(())
     }
 
-    fn run_quick(&self, client: &GpuClient, search: &PairSearch) -> Result<(), GpuError> {
-        let quick = self.quick_inputs(search);
+    fn run_quick_group(&self, client: &GpuClient, searches: &[PairSearch<'_>]) -> Result<(), GpuError> {
+        let quick_finish = StatsFinish::quick(self.width, self.height, self.params.guide_quantile);
 
-        run_quick_noise(client, &quick, &self.stats_scratch, search.stats)
+        for (lane_index, search) in searches.iter().enumerate() {
+            let scratch = &self.lanes[lane_index].stats;
+            scratch.check_quick(self.width, self.height)?;
+            let quick = self.quick_inputs(search);
+            queue_quick_search(client, &quick, scratch, &self.pooled)?;
+        }
+
+        for (lane_index, search) in searches.iter().enumerate() {
+            let scratch = &self.lanes[lane_index].stats;
+            let residuals = ResidualLaunch {
+                centre: &search.centre.levels[FINEST],
+                neighbour: &search.neighbour.levels[FINEST],
+                source: VectorSource::Camera {
+                    camera: search.camera,
+                    index: search.camera_index,
+                },
+                width: self.width,
+                height: self.height,
+            };
+            residuals.queue(client, scratch, &self.pooled)?;
+        }
+
+        for lane_index in 0..searches.len() {
+            let scratch = &self.lanes[lane_index].stats;
+            queue_scope_reset(client, scratch)?;
+        }
+
+        for lane_index in 0..searches.len() {
+            let scratch = &self.lanes[lane_index].stats;
+            queue_scope_dispatch(client, scratch, &quick_finish, &self.pooled)?;
+        }
+
+        let finish_items: Vec<FinishItem<'_>> = searches
+            .iter()
+            .enumerate()
+            .map(|(lane_index, search)| FinishItem {
+                scratch: &self.lanes[lane_index].stats,
+                finish: &quick_finish,
+                pooled: &self.pooled,
+                out_stats: search.stats,
+            })
+            .collect();
+
+        queue_finish_batch(client, &finish_items)
     }
 
-    fn run_quick_if_unpooled(&self, client: &GpuClient, search: &PairSearch) -> Result<(), GpuError> {
+    fn search_levels_group(&self, client: &GpuClient, searches: &[PairSearch<'_>]) -> Result<(), GpuError> {
+        for (lane_index, search) in searches.iter().enumerate() {
+            if let Some(coarse_level) = &search.coarse {
+                let lane = &self.lanes[lane_index];
+                self.search_coarse(client, search, coarse_level, lane)?;
+            }
+        }
+
+        for index in 0..LEVELS.len() {
+            for (lane_index, search) in searches.iter().enumerate() {
+                let lane = &self.lanes[lane_index];
+                self.search_level(client, search, index, lane)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn run_level3_stats_group(
+        &self,
+        client: &GpuClient,
+        searches: &[PairSearch<'_>],
+    ) -> Result<(), GpuError> {
+        let level3_finish = StatsFinish::level3(self.width, self.height);
+
+        for (lane_index, search) in searches.iter().enumerate() {
+            let lane = &self.lanes[lane_index];
+            lane.stats.check_level3(self.width, self.height)?;
+            let residuals = ResidualLaunch {
+                centre: &search.centre.levels[FINEST],
+                neighbour: &search.neighbour.levels[FINEST],
+                source: VectorSource::Vectors(&lane.level_vectors[FINEST]),
+                width: self.width,
+                height: self.height,
+            };
+            residuals.queue(client, &lane.stats, &lane.stats.never_pooled)?;
+        }
+
+        for lane_index in 0..searches.len() {
+            let lane = &self.lanes[lane_index];
+            queue_scope_reset(client, &lane.stats)?;
+            reset_recalculate(client, &lane.recalc)?;
+        }
+
+        for lane_index in 0..searches.len() {
+            let lane = &self.lanes[lane_index];
+            queue_scope_dispatch(client, &lane.stats, &level3_finish, &lane.stats.never_pooled)?;
+        }
+
+        let finish_items: Vec<FinishItem<'_>> = searches
+            .iter()
+            .enumerate()
+            .map(|(lane_index, search)| {
+                let scratch = &self.lanes[lane_index].stats;
+                FinishItem {
+                    scratch,
+                    finish: &level3_finish,
+                    pooled: &scratch.never_pooled,
+                    out_stats: search.stats,
+                }
+            })
+            .collect();
+
+        queue_finish_batch(client, &finish_items)
+    }
+
+    fn run_quick(&self, client: &GpuClient, search: &PairSearch, lane: &LagScratch) -> Result<(), GpuError> {
         let quick = self.quick_inputs(search);
 
-        run_quick_noise_if_unpooled(client, &quick, &self.stats_scratch, &self.pooled, search.stats)
+        run_quick_noise(client, &quick, &lane.stats, search.stats)
     }
 
     fn quick_inputs<'a>(&self, search: &'a PairSearch<'a>) -> QuickInputs<'a> {
@@ -679,47 +870,66 @@ impl MotionPass {
 
     /// Queues the search of the first `depth` levels of one pair, each seeded by the one before,
     /// after the coarse level when the search takes it.
-    fn search_levels(&self, client: &GpuClient, search: &PairSearch, depth: usize) -> Result<(), GpuError> {
+    fn search_levels(
+        &self,
+        client: &GpuClient,
+        search: &PairSearch,
+        depth: usize,
+        lane: &LagScratch,
+    ) -> Result<(), GpuError> {
         if let Some(coarse_level) = &search.coarse {
-            self.search_coarse(client, search, coarse_level)?;
+            self.search_coarse(client, search, coarse_level, lane)?;
         }
 
-        for (index, level) in LEVELS.iter().take(depth).enumerate() {
-            let first = index == 0;
-            let coarse = search.coarse.map(|_| &self.coarse_vectors);
-            let starts = if first {
-                LevelStarts::Camera {
-                    seeds: search.seeds,
-                    coarse,
-                }
-            } else {
-                LevelStarts::Parent(&self.level_vectors[index - 1])
-            };
-            let costs = if first {
-                search.first_costs
-            } else {
-                self.level_costs[index].whole()
-            };
-
-            let inputs = LevelInputs {
-                centre: &search.centre.levels[index],
-                neighbour: &search.neighbour.levels[index],
-                starts,
-                camera: search.camera,
-                camera_index: search.camera_index,
-                guide_stats: search.stats,
-                width: self.width,
-                height: self.height,
-                params: self.params,
-            };
-            let outputs = LevelOutputs {
-                vectors: self.level_vectors[index].whole(),
-                costs,
-            };
-            run_level_search(client, level, &inputs, &outputs)?;
+        for index in 0..depth.min(LEVELS.len()) {
+            self.search_level(client, search, index, lane)?;
         }
 
         Ok(())
+    }
+
+    /// Queues one pyramid level's search of `search` using `lane`.
+    fn search_level(
+        &self,
+        client: &GpuClient,
+        search: &PairSearch,
+        index: usize,
+        lane: &LagScratch,
+    ) -> Result<(), GpuError> {
+        let level = &LEVELS[index];
+        let first = index == 0;
+        let coarse = search.coarse.map(|_| &lane.coarse_vectors);
+        let starts = if first {
+            LevelStarts::Camera {
+                seeds: search.seeds,
+                coarse,
+            }
+        } else {
+            LevelStarts::Parent(&lane.level_vectors[index - 1])
+        };
+        let costs = if first {
+            search.first_costs
+        } else {
+            lane.level_costs[index].whole()
+        };
+
+        let inputs = LevelInputs {
+            centre: &search.centre.levels[index],
+            neighbour: &search.neighbour.levels[index],
+            starts,
+            camera: search.camera,
+            camera_index: search.camera_index,
+            guide_stats: search.stats,
+            width: self.width,
+            height: self.height,
+            params: self.params,
+        };
+        let outputs = LevelOutputs {
+            vectors: lane.level_vectors[index].whole(),
+            costs,
+        };
+
+        run_level_search(client, level, &inputs, &outputs)
     }
 
     /// Queues the search of `coarse_level` of one pair into the coarse vectors.
@@ -728,6 +938,7 @@ impl MotionPass {
         client: &GpuClient,
         search: &PairSearch,
         coarse_level: &LevelSpec,
+        lane: &LagScratch,
     ) -> Result<(), GpuError> {
         let (coarse_width, coarse_height) = coarse_dims(self.width, self.height);
         let inputs = LevelInputs {
@@ -742,8 +953,8 @@ impl MotionPass {
             params: self.params,
         };
         let outputs = LevelOutputs {
-            vectors: self.coarse_vectors.whole(),
-            costs: self.coarse_costs.whole(),
+            vectors: lane.coarse_vectors.whole(),
+            costs: lane.coarse_costs.whole(),
         };
 
         run_level_search(client, coarse_level, &inputs, &outputs)

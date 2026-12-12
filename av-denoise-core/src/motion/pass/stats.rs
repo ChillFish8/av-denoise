@@ -286,6 +286,18 @@ impl StatsScratch {
         })
     }
 
+    /// Fails with a size mismatch of `PASS_QUICK_SEARCH` unless the scratch is for `width` by
+    /// `height`.
+    pub(crate) fn check_quick(&self, width: u32, height: u32) -> Result<(), GpuError> {
+        self.check(&PASS_QUICK_SEARCH, width, height)
+    }
+
+    /// Fails with a size mismatch of `PASS_RESIDUAL_STATS_LEVEL3` unless the scratch is for
+    /// `width` by `height`.
+    pub(crate) fn check_level3(&self, width: u32, height: u32) -> Result<(), GpuError> {
+        self.check(&PASS_RESIDUAL_STATS_LEVEL3, width, height)
+    }
+
     /// Fails with a size mismatch of `kernel` unless the scratch is for a `width` by `height`
     /// frame.
     fn check(&self, kernel: &KernelEntry, width: u32, height: u32) -> Result<(), GpuError> {
@@ -607,16 +619,21 @@ impl StatsFinish {
     }
 }
 
-/// Queues the pass-0 histogram and scope count over the blocks `finish` reduces.
+/// Zeroes the pass-0 histogram buffer of `scratch` before a histogram pass.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn queue_scope(
+pub(crate) fn queue_scope_reset(client: &GpuClient, scratch: &StatsScratch) -> Result<(), GpuError> {
+    client.write_small(&scratch.hist, &ZERO_HIST)
+}
+
+/// Queues the pass-0 histogram and scope count dispatch over the blocks `finish` reduces,
+/// assuming [queue_scope_reset] has already zeroed `scratch.hist`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn queue_scope_dispatch(
     client: &GpuClient,
     scratch: &StatsScratch,
     finish: &StatsFinish,
     pooled: &GpuBuffer,
 ) -> Result<(), GpuError> {
-    client.write_small(&scratch.hist, &ZERO_HIST)?;
-
     let values_bytes = u64::from(finish.values) * WORD_BYTES;
     let block_bytes = u64::from(finish.residuals) * WORD_BYTES;
     let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
@@ -648,6 +665,141 @@ pub(crate) fn queue_scope(
     client.dispatch(&launch)
 }
 
+/// Queues the pass-0 histogram and scope count over the blocks `finish` reduces.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn queue_scope(
+    client: &GpuClient,
+    scratch: &StatsScratch,
+    finish: &StatsFinish,
+    pooled: &GpuBuffer,
+) -> Result<(), GpuError> {
+    queue_scope_reset(client, scratch)?;
+
+    queue_scope_dispatch(client, scratch, finish, pooled)
+}
+
+/// One independent stats finish reduction to interleave with others in [queue_finish_batch].
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct FinishItem<'a> {
+    /// The per-lag scratch buffers for this reduction.
+    pub scratch: &'a StatsScratch,
+    /// The quick or level-3 reduction shape.
+    pub finish: &'a StatsFinish,
+    /// The pooled quick-stats flag buffer.
+    pub pooled: &'a GpuBuffer,
+    /// The destination pair stats buffer range.
+    pub out_stats: BufferRange<'a>,
+}
+
+/// Queues one or more independent stats finish reductions, interleaving each radix stage across
+/// items so disjoint scratch buffers execute without barriers between them.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn queue_finish_batch(client: &GpuClient, items: &[FinishItem<'_>]) -> Result<(), GpuError> {
+    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+    let hist_bytes = STATS_HIST_WORDS * WORD_BYTES;
+    let finish_hist_bytes = FINISH_HIST_WORDS * WORD_BYTES;
+    let finish_state_bytes = FINISH_STATE_WORDS * WORD_BYTES;
+    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
+
+    for item in items {
+        let kernel = finish_kernel(item.scratch, item.finish);
+        if item.out_stats.bytes < stats_bytes {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "pair stats words",
+                expected: PAIR_STATS_WORDS as usize,
+                got: (item.out_stats.bytes / WORD_BYTES) as usize,
+            });
+        }
+    }
+
+    for item in items {
+        let kernel = finish_kernel(item.scratch, item.finish);
+        let quantile_bits = item.finish.quantile.to_bits();
+        let finish_bindings = [
+            item.scratch.hist.range(0, hist_bytes),
+            item.scratch.finish_hist.range(0, finish_hist_bytes),
+            item.scratch.finish_state.range(0, finish_state_bytes),
+            item.out_stats,
+            item.pooled.range(0, pooled_bytes),
+        ];
+        let push_stage0 = [item.finish.values, item.finish.residuals, quantile_bits, 0];
+        let launch_stage0 = Launch {
+            kernel,
+            spec: &[],
+            push: bytemuck::cast_slice(&push_stage0),
+            bindings: &finish_bindings,
+            groups: [1, 1, 1],
+        };
+        client.dispatch(&launch_stage0)?;
+    }
+
+    for stage in 1..=7_u32 {
+        for item in items {
+            let values_bytes = u64::from(item.finish.values) * WORD_BYTES;
+            let block_bytes = u64::from(item.finish.residuals) * WORD_BYTES;
+            let values = if item.finish.quick {
+                item.scratch.block_values.range(0, values_bytes)
+            } else {
+                client.dummy_buffer().whole()
+            };
+            let max_count = item.finish.residuals.max(item.finish.values);
+            let groups = max_count.div_ceil(STATS_HIST_THREADS).clamp(1, STATS_HIST_GROUPS);
+            let quick_flag = u32::from(item.finish.quick);
+            let radix_bindings = [
+                values,
+                item.scratch.energies.range(0, block_bytes),
+                item.scratch.rhos.range(0, block_bytes),
+                item.scratch.gates.range(0, block_bytes),
+                item.pooled.range(0, pooled_bytes),
+                item.scratch.finish_state.range(0, finish_state_bytes),
+                item.scratch.finish_hist.range(0, finish_hist_bytes),
+            ];
+            let radix_push = [item.finish.values, item.finish.residuals, stage, quick_flag];
+            let radix_launch = Launch {
+                kernel: &PASS_STATS_RADIX_HIST,
+                spec: &[],
+                push: bytemuck::cast_slice(&radix_push),
+                bindings: &radix_bindings,
+                groups: [groups, 1, 1],
+            };
+            client.dispatch(&radix_launch)?;
+        }
+
+        for item in items {
+            let kernel = finish_kernel(item.scratch, item.finish);
+            let quantile_bits = item.finish.quantile.to_bits();
+            let finish_bindings = [
+                item.scratch.hist.range(0, hist_bytes),
+                item.scratch.finish_hist.range(0, finish_hist_bytes),
+                item.scratch.finish_state.range(0, finish_state_bytes),
+                item.out_stats,
+                item.pooled.range(0, pooled_bytes),
+            ];
+            let finish_push = [item.finish.values, item.finish.residuals, quantile_bits, stage];
+            let finish_launch = Launch {
+                kernel,
+                spec: &[],
+                push: bytemuck::cast_slice(&finish_push),
+                bindings: &finish_bindings,
+                groups: [1, 1, 1],
+            };
+            client.dispatch(&finish_launch)?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn finish_kernel(scratch: &StatsScratch, finish: &StatsFinish) -> &'static KernelEntry {
+    if finish.quick {
+        scratch.variant.quick_finish
+    } else {
+        scratch.variant.level3_finish
+    }
+}
+
 /// Queues the finish `finish` describes, reducing the scratch into `out_stats`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn queue_finish(
@@ -657,87 +809,12 @@ pub(crate) fn queue_finish(
     pooled: &GpuBuffer,
     out_stats: BufferRange<'_>,
 ) -> Result<(), GpuError> {
-    let kernel = if finish.quick {
-        scratch.variant.quick_finish
-    } else {
-        scratch.variant.level3_finish
-    };
-
-    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
-    if out_stats.bytes < stats_bytes {
-        return Err(GpuError::LaunchMismatch {
-            name: kernel.name,
-            what: "pair stats words",
-            expected: PAIR_STATS_WORDS as usize,
-            got: (out_stats.bytes / WORD_BYTES) as usize,
-        });
-    }
-
-    let values_bytes = u64::from(finish.values) * WORD_BYTES;
-    let block_bytes = u64::from(finish.residuals) * WORD_BYTES;
-    let hist_bytes = STATS_HIST_WORDS * WORD_BYTES;
-    let finish_hist_bytes = FINISH_HIST_WORDS * WORD_BYTES;
-    let finish_state_bytes = FINISH_STATE_WORDS * WORD_BYTES;
-    let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
-    let values = if finish.quick {
-        scratch.block_values.range(0, values_bytes)
-    } else {
-        client.dummy_buffer().whole()
-    };
-
-    let max_count = finish.residuals.max(finish.values);
-    let groups = max_count.div_ceil(STATS_HIST_THREADS).clamp(1, STATS_HIST_GROUPS);
-    let quick_flag = u32::from(finish.quick);
-    let quantile_bits = finish.quantile.to_bits();
-
-    let finish_bindings = [
-        scratch.hist.range(0, hist_bytes),
-        scratch.finish_hist.range(0, finish_hist_bytes),
-        scratch.finish_state.range(0, finish_state_bytes),
+    let item = FinishItem {
+        scratch,
+        finish,
+        pooled,
         out_stats,
-        pooled.range(0, pooled_bytes),
-    ];
-    let radix_bindings = [
-        values,
-        scratch.energies.range(0, block_bytes),
-        scratch.rhos.range(0, block_bytes),
-        scratch.gates.range(0, block_bytes),
-        pooled.range(0, pooled_bytes),
-        scratch.finish_state.range(0, finish_state_bytes),
-        scratch.finish_hist.range(0, finish_hist_bytes),
-    ];
-
-    let push_stage0 = [finish.values, finish.residuals, quantile_bits, 0];
-    let launch_stage0 = Launch {
-        kernel,
-        spec: &[],
-        push: bytemuck::cast_slice(&push_stage0),
-        bindings: &finish_bindings,
-        groups: [1, 1, 1],
     };
-    client.dispatch(&launch_stage0)?;
 
-    for stage in 1..=7_u32 {
-        let radix_push = [finish.values, finish.residuals, stage, quick_flag];
-        let radix_launch = Launch {
-            kernel: &PASS_STATS_RADIX_HIST,
-            spec: &[],
-            push: bytemuck::cast_slice(&radix_push),
-            bindings: &radix_bindings,
-            groups: [groups, 1, 1],
-        };
-        client.dispatch(&radix_launch)?;
-
-        let finish_push = [finish.values, finish.residuals, quantile_bits, stage];
-        let finish_launch = Launch {
-            kernel,
-            spec: &[],
-            push: bytemuck::cast_slice(&finish_push),
-            bindings: &finish_bindings,
-            groups: [1, 1, 1],
-        };
-        client.dispatch(&finish_launch)?;
-    }
-
-    Ok(())
+    queue_finish_batch(client, &[item])
 }

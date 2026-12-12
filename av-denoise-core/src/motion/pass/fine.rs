@@ -5,7 +5,16 @@ use super::ring::PAIR_STATS_WORDS;
 use super::search::SSD_LOOP_BASE;
 use super::{PassRingBuffers, check_centre_slot, check_lag, check_ring_blocks};
 use crate::gpu::shader_index::{PASS_RECALCULATE_GATE, PASS_RECALCULATE_SEARCH, PASS_SUBPIXEL};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch, KernelEntry, Launch, WORD_BYTES};
+use crate::gpu::{
+    BufferRange,
+    GpuBuffer,
+    GpuClient,
+    GpuError,
+    IndirectLaunch,
+    KernelEntry,
+    Launch,
+    WORD_BYTES,
+};
 
 /// Threads in one workgroup of `pass_recalculate_gate`.
 const RECALC_GATE_UNITS: u32 = 256;
@@ -168,19 +177,9 @@ pub(crate) fn run_fine(
     run_subpixel(client, inputs, ring, centre_slot, lag)
 }
 
-/// Queues the fine level for one centre slot and lag with cell-aligned sub-pixel offsets.
-///
-/// It reads the pair's level-3 `v` and `area` from the slice's stats.
-pub(crate) fn run_fine_cell_aligned(
-    client: &GpuClient,
-    inputs: &FineInputs,
-    scratch: &RecalcScratch,
-    ring: &PassRingBuffers<'_>,
-    centre_slot: u32,
-    lag: i32,
-) -> Result<(), GpuError> {
-    run_recalculate(client, inputs, scratch, ring, centre_slot, lag)?;
-    run_subpixel_cell_aligned(client, inputs, ring, centre_slot, lag)
+/// Resets the indirect dispatch arguments in `scratch` before [run_recalculate_gate].
+pub(crate) fn reset_recalculate(client: &GpuClient, scratch: &RecalcScratch) -> Result<(), GpuError> {
+    client.write_small(&scratch.indirect, &RECALC_INDIRECT_RESET)
 }
 
 /// Queues the two-pass recalculation of the level-3 field on the fine grid into the ring's vectors
@@ -193,6 +192,31 @@ pub(crate) fn run_recalculate(
     inputs: &FineInputs,
     scratch: &RecalcScratch,
     ring: &PassRingBuffers<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    let slice = FineSlice::new(
+        &PASS_RECALCULATE_GATE,
+        ring,
+        (inputs.width, inputs.height),
+        centre_slot,
+        lag,
+    )?;
+    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+    let stats = ring.stats.range(slice.stats_offset, stats_bytes);
+    reset_recalculate(client, scratch)?;
+    run_recalculate_gate(client, inputs, scratch, ring, stats, centre_slot, lag)?;
+    run_recalculate_search(client, inputs, scratch, ring, stats, centre_slot, lag)
+}
+
+/// Queues `pass_recalculate_gate` reading pair stats from `stats`, assuming [reset_recalculate]
+/// has already reset `scratch.indirect`.
+pub(crate) fn run_recalculate_gate(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    scratch: &RecalcScratch,
+    ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
@@ -215,12 +239,9 @@ pub(crate) fn run_recalculate(
     let parent_grid = PassGrid::for_level(width, height, &LEVEL3);
     let guide_bytes = u64::from(width * height) * WORD_BYTES;
     let parent_bytes = parent_grid.blocks() * 2 * WORD_BYTES;
-    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
     let vector_bytes = slice.vector_bytes();
     let cost_bytes = slice.cost_bytes();
     let worklist_bytes = slice.blocks * WORD_BYTES;
-
-    client.write_small(&scratch.indirect, &RECALC_INDIRECT_RESET)?;
 
     let gate_push = [
         width,
@@ -234,7 +255,7 @@ pub(crate) fn run_recalculate(
         inputs.centre.range(0, guide_bytes),
         inputs.neighbour.range(0, guide_bytes),
         inputs.parent.range(0, parent_bytes),
-        ring.stats.range(slice.stats_offset, stats_bytes),
+        stats,
         ring.vectors.range(slice.vector_offset, vector_bytes),
         ring.costs.range(slice.cost_offset, cost_bytes),
         scratch.worklist.range(0, worklist_bytes),
@@ -248,7 +269,41 @@ pub(crate) fn run_recalculate(
         bindings: &gate_bindings,
         groups: [gate_groups, 1, 1],
     };
-    client.dispatch(&gate_launch)?;
+
+    client.dispatch(&gate_launch)
+}
+
+/// Queues `pass_recalculate_search` reading pair stats from `stats`, after [run_recalculate_gate].
+pub(crate) fn run_recalculate_search(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    scratch: &RecalcScratch,
+    ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    let search_kernel = &PASS_RECALCULATE_SEARCH;
+    let params = inputs.params;
+    if params.recalc_radius != RECALC_RADIUS {
+        let radius = params.recalc_radius;
+        let variant = format!("a recalculation {radius} px either side");
+        return Err(GpuError::MissingVariant {
+            name: search_kernel.name,
+            variant,
+        });
+    }
+
+    let width = inputs.width;
+    let height = inputs.height;
+    let slice = FineSlice::new(search_kernel, ring, (width, height), centre_slot, lag)?;
+    let grid = PassGrid::for_level(width, height, &FINE);
+    let parent_grid = PassGrid::for_level(width, height, &LEVEL3);
+    let guide_bytes = u64::from(width * height) * WORD_BYTES;
+    let parent_bytes = parent_grid.blocks() * 2 * WORD_BYTES;
+    let vector_bytes = slice.vector_bytes();
+    let cost_bytes = slice.cost_bytes();
+    let worklist_bytes = slice.blocks * WORD_BYTES;
 
     let search_push = [
         width,
@@ -264,7 +319,7 @@ pub(crate) fn run_recalculate(
         inputs.centre.range(0, guide_bytes),
         inputs.neighbour.range(0, guide_bytes),
         inputs.parent.range(0, parent_bytes),
-        ring.stats.range(slice.stats_offset, stats_bytes),
+        stats,
         scratch.worklist.range(0, worklist_bytes),
         ring.vectors.range(slice.vector_offset, vector_bytes),
         ring.costs.range(slice.cost_offset, cost_bytes),
@@ -292,7 +347,17 @@ pub(crate) fn run_subpixel(
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
-    dispatch_subpixel(client, inputs, ring, centre_slot, lag, false)
+    let slice = FineSlice::new(
+        &PASS_SUBPIXEL,
+        ring,
+        (inputs.width, inputs.height),
+        centre_slot,
+        lag,
+    )?;
+    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+    let stats = ring.stats.range(slice.stats_offset, stats_bytes);
+
+    dispatch_subpixel(client, inputs, ring, stats, centre_slot, lag, false)
 }
 
 /// Queues the sub-pixel offsets on the stride-8 cell grid into the ring's offsets.
@@ -305,13 +370,37 @@ pub(crate) fn run_subpixel_cell_aligned(
     centre_slot: u32,
     lag: i32,
 ) -> Result<(), GpuError> {
-    dispatch_subpixel(client, inputs, ring, centre_slot, lag, true)
+    let slice = FineSlice::new(
+        &PASS_SUBPIXEL,
+        ring,
+        (inputs.width, inputs.height),
+        centre_slot,
+        lag,
+    )?;
+    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+    let stats = ring.stats.range(slice.stats_offset, stats_bytes);
+
+    dispatch_subpixel(client, inputs, ring, stats, centre_slot, lag, true)
+}
+
+/// Queues the sub-pixel offsets on the stride-8 cell grid into the ring's offsets, reading pair
+/// stats from `stats`.
+pub(crate) fn run_subpixel_cell_aligned_with_stats(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    dispatch_subpixel(client, inputs, ring, stats, centre_slot, lag, true)
 }
 
 fn dispatch_subpixel(
     client: &GpuClient,
     inputs: &FineInputs,
     ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
     centre_slot: u32,
     lag: i32,
     cell_aligned: bool,
@@ -322,7 +411,6 @@ fn dispatch_subpixel(
     let slice = FineSlice::new(kernel, ring, (width, height), centre_slot, lag)?;
     let grid = PassGrid::for_level(width, height, &FINE);
     let guide_bytes = u64::from(width * height) * WORD_BYTES;
-    let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
     let vector_bytes = slice.vector_bytes();
     let params = inputs.params;
     let groups_x = if cell_aligned {
@@ -350,7 +438,7 @@ fn dispatch_subpixel(
         inputs.centre.range(0, guide_bytes),
         inputs.neighbour.range(0, guide_bytes),
         ring.vectors.range(slice.vector_offset, vector_bytes),
-        ring.stats.range(slice.stats_offset, stats_bytes),
+        stats,
         ring.offsets.range(slice.vector_offset, vector_bytes),
     ];
     let launch = Launch {
