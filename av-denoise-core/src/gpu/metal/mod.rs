@@ -5,7 +5,7 @@ mod readback;
 mod timestamps;
 
 use std::iter;
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
@@ -29,6 +29,7 @@ use self::memory::{MetalMemory, PushPage, check_fit};
 use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch};
 use self::readback::Readback;
 use self::timestamps::{StampWrite, Timestamps};
+use crate::gpu::client::MAX_BINDINGS;
 use crate::gpu::shaders::KernelEntry;
 use crate::gpu::{
     BoundRange,
@@ -342,6 +343,28 @@ impl MetalBackend {
         })
     }
 
+    /// Queues a staged copy of `data` to the start of `target`.
+    ///
+    /// The caller has checked `data` is a multiple of 4 bytes, at most 65,536 bytes, and fits
+    /// inside `target`. Writing through a fresh staging buffer and blit copy avoids racing with
+    /// queued GPU reads of `target`.
+    pub(crate) fn write_small(&self, target: &MetalBuffer, data: &[u8]) -> Result<(), GpuError> {
+        self.check_owned(target)?;
+
+        let bytes = data.len() as u64;
+        if bytes == 0 {
+            return Ok(());
+        }
+
+        let staging = self.upload(data)?;
+        let region = CopyRegion {
+            source_offset: 0,
+            target_offset: 0,
+            bytes,
+        };
+        self.copy_range(&staging, target, &region)
+    }
+
     /// Queues one dispatch of `kernel` with `buffers[n]` bound at slot `n`.
     ///
     /// The caller has checked the spec, push and binding counts against the kernel.
@@ -353,20 +376,34 @@ impl MetalBackend {
         buffers: &[BoundRange<'_, MetalBuffer>],
         groups: [u32; 3],
     ) -> Result<(), GpuError> {
-        let mut bindings = Vec::with_capacity(buffers.len());
-        for bound in buffers {
+        let count = buffers.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
+        let mut bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS] =
+            [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+        for (slot, bound) in bindings[..count].iter_mut().zip(buffers) {
             self.check_owned(bound.buffer)?;
 
             let memory = &*bound.buffer.memory;
             let bytes = if bound.whole { memory.length } else { bound.bytes };
-            bindings.push(Binding {
+            slot.write(Binding {
                 buffer: &memory.hal,
                 offset: bound.offset,
                 bytes,
             });
         }
 
-        self.core.dispatch(kernel, spec, push, &bindings, groups, None)
+        let ptr = bindings.as_ptr().cast::<Binding<'_>>();
+        // SAFETY: every element in `..count` was initialised in the loop above.
+        let bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
+        self.core.dispatch(kernel, spec, push, bindings, groups, None)
     }
 
     /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
@@ -427,18 +464,27 @@ impl Core {
 
             let page = self.push_page(&mut state, push)?;
 
-            let mut bindings = bindings.to_vec();
+            let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
+                [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
+            let mut count = bindings.len();
+            for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
+                slot.write(*binding);
+            }
             if let Some((page, offset)) = &page {
-                bindings.push(Binding {
+                all_bindings[count].write(Binding {
                     buffer: &page.memory.hal,
                     offset: *offset,
                     bytes: push.len() as u64,
                 });
+                count += 1;
             }
+            let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
+            // SAFETY: every element in `..count` was initialised above.
+            let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
 
             let stamps = stamp.map(|stamp| stamp.writes);
             let recorded = self.record_compute(&mut state, stamps, |encoder| {
-                record_dispatch(device, encoder, kernel, &bound, &bindings, groups)
+                record_dispatch(device, encoder, kernel, &bound, all_bindings, groups)
             });
 
             if let Some((page, _)) = page {

@@ -339,3 +339,19 @@ pub(super) fn backend_error(action: &str, error: vk::Result) -> GpuError {
     let message = format!("cannot {action}, {error}");
     GpuError::Backend(message)
 }
+
+/// Records an inline update of `data` at the start of `target`.
+///
+/// The caller has checked `data` is non-empty, a multiple of 4 bytes, at most 65,536 bytes, and
+/// fits inside `target`.
+pub(super) fn record_update_buffer(
+    device: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    target: vk::Buffer,
+    data: &[u8],
+) {
+    // SAFETY: the command buffer is recording under the lock, `target` is live with
+    // `TRANSFER_DST`, and `data` is non-empty, 4-byte aligned in length, at most 65,536 bytes, and
+    // fits inside `target`.
+    unsafe { device.cmd_update_buffer(command_buffer, target, 0, data) };
+}

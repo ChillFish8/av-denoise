@@ -53,6 +53,10 @@ pub(crate) struct PassCameras {
     pub(crate) lag_cameras: GpuBuffer,
     /// One model per adjacent pair of the window.
     pub(crate) step_cameras: GpuBuffer,
+    /// Persistent gap table for composing lag cameras.
+    lag_gap_table: GpuBuffer,
+    /// Persistent gap table for composing step cameras.
+    step_gap_table: GpuBuffer,
     max_steps: u32,
 }
 
@@ -63,10 +67,16 @@ impl PassCameras {
         let cameras: Vec<f32> = (0..max_steps).flat_map(|_| IDENTITY_AFFINE).collect();
         let lag_cameras = client.upload(&cameras)?;
         let step_cameras = client.upload(&cameras)?;
+        let lag_gap_bytes = u64::from(max_steps) * u64::from(max_steps) * WORD_BYTES;
+        let step_gap_bytes = u64::from(max_steps) * WORD_BYTES;
+        let lag_gap_table = client.alloc(lag_gap_bytes)?;
+        let step_gap_table = client.alloc(step_gap_bytes)?;
 
         Ok(Self {
             lag_cameras,
             step_cameras,
+            lag_gap_table,
+            step_gap_table,
             max_steps,
         })
     }
@@ -89,18 +99,18 @@ impl PassCameras {
         let max_steps = self.max_steps;
         let ring_depth = models.depth();
         let lag_gaps = compose_gaps(lag_frames, centre_index as usize, max_steps as usize, ring_depth);
-        let lag_gap_table = client.upload_read_only(&lag_gaps)?;
+        client.write_small(&self.lag_gap_table, &lag_gaps)?;
 
         let step_gaps: Vec<u32> = lag_frames
             .windows(2)
             .flat_map(|pair| compose_gaps(pair, 0, 1, ring_depth))
             .collect();
-        let step_gap_table = client.upload_read_only(&step_gaps)?;
+        client.write_small(&self.step_gap_table, &step_gaps)?;
 
         run_compose_models(
             client,
             models.buffer(),
-            &lag_gap_table,
+            &self.lag_gap_table,
             &self.lag_cameras,
             steps,
             centre_index,
@@ -109,7 +119,7 @@ impl PassCameras {
         run_compose_models(
             client,
             models.buffer(),
-            &step_gap_table,
+            &self.step_gap_table,
             &self.step_cameras,
             steps,
             0,

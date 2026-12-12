@@ -1,3 +1,4 @@
+use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -178,6 +179,12 @@ enum UploadUse {
 
 /// The bytes of the client's dummy buffer, one word.
 const DUMMY_BYTES: u64 = 4;
+
+/// Maximum storage buffer bindings a single dispatch accepts.
+pub(super) const MAX_BINDINGS: usize = 16;
+
+/// Maximum bytes [GpuClient::write_small] accepts in one inline update.
+pub(super) const MAX_WRITE_SMALL_BYTES: usize = 65_536;
 
 /// The GPU API a client drives.
 pub(super) enum Backend {
@@ -474,6 +481,48 @@ impl GpuClient {
         }
     }
 
+    /// Queues an inline write of `data` to the start of `target`.
+    ///
+    /// The byte length must be a multiple of 4, at most 65,536 bytes, and fit inside `target`. An
+    /// empty slice does nothing.
+    pub(crate) fn write_small<T: Pod>(&self, target: &GpuBuffer, data: &[T]) -> Result<(), GpuError> {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        if bytes.is_empty() {
+            return Ok(());
+        }
+
+        let byte_len = bytes.len();
+        if byte_len > MAX_WRITE_SMALL_BYTES {
+            let message =
+                format!("inline write of {byte_len} bytes exceeds the {MAX_WRITE_SMALL_BYTES} byte limit");
+            return Err(GpuError::Backend(message));
+        }
+
+        let target_bytes = target.bytes();
+        let valid_words = byte_len.is_multiple_of(4);
+        let fits = (byte_len as u64) <= target_bytes;
+        if !valid_words || !fits {
+            return Err(GpuError::BindingRange {
+                offset: 0,
+                bytes: byte_len as u64,
+                size: target_bytes,
+            });
+        }
+
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => {
+                let memory = target.memory.vulkan()?;
+                vulkan.write_small(memory, bytes)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let memory = target.memory.metal()?;
+                metal.write_small(memory, bytes)
+            },
+        }
+    }
+
     /// Queues one dispatch of `launch.kernel`.
     ///
     /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
@@ -533,13 +582,24 @@ impl GpuClient {
             return Err(GpuError::Backend(message));
         }
 
+        let count = launch.bindings.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
         match &*self.backend {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => {
-                let mut buffers = Vec::with_capacity(launch.bindings.len());
-                for binding in launch.bindings {
+                let mut buffers: [MaybeUninit<BoundRange<'_, VulkanBuffer>>; MAX_BINDINGS] =
+                    [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+                for (slot, binding) in buffers[..count].iter_mut().zip(launch.bindings) {
                     let memory = binding.buffer.memory.vulkan()?;
-                    buffers.push(BoundRange {
+                    slot.write(BoundRange {
                         buffer: memory,
                         offset: binding.offset,
                         bytes: binding.bytes,
@@ -547,14 +607,18 @@ impl GpuClient {
                     });
                 }
 
-                vulkan.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
+                let ptr = buffers.as_ptr().cast::<BoundRange<'_, VulkanBuffer>>();
+                // SAFETY: every element in `..count` was initialised in the loop above.
+                let buffers = unsafe { std::slice::from_raw_parts(ptr, count) };
+                vulkan.dispatch(kernel, launch.spec, launch.push, buffers, launch.groups)
             },
             #[cfg(feature = "metal")]
             Backend::Metal(metal) => {
-                let mut buffers = Vec::with_capacity(launch.bindings.len());
-                for binding in launch.bindings {
+                let mut buffers: [MaybeUninit<BoundRange<'_, MetalBuffer>>; MAX_BINDINGS] =
+                    [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+                for (slot, binding) in buffers[..count].iter_mut().zip(launch.bindings) {
                     let memory = binding.buffer.memory.metal()?;
-                    buffers.push(BoundRange {
+                    slot.write(BoundRange {
                         buffer: memory,
                         offset: binding.offset,
                         bytes: binding.bytes,
@@ -562,7 +626,10 @@ impl GpuClient {
                     });
                 }
 
-                metal.dispatch(kernel, launch.spec, launch.push, &buffers, launch.groups)
+                let ptr = buffers.as_ptr().cast::<BoundRange<'_, MetalBuffer>>();
+                // SAFETY: every element in `..count` was initialised in the loop above.
+                let buffers = unsafe { std::slice::from_raw_parts(ptr, count) };
+                metal.dispatch(kernel, launch.spec, launch.push, buffers, launch.groups)
             },
         }
     }

@@ -30,13 +30,14 @@ pub(crate) use self::pipeline_cache::{
     seal,
     unseal,
 };
-use self::queue::{QueueRole, QueueSet, Recorder};
+use self::queue::{QueueRole, QueueSet, Recorder, record_update_buffer};
 use self::timestamps::Timestamps;
 #[cfg(test)]
 pub(crate) use self::timestamps::elapsed_between;
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
 use self::transfer::{Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
+use crate::gpu::client::MAX_BINDINGS;
 use crate::gpu::shaders::KernelEntry;
 use crate::gpu::{
     BoundRange,
@@ -286,6 +287,23 @@ impl VulkanBackend {
         Ok(())
     }
 
+    /// Queues an inline update of `data` at the start of `target`.
+    ///
+    /// The caller has checked `data` is non-empty, a multiple of 4 bytes, at most 65,536 bytes,
+    /// and fits inside `target`.
+    pub(crate) fn write_small(&self, target: &VulkanBuffer, data: &[u8]) -> Result<(), GpuError> {
+        self.check_owned(target)?;
+
+        let device = &self.core.device.device;
+        let mut state = lock(&self.core.state);
+        self.core
+            .record(&mut state, QueueRole::Compute, |command_buffer| {
+                record_update_buffer(device, command_buffer, target.buffer, data);
+            })?;
+
+        Ok(())
+    }
+
     /// Queues one dispatch of `kernel` with `buffers[n]` bound at each binding number `n` the
     /// kernel reads.
     ///
@@ -299,26 +317,37 @@ impl VulkanBackend {
         buffers: &[BoundRange<'_, VulkanBuffer>],
         groups: [u32; 3],
     ) -> Result<(), GpuError> {
-        let mut infos = Vec::with_capacity(kernel.bindings.len());
-        for &binding in kernel.bindings {
+        let count = kernel.bindings.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
+        let mut infos = [vk::DescriptorBufferInfo::default(); MAX_BINDINGS];
+        for (slot, &binding) in infos[..count].iter_mut().zip(kernel.bindings) {
             let bound = &buffers[binding as usize];
             self.check_owned(bound.buffer)?;
 
             let range = if bound.whole { vk::WHOLE_SIZE } else { bound.bytes };
-            infos.push(vk::DescriptorBufferInfo {
+            *slot = vk::DescriptorBufferInfo {
                 buffer: bound.buffer.buffer,
                 offset: bound.offset,
                 range,
-            });
+            };
         }
 
         let device = &self.core.device;
         let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
+        let infos = &infos[..count];
 
         let mut state = lock(&self.core.state);
         self.core
             .record(&mut state, QueueRole::Compute, |command_buffer| {
-                let descriptors = kernel.bindings.iter().copied().zip(&infos);
+                let descriptors = kernel.bindings.iter().copied().zip(infos);
                 record_dispatch(device, command_buffer, pipeline, descriptors, push, groups);
             })?;
 

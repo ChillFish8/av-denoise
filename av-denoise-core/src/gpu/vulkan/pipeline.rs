@@ -11,6 +11,7 @@ use super::device::VulkanDevice;
 use super::lock;
 use super::pipeline_cache::DiskCache;
 use super::queue::backend_error;
+use crate::gpu::client::MAX_BINDINGS;
 use crate::gpu::launch::check_push_size;
 use crate::gpu::shaders::{KernelEntry, spirv_words};
 use crate::gpu::{GpuError, SubgroupSizes};
@@ -321,15 +322,17 @@ pub(super) fn record_dispatch<'a>(
     push: &[u8],
     groups: [u32; 3],
 ) {
-    let writes: Vec<vk::WriteDescriptorSet> = descriptors
-        .map(|(binding, info)| {
-            let infos = std::slice::from_ref(info);
-            vk::WriteDescriptorSet::default()
-                .dst_binding(binding)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .buffer_info(infos)
-        })
-        .collect();
+    let mut writes = [vk::WriteDescriptorSet::default(); MAX_BINDINGS];
+    let mut count = 0;
+    for (binding, info) in descriptors {
+        let infos = std::slice::from_ref(info);
+        writes[count] = vk::WriteDescriptorSet::default()
+            .dst_binding(binding)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(infos);
+        count += 1;
+    }
+    let writes = &writes[..count];
 
     let bind_point = vk::PipelineBindPoint::COMPUTE;
     // SAFETY: the command buffer is recording under the lock, the pipeline and layout are live
@@ -345,7 +348,7 @@ pub(super) fn record_dispatch<'a>(
                 bind_point,
                 pipeline.layout,
                 0,
-                &writes,
+                writes,
             );
         }
 

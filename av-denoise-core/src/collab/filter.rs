@@ -95,6 +95,29 @@ pub(crate) fn filter_kernel(groups: u32, channels: u32) -> Result<&'static Kerne
     }
 }
 
+/// Maximum specialisation constants any collaborative kernel declares.
+const MAX_SPECS: usize = 24;
+
+/// Selects the spec values that survived dead-code stripping in `kernel` into a stack buffer.
+fn spec_values_stack(kernel: &KernelEntry, values: &[u32]) -> Result<([u32; MAX_SPECS], usize), GpuError> {
+    let count = kernel.spec_ids.len();
+    if count > MAX_SPECS {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "specialisation constants or fewer",
+            expected: MAX_SPECS,
+            got: count,
+        });
+    }
+
+    let mut selected = [0u32; MAX_SPECS];
+    for (slot, &id) in selected[..count].iter_mut().zip(kernel.spec_ids) {
+        *slot = values[id as usize];
+    }
+
+    Ok((selected, count))
+}
+
 /// Builds the surviving specialisation constants for a `collab_filter` dispatch.
 pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::CollabShape) -> Vec<u32> {
     let colour_spec = colour_table_spec();
@@ -221,7 +244,8 @@ impl GpuClient {
             launch.group_weight.range(0, group_weight_bytes),
         ];
         let groups_x = fused_cubes_x(launch.width, groups);
-        let spec_slice = &spec[..kernel.spec_ids.len()];
+        let (spec_buf, spec_len) = spec_values_stack(kernel, &spec)?;
+        let spec_slice = &spec_buf[..spec_len];
         let dispatch = Launch {
             kernel,
             spec: spec_slice,

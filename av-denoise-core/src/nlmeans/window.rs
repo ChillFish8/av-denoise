@@ -152,15 +152,12 @@ impl WindowLaunch<'_> {
         let side = u64::from(2 * search_radius + 1);
         let offsets_bytes = side * side * WORD_BYTES;
 
-        let mut bindings = vec![self.input.whole()];
-        if let Some(reference) = self.reference {
-            bindings.push(reference.whole());
-        }
-        bindings.push(accum.accum.range(0, frame_bytes));
-        bindings.push(accum.weight_sum.range(0, pixel_bytes));
-        bindings.push(accum.max_weight.range(0, pixel_bytes));
-        bindings.push(self.noise.range(0, noise_bytes));
-        bindings.push(offsets.range(0, offsets_bytes));
+        let input_range = self.input.whole();
+        let accum_range = accum.accum.range(0, frame_bytes);
+        let weight_range = accum.weight_sum.range(0, pixel_bytes);
+        let max_weight_range = accum.max_weight.range(0, pixel_bytes);
+        let noise_range = self.noise.range(0, noise_bytes);
+        let offsets_range = offsets.range(0, offsets_bytes);
 
         let spec = [
             self.geometry.width,
@@ -169,15 +166,48 @@ impl WindowLaunch<'_> {
             search_radius,
         ];
         let push = [self.frame_t, self.h2_field];
-        let launch = Launch {
-            kernel: entry,
-            spec: &spec,
-            push: bytemuck::cast_slice(&push),
-            bindings: &bindings,
-            groups: self.groups(),
-        };
+        let push_bytes = bytemuck::cast_slice(&push);
+        let groups = self.groups();
 
-        client.dispatch(&launch)
+        match self.reference {
+            Some(reference) => {
+                let bindings = [
+                    input_range,
+                    reference.whole(),
+                    accum_range,
+                    weight_range,
+                    max_weight_range,
+                    noise_range,
+                    offsets_range,
+                ];
+                let launch = Launch {
+                    kernel: entry,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups,
+                };
+                client.dispatch(&launch)
+            },
+            None => {
+                let bindings = [
+                    input_range,
+                    accum_range,
+                    weight_range,
+                    max_weight_range,
+                    noise_range,
+                    offsets_range,
+                ];
+                let launch = Launch {
+                    kernel: entry,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups,
+                };
+                client.dispatch(&launch)
+            },
+        }
     }
 
     /// Queues a symmetric neighbour pair over the whole search window into `accum`.
@@ -223,16 +253,11 @@ impl WindowLaunch<'_> {
             None => (dummy, dummy, 0_u32, 1_u32, 1_u32, 1_u32),
         };
 
-        let mut bindings = vec![self.input.whole()];
-        if let Some(reference) = self.reference {
-            bindings.push(reference.whole());
-        }
-        bindings.push(accum.accum.range(0, frame_bytes));
-        bindings.push(accum.weight_sum.range(0, pixel_bytes));
-        bindings.push(accum.max_weight.range(0, pixel_bytes));
-        bindings.push(conf_fwd);
-        bindings.push(conf_bwd);
-        bindings.push(self.noise.range(0, noise_bytes));
+        let input_range = self.input.whole();
+        let accum_range = accum.accum.range(0, frame_bytes);
+        let weight_range = accum.weight_sum.range(0, pixel_bytes);
+        let max_weight_range = accum.max_weight.range(0, pixel_bytes);
+        let noise_range = self.noise.range(0, noise_bytes);
 
         let spec = [
             self.geometry.width,
@@ -245,15 +270,50 @@ impl WindowLaunch<'_> {
             blocks_y,
         ];
         let push = [self.frame_t, frame_fwd, frame_bwd, self.h2_field];
-        let launch = Launch {
-            kernel: entry,
-            spec: &spec,
-            push: bytemuck::cast_slice(&push),
-            bindings: &bindings,
-            groups: self.groups(),
-        };
+        let push_bytes = bytemuck::cast_slice(&push);
+        let groups = self.groups();
 
-        client.dispatch(&launch)
+        match self.reference {
+            Some(reference) => {
+                let bindings = [
+                    input_range,
+                    reference.whole(),
+                    accum_range,
+                    weight_range,
+                    max_weight_range,
+                    conf_fwd,
+                    conf_bwd,
+                    noise_range,
+                ];
+                let launch = Launch {
+                    kernel: entry,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups,
+                };
+                client.dispatch(&launch)
+            },
+            None => {
+                let bindings = [
+                    input_range,
+                    accum_range,
+                    weight_range,
+                    max_weight_range,
+                    conf_fwd,
+                    conf_bwd,
+                    noise_range,
+                ];
+                let launch = Launch {
+                    kernel: entry,
+                    spec: &spec,
+                    push: push_bytes,
+                    bindings: &bindings,
+                    groups,
+                };
+                client.dispatch(&launch)
+            },
+        }
     }
 
     /// Fails unless `frame_t` is a whole frame of `input` and of `reference` when it is set.

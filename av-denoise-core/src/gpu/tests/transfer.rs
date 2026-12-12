@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use half::f16;
 
-use super::kernels::hashed_words;
+use super::kernels::{dispatch_copy_words, hashed_words};
+use crate::gpu::client::MAX_WRITE_SMALL_BYTES;
 use crate::gpu::vulkan::RING_SLOTS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::testing::test_gpu_client;
@@ -246,4 +247,96 @@ fn threads_share_one_client() {
             });
         }
     });
+}
+
+#[test]
+fn write_small_updates_buffer_in_place() {
+    let client = test_gpu_client();
+    let initial = vec![0xDEAD_BEEFu32; 32];
+    let buffer = client.upload(&initial).unwrap();
+
+    let prefix = hashed_words(12);
+    client.write_small(&buffer, &prefix).unwrap();
+    let read = client.read::<u32>(&buffer).unwrap();
+
+    assert_eq!(&read[..12], &prefix[..]);
+    assert_eq!(&read[12..], &initial[12..]);
+}
+
+#[test]
+fn write_small_accepts_empty_slice() {
+    let client = test_gpu_client();
+    let words = hashed_words(16);
+    let buffer = client.upload(&words).unwrap();
+
+    client.write_small::<u32>(&buffer, &[]).unwrap();
+    let read = client.read::<u32>(&buffer).unwrap();
+
+    assert_eq!(read, words);
+}
+
+#[test]
+fn write_small_rejects_unaligned_length() {
+    let client = test_gpu_client();
+    let buffer = client.alloc(16).unwrap();
+
+    let updated = client.write_small::<u8>(&buffer, &[1, 2, 3]);
+
+    let error = updated.unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
+}
+
+#[test]
+fn write_small_enforces_size_limits() {
+    let client = test_gpu_client();
+    let max_words = MAX_WRITE_SMALL_BYTES / 4;
+    let exact = hashed_words(max_words);
+    let max_buffer = client.alloc(MAX_WRITE_SMALL_BYTES as u64).unwrap();
+    client.write_small(&max_buffer, &exact).unwrap();
+    let read = client.read::<u32>(&max_buffer).unwrap();
+    assert_eq!(read, exact);
+
+    let oversized = vec![0u32; max_words + 1];
+    let big_buffer = client.alloc((MAX_WRITE_SMALL_BYTES + 4) as u64).unwrap();
+    let over_limit = client.write_small(&big_buffer, &oversized);
+    let limit_error = over_limit.unwrap_err();
+    assert!(matches!(limit_error, GpuError::Backend(_)), "{limit_error}");
+
+    let small_buffer = client.alloc(16).unwrap();
+    let over_target = client.write_small(&small_buffer, &[0u32; 5]);
+    let range_error = over_target.unwrap_err();
+    assert!(
+        matches!(range_error, GpuError::BindingRange { .. }),
+        "{range_error}"
+    );
+}
+
+#[test]
+fn write_small_orders_pipelined_war_and_raw() {
+    let client = test_gpu_client();
+    let word_count = 256;
+    let bytes = (word_count * 4) as u64;
+    let shared = client.alloc(bytes).unwrap();
+    let out_a = client.alloc(bytes).unwrap();
+    let out_b = client.alloc(bytes).unwrap();
+    let out_c = client.alloc(bytes).unwrap();
+
+    let pattern_a: Vec<u32> = (0..word_count as u32).map(|i| i ^ 0x1111_1111).collect();
+    let pattern_b: Vec<u32> = (0..word_count as u32).map(|i| i ^ 0x2222_2222).collect();
+    let pattern_c: Vec<u32> = (0..word_count as u32).map(|i| i ^ 0x3333_3333).collect();
+
+    client.write_small(&shared, &pattern_a).unwrap();
+    dispatch_copy_words(&client, &shared, &out_a, 1).unwrap();
+    client.write_small(&shared, &pattern_b).unwrap();
+    dispatch_copy_words(&client, &shared, &out_b, 1).unwrap();
+    client.write_small(&shared, &pattern_c).unwrap();
+    dispatch_copy_words(&client, &shared, &out_c, 1).unwrap();
+
+    let read_a = client.read::<u32>(&out_a).unwrap();
+    let read_b = client.read::<u32>(&out_b).unwrap();
+    let read_c = client.read::<u32>(&out_c).unwrap();
+
+    assert_eq!(read_a, pattern_a);
+    assert_eq!(read_b, pattern_b);
+    assert_eq!(read_c, pattern_c);
 }
