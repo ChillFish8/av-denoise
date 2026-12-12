@@ -6,6 +6,9 @@ use crate::noise::check_bytes;
 /// Threads in one [NLM_CAST_F16] workgroup.
 const CAST_THREADS: u32 = 256;
 
+/// Values each thread converts per stride iteration.
+const CAST_ELEMS_PER_THREAD: u32 = 4;
+
 /// The bytes of one f16 value.
 const HALF_BYTES: u64 = size_of::<half::f16>() as u64;
 
@@ -37,7 +40,8 @@ pub fn cast_slot_f16(
     check_bytes(NLM_CAST_F16.name, "source bytes", end * WORD_BYTES, source_range)?;
     check_bytes(NLM_CAST_F16.name, "target bytes", end * HALF_BYTES, target_range)?;
 
-    let groups = length.div_ceil(CAST_THREADS).min(MAX_GRID_1D);
+    let chunks = length.div_ceil(CAST_ELEMS_PER_THREAD);
+    let groups = chunks.div_ceil(CAST_THREADS).min(MAX_GRID_1D);
     let total_threads = groups * CAST_THREADS;
     let push = [offset, length, total_threads];
     let launch = Launch {

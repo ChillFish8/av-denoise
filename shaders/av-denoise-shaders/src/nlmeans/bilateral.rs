@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::helpers::{Line, read_clamped_line, read_line};
-use crate::helpers::{fexp, ffma, read_unchecked, sync_cube, write_unchecked};
+use crate::helpers::{fexp, ffma, read_unchecked, sync_cube, udiv_unchecked, unroll, write_unchecked};
 use crate::sized::sized_entries;
 
 /// The workgroup width of the bilateral kernel, in threads.
@@ -99,8 +99,8 @@ fn fill_interior<const CH: u32, const WORDS: usize>(
     }
 
     loop {
-        let tile_x = index % fill.width;
-        let tile_y = index / fill.width;
+        let tile_y = udiv_unchecked(index, fill.width);
+        let tile_x = index - tile_y * fill.width;
         let source_x = (fill.start_x + tile_x as i32) as u32;
         let source_y = (fill.start_y + tile_y as i32) as u32;
         let line = read_line::<CH>(input, source_x, source_y, fill.frame, width, height);
@@ -128,8 +128,8 @@ fn fill_clamped<const CH: u32, const WORDS: usize>(
     }
 
     loop {
-        let tile_x = index % fill.width;
-        let tile_y = index / fill.width;
+        let tile_y = udiv_unchecked(index, fill.width);
+        let tile_x = index - tile_y * fill.width;
         let source_x = fill.start_x + tile_x as i32;
         let source_y = fill.start_y + tile_y as i32;
         let line = read_clamped_line::<CH>(input, source_x, source_y, fill.frame, width, height);
@@ -153,6 +153,39 @@ fn range_sq<const CH: u32>(diff: Line) -> f32 {
 
     let second_sq = diff.second * diff.second;
     ffma(diff.first, diff.first, second_sq)
+}
+
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is the tile, a coordinate, a weight term or a running sum"
+)]
+fn accumulate_tap<const CH: u32, const WORDS: usize>(
+    tile: &[f32; WORDS],
+    slot: u32,
+    center: Line,
+    dx: i32,
+    dy_sq: i32,
+    params: &BilateralParams,
+    weighted_first: &mut f32,
+    weighted_second: &mut f32,
+    weight_sum: &mut f32,
+) {
+    let neighbour = load_line::<CH, WORDS>(tile, slot);
+    let diff = neighbour - center;
+    let range = range_sq::<CH>(diff);
+
+    let distance_sq = dx * dx + dy_sq;
+    let spatial = distance_sq as f32 * params.inv_two_sigma_s_sq;
+    let exponent = ffma(range, params.inv_two_sigma_r_sq, spatial);
+    let negated = -exponent;
+    let weight = fexp(negated);
+
+    *weighted_first = ffma(neighbour.first, weight, *weighted_first);
+    if CH == 2 {
+        *weighted_second = ffma(neighbour.second, weight, *weighted_second);
+    }
+    *weight_sum += weight;
 }
 
 /// A bilateral prefilter that blurs a frame without crossing edges.
@@ -215,39 +248,49 @@ fn nlm_bilateral<const CH: u32, const WORDS: usize>(
 
     let side = 2 * radius + 1;
     let mut weight_sum = 0.0_f32;
-    let mut weighted_sum = Line {
-        first: 0.0,
-        second: 0.0,
-    };
+    let mut weighted_first = 0.0_f32;
+    let mut weighted_second = 0.0_f32;
     let mut offset_y = 0;
 
     loop {
         let dy = offset_y as i32 - radius as i32;
-        let row_start = (center_y + offset_y - radius) * tile_width + center_x - radius;
+        let dy_sq = dy * dy;
+        let row_start = (local_id.y + offset_y) * tile_width + local_id.x;
         let mut offset_x = 0;
 
-        loop {
+        while offset_x + 4 <= side {
+            unroll!(LANE in 0..4 => {
+                let col = offset_x + LANE;
+                let dx = col as i32 - radius as i32;
+                accumulate_tap::<CH, WORDS>(
+                    tile,
+                    row_start + col,
+                    center,
+                    dx,
+                    dy_sq,
+                    params,
+                    &mut weighted_first,
+                    &mut weighted_second,
+                    &mut weight_sum,
+                );
+            });
+            offset_x += 4;
+        }
+
+        while offset_x < side {
             let dx = offset_x as i32 - radius as i32;
-            let neighbour = load_line::<CH, WORDS>(tile, row_start + offset_x);
-            let diff = neighbour - center;
-            let range = range_sq::<CH>(diff);
-
-            let distance_sq = dx * dx + dy * dy;
-            let spatial = distance_sq as f32 * params.inv_two_sigma_s_sq;
-            let exponent = ffma(range, params.inv_two_sigma_r_sq, spatial);
-            let negated = -exponent;
-            let weight = fexp(negated);
-
-            weighted_sum.first = ffma(neighbour.first, weight, weighted_sum.first);
-            if CH == 2 {
-                weighted_sum.second = ffma(neighbour.second, weight, weighted_sum.second);
-            }
-            weight_sum += weight;
+            accumulate_tap::<CH, WORDS>(
+                tile,
+                row_start + offset_x,
+                center,
+                dx,
+                dy_sq,
+                params,
+                &mut weighted_first,
+                &mut weighted_second,
+                &mut weight_sum,
+            );
             offset_x += 1;
-
-            if offset_x >= side {
-                break;
-            }
         }
 
         offset_y += 1;
@@ -260,11 +303,11 @@ fn nlm_bilateral<const CH: u32, const WORDS: usize>(
     let inv_weight_sum = 1.0 / weight_sum;
     let pixel = (params.frame * height + y) * width + x;
     let first_word = pixel * CH;
-    let first = weighted_sum.first * inv_weight_sum;
+    let first = weighted_first * inv_weight_sum;
     write_unchecked(output, first_word, first);
 
     if CH == 2 {
-        let second = weighted_sum.second * inv_weight_sum;
+        let second = weighted_second * inv_weight_sum;
         write_unchecked(output, first_word + 1, second);
     }
 }

@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::helpers::{NeighbourPair, accumulate_pair, clamp_coord, welsch_weight};
-use crate::helpers::{ffma, read_unchecked, sync_cube, write_unchecked};
+use crate::helpers::{ffma, read_unchecked, sync_cube, udiv_unchecked, unroll, write_unchecked};
 use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_NOISE_OFFSET};
 use crate::sized::sized_entries;
 
@@ -132,8 +132,8 @@ fn fill_row_tile<const WORDS: usize>(
     }
 
     loop {
-        let tile_x = index % tile_width;
-        let tile_y = index / tile_width;
+        let tile_y = udiv_unchecked(index, tile_width);
+        let tile_x = index - tile_y * tile_width;
         let source_x = origin_x + tile_x as i32;
         let source_y = origin_y + tile_y;
         let clamped_x = clamp_coord(source_x, width);
@@ -195,14 +195,18 @@ fn tile_sum<const WORDS: usize>(tile: &[f32; WORDS], first: u32, stride: u32, ta
     let mut sum = 0.0_f32;
     let mut tap = 0;
 
-    loop {
+    while tap + 4 <= taps {
+        unroll!(LANE in 0..4 => {
+            let index = first + (tap + LANE) * stride;
+            sum += read_unchecked(tile, index);
+        });
+        tap += 4;
+    }
+
+    while tap < taps {
         let index = first + tap * stride;
         sum += read_unchecked(tile, index);
         tap += 1;
-
-        if tap >= taps {
-            break;
-        }
     }
 
     sum
@@ -330,8 +334,8 @@ fn nlm_hsum_pair<const WORDS: usize>(
     let mut index = site.thread_id();
     if index < tile_elems {
         loop {
-            let tile_x = index % tile_width;
-            let tile_y = index / tile_width;
+            let tile_y = udiv_unchecked(index, tile_width);
+            let tile_x = index - tile_y * tile_width;
             let source_x = origin_x + tile_x as i32;
             let source_y = site.top + tile_y;
             let clamped_x = clamp_coord(source_x, width);
@@ -363,15 +367,20 @@ fn nlm_hsum_pair<const WORDS: usize>(
     let mut sum_bwd = 0.0_f32;
     let mut tap = 0;
 
-    loop {
+    while tap + 4 <= taps {
+        unroll!(LANE in 0..4 => {
+            let tile_index = first + tap + LANE;
+            sum_fwd += read_unchecked(tile_fwd, tile_index);
+            sum_bwd += read_unchecked(tile_bwd, tile_index);
+        });
+        tap += 4;
+    }
+
+    while tap < taps {
         let tile_index = first + tap;
         sum_fwd += read_unchecked(tile_fwd, tile_index);
         sum_bwd += read_unchecked(tile_bwd, tile_index);
         tap += 1;
-
-        if tap >= taps {
-            break;
-        }
     }
 
     let pixel = y * width + x;
@@ -467,15 +476,20 @@ fn nlm_vweight_pair_accumulate<const CH: u32, const WORDS: usize>(
     let mut sum_bwd = 0.0_f32;
     let mut tap = 0;
 
-    loop {
+    while tap + 4 <= taps {
+        unroll!(LANE in 0..4 => {
+            let tile_index = first + (tap + LANE) * BLOCK_X;
+            sum_fwd += read_unchecked(tile_fwd, tile_index);
+            sum_bwd += read_unchecked(tile_bwd, tile_index);
+        });
+        tap += 4;
+    }
+
+    while tap < taps {
         let tile_index = first + tap * BLOCK_X;
         sum_fwd += read_unchecked(tile_fwd, tile_index);
         sum_bwd += read_unchecked(tile_bwd, tile_index);
         tap += 1;
-
-        if tap >= taps {
-            break;
-        }
     }
 
     let h2_inv_norm = read_unchecked(noise, DERIVED_H2_INV_NORM);
@@ -484,8 +498,8 @@ fn nlm_vweight_pair_accumulate<const CH: u32, const WORDS: usize>(
     let mut weight_bwd = welsch_weight(sum_bwd, h2_inv_norm, noise_offset);
 
     if use_confidence == 1 {
-        let column = x / step;
-        let row = y / step;
+        let column = udiv_unchecked(x, step);
+        let row = udiv_unchecked(y, step);
         let block_col = column.min(blocks_x - 1);
         let block_row = row.min(blocks_y - 1);
         let block = block_row * blocks_x + block_col;

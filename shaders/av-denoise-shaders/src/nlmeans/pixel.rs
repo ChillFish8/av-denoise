@@ -1,8 +1,8 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::helpers::{NeighbourPair, accumulate_pair, clamp_coord};
-use crate::helpers::{fadd_unfused, ffma, read_unchecked, unroll, write_unchecked};
+use super::helpers::{clamp_coord, read_line};
+use crate::helpers::{fadd_unfused, ffma, fmax, read_unchecked, unroll, write_unchecked};
 use crate::sized::sized_entries;
 
 /// Push constants for the `nlm_accumulate` entries.
@@ -48,20 +48,36 @@ fn nlm_accumulate<const CH: u32>(
 
     let bwd_x = clamp_coord(x as i32 - params.q_x, width);
     let bwd_y = clamp_coord(y as i32 - params.q_y, height);
-    let bwd_pixel = bwd_y * width + bwd_x;
-    let weight_bwd = read_unchecked(weights, bwd_pixel);
+    let bwd_pixel_index = bwd_y * width + bwd_x;
+    let weight_bwd = read_unchecked(weights, bwd_pixel_index);
 
-    let pair = NeighbourPair {
-        x,
-        y,
-        q_x: params.q_x,
-        q_y: params.q_y,
-        frame_fwd: params.frame,
-        frame_bwd: params.frame,
-        weight_fwd,
-        weight_bwd,
-    };
-    accumulate_pair::<CH>(input, accum, weight_sum, max_weight, pair, false, width, height);
+    let fwd_x = clamp_coord(x as i32 + params.q_x, width);
+    let fwd_y = clamp_coord(y as i32 + params.q_y, height);
+    let fwd_pixel = read_line::<CH>(input, fwd_x, fwd_y, params.frame, width, height);
+    let bwd_pixel = read_line::<CH>(input, bwd_x, bwd_y, params.frame, width, height);
+
+    let current_max = read_unchecked(max_weight, pixel);
+    let pair_max = fmax(weight_fwd, weight_bwd);
+    let new_max = fmax(pair_max, current_max);
+    write_unchecked(max_weight, pixel, new_max);
+
+    let first_word = pixel * CH;
+    let current_first = read_unchecked(accum, first_word);
+    let fwd_first = ffma(fwd_pixel.first, weight_fwd, current_first);
+    let sum_first = ffma(bwd_pixel.first, weight_bwd, fwd_first);
+    write_unchecked(accum, first_word, sum_first);
+
+    if CH == 2 {
+        let current_second = read_unchecked(accum, first_word + 1);
+        let fwd_second = ffma(fwd_pixel.second, weight_fwd, current_second);
+        let sum_second = ffma(bwd_pixel.second, weight_bwd, fwd_second);
+        write_unchecked(accum, first_word + 1, sum_second);
+    }
+
+    let current_sum = read_unchecked(weight_sum, pixel);
+    let pair_sum = fadd_unfused(weight_fwd, weight_bwd);
+    let new_sum = fadd_unfused(current_sum, pair_sum);
+    write_unchecked(weight_sum, pixel, new_sum);
 }
 
 sized_entries!(
