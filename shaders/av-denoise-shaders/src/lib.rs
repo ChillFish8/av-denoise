@@ -146,4 +146,7 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("pass_recalculate_search_w32_5wide", 32),
     ("pass_recalculate_search_w32_c25", 32),
     ("pass_recalculate_search_w32_c25_dual", 32),
+    ("pass_level_search_level2_w32_1blk_t32_5wide", 32),
+    ("pass_level_search_level2_w32_1blk_t64_5wide", 32),
+    ("pass_level_search_level2_w32_2blk_t64_5wide", 32),
 ];

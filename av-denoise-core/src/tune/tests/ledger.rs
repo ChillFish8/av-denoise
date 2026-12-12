@@ -11,6 +11,7 @@ use crate::tune::sites::{
     AccumulateCandidate,
     CollabVariant,
     Level1Candidate,
+    Level2Candidate,
     Level3Candidate,
     RecalculateCandidate,
     SubpixelCandidate,
@@ -60,6 +61,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
     assert_all_known::<Level1Candidate>();
+    assert_all_known::<Level2Candidate>();
     assert_all_known::<Level3Candidate>();
     assert_all_known::<RecalculateCandidate>();
     assert_all_known::<SubpixelCandidate>();

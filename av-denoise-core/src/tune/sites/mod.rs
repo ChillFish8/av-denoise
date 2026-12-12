@@ -3,6 +3,7 @@ mod collab;
 mod collab_split;
 pub(crate) mod motion_common;
 mod motion_level1;
+mod motion_level2;
 mod motion_level3;
 mod motion_recalculate;
 mod motion_subpixel;
@@ -26,6 +27,9 @@ pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::motion_level1::MotionLevel1Site;
 pub use self::motion_level1::{Level1Candidate, MOTION_LEVEL1};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::motion_level2::MotionLevel2Site;
+pub use self::motion_level2::{Level2Candidate, MOTION_LEVEL2};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::motion_level3::MotionLevel3Site;
 pub use self::motion_level3::{Level3Candidate, MOTION_LEVEL3};
@@ -62,6 +66,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
         MOTION_LEVEL1 => Level1Candidate::from_name(name).is_some(),
+        MOTION_LEVEL2 => Level2Candidate::from_name(name).is_some(),
         MOTION_LEVEL3 => Level3Candidate::from_name(name).is_some(),
         MOTION_RECALCULATE => RecalculateCandidate::from_name(name).is_some(),
         MOTION_SUBPIXEL => SubpixelCandidate::from_name(name).is_some(),

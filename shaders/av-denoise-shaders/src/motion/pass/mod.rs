@@ -11,6 +11,7 @@ pub mod search;
 mod search_coarse;
 mod search_fine_levels;
 pub mod search_level1_warp32;
+pub mod search_level2_warp32;
 pub mod search_level3_warp32;
 mod search_wide_f16;
 mod search_wide_levels;
