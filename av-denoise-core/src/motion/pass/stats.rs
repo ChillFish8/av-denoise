@@ -336,6 +336,7 @@ pub(crate) struct QuickInputs<'a> {
 
 /// What the level-3 measurement reads.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) struct Level3Inputs<'a> {
     /// The level-3 vectors, two `i32` words per block of the level-3 grid.
     pub vectors: &'a GpuBuffer,
@@ -412,6 +413,7 @@ pub(crate) fn run_quick_noise_if_unpooled(
 /// Only blocks whose centre and moved footprints lie inside the frame count, or every block when
 /// none does.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_level3_stats(
     client: &GpuClient,
     inputs: &Level3Inputs,

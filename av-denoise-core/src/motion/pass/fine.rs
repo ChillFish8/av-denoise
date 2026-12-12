@@ -1,6 +1,7 @@
 use super::constants::LK_UNITS;
 use super::grid::PassGrid;
 use super::params::{FINE, LEVEL3, PassParams};
+#[cfg(any(test, feature = "bench-api"))]
 use super::ring::PAIR_STATS_WORDS;
 use super::search::SSD_LOOP_BASE;
 use super::{PassRingBuffers, check_centre_slot, check_lag, check_ring_blocks};
@@ -121,6 +122,7 @@ struct FineSlice {
     /// The start of the slice's costs.
     cost_offset: u64,
     /// The start of the slice's pair stats.
+    #[cfg(any(test, feature = "bench-api"))]
     stats_offset: u64,
 }
 
@@ -148,6 +150,7 @@ impl FineSlice {
             blocks,
             vector_offset: ring.layout.vector_offset(centre_slot, lag) as u64,
             cost_offset: ring.layout.cost_offset(centre_slot, lag) as u64,
+            #[cfg(any(test, feature = "bench-api"))]
             stats_offset: ring.layout.stats_offset(centre_slot, lag) as u64,
         })
     }
@@ -187,6 +190,7 @@ pub(crate) fn reset_recalculate(client: &GpuClient, scratch: &RecalcScratch) -> 
 ///
 /// A search radius other than [RECALC_RADIUS] is refused. So is a slot or lag past the ring, or a
 /// ring too small for the frame.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_recalculate(
     client: &GpuClient,
     inputs: &FineInputs,
@@ -363,6 +367,7 @@ pub(crate) fn run_subpixel(
 /// Queues the sub-pixel offsets on the stride-8 cell grid into the ring's offsets.
 ///
 /// A slot or lag past the ring, or a ring too small for the frame, is refused.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_subpixel_cell_aligned(
     client: &GpuClient,
     inputs: &FineInputs,

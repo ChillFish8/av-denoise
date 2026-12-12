@@ -89,6 +89,7 @@ pub(crate) fn coarse_dims(width: u32, height: u32) -> (u32, u32) {
 
 /// The row and column blur entries sized for one tap radius.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 struct GuideEntries {
     /// The row blur.
     rows: &'static KernelEntry,
@@ -98,6 +99,7 @@ struct GuideEntries {
 
 /// The blur entries for `radius`, which production sizes at 6, 5 and 3.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 fn guide_entries(radius: u32) -> Result<GuideEntries, GpuError> {
     let (rows, cols) = match radius {
         6 => (&PASS_GUIDE_ROWS_R6, &PASS_GUIDE_COLS_R6),
@@ -116,6 +118,7 @@ fn guide_entries(radius: u32) -> Result<GuideEntries, GpuError> {
 
 /// Builds the guide plane one level searches, the frame blurred by the level's Gaussian.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub struct LevelGuide {
     /// The blurs sized for the level's tap radius.
     entries: GuideEntries,
@@ -124,6 +127,7 @@ pub struct LevelGuide {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 impl LevelGuide {
     /// The guide of `level`, its taps uploaded to `client`.
     ///
