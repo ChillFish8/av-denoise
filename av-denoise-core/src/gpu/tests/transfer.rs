@@ -340,3 +340,106 @@ fn write_small_orders_pipelined_war_and_raw() {
     assert_eq!(read_b, pattern_b);
     assert_eq!(read_c, pattern_c);
 }
+
+#[test]
+fn read_async_and_batch_match_read_across_concurrent_batches() {
+    let client = test_gpu_client();
+    let batch_count = RING_SLOTS * 2;
+    let mut expected_batches = Vec::with_capacity(batch_count);
+    let mut gpu_batches = Vec::with_capacity(batch_count);
+
+    for batch_index in 0..batch_count {
+        let shift = (batch_index as u32 + 1) * 97;
+        let first_words: Vec<u32> = hashed_words(13 + batch_index)
+            .into_iter()
+            .map(|word| word ^ shift)
+            .collect();
+        let second_words: Vec<u32> = hashed_words(257 + batch_index * 7)
+            .into_iter()
+            .map(|word| word.wrapping_add(shift))
+            .collect();
+        let third_words: Vec<u32> = hashed_words(4096)
+            .into_iter()
+            .map(|word| word.rotate_left(batch_index as u32))
+            .collect();
+
+        let first_buf = client.upload(&first_words).unwrap();
+        let second_buf = client.upload(&second_words).unwrap();
+        let third_buf = client.upload(&third_words).unwrap();
+
+        expected_batches.push((first_words, second_words, third_words));
+        gpu_batches.push((first_buf, second_buf, third_buf));
+    }
+
+    let mut pending_batches = Vec::with_capacity(batch_count);
+    for (first_buf, second_buf, third_buf) in &gpu_batches {
+        let ranges = [first_buf.whole(), second_buf.whole(), third_buf.whole()];
+        let pending = client.read_async_batch(&ranges).unwrap();
+        pending_batches.push(pending);
+    }
+
+    let single_words = hashed_words(513);
+    let single_buf = client.upload(&single_words).unwrap();
+    let pending_single = client.read_async(&single_buf).unwrap();
+
+    for (pending, (first_expected, second_expected, third_expected)) in
+        pending_batches.into_iter().zip(&expected_batches)
+    {
+        let slices = pending.finish_bytes().unwrap();
+        assert_eq!(slices.len(), 3);
+        assert_eq!(slices[0], bytemuck::cast_slice::<u32, u8>(first_expected));
+        assert_eq!(slices[1], bytemuck::cast_slice::<u32, u8>(second_expected));
+        assert_eq!(slices[2], bytemuck::cast_slice::<u32, u8>(third_expected));
+    }
+
+    let single_actual = pending_single.finish::<u32>().unwrap();
+    assert_eq!(single_actual, single_words);
+}
+
+#[test]
+fn dropping_unfinished_batch_read_does_not_corrupt_subsequent_reads() {
+    let client = test_gpu_client();
+    let word_count = 1 << 16;
+
+    for round in 0..(RING_SLOTS * 2) {
+        let source_words: Vec<u32> = hashed_words(word_count)
+            .into_iter()
+            .map(|word| word ^ (round as u32 * 0x0101_0101))
+            .collect();
+        let source = client.upload(&source_words).unwrap();
+        let target = client.alloc(source.bytes()).unwrap();
+        dispatch_copy_words(&client, &source, &target, 8).unwrap();
+
+        let pending = client.read_async_batch(&[target.whole()]).unwrap();
+        drop(pending);
+    }
+
+    let verify_words = hashed_words(word_count);
+    let verify_buf = client.upload(&verify_words).unwrap();
+    let pending = client.read_async_batch(&[verify_buf.whole()]).unwrap();
+    let read_back = pending
+        .finish_with(|slices| bytemuck::pod_collect_to_vec::<u8, u32>(slices[0]))
+        .unwrap();
+
+    assert_eq!(read_back, verify_words);
+}
+
+#[test]
+fn read_async_batch_handles_empty_and_zero_length_ranges() {
+    let client = test_gpu_client();
+
+    let empty = client.read_async_batch(&[]).unwrap();
+    let empty_slices = empty.finish_bytes().unwrap();
+    assert!(empty_slices.is_empty());
+
+    let words = hashed_words(64);
+    let buffer = client.upload(&words).unwrap();
+    let ranges = [buffer.range(0, 0), buffer.whole(), buffer.range(16, 0)];
+    let pending = client.read_async_batch(&ranges).unwrap();
+    let slices = pending.finish_bytes().unwrap();
+
+    assert_eq!(slices.len(), 3);
+    assert!(slices[0].is_empty());
+    assert_eq!(slices[1], bytemuck::cast_slice::<u32, u8>(&words));
+    assert!(slices[2].is_empty());
+}

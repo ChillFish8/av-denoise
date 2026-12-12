@@ -25,11 +25,20 @@ pub(crate) mod tests;
 #[cfg(feature = "vulkan")]
 pub use self::client::SubgroupSizes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub use self::client::{DeviceProperties, GpuApi, GpuBuffer, GpuClient, OpenOptions, Placement};
+pub use self::client::{
+    DeviceProperties,
+    GpuApi,
+    GpuBuffer,
+    GpuClient,
+    OpenOptions,
+    PendingBatchRead,
+    PendingRead,
+    Placement,
+};
 pub use self::device::{Device, EnumeratedDevice};
 pub use self::error::GpuError;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::launch::{BoundRange, CopyRegion, Launch, check_channels};
+pub(crate) use self::launch::{BoundRange, CopyRegion, IndirectLaunch, Launch, check_channels};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::launch::{BufferRange, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

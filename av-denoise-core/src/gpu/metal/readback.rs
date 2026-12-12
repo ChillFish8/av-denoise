@@ -1,24 +1,40 @@
+use std::collections::VecDeque;
 use std::iter;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wgpu_hal::{BufferCopy, CommandEncoder as _};
 
 use super::memory::MetalMemory;
 use super::{Core, MetalBackend, MetalBuffer, State, lock};
-use crate::gpu::GpuError;
+use crate::gpu::{BoundRange, GpuError};
 
-/// Slots in the readback ring.
+/// Slots in the readback pool.
 const READ_SLOTS: usize = 4;
 
 /// The largest slot kept for later reads. A bigger one is freed once its read finishes.
 const MAX_KEPT_SLOT_BYTES: u64 = 64 << 20;
 
-/// Shared buffers that reads copy into, used in turn.
+/// Byte alignment for every slice packed into a batched readback staging buffer.
+const READBACK_ALIGN: u64 = 16;
+
+/// One packed slice inside a batched readback staging buffer.
+#[derive(Copy, Clone)]
+struct ReadSlice {
+    offset: usize,
+    bytes: usize,
+}
+
+/// Shared buffers that reads copy into, checked out by value and returned on drop.
 pub(super) struct Readback {
-    slots: [Mutex<ReadSlot>; READ_SLOTS],
-    next: AtomicUsize,
+    state: Mutex<PoolState>,
+}
+
+#[derive(Default)]
+struct PoolState {
+    free: VecDeque<ReadSlot>,
+    /// Pooled slots currently checked out.
+    checked_out: usize,
 }
 
 /// One shared buffer a read copies into.
@@ -35,39 +51,58 @@ impl ReadSlot {
     }
 }
 
-/// A slot held by one read, from the ring or made for that read alone.
-enum SlotHold<'a> {
-    Pooled(MutexGuard<'a, ReadSlot>),
-    OneOff(ReadSlot),
+/// An in-flight batched Metal readback that owns its staging slot until finished or dropped.
+pub(crate) struct MetalPendingBatch {
+    core: Arc<Core>,
+    slot: Option<ReadSlot>,
+    pooled: bool,
+    fence_value: u64,
+    total_bytes: usize,
+    slices: Vec<ReadSlice>,
 }
 
-/// A held slot that frees its buffer on drop, even when the reader panics, unless the ring keeps it.
-struct HeldSlot<'a> {
-    core: &'a Core,
-    hold: SlotHold<'a>,
-}
-
-impl HeldSlot<'_> {
-    fn slot(&mut self) -> &mut ReadSlot {
-        match &mut self.hold {
-            SlotHold::Pooled(slot) => slot,
-            SlotHold::OneOff(slot) => slot,
+impl MetalPendingBatch {
+    /// Waits for the readback blit and runs `reader` over every packed slice in order.
+    pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
+        if self.fence_value > 0 {
+            self.core.wait(self.fence_value)?;
+            self.core.reclaim()?;
         }
+
+        let mapped: &[u8] = match self.slot.as_ref() {
+            Some(slot) => {
+                let Some(memory) = slot.memory.as_ref() else {
+                    let message = "a read slot has no buffer after its copy".to_string();
+                    return Err(GpuError::Backend(message));
+                };
+
+                // SAFETY: the copy into the slot has finished, and only this read writes the slot.
+                unsafe { memory.bytes(self.total_bytes) }
+            },
+            None => &[],
+        };
+
+        let mut views = Vec::with_capacity(self.slices.len());
+        for slice in &self.slices {
+            let end = slice.offset + slice.bytes;
+            views.push(&mapped[slice.offset..end]);
+        }
+
+        Ok(reader(&views))
     }
 }
 
-impl Drop for HeldSlot<'_> {
+impl Drop for MetalPendingBatch {
     fn drop(&mut self) {
-        let pooled = matches!(self.hold, SlotHold::Pooled(_));
-        let core = self.core;
-        let slot = self.slot();
-        if pooled && slot.capacity() <= MAX_KEPT_SLOT_BYTES {
+        let Some(mut slot) = self.slot.take() else {
             return;
-        }
+        };
 
-        let last_use = slot.last_use;
-        if let Some(memory) = slot.memory.take() {
-            core.release_after(memory, last_use);
+        slot.last_use = slot.last_use.max(self.fence_value);
+        if let Some(retired) = self.core.readback.checkin(slot, self.pooled)
+            && let Some(memory) = retired.memory
+        {
+            self.core.release_after(memory, retired.last_use);
         }
     }
 }
@@ -75,40 +110,54 @@ impl Drop for HeldSlot<'_> {
 impl Readback {
     pub fn new() -> Readback {
         Readback {
-            slots: Default::default(),
-            next: AtomicUsize::new(0),
+            state: Mutex::new(PoolState::default()),
         }
     }
 
-    /// Locks the first free slot, starting from the next one in turn.
-    fn try_free_slot(&self) -> Option<MutexGuard<'_, ReadSlot>> {
-        let turn = self.next.fetch_add(1, Ordering::Relaxed);
+    /// Checks out an owned slot and whether it belongs to the reusable pool.
+    fn checkout(&self) -> (ReadSlot, bool) {
+        let mut state = lock(&self.state);
+        if let Some(slot) = state.free.pop_front() {
+            state.checked_out += 1;
+            return (slot, true);
+        }
 
-        (0..READ_SLOTS).find_map(|offset| {
-            let index = (turn + offset) % READ_SLOTS;
-            let attempt = self.slots[index].try_lock();
-            match attempt {
-                Ok(slot) => Some(slot),
-                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            }
-        })
+        if state.checked_out < READ_SLOTS {
+            state.checked_out += 1;
+            return (ReadSlot::default(), true);
+        }
+
+        (ReadSlot::default(), false)
     }
 
-    /// Bytes the ring's slots hold.
+    /// Returns a checked-out slot to the pool, or hands back an oversized or one-off slot.
+    fn checkin(&self, slot: ReadSlot, pooled: bool) -> Option<ReadSlot> {
+        if !pooled {
+            return Some(slot);
+        }
+
+        let mut state = lock(&self.state);
+        state.checked_out = state.checked_out.saturating_sub(1);
+        if slot.capacity() <= MAX_KEPT_SLOT_BYTES {
+            state.free.push_back(slot);
+            return None;
+        }
+
+        Some(slot)
+    }
+
+    /// Bytes the pool's free slots hold.
     #[cfg(test)]
     fn held_bytes(&self) -> u64 {
-        let capacities = self.slots.iter().map(|slot| lock(slot).capacity());
-        capacities.sum()
+        let state = lock(&self.state);
+        state.free.iter().map(ReadSlot::capacity).sum()
     }
 
     /// Drops every slot's buffer. The device must be idle.
     pub fn clear(&mut self) {
-        for slot in &mut self.slots {
-            let slot = slot.get_mut();
-            let slot = slot.unwrap_or_else(PoisonError::into_inner);
-            slot.memory = None;
-        }
+        let state = self.state.get_mut();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        state.free.clear();
     }
 }
 
@@ -124,65 +173,97 @@ impl MetalBackend {
     ///
     /// The copy is a GPU blit into a shared slot. The state lock is held only to record it, so
     /// other threads keep recording while the read waits. A reader holds its slot until it
-    /// returns. When every ring slot is held, the read goes through a slot made for it alone, so
-    /// one reader never waits on another.
+    /// returns. When every pool slot is checked out, the read goes through a one-off slot so one
+    /// reader never waits on another.
     pub(crate) fn read_with<R>(
         &self,
         buffer: &MetalBuffer,
         reader: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, GpuError> {
-        self.check_owned(buffer)?;
+        let range = BoundRange {
+            buffer,
+            offset: 0,
+            bytes: buffer.bytes,
+            whole: true,
+        };
+        let pending = self.read_async_batch(&[range])?;
+        pending.finish_with(|slices| reader(slices[0]))
+    }
 
-        if buffer.bytes == 0 {
-            return Ok(reader(&[]));
+    /// Queues a batched blit of `ranges` into one staging buffer and flushes it.
+    pub(crate) fn read_async_batch(
+        &self,
+        ranges: &[BoundRange<'_, MetalBuffer>],
+    ) -> Result<MetalPendingBatch, GpuError> {
+        let mut slices = Vec::with_capacity(ranges.len());
+        let mut total_bytes: u64 = 0;
+        let mut has_copy = false;
+
+        for range in ranges {
+            self.check_owned(range.buffer)?;
+
+            let offset = total_bytes.next_multiple_of(READBACK_ALIGN);
+            slices.push(ReadSlice {
+                offset: offset as usize,
+                bytes: range.bytes as usize,
+            });
+            if range.bytes > 0 {
+                total_bytes = offset + range.bytes;
+                has_copy = true;
+            }
         }
 
-        let free = self.core.readback.try_free_slot();
-        let hold = match free {
-            Some(slot) => SlotHold::Pooled(slot),
-            None => SlotHold::OneOff(ReadSlot::default()),
-        };
-        let mut held = HeldSlot {
-            core: &self.core,
-            hold,
+        if !has_copy {
+            return Ok(MetalPendingBatch {
+                core: Arc::clone(&self.core),
+                slot: None,
+                pooled: false,
+                fence_value: 0,
+                total_bytes: 0,
+                slices,
+            });
+        }
+
+        let (slot, pooled) = self.core.readback.checkout();
+        let mut pending = MetalPendingBatch {
+            core: Arc::clone(&self.core),
+            slot: Some(slot),
+            pooled,
+            fence_value: 0,
+            total_bytes: total_bytes as usize,
+            slices,
         };
 
-        let slot = held.slot();
-        let value = {
+        {
+            let slot = pending.slot.as_mut().expect("checked-out slot is present");
             let mut state = lock(&self.core.state);
-            self.core.record_read(&mut state, buffer, slot)?;
-            self.core.flush(&mut state)?
-        };
+            self.core
+                .record_read_batch(&mut state, ranges, &pending.slices, total_bytes, slot)?;
+            let value = self.core.flush(&mut state)?;
+            slot.last_use = value;
+            pending.fence_value = value;
+        }
 
-        self.core.wait(value)?;
-        self.core.reclaim()?;
-
-        let Some(memory) = slot.memory.as_ref() else {
-            let message = "a read slot has no buffer after its copy".to_string();
-            return Err(GpuError::Backend(message));
-        };
-
-        // SAFETY: the copy into the slot has finished, and only this read records work that
-        // writes the slot. The buffer's size fits the slot, as `record_read` grew it.
-        let bytes = unsafe { memory.bytes(buffer.bytes as usize) };
-        Ok(reader(bytes))
+        Ok(pending)
     }
 }
 
 impl Core {
-    /// Records a copy of all of `buffer` into `slot`, growing the slot first when it is too small.
-    fn record_read(
+    /// Records batched copies of `ranges` into `slot`, growing the slot first when it is too small.
+    fn record_read_batch(
         &self,
         state: &mut State,
-        buffer: &MetalBuffer,
+        ranges: &[BoundRange<'_, MetalBuffer>],
+        slices: &[ReadSlice],
+        total_bytes: u64,
         slot: &mut ReadSlot,
     ) -> Result<(), GpuError> {
-        if slot.capacity() < buffer.bytes {
+        if slot.capacity() < total_bytes {
             if let Some(old) = slot.memory.take() {
                 self.retire(state, old, slot.last_use);
             }
 
-            let memory = MetalMemory::new(&self.device.raw, buffer.bytes)?;
+            let memory = MetalMemory::new(&self.device.raw, total_bytes)?;
             slot.memory = Some(memory);
         }
 
@@ -191,20 +272,22 @@ impl Core {
             return Err(GpuError::Backend(message));
         };
 
-        let Some(size) = NonZeroU64::new(buffer.bytes) else {
-            return Ok(());
-        };
-
-        let region = BufferCopy {
-            src_offset: 0,
-            dst_offset: 0,
-            size,
-        };
-        let regions = iter::once(region);
         self.record_blit(state, |encoder| {
-            // SAFETY: the encoder is recording with no pass open, and the region lies inside
-            // both buffers.
-            unsafe { encoder.copy_buffer_to_buffer(&buffer.memory.hal, &memory.hal, regions) };
+            for (range, slice) in ranges.iter().zip(slices) {
+                let Some(size) = NonZeroU64::new(range.bytes) else {
+                    continue;
+                };
+
+                let region = BufferCopy {
+                    src_offset: range.offset,
+                    dst_offset: slice.offset as u64,
+                    size,
+                };
+                let regions = iter::once(region);
+                // SAFETY: the encoder is recording with no pass open, and the region lies inside
+                // both buffers.
+                unsafe { encoder.copy_buffer_to_buffer(&range.buffer.memory.hal, &memory.hal, regions) };
+            }
         })?;
 
         slot.last_use = state.last_use();

@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use ash::vk;
 
@@ -101,8 +102,72 @@ impl Ring {
     pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
         self.slots.iter_mut().map(|slot| {
             let inner = slot.get_mut();
-            inner.unwrap_or_else(std::sync::PoisonError::into_inner)
+            inner.unwrap_or_else(PoisonError::into_inner)
         })
+    }
+}
+
+/// Pooled readback slots that callers check out by value and return on drop.
+pub(super) struct ReadbackPool {
+    state: Mutex<PoolState>,
+    largest: AtomicU64,
+}
+
+#[derive(Default)]
+struct PoolState {
+    free: VecDeque<Slot>,
+    /// Pooled slots currently checked out.
+    checked_out: usize,
+}
+
+impl ReadbackPool {
+    pub fn new() -> ReadbackPool {
+        ReadbackPool {
+            state: Mutex::new(PoolState::default()),
+            largest: AtomicU64::new(0),
+        }
+    }
+
+    /// Checks out an owned slot and whether it belongs to the reusable pool.
+    ///
+    /// When every pooled slot is already checked out, returns a one-off slot marked unpooled.
+    pub fn checkout(&self) -> (Slot, bool) {
+        let mut state = lock(&self.state);
+        if let Some(slot) = state.free.pop_front() {
+            state.checked_out += 1;
+            return (slot, true);
+        }
+
+        if state.checked_out < RING_SLOTS {
+            state.checked_out += 1;
+            return (Slot::default(), true);
+        }
+
+        (Slot::default(), false)
+    }
+
+    /// Returns a checked-out slot to the pool, or hands back a one-off slot for retirement.
+    pub fn checkin(&self, slot: Slot, pooled: bool) -> Option<Slot> {
+        if !pooled {
+            return Some(slot);
+        }
+
+        let mut state = lock(&self.state);
+        state.checked_out = state.checked_out.saturating_sub(1);
+        state.free.push_back(slot);
+        None
+    }
+
+    /// Notes a transfer of `bytes` and returns the size a pooled slot grows to for it.
+    pub fn grown_size(&self, bytes: u64) -> u64 {
+        let previous = self.largest.fetch_max(bytes, Ordering::Relaxed);
+        previous.max(bytes)
+    }
+
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        let state = self.state.get_mut();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
+        state.free.iter_mut()
     }
 }
 

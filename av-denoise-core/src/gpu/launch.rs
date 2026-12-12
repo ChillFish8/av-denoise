@@ -22,6 +22,27 @@ pub(crate) struct Launch<'a> {
     pub groups: [u32; 3],
 }
 
+/// One indirect dispatch of a kernel, passed to
+/// [GpuClient::dispatch_indirect](crate::gpu::GpuClient::dispatch_indirect).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by indirect compute passes and gpu tests")
+)]
+pub(crate) struct IndirectLaunch<'a> {
+    pub kernel: &'static KernelEntry,
+    /// One value per spec id of the kernel, in ascending id order.
+    pub spec: &'a [u32],
+    /// The push constant bytes.
+    pub push: &'a [u8],
+    /// One buffer window per binding number up to the highest binding the kernel reads, in
+    /// binding order.
+    pub bindings: &'a [BufferRange<'a>],
+    /// Buffer holding three `u32` workgroup counts at `indirect_offset`.
+    pub indirect: &'a GpuBuffer,
+    /// Byte offset into `indirect`, a multiple of 4 with at least 12 bytes remaining.
+    pub indirect_offset: u64,
+}
+
 /// A window of a [GpuBuffer].
 ///
 /// As a kernel binding, a window covering the whole buffer is always valid. Any other window needs
@@ -81,6 +102,21 @@ impl BufferRange<'_> {
         let inside = end.is_some_and(|end| end <= size);
         let whole_words = self.offset.is_multiple_of(4) && self.bytes.is_multiple_of(4);
         if inside && whole_words {
+            return Ok(());
+        }
+
+        Err(GpuError::BindingRange {
+            offset: self.offset,
+            bytes: self.bytes,
+            size,
+        })
+    }
+
+    /// Fails unless the window ends inside its buffer.
+    pub(crate) fn check_read(&self) -> Result<(), GpuError> {
+        let size = self.buffer.bytes();
+        let end = self.offset.checked_add(self.bytes);
+        if end.is_some_and(|end| end <= size) {
             return Ok(());
         }
 

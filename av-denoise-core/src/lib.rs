@@ -47,6 +47,8 @@ pub use self::gpu::{
     GpuClient,
     GpuError,
     OpenOptions,
+    PendingBatchRead,
+    PendingRead,
 };
 pub use self::nl4d::Nl4dOptions;
 pub use self::nl4d::grain::{

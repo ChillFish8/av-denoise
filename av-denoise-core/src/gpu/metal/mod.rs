@@ -26,7 +26,8 @@ use wgpu_hal::{
 
 use self::device::{MetalDevice, device_error};
 use self::memory::{MetalMemory, PushPage, check_fit};
-use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch};
+use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch, record_dispatch_indirect};
+pub(crate) use self::readback::MetalPendingBatch;
 use self::readback::Readback;
 use self::timestamps::{StampWrite, Timestamps};
 use crate::gpu::client::MAX_BINDINGS;
@@ -406,6 +407,55 @@ impl MetalBackend {
         self.core.dispatch(kernel, spec, push, bindings, groups, None)
     }
 
+    /// Queues one indirect dispatch of `kernel` reading `[x, y, z]` group counts from `indirect`.
+    pub(crate) fn dispatch_indirect(
+        &self,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+        push: &[u8],
+        buffers: &[BoundRange<'_, MetalBuffer>],
+        indirect: &MetalBuffer,
+        indirect_offset: u64,
+    ) -> Result<(), GpuError> {
+        let count = buffers.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
+        self.check_owned(indirect)?;
+
+        let mut bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS] =
+            [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+        for (slot, bound) in bindings[..count].iter_mut().zip(buffers) {
+            self.check_owned(bound.buffer)?;
+
+            let memory = &*bound.buffer.memory;
+            let bytes = if bound.whole { memory.length } else { bound.bytes };
+            slot.write(Binding {
+                buffer: &memory.hal,
+                offset: bound.offset,
+                bytes,
+            });
+        }
+
+        let ptr = bindings.as_ptr().cast::<Binding<'_>>();
+        // SAFETY: every element in `..count` was initialised in the loop above.
+        let bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
+        self.core.dispatch_indirect(
+            kernel,
+            spec,
+            push,
+            bindings,
+            &indirect.memory.hal,
+            indirect_offset,
+        )
+    }
+
     /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
     pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
         let device = &self.core.device.device;
@@ -485,6 +535,59 @@ impl Core {
             let stamps = stamp.map(|stamp| stamp.writes);
             let recorded = self.record_compute(&mut state, stamps, |encoder| {
                 record_dispatch(device, encoder, kernel, &bound, all_bindings, groups)
+            });
+
+            if let Some((page, _)) = page {
+                state.push = Some(page);
+            }
+
+            recorded
+        })
+    }
+
+    /// Records one indirect dispatch of `kernel` with `bindings` bound in binding order.
+    fn dispatch_indirect(
+        &self,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+        push: &[u8],
+        bindings: &[Binding<'_>],
+        indirect: &wgpu_hal::metal::Buffer,
+        indirect_offset: u64,
+    ) -> Result<(), GpuError> {
+        let device = &self.device.device;
+        self.pipelines.with(device, kernel, spec, |bound| {
+            let mut state = lock(&self.state);
+            let page = self.push_page(&mut state, push)?;
+
+            let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
+                [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
+            let mut count = bindings.len();
+            for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
+                slot.write(*binding);
+            }
+            if let Some((page, offset)) = &page {
+                all_bindings[count].write(Binding {
+                    buffer: &page.memory.hal,
+                    offset: *offset,
+                    bytes: push.len() as u64,
+                });
+                count += 1;
+            }
+            let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
+            // SAFETY: every element in `..count` was initialised above.
+            let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
+
+            let recorded = self.record_compute(&mut state, None, |encoder| {
+                record_dispatch_indirect(
+                    device,
+                    encoder,
+                    kernel,
+                    &bound,
+                    all_bindings,
+                    indirect,
+                    indirect_offset,
+                )
             });
 
             if let Some((page, _)) = page {

@@ -194,7 +194,8 @@ impl BufferMemory {
         let size = bytes.max(4);
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::TRANSFER_SRC
-            | vk::BufferUsageFlags::TRANSFER_DST;
+            | vk::BufferUsageFlags::TRANSFER_DST
+            | vk::BufferUsageFlags::INDIRECT_BUFFER;
         let create_info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)

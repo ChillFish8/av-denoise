@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::Pod;
 
 #[cfg(feature = "metal")]
-use crate::gpu::metal::{MetalBackend, MetalBuffer};
+use crate::gpu::metal::{MetalBackend, MetalBuffer, MetalPendingBatch};
 #[cfg(feature = "vulkan")]
-use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer};
+use crate::gpu::vulkan::{VulkanBackend, VulkanBuffer, VulkanPendingBatch};
 use crate::gpu::{
     BoundRange,
     BufferRange,
@@ -16,6 +16,7 @@ use crate::gpu::{
     Device,
     EnumeratedDevice,
     GpuError,
+    IndirectLaunch,
     KernelEntry,
     Launch,
 };
@@ -185,6 +186,62 @@ pub(super) const MAX_BINDINGS: usize = 16;
 
 /// Maximum bytes [GpuClient::write_small] accepts in one inline update.
 pub(super) const MAX_WRITE_SMALL_BYTES: usize = 65_536;
+
+/// Byte size of one indirect compute dispatch argument (`[u32; 3]`).
+const INDIRECT_ARGS_BYTES: u64 = 3 * size_of::<u32>() as u64;
+
+/// An in-flight async readback of one [GpuBuffer].
+pub struct PendingRead {
+    batch: PendingBatchRead,
+    bytes: u64,
+}
+
+impl PendingRead {
+    /// Blocks until the readback finishes and returns its values as `T`.
+    pub fn finish<T: Pod>(self) -> Result<Vec<T>, GpuError> {
+        let value_bytes = size_of::<T>() as u64;
+        if value_bytes == 0 || !self.bytes.is_multiple_of(value_bytes) {
+            let message = format!("{} bytes do not split into {value_bytes} byte values", self.bytes);
+            return Err(GpuError::Backend(message));
+        }
+
+        self.finish_with(bytemuck::pod_collect_to_vec::<u8, T>)
+    }
+
+    /// Blocks until the readback finishes and runs `reader` over the mapped bytes.
+    pub fn finish_with<R>(self, reader: impl FnOnce(&[u8]) -> R) -> Result<R, GpuError> {
+        self.batch.finish_with(|slices| reader(slices[0]))
+    }
+}
+
+/// An in-flight async batched readback of one or more [BufferRange] windows.
+pub struct PendingBatchRead {
+    inner: PendingBatchInner,
+}
+
+enum PendingBatchInner {
+    #[cfg(feature = "vulkan")]
+    Vulkan(VulkanPendingBatch),
+    #[cfg(feature = "metal")]
+    Metal(MetalPendingBatch),
+}
+
+impl PendingBatchRead {
+    /// Blocks until the readback finishes and runs `reader` over every slice in order.
+    pub fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
+        match self.inner {
+            #[cfg(feature = "vulkan")]
+            PendingBatchInner::Vulkan(batch) => batch.finish_with(reader),
+            #[cfg(feature = "metal")]
+            PendingBatchInner::Metal(batch) => batch.finish_with(reader),
+        }
+    }
+
+    /// Blocks until the readback finishes and copies every slice into its own byte buffer.
+    pub fn finish_bytes(self) -> Result<Vec<Vec<u8>>, GpuError> {
+        self.finish_with(|slices| slices.iter().map(|slice| slice.to_vec()).collect())
+    }
+}
 
 /// The GPU API a client drives.
 pub(super) enum Backend {
@@ -426,6 +483,60 @@ impl GpuClient {
         }
     }
 
+    /// Queues and flushes an async readback of `buffer`.
+    pub fn read_async(&self, buffer: &GpuBuffer) -> Result<PendingRead, GpuError> {
+        let range = buffer.whole();
+        let batch = self.read_async_batch(&[range])?;
+        Ok(PendingRead {
+            batch,
+            bytes: buffer.bytes(),
+        })
+    }
+
+    /// Queues and flushes one batched async readback covering every window in `ranges`.
+    pub fn read_async_batch(&self, ranges: &[BufferRange<'_>]) -> Result<PendingBatchRead, GpuError> {
+        for range in ranges {
+            range.check_read()?;
+        }
+
+        let inner = match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => {
+                let mut bound = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    let memory = range.buffer.memory.vulkan()?;
+                    bound.push(BoundRange {
+                        buffer: memory,
+                        offset: range.offset,
+                        bytes: range.bytes,
+                        whole: range.is_whole(),
+                    });
+                }
+
+                let batch = vulkan.read_async_batch(&bound)?;
+                PendingBatchInner::Vulkan(batch)
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let mut bound = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    let memory = range.buffer.memory.metal()?;
+                    bound.push(BoundRange {
+                        buffer: memory,
+                        offset: range.offset,
+                        bytes: range.bytes,
+                        whole: range.is_whole(),
+                    });
+                }
+
+                let batch = metal.read_async_batch(&bound)?;
+                PendingBatchInner::Metal(batch)
+            },
+        };
+
+        Ok(PendingBatchRead { inner })
+    }
+
     /// Queues a copy of `source` into `target`. Both must be the same size.
     pub fn copy(&self, source: &GpuBuffer, target: &GpuBuffer) -> Result<(), GpuError> {
         let source = source.whole();
@@ -523,16 +634,15 @@ impl GpuClient {
         }
     }
 
-    /// Queues one dispatch of `launch.kernel`.
-    ///
-    /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
-    /// the kernel takes, when a binding window is misaligned or out of bounds, or when a group
-    /// count passes the device limit. A launch passes one buffer per binding number up to the
-    /// highest binding the kernel reads, so a list that is shorter or longer is a launch mismatch.
-    ///
-    /// A kernel that needs f16 on a device without it fails before its pipeline is built.
-    pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
-        let kernel = launch.kernel;
+    /// Validates the kernel, spec values, push bytes, and bindings shared by direct and indirect
+    /// dispatches.
+    fn check_dispatch_inputs(
+        &self,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+        push: &[u8],
+        bindings: &[BufferRange<'_>],
+    ) -> Result<(), GpuError> {
         let supports_f16 = self.properties().supports_f16;
         if kernel.needs_f16 && !supports_f16 {
             return Err(GpuError::MissingFeature {
@@ -541,17 +651,17 @@ impl GpuClient {
             });
         }
 
-        if launch.spec.len() != kernel.spec_ids.len() {
+        if spec.len() != kernel.spec_ids.len() {
             return Err(GpuError::SpecMismatch {
                 name: kernel.name,
                 expected: kernel.spec_ids.len(),
-                got: launch.spec.len(),
+                got: spec.len(),
             });
         }
 
         let counts = [
-            ("bindings", kernel.binding_slots(), launch.bindings.len()),
-            ("push constant bytes", kernel.push_bytes, launch.push.len()),
+            ("bindings", kernel.binding_slots(), bindings.len()),
+            ("push constant bytes", kernel.push_bytes, push.len()),
         ];
         for (what, expected, got) in counts {
             let expected = expected as usize;
@@ -566,9 +676,34 @@ impl GpuClient {
         }
 
         let alignment = self.properties().storage_offset_alignment;
-        for binding in launch.bindings {
+        for binding in bindings {
             binding.check(alignment)?;
         }
+
+        let count = bindings.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Queues one dispatch of `launch.kernel`.
+    ///
+    /// Fails before queueing anything when the spec values, push bytes or buffers do not match what
+    /// the kernel takes, when a binding window is misaligned or out of bounds, or when a group
+    /// count passes the device limit. A launch passes one buffer per binding number up to the
+    /// highest binding the kernel reads, so a list that is shorter or longer is a launch mismatch.
+    ///
+    /// A kernel that needs f16 on a device without it fails before its pipeline is built.
+    pub(crate) fn dispatch(&self, launch: &Launch<'_>) -> Result<(), GpuError> {
+        let kernel = launch.kernel;
+        self.check_dispatch_inputs(kernel, launch.spec, launch.push, launch.bindings)?;
 
         let max_groups = self.properties().max_workgroups;
         let over_limit = launch
@@ -583,14 +718,6 @@ impl GpuClient {
         }
 
         let count = launch.bindings.len();
-        if count > MAX_BINDINGS {
-            return Err(GpuError::LaunchMismatch {
-                name: kernel.name,
-                what: "bindings or fewer",
-                expected: MAX_BINDINGS,
-                got: count,
-            });
-        }
 
         match &*self.backend {
             #[cfg(feature = "vulkan")]
@@ -630,6 +757,88 @@ impl GpuClient {
                 // SAFETY: every element in `..count` was initialised in the loop above.
                 let buffers = unsafe { std::slice::from_raw_parts(ptr, count) };
                 metal.dispatch(kernel, launch.spec, launch.push, buffers, launch.groups)
+            },
+        }
+    }
+
+    /// Queues one indirect dispatch of `launch.kernel` reading `[x, y, z]` group counts from
+    /// `launch.indirect` at `launch.indirect_offset`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by indirect compute passes and gpu tests")
+    )]
+    pub(crate) fn dispatch_indirect(&self, launch: &IndirectLaunch<'_>) -> Result<(), GpuError> {
+        let kernel = launch.kernel;
+        self.check_dispatch_inputs(kernel, launch.spec, launch.push, launch.bindings)?;
+
+        let indirect_size = launch.indirect.bytes();
+        let end = launch.indirect_offset.checked_add(INDIRECT_ARGS_BYTES);
+        let aligned = launch.indirect_offset.is_multiple_of(4);
+        let inside = end.is_some_and(|end| end <= indirect_size);
+        if !aligned || !inside {
+            return Err(GpuError::BindingRange {
+                offset: launch.indirect_offset,
+                bytes: INDIRECT_ARGS_BYTES,
+                size: indirect_size,
+            });
+        }
+
+        let count = launch.bindings.len();
+
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => {
+                let mut buffers: [MaybeUninit<BoundRange<'_, VulkanBuffer>>; MAX_BINDINGS] =
+                    [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+                for (slot, binding) in buffers[..count].iter_mut().zip(launch.bindings) {
+                    let memory = binding.buffer.memory.vulkan()?;
+                    slot.write(BoundRange {
+                        buffer: memory,
+                        offset: binding.offset,
+                        bytes: binding.bytes,
+                        whole: binding.is_whole(),
+                    });
+                }
+
+                let indirect = launch.indirect.memory.vulkan()?;
+                let ptr = buffers.as_ptr().cast::<BoundRange<'_, VulkanBuffer>>();
+                // SAFETY: every element in `..count` was initialised in the loop above.
+                let buffers = unsafe { std::slice::from_raw_parts(ptr, count) };
+                vulkan.dispatch_indirect(
+                    kernel,
+                    launch.spec,
+                    launch.push,
+                    buffers,
+                    indirect,
+                    launch.indirect_offset,
+                )
+            },
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => {
+                let mut buffers: [MaybeUninit<BoundRange<'_, MetalBuffer>>; MAX_BINDINGS] =
+                    [const { MaybeUninit::uninit() }; MAX_BINDINGS];
+                for (slot, binding) in buffers[..count].iter_mut().zip(launch.bindings) {
+                    let memory = binding.buffer.memory.metal()?;
+                    slot.write(BoundRange {
+                        buffer: memory,
+                        offset: binding.offset,
+                        bytes: binding.bytes,
+                        whole: binding.is_whole(),
+                    });
+                }
+
+                let indirect = launch.indirect.memory.metal()?;
+                let ptr = buffers.as_ptr().cast::<BoundRange<'_, MetalBuffer>>();
+                // SAFETY: every element in `..count` was initialised in the loop above.
+                let buffers = unsafe { std::slice::from_raw_parts(ptr, count) };
+                metal.dispatch_indirect(
+                    kernel,
+                    launch.spec,
+                    launch.push,
+                    buffers,
+                    indirect,
+                    launch.indirect_offset,
+                )
             },
         }
     }

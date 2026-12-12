@@ -233,7 +233,9 @@ impl Recorder {
             .iter()
             .any(|buffer| has_pending(&self.pending_reads, *buffer));
 
-        let all_stages = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+        let all_stages = vk::PipelineStageFlags::COMPUTE_SHADER
+            | vk::PipelineStageFlags::TRANSFER
+            | vk::PipelineStageFlags::DRAW_INDIRECT;
 
         if raw_or_waw {
             let mut src_stage = if self.needs_cross_submit_barrier {
@@ -264,7 +266,8 @@ impl Recorder {
             let full_dst_access = vk::AccessFlags::SHADER_READ
                 | vk::AccessFlags::SHADER_WRITE
                 | vk::AccessFlags::TRANSFER_READ
-                | vk::AccessFlags::TRANSFER_WRITE;
+                | vk::AccessFlags::TRANSFER_WRITE
+                | vk::AccessFlags::INDIRECT_COMMAND_READ;
             let barrier = vk::MemoryBarrier::default()
                 .src_access_mask(src_access)
                 .dst_access_mask(full_dst_access);

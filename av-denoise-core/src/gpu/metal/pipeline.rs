@@ -253,6 +253,38 @@ pub(super) fn record_dispatch(
     bindings: &[Binding<'_>],
     groups: [u32; 3],
 ) -> Result<(), GpuError> {
+    with_bound_compute_pass(device, encoder, kernel, bound, bindings, |encoder| {
+        // SAFETY: the compute pipeline and bind group are bound inside the open compute pass.
+        unsafe { encoder.dispatch_workgroups(groups) };
+    })
+}
+
+/// Records one indirect dispatch of `bound` reading `[x, y, z]` group counts from `indirect`.
+pub(super) fn record_dispatch_indirect(
+    device: &Device,
+    encoder: &mut CommandEncoder,
+    kernel: &'static KernelEntry,
+    bound: &BoundPipeline<'_>,
+    bindings: &[Binding<'_>],
+    indirect: &Buffer,
+    indirect_offset: u64,
+) -> Result<(), GpuError> {
+    with_bound_compute_pass(device, encoder, kernel, bound, bindings, |encoder| {
+        // SAFETY: the compute pipeline and bind group are bound inside the open compute pass, and
+        // `indirect` has at least 12 bytes at 4-byte aligned `indirect_offset`.
+        unsafe { encoder.dispatch_workgroups_indirect(indirect, indirect_offset) };
+    })
+}
+
+/// Binds `bound` and `bindings` inside the open compute pass and runs `dispatch`.
+fn with_bound_compute_pass(
+    device: &Device,
+    encoder: &mut CommandEncoder,
+    kernel: &'static KernelEntry,
+    bound: &BoundPipeline<'_>,
+    bindings: &[Binding<'_>],
+    dispatch: impl FnOnce(&mut CommandEncoder),
+) -> Result<(), GpuError> {
     let mut buffers = Vec::with_capacity(bindings.len());
     let mut entries = Vec::with_capacity(bindings.len());
     for (slot, binding) in bindings.iter().enumerate() {
@@ -287,9 +319,10 @@ pub(super) fn record_dispatch(
     unsafe {
         encoder.set_compute_pipeline(bound.pipeline);
         encoder.set_bind_group(bound.layout, 0, &group, &[]);
-        encoder.dispatch_workgroups(groups);
-        device.destroy_bind_group(group);
     }
+    dispatch(encoder);
+    // SAFETY: the group is no longer needed once its buffers are bound.
+    unsafe { device.destroy_bind_group(group) };
 
     Ok(())
 }

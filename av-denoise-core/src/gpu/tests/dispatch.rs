@@ -1,6 +1,6 @@
 use super::kernels::{BLOCK_1D, dispatch_copy_words, hashed_words};
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
-use crate::gpu::{GpuClient, GpuError, Launch};
+use crate::gpu::{GpuClient, GpuError, IndirectLaunch, Launch};
 use crate::testing::test_gpu_client;
 
 /// Copies `words` hashed words with `copy_words` on `groups` workgroups and returns the copy.
@@ -381,4 +381,92 @@ fn aliased_sub_range_hazard_on_same_buffer() {
 
     let actual = client.read::<u32>(&target).unwrap();
     assert_eq!(actual, source_words);
+}
+
+#[test]
+fn dispatch_indirect_runs_with_gpu_written_args() {
+    let client = test_gpu_client();
+    let words = 4096_u32;
+    let source_words = hashed_words(words as usize);
+    let source = client.upload(&source_words).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+
+    // Place `[4, 1, 1]` at byte offset 12 (word 3) after three dummy words, written by a compute shader.
+    let args_seed = [0_u32, 0, 0, 4, 1, 1];
+    let args_src = client.upload(&args_seed).unwrap();
+    let indirect = client.alloc(args_src.bytes()).unwrap();
+    dispatch_copy_words(&client, &args_src, &indirect, 1).unwrap();
+
+    let push = [words, 4 * BLOCK_1D];
+    let launch = IndirectLaunch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[source.whole(), target.whole()],
+        indirect: &indirect,
+        indirect_offset: 12,
+    };
+    client.dispatch_indirect(&launch).unwrap();
+
+    let actual = client.read::<u32>(&target).unwrap();
+    assert_eq!(actual, source_words);
+}
+
+#[test]
+fn dispatch_indirect_orders_war_when_args_buffer_is_rewritten() {
+    let client = test_gpu_client();
+    let words = 4096_u32;
+    let source_words = hashed_words(words as usize);
+    let source = client.upload(&source_words).unwrap();
+    let target = client.alloc(source.bytes()).unwrap();
+
+    let args_initial = [4_u32, 1, 1];
+    let args_zero = [0_u32, 0, 0];
+    let indirect = client.upload(&args_initial).unwrap();
+
+    let push = [words, 4 * BLOCK_1D];
+    let launch = IndirectLaunch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[source.whole(), target.whole()],
+        indirect: &indirect,
+        indirect_offset: 0,
+    };
+    client.dispatch_indirect(&launch).unwrap();
+    client.write_small(&indirect, &args_zero).unwrap();
+
+    let actual = client.read::<u32>(&target).unwrap();
+    assert_eq!(actual, source_words);
+}
+
+#[test]
+fn dispatch_indirect_rejects_misaligned_or_out_of_bounds_offset() {
+    let client = test_gpu_client();
+    let source = client.alloc(64).unwrap();
+    let target = client.alloc(64).unwrap();
+    let indirect = client.alloc(16).unwrap();
+    let push = [16_u32, BLOCK_1D];
+
+    let unaligned = IndirectLaunch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[source.whole(), target.whole()],
+        indirect: &indirect,
+        indirect_offset: 2,
+    };
+    let error = client.dispatch_indirect(&unaligned).unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
+
+    let out_of_bounds = IndirectLaunch {
+        kernel: &COPY_WORDS,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &[source.whole(), target.whole()],
+        indirect: &indirect,
+        indirect_offset: 8,
+    };
+    let error = client.dispatch_indirect(&out_of_bounds).unwrap_err();
+    assert!(matches!(error, GpuError::BindingRange { .. }), "{error}");
 }

@@ -20,7 +20,7 @@ use self::device::VulkanDevice;
 pub(crate) use self::memory::HeapBudget;
 use self::memory::{BufferMemory, query_budgets};
 pub(crate) use self::memory::{FitCheck, Intent};
-use self::pipeline::{Pipelines, record_dispatch};
+use self::pipeline::{Pipelines, record_dispatch, record_dispatch_indirect};
 #[cfg(test)]
 pub(crate) use self::pipeline_cache::{
     CacheIdentity,
@@ -36,7 +36,7 @@ use self::timestamps::Timestamps;
 pub(crate) use self::timestamps::elapsed_between;
 #[cfg(test)]
 pub(crate) use self::transfer::RING_SLOTS;
-use self::transfer::{Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
+use self::transfer::{ReadbackPool, Ring, Slot, record_copy, record_copy_region, record_host_read_barrier};
 use crate::gpu::client::MAX_BINDINGS;
 use crate::gpu::shaders::KernelEntry;
 use crate::gpu::{
@@ -88,16 +88,60 @@ impl Drop for VulkanBuffer {
     }
 }
 
-/// A slot made for one read. It is freed once the GPU is done with it, even when the reader panics.
-struct OneOffSlot<'a> {
-    core: &'a Core,
-    slot: Slot,
+/// Byte alignment for every slice packed into a batched readback staging buffer.
+const READBACK_ALIGN: u64 = 16;
+
+/// One packed slice inside a batched readback staging buffer.
+#[derive(Copy, Clone)]
+struct ReadSlice {
+    offset: usize,
+    bytes: usize,
 }
 
-impl Drop for OneOffSlot<'_> {
+/// An in-flight batched Vulkan readback that owns its staging slot until finished or dropped.
+pub(crate) struct VulkanPendingBatch {
+    core: Arc<Core>,
+    slot: Option<Slot>,
+    pooled: bool,
+    timeline_value: u64,
+    total_bytes: usize,
+    slices: Vec<ReadSlice>,
+}
+
+impl VulkanPendingBatch {
+    /// Waits for the readback copy and runs `reader` over every packed slice in order.
+    pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
+        if self.timeline_value > 0 {
+            let device = &self.core.device.device;
+            self.core.queues.wait(device, self.timeline_value)?;
+            self.core.reclaim()?;
+        }
+
+        let mapped = match self.slot.as_ref() {
+            Some(slot) => slot.mapped(self.total_bytes)?,
+            None => &[],
+        };
+
+        let mut views = Vec::with_capacity(self.slices.len());
+        for slice in &self.slices {
+            let end = slice.offset + slice.bytes;
+            views.push(&mapped[slice.offset..end]);
+        }
+
+        Ok(reader(&views))
+    }
+}
+
+impl Drop for VulkanPendingBatch {
     fn drop(&mut self) {
-        let slot = std::mem::take(&mut self.slot);
-        self.core.retire_slot(slot);
+        let Some(mut slot) = self.slot.take() else {
+            return;
+        };
+
+        slot.last_use = slot.last_use.max(self.timeline_value);
+        if let Some(retired) = self.core.readback.checkin(slot, self.pooled) {
+            self.core.retire_slot(retired);
+        }
     }
 }
 
@@ -106,7 +150,7 @@ struct Core {
     device: VulkanDevice,
     queues: QueueSet,
     staging: Ring,
-    readback: Ring,
+    readback: ReadbackPool,
     pipelines: Pipelines,
     timestamps: Timestamps,
     state: Mutex<State>,
@@ -202,7 +246,7 @@ impl VulkanBackend {
             device,
             queues,
             staging: Ring::new(),
-            readback: Ring::new(),
+            readback: ReadbackPool::new(),
             pipelines,
             timestamps: Timestamps::new(),
             state: Mutex::new(state),
@@ -389,6 +433,91 @@ impl VulkanBackend {
         Ok(())
     }
 
+    /// Queues one indirect dispatch of `kernel` using `[x, y, z]` group counts from `indirect`.
+    pub(crate) fn dispatch_indirect(
+        &self,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+        push: &[u8],
+        buffers: &[BoundRange<'_, VulkanBuffer>],
+        indirect: &VulkanBuffer,
+        indirect_offset: u64,
+    ) -> Result<(), GpuError> {
+        let count = kernel.bindings.len();
+        if count > MAX_BINDINGS {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "bindings or fewer",
+                expected: MAX_BINDINGS,
+                got: count,
+            });
+        }
+
+        self.check_owned(indirect)?;
+
+        let mut infos = [vk::DescriptorBufferInfo::default(); MAX_BINDINGS];
+        let mut reads = [vk::Buffer::null(); MAX_BINDINGS + 1];
+        let mut read_count = 0;
+        let mut writes = [vk::Buffer::null(); MAX_BINDINGS];
+        let mut write_count = 0;
+
+        for (slot, &binding) in infos[..count].iter_mut().zip(kernel.bindings) {
+            let bound = &buffers[binding as usize];
+            self.check_owned(bound.buffer)?;
+
+            let raw = bound.buffer.buffer;
+            let range = if bound.whole { vk::WHOLE_SIZE } else { bound.bytes };
+            *slot = vk::DescriptorBufferInfo {
+                buffer: raw,
+                offset: bound.offset,
+                range,
+            };
+
+            if kernel.is_writable_binding(binding) {
+                writes[write_count] = raw;
+                write_count += 1;
+            } else {
+                reads[read_count] = raw;
+                read_count += 1;
+            }
+        }
+
+        reads[read_count] = indirect.buffer;
+        read_count += 1;
+
+        let device = &self.core.device;
+        let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
+        let infos = &infos[..count];
+        let reads = &reads[..read_count];
+        let writes = &writes[..write_count];
+        let dst_stage = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::DRAW_INDIRECT;
+
+        let mut state = lock(&self.core.state);
+        self.core.record(
+            &mut state,
+            QueueRole::Compute,
+            reads,
+            writes,
+            dst_stage,
+            |command_buffer, recorder| {
+                let bind = recorder.select_pipeline(pipeline.pipeline);
+                let descriptors = kernel.bindings.iter().copied().zip(infos);
+                record_dispatch_indirect(
+                    device,
+                    command_buffer,
+                    pipeline,
+                    bind,
+                    descriptors,
+                    push,
+                    indirect.buffer,
+                    indirect_offset,
+                );
+            },
+        )?;
+
+        Ok(())
+    }
+
     /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
     pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
         let device = &self.core.device.device;
@@ -404,70 +533,107 @@ impl VulkanBackend {
 
     /// Runs `reader` over the buffer's bytes once every queued write to it has finished.
     ///
-    /// A reader holds its slot until it returns. When every ring slot is held, the read goes
-    /// through a slot made for it alone, so one reader never waits on another.
+    /// A reader holds its slot until it returns. When every pool slot is checked out, the read goes
+    /// through a one-off slot so one reader never waits on another.
     pub(crate) fn read_with<R>(
         &self,
         buffer: &VulkanBuffer,
         reader: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, GpuError> {
-        self.check_owned(buffer)?;
-
-        if buffer.bytes == 0 {
-            return Ok(reader(&[]));
-        }
-
-        let free = self.core.readback.try_free_slot();
-        if let Some(mut slot) = free {
-            let grown = self.core.readback.grown_size(buffer.bytes);
-            return self.read_through(&mut slot, grown, buffer, reader);
-        }
-
-        let mut one_off = OneOffSlot {
-            core: &self.core,
-            slot: Slot::default(),
+        let range = BoundRange {
+            buffer,
+            offset: 0,
+            bytes: buffer.bytes,
+            whole: true,
         };
-        self.read_through(&mut one_off.slot, buffer.bytes, buffer, reader)
+        let pending = self.read_async_batch(&[range])?;
+        pending.finish_with(|slices| reader(slices[0]))
     }
 
-    /// Copies `buffer` into `slot`, waits for the copy, then runs `reader` over the slot.
-    ///
-    /// The slot grows to `grown` bytes when it is too small.
-    fn read_through<R>(
+    /// Queues a single batched copy of `ranges` into one staging buffer and flushes it.
+    pub(crate) fn read_async_batch(
         &self,
-        slot: &mut Slot,
-        grown: u64,
-        buffer: &VulkanBuffer,
-        reader: impl FnOnce(&[u8]) -> R,
-    ) -> Result<R, GpuError> {
-        let device = &self.core.device.device;
-        self.core.prepare_slot(slot, buffer.bytes, grown)?;
-        let slot_buffer = slot.buffer();
+        ranges: &[BoundRange<'_, VulkanBuffer>],
+    ) -> Result<VulkanPendingBatch, GpuError> {
+        let mut slices = Vec::with_capacity(ranges.len());
+        let mut reads = Vec::with_capacity(ranges.len());
+        let mut total_bytes: u64 = 0;
 
-        let value = {
+        for range in ranges {
+            self.check_owned(range.buffer)?;
+
+            let offset = total_bytes.next_multiple_of(READBACK_ALIGN);
+            slices.push(ReadSlice {
+                offset: offset as usize,
+                bytes: range.bytes as usize,
+            });
+            if range.bytes > 0 {
+                total_bytes = offset + range.bytes;
+                reads.push(range.buffer.buffer);
+            }
+        }
+
+        if reads.is_empty() {
+            return Ok(VulkanPendingBatch {
+                core: Arc::clone(&self.core),
+                slot: None,
+                pooled: false,
+                timeline_value: 0,
+                total_bytes: 0,
+                slices,
+            });
+        }
+
+        let (slot, pooled) = self.core.readback.checkout();
+        let mut pending = VulkanPendingBatch {
+            core: Arc::clone(&self.core),
+            slot: Some(slot),
+            pooled,
+            timeline_value: 0,
+            total_bytes: total_bytes as usize,
+            slices,
+        };
+
+        let grown = if pooled {
+            self.core.readback.grown_size(total_bytes)
+        } else {
+            total_bytes
+        };
+        let slot = pending.slot.as_mut().expect("checked-out slot is present");
+        self.core.prepare_slot(slot, total_bytes, grown)?;
+        let slot_buffer = slot.buffer();
+        let device = &self.core.device.device;
+
+        {
             let mut state = lock(&self.core.state);
             let last_use = self.core.record(
                 &mut state,
                 QueueRole::Readback,
-                &[buffer.buffer],
+                &reads,
                 &[slot_buffer],
                 vk::PipelineStageFlags::TRANSFER,
                 |command_buffer, _| {
-                    record_copy(device, command_buffer, buffer.buffer, slot_buffer, buffer.bytes);
+                    for (range, slice) in ranges.iter().zip(&pending.slices) {
+                        if range.bytes == 0 {
+                            continue;
+                        }
+
+                        let region = vk::BufferCopy {
+                            src_offset: range.offset,
+                            dst_offset: slice.offset as u64,
+                            size: range.bytes,
+                        };
+                        record_copy_region(device, command_buffer, range.buffer.buffer, slot_buffer, region);
+                    }
                     record_host_read_barrier(device, command_buffer);
                 },
             )?;
             slot.last_use = last_use;
+            pending.timeline_value = last_use;
             self.core.flush(&mut state)?;
+        }
 
-            last_use
-        };
-
-        self.core.queues.wait(device, value)?;
-        self.core.reclaim()?;
-
-        let mapped = slot.mapped(buffer.bytes as usize)?;
-        Ok(reader(mapped))
+        Ok(pending)
     }
 
     /// Bytes the transfer rings and one-off read slots hold.

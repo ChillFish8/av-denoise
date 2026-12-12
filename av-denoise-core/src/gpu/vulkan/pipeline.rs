@@ -312,16 +312,14 @@ fn create_pipeline_layout(
     created.map_err(|error| backend_error("create a pipeline layout", error))
 }
 
-/// Records one dispatch of `pipeline` with each buffer of `descriptors` bound at its binding number
-/// and `push` as push constants.
-pub(super) fn record_dispatch<'a>(
+/// Binds `pipeline`, `descriptors`, and `push` onto `command_buffer` for a compute dispatch.
+fn bind_compute_state<'a>(
     device: &VulkanDevice,
     command_buffer: vk::CommandBuffer,
     pipeline: BoundPipeline,
     bind_pipeline: bool,
     descriptors: impl Iterator<Item = (u32, &'a vk::DescriptorBufferInfo)>,
     push: &[u8],
-    groups: [u32; 3],
 ) {
     let mut writes = [vk::WriteDescriptorSet::default(); MAX_BINDINGS];
     let mut count = 0;
@@ -364,9 +362,50 @@ pub(super) fn record_dispatch<'a>(
                 push,
             );
         }
+    }
+}
 
+/// Records one dispatch of `pipeline` with each buffer of `descriptors` bound at its binding number
+/// and `push` as push constants.
+pub(super) fn record_dispatch<'a>(
+    device: &VulkanDevice,
+    command_buffer: vk::CommandBuffer,
+    pipeline: BoundPipeline,
+    bind_pipeline: bool,
+    descriptors: impl Iterator<Item = (u32, &'a vk::DescriptorBufferInfo)>,
+    push: &[u8],
+    groups: [u32; 3],
+) {
+    bind_compute_state(device, command_buffer, pipeline, bind_pipeline, descriptors, push);
+    // SAFETY: the compute pipeline, descriptors, and push constants are bound above.
+    unsafe {
         device
             .device
             .cmd_dispatch(command_buffer, groups[0], groups[1], groups[2]);
+    }
+}
+
+/// Records one indirect dispatch of `pipeline` reading `[x, y, z]` group counts from `indirect`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches record_dispatch with indirect buffer and offset"
+)]
+pub(super) fn record_dispatch_indirect<'a>(
+    device: &VulkanDevice,
+    command_buffer: vk::CommandBuffer,
+    pipeline: BoundPipeline,
+    bind_pipeline: bool,
+    descriptors: impl Iterator<Item = (u32, &'a vk::DescriptorBufferInfo)>,
+    push: &[u8],
+    indirect: vk::Buffer,
+    indirect_offset: u64,
+) {
+    bind_compute_state(device, command_buffer, pipeline, bind_pipeline, descriptors, push);
+    // SAFETY: the compute pipeline, descriptors, and push constants are bound above, and
+    // `indirect` has `INDIRECT_BUFFER` usage with at least 12 bytes at 4-byte aligned `indirect_offset`.
+    unsafe {
+        device
+            .device
+            .cmd_dispatch_indirect(command_buffer, indirect, indirect_offset);
     }
 }
