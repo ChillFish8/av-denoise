@@ -48,9 +48,9 @@ pub(crate) fn host_window_single(window: &HostWindow, start: &HostAccum) -> Host
             let pixel = (y * geometry.width + x) as usize;
             let sums = pixel_sums(window, x as i32, y as i32);
 
-            for lane in 0..channels {
+            for (lane, &accum) in sums.accum.iter().enumerate().take(channels) {
                 let word = pixel * channels + lane;
-                result.accum[word] += sums.accum[lane];
+                result.accum[word] += accum;
             }
 
             result.weight_sum[pixel] += sums.weight_sum;
@@ -167,9 +167,9 @@ pub(crate) fn host_window_pair(window: &HostWindowPair, start: &HostAccum) -> Ho
             let pixel = (y * geometry.width + x) as usize;
             let sums = pair_pixel_sums(window, x, y);
 
-            for lane in 0..channels {
+            for (lane, &accum) in sums.accum.iter().enumerate().take(channels) {
                 let word = pixel * channels + lane;
-                result.accum[word] += sums.accum[lane];
+                result.accum[word] += accum;
             }
 
             result.weight_sum[pixel] += sums.weight_sum;

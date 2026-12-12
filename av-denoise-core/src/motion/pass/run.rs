@@ -760,14 +760,12 @@ impl MotionPass {
             residuals.queue(client, scratch, &self.pooled)?;
         }
 
-        for lane_index in 0..searches.len() {
-            let scratch = &self.lanes[lane_index].stats;
-            queue_scope_reset(client, scratch)?;
+        for lane in self.lanes.iter().take(searches.len()) {
+            queue_scope_reset(client, &lane.stats)?;
         }
 
-        for lane_index in 0..searches.len() {
-            let scratch = &self.lanes[lane_index].stats;
-            queue_scope_dispatch(client, scratch, &quick_finish, &self.pooled)?;
+        for lane in self.lanes.iter().take(searches.len()) {
+            queue_scope_dispatch(client, &lane.stats, &quick_finish, &self.pooled)?;
         }
 
         let finish_items: Vec<FinishItem<'_>> = searches
@@ -822,14 +820,12 @@ impl MotionPass {
             residuals.queue(client, &lane.stats, &lane.stats.never_pooled)?;
         }
 
-        for lane_index in 0..searches.len() {
-            let lane = &self.lanes[lane_index];
+        for lane in self.lanes.iter().take(searches.len()) {
             queue_scope_reset(client, &lane.stats)?;
             reset_recalculate(client, &lane.recalc)?;
         }
 
-        for lane_index in 0..searches.len() {
-            let lane = &self.lanes[lane_index];
+        for lane in self.lanes.iter().take(searches.len()) {
             queue_scope_dispatch(client, &lane.stats, &level3_finish, &lane.stats.never_pooled)?;
         }
 

@@ -1,4 +1,4 @@
-#[cfg(feature = "metal")]
+#[cfg(all(feature = "metal", test))]
 use crate::tune::DeviceIdentity;
 
 /// The file macOS keeps its own version in.
@@ -15,7 +15,7 @@ pub(crate) fn macos_product_version() -> Option<String> {
 /// The identity of a Metal GPU from its name and the macOS version.
 ///
 /// The Metal shader compiler ships with macOS, so the OS version takes the driver's place.
-#[cfg(feature = "metal")]
+#[cfg(all(feature = "metal", test))]
 pub(crate) fn metal_identity(name: &str, os_version: &str) -> DeviceIdentity {
     DeviceIdentity {
         backend: "metal".to_string(),

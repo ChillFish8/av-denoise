@@ -136,12 +136,6 @@ impl MetalBackend {
         Ok(None)
     }
 
-    /// Whether the device writes GPU timestamps.
-    #[cfg(test)]
-    pub(crate) fn has_timestamps(&self) -> bool {
-        self.core.device.timestamps
-    }
-
     /// Profiles timed by GPU stamps rather than the host clock.
     #[cfg(test)]
     pub(crate) fn gpu_profiles(&self) -> u64 {

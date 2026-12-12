@@ -832,17 +832,16 @@ impl SceneCells {
         );
 
         let mut dst = 0usize;
-        for seg in 0..4 {
-            let count = prep.seg_indices[seg].len();
-            for pos in 0..count {
-                let sample_index = prep.seg_indices[seg][pos] as usize;
+        for bucket in &prep.seg_indices {
+            for &raw_index in bucket {
+                let sample_index = raw_index as usize;
                 self.write_sample(dst, &samples[sample_index]);
                 dst += 1;
             }
         }
 
-        for offset in 0..prep.untrusted_indices.len() {
-            let sample_index = prep.untrusted_indices[offset] as usize;
+        for (offset, &raw_index) in prep.untrusted_indices.iter().enumerate() {
+            let sample_index = raw_index as usize;
             let seg = self.write_sample(usable + offset, &samples[sample_index]);
             self.untrusted_luma_seg.push(seg);
         }

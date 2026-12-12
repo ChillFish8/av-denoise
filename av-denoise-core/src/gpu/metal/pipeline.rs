@@ -79,6 +79,7 @@ impl Pipelines {
     }
 
     /// Pipelines built since the set was created.
+    #[cfg(test)]
     pub fn builds(&self) -> u64 {
         self.builds.load(Ordering::Relaxed)
     }

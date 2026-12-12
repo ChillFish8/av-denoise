@@ -218,6 +218,7 @@ impl Submissions {
 }
 
 struct Retired {
+    #[expect(dead_code, reason = "kept alive until the retired GPU work finishes")]
     memory: MetalMemory,
     last_use: u64,
 }
@@ -490,6 +491,7 @@ impl MetalBackend {
     }
 
     /// Pipelines built since the client opened.
+    #[cfg(test)]
     pub(crate) fn pipeline_builds(&self) -> u64 {
         self.core.pipelines.builds()
     }
