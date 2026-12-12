@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use anyhow::{Error, Result, anyhow, bail};
-use av_denoise::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest, is_tuned};
+use av_denoise::tune::{SearchMode, TuneOutcome, TuneRequest, is_tuned};
 use av_denoise::{
     FrameLayout,
     MAX_PENDING,
@@ -190,7 +190,7 @@ impl StreamDriver {
             force: false,
             mode: SearchMode::Families,
         };
-        let report = state.denoiser.tune(&window, BudgetRequest::Full, &request)?;
+        let report = state.denoiser.tune(&window, &request)?;
 
         match report.outcome {
             TuneOutcome::Tuned => tracing::warn!(

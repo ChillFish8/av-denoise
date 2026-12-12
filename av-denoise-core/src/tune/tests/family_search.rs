@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::decide::ScriptedSampler;
 use super::probe::{ProbeCandidate, ProbeSite};
@@ -928,8 +928,7 @@ fn a_key_with_only_its_baseline_stays_untimed() {
     let key = site.key();
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
 
     let selector = tuning_selector(&ledger);
     selector.run(&site).expect("the tuned run succeeds");

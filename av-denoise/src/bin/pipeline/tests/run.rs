@@ -48,7 +48,6 @@ fn run_over_with(
         frame_budget_bytes: budget,
         visible: false,
         avds: None,
-        tune_budget: None,
         timing_report: false,
         shared_device,
     };
@@ -98,7 +97,6 @@ fn a_file_input_round_trips_every_frame() {
         frame_budget_bytes: 1 << 30,
         visible: false,
         avds: None,
-        tune_budget: None,
         timing_report: false,
         shared_device: false,
     };
@@ -206,7 +204,6 @@ fn a_failed_write_is_reported_over_the_worker_disconnect() {
         frame_budget_bytes: 1 << 30,
         visible: false,
         avds: None,
-        tune_budget: None,
         timing_report: false,
         shared_device: false,
     };

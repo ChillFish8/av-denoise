@@ -26,8 +26,7 @@ pub struct TuneRequest {
     pub force: bool,
     /// How widely each key is searched.
     ///
-    /// [SearchMode::Exhaustive] times every candidate and every profile with no compile ceiling,
-    /// under the [TUNE_EXHAUSTIVE](crate::tune::TUNE_EXHAUSTIVE) budget. Its report then sums up
+    /// [SearchMode::Exhaustive] times every candidate and every profile. Its report then sums up
     /// how the families search compares.
     pub mode: SearchMode,
 }
@@ -51,7 +50,7 @@ pub struct TuneReport {
     pub tuned_keys: usize,
     /// Site keys this pass ranked partially, which a later run tunes again.
     pub partial_keys: usize,
-    /// The time spent compiling candidates, which the budget leaves out.
+    /// The time spent compiling candidates.
     pub compile: Duration,
     /// The whole call's wall time, any wait for the tune lock included.
     pub elapsed: Duration,
@@ -194,7 +193,6 @@ pub(crate) fn tune_set(
 
     let store = config.store.as_deref();
     let lock = TuneLock::acquire(store);
-    let budget_started = Instant::now();
     let identity = set.device().identity.clone();
     let table = device_priority(set.device());
     let profile_keys = set.profile_keys();
@@ -211,7 +209,7 @@ pub(crate) fn tune_set(
         return TuneReport::finished(TuneOutcome::AlreadyTuned, started);
     }
 
-    tracing::debug!("warming up to see whether tuning earns back its time");
+    tracing::debug!("warming up before tuning");
 
     ledger.set_search_mode(request.mode);
 
@@ -222,7 +220,6 @@ pub(crate) fn tune_set(
         stored: &stored,
         config,
         request,
-        started: budget_started,
     };
     let pass = run_pass(set, &inputs);
     set.reset();

@@ -225,21 +225,6 @@ fn baseline_prebuild_failure_returns_error() {
     assert!(result.is_err());
 }
 
-#[test]
-fn zero_ceiling_skips_non_baseline_candidates() {
-    let client = test_gpu_client();
-    let site = MockGpuSite::new(client);
-    let key = site.key();
-    let precompiler = Precompile::new(key).with_ceiling(Duration::ZERO);
-
-    let precompiled = precompiler
-        .prebuild_candidates(&site, MockCandidate::ALL, &[0, 3])
-        .expect("batch succeeds");
-
-    assert_eq!(precompiled.kept, vec![0]);
-    assert_eq!(precompiled.skipped, vec![3]);
-}
-
 struct TimedHarness {
     timer: DeviceTimer,
 }

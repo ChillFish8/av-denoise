@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use super::consts::{HYSTERESIS, PROFILE_MARGIN};
 use super::fidelity::FidelityClass;
@@ -125,6 +126,14 @@ pub fn choose(records: &[CandidateRecord], deterministic: bool) -> Option<&Candi
 pub fn beats_baseline_profile(baseline_frame_ns: u64, profile_frame_ns: u64) -> bool {
     let threshold = baseline_frame_ns as f64 * (1.0 - PROFILE_MARGIN);
     (profile_frame_ns as f64) < threshold
+}
+
+/// Whether `candidate` beats `baseline` by more than the profile margin.
+pub fn profile_wins(baseline: Duration, candidate: Duration) -> bool {
+    let baseline_ns = baseline.as_nanos() as u64;
+    let candidate_ns = candidate.as_nanos() as u64;
+
+    beats_baseline_profile(baseline_ns, candidate_ns)
 }
 
 /// Picks the profile to run from a profile key's records.

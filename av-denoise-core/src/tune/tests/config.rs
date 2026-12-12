@@ -1,4 +1,4 @@
-use crate::tune::{BudgetRequest, TuningConfig, TuningMode};
+use crate::tune::{TuningConfig, TuningMode};
 
 #[test]
 fn tuning_mode_parses_auto_cached_and_off() {
@@ -31,6 +31,5 @@ fn the_default_config_tunes_automatically_with_no_store() {
 
     assert_eq!(config.mode, TuningMode::Auto);
     assert_eq!(config.store, None);
-    assert_eq!(config.budget, BudgetRequest::Full);
     assert!(!config.deterministic);
 }

@@ -20,7 +20,6 @@
 //! - [tune_frames] runs a tuning pass, and [is_tuned] says whether one is needed
 //! - [TunedGroup] tunes on the first frames of a stream, then replays them through the tuned engines
 
-mod budget;
 mod config;
 mod consts;
 mod decide;
@@ -55,21 +54,6 @@ mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use self::budget::{
-    Budget,
-    BudgetRequest,
-    KeyValue,
-    WarmUpState,
-    WarmUpTracker,
-    can_afford,
-    key_values,
-    pending_keys,
-    profile_wins,
-    site_min_cost,
-    timing_spent,
-    tuning_budget,
-    tuning_order,
-};
 pub use self::config::{TuningConfig, TuningMode};
 pub use self::consts::*;
 pub use self::decide::{
@@ -84,6 +68,7 @@ pub use self::decide::{
     sample_until_settled,
 };
 pub use self::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
+pub use self::driver::pass::{KeyValue, WarmUpState, WarmUpTracker, key_values, pending_keys, tuning_order};
 pub use self::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned, tune_frames};
 pub use self::family::{
     BASELINE_FAMILY,
@@ -140,6 +125,7 @@ pub use self::result::{
     beats_baseline_profile,
     choose,
     choose_profile,
+    profile_wins,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::sampler::TimestampSampler;

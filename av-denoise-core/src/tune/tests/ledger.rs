@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -125,8 +125,7 @@ fn a_key_that_is_not_the_target_runs_its_plan() {
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
     let other_key = SiteKey::builder("probe", 8192, 8192).build();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(other_key, deadline);
+    ledger.set_target(other_key);
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -142,8 +141,7 @@ fn the_target_key_is_settled_as_failed_and_runs_its_baseline() {
     site.fail_scratch = true;
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(site.key(), deadline);
+    ledger.set_target(site.key());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -165,8 +163,7 @@ fn a_failed_target_key_runs_the_site_baseline() {
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
     let key = site.key();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the run succeeds");
@@ -187,8 +184,7 @@ fn a_failed_key_drops_its_seeded_choice_and_runs_the_baseline() {
     plan.insert(site.key(), "medium");
     ledger.seed(&plan);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(site.key(), deadline);
+    ledger.set_target(site.key());
     let selector = selector_for(&ledger);
 
     selector.run(&site).expect("the tuning run succeeds");
@@ -205,13 +201,12 @@ fn only_one_caller_claims_the_target() {
     let key = SiteKey::builder("probe", 64, 64).build();
     let ledger = TuneLedger::new(false);
     ledger.set_phase(TunePhase::Tune);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
 
     let first = ledger.observe(&key, 3);
     let second = ledger.observe(&key, 3);
 
-    assert!(matches!(first, Observed::Tune { .. }));
+    assert!(matches!(first, Observed::Tune));
     assert!(matches!(second, Observed::Idle));
     assert!(!ledger.target_settled());
 }
@@ -249,15 +244,14 @@ fn sample_ranking(winner: &str, winner_ns: u64, baseline_ns: u64) -> SiteRanking
 fn target_is_claimed_once_and_settles_on_ranking() {
     let ledger = TuneLedger::new(false);
     let key = sample_key(128);
-    let deadline = Instant::now() + Duration::from_secs(5);
     ledger.set_phase(TunePhase::Tune);
-    ledger.set_target(key.clone(), deadline);
+    ledger.set_target(key.clone());
 
     assert!(!ledger.target_settled());
 
     let first = ledger.observe(&key, 3);
     let second = ledger.observe(&key, 3);
-    assert!(matches!(first, Observed::Tune { .. }));
+    assert!(matches!(first, Observed::Tune));
     assert!(matches!(second, Observed::Idle));
 
     let winner = AccumulateCandidate::Thin32x8.name();
@@ -308,21 +302,19 @@ fn census_entries_accumulate_and_reset_on_take() {
 }
 
 #[test]
-fn candidate_failures_and_prebuild_budget_are_tracked_per_key() {
+fn candidate_failures_and_prebuild_times_are_tracked_per_key() {
     let ledger = TuneLedger::new(true);
     let key = sample_key(96);
     ledger.set_search_mode(SearchMode::Exhaustive);
-    ledger.begin_prebuild_pass(Duration::from_millis(500));
+    ledger.begin_prebuild_pass();
 
     assert!(ledger.deterministic());
     assert_eq!(ledger.search_mode(), SearchMode::Exhaustive);
-    assert_eq!(ledger.prebuild_left(), Duration::from_millis(500));
 
     ledger.add_prebuild(&key, Duration::from_millis(120));
     ledger.record_candidate_failure(&key, "f16_variant", "missing f16".to_string());
 
     assert_eq!(ledger.prebuild_time(), Duration::from_millis(120));
-    assert_eq!(ledger.prebuild_left(), Duration::from_millis(380));
     assert_eq!(
         ledger.prebuild_times().get(&key),
         Some(&Duration::from_millis(120))

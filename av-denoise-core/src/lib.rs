@@ -83,7 +83,6 @@ pub use self::nlmeans::{
 };
 pub use self::options::Preset;
 pub use self::tune::{
-    BudgetRequest,
     SearchMode,
     TuneOutcome,
     TuneReport,

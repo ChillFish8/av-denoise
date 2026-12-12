@@ -75,18 +75,13 @@ impl Precompiled {
 pub struct Precompile<'a> {
     ledger: Option<&'a TuneLedger>,
     key: SiteKey,
-    ceiling: Option<Duration>,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 impl<'a> Precompile<'a> {
-    /// Creates a standalone prebuilder for `key` with no ledger or time ceiling.
+    /// Creates a standalone prebuilder for `key` with no ledger.
     pub fn new(key: SiteKey) -> Self {
-        Self {
-            ledger: None,
-            key,
-            ceiling: None,
-        }
+        Self { ledger: None, key }
     }
 
     /// Creates a prebuilder attached to `ledger` for `key`.
@@ -94,14 +89,7 @@ impl<'a> Precompile<'a> {
         Self {
             ledger: Some(ledger),
             key,
-            ceiling: None,
         }
-    }
-
-    /// Caps how long a single prebuild batch may spend before skipping remaining candidates.
-    pub fn with_ceiling(mut self, ceiling: Duration) -> Self {
-        self.ceiling = Some(ceiling);
-        self
     }
 
     /// Prebuilds every candidate pipeline in `indices` without queueing any dispatch.
@@ -145,11 +133,6 @@ impl<'a> Precompile<'a> {
                 && let Some(reason) = self.prior_failure(candidate.name())
             {
                 precompiled.dropped.push((index, reason));
-                continue;
-            }
-
-            if index != BASELINE_INDEX && self.ceiling_exhausted(started.elapsed()) {
-                precompiled.skipped.push(index);
                 continue;
             }
 
@@ -197,21 +180,6 @@ impl<'a> Precompile<'a> {
             ledger.record_candidate_failure(&self.key, candidate, reason);
         }
     }
-
-    fn ceiling_exhausted(&self, elapsed: Duration) -> bool {
-        if let Some(ceiling) = self.ceiling
-            && elapsed >= ceiling
-        {
-            return true;
-        }
-
-        if let Some(ledger) = self.ledger {
-            let remaining = ledger.prebuild_left();
-            return elapsed >= remaining;
-        }
-
-        false
-    }
 }
 
 /// Whether `error` is a per-candidate pipeline build failure that tuning skips without aborting.
@@ -252,7 +220,6 @@ pub(crate) fn tune_site_with_ledger<S: VariantSite>(
     site: &S,
     key: &SiteKey,
     allowed: &[S::Candidate],
-    deadline: Instant,
     ledger: &TuneLedger,
     priority: &PriorityTable,
     mode: SearchMode,
@@ -280,12 +247,10 @@ pub(crate) fn tune_site_with_ledger<S: VariantSite>(
     rewarm_gpu(site, &candidate_outputs)?;
     let launches = calibrate_gpu(site, &candidate_outputs)?;
 
-    let mut limits = match mode {
+    let limits = match mode {
         SearchMode::Families => DecideLimits::default(),
         SearchMode::Exhaustive => DecideLimits::exhaustive(),
     };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    limits.site_cap = limits.site_cap.min(remaining);
 
     let precompiler = Precompile::for_ledger(ledger, key.clone());
     let tried = RefCell::new(BatchCounts::default());

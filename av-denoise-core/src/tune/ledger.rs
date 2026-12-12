@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::key::SiteKey;
 use super::plan::KernelPlan;
@@ -43,24 +43,22 @@ pub(crate) enum LedgerChoice {
 pub(crate) enum Observed {
     Idle,
     Census,
-    Tune { deadline: Instant },
+    Tune,
 }
 
 #[derive(Debug, Clone)]
 struct Target {
     key: SiteKey,
-    deadline: Instant,
     /// Whether one caller is tuning the target, so every other caller runs untuned.
     claimed: bool,
     settled: bool,
 }
 
-/// Time spent prebuilding candidate pipelines and its optional ceiling.
+/// Time spent prebuilding candidate pipelines and recorded candidate build failures.
 #[derive(Debug, Default)]
 struct PrebuildState {
     total: Duration,
     by_key: BTreeMap<SiteKey, Duration>,
-    ceiling: Option<Duration>,
     failed_candidates: BTreeMap<SiteKey, BTreeMap<String, String>>,
 }
 
@@ -131,11 +129,10 @@ impl TuneLedger {
         self.lock().phase = phase;
     }
 
-    /// Names the key to tune when its site is next reached, finishing by `deadline`.
-    pub fn set_target(&self, key: SiteKey, deadline: Instant) {
+    /// Names the key to tune when its site is next reached.
+    pub fn set_target(&self, key: SiteKey) {
         let target = Target {
             key,
-            deadline,
             claimed: false,
             settled: false,
         };
@@ -249,12 +246,11 @@ impl TuneLedger {
         entry.candidates = candidates;
     }
 
-    /// Starts a pass's prebuild time at zero, with `ceiling` as the most it may spend prebuilding.
-    pub fn begin_prebuild_pass(&self, ceiling: Duration) {
+    /// Starts a pass's prebuild time at zero.
+    pub fn begin_prebuild_pass(&self) {
         let mut state = self.lock();
         state.prebuild.total = Duration::ZERO;
         state.prebuild.by_key.clear();
-        state.prebuild.ceiling = Some(ceiling);
     }
 
     pub(crate) fn add_prebuild(&self, key: &SiteKey, spent: Duration) {
@@ -274,16 +270,6 @@ impl TuneLedger {
     /// Time spent prebuilding each key's candidates.
     pub fn prebuild_times(&self) -> BTreeMap<SiteKey, Duration> {
         self.lock().prebuild.by_key.clone()
-    }
-
-    /// Prebuild time the pass has left, unlimited when no pass set a ceiling.
-    pub fn prebuild_left(&self) -> Duration {
-        let state = self.lock();
-
-        match state.prebuild.ceiling {
-            Some(ceiling) => ceiling.saturating_sub(state.prebuild.total),
-            None => Duration::MAX,
-        }
     }
 
     /// Stores `ranking` and `entries_hash` for `key` and makes its winner the active choice.
@@ -323,9 +309,7 @@ fn claim_target(state: &mut LedgerState, key: &SiteKey) -> Observed {
 
     target.claimed = true;
 
-    Observed::Tune {
-        deadline: target.deadline,
-    }
+    Observed::Tune
 }
 
 fn settle(state: &mut LedgerState, key: &SiteKey) {

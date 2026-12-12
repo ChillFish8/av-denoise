@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
 use super::fidelity::FidelityClass;
@@ -214,8 +214,8 @@ impl KernelSelector {
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
                 self.census_launch(site, &key, candidate, timed, ledger, launch)?;
             },
-            Observed::Tune { deadline } => {
-                self.tune_key(site, &key, &allowed, deadline, ledger, mode);
+            Observed::Tune => {
+                self.tune_key(site, &key, &allowed, ledger, mode);
                 let candidate = self.ledger_planned(site, &key, &allowed, ledger);
                 launch(candidate)?;
             },
@@ -270,15 +270,13 @@ impl KernelSelector {
         site: &S,
         key: &SiteKey,
         allowed: &[S::Candidate],
-        deadline: Instant,
         ledger: &TuneLedger,
         mode: SearchMode,
     ) {
         let guard = TargetGuard::new(ledger, key);
         let priority = self.priority;
         let hash = entries_hash(site, allowed);
-        let attempt =
-            AssertUnwindSafe(|| tune_site_with_ledger(site, key, allowed, deadline, ledger, priority, mode));
+        let attempt = AssertUnwindSafe(|| tune_site_with_ledger(site, key, allowed, ledger, priority, mode));
         let outcome = catch_unwind(attempt);
 
         match outcome {

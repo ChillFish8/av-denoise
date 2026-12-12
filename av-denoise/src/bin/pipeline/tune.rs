@@ -1,5 +1,4 @@
 use av_denoise::tune::{
-    BudgetRequest,
     SearchMode,
     TuneOutcome,
     TuneReport,
@@ -16,19 +15,6 @@ use super::decode::{DecodeThread, FrameMsg};
 use super::source::{self, SourceInfo};
 use super::stage::frame_permit_channel;
 use crate::cli::InputSource;
-
-/// The budget a run asks for, `seconds` when the user set one.
-pub fn budget_request(seconds: Option<f64>, fallback: BudgetRequest) -> BudgetRequest {
-    match seconds {
-        Some(seconds) => BudgetRequest::Seconds(seconds),
-        None => fallback,
-    }
-}
-
-/// The budget a denoising run asks for, which is the full budget unless the user set one.
-pub fn run_budget(tune_budget: Option<f64>) -> BudgetRequest {
-    budget_request(tune_budget, BudgetRequest::Full)
-}
 
 /// The options workers build with, which never tune because tuning runs before they start.
 pub fn worker_options(planes: &PlaneOptions) -> PlaneOptions {
@@ -120,7 +106,6 @@ pub fn tune_before_workers(
     info: &SourceInfo,
     frames: &crossbeam_channel::Receiver<FrameMsg>,
     permits: usize,
-    tune_budget: Option<f64>,
 ) -> Vec<FrameMsg> {
     if is_tuned(planes, info.layout) {
         log_untuned_run(planes);
@@ -143,24 +128,21 @@ pub fn tune_before_workers(
         return prefix;
     }
 
-    let budget = run_budget(tune_budget);
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
     };
-    let report = tune_planes(planes, info.layout, &decoded, budget, &request);
+    let report = tune_planes(planes, info.layout, &decoded, &request);
     log_report(&report);
 
     prefix
 }
 
-/// Decodes the frames tuning needs from `input` and tunes on them within `budget`, without denoising
-/// anything.
+/// Decodes the frames tuning needs from `input` and tunes on them, without denoising anything.
 pub fn tune_input(
     planes: &PlaneOptions,
     input: &InputSource,
     cache: IndexCache,
-    budget: BudgetRequest,
     request: &TuneRequest,
 ) -> Result<TuneReport, anyhow::Error> {
     let owned_input = input.clone();
@@ -189,7 +171,7 @@ pub fn tune_input(
         anyhow::bail!("the input holds no decodable frames");
     }
 
-    let report = tune_planes(planes, info.layout, &decoded, budget, request);
+    let report = tune_planes(planes, info.layout, &decoded, request);
     log_report(&report);
 
     Ok(report)

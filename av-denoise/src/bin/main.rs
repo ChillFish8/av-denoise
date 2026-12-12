@@ -39,12 +39,6 @@ fn run_input(
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    if let Command::Tune(tune) = &args.command
-        && let Err(error) = tune.check_conflicts()
-    {
-        error.exit();
-    }
-
     if std::env::var("RUST_LOG").is_err() {
         let default_filter = match args.command {
             Command::ListDevices => "warn",

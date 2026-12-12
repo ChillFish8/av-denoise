@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use av_denoise_core::DenoisingMode;
-use av_denoise_core::tune::{BudgetRequest, SearchMode, TuneOutcome, TuneRequest};
+use av_denoise_core::tune::{SearchMode, TuneOutcome, TuneRequest};
 
 use crate::planar::{
     ChannelIntent,
@@ -77,11 +77,8 @@ fn tuning_rebuilds_an_own_device_denoiser_on_its_device() {
     let built_hosts = placement.handed_out();
 
     let frames = vec![grey_frame(frame_layout)];
-    let budget = BudgetRequest::Seconds(0.0);
     let request = families_request();
-    planar
-        .tune(&frames, budget, &request)
-        .expect("the denoiser rebuilds");
+    planar.tune(&frames, &request).expect("the denoiser rebuilds");
 
     assert!(placement.opened().is_some(), "the device is still open");
     let shares_placement = Arc::ptr_eq(planar.placement(), &placement);
@@ -103,9 +100,7 @@ fn a_skipped_pass_keeps_the_host() {
 
     let frames = vec![grey_frame(frame_layout)];
     let request = families_request();
-    let report = planar
-        .tune(&frames, BudgetRequest::Full, &request)
-        .expect("a skip never fails");
+    let report = planar.tune(&frames, &request).expect("a skip never fails");
 
     let handed_out = placement.handed_out();
     let skipped = TuneOutcome::Skipped("tuning is off".to_string());

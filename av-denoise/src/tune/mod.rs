@@ -17,7 +17,6 @@ mod tests;
 use std::path::PathBuf;
 
 pub use av_denoise_core::tune::{
-    BudgetRequest,
     DeviceIdentity,
     DeviceProfile,
     PipelineProfile,
@@ -45,7 +44,7 @@ pub fn default_store_dir() -> Option<PathBuf> {
     tune_store_dir()
 }
 
-/// The tuning config for `options`, with the default budget.
+/// The tuning config for `options`.
 ///
 /// [TUNE_ENV] overrides the mode, and results go in the [default_store_dir].
 pub fn tuning_config(options: &PlaneOptions) -> TuningConfig {
@@ -55,12 +54,11 @@ pub fn tuning_config(options: &PlaneOptions) -> TuningConfig {
     TuningConfig {
         mode,
         store,
-        budget: BudgetRequest::default(),
         deterministic: options.deterministic,
     }
 }
 
-/// Tunes the planes `options` denoises at `layout` on `frames` within `budget`, and saves the result.
+/// Tunes the planes `options` denoises at `layout` on `frames`, and saves the result.
 ///
 /// The frames are uploaded through a denoiser of its own, which is dropped before the pass runs.
 /// [TuningMode::Off] tunes nothing, and any other mode tunes.
@@ -68,11 +66,9 @@ pub fn tune_planes(
     options: &PlaneOptions,
     layout: FrameLayout,
     frames: &[Planes],
-    budget: BudgetRequest,
     request: &TuneRequest,
 ) -> TuneReport {
-    let defaults = tuning_config(options);
-    let config = TuningConfig { budget, ..defaults };
+    let config = tuning_config(options);
 
     if config.mode == TuningMode::Off {
         return TuneReport::skipped("tuning is off");

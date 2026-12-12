@@ -6,7 +6,6 @@ use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::tune::{
-    BudgetRequest,
     SearchMode,
     TuneOutcome,
     TuneRequest,
@@ -77,11 +76,10 @@ fn nl4d() -> Vec<EngineSpec> {
     vec![spec]
 }
 
-fn auto_config(store: &Path, budget: BudgetRequest) -> TuningConfig {
+fn auto_config(store: &Path) -> TuningConfig {
     TuningConfig {
         mode: TuningMode::Auto,
         store: Some(store.to_path_buf()),
-        budget,
         ..TuningConfig::default()
     }
 }
@@ -89,7 +87,7 @@ fn auto_config(store: &Path, budget: BudgetRequest) -> TuningConfig {
 fn deterministic_config(store: &Path) -> TuningConfig {
     TuningConfig {
         deterministic: true,
-        ..auto_config(store, BudgetRequest::Full)
+        ..auto_config(store)
     }
 }
 
@@ -253,7 +251,7 @@ fn assert_nothing_to_emit(group: &mut TunedGroup, client: &GpuClient, specs: &[E
 #[test]
 fn a_complete_store_builds_settled_with_no_buffering() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
@@ -277,7 +275,7 @@ fn a_complete_store_builds_settled_with_no_buffering() {
 #[test]
 fn an_empty_store_buffers_until_the_tuning_frame_count() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
@@ -359,7 +357,7 @@ fn finishing_before_the_count_tunes_and_emits_every_frame_once() {
 #[test]
 fn finishing_an_empty_stream_keeps_buffering() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
@@ -423,7 +421,7 @@ fn reset_while_replaying_restarts_the_stream_cleanly() {
 #[test]
 fn context_frames_while_buffering_produce_no_output() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Seconds(2.0));
+    let config = auto_config(store.path());
     let off = TuningConfig {
         mode: TuningMode::Off,
         ..TuningConfig::default()
@@ -490,7 +488,7 @@ fn context_frames_while_buffering_produce_no_output() {
 #[test]
 fn reset_while_buffering_starts_over() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
@@ -517,7 +515,7 @@ fn an_unwritable_store_still_streams() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("not-a-directory");
     std::fs::write(&store, b"a file").unwrap();
-    let config = auto_config(&store, BudgetRequest::Full);
+    let config = auto_config(&store);
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);
@@ -541,7 +539,7 @@ fn an_unwritable_store_still_streams() {
 #[test]
 fn a_second_group_reuses_the_first_groups_result() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = spatial();
     let frame_count = tuning_frame_count(&specs);

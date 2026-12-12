@@ -22,7 +22,7 @@ use crate::backend::accelerate::Accelerator;
 use crate::backend::{Device, DevicePlacement};
 pub use crate::host::ChannelIntent;
 use crate::host::{Algorithm, DenoiserError, DenoiserOptions, Depth, HostDenoiser, PlanarTiming};
-use crate::tune::{BudgetRequest, TuneReport, TuneRequest, TuningMode, tuning_config};
+use crate::tune::{TuneReport, TuneRequest, TuningMode, tuning_config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subsampling {
@@ -387,7 +387,7 @@ impl PlanarDenoiser {
         self.host.as_mut()
     }
 
-    /// Tunes this denoiser's engine on `frames` within `budget`, and saves the result.
+    /// Tunes this denoiser's engine on `frames`, and saves the result.
     ///
     /// The pass reads the [tuning_config](crate::tune::tuning_config) of this denoiser's options, so it
     /// shares a store and the deterministic flag with the rebuild. The frames are looped as often as
@@ -396,14 +396,8 @@ impl PlanarDenoiser {
     /// that is skipped up front leaves the host untouched.
     ///
     /// A failed rebuild is an error, and the denoiser then rejects every push.
-    pub fn tune(
-        &mut self,
-        frames: &[Planes],
-        budget: BudgetRequest,
-        request: &TuneRequest,
-    ) -> Result<TuneReport, anyhow::Error> {
-        let defaults = tuning_config(&self.options);
-        let config = TuningConfig { budget, ..defaults };
+    pub fn tune(&mut self, frames: &[Planes], request: &TuneRequest) -> Result<TuneReport, anyhow::Error> {
+        let config = tuning_config(&self.options);
 
         let prepared = self.prepare_tuning(frames, &config);
         let pass = match prepared {

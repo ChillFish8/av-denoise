@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -622,9 +621,8 @@ fn selector_runs_census_and_in_place_tune_recording_entries_hash() {
 
     // Tune phase tunes in place, settles target, and records entries_hash.
     if client.has_timestamps() {
-        let deadline = Instant::now() + Duration::from_secs(30);
         ledger.set_phase(TunePhase::Tune);
-        ledger.set_target(key.clone(), deadline);
+        ledger.set_target(key.clone());
 
         selector.run(&site).expect("tune run");
         assert!(ledger.target_settled());

@@ -88,7 +88,6 @@ fn run(
         frame_budget_bytes: 1 << 30,
         visible: false,
         avds,
-        tune_budget: None,
         timing_report: false,
         shared_device: false,
     };

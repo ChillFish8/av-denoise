@@ -33,7 +33,7 @@ use self::scenes::{Decided, SceneSplitter};
 use self::source::{OpenedSource, SourceInfo};
 use self::stage::{SceneJob, Stager, checked_frame_permits, frame_permit_channel};
 pub use self::staged_file::StagedFile;
-pub use self::tune::{budget_request, tune_input};
+pub use self::tune::tune_input;
 use self::worker::{WorkerJoin, WorkerSettings, spawn_workers};
 use crate::cli::{InputSource, RunOptions};
 use crate::progress::denoise_bar_visible;
@@ -47,8 +47,6 @@ pub struct RunSettings {
     pub visible: bool,
     /// Where to write the grain data file, when one was asked for.
     pub avds: Option<PathBuf>,
-    /// Seconds tuning may take, when the user set a budget.
-    pub tune_budget: Option<f64>,
     /// Whether the workers sample device time for the timing report.
     pub timing_report: bool,
     /// Whether every worker shares one GPU device instead of opening its own.
@@ -74,7 +72,6 @@ pub fn run(
         frame_budget_bytes,
         visible,
         avds,
-        tune_budget: opts.tune_budget,
         timing_report: opts.timing_report,
         shared_device: opts.shared_device,
     };
@@ -119,7 +116,6 @@ where
         frame_budget_bytes,
         visible,
         avds,
-        tune_budget,
         timing_report,
         shared_device,
     } = settings;
@@ -169,7 +165,7 @@ where
     };
 
     let frames = decode_thread.start(take);
-    let prefix = tune::tune_before_workers(planes, &info, &frames, permits, tune_budget);
+    let prefix = tune::tune_before_workers(planes, &info, &frames, permits);
 
     let (staged_tx, staged_rx) = crossbeam_channel::bounded::<u64>(1);
     let worker_planes = tune::worker_options(planes);

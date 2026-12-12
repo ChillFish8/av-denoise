@@ -78,14 +78,6 @@ pub struct CommonArgs {
     #[arg(long)]
     pub deterministic: bool,
 
-    /// How many seconds tuning may take, instead of one complete pass.
-    ///
-    /// A budget too short to finish leaves the configuration to be tuned again on a later run.
-    ///
-    /// Takes a finite number between 0 and 86400.
-    #[arg(long, value_name = "SECONDS", allow_negative_numbers = true, value_parser = parse_tune_budget)]
-    pub tune_budget: Option<f64>,
-
     /// Prints where the time went at the end of the run.
     ///
     /// Shows, per plane and per frame, the host time blocked on GPU
@@ -108,41 +100,8 @@ pub struct CommonArgs {
     pub no_index_cache: bool,
 }
 
-/// The longest tuning budget accepted, one day in seconds.
-const MAX_TUNE_BUDGET_SECONDS: f64 = 86_400.0;
-
 fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
     raw.parse()
-}
-
-/// Reads a tuning budget in seconds, rejecting one that is negative, non-finite or over a day.
-fn parse_tune_budget(raw: &str) -> Result<f64, String> {
-    let seconds = raw.trim().parse::<f64>().map_err(|_| invalid_tune_budget(raw))?;
-
-    if !is_valid_tune_budget(seconds) {
-        let error = invalid_tune_budget(raw);
-        return Err(error);
-    }
-
-    Ok(seconds)
-}
-
-fn invalid_tune_budget(shown: &str) -> String {
-    format!("invalid tuning budget '{shown}', give between 0 and {MAX_TUNE_BUDGET_SECONDS} seconds")
-}
-
-fn is_valid_tune_budget(seconds: f64) -> bool {
-    seconds.is_finite() && (0.0..=MAX_TUNE_BUDGET_SECONDS).contains(&seconds)
-}
-
-fn check_tune_budget(seconds: f64) -> Result<(), anyhow::Error> {
-    if !is_valid_tune_budget(seconds) {
-        let shown = seconds.to_string();
-        let message = invalid_tune_budget(&shown);
-        anyhow::bail!(message);
-    }
-
-    Ok(())
 }
 
 impl CommonArgs {
@@ -158,15 +117,6 @@ impl CommonArgs {
     /// The tuning mode, with `AV_DENOISE_TUNE` applied.
     pub fn tuning_mode(&self) -> TuningMode {
         tuning_mode_from_env(self.tune)
-    }
-
-    /// The tuning budget, rejecting one that is negative, non-finite or over a day.
-    pub fn checked_tune_budget(&self) -> Result<Option<f64>, anyhow::Error> {
-        if let Some(seconds) = self.tune_budget {
-            check_tune_budget(seconds)?;
-        }
-
-        Ok(self.tune_budget)
     }
 }
 

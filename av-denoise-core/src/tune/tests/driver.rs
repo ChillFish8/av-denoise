@@ -1,28 +1,23 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
-use crate::tune::driver::pass::{FrameCycle, tune_keys};
 use crate::tune::driver::profiles::alternative_profiles_for;
 use crate::tune::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned, tune_frames, tune_set};
 use crate::tune::engine_set::EngineSet;
 use crate::tune::profile_key::spec_profile_keys;
 use crate::tune::setup::{KernelSetup, device_priority};
 use crate::tune::{
-    Budget,
-    BudgetRequest,
     DeviceIdentity,
     DeviceLimits,
     DeviceProfile,
-    KeyValue,
     MIN_SAMPLES,
     PROFILE_MIN_BLOCKS,
     PipelineProfile,
     SearchMode,
-    SiteKey,
     TuneLedger,
     TuneStore,
     TuningConfig,
@@ -35,9 +30,6 @@ use crate::tune::{
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
-
-/// A budget, and so a compile ceiling, long enough for a cold nl4d pass to compile every candidate.
-const COLD_NL4D_SECONDS: f64 = 1200.0;
 
 /// The read-back planes of one emitted frame.
 type FramePlanes = Vec<Vec<u8>>;
@@ -158,16 +150,14 @@ fn no_store_config() -> TuningConfig {
     TuningConfig {
         mode: TuningMode::Auto,
         store: None,
-        budget: BudgetRequest::Full,
         ..TuningConfig::default()
     }
 }
 
-fn auto_config(store: &Path, budget: BudgetRequest) -> TuningConfig {
+fn auto_config(store: &Path) -> TuningConfig {
     TuningConfig {
         mode: TuningMode::Auto,
         store: Some(store.to_path_buf()),
-        budget,
         ..TuningConfig::default()
     }
 }
@@ -292,8 +282,7 @@ fn denoise_clip(
 #[test]
 fn tune_frames_saves_a_complete_result_then_reports_already_tuned() {
     let store = tempfile::tempdir().unwrap();
-    let budget = BudgetRequest::Seconds(600.0);
-    let config = auto_config(store.path(), budget);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = [luma_nlmeans_spec(256, 256)];
     let frame_count = tuning_frame_count(&specs);
@@ -315,7 +304,7 @@ fn off_skips_tuning() {
     let store = tempfile::tempdir().unwrap();
     let config = TuningConfig {
         mode: TuningMode::Off,
-        ..auto_config(store.path(), BudgetRequest::Full)
+        ..auto_config(store.path())
     };
     let specs = nlmeans_specs();
 
@@ -329,7 +318,7 @@ fn off_skips_tuning() {
 #[test]
 fn no_frames_skips_tuning() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let specs = nlmeans_specs();
 
     let report = tune(&specs, 0, &config, &request());
@@ -380,7 +369,7 @@ fn an_unwritable_store_still_remembers_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("not-a-directory");
     std::fs::write(&store, b"a file").unwrap();
-    let config = auto_config(&store, BudgetRequest::Full);
+    let config = auto_config(&store);
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
@@ -395,7 +384,7 @@ fn an_unwritable_store_still_remembers_the_result() {
 #[test]
 fn a_full_pass_tunes_and_saves_and_a_second_finds_it_done() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
@@ -436,7 +425,7 @@ fn a_full_pass_tunes_and_saves_and_a_second_finds_it_done() {
 #[test]
 fn forcing_tunes_again() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let specs = nlmeans_specs();
     let forced = TuneRequest {
         force: true,
@@ -451,9 +440,9 @@ fn forcing_tunes_again() {
 }
 
 #[test]
-fn the_default_budget_tunes_a_short_clip_once() {
+fn the_default_config_tunes_a_short_clip_once() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::default());
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
@@ -465,30 +454,10 @@ fn the_default_budget_tunes_a_short_clip_once() {
     assert!(is_tuned(&client, &specs, &config));
 }
 
-/// The first pass compiles the kernels, so the second pass is mostly warm-up.
-#[test]
-fn a_tiny_budget_ends_the_warm_up_early() {
-    let store = tempfile::tempdir().unwrap();
-    let budget_seconds = 0.5;
-    let budget = BudgetRequest::Seconds(budget_seconds);
-    let config = auto_config(store.path(), budget);
-    let specs = nlmeans_specs();
-
-    tune(&specs, 12, &config, &request());
-    let report = tune(&specs, 12, &config, &request());
-
-    let budget = Duration::from_secs_f64(budget_seconds);
-    let frame_allowance = Duration::from_secs(1);
-
-    assert!(matches!(report.outcome, TuneOutcome::Skipped(_)), "{report:?}");
-    assert!(!report.saved);
-    assert!(report.elapsed <= budget + frame_allowance, "{report:?}");
-}
-
 #[test]
 fn a_frame_with_a_short_handle_is_skipped() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let mut planes = frame_planes(&client, &specs, 0);
@@ -507,7 +476,7 @@ fn a_frame_with_a_short_handle_is_skipped() {
 #[test]
 fn a_frame_for_too_few_engines_is_skipped() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let mut planes = frame_planes(&client, &specs, 0);
@@ -525,7 +494,7 @@ fn a_frame_for_too_few_engines_is_skipped() {
 #[test]
 fn a_set_without_a_ledger_is_skipped() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 4);
@@ -537,38 +506,11 @@ fn a_set_without_a_ledger_is_skipped() {
     assert!(matches!(report.outcome, TuneOutcome::Skipped(_)), "{report:?}");
 }
 
-#[test]
-fn a_spent_compile_ceiling_stops_before_the_next_key() {
-    let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
-    let client = crate::testing::test_gpu_client();
-    let specs = nlmeans_specs();
-    let clip = frames(&client, &specs, 2);
-    let mut set = tuning_set(&client, &specs, &config);
-    let mut cycle = FrameCycle::new(&clip);
-    let ledger = TuneLedger::new(false);
-    let budget = Budget {
-        total: Duration::from_secs(600),
-        full: true,
-    };
-    let order = [KeyValue {
-        key: SiteKey::builder("test", 64, 64).build(),
-        per_frame: Duration::from_millis(1),
-        candidates: 2,
-    }];
-
-    ledger.begin_prebuild_pass(Duration::ZERO);
-    let tuned = tune_keys(&mut set, &ledger, &mut cycle, &order, &budget, Instant::now());
-
-    assert!(tuned.frame_error.is_none());
-    assert_eq!(cycle.next, 0, "a frame was pushed for the key");
-}
-
 /// The fresh set builds from the result the pass remembered, so both run the same plan.
 #[test]
 fn a_tuned_set_matches_a_fresh_one_built_from_its_result() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);
@@ -600,7 +542,7 @@ fn a_tuned_set_matches_a_fresh_one_built_from_its_result() {
 #[test]
 fn a_tuned_grain_data_set_drains_only_the_real_streams_grain() {
     let store = tempfile::tempdir().unwrap();
-    let config = auto_config(store.path(), BudgetRequest::Full);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let nl4d = Nl4dOptions {
         grain_data: true,
@@ -638,8 +580,7 @@ fn a_tuned_grain_data_set_drains_only_the_real_streams_grain() {
 #[test]
 fn an_nl4d_pass_records_a_ranking_for_every_plane() {
     let store = tempfile::tempdir().unwrap();
-    let budget = BudgetRequest::Seconds(COLD_NL4D_SECONDS);
-    let config = auto_config(store.path(), budget);
+    let config = auto_config(store.path());
     let client = crate::testing::test_gpu_client();
     let specs = nl4d_specs(Nl4dOptions::default());
     let clip = frames(&client, &specs, 13);
@@ -705,7 +646,7 @@ fn an_nl4d_pass_records_a_ranking_for_every_plane() {
 #[test]
 fn a_report_run_overwrites_a_stored_key() {
     let store_dir = tempfile::tempdir().unwrap();
-    let config = auto_config(store_dir.path(), BudgetRequest::Full);
+    let config = auto_config(store_dir.path());
     let client = crate::testing::test_gpu_client();
     let specs = nlmeans_specs();
     let clip = frames(&client, &specs, 12);

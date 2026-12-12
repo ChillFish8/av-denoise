@@ -286,7 +286,6 @@ impl Nl4dArgs {
             planes,
             progress: globals.progress,
             avds: self.export_avds.clone(),
-            tune_budget: self.common.checked_tune_budget()?,
             timing_report: self.common.timing_report,
             shared_device: self.common.shared_device,
         })

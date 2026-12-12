@@ -15,11 +15,6 @@ pub const WARM_MAX: Duration = Duration::from_secs(15);
 /// The index of the baseline in a site's allowed candidates.
 pub const BASELINE_INDEX: usize = 0;
 
-/// The compile time per candidate assumed before a pass has compiled anything.
-///
-/// It is close to what a cold chroma collab variant takes, the slowest candidate to compile.
-pub const FIRST_COMPILE_ESTIMATE: Duration = Duration::from_secs(10);
-
 /// The most helper clients that compile a batch of candidates at once.
 pub const PRECOMPILE_THREADS: usize = 8;
 
@@ -83,13 +78,7 @@ pub const PROFILE_MIN_BLOCKS: usize = 3;
 /// How much faster a profile has to be to replace the baseline profile.
 pub const PROFILE_MARGIN: f64 = 0.03;
 
-/// The budget for a complete tuning pass.
-pub const TUNE_FULL: Duration = Duration::from_secs(600);
-
-/// The budget for an exhaustive tune, compile time left out.
-pub const TUNE_EXHAUSTIVE: Duration = Duration::from_secs(3600);
-
-/// The share of frame time under which a site is only tuned with the full budget.
+/// The share of frame time a site must reach to be required for a complete result.
 pub const MIN_SITE_SHARE: f64 = 0.02;
 
 /// Frames the tuning pass decodes beyond the temporal span.

@@ -37,8 +37,6 @@ pub struct RunOptions {
     pub progress: bool,
     /// Where to write the grain data file, when one was asked for.
     pub avds: Option<PathBuf>,
-    /// Seconds tuning may take, when the user set a budget.
-    pub tune_budget: Option<f64>,
     /// Whether to print the timing report at the end of the run.
     pub timing_report: bool,
     /// Whether every worker shares one GPU device.

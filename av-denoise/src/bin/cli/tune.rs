@@ -1,7 +1,6 @@
 use std::fmt::Write;
 
 use av_denoise::tune::{
-    BudgetRequest,
     DeviceIdentity,
     SearchMode,
     TuneOutcome,
@@ -12,11 +11,9 @@ use av_denoise::tune::{
     selected_device,
 };
 use av_denoise_core::tune::{SiteRanking, choose};
-use clap::CommandFactory;
-use clap::error::ErrorKind;
 
 use super::{Args, Nl4dArgs, NlmeansArgs, NlmeansHqArgs};
-use crate::pipeline::{budget_request, tune_input};
+use crate::pipeline::tune_input;
 
 /// Tunes kernels for this device ahead of time, or shows or clears what is stored.
 #[derive(Debug, clap::Args)]
@@ -25,9 +22,9 @@ pub struct TuneArgs {
     #[arg(long, global = true, conflicts_with_all = ["show", "clear"])]
     pub force: bool,
 
-    /// Times every candidate and profile with wide limits, a 30 s cap per site and a one hour budget,
-    /// then prints how the family search and the device table compare. It stores the result,
-    /// implies `--force` and cannot be combined with `--tune-budget`.
+    /// Times every candidate and profile with wide limits and a 30 s cap per site, then prints
+    /// how the family search and the device table compare. It stores the result and implies
+    /// `--force`.
     #[arg(long, global = true, conflicts_with_all = ["show", "clear"])]
     pub report: bool,
 
@@ -42,30 +39,6 @@ pub struct TuneArgs {
     /// The algorithm to tune, with the same options and input a denoising run takes.
     #[command(subcommand)]
     pub algorithm: Option<TuneAlgorithm>,
-}
-
-impl TuneArgs {
-    /// Rejects `--report` together with the algorithm's `--tune-budget`, as a clap usage error.
-    ///
-    /// Clap only checks conflicts within one command, and the budget belongs to the algorithm's
-    /// subcommand.
-    pub fn check_conflicts(&self) -> Result<(), clap::Error> {
-        let budget = match &self.algorithm {
-            Some(TuneAlgorithm::Nlmeans(nlmeans)) => nlmeans.common.tune_budget,
-            Some(TuneAlgorithm::NlmeansHq(hq)) => hq.common.tune_budget,
-            Some(TuneAlgorithm::Nl4d(nl4d)) => nl4d.common.tune_budget,
-            None => None,
-        };
-
-        if !self.report || budget.is_none() {
-            return Ok(());
-        }
-
-        let mut command = Args::command();
-        let message = "the argument '--report' cannot be used with '--tune-budget <SECONDS>'";
-        let error = command.error(ErrorKind::ArgumentConflict, message);
-        Err(error)
-    }
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -107,9 +80,8 @@ pub fn run_tune(tune: &TuneArgs, globals: &Args) -> Result<(), anyhow::Error> {
         ),
     };
 
-    let budget = tune_budget(tune, opts.tune_budget);
     let request = tune_request(tune);
-    let report = tune_input(&opts.planes, input, cache, budget, &request)?;
+    let report = tune_input(&opts.planes, input, cache, &request)?;
 
     if let Some(summary) = &report.summary {
         print!("{summary}");
@@ -131,15 +103,6 @@ pub fn run_tune(tune: &TuneArgs, globals: &Args) -> Result<(), anyhow::Error> {
     }
 
     Ok(())
-}
-
-/// The budget `tune` asks for, where `--report` always takes the full budget.
-fn tune_budget(tune: &TuneArgs, seconds: Option<f64>) -> BudgetRequest {
-    if tune.report {
-        return BudgetRequest::Full;
-    }
-
-    budget_request(seconds, BudgetRequest::Full)
 }
 
 /// The request `tune` makes, where `--report` forces an exhaustive search.
@@ -249,8 +212,6 @@ mod tests {
             "--tune",
             "cached",
             "--deterministic",
-            "--tune-budget",
-            "30",
         ])
         .expect("the flags parse");
 
@@ -259,7 +220,6 @@ mod tests {
         };
         assert_eq!(nl4d.common.tune, TuningMode::Cached);
         assert!(nl4d.common.deterministic);
-        assert_eq!(nl4d.common.tune_budget, Some(30.0));
     }
 
     #[test]
@@ -305,27 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn report_conflicts_with_the_nlmeans_hq_tune_budget() {
-        let args = Args::try_parse_from([
-            "av-denoise",
-            "tune",
-            "--report",
-            "nlmeans-hq",
-            "-i",
-            "-",
-            "--tune-budget",
-            "30",
-        ])
-        .expect("clap alone accepts the pair");
-
-        let Command::Tune(tune) = args.command else {
-            panic!("expected tune");
-        };
-
-        assert!(tune.check_conflicts().is_err());
-    }
-
-    #[test]
     fn tuning_defaults_to_auto() {
         let args =
             Args::try_parse_from(["av-denoise", "nlmeans", "-i", "clip.mkv"]).expect("the flags parse");
@@ -335,7 +274,6 @@ mod tests {
         };
         assert_eq!(nlmeans.common.tune, TuningMode::Auto);
         assert!(!nlmeans.common.deterministic);
-        assert_eq!(nlmeans.common.tune_budget, None);
     }
 
     #[test]
@@ -343,51 +281,6 @@ mod tests {
         let result = Args::try_parse_from(["av-denoise", "nl4d", "-i", "clip.mkv", "--tune", "sometimes"]);
 
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn a_zero_tuning_budget_is_accepted() {
-        let args = Args::try_parse_from(["av-denoise", "nl4d", "-i", "clip.mkv", "--tune-budget", "0"])
-            .expect("zero parses");
-
-        let Command::Nl4d(nl4d) = args.command else {
-            panic!("expected nl4d");
-        };
-        assert_eq!(
-            nl4d.common.checked_tune_budget().expect("zero is valid"),
-            Some(0.0)
-        );
-    }
-
-    #[test]
-    fn bad_tuning_budgets_are_rejected_when_parsing() {
-        for bad in ["-5", "-0.5", "NaN", "inf", "-inf", "abc"] {
-            let result = Args::try_parse_from(["av-denoise", "nl4d", "-i", "clip.mkv", "--tune-budget", bad]);
-
-            assert!(result.is_err(), "{bad} should be rejected");
-        }
-    }
-
-    #[test]
-    fn a_huge_tuning_budget_is_rejected_when_parsing() {
-        let result = Args::try_parse_from(["av-denoise", "nl4d", "-i", "clip.mkv", "--tune-budget", "1e300"]);
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn checking_a_budget_set_by_hand_rejects_it_too() {
-        let mut args =
-            Args::try_parse_from(["av-denoise", "nl4d", "-i", "clip.mkv"]).expect("the flags parse");
-        let Command::Nl4d(nl4d) = &mut args.command else {
-            panic!("expected nl4d");
-        };
-
-        nl4d.common.tune_budget = Some(f64::NAN);
-        assert!(nl4d.common.checked_tune_budget().is_err());
-
-        nl4d.common.tune_budget = Some(-1.0);
-        assert!(nl4d.common.checked_tune_budget().is_err());
     }
 
     #[test]
@@ -404,15 +297,7 @@ mod tests {
 
     #[test]
     fn tuning_and_denoising_build_identical_plane_options() {
-        let flags = [
-            "-i",
-            "clip.mkv",
-            "--tune",
-            "off",
-            "--deterministic",
-            "--tune-budget",
-            "12.5",
-        ];
+        let flags = ["-i", "clip.mkv", "--tune", "off", "--deterministic"];
         let mut denoise_args = vec!["av-denoise", "nl4d"];
         denoise_args.extend(flags);
 
@@ -441,7 +326,6 @@ mod tests {
         );
         assert!(tune_options.planes.deterministic);
         assert_eq!(tune_options.planes.tuning, TuningMode::Off);
-        assert_eq!(tune_options.tune_budget, Some(12.5));
     }
 
     #[test]
@@ -501,45 +385,18 @@ mod tests {
     }
 
     #[test]
-    fn a_report_forces_an_exhaustive_search_on_the_full_budget() {
+    fn a_report_forces_an_exhaustive_search() {
         let args = Args::try_parse_from(["av-denoise", "tune", "--report", "nl4d", "-i", "clip.mkv"])
             .expect("the report flag parses");
         let Command::Tune(tune) = args.command else {
             panic!("expected tune");
         };
 
-        let budget = tune_budget(&tune, None);
         let request = tune_request(&tune);
 
         assert!(tune.report);
-        assert!(tune.check_conflicts().is_ok());
         assert!(request.force);
         assert_eq!(request.mode, SearchMode::Exhaustive);
-        assert_eq!(budget, BudgetRequest::Full);
-    }
-
-    #[test]
-    fn the_report_flag_conflicts_with_tune_budget() {
-        let flags = ["nl4d", "-i", "clip.mkv", "--tune-budget", "30"];
-        let mut report_args = vec!["av-denoise", "tune", "--report"];
-        report_args.extend(flags);
-        let mut plain_args = vec!["av-denoise", "tune"];
-        plain_args.extend(flags);
-
-        let report = Args::try_parse_from(report_args).expect("the flags parse");
-        let plain = Args::try_parse_from(plain_args).expect("the flags parse");
-        let Command::Tune(report_tune) = report.command else {
-            panic!("expected tune");
-        };
-        let Command::Tune(plain_tune) = plain.command else {
-            panic!("expected tune");
-        };
-
-        let conflict = report_tune.check_conflicts();
-        let error = conflict.expect_err("--report with --tune-budget is rejected");
-
-        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
-        assert!(plain_tune.check_conflicts().is_ok());
     }
 
     #[test]

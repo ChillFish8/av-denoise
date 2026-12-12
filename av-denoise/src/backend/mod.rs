@@ -63,7 +63,6 @@ impl OnClient for BuildEngine {
             mode: self.tuning,
             store: default_store_dir(),
             deterministic: self.deterministic,
-            ..TuningConfig::default()
         };
         let engine = build_settled_engine(&client, self.spec, &config)?;
         let io = ClientIo::new(client.clone());

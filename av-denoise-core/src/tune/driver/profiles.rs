@@ -4,19 +4,16 @@ use super::pass::{
     FrameCycle,
     PASSES_PER_KEY,
     PassInputs,
-    TYPICAL_CANDIDATES,
-    WarmUpReading,
-    budget_spent,
     census_frame_time,
     check_census,
     known_keys,
+    pending_keys,
     significant_keys,
     take_census,
     timed_frame,
     tune_keys,
 };
 use crate::engine::EngineSpec;
-use crate::tune::budget::{Budget, can_afford, pending_keys, profile_wins, site_min_cost};
 use crate::tune::consts::{PROFILE_BLOCK_FRAMES, PROFILE_MIN_BLOCKS, WARM_WINDOW};
 use crate::tune::decide::median;
 use crate::tune::device::DeviceProfile;
@@ -25,7 +22,7 @@ use crate::tune::key::SiteKey;
 use crate::tune::legality::Legality;
 use crate::tune::plan::PipelineProfile;
 use crate::tune::priority::PriorityTable;
-use crate::tune::result::ProfileRecord;
+use crate::tune::result::{ProfileRecord, profile_wins};
 use crate::tune::search::SearchMode;
 use crate::tune::setup::device_priority;
 
@@ -62,8 +59,6 @@ pub(crate) enum ProfileTrial<P> {
     Unbuilt,
     /// The comparison failed part way.
     Failed,
-    /// No tuning budget is left to compare it.
-    OutOfBudget,
 }
 
 /// The fastest alternative profile compared so far.
@@ -130,13 +125,11 @@ pub(crate) fn f32_profile_applies(is_nl4d: bool, device: &DeviceProfile) -> bool
 /// Compares the applicable profiles with the baseline on whole frames, in the device table's order.
 ///
 /// Only the fastest alternative so far stays alive. The winner, if it beats the baseline by the
-/// profile margin, replaces `set`. Each cost estimate counts the alternative's kernel compilation
-/// as one more priming. A configuration where no alternative can be built has no profile to compare.
+/// profile margin, replaces `set`. A configuration where no alternative can be built has no
+/// profile to compare.
 pub(super) fn compare_profiles(
     set: &mut EngineSet,
     inputs: &PassInputs<'_>,
-    budget: &Budget,
-    reading: &WarmUpReading,
     mode: SearchMode,
 ) -> ProfilePhase {
     let alternatives = alternative_profiles(set);
@@ -144,15 +137,7 @@ pub(super) fn compare_profiles(
         return ProfilePhase::NotApplicable;
     }
 
-    let block_frames = (2 * PROFILE_MIN_BLOCKS * PROFILE_BLOCK_FRAMES) as u32;
-    let warm_frames = (inputs.frames.len() + WARM_WINDOW) as u32;
-    let frames_cost = reading.frame_time * (block_frames + warm_frames);
-    let one_site = site_min_cost(TYPICAL_CANDIDATES);
-    let needed = frames_cost + one_site + reading.priming;
-
-    let run = time_profiles(&alternatives, mode, |profile| {
-        try_profile(set, inputs, budget, needed, profile)
-    });
+    let run = time_profiles(&alternatives, mode, |profile| try_profile(set, inputs, profile));
 
     if let Some(mut winner) = run.winner {
         tracing::info!(
@@ -165,23 +150,12 @@ pub(super) fn compare_profiles(
     run.phase
 }
 
-/// Builds `profile` and compares it with `set`, when the budget still covers `needed`.
+/// Builds `profile` and compares it with `set`.
 fn try_profile(
     set: &mut EngineSet,
     inputs: &PassInputs<'_>,
-    budget: &Budget,
-    needed: Duration,
     profile: PipelineProfile,
 ) -> ProfileTrial<EngineSet> {
-    let spent = budget_spent(inputs.ledger, inputs.started);
-    if !can_afford(budget, spent, needed) {
-        tracing::info!(
-            profile = profile.name(),
-            "no tuning budget is left to compare this profile"
-        );
-        return ProfileTrial::OutOfBudget;
-    }
-
     let created = set.alternative(inputs.config, profile);
     let mut alternative = match created {
         Ok(alternative) => alternative,
@@ -191,7 +165,7 @@ fn try_profile(
         },
     };
 
-    let compared = compare_with(set, &mut alternative, inputs, budget);
+    let compared = compare_with(set, &mut alternative, inputs);
     match compared {
         Ok(comparison) => ProfileTrial::Timed {
             comparison,
@@ -228,10 +202,6 @@ pub(crate) fn time_profiles<P>(
             ProfileTrial::Failed => {
                 finished = false;
                 continue;
-            },
-            ProfileTrial::OutOfBudget => {
-                finished = false;
-                break;
             },
         };
 
@@ -315,7 +285,6 @@ fn compare_with(
     baseline: &mut EngineSet,
     alternative: &mut EngineSet,
     inputs: &PassInputs<'_>,
-    budget: &Budget,
 ) -> Result<ProfileComparison, anyhow::Error> {
     let mut baseline_cycle = FrameCycle::new(inputs.frames);
     let mut alternative_cycle = FrameCycle::new(inputs.frames);
@@ -338,15 +307,8 @@ fn compare_with(
     let census_time = census_frame_time(&census);
     let significant = significant_keys(&census, census_time);
     let known = known_keys(inputs);
-    let order = pending_keys(&census, &known, census_time, budget.full);
-    let tuned = tune_keys(
-        alternative,
-        inputs.ledger,
-        &mut alternative_cycle,
-        &order,
-        budget,
-        inputs.started,
-    );
+    let order = pending_keys(&census, &known);
+    let tuned = tune_keys(alternative, inputs.ledger, &mut alternative_cycle, &order);
 
     if let Some(error) = tuned.frame_error {
         return Err(error);
