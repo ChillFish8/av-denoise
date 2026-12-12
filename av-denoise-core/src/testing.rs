@@ -51,8 +51,13 @@ pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
 /// its test. Metal never pins a size.
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn probe_runs_pinned(client: &GpuClient, probe: &KernelEntry) -> bool {
+    #[cfg(feature = "vulkan")]
+    let required = probe.subgroup_size;
+    #[cfg(not(feature = "vulkan"))]
+    let required = None;
+
     let sizes = client.properties().pinnable_subgroup_sizes;
-    let pinned = SubgroupSizes::pinned(sizes, probe.subgroup_size);
+    let pinned = SubgroupSizes::pinned(sizes, required);
     if pinned == Some(PROBE_SUBGROUP_SIZE) {
         return true;
     }
