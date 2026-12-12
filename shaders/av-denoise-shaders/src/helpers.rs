@@ -6,15 +6,21 @@ use spirv_std::arch::{
     atomic_load,
     atomic_store,
     subgroup_any,
+    subgroup_ballot,
+    subgroup_ballot_bit_count,
+    subgroup_ballot_exclusive_bit_count,
     subgroup_broadcast,
     subgroup_f_add,
+    subgroup_f_max,
     subgroup_f_min,
+    subgroup_inclusive_i_add,
     subgroup_shuffle,
     subgroup_shuffle_down,
     subgroup_shuffle_up,
     subgroup_shuffle_xor,
     subgroup_u_min,
 };
+use spirv_std::glam::UVec4;
 use spirv_std::memory::{Scope, Semantics};
 
 /// Repeats `$body` once per index of a literal range, with `$i` bound as a `u32` `const`.
@@ -645,6 +651,36 @@ pub(crate) fn plane_min_f32(value: f32) -> f32 {
 #[inline(always)]
 pub(crate) fn plane_min_u32(value: u32) -> u32 {
     subgroup_u_min(value)
+}
+
+/// The highest `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_max(value: f32) -> f32 {
+    subgroup_f_max(value)
+}
+
+/// The inclusive prefix sum of `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_inclusive_add(value: u32) -> u32 {
+    subgroup_inclusive_i_add(value)
+}
+
+/// Collects `predicate` across active lanes of the subgroup into a 128-bit lane mask.
+#[inline(always)]
+pub(crate) fn plane_ballot(predicate: bool) -> UVec4 {
+    subgroup_ballot(predicate)
+}
+
+/// Counts set bits in `mask` for active lanes below the own lane.
+#[inline(always)]
+pub(crate) fn plane_ballot_exclusive_count(mask: UVec4) -> u32 {
+    subgroup_ballot_exclusive_bit_count(mask)
+}
+
+/// Counts set bits in `mask` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_ballot_count(mask: UVec4) -> u32 {
+    subgroup_ballot_bit_count(mask)
 }
 
 /// Reads `slice[index]` from a slice or an array without a bounds check.
