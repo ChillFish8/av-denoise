@@ -277,37 +277,60 @@ pub(crate) fn run_recalculate_gate(
     client.dispatch(&gate_launch)
 }
 
-/// Queues `pass_recalculate_search` reading pair stats from `stats`, after [run_recalculate_gate].
-pub(crate) fn run_recalculate_search(
+/// Returns the fine vectors and costs slices in `ring` for `centre_slot` and `lag`.
+pub(crate) fn recalculate_output_ranges<'a>(
+    ring: &'a PassRingBuffers<'_>,
+    dims: (u32, u32),
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(BufferRange<'a>, BufferRange<'a>), GpuError> {
+    let slice = FineSlice::new(&PASS_RECALCULATE_SEARCH, ring, dims, centre_slot, lag)?;
+    let vector_bytes = slice.vector_bytes();
+    let cost_bytes = slice.cost_bytes();
+    let vectors = ring.vectors.range(slice.vector_offset, vector_bytes);
+    let costs = ring.costs.range(slice.cost_offset, cost_bytes);
+
+    Ok((vectors, costs))
+}
+
+/// Queues `pass_recalculate_search` with an explicit kernel entry and optional output override.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recalculate search dispatch forwards slice coordinates and optional output override"
+)]
+pub(crate) fn dispatch_recalculate_search_entry(
     client: &GpuClient,
+    kernel: &'static KernelEntry,
     inputs: &FineInputs,
     scratch: &RecalcScratch,
     ring: &PassRingBuffers<'_>,
     stats: BufferRange<'_>,
     centre_slot: u32,
     lag: i32,
+    outputs_override: Option<(BufferRange<'_>, BufferRange<'_>)>,
 ) -> Result<(), GpuError> {
-    let search_kernel = &PASS_RECALCULATE_SEARCH;
     let params = inputs.params;
     if params.recalc_radius != RECALC_RADIUS {
         let radius = params.recalc_radius;
         let variant = format!("a recalculation {radius} px either side");
         return Err(GpuError::MissingVariant {
-            name: search_kernel.name,
+            name: kernel.name,
             variant,
         });
     }
 
     let width = inputs.width;
     let height = inputs.height;
-    let slice = FineSlice::new(search_kernel, ring, (width, height), centre_slot, lag)?;
+    let slice = FineSlice::new(kernel, ring, (width, height), centre_slot, lag)?;
     let grid = PassGrid::for_level(width, height, &FINE);
     let parent_grid = PassGrid::for_level(width, height, &LEVEL3);
     let guide_bytes = u64::from(width * height) * WORD_BYTES;
     let parent_bytes = parent_grid.blocks() * 2 * WORD_BYTES;
-    let vector_bytes = slice.vector_bytes();
-    let cost_bytes = slice.cost_bytes();
     let worklist_bytes = slice.blocks * WORD_BYTES;
+    let (out_vectors, out_costs) = match outputs_override {
+        Some(ranges) => ranges,
+        None => recalculate_output_ranges(ring, (width, height), centre_slot, lag)?,
+    };
 
     let search_push = [
         width,
@@ -325,11 +348,11 @@ pub(crate) fn run_recalculate_search(
         inputs.parent.range(0, parent_bytes),
         stats,
         scratch.worklist.range(0, worklist_bytes),
-        ring.vectors.range(slice.vector_offset, vector_bytes),
-        ring.costs.range(slice.cost_offset, cost_bytes),
+        out_vectors,
+        out_costs,
     ];
     let search_launch = IndirectLaunch {
-        kernel: search_kernel,
+        kernel,
         spec: &[],
         push: bytemuck::cast_slice(&search_push),
         bindings: &search_bindings,
@@ -338,6 +361,29 @@ pub(crate) fn run_recalculate_search(
     };
 
     client.dispatch_indirect(&search_launch)
+}
+
+/// Queues `pass_recalculate_search` reading pair stats from `stats`, after [run_recalculate_gate].
+pub(crate) fn run_recalculate_search(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    scratch: &RecalcScratch,
+    ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
+    centre_slot: u32,
+    lag: i32,
+) -> Result<(), GpuError> {
+    dispatch_recalculate_search_entry(
+        client,
+        &PASS_RECALCULATE_SEARCH,
+        inputs,
+        scratch,
+        ring,
+        stats,
+        centre_slot,
+        lag,
+        None,
+    )
 }
 
 /// Queues the sub-pixel offsets of the ring's fine vectors into the ring's offsets.

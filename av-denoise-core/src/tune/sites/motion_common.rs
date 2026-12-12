@@ -113,6 +113,11 @@ pub(crate) enum PredictorSource<'a> {
         parent_blocks_x: u32,
         parent_blocks_y: u32,
     },
+    RecalcInherited {
+        parent: &'a GpuBuffer,
+        parent_blocks_x: u32,
+        parent_blocks_y: u32,
+    },
 }
 
 /// GPU inputs needed to verify candidate search outputs against a baseline.
@@ -130,6 +135,8 @@ pub(crate) struct MotionVerifyContext<'a> {
     pub(crate) predictor: PredictorSource<'a>,
     pub(crate) stats_v_index: u32,
     pub(crate) stats_area_index: u32,
+    pub(crate) stats_v_scale: f32,
+    pub(crate) stats_area_scale: f32,
 }
 
 /// Tolerances for verifying a motion search candidate against its baseline.
@@ -151,13 +158,18 @@ pub(crate) struct MotionVerifyPolicy {
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-enum HostPredictor<'a> {
+pub(crate) enum HostPredictor<'a> {
     Camera {
         camera: &'a [f32],
         camera_index: u32,
         scale: u32,
     },
     ParentMedian {
+        parent: &'a [i32],
+        parent_blocks_x: u32,
+        parent_blocks_y: u32,
+    },
+    RecalcInherited {
         parent: &'a [i32],
         parent_blocks_x: u32,
         parent_blocks_y: u32,
@@ -169,17 +181,19 @@ enum HostPredictor<'a> {
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-struct HostVerifyData<'a> {
-    centre: &'a [f32],
-    neighbour: &'a [f32],
-    quick_v: f32,
-    quick_area: f32,
-    width: u32,
-    height: u32,
-    block: u32,
-    step: u32,
-    params: PassParams,
-    predictor: HostPredictor<'a>,
+pub(crate) struct HostVerifyData<'a> {
+    pub(crate) centre: &'a [f32],
+    pub(crate) neighbour: &'a [f32],
+    pub(crate) quick_v: f32,
+    pub(crate) quick_area: f32,
+    pub(crate) stats_v_scale: f32,
+    pub(crate) stats_area_scale: f32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) block: u32,
+    pub(crate) step: u32,
+    pub(crate) params: PassParams,
+    pub(crate) predictor: HostPredictor<'a>,
 }
 
 /// Verifies candidate motion-search outputs against baseline outputs on the GPU.
@@ -231,6 +245,11 @@ pub(crate) fn verify_motion_search_outputs(
             parent,
             parent_blocks_x,
             parent_blocks_y,
+        }
+        | PredictorSource::RecalcInherited {
+            parent,
+            parent_blocks_x,
+            parent_blocks_y,
         } => {
             let parent_bytes = u64::from(parent_blocks_x * parent_blocks_y * 2) * WORD_BYTES;
             let parent_range = parent.range(0, parent_bytes);
@@ -269,6 +288,8 @@ pub(crate) fn verify_motion_search_outputs(
                 neighbour: &neighbour,
                 quick_v,
                 quick_area,
+                stats_v_scale: context.stats_v_scale,
+                stats_area_scale: context.stats_area_scale,
                 width: context.width,
                 height: context.height,
                 block: context.block,
@@ -300,12 +321,47 @@ pub(crate) fn verify_motion_search_outputs(
                 neighbour: &neighbour,
                 quick_v,
                 quick_area,
+                stats_v_scale: context.stats_v_scale,
+                stats_area_scale: context.stats_area_scale,
                 width: context.width,
                 height: context.height,
                 block: context.block,
                 step: context.step,
                 params: context.params,
                 predictor: HostPredictor::ParentMedian {
+                    parent,
+                    parent_blocks_x,
+                    parent_blocks_y,
+                },
+            };
+            verify_differing_blocks(
+                &baseline_vecs,
+                &baseline_costs,
+                &candidate_vecs,
+                &candidate_costs,
+                &host,
+                policy,
+            )
+        },
+        PredictorSource::RecalcInherited {
+            parent_blocks_x,
+            parent_blocks_y,
+            ..
+        } => {
+            let parent: &[i32] = bytemuck::cast_slice(&predictor_bytes);
+            let host = HostVerifyData {
+                centre: &centre,
+                neighbour: &neighbour,
+                quick_v,
+                quick_area,
+                stats_v_scale: context.stats_v_scale,
+                stats_area_scale: context.stats_area_scale,
+                width: context.width,
+                height: context.height,
+                block: context.block,
+                step: context.step,
+                params: context.params,
+                predictor: HostPredictor::RecalcInherited {
                     parent,
                     parent_blocks_x,
                     parent_blocks_y,
@@ -329,7 +385,7 @@ pub(crate) fn verify_motion_search_outputs(
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-fn verify_fast_path(
+pub(crate) fn verify_fast_path(
     baseline_vecs: &[i32],
     baseline_costs: &[f32],
     candidate_vecs: &[i32],
@@ -401,7 +457,7 @@ fn verify_fast_path(
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-fn verify_differing_blocks(
+pub(crate) fn verify_differing_blocks(
     baseline_vecs: &[i32],
     baseline_costs: &[f32],
     candidate_vecs: &[i32],
@@ -487,7 +543,9 @@ fn verify_differing_blocks(
             origin_x,
             origin_y,
         );
-        let weight = compute_penalty_weight(host.block, energy, host.quick_v, host.quick_area, host.params);
+        let scaled_v = host.quick_v * host.stats_v_scale;
+        let scaled_area = host.quick_area * host.stats_area_scale;
+        let weight = compute_penalty_weight(host.block, energy, scaled_v, scaled_area, host.params);
         let (pred_x, pred_y) = predictor_for_block(&host.predictor, block_x, block_y, host);
 
         let base_dev = l1_distance(base_dx, base_dy, pred_x, pred_y);
@@ -539,7 +597,7 @@ fn clamp_coord(value: i32, limit: u32) -> usize {
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-fn block_ssd(
+pub(crate) fn block_ssd(
     centre: &[f32],
     neighbour: &[f32],
     width: u32,
@@ -574,7 +632,14 @@ fn block_ssd(
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-fn block_energy(centre: &[f32], width: u32, height: u32, block: u32, origin_x: i32, origin_y: i32) -> f32 {
+pub(crate) fn block_energy(
+    centre: &[f32],
+    width: u32,
+    height: u32,
+    block: u32,
+    origin_x: i32,
+    origin_y: i32,
+) -> f32 {
     let stride = width as usize;
     let pixels = f64::from(block * block);
     let mut total = 0.0_f64;
@@ -610,7 +675,13 @@ fn block_energy(centre: &[f32], width: u32, height: u32, block: u32, origin_x: i
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "used by GPU motion tuner sites")
 )]
-fn compute_penalty_weight(block: u32, energy: f32, quick_v: f32, quick_area: f32, params: PassParams) -> f32 {
+pub(crate) fn compute_penalty_weight(
+    block: u32,
+    energy: f32,
+    quick_v: f32,
+    quick_area: f32,
+    params: PassParams,
+) -> f32 {
     let pixels = (block * block) as f32;
     let noise_energy = (quick_v * pixels).max(MIN_NOISE_ENERGY);
     let spread = (8.0 * pixels * quick_area).sqrt();
@@ -653,6 +724,19 @@ fn predictor_for_block(
             parent,
             block_x / 2,
             block_y / 2,
+            *parent_blocks_x,
+            *parent_blocks_y,
+        ),
+        HostPredictor::RecalcInherited {
+            parent,
+            parent_blocks_x,
+            parent_blocks_y,
+        } => recalc_inherited_vector(
+            parent,
+            block_x,
+            block_y,
+            host.block,
+            host.step,
             *parent_blocks_x,
             *parent_blocks_y,
         ),
@@ -753,412 +837,79 @@ fn l1_distance(dx: i32, dy: i32, pred_x: i32, pred_y: i32) -> i64 {
     (i64::from(dx) - i64::from(pred_x)).abs() + (i64::from(dy) - i64::from(pred_y)).abs()
 }
 
-#[cfg(test)]
-mod tests {
-    use av_gpu_client::tune::{DeviceLimits, Fidelity};
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
+pub(crate) fn recalc_inherited_vector(
+    parent: &[i32],
+    block_x: u32,
+    block_y: u32,
+    block: u32,
+    step: u32,
+    parent_blocks_x: u32,
+    parent_blocks_y: u32,
+) -> (i32, i32) {
+    let parent_block = block * 2;
+    let parent_step = step * 2;
+    let lead = (block / 2) as i32 - ((block - step) / 2) as i32;
+    let parent_lead = (parent_block / 2) as i32 - ((parent_block - parent_step) / 2) as i32;
+    let inverse_step = 1.0 / parent_step as f32;
 
-    use super::{
-        HostPredictor,
-        HostVerifyData,
-        MotionVerifyPolicy,
-        block_energy,
-        block_ssd,
-        compute_penalty_weight,
-        supports_warp32,
-        verify_differing_blocks,
-        verify_fast_path,
-    };
-    use crate::motion::pass::params::PassParams;
+    let distance_x = (block_x * step) as i32 + lead - parent_lead;
+    let distance_y = (block_y * step) as i32 + lead - parent_lead;
+    let last_x = (parent_blocks_x - 1) as f32;
+    let last_y = (parent_blocks_y - 1) as f32;
+    let position_x = (distance_x as f32 * inverse_step).clamp(0.0, last_x);
+    let position_y = (distance_y as f32 * inverse_step).clamp(0.0, last_y);
+    let low_x = position_x.floor();
+    let low_y = position_y.floor();
+    let blend_x = position_x - low_x;
+    let blend_y = position_y - low_y;
 
-    fn rounding_policy() -> MotionVerifyPolicy {
-        MotionVerifyPolicy {
-            fidelity: Fidelity::Rounding {
-                min_psnr: 80.0,
-                max_abs: 1.0e-3,
-            },
-            max_mismatch_frac: 0.25,
-            penalized_tie_rel: 2.0e-3,
-            penalized_tie_abs: 1.0e-4,
-            ssd_check_rel: 1.0e-3,
-        }
-    }
+    let left = low_x as usize;
+    let top = low_y as usize;
+    let right = clamp_coord(left as i32 + 1, parent_blocks_x);
+    let bottom = clamp_coord(top as i32 + 1, parent_blocks_y);
+    let stride = parent_blocks_x as usize;
+    let top_row = top * stride;
+    let bottom_row = bottom * stride;
+    let corners = [
+        (top_row + left) * 2,
+        (top_row + right) * 2,
+        (bottom_row + left) * 2,
+        (bottom_row + right) * 2,
+    ];
 
-    fn verify_host(
-        baseline_vecs: &[i32],
-        baseline_costs: &[f32],
-        candidate_vecs: &[i32],
-        candidate_costs: &[f32],
-        host: &HostVerifyData<'_>,
-        policy: &MotionVerifyPolicy,
-    ) -> av_gpu_client::tune::CompareResult {
-        if let Some(early) = verify_fast_path(
-            baseline_vecs,
-            baseline_costs,
-            candidate_vecs,
-            candidate_costs,
-            policy,
-        ) {
-            return early;
-        }
+    let dx = blend_recalc_component(parent, corners, 0, blend_x, blend_y);
+    let dy = blend_recalc_component(parent, corners, 1, blend_x, blend_y);
 
-        verify_differing_blocks(
-            baseline_vecs,
-            baseline_costs,
-            candidate_vecs,
-            candidate_costs,
-            host,
-            policy,
-        )
-    }
+    (dx, dy)
+}
 
-    fn sample_planes(width: u32, height: u32) -> (Vec<f32>, Vec<f32>) {
-        let len = (width * height) as usize;
-        let mut centre = vec![0.0_f32; len];
-        let mut neighbour = vec![0.0_f32; len];
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
+fn blend_recalc_component(
+    parent: &[i32],
+    corners: [usize; 4],
+    axis: usize,
+    blend_x: f32,
+    blend_y: f32,
+) -> i32 {
+    let upper_left = parent[corners[0] + axis] as f32;
+    let upper_right = parent[corners[1] + axis] as f32;
+    let lower_left = parent[corners[2] + axis] as f32;
+    let lower_right = parent[corners[3] + axis] as f32;
 
-        for y in 0..height {
-            for x in 0..width {
-                let idx = (y * width + x) as usize;
-                let value = ((x * 13 + y * 7) % 29) as f32 / 29.0;
-                centre[idx] = value;
-                neighbour[idx] = value;
-            }
-        }
+    let upper_span = upper_right - upper_left;
+    let upper = upper_span.mul_add(blend_x, upper_left);
+    let lower_span = lower_right - lower_left;
+    let lower = lower_span.mul_add(blend_x, lower_left);
+    let vertical_span = lower - upper;
+    let value = vertical_span.mul_add(blend_y, upper);
+    let rounded = (value + 0.5).floor();
 
-        (centre, neighbour)
-    }
-
-    #[test]
-    fn supports_warp32_checks_plane_range() {
-        let limits = DeviceLimits {
-            plane_size_min: 32,
-            plane_size_max: 64,
-            max_shared_bytes: 49_152,
-            max_units_per_cube: 1024,
-            max_cube_dim: (1024, 1024, 64),
-            compute_units: Some(20),
-            f16_buffer: true,
-            f16_arithmetic: true,
-        };
-        assert!(supports_warp32(&limits));
-
-        let wave64_only = DeviceLimits {
-            plane_size_min: 64,
-            plane_size_max: 64,
-            ..limits
-        };
-        assert!(!supports_warp32(&wave64_only));
-
-        let sub16_only = DeviceLimits {
-            plane_size_min: 8,
-            plane_size_max: 16,
-            ..limits
-        };
-        assert!(!supports_warp32(&sub16_only));
-    }
-
-    #[test]
-    fn exact_policy_passes_identical_and_fails_different() {
-        let policy = MotionVerifyPolicy {
-            fidelity: Fidelity::Exact,
-            ..rounding_policy()
-        };
-        let vecs = [1, -2, 0, 3];
-        let costs = [1.5_f32, 2.25_f32];
-
-        let pass = verify_fast_path(&vecs, &costs, &vecs, &costs, &policy);
-        assert!(pass.expect("exact check returns early").passed());
-
-        let diff_vecs = [1, -2, 1, 3];
-        let fail_vecs = verify_fast_path(&vecs, &costs, &diff_vecs, &costs, &policy);
-        assert!(!fail_vecs.expect("exact check returns early").passed());
-
-        let diff_costs = [1.5_f32, 2.250001_f32];
-        let fail_costs = verify_fast_path(&vecs, &costs, &vecs, &diff_costs, &policy);
-        assert!(!fail_costs.expect("exact check returns early").passed());
-    }
-
-    #[test]
-    fn non_finite_cost_fails() {
-        let policy = rounding_policy();
-        let vecs = [0, 0, 0, 0];
-        let base_costs = [1.0_f32, 2.0_f32];
-        let nan_costs = [1.0_f32, f32::NAN];
-        let inf_costs = [f32::INFINITY, 2.0_f32];
-
-        let nan_result = verify_fast_path(&vecs, &base_costs, &vecs, &nan_costs, &policy);
-        assert!(!nan_result.expect("non-finite returns early").passed());
-
-        let inf_result = verify_fast_path(&vecs, &base_costs, &vecs, &inf_costs, &policy);
-        assert!(!inf_result.expect("non-finite returns early").passed());
-    }
-
-    #[test]
-    fn matching_vectors_rounding_passes_small_drift_and_fails_large_drift() {
-        let policy = rounding_policy();
-        let vecs = [0, 0, 1, 1, -1, 2, 0, -1];
-        let base_costs = [10.0_f32, 20.0_f32, 30.0_f32, 40.0_f32];
-        let close_costs = [10.0001_f32, 20.0_f32, 29.9999_f32, 40.0002_f32];
-        let drifted_costs = [10.5_f32, 20.0_f32, 30.0_f32, 40.0_f32];
-
-        let pass = verify_fast_path(&vecs, &base_costs, &vecs, &close_costs, &policy);
-        assert!(pass.expect("matching vectors return early").passed());
-
-        let fail = verify_fast_path(&vecs, &base_costs, &vecs, &drifted_costs, &policy);
-        assert!(!fail.expect("matching vectors return early").passed());
-    }
-
-    #[test]
-    fn differing_vector_strictly_better_passes() {
-        let width = 32;
-        let height = 32;
-        let block = 16;
-        let step = 8;
-        let (centre, neighbour) = sample_planes(width, height);
-        let parent = vec![0_i32; 8];
-        let host = HostVerifyData {
-            centre: &centre,
-            neighbour: &neighbour,
-            quick_v: 1.0e-4,
-            quick_area: 1.0,
-            width,
-            height,
-            block,
-            step,
-            params: PassParams::default(),
-            predictor: HostPredictor::ParentMedian {
-                parent: &parent,
-                parent_blocks_x: 2,
-                parent_blocks_y: 2,
-            },
-        };
-
-        let blocks = 16;
-        let mut base_vecs = vec![0_i32; blocks * 2];
-        let mut base_costs = vec![0.0_f32; blocks];
-        let cand_vecs = vec![0_i32; blocks * 2];
-        let cand_costs = vec![0.0_f32; blocks];
-
-        // Block 0 baseline picks a worse vector (1, 0), while candidate picks exact (0, 0).
-        base_vecs[0] = 1;
-        base_vecs[1] = 0;
-        base_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -4, -4, 1, 0);
-
-        let verdict = verify_host(
-            &base_vecs,
-            &base_costs,
-            &cand_vecs,
-            &cand_costs,
-            &host,
-            &rounding_policy(),
-        );
-        assert!(verdict.passed(), "strictly better candidate failed: {verdict:?}");
-    }
-
-    #[test]
-    fn differing_vector_tied_penalized_cost_with_differing_raw_ssd_passes() {
-        let width = 16;
-        let height = 16;
-        let block = 8;
-        let step = 4;
-        let params = PassParams::default();
-        let quick_v = 0.01;
-        let quick_area = 1.0;
-
-        // Constant centre plane so energy == 0 and every shift has predictable SSD.
-        let centre = vec![0.5_f32; (width * height) as usize];
-        let mut neighbour = vec![0.5_f32; (width * height) as usize];
-
-        let energy = block_energy(&centre, width, height, block, -2, -2);
-        let weight = compute_penalty_weight(block, energy, quick_v, quick_area, params);
-
-        // Perturb pixel (6, 5) so vector (1, 0) has raw SSD == weight while (0, 0) has raw SSD == 0.
-        // With predictor (1, 0), both vectors have penalized cost == weight despite different raw SSDs.
-        let delta = weight.sqrt();
-        neighbour[(5 * width + 6) as usize] = 0.5 + delta;
-
-        let camera = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
-        let host = HostVerifyData {
-            centre: &centre,
-            neighbour: &neighbour,
-            quick_v,
-            quick_area,
-            width,
-            height,
-            block,
-            step,
-            params,
-            predictor: HostPredictor::Camera {
-                camera: &camera,
-                camera_index: 0,
-                scale: 1,
-            },
-        };
-
-        let blocks = 16;
-        let mut base_vecs = vec![0_i32; blocks * 2];
-        let mut base_costs = vec![0.0_f32; blocks];
-        let mut cand_vecs = vec![0_i32; blocks * 2];
-        let mut cand_costs = vec![0.0_f32; blocks];
-
-        base_vecs[0] = 1;
-        base_vecs[1] = 0;
-        base_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -2, -2, 1, 0);
-
-        cand_vecs[0] = 0;
-        cand_vecs[1] = 0;
-        cand_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -2, -2, 0, 0);
-        assert!((base_costs[0] - cand_costs[0]).abs() > 0.01);
-
-        let verdict = verify_host(
-            &base_vecs,
-            &base_costs,
-            &cand_vecs,
-            &cand_costs,
-            &host,
-            &rounding_policy(),
-        );
-        assert!(verdict.passed(), "tied penalized cost failed: {verdict:?}");
-    }
-
-    #[test]
-    fn differing_vector_corrupted_ssd_fails() {
-        let width = 32;
-        let height = 32;
-        let block = 16;
-        let step = 8;
-        let (centre, neighbour) = sample_planes(width, height);
-        let parent = vec![0_i32; 8];
-        let host = HostVerifyData {
-            centre: &centre,
-            neighbour: &neighbour,
-            quick_v: 1.0e-4,
-            quick_area: 1.0,
-            width,
-            height,
-            block,
-            step,
-            params: PassParams::default(),
-            predictor: HostPredictor::ParentMedian {
-                parent: &parent,
-                parent_blocks_x: 2,
-                parent_blocks_y: 2,
-            },
-        };
-
-        let blocks = 16;
-        let base_vecs = vec![0_i32; blocks * 2];
-        let base_costs = vec![0.0_f32; blocks];
-        let mut cand_vecs = vec![0_i32; blocks * 2];
-        let mut cand_costs = vec![0.0_f32; blocks];
-
-        cand_vecs[0] = 1;
-        cand_vecs[1] = 0;
-        // Lie about the SSD (claim 0.0 when true SSD for shift (1, 0) is much larger).
-        cand_costs[0] = 0.0;
-
-        let verdict = verify_host(
-            &base_vecs,
-            &base_costs,
-            &cand_vecs,
-            &cand_costs,
-            &host,
-            &rounding_policy(),
-        );
-        assert!(!verdict.passed());
-    }
-
-    #[test]
-    fn differing_vector_worse_penalized_cost_fails() {
-        let width = 32;
-        let height = 32;
-        let block = 16;
-        let step = 8;
-        let (centre, neighbour) = sample_planes(width, height);
-        let parent = vec![0_i32; 8];
-        let host = HostVerifyData {
-            centre: &centre,
-            neighbour: &neighbour,
-            quick_v: 1.0e-4,
-            quick_area: 1.0,
-            width,
-            height,
-            block,
-            step,
-            params: PassParams::default(),
-            predictor: HostPredictor::ParentMedian {
-                parent: &parent,
-                parent_blocks_x: 2,
-                parent_blocks_y: 2,
-            },
-        };
-
-        let blocks = 16;
-        let base_vecs = vec![0_i32; blocks * 2];
-        let base_costs = vec![0.0_f32; blocks];
-        let mut cand_vecs = vec![0_i32; blocks * 2];
-        let mut cand_costs = vec![0.0_f32; blocks];
-
-        cand_vecs[0] = 1;
-        cand_vecs[1] = 0;
-        cand_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -4, -4, 1, 0);
-
-        let verdict = verify_host(
-            &base_vecs,
-            &base_costs,
-            &cand_vecs,
-            &cand_costs,
-            &host,
-            &rounding_policy(),
-        );
-        assert!(!verdict.passed());
-    }
-
-    #[test]
-    fn differing_vector_mismatch_fraction_exceeded_fails() {
-        let width = 32;
-        let height = 32;
-        let block = 16;
-        let step = 8;
-        let (centre, neighbour) = sample_planes(width, height);
-        let parent = vec![0_i32; 8];
-        let host = HostVerifyData {
-            centre: &centre,
-            neighbour: &neighbour,
-            quick_v: 1.0e-4,
-            quick_area: 1.0,
-            width,
-            height,
-            block,
-            step,
-            params: PassParams::default(),
-            predictor: HostPredictor::ParentMedian {
-                parent: &parent,
-                parent_blocks_x: 2,
-                parent_blocks_y: 2,
-            },
-        };
-
-        let blocks = 16;
-        let mut base_vecs = vec![0_i32; blocks * 2];
-        let mut base_costs = vec![0.0_f32; blocks];
-        let cand_vecs = vec![0_i32; blocks * 2];
-        let cand_costs = vec![0.0_f32; blocks];
-
-        // 5 out of 16 blocks differ (0.3125 > 0.25 limit).
-        for block_index in 0..5 {
-            base_vecs[block_index * 2] = 1;
-            base_costs[block_index] = 10.0;
-        }
-
-        let verdict = verify_host(
-            &base_vecs,
-            &base_costs,
-            &cand_vecs,
-            &cand_costs,
-            &host,
-            &rounding_policy(),
-        );
-        assert!(!verdict.passed());
-    }
+    rounded as i32
 }

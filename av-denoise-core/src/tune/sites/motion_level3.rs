@@ -338,6 +338,8 @@ impl<'a> VariantSite for MotionLevel3Site<'a> {
             },
             stats_v_index: STATS_QUICK_V,
             stats_area_index: STATS_QUICK_AREA,
+            stats_v_scale: 1.0,
+            stats_area_scale: 1.0,
         };
         let policy = MotionVerifyPolicy {
             fidelity: candidate.fidelity(),

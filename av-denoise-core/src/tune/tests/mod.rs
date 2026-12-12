@@ -13,8 +13,10 @@ mod group;
 mod harness;
 mod identity;
 mod ledger;
+mod motion_common;
 mod motion_level1;
 mod motion_level3;
+mod motion_recalculate;
 mod motion_subpixel;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod precompile;

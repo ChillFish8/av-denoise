@@ -7,6 +7,7 @@ use crate::tune::sites::{
     FilterCandidate,
     Level1Candidate,
     Level3Candidate,
+    RecalculateCandidate,
     SearchVariant,
     SubpixelCandidate,
     Walk,
@@ -217,6 +218,7 @@ fn every_candidate_is_reachable_from_its_families() {
     assert_reachable::<AccumulateCandidate>();
     assert_reachable::<Level1Candidate>();
     assert_reachable::<Level3Candidate>();
+    assert_reachable::<RecalculateCandidate>();
     assert_reachable::<SubpixelCandidate>();
 }
 
@@ -229,6 +231,7 @@ fn family_ids_are_unique_within_each_site() {
     assert_ids_unique::<AccumulateCandidate>();
     assert_ids_unique::<Level1Candidate>();
     assert_ids_unique::<Level3Candidate>();
+    assert_ids_unique::<RecalculateCandidate>();
     assert_ids_unique::<SubpixelCandidate>();
 }
 
@@ -239,6 +242,7 @@ fn flat_families_are_disjoint_and_hold_their_representative() {
     assert_flat_families_hold_their_members::<AccumulateCandidate>();
     assert_flat_families_hold_their_members::<Level1Candidate>();
     assert_flat_families_hold_their_members::<Level3Candidate>();
+    assert_flat_families_hold_their_members::<RecalculateCandidate>();
     assert_flat_families_hold_their_members::<SubpixelCandidate>();
 }
 
@@ -263,6 +267,7 @@ fn the_baseline_is_a_representative_of_every_site() {
     assert_baseline_is_a_representative::<AccumulateCandidate>();
     assert_baseline_is_a_representative::<Level1Candidate>();
     assert_baseline_is_a_representative::<Level3Candidate>();
+    assert_baseline_is_a_representative::<RecalculateCandidate>();
     assert_baseline_is_a_representative::<SubpixelCandidate>();
 }
 

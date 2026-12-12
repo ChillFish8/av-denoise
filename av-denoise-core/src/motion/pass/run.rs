@@ -36,7 +36,7 @@ use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::tune::KernelSelector;
-use crate::tune::sites::{MotionLevel1Site, MotionLevel3Site, MotionSubpixelSite};
+use crate::tune::sites::{MotionLevel1Site, MotionLevel3Site, MotionRecalculateSite, MotionSubpixelSite};
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;
@@ -752,7 +752,14 @@ impl MotionPass {
             let dst_stats = self.ring.stats_copy_slice(slot, lag);
             client.copy_range(src_stats, dst_stats)?;
 
-            run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
+            if let Some(kernels) = kernels {
+                let site =
+                    MotionRecalculateSite::new(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
+                kernels.run(&site)?;
+            } else {
+                run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
+            }
+
             if let Some(kernels) = kernels {
                 let site = MotionSubpixelSite::new(client, &fine, &ring, pair_stats, slot, lag, true)?;
                 kernels.run(&site)?;
