@@ -1,6 +1,7 @@
 mod accumulate;
 mod collab;
 mod collab_split;
+pub(crate) mod motion_common;
 mod window;
 
 use av_gpu_client::tune::SiteCandidate;

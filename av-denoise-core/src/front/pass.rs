@@ -18,6 +18,7 @@ use crate::motion::pass::run::{MotionPass, WindowFrames};
 use crate::motion::shared::ModelRing;
 use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
 use crate::noise::state::resolve_cube_threads;
+use crate::tune::KernelSelector;
 
 /// Centre slots the pass ring keeps beyond the frames a centre waits for its grouping.
 const RING_MARGIN: u32 = 2;
@@ -468,7 +469,12 @@ impl FramePass {
 
     /// Runs the pass of `centre`, over the `2 * reach + 1` frames up to its wanted last frame,
     /// or up to the last frame added when that comes sooner.
-    pub(super) fn run_centre(&mut self, client: &GpuClient, centre: u64) -> Result<(), anyhow::Error> {
+    pub(super) fn run_centre(
+        &mut self,
+        client: &GpuClient,
+        kernels: &KernelSelector,
+        centre: u64,
+    ) -> Result<(), anyhow::Error> {
         let (first, frames) = pass_window(centre, self.reach, self.added);
 
         self.compose_cameras(client, centre, first, frames)?;
@@ -480,7 +486,8 @@ impl FramePass {
             lag_cameras: &own.cameras.lag_cameras,
             step_cameras: &own.cameras.step_cameras,
         };
-        own.pass.run_centre(client, centre, &window)?;
+        own.pass
+            .run_centre_with_kernels(client, Some(kernels), centre, &window)?;
         self.next_centre = centre + 1;
 
         Ok(())

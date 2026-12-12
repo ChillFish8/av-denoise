@@ -401,16 +401,35 @@ pub(crate) fn run_subpixel_cell_aligned_with_stats(
     dispatch_subpixel(client, inputs, ring, stats, centre_slot, lag, true)
 }
 
-fn dispatch_subpixel(
+/// Returns the sub-pixel offsets slice in `ring` for `centre_slot` and `lag`.
+pub(crate) fn subpixel_offsets_range<'a>(
+    ring: &'a PassRingBuffers<'_>,
+    dims: (u32, u32),
+    centre_slot: u32,
+    lag: i32,
+) -> Result<BufferRange<'a>, GpuError> {
+    let slice = FineSlice::new(&PASS_SUBPIXEL, ring, dims, centre_slot, lag)?;
+    let vector_bytes = slice.vector_bytes();
+
+    Ok(ring.offsets.range(slice.vector_offset, vector_bytes))
+}
+
+/// Queues the sub-pixel refinement with an explicit kernel entry and optional output override.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "motion subpixel dispatch forwards slice coordinates and optional output override"
+)]
+pub(crate) fn dispatch_subpixel_entry(
     client: &GpuClient,
+    kernel: &'static KernelEntry,
     inputs: &FineInputs,
     ring: &PassRingBuffers<'_>,
     stats: BufferRange<'_>,
     centre_slot: u32,
     lag: i32,
     cell_aligned: bool,
+    offsets_override: Option<BufferRange<'_>>,
 ) -> Result<(), GpuError> {
-    let kernel = &PASS_SUBPIXEL;
     let width = inputs.width;
     let height = inputs.height;
     let slice = FineSlice::new(kernel, ring, (width, height), centre_slot, lag)?;
@@ -428,6 +447,10 @@ fn dispatch_subpixel(
     } else {
         grid.blocks_y
     };
+    let offsets = match offsets_override {
+        Some(range) => range,
+        None => subpixel_offsets_range(ring, (width, height), centre_slot, lag)?,
+    };
 
     let push = [
         width,
@@ -444,7 +467,7 @@ fn dispatch_subpixel(
         inputs.neighbour.range(0, guide_bytes),
         ring.vectors.range(slice.vector_offset, vector_bytes),
         stats,
-        ring.offsets.range(slice.vector_offset, vector_bytes),
+        offsets,
     ];
     let launch = Launch {
         kernel,
@@ -455,4 +478,26 @@ fn dispatch_subpixel(
     };
 
     client.dispatch(&launch)
+}
+
+fn dispatch_subpixel(
+    client: &GpuClient,
+    inputs: &FineInputs,
+    ring: &PassRingBuffers<'_>,
+    stats: BufferRange<'_>,
+    centre_slot: u32,
+    lag: i32,
+    cell_aligned: bool,
+) -> Result<(), GpuError> {
+    dispatch_subpixel_entry(
+        client,
+        &PASS_SUBPIXEL,
+        inputs,
+        ring,
+        stats,
+        centre_slot,
+        lag,
+        cell_aligned,
+        None,
+    )
 }

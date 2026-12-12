@@ -127,7 +127,7 @@ impl FrameFront {
                 .frame_pass
                 .as_mut()
                 .expect("only a front on the motion pass runs it");
-            pass.run_centre(&front.client, centre)
+            pass.run_centre(&front.client, &front.kernels, centre)
         })
     }
 

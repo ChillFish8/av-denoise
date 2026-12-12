@@ -274,26 +274,28 @@ fn check_words(
     })
 }
 
-/// Queues one level of the motion search over every block of the level's grid.
-///
-/// A level that starts from a parent must step half as far as the parent's grid. A level or set of
-/// starts production never searches is refused.
-pub(crate) fn run_level_search(
+/// Returns the default level-1 search kernel for `seeded` and `use_f16`.
+#[expect(dead_code, reason = "used by motion level-1 tuner site")]
+pub(crate) fn default_level1_kernel(seeded: bool, use_f16: bool) -> &'static KernelEntry {
+    match (seeded, use_f16) {
+        (false, false) => &PASS_LEVEL_SEARCH_LEVEL1,
+        (false, true) => &PASS_LEVEL_SEARCH_LEVEL1_F16,
+        (true, false) => &PASS_LEVEL_SEARCH_LEVEL1_SEEDED,
+        (true, true) => &PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16,
+    }
+}
+
+/// Queues one level of the motion search with an explicit kernel entry and dispatch grid.
+pub(crate) fn dispatch_level_search_entry(
     client: &GpuClient,
+    kernel: &'static KernelEntry,
     level: &LevelSpec,
     inputs: &LevelInputs,
     outputs: &LevelOutputs,
+    groups: [u32; 3],
 ) -> Result<(), GpuError> {
     let width = inputs.width;
     let height = inputs.height;
-    let starts = inputs.starts.kind();
-    let variant = search_variant(level, starts)?;
-    let kernel = if client.properties().supports_f16 {
-        variant.kernel_f16.unwrap_or(variant.kernel)
-    } else {
-        variant.kernel
-    };
-
     let grid = PassGrid::for_level(width, height, level);
     let blocks = grid.blocks();
     let parent_blocks_x = grid.blocks_x.div_ceil(2);
@@ -353,8 +355,32 @@ pub(crate) fn run_level_search(
         spec: &[],
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,
-        groups: [grid.blocks_x, grid.blocks_y, 1],
+        groups,
     };
 
     client.dispatch(&launch)
+}
+
+/// Queues one level of the motion search over every block of the level's grid.
+///
+/// A level that starts from a parent must step half as far as the parent's grid. A level or set of
+/// starts production never searches is refused.
+pub(crate) fn run_level_search(
+    client: &GpuClient,
+    level: &LevelSpec,
+    inputs: &LevelInputs,
+    outputs: &LevelOutputs,
+) -> Result<(), GpuError> {
+    let starts = inputs.starts.kind();
+    let variant = search_variant(level, starts)?;
+    let kernel = if client.properties().supports_f16 {
+        variant.kernel_f16.unwrap_or(variant.kernel)
+    } else {
+        variant.kernel
+    };
+
+    let grid = PassGrid::for_level(inputs.width, inputs.height, level);
+    let groups = [grid.blocks_x, grid.blocks_y, 1];
+
+    dispatch_level_search_entry(client, kernel, level, inputs, outputs, groups)
 }
