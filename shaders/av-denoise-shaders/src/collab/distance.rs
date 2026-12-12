@@ -1,6 +1,16 @@
 use super::PATCH_SIZE;
 use super::plane_ops::plane_ssd_reduce8;
-use crate::helpers::{ffma, fma_f16, read_unchecked, unroll};
+use crate::helpers::{
+    Half2,
+    ffma,
+    fma_f16x2,
+    half2_from_bits,
+    pack_f16x2,
+    read_unchecked,
+    sub_f16x2,
+    sum_f16x2_to_f32,
+    unroll,
+};
 
 /// Compile-time search precision strategy for candidate patch scoring.
 pub trait Search {
@@ -9,6 +19,9 @@ pub trait Search {
 
     /// Packed reference column used for scoring.
     type Reference: Copy;
+
+    /// Number of `Elem` values stored per pixel in the centre tile.
+    fn pixel_elems<const C: u32>() -> u32;
 
     /// Packs the reference column `current` for candidate scoring.
     fn pack<const C: u32>(current: &[f32; 16]) -> Self::Reference;
@@ -66,6 +79,11 @@ pub struct F32Search;
 impl Search for F32Search {
     type Elem = f32;
     type Reference = ();
+
+    #[inline(always)]
+    fn pixel_elems<const C: u32>() -> u32 {
+        C
+    }
 
     #[inline(always)]
     fn pack<const C: u32>(_current: &[f32; 16]) -> Self::Reference {}
@@ -173,27 +191,29 @@ impl Search for F32Search {
     }
 }
 
-/// Half-precision f16 candidate scoring reading from the f16 search ring.
+/// Half-precision luma candidate scoring using packed `v2half` arithmetic.
 ///
-/// Luma pairs row `r` with `r + 4` in two scalar f16 accumulators. Chroma pairs the two channels
-/// within each row. Both widen their two accumulators to f32 before adding.
-pub struct F16Search;
+/// Packs row `r` with `r + 4` into four `Half2` pairs, scores four packed FMA pairs and widens
+/// both accumulator lanes to `f32` before adding.
+pub struct F16LumaSearch;
 
-impl Search for F16Search {
+impl Search for F16LumaSearch {
     type Elem = f16;
-    type Reference = [f16; 16];
+    type Reference = [Half2; 4];
+
+    #[inline(always)]
+    fn pixel_elems<const C: u32>() -> u32 {
+        1
+    }
 
     #[inline(always)]
     fn pack<const C: u32>(current: &[f32; 16]) -> Self::Reference {
-        let mut packed = [0.0_f16; 16];
+        let mut packed = [Half2::ZERO; 4];
 
-        unroll!(R in 0..8 => {
-            unroll!(CH in 0..2 => {
-                if CH < C {
-                    let idx = (R * C + CH) as usize;
-                    packed[idx] = current[idx] as f16;
-                }
-            });
+        unroll!(R in 0..4 => {
+            let lo = current[R as usize] as f16;
+            let hi = current[(R + 4) as usize] as f16;
+            packed[R as usize] = pack_f16x2(lo, hi);
         });
 
         packed
@@ -204,7 +224,7 @@ impl Search for F16Search {
         _ring: &[f32],
         search_ring: &[f16],
         _current: &[f32; 16],
-        reference: &[f16; 16],
+        reference: &[Half2; 4],
         x: u32,
         y: u32,
         slot: u32,
@@ -214,43 +234,19 @@ impl Search for F16Search {
     ) -> f32 {
         let col_x = x + sub;
         let slot_base = slot * height;
+        let mut acc = Half2::ZERO;
 
-        if C == 1 {
-            let mut sum_lo = 0.0_f16;
-            let mut sum_hi = 0.0_f16;
+        unroll!(R in 0..4 => {
+            let top_idx = (slot_base + y + R) * width + col_x;
+            let bottom_idx = (slot_base + y + R + 4) * width + col_x;
+            let top = read_unchecked(search_ring, top_idx);
+            let bottom = read_unchecked(search_ring, bottom_idx);
+            let candidate = pack_f16x2(top, bottom);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
 
-            unroll!(R in 0..4 => {
-                let top_idx = (slot_base + y + R) * width + col_x;
-                let bottom_idx = (slot_base + y + R + 4) * width + col_x;
-                let top = read_unchecked(search_ring, top_idx);
-                let bottom = read_unchecked(search_ring, bottom_idx);
-                let diff_lo = reference[R as usize] - top;
-                let diff_hi = reference[(R + 4) as usize] - bottom;
-                sum_lo = fma_f16(diff_lo, diff_lo, sum_lo);
-                sum_hi = fma_f16(diff_hi, diff_hi, sum_hi);
-            });
-
-            let lo = sum_lo as f32;
-            let hi = sum_hi as f32;
-            lo + hi
-        } else {
-            let mut sum_c0 = 0.0_f16;
-            let mut sum_c1 = 0.0_f16;
-
-            unroll!(R in 0..8 => {
-                let pixel_base = ((slot_base + y + R) * width + col_x) * C;
-                let first = read_unchecked(search_ring, pixel_base);
-                let second = read_unchecked(search_ring, pixel_base + 1);
-                let diff_0 = reference[(R * 2) as usize] - first;
-                let diff_1 = reference[(R * 2 + 1) as usize] - second;
-                sum_c0 = fma_f16(diff_0, diff_0, sum_c0);
-                sum_c1 = fma_f16(diff_1, diff_1, sum_c1);
-            });
-
-            let lo = sum_c0 as f32;
-            let hi = sum_c1 as f32;
-            lo + hi
-        }
+        sum_f16x2_to_f32(acc)
     }
 
     #[inline(always)]
@@ -263,103 +259,164 @@ impl Search for F16Search {
         width: u32,
         height: u32,
     ) -> [f16; 2] {
-        let mut out = [0.0_f16; 2];
-        let pixel_base = ((slot * height + y) * width + x) * C;
-
-        unroll!(CH in 0..2 => {
-            if CH < C {
-                out[CH as usize] = read_unchecked(search_ring, pixel_base + CH);
-            }
-        });
-
-        out
+        let pixel_idx = (slot * height + y) * width + x;
+        let sample = read_unchecked(search_ring, pixel_idx);
+        [sample, 0.0_f16]
     }
 
     #[inline(always)]
     fn tile_partial<const C: u32, const N: usize>(
         tile: &[f16; N],
         _current: &[f32; 16],
-        reference: &[f16; 16],
+        reference: &[Half2; 4],
         column: u32,
         row: u32,
         tile_width: u32,
     ) -> f32 {
-        if C == 1 {
-            let mut sum_lo = 0.0_f16;
-            let mut sum_hi = 0.0_f16;
+        let mut acc = Half2::ZERO;
 
-            unroll!(R in 0..4 => {
-                let top_idx = (row + R) * tile_width + column;
-                let bottom_idx = (row + R + 4) * tile_width + column;
-                let top = read_unchecked(tile, top_idx);
-                let bottom = read_unchecked(tile, bottom_idx);
-                let diff_lo = reference[R as usize] - top;
-                let diff_hi = reference[(R + 4) as usize] - bottom;
-                sum_lo = fma_f16(diff_lo, diff_lo, sum_lo);
-                sum_hi = fma_f16(diff_hi, diff_hi, sum_hi);
-            });
+        unroll!(R in 0..4 => {
+            let top_idx = (row + R) * tile_width + column;
+            let bottom_idx = (row + R + 4) * tile_width + column;
+            let top = read_unchecked(tile, top_idx);
+            let bottom = read_unchecked(tile, bottom_idx);
+            let candidate = pack_f16x2(top, bottom);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
 
-            let lo = sum_lo as f32;
-            let hi = sum_hi as f32;
-            lo + hi
-        } else {
-            let mut sum_c0 = 0.0_f16;
-            let mut sum_c1 = 0.0_f16;
-
-            unroll!(R in 0..8 => {
-                let first_lane = ((row + R) * tile_width + column) * C;
-                let first = read_unchecked(tile, first_lane);
-                let second = read_unchecked(tile, first_lane + 1);
-                let diff_0 = reference[(R * 2) as usize] - first;
-                let diff_1 = reference[(R * 2 + 1) as usize] - second;
-                sum_c0 = fma_f16(diff_0, diff_0, sum_c0);
-                sum_c1 = fma_f16(diff_1, diff_1, sum_c1);
-            });
-
-            let lo = sum_c0 as f32;
-            let hi = sum_c1 as f32;
-            lo + hi
-        }
+        sum_f16x2_to_f32(acc)
     }
 
     #[inline(always)]
     fn window_partial<const C: u32>(
         window: &[[f16; 2]; 8],
         _current: &[f32; 16],
-        reference: &[f16; 16],
+        reference: &[Half2; 4],
     ) -> f32 {
-        if C == 1 {
-            let mut sum_lo = 0.0_f16;
-            let mut sum_hi = 0.0_f16;
+        let mut acc = Half2::ZERO;
 
-            unroll!(R in 0..4 => {
-                let top = window[R as usize][0];
-                let bottom = window[(R + 4) as usize][0];
-                let diff_lo = reference[R as usize] - top;
-                let diff_hi = reference[(R + 4) as usize] - bottom;
-                sum_lo = fma_f16(diff_lo, diff_lo, sum_lo);
-                sum_hi = fma_f16(diff_hi, diff_hi, sum_hi);
-            });
+        unroll!(R in 0..4 => {
+            let top = window[R as usize][0];
+            let bottom = window[(R + 4) as usize][0];
+            let candidate = pack_f16x2(top, bottom);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
 
-            let lo = sum_lo as f32;
-            let hi = sum_hi as f32;
-            lo + hi
-        } else {
-            let mut sum_c0 = 0.0_f16;
-            let mut sum_c1 = 0.0_f16;
+        sum_f16x2_to_f32(acc)
+    }
+}
 
-            unroll!(R in 0..8 => {
-                let line = window[R as usize];
-                let diff_0 = reference[(R * 2) as usize] - line[0];
-                let diff_1 = reference[(R * 2 + 1) as usize] - line[1];
-                sum_c0 = fma_f16(diff_0, diff_0, sum_c0);
-                sum_c1 = fma_f16(diff_1, diff_1, sum_c1);
-            });
+/// Half-precision chroma candidate scoring using 32-bit packed loads and `v2half` arithmetic.
+///
+/// Each chroma pixel `(u, v)` is loaded as one 32-bit word holding two contiguous `f16` values,
+/// scored across eight packed FMA pairs and widened to `f32` before adding.
+pub struct F16ChromaSearch;
 
-            let lo = sum_c0 as f32;
-            let hi = sum_c1 as f32;
-            lo + hi
-        }
+impl Search for F16ChromaSearch {
+    type Elem = u32;
+    type Reference = [Half2; 8];
+
+    #[inline(always)]
+    fn pixel_elems<const C: u32>() -> u32 {
+        1
+    }
+
+    #[inline(always)]
+    fn pack<const C: u32>(current: &[f32; 16]) -> Self::Reference {
+        let mut packed = [Half2::ZERO; 8];
+
+        unroll!(R in 0..8 => {
+            let first = current[(R * 2) as usize] as f16;
+            let second = current[(R * 2 + 1) as usize] as f16;
+            packed[R as usize] = pack_f16x2(first, second);
+        });
+
+        packed
+    }
+
+    #[inline(always)]
+    fn partial<const C: u32>(
+        _ring: &[f32],
+        search_ring: &[u32],
+        _current: &[f32; 16],
+        reference: &[Half2; 8],
+        x: u32,
+        y: u32,
+        slot: u32,
+        sub: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let col_x = x + sub;
+        let slot_base = slot * height;
+        let mut acc = Half2::ZERO;
+
+        unroll!(R in 0..8 => {
+            let pixel_idx = (slot_base + y + R) * width + col_x;
+            let word = read_unchecked(search_ring, pixel_idx);
+            let candidate = half2_from_bits(word);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
+
+        sum_f16x2_to_f32(acc)
+    }
+
+    #[inline(always)]
+    fn read_pixel<const C: u32>(
+        _ring: &[f32],
+        search_ring: &[u32],
+        x: u32,
+        y: u32,
+        slot: u32,
+        width: u32,
+        height: u32,
+    ) -> [u32; 2] {
+        let pixel_idx = (slot * height + y) * width + x;
+        let word = read_unchecked(search_ring, pixel_idx);
+        [word, 0_u32]
+    }
+
+    #[inline(always)]
+    fn tile_partial<const C: u32, const N: usize>(
+        tile: &[u32; N],
+        _current: &[f32; 16],
+        reference: &[Half2; 8],
+        column: u32,
+        row: u32,
+        tile_width: u32,
+    ) -> f32 {
+        let mut acc = Half2::ZERO;
+
+        unroll!(R in 0..8 => {
+            let pixel_idx = (row + R) * tile_width + column;
+            let word = read_unchecked(tile, pixel_idx);
+            let candidate = half2_from_bits(word);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
+
+        sum_f16x2_to_f32(acc)
+    }
+
+    #[inline(always)]
+    fn window_partial<const C: u32>(
+        window: &[[u32; 2]; 8],
+        _current: &[f32; 16],
+        reference: &[Half2; 8],
+    ) -> f32 {
+        let mut acc = Half2::ZERO;
+
+        unroll!(R in 0..8 => {
+            let word = window[R as usize][0];
+            let candidate = half2_from_bits(word);
+            let diff = sub_f16x2(reference[R as usize], candidate);
+            acc = fma_f16x2(diff, diff, acc);
+        });
+
+        sum_f16x2_to_f32(acc)
     }
 }
 

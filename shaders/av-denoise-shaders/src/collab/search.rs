@@ -51,6 +51,7 @@ fn fill_volume_grid<S: Search, const C: u32, const GRID: u32>(
     mv_field: &[i32],
     confidence: &[f32],
     neighbour_slots: &[u32],
+    current: &[f32; 16],
     cursor: &SearchCursor,
     c_min: f32,
     width: u32,
@@ -77,15 +78,19 @@ fn fill_volume_grid<S: Search, const C: u32, const GRID: u32>(
             grid_pos[first as usize] = anchor_packed;
             grid_d[first as usize] = 0.0;
 
-            let anchor = load_reference_column::<C>(
-                ring,
-                anchor_x,
-                anchor_y,
-                cursor.centre_slot,
-                cursor.sub,
-                width,
-                height,
-            );
+            let anchor = if VOLUME == 0 {
+                *current
+            } else {
+                load_reference_column::<C>(
+                    ring,
+                    anchor_x,
+                    anchor_y,
+                    cursor.centre_slot,
+                    cursor.sub,
+                    width,
+                    height,
+                )
+            };
 
             place_motion_members::<S, C>(
                 ring,
@@ -202,6 +207,7 @@ pub fn search_group<
             mv_field,
             confidence,
             neighbour_slots,
+            current,
             cursor,
             c_min,
             shape.width,
@@ -217,6 +223,7 @@ pub fn search_group<
             mv_field,
             confidence,
             neighbour_slots,
+            current,
             cursor,
             c_min,
             shape.width,

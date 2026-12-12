@@ -1,7 +1,7 @@
 use super::distance::{Search, candidate_distance};
 use super::group::{clamp_top_left, pack_pos_t};
 use super::{PATCH_SIZE, UNFILLED_DISTANCE};
-use crate::helpers::{read_unchecked, udiv_unchecked, unroll};
+use crate::helpers::{plane_any, read_unchecked, udiv_unchecked, unroll};
 
 /// Motion field layout parameters for temporal member placement.
 #[derive(Clone, Copy)]
@@ -110,20 +110,24 @@ pub fn place_motion_members<S: Search, const C: u32>(
             let held = is_held_coordinate(packed, member_pos, first);
             let live = (block_confidence >= c_min) & !held;
 
-            let scored = candidate_distance::<S, C>(
-                ring,
-                search_ring,
-                anchor,
-                &reference,
-                candidate_x,
-                candidate_y,
-                slot,
-                sub,
-                scale,
-                width,
-                height,
-            );
-            let frame_d = if live { scored } else { UNFILLED_DISTANCE };
+            let frame_d = if plane_any(live) {
+                let scored = candidate_distance::<S, C>(
+                    ring,
+                    search_ring,
+                    anchor,
+                    &reference,
+                    candidate_x,
+                    candidate_y,
+                    slot,
+                    sub,
+                    scale,
+                    width,
+                    height,
+                );
+                if live { scored } else { UNFILLED_DISTANCE }
+            } else {
+                UNFILLED_DISTANCE
+            };
 
             let mut carry_d = frame_d;
             let mut carry_pos = packed;

@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::centre::{SearchCursor, SearchShape, tile_height, tile_width};
-use super::distance::{F16Search, F32Search, Search};
+use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search, Search};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::group::clamp_top_left;
 use super::motion_members::MotionGrid;
@@ -263,7 +263,7 @@ macro_rules! f32_search_entry {
 
 /// Emits one 64-thread f16 `collab_search` compute entry point.
 macro_rules! f16_search_entry {
-    ($name:ident, $channels:literal, $tile:expr, $grain:expr, $tiled:literal) => {
+    ($name:ident, $search:ty, $elem:ty, $channels:literal, $tile:expr, $grain:expr, $tiled:literal) => {
         #[expect(
             clippy::too_many_arguments,
             reason = "spirv compute entry declares all bindings, builtins and spec constants"
@@ -274,13 +274,13 @@ macro_rules! f16_search_entry {
             #[spirv(workgroup_id)] group_id: UVec3,
             #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
             #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[f16],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[$elem],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] mv_field: &[i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] confidence: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] neighbour_slots: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] grain_autocov: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] members: &mut [u32],
-            #[spirv(workgroup)] tile: &mut [f16; $tile],
+            #[spirv(workgroup)] tile: &mut [$elem; $tile],
             #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
             #[spirv(push_constant)] push: &SearchPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
@@ -300,7 +300,7 @@ macro_rules! f16_search_entry {
             #[spirv(spec_constant(id = 14, default = 0))] batched: u32,
             #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
         ) {
-            collab_search_body::<F16Search, $channels, { $tile }, { $grain }, $tiled>(
+            collab_search_body::<$search, $channels, { $tile }, { $grain }, $tiled>(
                 local_id,
                 group_id,
                 subgroup_lane,
@@ -373,10 +373,20 @@ f32_search_entry!(
     true
 );
 
-f16_search_entry!(collab_search_c2_f16, 2, 1, 1, false);
-f16_search_entry!(collab_search_c1_f16_r9, 1, 1, grain_rows_words(9) as usize, false);
+f16_search_entry!(collab_search_c2_f16, F16ChromaSearch, u32, 2, 1, 1, false);
+f16_search_entry!(
+    collab_search_c1_f16_r9,
+    F16LumaSearch,
+    f16,
+    1,
+    1,
+    grain_rows_words(9) as usize,
+    false
+);
 f16_search_entry!(
     collab_search_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     1,
     1,
     grain_rows_words(16) as usize,
@@ -384,6 +394,8 @@ f16_search_entry!(
 );
 f16_search_entry!(
     collab_search_tiled_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     1,
     tile_words(BASELINE_GROUPS, 9, 1) as usize,
     1,
@@ -391,6 +403,8 @@ f16_search_entry!(
 );
 f16_search_entry!(
     collab_search_tiled_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     1,
     tile_words(BASELINE_GROUPS, 16, 1) as usize,
     1,
@@ -398,15 +412,19 @@ f16_search_entry!(
 );
 f16_search_entry!(
     collab_search_tiled_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
     2,
-    tile_words(BASELINE_GROUPS, 9, 2) as usize,
+    tile_words(BASELINE_GROUPS, 9, 1) as usize,
     1,
     true
 );
 f16_search_entry!(
     collab_search_tiled_c2_f16_r16,
+    F16ChromaSearch,
+    u32,
     2,
-    tile_words(BASELINE_GROUPS, 16, 2) as usize,
+    tile_words(BASELINE_GROUPS, 16, 1) as usize,
     1,
     true
 );

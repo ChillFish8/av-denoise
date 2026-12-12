@@ -177,7 +177,12 @@ fn clipped_sliding_walk<S: Search, const C: u32>(
                         cursor.base,
                     );
 
-                    let wanted_row = candidate_y + PATCH_SIZE;
+                    candidate_y += 1;
+                    if candidate_y > rect.bottom {
+                        break;
+                    }
+
+                    let wanted_row = candidate_y + PATCH_SIZE - 1;
                     let next_row = wanted_row.min(last_row);
                     let next = S::read_pixel::<C>(
                         ring,
@@ -189,11 +194,6 @@ fn clipped_sliding_walk<S: Search, const C: u32>(
                         shape.height,
                     );
                     slide_window(&mut window, next);
-
-                    candidate_y += 1;
-                    if candidate_y > rect.bottom {
-                        break;
-                    }
                 }
             }
 

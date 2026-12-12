@@ -281,6 +281,112 @@ pub(crate) fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
     glsl_ternary::<f16, GLSL_FMA>(a, b, c)
 }
 
+/// Two packed `f16` lanes represented as a native `v2half` vector on SPIR-V.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+#[spirv_std::spirv(vector)]
+pub struct Half2 {
+    lo: f16,
+    hi: f16,
+}
+
+impl Half2 {
+    /// Both `f16` lanes set to positive zero.
+    pub(crate) const ZERO: Self = Self {
+        lo: 0.0_f16,
+        hi: 0.0_f16,
+    };
+}
+
+/// Reinterprets a 32-bit word as two packed `f16` lanes.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
+    let mut result = Half2::ZERO;
+    unsafe {
+        core::arch::asm!(
+            "%bits = OpLoad _ {bits}",
+            "%vec = OpBitcast typeof*{result} %bits",
+            "OpStore {result} %vec",
+            bits = in(reg) &bits,
+            result = in(reg) &mut result,
+        );
+    }
+    result
+}
+
+/// Reinterprets a 32-bit word as two packed `f16` lanes.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
+    let lo_bits = bits as u16;
+    let hi_bits = (bits >> 16) as u16;
+    let lo = f16::from_bits(lo_bits);
+    let hi = f16::from_bits(hi_bits);
+    Half2 { lo, hi }
+}
+
+/// Packs two `f16` values into a `Half2` pair.
+#[inline(always)]
+pub(crate) fn pack_f16x2(lo: f16, hi: f16) -> Half2 {
+    Half2 { lo, hi }
+}
+
+/// Subtracts two packed `f16` pairs lane by lane.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn sub_f16x2(a: Half2, b: Half2) -> Half2 {
+    let mut result = Half2::ZERO;
+    unsafe {
+        core::arch::asm!(
+            "%a = OpLoad _ {a}",
+            "%b = OpLoad _ {b}",
+            "%diff = OpFSub typeof*{result} %a %b",
+            "OpStore {result} %diff",
+            a = in(reg) &a,
+            b = in(reg) &b,
+            result = in(reg) &mut result,
+        );
+    }
+    result
+}
+
+/// Subtracts two packed `f16` pairs lane by lane.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn sub_f16x2(a: Half2, b: Half2) -> Half2 {
+    Half2 {
+        lo: a.lo - b.lo,
+        hi: a.hi - b.hi,
+    }
+}
+
+/// Fused multiply add on two packed `f16` lanes, rounded once per lane.
+///
+/// The result is marked `NoContraction`, so the driver keeps it as one fused operation.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn fma_f16x2(a: Half2, b: Half2, c: Half2) -> Half2 {
+    glsl_ternary::<Half2, GLSL_FMA>(a, b, c)
+}
+
+/// Fused multiply add on two packed `f16` lanes, rounded once per lane.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn fma_f16x2(a: Half2, b: Half2, c: Half2) -> Half2 {
+    let lo = (a.lo as f64).mul_add(b.lo as f64, c.lo as f64) as f16;
+    let hi = (a.hi as f64).mul_add(b.hi as f64, c.hi as f64) as f16;
+    Half2 { lo, hi }
+}
+
+/// Widens both `f16` lanes to `f32` and returns their sum.
+#[inline(always)]
+pub(crate) fn sum_f16x2_to_f32(value: Half2) -> f32 {
+    let lo = value.lo as f32;
+    let hi = value.hi as f32;
+    lo + hi
+}
+
 /// Runs a three operand `GLSL.std.450` instruction on a float type.
 ///
 /// Its result is marked `NoContraction`, so the driver keeps the instruction whole.

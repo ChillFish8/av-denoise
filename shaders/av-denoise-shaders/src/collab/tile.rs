@@ -38,11 +38,12 @@ pub fn load_centre_tile<S: Search, const C: u32, const N: usize>(
             let wanted_y = origin_y + tile_y;
             let source_x = wanted_x.min(last_x);
             let source_y = wanted_y.min(last_y);
-            let first_lane = index * C;
+            let stride = S::pixel_elems::<C>();
+            let first_lane = index * stride;
             let pixel = S::read_pixel::<C>(ring, search_ring, source_x, source_y, centre_slot, width, height);
 
             unroll!(CH in 0..2 => {
-                if CH < C {
+                if CH < stride {
                     write_unchecked(tile, first_lane + CH, pixel[CH as usize]);
                 }
             });

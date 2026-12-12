@@ -3,7 +3,7 @@ use spirv_std::spirv;
 
 use super::centre::{SearchCursor, SearchShape, tile_height, tile_width};
 use super::colour::patch_colour;
-use super::distance::{F16Search, F32Search, Search};
+use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search, Search};
 use super::filter::{FilterBuffers, FilterConfig, FilterGroupInfo, column_sum_of, filter_group};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::group::clamp_top_left;
@@ -375,114 +375,6 @@ fn collab_fused<
     );
 }
 
-#[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a spirv builtin, binding, spec constant or push constant"
-)]
-fn collab_fused_f16<
-    const GROUPS: u32,
-    const CHANNELS: u32,
-    const TRANSPOSE: usize,
-    const TILE: usize,
-    const GRAIN: usize,
-    const TILED: bool,
->(
-    local_id: UVec3,
-    workgroup_id: UVec3,
-    subgroup_lane: u32,
-    ring: &[f32],
-    search_ring: &[f16],
-    mv_field: &[i32],
-    confidence: &[f32],
-    neighbour_slots: &[u32],
-    noise: &[f32],
-    colour_gains: &[f32],
-    colour_means: &[f32],
-    noise_map: &[f32],
-    dct_profile: &[f32],
-    kaiser: &[f32],
-    grain_autocov: &[f32],
-    accum: &mut [i32],
-    wsum: &mut [i32],
-    group_weight: &mut [f32],
-    transpose_buf: &mut [f32; TRANSPOSE],
-    tile: &mut [f16; TILE],
-    grain_rows: &mut [f32; GRAIN],
-    push: &FusedPush,
-    radius: u32,
-    grid_frames: u32,
-    mv_stride: u32,
-    conf_stride: u32,
-    blk_step: u32,
-    blksize: u32,
-    blocks_x: u32,
-    blocks_y: u32,
-    width: u32,
-    height: u32,
-    refs_x: u32,
-    spatial_radius: u32,
-    walk: u32,
-    centre: u32,
-    batched: u32,
-    grain_matching: u32,
-    pooled: u32,
-    tau_bits: u32,
-    span_1_bits: u32,
-    span_2_bits: u32,
-    span_3_bits: u32,
-    span_4_bits: u32,
-    span_5_bits: u32,
-) {
-    collab_fused_body::<F16Search, GROUPS, CHANNELS, TRANSPOSE, TILE, GRAIN, TILED>(
-        local_id,
-        workgroup_id,
-        subgroup_lane,
-        ring,
-        search_ring,
-        mv_field,
-        confidence,
-        neighbour_slots,
-        noise,
-        colour_gains,
-        colour_means,
-        noise_map,
-        dct_profile,
-        kaiser,
-        grain_autocov,
-        accum,
-        wsum,
-        group_weight,
-        transpose_buf,
-        tile,
-        grain_rows,
-        push,
-        radius,
-        grid_frames,
-        mv_stride,
-        conf_stride,
-        blk_step,
-        blksize,
-        blocks_x,
-        blocks_y,
-        width,
-        height,
-        refs_x,
-        spatial_radius,
-        walk,
-        centre,
-        batched,
-        grain_matching,
-        pooled,
-        tau_bits,
-        span_1_bits,
-        span_2_bits,
-        span_3_bits,
-        span_4_bits,
-        span_5_bits,
-    );
-}
-
 /// Emits one f32 `collab_fused` compute entry point via `sized_entries!`.
 macro_rules! f32_fused_entry {
     ($suffix:ident, $threads:literal, $groups:literal, $channels:literal, $transpose:ident, $tile:ident, $grain:ident, $tiled:literal) => {
@@ -545,7 +437,7 @@ macro_rules! f32_fused_entry {
 
 /// Emits one f16 `collab_fused` compute entry point.
 macro_rules! f16_fused_entry {
-    ($name:ident, $threads:literal, $groups:literal, $channels:literal, $transpose:ident, $tile:ident, $grain:ident, $tiled:literal) => {
+    ($name:ident, $search:ty, $elem:ty, $threads:literal, $groups:literal, $channels:literal, $transpose:ident, $tile:ident, $grain:ident, $tiled:literal) => {
         #[cfg(feature = "collab-fused-f16")]
         #[expect(
             clippy::too_many_arguments,
@@ -557,7 +449,7 @@ macro_rules! f16_fused_entry {
             #[spirv(workgroup_id)] workgroup_id: UVec3,
             #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
             #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[f16],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[$elem],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] mv_field: &[i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] confidence: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] neighbour_slots: &[u32],
@@ -572,7 +464,7 @@ macro_rules! f16_fused_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 13)] wsum: &mut [i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 14)] group_weight: &mut [f32],
             #[spirv(workgroup)] transpose_buf: &mut [f32; $transpose],
-            #[spirv(workgroup)] tile: &mut [f16; $tile],
+            #[spirv(workgroup)] tile: &mut [$elem; $tile],
             #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
             #[spirv(push_constant)] push: &FusedPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
@@ -599,7 +491,7 @@ macro_rules! f16_fused_entry {
             #[spirv(spec_constant(id = 21, default = 0))] span_4_bits: u32,
             #[spirv(spec_constant(id = 22, default = 0))] span_5_bits: u32,
         ) {
-            collab_fused_f16::<$groups, $channels, $transpose, $tile, $grain, $tiled>(
+            collab_fused_body::<$search, $groups, $channels, $transpose, $tile, $grain, $tiled>(
                 local_id,
                 workgroup_id,
                 subgroup_lane,
@@ -671,7 +563,6 @@ const TILE_G8_C2_R16: usize = tile_words(8, 16, 2) as usize;
 const TILE_G16_C1_R9: usize = tile_words(16, 9, 1) as usize;
 const TILE_G16_C1_R16: usize = tile_words(16, 16, 1) as usize;
 const TILE_G16_C2_R9: usize = tile_words(16, 9, 2) as usize;
-const TILE_G16_C2_R16: usize = tile_words(16, 16, 2) as usize;
 
 // Non-tiled luma f32 (6)
 f32_fused_entry!(g4_c1_f32_r9, 32, 4, 1, TRANSPOSE_4, ONE, GRAIN_R9, false);
@@ -801,6 +692,8 @@ f32_fused_entry!(
 // Non-tiled luma f16 (6)
 f16_fused_entry!(
     collab_fused_g4_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     32,
     4,
     1,
@@ -811,6 +704,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_g4_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     32,
     4,
     1,
@@ -821,6 +716,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_g8_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     64,
     8,
     1,
@@ -831,6 +728,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_g8_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     64,
     8,
     1,
@@ -841,6 +740,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_g16_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     128,
     16,
     1,
@@ -851,6 +752,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_g16_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     128,
     16,
     1,
@@ -861,13 +764,48 @@ f16_fused_entry!(
 );
 
 // Non-tiled chroma f16 (3)
-f16_fused_entry!(collab_fused_g4_c2_f16, 32, 4, 2, TRANSPOSE_4, ONE, ONE, false);
-f16_fused_entry!(collab_fused_g8_c2_f16, 64, 8, 2, TRANSPOSE_8, ONE, ONE, false);
-f16_fused_entry!(collab_fused_g16_c2_f16, 128, 16, 2, TRANSPOSE_16, ONE, ONE, false);
+f16_fused_entry!(
+    collab_fused_g4_c2_f16,
+    F16ChromaSearch,
+    u32,
+    32,
+    4,
+    2,
+    TRANSPOSE_4,
+    ONE,
+    ONE,
+    false
+);
+f16_fused_entry!(
+    collab_fused_g8_c2_f16,
+    F16ChromaSearch,
+    u32,
+    64,
+    8,
+    2,
+    TRANSPOSE_8,
+    ONE,
+    ONE,
+    false
+);
+f16_fused_entry!(
+    collab_fused_g16_c2_f16,
+    F16ChromaSearch,
+    u32,
+    128,
+    16,
+    2,
+    TRANSPOSE_16,
+    ONE,
+    ONE,
+    false
+);
 
-// Tiled f16 (12)
+// Tiled f16 (12). Chroma packs two f16 channels per u32, so its tile uses C1 element counts.
 f16_fused_entry!(
     collab_fused_tiled_g4_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     32,
     4,
     1,
@@ -878,6 +816,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g4_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     32,
     4,
     1,
@@ -888,26 +828,32 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g4_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
     32,
     4,
     2,
     TRANSPOSE_4,
-    TILE_G4_C2_R9,
+    TILE_G4_C1_R9,
     ONE,
     true
 );
 f16_fused_entry!(
     collab_fused_tiled_g4_c2_f16_r16,
+    F16ChromaSearch,
+    u32,
     32,
     4,
     2,
     TRANSPOSE_4,
-    TILE_G4_C2_R16,
+    TILE_G4_C1_R16,
     ONE,
     true
 );
 f16_fused_entry!(
     collab_fused_tiled_g8_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     64,
     8,
     1,
@@ -918,6 +864,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g8_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     64,
     8,
     1,
@@ -928,26 +876,32 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g8_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
     64,
     8,
     2,
     TRANSPOSE_8,
-    TILE_G8_C2_R9,
+    TILE_G8_C1_R9,
     ONE,
     true
 );
 f16_fused_entry!(
     collab_fused_tiled_g8_c2_f16_r16,
+    F16ChromaSearch,
+    u32,
     64,
     8,
     2,
     TRANSPOSE_8,
-    TILE_G8_C2_R16,
+    TILE_G8_C1_R16,
     ONE,
     true
 );
 f16_fused_entry!(
     collab_fused_tiled_g16_c1_f16_r9,
+    F16LumaSearch,
+    f16,
     128,
     16,
     1,
@@ -958,6 +912,8 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g16_c1_f16_r16,
+    F16LumaSearch,
+    f16,
     128,
     16,
     1,
@@ -968,21 +924,25 @@ f16_fused_entry!(
 );
 f16_fused_entry!(
     collab_fused_tiled_g16_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
     128,
     16,
     2,
     TRANSPOSE_16,
-    TILE_G16_C2_R9,
+    TILE_G16_C1_R9,
     ONE,
     true
 );
 f16_fused_entry!(
     collab_fused_tiled_g16_c2_f16_r16,
+    F16ChromaSearch,
+    u32,
     128,
     16,
     2,
     TRANSPOSE_16,
-    TILE_G16_C2_R16,
+    TILE_G16_C1_R16,
     ONE,
     true
 );
