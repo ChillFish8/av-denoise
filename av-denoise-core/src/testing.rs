@@ -3,14 +3,14 @@ use std::str::FromStr;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{Device, GpuApi, GpuClient, OpenOptions};
-#[cfg(all(test, feature = "vulkan"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use crate::gpu::{KernelEntry, SubgroupSizes};
 
 const ACCELERATOR_ENV: &str = "AVD_TEST_ACCELERATOR";
 const DEVICE_ENV: &str = "AVD_TEST_DEVICE";
 
 /// The subgroup size every subgroup probe pins.
-#[cfg(all(test, feature = "vulkan"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) const PROBE_SUBGROUP_SIZE: u32 = 64;
 
 /// Every accelerator name, in the order the default is picked from.
@@ -49,7 +49,7 @@ pub fn test_gpu_client_with(mut options: OpenOptions) -> GpuClient {
 ///
 /// A device that cannot pin that size runs the probe on the driver's width, and the caller skips
 /// its test. Metal never pins a size.
-#[cfg(all(test, feature = "vulkan"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn probe_runs_pinned(client: &GpuClient, probe: &KernelEntry) -> bool {
     let sizes = client.properties().pinnable_subgroup_sizes;
     let pinned = SubgroupSizes::pinned(sizes, probe.subgroup_size);

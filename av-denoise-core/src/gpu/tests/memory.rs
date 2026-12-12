@@ -1,13 +1,21 @@
+#[cfg(feature = "vulkan")]
 use ash::vk;
 
 use super::kernels::{dispatch_copy_words, hashed_words};
+#[cfg(feature = "vulkan")]
+use crate::gpu::OpenOptions;
+#[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{FitCheck, HeapBudget, Intent};
-use crate::gpu::{OpenOptions, Placement};
-use crate::testing::{test_gpu_client, test_gpu_client_with};
+use crate::gpu::{GpuApi, Placement};
+use crate::testing::test_gpu_client;
+#[cfg(feature = "vulkan")]
+use crate::testing::test_gpu_client_with;
 
+#[cfg(feature = "vulkan")]
 const MIB: u64 = 1 << 20;
 
 /// One heap of `heap_bytes` with a single host-visible device-local type.
+#[cfg(feature = "vulkan")]
 fn unified_memory(heap_bytes: u64) -> vk::PhysicalDeviceMemoryProperties {
     let mut memory = vk::PhysicalDeviceMemoryProperties {
         memory_type_count: 1,
@@ -28,6 +36,7 @@ fn unified_memory(heap_bytes: u64) -> vk::PhysicalDeviceMemoryProperties {
     memory
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn upload_a_kernel_writes_lands_in_device_only_memory() {
     let client = test_gpu_client();
@@ -44,6 +53,7 @@ fn upload_a_kernel_writes_lands_in_device_only_memory() {
     assert_eq!(read, words);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn staged_upload_is_visible_to_the_first_dispatch() {
     let client = test_gpu_client();
@@ -59,6 +69,7 @@ fn staged_upload_is_visible_to_the_first_dispatch() {
     assert_eq!(read, words);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn upload_ignores_room_in_host_mapped_device_memory() {
     let client = test_gpu_client();
@@ -107,6 +118,7 @@ fn read_only_upload_feeds_a_dispatch() {
     assert_eq!(read, words);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn read_only_upload_larger_than_budget_falls_back_to_staging() {
     let options = OpenOptions {
@@ -124,6 +136,7 @@ fn read_only_upload_larger_than_budget_falls_back_to_staging() {
     assert_eq!(read, words);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn staged_uploads_past_the_ring_stay_correct() {
     let client = test_gpu_client();
@@ -148,9 +161,15 @@ fn alloc_reports_requested_size() {
     let client = test_gpu_client();
 
     let buffer = client.alloc(12_345).unwrap();
+    let expected_placement = match client.api() {
+        #[cfg(feature = "vulkan")]
+        GpuApi::Vulkan => Placement::Device,
+        #[cfg(feature = "metal")]
+        GpuApi::Metal => Placement::HostMappedDevice,
+    };
 
     assert_eq!(buffer.bytes(), 12_345);
-    assert_eq!(buffer.placement(), Placement::Device);
+    assert_eq!(buffer.placement(), expected_placement);
 }
 
 #[test]
@@ -163,6 +182,7 @@ fn buffer_ids_are_unique() {
     assert_ne!(first.id(), second.id());
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn fit_check_without_budget_extension_counts_tracked_usage() {
     let memory = unified_memory(8 * MIB);
@@ -176,6 +196,7 @@ fn fit_check_without_budget_extension_counts_tracked_usage() {
     assert_eq!(after, Placement::DeviceWithStaging);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn fit_check_override_caps_the_heap() {
     let memory = unified_memory(8 * MIB);
@@ -186,6 +207,7 @@ fn fit_check_override_caps_the_heap() {
     assert_eq!(placement, Placement::DeviceWithStaging);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn fit_check_places_device_and_host_read_intents_off_the_mapping() {
     let memory = unified_memory(8 * MIB);
@@ -198,6 +220,7 @@ fn fit_check_places_device_and_host_read_intents_off_the_mapping() {
     assert_eq!(host_read, Placement::DeviceWithStaging);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn fit_check_uses_the_reported_budget_minus_usage() {
     let memory = unified_memory(64 * MIB);
@@ -215,6 +238,7 @@ fn fit_check_uses_the_reported_budget_minus_usage() {
     assert_eq!(large, Placement::DeviceWithStaging);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn fit_check_override_caps_the_reported_budget() {
     let memory = unified_memory(64 * MIB);

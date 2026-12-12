@@ -6,9 +6,15 @@ use std::time::Duration;
 use half::f16;
 
 use super::kernels::{dispatch_copy_words, hashed_words};
-use crate::gpu::vulkan::RING_SLOTS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MAX_WRITE_SMALL_BYTES};
 use crate::testing::test_gpu_client;
+
+/// Concurrent reader slots exercised by ring-exhaustion and batch tests.
+#[cfg(feature = "vulkan")]
+const RING_SLOTS: usize = crate::gpu::vulkan::RING_SLOTS;
+/// Concurrent reader slots exercised by ring-exhaustion and batch tests.
+#[cfg(all(not(feature = "vulkan"), feature = "metal"))]
+const RING_SLOTS: usize = 8;
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);

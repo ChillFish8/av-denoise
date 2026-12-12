@@ -1,6 +1,8 @@
+#[cfg(feature = "vulkan")]
 use ash::vk;
 
 use crate::gpu::SubgroupSizes;
+#[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::SubgroupControl;
 
 /// The subgroup sizes of a device that runs wave32 and wave64.
@@ -11,6 +13,7 @@ const WAVE32_AND_64: SubgroupSizes = SubgroupSizes {
 };
 
 /// The subgroup control of a device that runs wave32 and wave64.
+#[cfg(feature = "vulkan")]
 const WAVE32_AND_64_CONTROL: SubgroupControl = SubgroupControl {
     size_control: true,
     full_subgroups: true,
@@ -99,6 +102,7 @@ fn a_device_without_full_subgroups_does_not_require_them() {
     assert!(!fills);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn a_device_with_size_control_on_compute_can_pin() {
     let sizes = WAVE32_AND_64_CONTROL.pinnable_sizes();
@@ -106,6 +110,7 @@ fn a_device_with_size_control_on_compute_can_pin() {
     assert_eq!(sizes, Some(WAVE32_AND_64));
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn a_device_without_size_control_cannot_pin() {
     let control = SubgroupControl {
@@ -118,6 +123,7 @@ fn a_device_without_size_control_cannot_pin() {
     assert_eq!(sizes, None);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn a_device_without_compute_size_control_cannot_pin() {
     let control = SubgroupControl {

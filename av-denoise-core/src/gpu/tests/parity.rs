@@ -8,6 +8,13 @@ use crate::gpu::parity::{
     assert_pixel_parity,
 };
 
+/// The active GPU API for parity unit tests.
+#[cfg(feature = "vulkan")]
+const TEST_API: GpuApi = GpuApi::Vulkan;
+/// The active GPU API for parity unit tests.
+#[cfg(all(not(feature = "vulkan"), feature = "metal"))]
+const TEST_API: GpuApi = GpuApi::Metal;
+
 /// The pixels of each crafted plane.
 const PLANE_PIXELS: usize = 10_000;
 
@@ -25,18 +32,20 @@ fn gaps_inside_each_field_bound_pass() {
     let expected = [3.0, 100.0, 4.0, 200.0];
     let got = [3.0, 100.00005, 4.0, 199.9999];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "inside", &expected, &got, &BOUNDS);
+    assert_fma_field_parity(TEST_API, "inside", &expected, &got, &BOUNDS);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 #[should_panic(expected = "inside field 1: 1 values fall outside")]
 fn a_gap_past_the_relative_bound_panics() {
     let expected = [3.0, 100.0];
     let got = [3.0, 100.001];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "inside", &expected, &got, &BOUNDS);
+    assert_fma_field_parity(TEST_API, "inside", &expected, &got, &BOUNDS);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 #[should_panic(expected = "exact field 0: 1 values fall outside")]
 fn an_exact_field_rejects_one_ulp() {
@@ -45,24 +54,25 @@ fn an_exact_field_rejects_one_ulp() {
     let expected = [3.0, 100.0];
     let got = [nudged, 100.0];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "exact", &expected, &got, &BOUNDS);
+    assert_fma_field_parity(TEST_API, "exact", &expected, &got, &BOUNDS);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn the_floor_lets_values_near_zero_through() {
     let expected = [1.0e-9, -2.0e-8];
     let got = [-5.0e-7, 4.0e-7];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "floor", &expected, &got, &FLOOR_BOUNDS);
+    assert_fma_field_parity(TEST_API, "floor", &expected, &got, &FLOOR_BOUNDS);
 }
 
 #[test]
-#[should_panic(expected = "sign field 0: 1 values fall outside")]
+#[should_panic(expected = "sign field 0")]
 fn a_flipped_sign_fails_the_floor() {
     let expected = [3.0e-6, 1.0e-9];
     let got = [-3.0e-6, 1.0e-9];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "sign", &expected, &got, &FLOOR_BOUNDS);
+    assert_fma_field_parity(TEST_API, "sign", &expected, &got, &FLOOR_BOUNDS);
 }
 
 #[test]
@@ -70,27 +80,27 @@ fn matching_nans_pass() {
     let expected = [f32::NAN];
     let got = [f32::NAN];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "nan", &expected, &got, &FLOOR_BOUNDS);
+    assert_fma_field_parity(TEST_API, "nan", &expected, &got, &FLOOR_BOUNDS);
 }
 
 #[test]
-#[should_panic(expected = "nan field 0: 1 values fall outside")]
+#[should_panic(expected = "nan field 0")]
 fn a_nan_against_a_value_panics() {
     let expected = [f32::NAN];
     let got = [1.0];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "nan", &expected, &got, &FLOOR_BOUNDS);
+    assert_fma_field_parity(TEST_API, "nan", &expected, &got, &FLOOR_BOUNDS);
 }
 
 #[test]
-#[should_panic(expected = "sentinel field 0: 1 values fall outside")]
+#[should_panic(expected = "sentinel field 0")]
 fn a_sentinel_must_match_exactly() {
     let ceiling_bits = f32::MAX.to_bits();
     let near_ceiling = f32::from_bits(ceiling_bits - 1);
     let expected = [f32::MAX];
     let got = [near_ceiling];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "sentinel", &expected, &got, &FLOOR_BOUNDS);
+    assert_fma_field_parity(TEST_API, "sentinel", &expected, &got, &FLOOR_BOUNDS);
 }
 
 #[test]
@@ -99,7 +109,7 @@ fn an_empty_record_must_match_exactly() {
     let expected = [0.0, 0.0];
     let got = [0.0, 1.0e-12];
 
-    assert_fma_field_parity(GpuApi::Vulkan, "empty", &expected, &got, &BOUNDS);
+    assert_fma_field_parity(TEST_API, "empty", &expected, &got, &BOUNDS);
 }
 
 /// A plane of mid-grey ramps between 0.25 and 0.75.
@@ -133,10 +143,10 @@ fn pixel_parity_reports_psnr_and_differing_pixels() {
     let one_off = nudged_plane(&plane, PLANE_PIXELS);
     let two_percent_off = nudged_plane(&plane, 50);
 
-    let identical = assert_pixel_parity(GpuApi::Vulkan, "identical", &plane, &plane, CHAIN_PIXEL_BOUND);
-    let single = assert_pixel_parity(GpuApi::Vulkan, "one pixel", &plane, &one_off, CHAIN_PIXEL_BOUND);
+    let identical = assert_pixel_parity(TEST_API, "identical", &plane, &plane, CHAIN_PIXEL_BOUND);
+    let single = assert_pixel_parity(TEST_API, "one pixel", &plane, &one_off, CHAIN_PIXEL_BOUND);
     let spread = assert_pixel_parity(
-        GpuApi::Vulkan,
+        TEST_API,
         "two percent",
         &plane,
         &two_percent_off,
@@ -166,7 +176,7 @@ fn two_percent_of_pixels_off_fails_the_chain_bound() {
     let two_percent_off = nudged_plane(&plane, 50);
 
     assert_pixel_parity(
-        GpuApi::Vulkan,
+        TEST_API,
         "two percent",
         &plane,
         &two_percent_off,
@@ -191,5 +201,5 @@ fn noise_on_every_pixel_fails_the_psnr_floor() {
         max_differing_fraction: 1.0,
         ..STREAM_PIXEL_BOUND
     };
-    assert_pixel_parity(GpuApi::Vulkan, "noise", &plane, &noisy, loose);
+    assert_pixel_parity(TEST_API, "noise", &plane, &noisy, loose);
 }

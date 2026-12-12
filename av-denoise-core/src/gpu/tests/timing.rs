@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::kernels::{BLOCK_1D, dispatch_copy_words};
+#[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::elapsed_between;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 use crate::testing::test_gpu_client;
@@ -166,6 +167,7 @@ fn profiles_on_two_threads_take_turns() {
     }
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn elapsed_masks_to_the_valid_bits() {
     let valid_bits = 36;
@@ -177,6 +179,7 @@ fn elapsed_masks_to_the_valid_bits() {
     assert_eq!(elapsed, Duration::from_nanos(30));
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn elapsed_uses_every_bit_at_64() {
     let elapsed = elapsed_between(u64::MAX - 1, 3, 64, 1.0);

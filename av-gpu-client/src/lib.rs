@@ -17,8 +17,6 @@ pub mod tune;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 
-#[cfg(feature = "vulkan")]
-pub use self::client::SubgroupSizes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::client::{
     DeviceProperties,
@@ -30,6 +28,7 @@ pub use self::client::{
     PendingBatchRead,
     PendingRead,
     Placement,
+    SubgroupSizes,
 };
 pub use self::device::{Device, EnumeratedDevice};
 pub use self::error::GpuError;

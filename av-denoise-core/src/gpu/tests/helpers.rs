@@ -1,3 +1,4 @@
+#[cfg(feature = "vulkan")]
 use std::collections::{BTreeSet, HashMap};
 
 use half::f16;
@@ -5,16 +6,19 @@ use half::f16;
 use super::kernels::BLOCK_1D;
 use crate::collab::constants::dct8_basis;
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
+#[cfg(feature = "vulkan")]
+use crate::gpu::shader_index::PASS_STATS_FINISH_QUICK_1024;
 use crate::gpu::shader_index::{
     DCT8_PROBE,
     HELPER_PROBE,
-    PASS_STATS_FINISH_QUICK_1024,
     SIZED_PROBE_NARROW,
     SIZED_PROBE_TILE,
     SUBGROUP_PROBE_FULL,
     SUBGROUP_PROBE_PARTIAL,
 };
-use crate::gpu::{GpuClient, KernelEntry, Launch, spirv_words};
+#[cfg(feature = "vulkan")]
+use crate::gpu::spirv_words;
+use crate::gpu::{GpuClient, KernelEntry, Launch};
 use crate::testing::{PROBE_SUBGROUP_SIZE, probe_runs_pinned, test_gpu_client};
 
 // Probe modes, matching the `MODE_*` constants beside the `helper_probe` shader.
@@ -49,31 +53,43 @@ const UNROLL_OUTPUTS: u32 = 25 + 3 * 5;
 /// The shared bins of [MODE_WORKGROUP_ATOMIC_ADD].
 const ATOMIC_BINS: u32 = 4;
 
+#[cfg(feature = "vulkan")]
 const OP_CONSTANT: u32 = 43;
+#[cfg(feature = "vulkan")]
 const OP_CONTROL_BARRIER: u32 = 224;
+#[cfg(feature = "vulkan")]
 const OP_ATOMIC_LOAD: u32 = 227;
+#[cfg(feature = "vulkan")]
 const OP_ATOMIC_STORE: u32 = 228;
+#[cfg(feature = "vulkan")]
 const OP_ATOMIC_I_ADD: u32 = 234;
 
 /// The `Workgroup` scope.
+#[cfg(feature = "vulkan")]
 const WORKGROUP_SCOPE: u32 = 2;
 
 /// The `Device` scope.
+#[cfg(feature = "vulkan")]
 const DEVICE_SCOPE: u32 = 1;
 
 /// The semantics for a workgroup atomic load, acquire on workgroup memory.
+#[cfg(feature = "vulkan")]
 const LOAD_SEMANTICS: u32 = 0x102;
 
 /// The semantics for a workgroup atomic store, release on workgroup memory.
+#[cfg(feature = "vulkan")]
 const STORE_SEMANTICS: u32 = 0x104;
 
 /// The semantics for a workgroup atomic add, acquire-release on workgroup memory.
+#[cfg(feature = "vulkan")]
 const ADD_SEMANTICS: u32 = 0x108;
 
 /// `OpControlBarrier` operands for a workgroup barrier on workgroup memory with acquire-release.
+#[cfg(feature = "vulkan")]
 const WORKGROUP_BARRIER: [u32; 3] = [2, 2, 0x108];
 
 /// `OpControlBarrier` operands for a subgroup barrier on workgroup memory with acquire-release.
+#[cfg(feature = "vulkan")]
 const SUBGROUP_BARRIER: [u32; 3] = [3, 3, 0x108];
 
 /// Runs the probe in `mode` on `count` threads and returns its zero-initialised outputs.
@@ -123,6 +139,7 @@ fn run_sized_probe(client: &GpuClient, kernel: &'static KernelEntry) -> Vec<u32>
 }
 
 /// The resolved operands of every `OpControlBarrier` in a SPIR-V module.
+#[cfg(feature = "vulkan")]
 fn control_barriers(words: &[u32]) -> BTreeSet<[u32; 3]> {
     let barriers = resolved_operands::<3>(words, OP_CONTROL_BARRIER, 0);
 
@@ -130,6 +147,7 @@ fn control_barriers(words: &[u32]) -> BTreeSet<[u32; 3]> {
 }
 
 /// The opcode, scope and semantics of every atomic load, store and add in a SPIR-V module.
+#[cfg(feature = "vulkan")]
 fn atomic_scopes(words: &[u32]) -> BTreeSet<[u32; 3]> {
     // The scope follows the pointer, which follows the result type and id when there is a result.
     let loads = resolved_operands::<2>(words, OP_ATOMIC_LOAD, 3);
@@ -152,6 +170,7 @@ fn atomic_scopes(words: &[u32]) -> BTreeSet<[u32; 3]> {
 }
 
 /// `N` constant operands of every `opcode` instruction, from operand `first` on.
+#[cfg(feature = "vulkan")]
 fn resolved_operands<const N: usize>(words: &[u32], opcode: u32, first: usize) -> Vec<[u32; N]> {
     let mut constants = HashMap::new();
     let mut found_ids = Vec::new();
@@ -330,6 +349,7 @@ fn workgroup_atomic_add_counts_every_lane() {
     assert!(rest.iter().all(|word| *word == 0), "a lane past the bins wrote");
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn atomics_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&HELPER_PROBE).unwrap();
@@ -345,6 +365,7 @@ fn atomics_encode_workgroup_scopes_and_semantics() {
     assert_eq!(atomics, expected);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn stats_finish_atomics_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&PASS_STATS_FINISH_QUICK_1024).unwrap();
@@ -359,6 +380,7 @@ fn stats_finish_atomics_encode_workgroup_scopes_and_semantics() {
     assert_eq!(atomics, expected);
 }
 
+#[cfg(feature = "vulkan")]
 #[test]
 fn barriers_encode_workgroup_scopes_and_semantics() {
     let words = spirv_words(&HELPER_PROBE).unwrap();
