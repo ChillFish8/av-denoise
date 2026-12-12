@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use crate::tune::store::{FORMAT_VERSION, remember, resolve};
+use crate::lockfile::open_lock_file;
+use crate::tune::store::{FORMAT_VERSION, now_secs, remember, resolve};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
@@ -12,8 +14,11 @@ use crate::tune::{
     SiteKey,
     SiteRanking,
     StoreError,
+    TUNE_TOUCH_INTERVAL_SECS,
+    TUNE_TTL_SECS,
     TuneResult,
     TuneStore,
+    prune_expired,
     remembered,
 };
 
@@ -55,6 +60,8 @@ fn sample_result() -> TuneResult {
         search: None,
     };
     let profile_sites = vec![key.clone()];
+    let now = now_secs();
+    result.last_used.insert(key.clone(), now);
     result.sites.insert(key, ranking);
 
     let profiles = ProfileRanking {
@@ -91,6 +98,8 @@ fn failed_keys_round_trip() {
     let device = identity();
     let mut result = sample_result();
     let failed_key = SiteKey::builder("collab", 1280, 720).param("pr", 1).build();
+    let now = now_secs();
+    result.last_used.insert(failed_key.clone(), now);
     result.failed.insert(failed_key);
 
     store.save(&device, &result).expect("the save succeeds");
@@ -292,7 +301,9 @@ fn unknown_candidate_names_drop_their_key() {
     let renamed = text.replace("\"32x16\"", "\"64x64\"");
     std::fs::write(&path, renamed).unwrap();
 
-    let loaded = store.load(&device);
+    let loaded = store.load_with_filter(&device, |site, name| {
+        site == "nlm_window" && (name == "32x16" || name == "32x8")
+    });
 
     let profile_keys = ["luma".to_string()];
 
@@ -779,4 +790,126 @@ fn retain_known_with_drops_entries_hashes_for_dropped_sites() {
         result.entries_hashes.get(&chroma_key),
         Some(&0x5555_6666_7777_8888)
     );
+}
+
+#[test]
+fn ttl_pruning_drops_expired_keys_and_dependent_profiles_preserving_fresh_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let (mut result, luma_key, chroma_key) = two_site_result();
+
+    let base_time: u64 = 1_700_000_000;
+    let expired_time = base_time - TUNE_TTL_SECS - 1;
+    let fresh_time = base_time - TUNE_TTL_SECS + 60;
+
+    result.last_used.insert(luma_key.clone(), expired_time);
+    result.last_used.insert(chroma_key.clone(), fresh_time);
+
+    // Direct prune_expired check
+    let mut direct = result.clone();
+    let pruned = prune_expired(&mut direct, base_time, TUNE_TTL_SECS);
+    assert_eq!(pruned, 1);
+    assert!(!direct.sites.contains_key(&luma_key));
+    assert!(!direct.entries_hashes.contains_key(&luma_key));
+    assert!(!direct.last_used.contains_key(&luma_key));
+    assert!(!direct.profiles.contains_key("luma"));
+    assert!(direct.sites.contains_key(&chroma_key));
+    assert!(direct.profiles.contains_key("chroma"));
+    assert!(direct.profiles["chroma"].complete);
+
+    // Save at earlier timestamp when both keys are fresh, then load after luma expires.
+    store.save_at(&device, &result, expired_time + 10).unwrap();
+    let loaded = store.load_at(&device, base_time, |_, _| true);
+    assert!(!loaded.sites.contains_key(&luma_key));
+    assert!(!loaded.profiles.contains_key("luma"));
+    assert!(loaded.sites.contains_key(&chroma_key));
+    assert!(loaded.profiles.contains_key("chroma"));
+
+    // Saving at base_time also prunes expired keys before writing to disk.
+    store.save_at(&device, &result, base_time).unwrap();
+    let reloaded = store.load_at(&device, base_time, |_, _| true);
+    assert!(!reloaded.sites.contains_key(&luma_key));
+    assert!(!reloaded.profiles.contains_key("luma"));
+    assert!(reloaded.sites.contains_key(&chroma_key));
+    assert!(reloaded.profiles.contains_key("chroma"));
+}
+
+#[test]
+fn touch_used_throttles_within_24h_and_preserves_concurrent_keys_after_24h() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let (mut initial, luma_key, chroma_key) = two_site_result();
+
+    let t0: u64 = 1_700_000_000;
+    initial.last_used.insert(luma_key.clone(), t0);
+    initial.last_used.insert(chroma_key.clone(), t0);
+    store.save_at(&device, &initial, t0).unwrap();
+
+    // Within 24h: must not rewrite disk.
+    let within_24h = t0 + TUNE_TOUCH_INTERVAL_SECS - 1;
+    let rewrote_early = store.touch_used_at(&device, std::slice::from_ref(&luma_key), within_24h);
+    assert!(!rewrote_early, "fresh key within 24h must not rewrite the file");
+
+    // Simulate another process adding a third key on disk concurrently.
+    let concurrent_key = SiteKey::builder("other_site", 640, 480).build();
+    let mut on_disk = initial.clone();
+    on_disk
+        .sites
+        .insert(concurrent_key.clone(), initial.sites[&luma_key].clone());
+    on_disk.last_used.insert(concurrent_key.clone(), t0 + 100);
+    store.save_at(&device, &on_disk, t0 + 100).unwrap();
+
+    // After 24h: updates last_used for luma_key and preserves concurrent_key on disk.
+    let after_24h = t0 + TUNE_TOUCH_INTERVAL_SECS + 10;
+    let rewrote_stale = store.touch_used_at(&device, std::slice::from_ref(&luma_key), after_24h);
+    assert!(rewrote_stale, "stale key older than 24h must rewrite the file");
+
+    let reloaded = store.load_at(&device, after_24h, |_, _| true);
+    assert_eq!(reloaded.last_used.get(&luma_key), Some(&after_24h));
+    assert_eq!(reloaded.last_used.get(&chroma_key), Some(&t0));
+    assert!(
+        reloaded.sites.contains_key(&concurrent_key),
+        "concurrently added key on disk must be preserved"
+    );
+
+    // Calling again immediately hits the in-memory fast path with zero disk writes.
+    let rewrote_again = store.touch_used_at(&device, std::slice::from_ref(&luma_key), after_24h + 60);
+    assert!(!rewrote_again);
+}
+
+#[test]
+fn touch_used_skips_silently_when_tune_lock_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let (mut initial, luma_key, chroma_key) = two_site_result();
+
+    let t0: u64 = 1_700_000_000;
+    initial.last_used.insert(luma_key.clone(), t0);
+    initial.last_used.insert(chroma_key.clone(), t0);
+    store.save_at(&device, &initial, t0).unwrap();
+
+    // Hold tune.lock exclusively from another handle.
+    let lock_path = dir.path().join("tune.lock");
+    let held_lock = open_lock_file(&lock_path).unwrap();
+    held_lock.lock().unwrap();
+
+    let after_24h = t0 + TUNE_TOUCH_INTERVAL_SECS + 10;
+    let started = Instant::now();
+    let rewrote = store.touch_used_at(&device, std::slice::from_ref(&luma_key), after_24h);
+    let elapsed = started.elapsed();
+
+    assert!(!rewrote, "touch_used must skip when tune.lock is held");
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "touch_used must not block when tune.lock is held, took {elapsed:?}"
+    );
+
+    // Disk file remains untouched.
+    let reloaded = store.load_at(&device, after_24h, |_, _| true);
+    assert_eq!(reloaded.last_used.get(&luma_key), Some(&t0));
+
+    drop(held_lock);
 }

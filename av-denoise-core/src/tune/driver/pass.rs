@@ -3,17 +3,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use av_gpu_client::tune::{
+    CensusEntry,
+    DeviceIdentity,
+    MIN_SITE_SHARE,
+    SiteKey,
+    TuneLedger,
+    TunePhase,
+    TuneResult,
+    TuningConfig,
+    WARM_MAX,
+    WARM_MIN,
+    WARM_TOLERANCE,
+    WARM_WINDOW,
+    median,
+};
+
 use super::TuneRequest;
 use super::profiles::{ProfilePhase, compare_profiles};
-use crate::tune::config::TuningConfig;
-use crate::tune::consts::{MIN_SITE_SHARE, WARM_MAX, WARM_MIN, WARM_TOLERANCE, WARM_WINDOW};
-use crate::tune::decide::median;
-use crate::tune::device::DeviceIdentity;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::frame::TuningFrame;
-use crate::tune::key::SiteKey;
-use crate::tune::ledger::{CensusEntry, TuneLedger, TunePhase};
-use crate::tune::result::TuneResult;
 
 /// How many passes over the tuning frames a target key gets to be reached and tuned.
 pub(super) const PASSES_PER_KEY: usize = 2;

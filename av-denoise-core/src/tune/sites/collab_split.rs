@@ -1,5 +1,19 @@
 use std::sync::LazyLock;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{CompareResult, DeviceLimits, FidelityClass, Legality, SiteKey, VariantSite};
+use av_gpu_client::tune::{
+    Dimension,
+    DimensionFamilies,
+    DimensionValue,
+    Families,
+    FamilyId,
+    Fidelity,
+    FlatFamily,
+    LaunchShape,
+    SiteCandidate,
+};
+
 use super::collab::{
     BATCHED_DIMENSION,
     BATCHED_OPTIONS,
@@ -47,17 +61,6 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 use crate::nlmeans::zero::zero_words;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::noise::GRAIN_LAGS;
-use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::Fidelity;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::fidelity::{CompareResult, FidelityClass};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::key::SiteKey;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::site::VariantSite;
-use crate::tune::site::{LaunchShape, SiteCandidate};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::{DeviceLimits, Legality};
 
 /// The collab search kernel.
 pub const COLLAB_SEARCH: &str = "collab_search";

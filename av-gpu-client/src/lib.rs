@@ -4,6 +4,7 @@ mod device;
 mod error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod launch;
+pub mod lockfile;
 #[cfg(feature = "metal")]
 mod metal;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -12,6 +13,7 @@ mod mirror;
 mod shaders;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod timing;
+pub mod tune;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 
@@ -52,6 +54,20 @@ pub use self::timing::{AsyncSpan, PendingSpan, checked_elapsed};
 pub mod test_support {
     #[cfg(feature = "metal")]
     pub use crate::metal::MetalBackend;
+
+    pub mod tune {
+        pub use crate::tune::device::fnv1a_128_hex;
+        pub use crate::tune::ledger::{LedgerChoice, Observed};
+        pub use crate::tune::report::{
+            Choice,
+            FamilyGap,
+            Pick,
+            ProfileReplay,
+            SiteReplay,
+            replay,
+            replay_profiles,
+        };
+    }
 
     #[cfg(feature = "vulkan")]
     pub mod vulkan {

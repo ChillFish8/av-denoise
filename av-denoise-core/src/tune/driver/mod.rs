@@ -4,18 +4,26 @@ pub(super) mod profiles;
 
 use std::time::{Duration, Instant};
 
+use av_gpu_client::tune::{
+    DeviceIdentity,
+    SearchMode,
+    TuneLedger,
+    TuneLock,
+    TuneLockOutcome,
+    TunePhase,
+    TuningConfig,
+    TuningMode,
+    reload_with_filter,
+    resolve_with_filter,
+};
+
 use self::keep::{keep_result, summarise};
 use self::pass::{PassInputs, run_pass};
-use super::config::{TuningConfig, TuningMode};
-use super::device::DeviceIdentity;
 use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
-use super::ledger::{TuneLedger, TunePhase};
-use super::lock::{TuneLock, TuneLockOutcome};
 use super::profile_key::spec_profile_keys;
-use super::search::SearchMode;
 use super::setup::{KernelSetup, device_priority};
-use super::store::{reload, resolve};
+use super::sites::candidate_known;
 use crate::engine::EngineSpec;
 use crate::gpu::GpuClient;
 
@@ -166,7 +174,7 @@ pub(crate) fn is_tuned_on(identity: &DeviceIdentity, specs: &[EngineSpec], confi
     }
 
     let profile_keys = spec_profile_keys(specs);
-    let stored = resolve(config.store.as_deref(), identity);
+    let stored = resolve_with_filter(config.store.as_deref(), identity, candidate_known);
 
     stored.is_complete(&profile_keys)
 }
@@ -196,7 +204,7 @@ pub(crate) fn tune_set(
     let identity = set.device().identity.clone();
     let table = device_priority(set.device());
     let profile_keys = set.profile_keys();
-    let stored = reload(store, &identity);
+    let stored = reload_with_filter(store, &identity, candidate_known);
     let deterministic = ledger.deterministic();
     let stored_plan = stored.kernel_plan(deterministic);
     ledger.seed(&stored_plan);

@@ -1,5 +1,20 @@
 use std::time::Duration;
 
+use av_gpu_client::tune::{
+    DeviceProfile,
+    Legality,
+    PROFILE_BLOCK_FRAMES,
+    PROFILE_MIN_BLOCKS,
+    PipelineProfile,
+    PriorityTable,
+    ProfileRecord,
+    SearchMode,
+    SiteKey,
+    WARM_WINDOW,
+    median,
+    profile_wins,
+};
+
 use super::pass::{
     FrameCycle,
     PASSES_PER_KEY,
@@ -14,16 +29,7 @@ use super::pass::{
     tune_keys,
 };
 use crate::engine::EngineSpec;
-use crate::tune::consts::{PROFILE_BLOCK_FRAMES, PROFILE_MIN_BLOCKS, WARM_WINDOW};
-use crate::tune::decide::median;
-use crate::tune::device::DeviceProfile;
 use crate::tune::engine_set::EngineSet;
-use crate::tune::key::SiteKey;
-use crate::tune::legality::Legality;
-use crate::tune::plan::PipelineProfile;
-use crate::tune::priority::PriorityTable;
-use crate::tune::result::{ProfileRecord, profile_wins};
-use crate::tune::search::SearchMode;
 use crate::tune::setup::device_priority;
 
 /// Where the profile comparison ended.

@@ -15,7 +15,7 @@ use super::result::SiteRanking;
 use super::search::{SearchMode, SiteSearch, first_timed};
 use super::site::{SiteCandidate, VariantSite, legal_candidates};
 use super::store::{TuneStore, entries_hash};
-use crate::gpu::{GpuClient, GpuError};
+use crate::{GpuClient, GpuError};
 
 /// What an engine needs to pick a candidate at each of its launch sites.
 #[derive(Debug, Clone)]

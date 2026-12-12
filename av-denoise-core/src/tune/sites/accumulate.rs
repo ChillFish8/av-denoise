@@ -1,3 +1,7 @@
+use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{LaunchShape, SiteKey, VariantSite};
+
 use super::NLM_ACCUMULATE;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry};
@@ -7,13 +11,6 @@ use crate::nlmeans::pixel::{AccumulateShape, accumulate_entry, run_accumulate};
 use crate::nlmeans::zero::zero_accumulators;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::{AccumBuffers, NlmGeometry};
-use crate::tune::family::{Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::Fidelity;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::key::SiteKey;
-use crate::tune::site::SiteCandidate;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::site::{LaunchShape, VariantSite};
 
 /// A cube shape for the per-pixel `nlm_accumulate` kernel, which has no shared-memory tile.
 ///

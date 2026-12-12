@@ -1,11 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::config::TuningConfig;
-use super::device::DeviceProfile;
+use av_gpu_client::tune::{DeviceProfile, PipelineProfile, TuneLedger, TuningConfig};
+
 use super::frame::TuningFrame;
-use super::ledger::TuneLedger;
-use super::plan::PipelineProfile;
 use super::profile_key::{profile_key, spec_profile_keys};
 use super::setup::{KernelSetup, device_profile, engine_kernels};
 use crate::engine::{Engine, EngineSpec, WindowSpan};

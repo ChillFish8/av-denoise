@@ -1,13 +1,26 @@
-use super::probe::small_device_limits;
 use crate::tune::{
     DeviceClass,
     DeviceIdentity,
+    DeviceLimits,
     DeviceProfile,
     INTEL_VENDOR_ID,
     Legality,
     NVIDIA_VENDOR_ID,
     check_plane_size,
 };
+
+fn small_device_limits() -> DeviceLimits {
+    DeviceLimits {
+        plane_size_min: 16,
+        plane_size_max: 16,
+        max_shared_bytes: 32 * 1024,
+        max_units_per_cube: 1024,
+        max_cube_dim: (1024, 1024, 64),
+        compute_units: None,
+        f16_buffer: false,
+        f16_arithmetic: false,
+    }
+}
 
 /// The GTX 1070, a GP104 Pascal consumer part.
 const GTX_1070: u32 = 0x1B81;

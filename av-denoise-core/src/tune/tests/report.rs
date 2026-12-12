@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use crate::tune::report::{format_report, replay, replay_profiles};
+use av_gpu_client::test_support::tune::{replay, replay_profiles};
+
 use crate::tune::sites::{Centre, CollabVariant, Walk, WindowCandidate};
 use crate::tune::{
     BASELINE_FAMILY,
@@ -29,6 +30,7 @@ use crate::tune::{
     SiteTiming,
     TuneResult,
     choose,
+    format_report,
     search_candidates,
 };
 

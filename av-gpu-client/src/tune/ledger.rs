@@ -31,7 +31,7 @@ pub struct CensusEntry {
 }
 
 /// The ledger's choice for one key.
-pub(crate) enum LedgerChoice {
+pub enum LedgerChoice {
     /// The key's tuning failed, so it runs the baseline.
     Baseline,
     Named(String),
@@ -40,7 +40,7 @@ pub(crate) enum LedgerChoice {
 }
 
 /// What the selector does at one launch.
-pub(crate) enum Observed {
+pub enum Observed {
     Idle,
     Census,
     Tune,
@@ -214,7 +214,7 @@ impl TuneLedger {
     ///
     /// Only the first caller to reach an unsettled target tunes it. The target stays claimed until
     /// it settles, so every other caller at that key runs untuned.
-    pub(crate) fn observe(&self, key: &SiteKey, candidates: usize) -> Observed {
+    pub fn observe(&self, key: &SiteKey, candidates: usize) -> Observed {
         let mut state = self.lock();
         state.seen.insert(key.clone(), candidates);
 
@@ -225,7 +225,7 @@ impl TuneLedger {
         }
     }
 
-    pub(crate) fn choice(&self, key: &SiteKey) -> LedgerChoice {
+    pub fn choice(&self, key: &SiteKey) -> LedgerChoice {
         let state = self.lock();
 
         if state.result.failed.contains(key) {
@@ -238,7 +238,7 @@ impl TuneLedger {
         }
     }
 
-    pub(crate) fn add_census(&self, key: &SiteKey, candidates: usize, elapsed: Duration) {
+    pub fn add_census(&self, key: &SiteKey, candidates: usize, elapsed: Duration) {
         let mut state = self.lock();
         let entry = state.census.entry(key.clone()).or_default();
         entry.total += elapsed;
@@ -253,7 +253,7 @@ impl TuneLedger {
         state.prebuild.by_key.clear();
     }
 
-    pub(crate) fn add_prebuild(&self, key: &SiteKey, spent: Duration) {
+    pub fn add_prebuild(&self, key: &SiteKey, spent: Duration) {
         let mut state = self.lock();
         state.prebuild.total += spent;
 
@@ -273,25 +273,29 @@ impl TuneLedger {
     }
 
     /// Stores `ranking` and `entries_hash` for `key` and makes its winner the active choice.
-    pub(crate) fn record_ranking(&self, key: SiteKey, ranking: SiteRanking, entries_hash: u64) {
+    pub fn record_ranking(&self, key: SiteKey, ranking: SiteRanking, entries_hash: u64) {
         let mut state = self.lock();
         let chosen = choose(&ranking.candidates, self.deterministic);
         if let Some(record) = chosen {
             state.plan.insert(key.clone(), &record.name);
         }
 
+        let now = super::store::now_secs();
         state.result.failed.remove(&key);
         state.result.sites.insert(key.clone(), ranking);
         state.result.entries_hashes.insert(key.clone(), entries_hash);
+        state.result.last_used.insert(key.clone(), now);
         settle(&mut state, &key);
     }
 
-    pub(crate) fn record_failure(&self, key: SiteKey) {
+    pub fn record_failure(&self, key: SiteKey) {
         let mut state = self.lock();
+        let now = super::store::now_secs();
         state.plan.remove(&key);
         state.result.sites.remove(&key);
         state.result.entries_hashes.remove(&key);
         state.result.failed.insert(key.clone());
+        state.result.last_used.insert(key.clone(), now);
         settle(&mut state, &key);
     }
 }

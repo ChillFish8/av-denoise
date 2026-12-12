@@ -3,12 +3,14 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use super::device::DeviceIdentity;
 use super::fidelity::FidelityClass;
 use super::key::SiteKey;
+use super::lock::TuneLock;
 use super::plan::PipelineProfile;
 use super::result::{
     CandidateRecord,
@@ -20,6 +22,18 @@ use super::result::{
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::site::VariantSite;
+
+/// How long an unused site key stays in the tuning store before being pruned (7 days).
+pub const TUNE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Minimum interval between rewriting `last_used` timestamps on disk for cached reads (24 hours).
+pub const TUNE_TOUCH_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
+/// Current wall-clock time as Unix epoch seconds.
+pub(crate) fn now_secs() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    elapsed.map_or(0, |duration| duration.as_secs())
+}
 
 /// FNV-1a 64-bit offset basis.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -68,7 +82,11 @@ fn fnv_u64(hash: u64, value: u64) -> u64 {
 }
 
 /// The version of the file layout below. A file of any other version is ignored.
-pub(crate) const FORMAT_VERSION: u32 = 7;
+///
+/// Optional fields such as `last_used` use `#[serde(default)]` so existing v7 files load cleanly
+/// without wiping cached tunes; missing timestamps default to the load time and are persisted on
+/// the next save or touch.
+pub const FORMAT_VERSION: u32 = 7;
 
 /// Makes each temporary file name unique within this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -106,6 +124,9 @@ struct StoredFile {
     /// Shader entry hashes recorded when each site key was tuned.
     #[serde(default)]
     entries_hashes: BTreeMap<String, u64>,
+    /// Unix epoch seconds when each site key was last tuned or used.
+    #[serde(default)]
+    last_used: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -183,49 +204,45 @@ impl TuneStore {
         self.dir.join(format!("{hash}.json"))
     }
 
-    /// Loads the result stored for `identity`.
+    /// Loads the result stored for `identity`, pruning entries older than [TUNE_TTL_SECS].
     ///
     /// A missing file loads empty. An unreadable or corrupt file, or one of another format version
     /// or device, is logged and loads empty. Profile records naming a profile this build does not
-    /// have are skipped. Keys naming a candidate or fidelity this build does not have are dropped,
-    /// as is a profile key left without its baseline record, and every profile ranking is then
-    /// marked incomplete so the next run tunes them again.
+    /// have are skipped. Keys naming a fidelity this build does not have are dropped, as is a
+    /// profile key left without its baseline record, and every profile ranking is then marked
+    /// incomplete so the next run tunes them again.
     pub fn load(&self, identity: &DeviceIdentity) -> TuneResult {
-        let path = self.path_for(identity);
-        let read = std::fs::read_to_string(&path);
+        self.load_with_filter(identity, |_, _| true)
+    }
 
-        let text = match read {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => return TuneResult::default(),
-            Err(error) => {
-                tracing::warn!(?path, %error, "cannot read the tuning store, ignoring its results");
-                return TuneResult::default();
-            },
+    /// Loads the result stored for `identity`, dropping any site key whose candidate names
+    /// `known` rejects and pruning entries older than [TUNE_TTL_SECS].
+    pub fn load_with_filter(
+        &self,
+        identity: &DeviceIdentity,
+        known: impl Fn(&str, &str) -> bool,
+    ) -> TuneResult {
+        let now = now_secs();
+        self.load_at(identity, now, known)
+    }
+
+    /// Loads the result stored for `identity` at an explicit wall-clock timestamp `now_secs`.
+    pub fn load_at(
+        &self,
+        identity: &DeviceIdentity,
+        now: u64,
+        known: impl Fn(&str, &str) -> bool,
+    ) -> TuneResult {
+        let Some((mut result, undecoded)) = self.read_decoded(identity, now) else {
+            return TuneResult::default();
         };
 
-        let version = stored_version(&text);
-        if let Some(version) = version
-            && version != FORMAT_VERSION
-        {
-            tracing::info!(
-                ?path,
-                version,
-                "the tuning store has another format version, this build reads {FORMAT_VERSION}, ignoring \
-                 its results"
-            );
-            return TuneResult::default();
+        let expired = prune_expired(&mut result, now, TUNE_TTL_SECS);
+        if expired > 0 {
+            tracing::info!(expired, "the tuning store had expired keys, pruning them");
         }
 
-        let decoded = decode(&text, identity);
-        let (mut result, undecoded) = match decoded {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                tracing::warn!(?path, %error, "ignoring an unusable tuning store and its results");
-                return TuneResult::default();
-            },
-        };
-
-        let unknown = result.retain_known();
+        let unknown = result.retain_known_with(known);
         let dropped = undecoded + unknown;
         if dropped > 0 {
             tracing::info!(
@@ -262,15 +279,30 @@ impl TuneStore {
         result
     }
 
-    /// Writes `result` for `identity`, replacing any earlier file.
+    /// Writes `result` for `identity`, pruning expired keys and replacing any earlier file.
     pub fn save(&self, identity: &DeviceIdentity, result: &TuneResult) -> Result<PathBuf, StoreError> {
+        let now = now_secs();
+        self.save_at(identity, result, now)
+    }
+
+    /// Writes `result` for `identity` at an explicit wall-clock timestamp `now`.
+    pub fn save_at(
+        &self,
+        identity: &DeviceIdentity,
+        result: &TuneResult,
+        now: u64,
+    ) -> Result<PathBuf, StoreError> {
         std::fs::create_dir_all(&self.dir).map_err(|source| StoreError::Io {
             path: self.dir.clone(),
             source,
         })?;
 
+        let mut to_save = result.clone();
+        stamp_missing_last_used(&mut to_save, now);
+        prune_expired(&mut to_save, now, TUNE_TTL_SECS);
+
         let path = self.path_for(identity);
-        let stored = encode(identity, result);
+        let stored = encode(identity, &to_save);
         let text = serde_json::to_string_pretty(&stored)?;
 
         let hash = identity.identity_hash();
@@ -289,6 +321,105 @@ impl TuneStore {
         }
 
         Ok(path)
+    }
+
+    /// Refreshes `last_used` timestamps on disk for `used_keys`, throttled to
+    /// [TUNE_TOUCH_INTERVAL_SECS] (24 hours) and guarded by a non-blocking lock.
+    ///
+    /// Never blocks behind an active tuner: if another process holds `tune.lock`, this returns
+    /// silently.
+    pub fn touch_used(&self, identity: &DeviceIdentity, used_keys: &[SiteKey]) {
+        let now = now_secs();
+        let _ = self.touch_used_at(identity, used_keys, now);
+    }
+
+    /// Testable variant of [Self::touch_used] taking an explicit wall-clock timestamp `now`.
+    ///
+    /// Returns whether the store file on disk was rewritten.
+    pub fn touch_used_at(&self, identity: &DeviceIdentity, used_keys: &[SiteKey], now: u64) -> bool {
+        if used_keys.is_empty() {
+            return false;
+        }
+
+        if all_fresh_in_memory(&self.dir, identity, used_keys, now) {
+            return false;
+        }
+
+        let Some(_lock) = TuneLock::try_acquire_in(&self.dir) else {
+            return false;
+        };
+
+        let Some((mut disk, _)) = self.read_decoded(identity, now) else {
+            return false;
+        };
+
+        let mut changed = false;
+        for key in used_keys {
+            let known_on_disk = disk.sites.contains_key(key) || disk.failed.contains(key);
+            if !known_on_disk {
+                continue;
+            }
+
+            let prev = disk.last_used.get(key).copied();
+            let stale = prev.is_none_or(|ts| now.saturating_sub(ts) >= TUNE_TOUCH_INTERVAL_SECS);
+            if stale {
+                let updated = prev.map_or(now, |ts| ts.max(now));
+                disk.last_used.insert(key.clone(), updated);
+                changed = true;
+            }
+        }
+
+        let pruned = prune_expired(&mut disk, now, TUNE_TTL_SECS);
+        if pruned > 0 {
+            changed = true;
+        }
+
+        if changed {
+            let written = self.save_at(identity, &disk, now);
+            if let Err(error) = written {
+                tracing::warn!(%error, "cannot refresh last_used in the tuning store");
+                return false;
+            }
+        }
+
+        sync_remembered_timestamps(&self.dir, identity, &disk);
+        changed
+    }
+
+    fn read_decoded(&self, identity: &DeviceIdentity, now: u64) -> Option<(TuneResult, usize)> {
+        let path = self.path_for(identity);
+        let read = std::fs::read_to_string(&path);
+
+        let text = match read {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Err(error) => {
+                tracing::warn!(?path, %error, "cannot read the tuning store, ignoring its results");
+                return None;
+            },
+        };
+
+        let version = stored_version(&text);
+        if let Some(version) = version
+            && version != FORMAT_VERSION
+        {
+            tracing::info!(
+                ?path,
+                version,
+                "the tuning store has another format version, this build reads {FORMAT_VERSION}, ignoring \
+                 its results"
+            );
+            return None;
+        }
+
+        let decoded = decode(&text, identity, now);
+        match decoded {
+            Ok(decoded) => Some(decoded),
+            Err(error) => {
+                tracing::warn!(?path, %error, "ignoring an unusable tuning store and its results");
+                None
+            },
+        }
     }
 
     /// Deletes the file for `identity`. Returns whether there was one.
@@ -393,6 +524,11 @@ fn encode(identity: &DeviceIdentity, result: &TuneResult) -> StoredFile {
         .iter()
         .map(|(key, &hash)| (key.as_str().to_string(), hash))
         .collect();
+    let last_used = result
+        .last_used
+        .iter()
+        .map(|(key, &ts)| (key.as_str().to_string(), ts))
+        .collect();
 
     StoredFile {
         format_version: FORMAT_VERSION,
@@ -404,6 +540,7 @@ fn encode(identity: &DeviceIdentity, result: &TuneResult) -> StoredFile {
         progress,
         identities,
         entries_hashes,
+        last_used,
     }
 }
 
@@ -481,6 +618,48 @@ fn mark_dependent_profiles_incomplete(result: &mut TuneResult, invalidated: &BTr
     }
 }
 
+/// Drops any site key whose `last_used` timestamp is older than `ttl_secs` relative to `now_secs`.
+///
+/// Expired keys are removed from `sites` (including partial/progress/identity metadata), `failed`,
+/// `entries_hashes`, and `last_used`. Any profile ranking referencing an expired site key is also
+/// pruned so it is retuned on the next run. Returns the number of expired site keys dropped.
+pub fn prune_expired(result: &mut TuneResult, now_secs: u64, ttl_secs: u64) -> usize {
+    let expired: BTreeSet<SiteKey> = result
+        .last_used
+        .iter()
+        .filter(|(_, ts)| now_secs.saturating_sub(**ts) > ttl_secs)
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    if expired.is_empty() {
+        return 0;
+    }
+
+    for key in &expired {
+        result.sites.remove(key);
+        result.failed.remove(key);
+        result.entries_hashes.remove(key);
+        result.last_used.remove(key);
+    }
+
+    result
+        .profiles
+        .retain(|_, ranking| !ranking.sites.iter().any(|site| expired.contains(site)));
+
+    expired.len()
+}
+
+/// Fills in `now` for any key in `sites` or `failed` that has no `last_used` entry yet.
+fn stamp_missing_last_used(result: &mut TuneResult, now: u64) {
+    for key in result.sites.keys() {
+        result.last_used.entry(key.clone()).or_insert(now);
+    }
+
+    for key in &result.failed {
+        result.last_used.entry(key.clone()).or_insert(now);
+    }
+}
+
 /// The format version of the file in `text`, or `None` when it has none to read.
 fn stored_version(text: &str) -> Option<u32> {
     let parsed = serde_json::from_str::<StoredVersion>(text);
@@ -488,7 +667,7 @@ fn stored_version(text: &str) -> Option<u32> {
 }
 
 /// The result stored in `text`, with how many keys it dropped because this build cannot read them.
-fn decode(text: &str, identity: &DeviceIdentity) -> Result<(TuneResult, usize), anyhow::Error> {
+fn decode(text: &str, identity: &DeviceIdentity, now: u64) -> Result<(TuneResult, usize), anyhow::Error> {
     let stored: StoredFile = serde_json::from_str(text)?;
 
     let expected_identity = stored_identity(identity);
@@ -579,45 +758,107 @@ fn decode(text: &str, identity: &DeviceIdentity) -> Result<(TuneResult, usize), 
         }
     }
 
+    for (key_text, ts) in stored.last_used {
+        let Some(key) = SiteKey::from_stored(&key_text) else {
+            continue;
+        };
+
+        if result.sites.contains_key(&key) || result.failed.contains(&key) {
+            result.last_used.insert(key, ts);
+        }
+    }
+
+    stamp_missing_last_used(&mut result, now);
+
     Ok((result, dropped))
 }
 
 /// Keeps `result` for `identity` in `store` for the rest of this process.
-pub(crate) fn remember(store: Option<&Path>, identity: &DeviceIdentity, result: &TuneResult) {
+pub fn remember(store: Option<&Path>, identity: &DeviceIdentity, result: &TuneResult) {
     let key = remembered_key(store, identity);
     let mut remembered = REMEMBERED.lock().unwrap_or_else(PoisonError::into_inner);
     remembered.insert(key, result.clone());
 }
 
 /// The result this process holds for `identity` in `store`, if any.
-pub(crate) fn remembered(store: Option<&Path>, identity: &DeviceIdentity) -> Option<TuneResult> {
+pub fn remembered(store: Option<&Path>, identity: &DeviceIdentity) -> Option<TuneResult> {
     let key = remembered_key(store, identity);
     let remembered = REMEMBERED.lock().unwrap_or_else(PoisonError::into_inner);
     remembered.get(&key).cloned()
 }
 
 /// The result engines build from, what this process already holds or else the store's file.
-pub(crate) fn resolve(store: Option<&Path>, identity: &DeviceIdentity) -> TuneResult {
+pub fn resolve(store: Option<&Path>, identity: &DeviceIdentity) -> TuneResult {
+    resolve_with_filter(store, identity, |_, _| true)
+}
+
+/// Like [resolve], dropping any site key whose candidate names `known` rejects when loading from
+/// disk.
+pub fn resolve_with_filter(
+    store: Option<&Path>,
+    identity: &DeviceIdentity,
+    known: impl Fn(&str, &str) -> bool,
+) -> TuneResult {
     if let Some(result) = remembered(store, identity) {
         return result;
     }
 
-    reload(store, identity)
+    reload_with_filter(store, identity, known)
 }
 
 /// Reads the store's file for `identity` afresh and remembers it.
 ///
 /// With no store there is no file, so it returns what this process already holds, or an empty
 /// result.
-pub(crate) fn reload(store: Option<&Path>, identity: &DeviceIdentity) -> TuneResult {
+pub fn reload(store: Option<&Path>, identity: &DeviceIdentity) -> TuneResult {
+    reload_with_filter(store, identity, |_, _| true)
+}
+
+/// Like [reload], dropping any site key whose candidate names `known` rejects.
+pub fn reload_with_filter(
+    store: Option<&Path>,
+    identity: &DeviceIdentity,
+    known: impl Fn(&str, &str) -> bool,
+) -> TuneResult {
     let Some(dir) = store else {
         let held = remembered(None, identity);
         return held.unwrap_or_default();
     };
 
-    let loaded = TuneStore::at(dir).load(identity);
+    let loaded = TuneStore::at(dir).load_with_filter(identity, known);
     remember(store, identity, &loaded);
     loaded
+}
+
+fn all_fresh_in_memory(dir: &Path, identity: &DeviceIdentity, used_keys: &[SiteKey], now: u64) -> bool {
+    let key = remembered_key(Some(dir), identity);
+    let remembered = REMEMBERED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(cached) = remembered.get(&key) else {
+        return false;
+    };
+
+    used_keys.iter().all(|site_key| {
+        cached
+            .last_used
+            .get(site_key)
+            .is_some_and(|&ts| now.saturating_sub(ts) < TUNE_TOUCH_INTERVAL_SECS)
+    })
+}
+
+fn sync_remembered_timestamps(dir: &Path, identity: &DeviceIdentity, disk: &TuneResult) {
+    let key = remembered_key(Some(dir), identity);
+    let mut remembered = REMEMBERED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(cached) = remembered.get_mut(&key) {
+        for (site_key, &ts) in &disk.last_used {
+            let known = cached.sites.contains_key(site_key) || cached.failed.contains(site_key);
+            if known {
+                let entry = cached.last_used.entry(site_key.clone()).or_insert(ts);
+                *entry = (*entry).max(ts);
+            }
+        }
+    } else {
+        remembered.insert(key, disk.clone());
+    }
 }
 
 fn remembered_key(store: Option<&Path>, identity: &DeviceIdentity) -> RememberedKey {

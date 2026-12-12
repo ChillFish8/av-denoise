@@ -1,7 +1,12 @@
 use super::family::{BASELINE_FAMILY, FamilyId};
 use super::legality::DeviceClass;
 use super::plan::PipelineProfile;
-use super::sites::{COLLAB_FILTER, COLLAB_FUSED, COLLAB_SEARCH, NLM_ACCUMULATE, NLM_WINDOW};
+
+const COLLAB_FUSED: &str = "collab_fused";
+const COLLAB_SEARCH: &str = "collab_search";
+const COLLAB_FILTER: &str = "collab_filter";
+const NLM_WINDOW: &str = "nlm_window";
+const NLM_ACCUMULATE: &str = "nlm_accumulate";
 
 /// Where a table entry's order comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

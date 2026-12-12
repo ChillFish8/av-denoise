@@ -1,14 +1,25 @@
 use std::sync::Arc;
 
-use super::config::{TuningConfig, TuningMode};
-use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
-use super::ledger::TuneLedger;
-use super::legality::{DeviceClass, Legality};
-use super::plan::PipelineProfile;
-use super::priority::{PriorityTable, priority_for};
+use av_gpu_client::tune::{
+    DeviceClass,
+    DeviceIdentity,
+    DeviceLimits,
+    DeviceProfile,
+    EngineKernels,
+    Legality,
+    PipelineProfile,
+    PriorityTable,
+    SiteKey,
+    TuneLedger,
+    TuneStore,
+    TuningConfig,
+    TuningMode,
+    priority_for,
+    resolve_with_filter,
+};
+
 use super::profile_key::profile_key;
-use super::selector::EngineKernels;
-use super::store::resolve;
+use super::sites::candidate_known;
 use crate::engine::{Engine, EngineSpec};
 use crate::error::Error;
 use crate::gpu::GpuClient;
@@ -44,7 +55,17 @@ pub(crate) fn engine_kernels(
         };
     }
 
-    let stored = resolve(config.store.as_deref(), &device.identity);
+    let stored = resolve_with_filter(config.store.as_deref(), &device.identity, candidate_known);
+    if let Some(dir) = config.store.as_deref() {
+        let used_keys: Vec<SiteKey> = match stored.profiles.get(profile_key) {
+            Some(ranking) if !ranking.sites.is_empty() => ranking.sites.clone(),
+            _ => stored.sites.keys().cloned().collect(),
+        };
+        if !used_keys.is_empty() {
+            let store = TuneStore::at(dir);
+            store.touch_used(&device.identity, &used_keys);
+        }
+    }
     let plan = stored.kernel_plan(config.deterministic);
     let stored_profile = stored.profile_for(profile_key, config.deterministic);
     let profile = setup.profile_override.unwrap_or(stored_profile);

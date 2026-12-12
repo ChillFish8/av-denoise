@@ -1,5 +1,20 @@
 use std::sync::LazyLock;
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{DeviceLimits, Legality, VariantSite};
+use av_gpu_client::tune::{
+    Dimension,
+    DimensionFamilies,
+    DimensionValue,
+    Families,
+    FamilyId,
+    Fidelity,
+    LaunchShape,
+    SiteCandidate,
+    SiteKey,
+    SiteKeyBuilder,
+};
+
 use super::COLLAB_FUSED;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::CollabClientExt;
@@ -20,14 +35,6 @@ use crate::collab::geometry::BASELINE_GROUPS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::zero::zero_words;
-use crate::tune::family::{Dimension, DimensionFamilies, DimensionValue, Families, FamilyId};
-use crate::tune::fidelity::Fidelity;
-use crate::tune::key::{SiteKey, SiteKeyBuilder};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::site::VariantSite;
-use crate::tune::site::{LaunchShape, SiteCandidate};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::{DeviceLimits, Legality};
 
 /// Group counts per cube, the baseline's first.
 const GROUP_OPTIONS: [u32; 3] = [BASELINE_GROUPS, 4, 16];

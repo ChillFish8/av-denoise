@@ -3,8 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::decide::ScriptedSampler;
-use super::probe::{ProbeCandidate, ProbeSite};
+use super::probe::{ProbeCandidate, ProbeSite, ScriptedSampler};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{Centre, CollabVariant, Walk};
 use crate::tune::{

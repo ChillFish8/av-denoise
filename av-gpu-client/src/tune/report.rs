@@ -27,57 +27,57 @@ use super::{
 
 /// One candidate or profile with its median.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Pick {
-    pub(crate) name: String,
-    pub(crate) median: Duration,
+pub struct Pick {
+    pub name: String,
+    pub median: Duration,
 }
 
 /// The candidate [choose] keeps from a set of records, with the fastest of them.
 ///
 /// They differ when a more faithful candidate is within [HYSTERESIS] of the fastest.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Choice {
-    pub(crate) pick: Pick,
-    pub(crate) fastest: Pick,
+pub struct Choice {
+    pub pick: Pick,
+    pub fastest: Pick,
     /// Whether the pick is the site's baseline.
-    pub(crate) baseline: bool,
+    pub baseline: bool,
 }
 
 /// A family's representative against its fastest member.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FamilyGap {
-    pub(crate) family: FamilyId,
-    pub(crate) representative: Pick,
-    pub(crate) best: Pick,
+pub struct FamilyGap {
+    pub family: FamilyId,
+    pub representative: Pick,
+    pub best: Pick,
 }
 
 impl FamilyGap {
     /// How much slower the representative is than the family's best member, as a fraction.
-    pub(crate) fn gap(&self) -> f64 {
+    pub fn gap(&self) -> f64 {
         slower_by(self.representative.median, self.best.median)
     }
 }
 
 /// What the families search would have picked at one site key, replayed from exhaustive timings.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SiteReplay {
+pub struct SiteReplay {
     /// The choice from every timed candidate.
-    pub(crate) full: Option<Choice>,
+    pub full: Option<Choice>,
     /// The choice from the candidates the families search would have timed.
-    pub(crate) pruned: Option<Choice>,
+    pub pruned: Option<Choice>,
     /// How many candidates the families search would have compiled.
-    pub(crate) pruned_tried: usize,
-    pub(crate) allowed: usize,
+    pub pruned_tried: usize,
+    pub allowed: usize,
     /// Each family with a timed representative.
-    pub(crate) families: Vec<FamilyGap>,
+    pub families: Vec<FamilyGap>,
     /// The families in the device table's order.
-    pub(crate) table_order: Vec<FamilyId>,
+    pub table_order: Vec<FamilyId>,
     /// The same families, ordered by their representative's median.
-    pub(crate) measured_order: Vec<FamilyId>,
+    pub measured_order: Vec<FamilyId>,
 }
 
 impl SiteReplay {
-    pub(crate) fn matches(&self) -> bool {
+    pub fn matches(&self) -> bool {
         let pruned = self.pruned.as_ref().map(|choice| &choice.pick.name);
         let full = self.full.as_ref().map(|choice| &choice.pick.name);
 
@@ -85,7 +85,7 @@ impl SiteReplay {
     }
 
     /// How much slower the pruned pick is than the full pick, as a fraction.
-    pub(crate) fn slowdown(&self) -> f64 {
+    pub fn slowdown(&self) -> f64 {
         match (&self.pruned, &self.full) {
             (Some(pruned), Some(full)) => slower_by(pruned.pick.median, full.pick.median),
             _ => 0.0,
@@ -95,21 +95,21 @@ impl SiteReplay {
 
 /// What the profile early stop would have picked, replayed from timing every profile.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ProfileReplay {
+pub struct ProfileReplay {
     /// The pick from every timed profile.
-    pub(crate) full: Pick,
+    pub full: Pick,
     /// The pick from the profiles the early stop would have timed.
-    pub(crate) pruned: Pick,
+    pub pruned: Pick,
     /// The timed alternatives in the device table's order.
-    pub(crate) table_order: Vec<PipelineProfile>,
+    pub table_order: Vec<PipelineProfile>,
     /// The same alternatives, fastest first.
-    pub(crate) measured_order: Vec<PipelineProfile>,
+    pub measured_order: Vec<PipelineProfile>,
     /// The alternatives the early stop would have timed.
-    pub(crate) timed: Vec<PipelineProfile>,
+    pub timed: Vec<PipelineProfile>,
 }
 
 impl ProfileReplay {
-    pub(crate) fn matches(&self) -> bool {
+    pub fn matches(&self) -> bool {
         self.pruned.name == self.full.name
     }
 }
@@ -122,7 +122,7 @@ impl ProfileReplay {
 /// representative with [builds_up], one round per dimension at most. A candidate counts as timed
 /// only when `timings` holds it, so one that failed to build or to compare never opens a family or
 /// leads a round.
-pub(crate) fn replay(
+pub fn replay(
     site: &str,
     search: &SiteSearch,
     timings: &[CandidateRecord],
@@ -176,7 +176,7 @@ pub(crate) fn replay(
 /// The alternatives are taken in `table`'s order. The replay stops after the first one that does
 /// not beat the best so far, the baseline included, by the profile margin. Returns `None` without
 /// a baseline record or any alternative.
-pub(crate) fn replay_profiles(records: &[ProfileRecord], table: &PriorityTable) -> Option<ProfileReplay> {
+pub fn replay_profiles(records: &[ProfileRecord], table: &PriorityTable) -> Option<ProfileReplay> {
     let baseline = records
         .iter()
         .find(|record| record.profile == PipelineProfile::Baseline)?;
@@ -236,7 +236,7 @@ pub(crate) fn replay_profiles(records: &[ProfileRecord], table: &PriorityTable) 
 ///
 /// It has a header naming the device, one block per site key `ranked` searched exhaustively, then
 /// the profiles in `profiles`, then a line of totals.
-pub(crate) fn format_report(
+pub fn format_report(
     identity: &DeviceIdentity,
     ranked: &TuneResult,
     profiles: &[ProfileRecord],

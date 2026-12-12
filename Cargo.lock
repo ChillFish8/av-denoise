@@ -301,12 +301,16 @@ dependencies = [
 name = "av-gpu-client"
 version = "0.7.0-alpha1"
 dependencies = [
+ "anyhow",
  "ash",
  "bytemuck",
  "etcetera",
  "gpu-allocator",
  "objc2",
  "objc2-metal",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
  "tracing",
  "wgpu-hal",

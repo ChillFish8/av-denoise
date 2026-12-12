@@ -27,7 +27,7 @@ use super::sampler::TimestampSampler;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuClient, GpuError, KernelEntry};
+use crate::{GpuClient, GpuError, KernelEntry};
 
 /// Launches queued between syncs while the baseline re-warms.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -90,7 +90,7 @@ pub struct FitError {
     pub units: u32,
 }
 
-/// One tunable launch point on [GpuClient](crate::gpu::GpuClient).
+/// One tunable launch point on [GpuClient](crate::GpuClient).
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub trait VariantSite {
     type Candidate: SiteCandidate;
@@ -251,7 +251,7 @@ pub fn compare_outputs<S: VariantSite>(
     Ok(verdict)
 }
 
-/// Tunes `site` on its [GpuClient](crate::gpu::GpuClient) and ranks every passing candidate.
+/// Tunes `site` on its [GpuClient](crate::GpuClient) and ranks every passing candidate.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn tune_site<S: VariantSite>(
     site: &S,

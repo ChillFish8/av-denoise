@@ -1,5 +1,5 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuApi, GpuClient};
+use crate::{GpuApi, GpuClient};
 
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
 const FNV1A_OFFSET_HI: u64 = 0xcbf2_9ce4_8422_2325;
@@ -15,7 +15,7 @@ fn fnv1a_64(mut hash: u64, bytes: &[u8]) -> u64 {
 }
 
 /// Deterministic 128-bit FNV-1a hash formatted as 32 lowercase hex characters.
-pub(crate) fn fnv1a_128_hex(input: &str) -> String {
+pub fn fnv1a_128_hex(input: &str) -> String {
     let bytes = input.as_bytes();
     let high = fnv1a_64(FNV1A_OFFSET_HI, bytes);
     let low = fnv1a_64(FNV1A_OFFSET_LO, bytes);

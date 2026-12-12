@@ -1,11 +1,10 @@
 use std::collections::VecDeque;
 
-use super::config::{TuningConfig, TuningMode};
-use super::device::DeviceProfile;
+use av_gpu_client::tune::{DeviceProfile, SearchMode, TuningConfig, TuningMode};
+
 use super::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned_on, tune_frames};
 use super::frame::{TuningFrame, check_engine_count};
 use super::profile_key::{profile_key, tuning_frame_count};
-use super::search::SearchMode;
 use super::setup::{KernelSetup, device_profile, engine_kernels};
 use crate::engine::{DevicePlane, Engine, EngineSpec, PassTimings, WindowSpan};
 use crate::error::Error;

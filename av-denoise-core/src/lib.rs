@@ -12,7 +12,6 @@ mod engine;
 mod error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu;
-pub mod lockfile;
 mod motion;
 pub mod nl4d;
 pub mod nlmeans;
@@ -21,6 +20,8 @@ mod options;
 #[doc(hidden)]
 pub mod testing;
 pub mod tune;
+
+pub use av_gpu_client::lockfile;
 
 pub use self::engine::{
     ChromaLayout,

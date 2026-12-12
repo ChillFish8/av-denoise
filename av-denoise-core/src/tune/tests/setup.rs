@@ -1,4 +1,4 @@
-use super::legality::faked_profile;
+use super::probe::faked_profile;
 use crate::tune::setup::{KernelSetup, device_priority, engine_kernels};
 use crate::tune::{Legality, NVIDIA_VENDOR_ID, TuningConfig, TuningMode};
 

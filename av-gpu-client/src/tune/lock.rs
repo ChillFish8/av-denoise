@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,14 +17,14 @@ const TUNE_WAIT_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// Tuning times kernels, so two processes tuning at once would measure each other. The lock is
 /// released when this is dropped.
 #[derive(Debug)]
-pub(crate) struct TuneLock {
+pub struct TuneLock {
     lock: File,
 }
 
 /// What asking for the tune lock gave.
 #[derive(Debug)]
-pub(crate) enum TuneLockOutcome {
-    Held(#[expect(dead_code, reason = "only dropping it is needed, which releases the lock")] TuneLock),
+pub enum TuneLockOutcome {
+    Held(TuneLock),
     /// There is no store or its lock file cannot be opened, so the caller tunes without a lock.
     Unlocked,
     /// Another process held the lock for the whole wait, so the caller should use stored results.
@@ -33,7 +33,7 @@ pub(crate) enum TuneLockOutcome {
 
 impl TuneLock {
     /// Waits for the tune lock in the `store` directory, creating the directory if it is missing.
-    pub(crate) fn acquire(store: Option<&Path>) -> TuneLockOutcome {
+    pub fn acquire(store: Option<&Path>) -> TuneLockOutcome {
         let Some(dir) = store else {
             return TuneLockOutcome::Unlocked;
         };
@@ -41,7 +41,7 @@ impl TuneLock {
         Self::acquire_in(dir, TUNE_WAIT_LIMIT)
     }
 
-    pub(crate) fn acquire_in(dir: &Path, wait_limit: Duration) -> TuneLockOutcome {
+    pub fn acquire_in(dir: &Path, wait_limit: Duration) -> TuneLockOutcome {
         if let Err(error) = std::fs::create_dir_all(dir) {
             tracing::debug!(?dir, %error, "cannot create the tuning store, carrying on without a lock");
             return TuneLockOutcome::Unlocked;
@@ -57,6 +57,28 @@ impl TuneLock {
         }
 
         TuneLockOutcome::Held(TuneLock { lock })
+    }
+
+    /// Tries to acquire the tune lock in `dir` without blocking.
+    ///
+    /// Returns `None` if `dir` does not exist, the lock file cannot be opened, or another process
+    /// currently holds the lock.
+    pub fn try_acquire_in(dir: &Path) -> Option<TuneLock> {
+        if !dir.is_dir() {
+            return None;
+        }
+
+        let path = dir.join(TUNE_LOCK_NAME);
+        let lock = open_lock_file(&path)?;
+
+        match lock.try_lock() {
+            Ok(()) => Some(TuneLock { lock }),
+            Err(TryLockError::WouldBlock) => None,
+            Err(TryLockError::Error(error)) => {
+                tracing::debug!(%error, "cannot take the tune lock without blocking");
+                None
+            },
+        }
     }
 }
 

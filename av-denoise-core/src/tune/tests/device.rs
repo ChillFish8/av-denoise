@@ -1,5 +1,6 @@
+use av_gpu_client::test_support::tune::fnv1a_128_hex;
+
 use crate::testing::test_gpu_client;
-use crate::tune::device::fnv1a_128_hex;
 use crate::tune::{DeviceIdentity, DeviceLimits};
 
 fn r9700_identity() -> DeviceIdentity {

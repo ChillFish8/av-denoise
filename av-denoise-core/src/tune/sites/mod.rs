@@ -3,6 +3,8 @@ mod collab;
 mod collab_split;
 mod window;
 
+use av_gpu_client::tune::SiteCandidate;
+
 pub use self::accumulate::AccumulateCandidate;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::accumulate::AccumulateSite;
@@ -26,7 +28,6 @@ pub use self::window::{SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR};
 pub use crate::collab::constants::CollabVariant;
 #[cfg(any(test, feature = "bench-api"))]
 pub use crate::collab::constants::{Centre, Walk, tile_height, tile_width};
-use crate::tune::site::SiteCandidate;
 
 /// The fused windowed NLM kernels, one launch per temporal offset.
 pub const NLM_WINDOW: &str = "nlm_window";

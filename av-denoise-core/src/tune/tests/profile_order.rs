@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::legality::faked_profile;
+use super::probe::faked_profile;
 use crate::tune::driver::profiles::{
     ProfileComparison,
     ProfilePhase,

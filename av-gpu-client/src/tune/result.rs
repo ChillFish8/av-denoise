@@ -6,7 +6,6 @@ use super::fidelity::FidelityClass;
 use super::key::SiteKey;
 use super::plan::{KernelPlan, PipelineProfile};
 use super::search::SiteSearch;
-use super::sites::candidate_known;
 
 /// Every ranking a tuning pass produced, per site key and per profile key.
 ///
@@ -21,6 +20,8 @@ pub struct TuneResult {
     pub failed: BTreeSet<SiteKey>,
     /// Shader entry hashes recorded when each site key was tuned.
     pub entries_hashes: BTreeMap<SiteKey, u64>,
+    /// Unix epoch seconds when each site key was last tuned or used.
+    pub last_used: BTreeMap<SiteKey, u64>,
 }
 
 /// The candidates that passed their output check at one site key.
@@ -203,6 +204,11 @@ impl TuneResult {
         self.entries_hashes.extend(newer_hashes);
         self.failed.extend(newer.failed);
         self.profiles.extend(newer.profiles);
+
+        for (key, ts) in newer.last_used {
+            let entry = self.last_used.entry(key).or_insert(ts);
+            *entry = (*entry).max(ts);
+        }
     }
 
     /// Whether `key` was fully ranked or its tuning failed, so it needs no more tuning.
@@ -229,14 +235,12 @@ impl TuneResult {
         });
 
         let sites = &self.sites;
+        let failed = &self.failed;
         self.entries_hashes.retain(|key, _| sites.contains_key(key));
+        self.last_used
+            .retain(|key, _| sites.contains_key(key) || failed.contains(key));
 
         before - self.sites.len()
-    }
-
-    /// Drops every site key whose site or candidate this build does not know, so it is tuned again.
-    pub fn retain_known(&mut self) -> usize {
-        self.retain_known_with(candidate_known)
     }
 
     /// The plan this result implies, one choice per site key.

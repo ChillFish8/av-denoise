@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use av_gpu_client::test_support::tune::{LedgerChoice, Observed};
 use tempfile::TempDir;
 
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use crate::testing::test_gpu_client;
-use crate::tune::ledger::{LedgerChoice, Observed};
 use crate::tune::sites::{AccumulateCandidate, CollabVariant, WindowCandidate, candidate_known};
 use crate::tune::{
     CandidateRecord,
@@ -78,7 +78,7 @@ fn a_stored_result_drops_keys_with_unknown_names() {
     };
     result.sites.insert(key, ranking);
 
-    let dropped = result.retain_known();
+    let dropped = result.retain_known_with(candidate_known);
 
     assert_eq!(dropped, 1);
     assert!(result.sites.is_empty());

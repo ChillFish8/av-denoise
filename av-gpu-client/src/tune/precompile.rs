@@ -27,7 +27,7 @@ use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::site::{SiteCandidate, VariantSite};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::GpuError;
+use crate::GpuError;
 
 /// Launches queued between syncs while the baseline re-warms.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -70,7 +70,7 @@ impl Precompiled {
     }
 }
 
-/// Prebuilds candidate pipelines directly on the active [GpuClient](crate::gpu::GpuClient).
+/// Prebuilds candidate pipelines directly on the active [GpuClient](crate::GpuClient).
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub struct Precompile<'a> {
     ledger: Option<&'a TuneLedger>,

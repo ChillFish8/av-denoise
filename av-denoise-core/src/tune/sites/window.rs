@@ -1,3 +1,7 @@
+use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, SiteCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use av_gpu_client::tune::{LaunchShape, SiteKey, VariantSite};
+
 use super::NLM_WINDOW;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
@@ -9,13 +13,6 @@ use crate::nlmeans::window::{WindowKind, WindowLaunch, WindowRadii, WindowWriteM
 use crate::nlmeans::zero::zero_accumulators;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
-use crate::tune::family::{Families, FamilyId, FlatFamily};
-use crate::tune::fidelity::Fidelity;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::key::SiteKey;
-use crate::tune::site::SiteCandidate;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::tune::site::{LaunchShape, VariantSite};
 
 /// The lowest PSNR a separable candidate may show against the baseline on any plane.
 pub const SEPARABLE_MIN_PSNR: f64 = 80.0;

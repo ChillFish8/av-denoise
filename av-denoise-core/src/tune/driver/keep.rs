@@ -1,17 +1,23 @@
 use std::path::Path;
 use std::time::Instant;
 
+use av_gpu_client::tune::{
+    DeviceIdentity,
+    PipelineProfile,
+    PriorityTable,
+    ProfileRanking,
+    ProfileRecord,
+    SiteKey,
+    TuneLedger,
+    TuneResult,
+    TuneStore,
+    format_report,
+    remember,
+};
+
 use super::pass::{PassInputs, PassSummary};
 use super::profiles::ProfilePhase;
 use super::{TuneOutcome, TuneReport};
-use crate::tune::device::DeviceIdentity;
-use crate::tune::key::SiteKey;
-use crate::tune::ledger::TuneLedger;
-use crate::tune::plan::PipelineProfile;
-use crate::tune::priority::PriorityTable;
-use crate::tune::report::format_report;
-use crate::tune::result::{ProfileRanking, ProfileRecord, TuneResult};
-use crate::tune::store::{TuneStore, remember};
 
 /// The printed summary of an exhaustive pass, from the rankings it recorded and its profile timings.
 pub(super) fn summarise(

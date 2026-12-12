@@ -1,16 +1,22 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::gpu::shader_index::COPY_WORDS;
 use crate::gpu::{GpuClient, GpuError, KernelEntry};
 use crate::tune::{
+    DeviceIdentity,
     DeviceLimits,
+    DeviceProfile,
     Families,
     FamilyId,
     Fidelity,
+    FidelityClass,
     FlatFamily,
     LaunchShape,
     Legality,
+    SampleTiming,
+    Sampler,
     SiteCandidate,
     SiteKey,
     VariantSite,
@@ -27,6 +33,85 @@ pub(crate) fn small_device_limits() -> DeviceLimits {
         compute_units: None,
         f16_buffer: false,
         f16_arithmetic: false,
+    }
+}
+
+/// A device profile with the given identity and 32-wide planes.
+pub(crate) fn faked_profile(
+    backend: &str,
+    vendor_id: u32,
+    device_id: u32,
+    compute_capability: Option<u32>,
+) -> DeviceProfile {
+    let identity = DeviceIdentity {
+        backend: backend.to_string(),
+        adapter: "faked".to_string(),
+        vendor_id,
+        device_id,
+        driver: "faked".to_string(),
+        os: "linux".to_string(),
+        compute_capability,
+    };
+    let mut limits = small_device_limits();
+    limits.plane_size_min = 32;
+    limits.plane_size_max = 32;
+    limits.max_shared_bytes = 48 * 1024;
+    limits.f16_buffer = true;
+    limits.f16_arithmetic = true;
+
+    DeviceProfile { identity, limits }
+}
+
+/// Returns each candidate's scripted durations in turn, repeating the last one.
+pub(crate) struct ScriptedSampler {
+    scripts: BTreeMap<usize, Vec<Duration>>,
+    served: BTreeMap<usize, usize>,
+    pub(crate) failing: Vec<usize>,
+    elapsed: Duration,
+}
+
+impl ScriptedSampler {
+    pub(crate) fn new(scripts: &[(usize, &[u64])]) -> Self {
+        let mut scripted = BTreeMap::new();
+        for &(index, micros) in scripts {
+            let durations = micros.iter().map(|&value| Duration::from_micros(value)).collect();
+            scripted.insert(index, durations);
+        }
+
+        Self {
+            scripts: scripted,
+            served: BTreeMap::new(),
+            failing: Vec::new(),
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn served(&self, index: usize) -> usize {
+        self.served.get(&index).copied().unwrap_or(0)
+    }
+}
+
+impl Sampler for ScriptedSampler {
+    fn sample(&mut self, index: usize) -> Result<SampleTiming, anyhow::Error> {
+        if self.failing.contains(&index) {
+            anyhow::bail!("candidate {index} failed to launch");
+        }
+
+        let script = &self.scripts[&index];
+        let position = self.served(index).min(script.len() - 1);
+        let total = script[position];
+        *self.served.entry(index).or_insert(0) += 1;
+        self.elapsed += total;
+
+        Ok(SampleTiming { total, launches: 1 })
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    fn fidelity(&self, _index: usize) -> FidelityClass {
+        FidelityClass::Exact
     }
 }
 

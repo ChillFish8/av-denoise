@@ -4,7 +4,7 @@ use super::decide::{SampleTiming, Sampler};
 use super::fidelity::FidelityClass;
 use super::site::{SiteCandidate, VariantSite};
 
-/// Samples candidates of a [VariantSite] using [GpuClient::profile](crate::gpu::GpuClient::profile).
+/// Samples candidates of a [VariantSite] using [GpuClient::profile](crate::GpuClient::profile).
 pub struct TimestampSampler<'a, S: VariantSite> {
     site: &'a S,
     candidates: &'a [S::Candidate],
