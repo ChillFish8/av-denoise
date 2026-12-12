@@ -217,10 +217,10 @@ impl SeparableBucket {
 
 /// The workgroup words a window entry declares for `bucket`, `candidate` and `channels`.
 ///
-/// The expanded tile holds the block plus the bucket's reach on every side, one word per channel.
-/// Each distance tile holds the block plus the patch radius on every side, with one row sum array
-/// beside it. Pair kernels hold two of each, single kernels one. A direct candidate's row sum
-/// array is a single unused word.
+/// Single kernels size the centre tile with the bucket's reach on every side, while pair kernels
+/// size it with the patch radius, one word per channel. Each distance tile holds the block plus
+/// the patch radius on every side, with one row sum array beside it. Pair kernels hold two of
+/// each, single kernels one. A direct candidate's row sum array is a single unused word.
 pub fn window_shared_words(
     bucket: WindowBucket,
     candidate: WindowCandidate,
@@ -229,9 +229,12 @@ pub fn window_shared_words(
 ) -> u32 {
     let (block_x, block_y) = candidate.block();
     let patch_halo = 2 * bucket.max_patch();
-    let reach_halo = 2 * bucket.max_reach();
+    let center_halo = match pair {
+        true => patch_halo,
+        false => 2 * bucket.max_reach(),
+    };
 
-    let expanded = (block_x + reach_halo) * (block_y + reach_halo) * channels;
+    let center = (block_x + center_halo) * (block_y + center_halo) * channels;
     let distance_tile = (block_x + patch_halo) * (block_y + patch_halo);
     let row_sums = match candidate.separable() {
         true => (block_y + patch_halo) * block_x,
@@ -242,5 +245,5 @@ pub fn window_shared_words(
         false => 1,
     };
 
-    expanded + distance_tiles * (distance_tile + row_sums)
+    center + distance_tiles * (distance_tile + row_sums)
 }

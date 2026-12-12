@@ -181,9 +181,11 @@ pub(super) fn check_array_sizes<
     const EXPANDED: usize,
     const TILE: usize,
     const ROW_SUMS: usize,
+    const PAIR: bool,
 >() {
     const {
-        assert!(EXPANDED == expanded_tile_words(BX, BY, MAX_R, CH) as usize);
+        let center_halo = if PAIR { MAX_P } else { MAX_R };
+        assert!(EXPANDED == expanded_tile_words(BX, BY, center_halo, CH) as usize);
         assert!(TILE == distance_tile_words(BX, BY, MAX_P) as usize);
         assert!(ROW_SUMS == row_sum_words(SEPARABLE, BX, BY, MAX_P) as usize);
     }
@@ -308,7 +310,7 @@ pub(crate) fn nlm_window_single<
     smem_dist: &mut [f32; TILE],
     row_sums: &mut [f32; ROW_SUMS],
 ) {
-    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS>();
+    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS, false>();
 
     let size = FrameSize { width, height };
     let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, search_radius);
@@ -427,7 +429,7 @@ pub(crate) fn nlm_window_single_ref<
     smem_dist: &mut [f32; TILE],
     row_sums: &mut [f32; ROW_SUMS],
 ) {
-    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS>();
+    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS, false>();
 
     let size = FrameSize { width, height };
     let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, search_radius);

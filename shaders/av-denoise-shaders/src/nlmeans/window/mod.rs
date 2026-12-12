@@ -174,7 +174,7 @@ macro_rules! window_pair_entries {
                 $($binding)*
                 #[spirv(workgroup)] smem_center: &mut [
                     f32;
-                    $crate::nlmeans::helpers::expanded_tile_words($bx, $by, $max_r, $ch) as usize
+                    $crate::nlmeans::helpers::expanded_tile_words($bx, $by, $max_p, $ch) as usize
                 ],
                 #[spirv(workgroup)] smem_fwd: &mut [
                     f32;
@@ -202,7 +202,7 @@ macro_rules! window_pair_entries {
                 $separable,
                 $max_p,
                 $max_r,
-                { $crate::nlmeans::helpers::expanded_tile_words($bx, $by, $max_r, $ch) as usize },
+                { $crate::nlmeans::helpers::expanded_tile_words($bx, $by, $max_p, $ch) as usize },
                 { $crate::nlmeans::helpers::distance_tile_words($bx, $by, $max_p) as usize },
                 { $crate::nlmeans::helpers::row_sum_words($separable, $bx, $by, $max_p) as usize }
             )],

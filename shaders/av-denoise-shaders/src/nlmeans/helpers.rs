@@ -74,7 +74,7 @@ pub(crate) const fn row_sum_words(separable: bool, block_x: u32, block_y: u32, p
     (block_y + 2 * patch_radius) * block_x
 }
 
-/// The workgroup words of a window kernel, its expanded tile plus one distance tile and row sum
+/// The workgroup words of a window kernel, its centre tile plus one distance tile and row sum
 /// array per neighbour it weighs, two for a pair kernel and one for a single kernel.
 pub(crate) const fn window_shared_words(
     block_x: u32,
@@ -85,12 +85,13 @@ pub(crate) const fn window_shared_words(
     channels: u32,
     pair: bool,
 ) -> u32 {
-    let expanded = expanded_tile_words(block_x, block_y, reach, channels);
+    let center_halo = if pair { patch_radius } else { reach };
+    let center = expanded_tile_words(block_x, block_y, center_halo, channels);
     let distance_tile = distance_tile_words(block_x, block_y, patch_radius);
     let row_sums = row_sum_words(separable, block_x, block_y, patch_radius);
     let distance_tiles = if pair { 2 } else { 1 };
 
-    expanded + distance_tiles * (distance_tile + row_sums)
+    center + distance_tiles * (distance_tile + row_sums)
 }
 
 /// One window shape and the workgroup words its entry declares.
@@ -123,7 +124,7 @@ const WINDOW_WORDS_TABLE: [WindowWordsCase; 5] = [
         reach: 6,
         channels: 1,
         pair: true,
-        words: 2162,
+        words: 1922,
     },
     WindowWordsCase {
         block_x: 32,
@@ -133,7 +134,7 @@ const WINDOW_WORDS_TABLE: [WindowWordsCase; 5] = [
         reach: 6,
         channels: 2,
         pair: true,
-        words: 3042,
+        words: 2562,
     },
     WindowWordsCase {
         block_x: 32,
@@ -143,7 +144,7 @@ const WINDOW_WORDS_TABLE: [WindowWordsCase; 5] = [
         reach: 6,
         channels: 1,
         pair: true,
-        words: 3184,
+        words: 2944,
     },
     WindowWordsCase {
         block_x: 32,
@@ -153,7 +154,7 @@ const WINDOW_WORDS_TABLE: [WindowWordsCase; 5] = [
         reach: 16,
         channels: 2,
         pair: true,
-        words: 11264,
+        words: 8192,
     },
     WindowWordsCase {
         block_x: 32,

@@ -6,8 +6,8 @@ use crate::nlmeans::helpers::{Line, read_clamped_line, read_line};
 pub(crate) struct TileLayout {
     /// The patch radius, the halo of the distance tile on every side.
     pub patch_radius: u32,
-    /// The search radius, the extra halo of the expanded tile on every side.
-    pub search_radius: u32,
+    /// The extra halo of the expanded tile beyond the patch radius on every side.
+    pub extra_halo: u32,
     /// The distance tile's width, the block plus its halo.
     pub tile_width: u32,
     /// The distance tile's elements.
@@ -31,20 +31,20 @@ impl TileLayout {
         group_x: u32,
         group_y: u32,
         patch_radius: u32,
-        search_radius: u32,
+        extra_halo: u32,
     ) -> TileLayout {
         let patch_halo = 2 * patch_radius;
         let tile_width = BX + patch_halo;
         let tile_height = BY + patch_halo;
         let tile_elems = tile_width * tile_height;
-        let expanded_width = tile_width + 2 * search_radius;
-        let expanded_height = tile_height + 2 * search_radius;
+        let expanded_width = tile_width + 2 * extra_halo;
+        let expanded_height = tile_height + 2 * extra_halo;
         let block_x0 = (group_x * BX) as i32;
         let block_y0 = (group_y * BY) as i32;
 
         TileLayout {
             patch_radius,
-            search_radius,
+            extra_halo,
             tile_width,
             tile_elems,
             expanded_width,
@@ -58,28 +58,28 @@ impl TileLayout {
     /// The expanded tile's first column in the frame.
     #[inline(always)]
     pub(crate) fn expanded_x0(&self) -> i32 {
-        self.tile_x0 - self.search_radius as i32
+        self.tile_x0 - self.extra_halo as i32
     }
 
     /// The expanded tile's first row in the frame.
     #[inline(always)]
     pub(crate) fn expanded_y0(&self) -> i32 {
-        self.tile_y0 - self.search_radius as i32
+        self.tile_y0 - self.extra_halo as i32
     }
 
     /// The expanded tile's element under distance tile element `tile_x`, `tile_y`.
     #[inline(always)]
     pub(crate) fn centre_index(&self, tile_x: u32, tile_y: u32) -> u32 {
-        let row = tile_y + self.search_radius;
-        let column = tile_x + self.search_radius;
+        let row = tile_y + self.extra_halo;
+        let column = tile_x + self.extra_halo;
 
         row * self.expanded_width + column
     }
 
     /// The expanded tile's element shifted by `shift_x`, `shift_y` from `tile_x`, `tile_y`.
     ///
-    /// `shift_x` and `shift_y` are window offsets biased by `search_radius`, so zero lies at
-    /// `-search_radius`.
+    /// `shift_x` and `shift_y` are window offsets biased by `extra_halo`, so zero lies at
+    /// `-extra_halo`.
     #[inline(always)]
     pub(crate) fn shifted_index(&self, tile_x: u32, tile_y: u32, shift_x: u32, shift_y: u32) -> u32 {
         let row = tile_y + shift_y;

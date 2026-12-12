@@ -140,8 +140,7 @@ fn fill_pair_distances<const CH: u32, const EXPANDED: usize, const TILE: usize>(
     loop {
         let tile_y = udiv_unchecked(tile_index, layout.tile_width);
         let tile_x = tile_index - tile_y * layout.tile_width;
-        let centre_index = layout.centre_index(tile_x, tile_y);
-        let centre = read_tile_line::<CH, EXPANDED>(smem_center, centre_index);
+        let centre = read_tile_line::<CH, EXPANDED>(smem_center, tile_index);
         let src_x = layout.tile_x0 + tile_x as i32;
         let src_y = layout.tile_y0 + tile_y as i32;
         let fwd_neighbour = read_clamped_line::<CH>(
@@ -217,10 +216,10 @@ pub(crate) fn nlm_window_pair<
     row_sums_fwd: &mut [f32; ROW_SUMS],
     row_sums_bwd: &mut [f32; ROW_SUMS],
 ) {
-    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS>();
+    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS, true>();
 
     let size = FrameSize { width, height };
-    let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, search_radius);
+    let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, 0);
     let threads = Threads {
         id: local.y * BX + local.x,
         count: BX * BY,
@@ -364,10 +363,10 @@ pub(crate) fn nlm_window_pair_ref<
     row_sums_fwd: &mut [f32; ROW_SUMS],
     row_sums_bwd: &mut [f32; ROW_SUMS],
 ) {
-    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS>();
+    check_array_sizes::<CH, BX, BY, SEPARABLE, MAX_P, MAX_R, EXPANDED, TILE, ROW_SUMS, true>();
 
     let size = FrameSize { width, height };
-    let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, search_radius);
+    let layout = TileLayout::new::<BX, BY>(group.x, group.y, patch_radius, 0);
     let threads = Threads {
         id: local.y * BX + local.x,
         count: BX * BY,
