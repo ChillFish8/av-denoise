@@ -220,7 +220,7 @@ fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer
 
 impl DeviceTimed for Nl4dDenoiser {
     fn device_timer(&mut self) -> &mut DeviceTimer {
-        &mut self.front.device_timer
+        self.front.device_timer()
     }
 }
 
@@ -611,7 +611,7 @@ impl Nl4dDenoiser {
 
     /// Advances look-ahead and tail passes just enough to emit the next stabilised frame.
     pub(crate) fn step_stabilised_tail(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
-        self.front.device_timer.stop_sampling();
+        self.front.device_timer().stop_sampling();
 
         while !self.can_emit_stabilised() && self.front.release_held_frame()? {
             if let Some(region) = self.submit_passes()? {
@@ -745,7 +745,7 @@ impl Nl4dDenoiser {
 
     /// Releases frames the look-ahead holds, running their passes, until one completes a region.
     pub(crate) fn drain_lookahead(&mut self) -> Result<Option<CompletedRegion>, anyhow::Error> {
-        self.front.device_timer.stop_sampling();
+        self.front.device_timer().stop_sampling();
 
         while self.front.release_held_frame()? {
             let region = self.submit_passes()?;
@@ -797,7 +797,7 @@ impl Nl4dDenoiser {
 
     /// Runs the passes a stream's end owes and returns the regions to read out in emit order.
     pub(crate) fn finish_passes(&mut self) -> Result<Vec<CompletedRegion>, anyhow::Error> {
-        self.front.device_timer.stop_sampling();
+        self.front.device_timer().stop_sampling();
 
         let held = self.front.held_frames();
         debug_assert_eq!(held, 0, "the look-ahead is drained before the tail passes");

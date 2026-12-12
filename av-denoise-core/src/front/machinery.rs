@@ -1,4 +1,4 @@
-use super::NlmDenoiser;
+use super::FrameFront;
 #[cfg(test)]
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
@@ -30,9 +30,13 @@ pub(crate) struct RingView {
     pub conf_stride: u32,
 }
 
-impl NlmDenoiser {
+impl FrameFront {
     /// Runs the per-submit noise and motion estimates without launching any NLM kernel.
-    pub(crate) fn submit_machinery(&mut self, center_t: u32) -> Result<Option<RingView>, anyhow::Error> {
+    pub(crate) fn submit_machinery_with(
+        &mut self,
+        center_t: u32,
+        refine_pyramid: Option<&GpuBuffer>,
+    ) -> Result<Option<RingView>, anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
             "center_t must be a logical ring position"
@@ -55,7 +59,7 @@ impl NlmDenoiser {
             self.update_noise_estimate(center_t)?;
         }
 
-        let fields = self.gather_pass_fields(center_t)?;
+        let fields = self.gather_pass_fields_with(center_t, refine_pyramid)?;
         let grid = self.grouping_ctx();
         let view = RingView {
             input: self.input_buf.clone(),
@@ -74,7 +78,7 @@ impl NlmDenoiser {
     }
 
     /// Points the neighbour-slot table at `slots`, uploading only when they changed.
-    pub(in crate::nlmeans) fn update_neighbour_slots(&mut self, slots: &[u32]) -> Result<(), GpuError> {
+    pub(crate) fn update_neighbour_slots(&mut self, slots: &[u32]) -> Result<(), GpuError> {
         let Some(table) = self.neighbour_slots.as_mut() else {
             return Ok(());
         };

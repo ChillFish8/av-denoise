@@ -10,10 +10,10 @@ use crate::nlmeans::separable::{
     run_vertical_weight,
     run_vweight_pair_accumulate,
 };
-use crate::nlmeans::window::{WindowLaunch, WindowRadii, WindowWriteMode};
+use crate::nlmeans::window::{WindowRadii, WindowWriteMode};
 use crate::nlmeans::zero::zero_accumulators;
 use crate::nlmeans::{AccumBuffers, ConfidenceViews, NlmGeometry};
-use crate::noise::{DERIVED_H2_INV_NORM, DERIVED_PILOT_H2_INV_NORM, spatial_offset_index};
+use crate::noise::{DERIVED_H2_INV_NORM, spatial_offset_index};
 use crate::tune::sites::{AccumulateSite, ConfidenceBinding, WindowPass, WindowSite};
 
 /// The NLM pilot's `h2_inv_norm`, the main pass's strength scaled by `strength_scale`.
@@ -24,8 +24,8 @@ pub(in crate::nlmeans) fn pilot_h2_inv_norm(h2_inv_norm: f32, strength_scale: f3
 impl NlmDenoiser {
     pub(super) fn geometry(&self) -> NlmGeometry {
         NlmGeometry {
-            width: self.width,
-            height: self.height,
+            width: self.front.width,
+            height: self.front.height,
             channels: self.params.channels.count(),
         }
     }
@@ -42,7 +42,7 @@ impl NlmDenoiser {
     /// compensation.
     fn temporal_input(&self) -> GpuBuffer {
         let compensated = self.compensated_input_buf.as_ref();
-        compensated.unwrap_or(&self.input_buf).clone()
+        compensated.unwrap_or(&self.front.input_buf).clone()
     }
 
     /// The reference ring the frame-against-itself kernels read, when the pipeline has one.
@@ -75,14 +75,14 @@ impl NlmDenoiser {
     pub(in crate::nlmeans) fn weighs_confidence(&self) -> bool {
         let enabled = self.params.hq.is_some_and(|hq| hq.temporal_confidence);
 
-        enabled && self.mc_ctx.is_some()
+        enabled && self.front.mc_ctx.is_some()
     }
 
     /// Builds the confidence binding for the temporal pair at nonzero offset `q_k`.
     fn confidence_binding(&self, q_k: i32) -> Option<ConfidenceBinding> {
         let weighs = self.weighs_confidence();
-        let fields = self.window_fields.as_ref().filter(|_| weighs)?;
-        let geometry = self.mc_ctx.as_ref()?;
+        let fields = self.front.window_fields.as_ref().filter(|_| weighs)?;
+        let geometry = self.front.mc_ctx.as_ref()?;
 
         let confidence_buf = &fields.confidence;
         let radius = self.params.temporal_radius;
@@ -107,8 +107,8 @@ impl NlmDenoiser {
     /// Builds borrowed confidence views for a separable temporal pair at nonzero offset `q_k`.
     fn confidence_views(&self, q_k: i32) -> Option<ConfidenceViews<'_>> {
         let weighs = self.weighs_confidence();
-        let fields = self.window_fields.as_ref().filter(|_| weighs)?;
-        let geometry = self.mc_ctx.as_ref()?;
+        let fields = self.front.window_fields.as_ref().filter(|_| weighs)?;
+        let geometry = self.front.mc_ctx.as_ref()?;
 
         let confidence_buf = &fields.confidence;
         let radius = self.params.temporal_radius;
@@ -138,14 +138,14 @@ impl NlmDenoiser {
         write_mode: WindowWriteMode,
     ) -> Result<WindowSite, anyhow::Error> {
         let outputs = self.accum_buffers();
-        let noise = self.derived_buffer();
+        let noise = self.front.derived_buffer();
         let geometry = self.geometry();
         let radii = WindowRadii {
             patch_radius: self.params.patch_radius,
             search_radius: self.params.search_radius,
         };
         let site = WindowSite::new(
-            self.client.clone(),
+            self.front.client.clone(),
             pass,
             input,
             reference,
@@ -168,9 +168,9 @@ impl NlmDenoiser {
         q_k: i32,
         write_mode: WindowWriteMode,
     ) -> Result<(), anyhow::Error> {
-        let frame_t = self.phys_frame(center_t as i32);
-        let frame_fwd = self.phys_frame(center_t as i32 + q_k);
-        let frame_bwd = self.phys_frame(center_t as i32 - q_k);
+        let frame_t = self.front.phys_frame(center_t as i32);
+        let frame_fwd = self.front.phys_frame(center_t as i32 + q_k);
+        let frame_bwd = self.front.phys_frame(center_t as i32 - q_k);
         let confidence = self.confidence_binding(q_k);
         let pass = WindowPass::Pair {
             frame_fwd,
@@ -181,7 +181,7 @@ impl NlmDenoiser {
         let reference = self.temporal_reference();
         let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM, write_mode)?;
 
-        self.kernels.run(&site)
+        self.front.kernels.run(&site)
     }
 
     /// The windowed fused step for the frame against itself.
@@ -190,15 +190,15 @@ impl NlmDenoiser {
         center_t: u32,
         write_mode: WindowWriteMode,
     ) -> Result<(), anyhow::Error> {
-        let frame_t = self.phys_frame(center_t as i32);
+        let frame_t = self.front.phys_frame(center_t as i32);
         let pass = WindowPass::Single {
-            offsets: self.spatial_offsets_buffer(),
+            offsets: self.front.spatial_offsets_buffer(),
         };
-        let input = self.input_buf.clone();
+        let input = self.front.input_buf.clone();
         let reference = self.plain_reference();
         let site = self.window_site(pass, input, reference, frame_t, DERIVED_H2_INV_NORM, write_mode)?;
 
-        self.kernels.run(&site)
+        self.front.kernels.run(&site)
     }
 
     /// The separable step for a temporal neighbour.
@@ -211,9 +211,9 @@ impl NlmDenoiser {
     ) -> Result<(), anyhow::Error> {
         let geometry = self.geometry();
         let patch_radius = self.params.patch_radius;
-        let frame_t = self.phys_frame(center_t as i32);
-        let frame_fwd = self.phys_frame(center_t as i32 + q_k);
-        let frame_bwd = self.phys_frame(center_t as i32 - q_k);
+        let frame_t = self.front.phys_frame(center_t as i32);
+        let frame_fwd = self.front.phys_frame(center_t as i32 + q_k);
+        let frame_bwd = self.front.phys_frame(center_t as i32 - q_k);
         let temporal_input = self.temporal_input();
         let frames = if self.use_reference {
             self.temporal_reference()
@@ -223,7 +223,7 @@ impl NlmDenoiser {
         };
 
         run_distance_pair(
-            &self.client,
+            &self.front.client,
             geometry,
             &frames,
             &self.raw_fwd,
@@ -235,7 +235,7 @@ impl NlmDenoiser {
         )?;
 
         run_horizontal_sum_pair(
-            &self.client,
+            &self.front.client,
             geometry,
             patch_radius,
             &self.raw_fwd,
@@ -246,10 +246,10 @@ impl NlmDenoiser {
 
         let accum = self.accum_buffers();
         let confidence = self.confidence_views(q_k);
-        let noise = self.derived_buffer();
+        let noise = self.front.derived_buffer();
 
         run_vweight_pair_accumulate(
-            &self.client,
+            &self.front.client,
             geometry,
             patch_radius,
             &self.tmp_hsum,
@@ -269,16 +269,16 @@ impl NlmDenoiser {
     fn dispatch_separable_iter_k0(&self, center_t: u32, q_x: i32, q_y: i32) -> Result<(), anyhow::Error> {
         let geometry = self.geometry();
         let patch_radius = self.params.patch_radius;
-        let frame_t = self.phys_frame(center_t as i32);
+        let frame_t = self.front.phys_frame(center_t as i32);
         let frames = if self.use_reference {
             self.plain_reference()
                 .expect("reference ring must exist when this kernel runs")
         } else {
-            self.input_buf.clone()
+            self.front.input_buf.clone()
         };
 
         run_distance(
-            &self.client,
+            &self.front.client,
             geometry,
             &frames,
             &self.raw_fwd,
@@ -287,19 +287,19 @@ impl NlmDenoiser {
         )?;
 
         run_horizontal_sum(
-            &self.client,
+            &self.front.client,
             geometry,
             patch_radius,
             &self.raw_fwd,
             &self.tmp_hsum,
         )?;
 
-        let noise = self.derived_buffer();
-        let offsets = self.spatial_offsets_buffer();
+        let noise = self.front.derived_buffer();
+        let offsets = self.front.spatial_offsets_buffer();
         let offset_index = spatial_offset_index(self.params.search_radius, q_x, q_y);
 
         run_vertical_weight(
-            &self.client,
+            &self.front.client,
             geometry,
             patch_radius,
             &self.tmp_hsum,
@@ -311,8 +311,8 @@ impl NlmDenoiser {
 
         let outputs = self.accum_buffers();
         let site = AccumulateSite {
-            client: self.client.clone(),
-            input: self.input_buf.clone(),
+            client: self.front.client.clone(),
+            input: self.front.input_buf.clone(),
             weights: self.weight_buf.clone(),
             outputs,
             frame: frame_t,
@@ -321,12 +321,12 @@ impl NlmDenoiser {
             geometry,
         };
 
-        self.kernels.run(&site)
+        self.front.kernels.run(&site)
     }
 
     fn zero_accumulators(&self) -> Result<(), anyhow::Error> {
         let accum = self.accum_buffers();
-        zero_accumulators(&self.client, &accum)?;
+        zero_accumulators(&self.front.client, &accum)?;
 
         Ok(())
     }
@@ -341,9 +341,9 @@ impl NlmDenoiser {
         let geometry = self.geometry();
         let accum = self.accum_buffers();
         run_finish(
-            &self.client,
+            &self.front.client,
             geometry,
-            &self.input_buf,
+            &self.front.input_buf,
             output,
             &accum,
             center_frame,
@@ -355,69 +355,27 @@ impl NlmDenoiser {
     }
 
     fn run_finish_slot(&self, center_t: u32, output_slot: usize) -> Result<(), anyhow::Error> {
-        let center_frame = self.phys_frame(center_t as i32);
+        let center_frame = self.front.phys_frame(center_t as i32);
         let output = &self.outputs[output_slot];
 
         self.run_finish_to(center_frame, 0, output)
     }
 
-    /// Denoises a pushed frame with the fused windowed spatial kernel into its reference-ring slot.
-    pub(super) fn run_nlm_spatial_pilot(&self, slot: u32) -> Result<(), anyhow::Error> {
-        let offsets = self.pilot_offsets_buffer();
-        let pass = WindowPass::Single {
-            offsets: offsets.clone(),
-        };
-        let input = self.input_buf.clone();
-        let site = self.window_site(
-            pass,
-            input,
-            None,
-            slot,
-            DERIVED_PILOT_H2_INV_NORM,
-            WindowWriteMode::Overwrite,
-        )?;
-        let reference_ring = self
-            .reference_buf
-            .as_ref()
-            .expect("reference buffer must exist for the nlm spatial pilot");
-        let geometry = self.geometry();
-        let radii = WindowRadii {
-            patch_radius: self.params.patch_radius,
-            search_radius: self.params.search_radius,
-        };
-        let noise = self.derived_buffer();
-        let wref = self.params.self_weight;
-
-        self.kernels.run_with(&site, |candidate| {
-            let launch = WindowLaunch {
-                candidate,
-                geometry,
-                radii,
-                input: &self.input_buf,
-                reference: None,
-                noise: &noise,
-                frame_t: slot,
-                h2_field: DERIVED_PILOT_H2_INV_NORM,
-            };
-            launch.single_finish(&self.client, &offsets, reference_ring, slot, wref)
-        })
-    }
-
     /// Queues every denoise kernel for the current window, in device spans when sampled.
     pub(super) fn run_denoise_kernels(&mut self, output_slot: usize) -> Result<(), anyhow::Error> {
         let center_t = self.params.temporal_radius;
-        let client = self.client.clone();
+        let client = self.front.client.clone();
 
-        if self.mc_ctx.is_some() {
-            let neighbour_slots = self.window_neighbour_slots(center_t);
-            self.update_neighbour_slots(&neighbour_slots)?;
+        if self.front.mc_ctx.is_some() {
+            let neighbour_slots = self.front.window_neighbour_slots(center_t);
+            self.front.update_neighbour_slots(&neighbour_slots)?;
         }
 
-        if self.noise.is_measured() {
-            self.update_noise_estimate(center_t)?;
+        if self.front.noise.is_measured() {
+            self.front.update_noise_estimate(center_t)?;
         }
 
-        if self.guides_only {
+        if self.front.guides_only() {
             return self.gather_window_fields(center_t);
         }
 
@@ -454,7 +412,7 @@ impl NlmDenoiser {
         output_slot: usize,
     ) -> Result<(), anyhow::Error> {
         let center_t = self.params.temporal_radius;
-        let client = self.client.clone();
+        let client = self.front.client.clone();
         let offsets = self.separable_offsets();
 
         timed(&client, self, move |front| {

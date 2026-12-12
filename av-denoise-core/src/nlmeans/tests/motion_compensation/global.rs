@@ -104,15 +104,16 @@ fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit
     let (width, height, _) = denoiser.frame_shape();
 
     let fields = denoiser
+        .front
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");
     let confidence: Vec<f32> = denoiser
-        .client
+        .client()
         .read(&fields.confidence)
         .expect("confidence reads back");
     let vectors: Vec<i32> = denoiser
-        .client
+        .client()
         .read(&fields.vectors)
         .expect("the field reads back");
     let offsets = (-(RADIUS as i32)..0).chain(1..=RADIUS as i32);

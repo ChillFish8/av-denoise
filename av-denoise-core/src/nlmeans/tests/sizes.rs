@@ -66,12 +66,13 @@ fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Optio
     let front_pairs = [
         ("noise partials ring", partials),
         ("temporal stats ring", stats),
-        ("motion pyramid ring", denoiser.pyramid_input.as_ref()),
+        ("motion pyramid ring", denoiser.front.pyramid_input.as_ref()),
     ];
     let mut pairs = front_pairs.to_vec();
     pairs.extend(reading_buffers);
 
     let lookahead_buffers = denoiser
+        .front
         .lookahead
         .as_ref()
         .map(|lookahead| lookahead.buffers_for_test());
@@ -83,7 +84,7 @@ fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Optio
         assert_eq!(expected, allocated, "{name}");
     }
 
-    let runs_motion = denoiser.frame_pass.is_some();
+    let runs_motion = denoiser.front.frame_pass.is_some();
     let has_neighbours = denoiser.params.temporal_radius > 0;
     for name in PASS_BUFFERS {
         let counted = sizes.buffers.iter().any(|(buffer, _)| *buffer == name);

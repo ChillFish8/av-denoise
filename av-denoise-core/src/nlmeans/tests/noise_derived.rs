@@ -202,7 +202,10 @@ fn the_coefficients_reproduce_the_host_formulas() {
 /// Reads back the derived values the front's kernels bind.
 fn bound_derived(front: &NlmDenoiser) -> DerivedValues {
     let buffer = front.derived_buffer();
-    let words: Vec<f32> = front.client.read(&buffer).expect("the derived values read back");
+    let words: Vec<f32> = front
+        .client()
+        .read(&buffer)
+        .expect("the derived values read back");
 
     DerivedValues::from_words(&words)
 }

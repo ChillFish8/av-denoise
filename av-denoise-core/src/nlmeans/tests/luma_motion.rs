@@ -138,6 +138,7 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
     }
 
     let fields = chroma
+        .front
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");

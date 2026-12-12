@@ -203,12 +203,12 @@ fn flush_step_gpu_emits_the_same_count_and_frames_mixed_phase_stream() {
     // Checks the drain really straddles both phases instead of assuming it from the parameters.
     let total_frames = via_step.params.total_frames() as usize;
     let target = via_step.flush_target();
-    let frames_short = total_frames - via_step.frames_loaded;
+    let frames_short = total_frames - via_step.front.frames_loaded;
     assert!(
-        via_step.frames_loaded < total_frames,
+        via_step.front.frames_loaded < total_frames,
         "radius {radius} pushes {pushes}: the window must still be filling when the drain \
          starts, got frames_loaded {} of {total_frames}",
-        via_step.frames_loaded
+        via_step.front.frames_loaded
     );
     assert!(
         frames_short < target,

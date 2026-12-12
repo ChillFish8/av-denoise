@@ -1,3 +1,4 @@
+use super::FrontParams;
 use super::lookahead::{lookahead_depth_for, lookahead_frames};
 use super::noise::{measured_noise_shape, runs_motion_pass};
 use super::pass::motion_pass_sizes;
@@ -5,7 +6,6 @@ pub(crate) use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
 use crate::gpu::GpuClient;
 use crate::motion;
-use crate::nlmeans::params::NlmParams;
 use crate::noise::{
     IMMERKAER_BLOCK_X,
     IMMERKAER_BLOCK_Y,
@@ -18,7 +18,7 @@ use crate::noise::{
 /// Bytes in one element of every buffer sized here, which all hold `f32`, `i32` or `u32`.
 const ELEMENT_BYTES: u64 = 4;
 
-/// The geometry-sized buffers of a [NlmDenoiser](super::NlmDenoiser) beyond its frame rings.
+/// The geometry-sized buffers of a [FrameFront](super::FrameFront) beyond its frame rings.
 pub(crate) struct FrontSizes {
     pub buffers: Vec<BufferSize>,
 }
@@ -46,11 +46,11 @@ fn pyramid_ring(width: u32, height: u32, levels: u32, align: StorageAlign, slots
     times(per_frame, slots)
 }
 
-/// The element count of every buffer [NlmDenoiser::new](super::NlmDenoiser::new) sizes from
-/// the frame, other than the frame rings.
+/// The element count of every buffer [FrameFront::with_kernels](super::FrameFront::with_kernels)
+/// sizes from the frame, other than the frame rings.
 pub(crate) fn front_buffer_sizes(
     client: &GpuClient,
-    params: &NlmParams,
+    params: &FrontParams,
     width: u32,
     height: u32,
     reads_luma_motion: bool,

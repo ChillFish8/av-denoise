@@ -286,7 +286,7 @@ fn hq_override_skips_estimation() {
     let denoiser = NlmDenoiser::new(&client, params, width, height).expect("build denoiser");
 
     assert!(
-        !denoiser.noise.is_measured(),
+        !denoiser.front.noise.is_measured(),
         "sigma_override must skip allocating the noise buffers"
     );
 }

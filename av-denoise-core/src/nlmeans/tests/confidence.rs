@@ -53,11 +53,12 @@ fn the_pass_fills_the_window_confidence() {
     let blocks = (grid.blocks_x * grid.blocks_y) as usize;
     let stride = grid.conf_stride() as usize;
     let fields = denoiser
+        .front
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");
     let data: Vec<f32> = denoiser
-        .client
+        .client()
         .read(&fields.confidence)
         .expect("confidence readback failed");
 
@@ -96,7 +97,7 @@ fn the_fast_path_gathers_no_confidence() {
     let denoiser = denoised(fast_params);
 
     assert!(!denoiser.weighs_confidence());
-    assert!(denoiser.window_fields.is_none());
+    assert!(denoiser.front.window_fields.is_none());
 }
 
 #[test]

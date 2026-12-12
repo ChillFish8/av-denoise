@@ -1,5 +1,4 @@
-use super::NlmDenoiser;
-use super::dispatch_motion::MAPPED_REFINE_RADIUS;
+use super::FrameFront;
 use super::pass::FramePass;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
@@ -10,6 +9,9 @@ use crate::motion::pass::plane::run_frame_plane;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 
+/// How far a front that reads luma motion searches around each mapped luma vector.
+pub(super) const MAPPED_REFINE_RADIUS: u32 = 1;
+
 /// The fields a window reads from the shared motion pass.
 pub(crate) struct PassFields {
     pub vectors: GpuBuffer,
@@ -17,13 +19,13 @@ pub(crate) struct PassFields {
     pub subpixel: Option<GpuBuffer>,
 }
 
-impl NlmDenoiser {
+impl FrameFront {
     pub(super) fn groups_on_motion_pass(&self) -> bool {
         self.frame_pass.is_some()
     }
 
     /// Whether the front reads the luma pass's fields from its ring instead of running a pass.
-    pub(super) fn reads_pass_fields(&self) -> bool {
+    pub(crate) fn reads_pass_fields(&self) -> bool {
         self.frame_pass.as_ref().is_some_and(|pass| pass.reads_ring)
     }
 
@@ -173,6 +175,16 @@ impl NlmDenoiser {
         Ok(())
     }
 
+    /// Allocates a single-level pyramid ring matching the front's window size.
+    pub(crate) fn alloc_pyramid_ring(&self) -> Result<GpuBuffer, GpuError> {
+        let align = self.mapped_refine_ctx().align;
+        let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, align) as u64;
+        let frames = u64::from(self.params.total_frames());
+        let pyramid_bytes = pyramid_pixels * frames * WORD_BYTES;
+
+        self.client.alloc(pyramid_bytes)
+    }
+
     /// Reads the luma pass's fields from its ring instead of running a pass, and builds the
     /// single-level pyramids the refine of those fields matches on.
     fn read_luma_pass(&mut self) -> Result<(), GpuError> {
@@ -181,18 +193,10 @@ impl NlmDenoiser {
             pass.own = None;
         }
 
-        let align = self.mapped_refine_ctx().align;
-        let pyramid_pixels = pyramid_pixels_per_frame(self.width, self.height, 1, align) as u64;
-        let frames = u64::from(self.params.total_frames());
-        let pyramid_bytes = pyramid_pixels * frames * WORD_BYTES;
-
-        let input_pyramid = self.client.alloc(pyramid_bytes)?;
+        let input_pyramid = self.alloc_pyramid_ring()?;
         self.pyramid_input = Some(input_pyramid);
-        if self.reference_buf.is_some() {
-            let reference_pyramid = self.client.alloc(pyramid_bytes)?;
-            self.pyramid_reference = Some(reference_pyramid);
-        }
 
+        let align = self.mapped_refine_ctx().align;
         if let Some(lookahead) = self.lookahead.as_mut() {
             lookahead.keep_one_pyramid_level(&self.client, self.width, self.height, align)?;
         }
@@ -200,8 +204,29 @@ impl NlmDenoiser {
         Ok(())
     }
 
+    /// Gathers the window's fields from the shared motion pass into `window_fields`, when the
+    /// front compensates motion.
+    pub(crate) fn gather_window_fields_with(
+        &mut self,
+        center_t: u32,
+        refine_pyramid: Option<&GpuBuffer>,
+    ) -> Result<(), anyhow::Error> {
+        if self.mc_ctx.is_none() {
+            return Ok(());
+        }
+
+        let fields = self.gather_pass_fields_with(center_t, refine_pyramid)?;
+        self.window_fields = Some(fields);
+
+        Ok(())
+    }
+
     /// Gathers the pass fields of the window centred on logical position `center_t`.
-    pub(crate) fn gather_pass_fields(&mut self, center_t: u32) -> Result<PassFields, anyhow::Error> {
+    pub(crate) fn gather_pass_fields_with(
+        &mut self,
+        center_t: u32,
+        refine_pyramid: Option<&GpuBuffer>,
+    ) -> Result<PassFields, anyhow::Error> {
         let centre_slot = self.phys_frame(center_t as i32);
         let centre_frame = self.slot_frame(centre_slot);
 
@@ -214,8 +239,8 @@ impl NlmDenoiser {
             let confidence = ring.confidence_slot(centre_frame);
             let subpixel = ring.subpixel_slot(centre_frame);
             let client = self.client.clone();
-            let vectors = timed(&client, self, move |front| {
-                front.refine_mapped_fields(centre_slot, &mapped)
+            let vectors = timed(&client, self, |front| {
+                front.refine_mapped_fields(centre_slot, &mapped, refine_pyramid)
             })?;
 
             return Ok(PassFields {
@@ -265,7 +290,12 @@ impl NlmDenoiser {
 
     /// Refines the luma pass's `mapped` fields by one sample around each vector on the front's
     /// own frames, and returns the refined fields.
-    fn refine_mapped_fields(&self, centre_slot: u32, mapped: &GpuBuffer) -> Result<GpuBuffer, anyhow::Error> {
+    fn refine_mapped_fields(
+        &self,
+        centre_slot: u32,
+        mapped: &GpuBuffer,
+        refine_pyramid: Option<&GpuBuffer>,
+    ) -> Result<GpuBuffer, anyhow::Error> {
         let pass = self
             .frame_pass
             .as_ref()
@@ -278,9 +308,14 @@ impl NlmDenoiser {
         let vectors = pass.gathered_vectors();
         copy_words_into(&self.client, mapped, vectors, mv_len)?;
 
+        let pyramid = refine_pyramid.unwrap_or_else(|| {
+            self.pyramid_input
+                .as_ref()
+                .expect("a front reading the luma pass has a pyramid")
+        });
         let neighbour_slots = self.neighbour_slots_buffer();
         let targets = MatchTargets {
-            pyramid: self.window_pyramid(),
+            pyramid,
             frame_count,
             centre_slot,
             neighbour_slots: &neighbour_slots,

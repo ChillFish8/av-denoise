@@ -1,13 +1,11 @@
-use super::NlmDenoiser;
-use super::dispatch::pilot_h2_inv_norm;
 use super::lookahead::lookahead_frames;
+use super::{FrameFront, FrontParams};
 use crate::collab::constants::weight_scale_with_g_max;
 use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::gpu::{GpuBuffer, GpuError};
-use crate::nlmeans::params::{ChannelMode, NlmParams};
-use crate::nlmeans::prefilter::PrefilterMode;
+use crate::nlmeans::params::ChannelMode;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
@@ -17,7 +15,6 @@ use crate::noise::scene::state::SceneReading;
 #[cfg(test)]
 use crate::noise::state::NoiseState;
 use crate::noise::{
-    DerivedCoefficients,
     DerivedValues,
     FoldSettings,
     NOISE_CHANNELS,
@@ -31,7 +28,7 @@ use crate::noise::{
 /// The geometry the front's noise state measures, `None` unless the noise is estimated
 /// automatically.
 pub(super) fn measured_noise_shape(
-    params: &NlmParams,
+    params: &FrontParams,
     width: u32,
     height: u32,
     align: StorageAlign,
@@ -45,24 +42,24 @@ pub(super) fn measured_noise_shape(
 }
 
 /// Whether the front measures the noise, which it does unless HQ is off or the sigma is pinned.
-pub(super) fn measures_noise(params: &NlmParams) -> bool {
+pub(super) fn measures_noise(params: &FrontParams) -> bool {
     params.hq.is_some_and(|hq| hq.sigma_override.is_none())
 }
 
 /// Whether a front built from `params` reads its luma sigma from a scene reading.
-pub(crate) fn reads_scene(params: &NlmParams) -> bool {
+pub(crate) fn reads_scene(params: &FrontParams) -> bool {
     let luma = params.channels == ChannelMode::Luma;
 
     measures_noise(params) && luma
 }
 
 /// Whether a front built from `params` runs or reads the shared motion pass.
-pub(crate) fn runs_motion_pass(params: &NlmParams) -> bool {
+pub(crate) fn runs_motion_pass(params: &FrontParams) -> bool {
     params.compensates_motion() || reads_scene(params)
 }
 
 /// The geometry of the front's noise state, whether or not it measures the noise.
-pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: StorageAlign) -> NoiseShape {
+pub(super) fn noise_shape(params: &FrontParams, width: u32, height: u32, align: StorageAlign) -> NoiseShape {
     NoiseShape {
         width,
         height,
@@ -75,13 +72,13 @@ pub(super) fn noise_shape(params: &NlmParams, width: u32, height: u32, align: St
     }
 }
 
-impl DeviceTimed for NlmDenoiser {
+impl DeviceTimed for FrameFront {
     fn device_timer(&mut self) -> &mut DeviceTimer {
         &mut self.device_timer
     }
 }
 
-impl NlmDenoiser {
+impl FrameFront {
     /// Device time this denoiser has spent.
     pub(crate) fn timing(&mut self) -> EngineTiming {
         let (device_time, device_samples) = self.device_timer.settle();
@@ -115,7 +112,11 @@ impl NlmDenoiser {
     /// Sets whether the noise state keeps the NLM offset tables of the search window, before the
     /// first push.
     pub(crate) fn set_offset_tables(&mut self, on: bool) -> Result<(), GpuError> {
-        let radius = on.then_some(self.params.search_radius);
+        let radius = if on {
+            self.params.offset_tables_radius
+        } else {
+            None
+        };
         self.change_noise_settings(|settings| settings.fold.offset_tables = radius)
     }
 
@@ -145,10 +146,9 @@ impl NlmDenoiser {
         measured.then_some(&self.noise)
     }
 
-    /// Folds the window around the stream's first frame as it enters the ring, for the NLM pilot.
-    pub(super) fn seed_noise_estimate_if_first_frame(&mut self) -> Result<(), anyhow::Error> {
-        let runs_pilot = matches!(self.params.prefilter, PrefilterMode::NlmSpatial { .. });
-        if !runs_pilot || self.frames_loaded != 0 || !self.noise.is_measured() {
+    /// Folds the window around the stream's first frame as it enters the ring, for a pilot pass.
+    pub(crate) fn seed_noise_estimate_if_first_frame(&mut self) -> Result<(), anyhow::Error> {
+        if self.frames_loaded != 0 || !self.noise.is_measured() {
             return Ok(());
         }
 
@@ -159,7 +159,7 @@ impl NlmDenoiser {
     }
 
     /// Folds the noise window around the stream frame at logical ring position `center_t`.
-    pub(in crate::nlmeans) fn update_noise_estimate(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
+    pub(crate) fn update_noise_estimate(&mut self, center_t: u32) -> Result<(), anyhow::Error> {
         debug_assert!(
             center_t < self.params.total_frames(),
             "center_t must be a logical ring position"
@@ -190,45 +190,17 @@ impl NlmDenoiser {
     /// The noise settings a new noise state starts from.
     pub(super) fn initial_noise_settings(&self) -> NoiseSettings {
         let sigma_scale = self.params.hq.map_or(1.0, |hq| hq.sigma_scale);
-        let coefficients = self.derived_coefficients();
         let fold = FoldSettings {
             sigma_scale,
             consumer: NoiseConsumer::default(),
-            coefficients,
-            offset_tables: Some(self.params.search_radius),
+            coefficients: self.params.derived_coefficients,
+            offset_tables: self.params.offset_tables_radius,
             spectrum: true,
         };
 
         NoiseSettings {
             reading: ReadingSettings::default(),
             fold,
-        }
-    }
-
-    /// The factors the GPU fold turns folded sigmas into derived values with.
-    fn derived_coefficients(&self) -> DerivedCoefficients {
-        let params = &self.params;
-        let auto_strength = params.hq.is_some_and(|hq| hq.auto_strength);
-        let h2_per_inverse_variance = auto_strength.then(|| params.h2_inv_norm_with(Some(1.0)));
-        let h2_fixed = params.h2_inv_norm_with(None);
-
-        let unit_sigma = [1.0f32];
-        let offset_per_variance = params.noise_offset_with(Some(&unit_sigma));
-
-        let (pilot_h2_factor, main_offset) = match params.prefilter {
-            PrefilterMode::NlmSpatial { strength_scale } => {
-                let factor = pilot_h2_inv_norm(1.0, strength_scale);
-                (factor, false)
-            },
-            _ => (1.0, true),
-        };
-
-        DerivedCoefficients {
-            h2_per_inverse_variance,
-            h2_fixed,
-            pilot_h2_factor,
-            offset_per_variance,
-            main_offset,
         }
     }
 
@@ -325,7 +297,7 @@ impl NlmDenoiser {
     }
 
     /// The main pass's noise-floor table, one entry per search candidate.
-    pub(in crate::nlmeans) fn spatial_offsets_buffer(&self) -> GpuBuffer {
+    pub(crate) fn spatial_offsets_buffer(&self) -> GpuBuffer {
         let offsets = self
             .noise
             .spatial_offsets()
@@ -335,7 +307,7 @@ impl NlmDenoiser {
     }
 
     /// The NLM pilot's noise-floor table, one entry per search candidate.
-    pub(in crate::nlmeans) fn pilot_offsets_buffer(&self) -> GpuBuffer {
+    pub(crate) fn pilot_offsets_buffer(&self) -> GpuBuffer {
         let offsets = self
             .noise
             .pilot_offsets()
@@ -352,23 +324,13 @@ impl NlmDenoiser {
         let sigma_y = pinned.unwrap_or(0.0);
         let weight = weight_scale_with_g_max(sigma_y, consumer.weight_g_max);
 
-        let h2_inv_norm = params.h2_inv_norm();
-        let input_noise_offset = params.noise_offset();
-        let (pilot_h2, noise_offset) = match params.prefilter {
-            PrefilterMode::NlmSpatial { strength_scale } => {
-                let pilot = pilot_h2_inv_norm(h2_inv_norm, strength_scale);
-                (pilot, 0.0)
-            },
-            _ => (h2_inv_norm, input_noise_offset),
-        };
-
         DerivedValues {
             sigma: [sigma_y; NOISE_CHANNELS as usize],
             weight_scale: weight,
-            h2_inv_norm,
-            pilot_h2_inv_norm: pilot_h2,
-            noise_offset,
-            input_noise_offset,
+            h2_inv_norm: params.fixed_h2_inv_norm,
+            pilot_h2_inv_norm: params.fixed_pilot_h2_inv_norm,
+            noise_offset: params.fixed_noise_offset,
+            input_noise_offset: params.fixed_input_noise_offset,
             rho: 0.0,
             sigma_scale: 1.0,
             ..DerivedValues::default()
