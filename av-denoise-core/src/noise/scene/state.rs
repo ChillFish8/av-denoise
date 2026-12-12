@@ -1,7 +1,9 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use std::sync::Once;
+use std::sync::{Once, mpsc};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::thread::JoinHandle;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+use std::thread::ThreadId;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use anyhow::{Context, ensure};
@@ -59,23 +61,84 @@ struct ReadingSlot {
     pair_stats: GpuBuffer,
 }
 
-/// A fit running on a worker thread ahead of its fold.
+/// Inputs of one prefetched window fit.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+struct PrefetchJob {
+    samples: Vec<CellSample>,
+    readings: Vec<f32>,
+    limits: (f32, f32),
+}
+
+/// Persistent worker thread that runs prefetched window fits.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+struct PrefetchWorker {
+    sender: Option<mpsc::Sender<PrefetchJob>>,
+    receiver: mpsc::Receiver<WindowFit>,
+    handle: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    thread_id: ThreadId,
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl PrefetchWorker {
+    fn spawn() -> Self {
+        let (job_tx, job_rx) = mpsc::channel::<PrefetchJob>();
+        let (result_tx, result_rx) = mpsc::channel::<WindowFit>();
+        let handle = std::thread::Builder::new()
+            .name("scene-prefetch".to_string())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let fitted = fit_window(&job.samples, &job.readings, job.limits);
+                    if result_tx.send(fitted).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("scene prefetch worker spawns");
+        #[cfg(test)]
+        let thread_id = handle.thread().id();
+
+        Self {
+            sender: Some(job_tx),
+            receiver: result_rx,
+            handle: Some(handle),
+            #[cfg(test)]
+            thread_id,
+        }
+    }
+
+    fn submit(&self, job: PrefetchJob) {
+        if let Some(sender) = self.sender.as_ref() {
+            let _ = sender.send(job);
+        }
+    }
+
+    fn wait(&self, centre: u64) -> Result<WindowFit, anyhow::Error> {
+        let message = format!("the scene fit of stream frame {centre} panicked");
+        let received = self.receiver.recv();
+
+        received.map_err(|_| anyhow::anyhow!(message))
+    }
+}
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+impl Drop for PrefetchWorker {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// A fit running on the prefetch worker ahead of its fold.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 struct PrefetchedFit {
     centre: u64,
     /// The last frame of the window it reads.
     last: u64,
-    worker: JoinHandle<WindowFit>,
-}
-
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-impl PrefetchedFit {
-    fn join(self) -> Result<WindowFit, anyhow::Error> {
-        let message = format!("the scene fit of stream frame {} panicked", self.centre);
-        let joined = self.worker.join();
-
-        joined.map_err(|_| anyhow::anyhow!(message))
-    }
+    #[cfg(test)]
+    thread_id: ThreadId,
 }
 
 /// The window a fit read and the frame sigma it gave.
@@ -163,7 +226,9 @@ pub(crate) struct SceneReading {
     /// The last frame sigma, normalised, in one device word.
     sigma: MirroredBuffer,
     trace: Option<SceneTrace>,
-    /// The fit of the next centre, started on a worker after the last fold.
+    /// The persistent worker that runs prefetched fits.
+    prefetch_worker: Option<PrefetchWorker>,
+    /// The fit of the next centre, started on the prefetch worker.
     prefetched: Option<PrefetchedFit>,
     /// The window of the last fit and the frame sigma it gave.
     fitted: Option<FittedCentre>,
@@ -222,6 +287,7 @@ impl SceneReading {
             writes_map: false,
             sigma,
             trace: None,
+            prefetch_worker: None,
             prefetched: None,
             fitted: None,
         })
@@ -260,9 +326,8 @@ impl SceneReading {
     #[cfg(test)]
     pub(crate) fn prefetched_for_test(&self) -> Option<(u64, u64, std::thread::ThreadId)> {
         let prefetched = self.prefetched.as_ref()?;
-        let worker = prefetched.worker.thread().id();
 
-        Some((prefetched.centre, prefetched.last, worker))
+        Some((prefetched.centre, prefetched.last, prefetched.thread_id))
     }
 
     /// Keeps a [SceneTrace] of every fit and cut flag from now on.
@@ -407,20 +472,28 @@ impl SceneReading {
         self.slots[index].frame = Some(frame);
 
         let readings_len = cell_readings_len(self.shape.width, self.shape.height);
-        let host_readings = if readings_len > 0 {
-            client.read::<f32>(&readings)?
-        } else {
-            Vec::new()
-        };
-
-        let cut = if pair_stats.is_some() {
+        let (host_readings, cut) = if readings_len > 0 && pair_stats.is_some() {
+            let batch = [readings.whole(), slot_stats.whole()];
+            let pending = client.read_async_batch(&batch)?;
+            pending.finish_with(|slices| {
+                let reading_words: &[f32] = bytemuck::cast_slice(slices[0]);
+                let stats_words: &[u32] = bytemuck::cast_slice(slices[1]);
+                let cut = stats_words[STATS_CUT as usize] != 0;
+                (reading_words.to_vec(), Some(cut))
+            })?
+        } else if readings_len > 0 {
+            let host_readings = client.read::<f32>(&readings)?;
+            (host_readings, None)
+        } else if pair_stats.is_some() {
             let stats = client.read::<u32>(&slot_stats)?;
-            Some(stats[STATS_CUT as usize] != 0)
+            let cut = stats[STATS_CUT as usize] != 0;
+            (Vec::new(), Some(cut))
         } else {
-            None
+            (Vec::new(), None)
         };
 
         self.take_frame(frame, host_readings, cut);
+        self.maybe_prefetch_steady_state(frame);
 
         Ok(())
     }
@@ -486,10 +559,16 @@ impl SceneReading {
         let prefetched = self.prefetched.take();
         let fitted = match prefetched {
             Some(prefetched) if prefetched.centre == centre && prefetched.last == last => {
-                prefetched.join()?
+                let worker = self
+                    .prefetch_worker
+                    .as_ref()
+                    .expect("prefetch worker exists while a fit is in flight");
+                worker.wait(prefetched.centre)?
             },
             Some(stale) => {
-                let _ = stale.worker.join();
+                if let Some(worker) = self.prefetch_worker.as_ref() {
+                    let _ = worker.wait(stale.centre);
+                }
                 self.fit_now(centre)
             },
             None => self.fit_now(centre),
@@ -537,6 +616,44 @@ impl SceneReading {
         Ok(())
     }
 
+    /// Whether every frame of the window of `centre` up to `last` has its cell readings.
+    fn has_window(&self, centre: u64, last: u64) -> bool {
+        let radius = u64::from(NOISE_WINDOW_RADIUS);
+        let first = centre.saturating_sub(radius);
+
+        (first..=last).all(|frame| self.cells.readings(frame).is_some())
+    }
+
+    /// Starts a steady-state prefetch for `frame - NOISE_WINDOW_RADIUS` when its window is complete.
+    fn maybe_prefetch_steady_state(&mut self, frame: u64) {
+        let radius = u64::from(NOISE_WINDOW_RADIUS);
+        if frame < radius {
+            return;
+        }
+
+        let candidate = frame - radius;
+        let already_fitted = self
+            .fitted
+            .is_some_and(|fitted| fitted.centre == candidate && fitted.last == frame);
+        if already_fitted {
+            return;
+        }
+
+        let already_prefetched = self
+            .prefetched
+            .as_ref()
+            .is_some_and(|fit| fit.centre == candidate && fit.last == frame);
+        if already_prefetched {
+            return;
+        }
+
+        if !self.has_window(candidate, frame) {
+            return;
+        }
+
+        let _ = self.prefetch(candidate, frame);
+    }
+
     /// Fits the window of `centre` on this thread.
     fn fit_now(&self, centre: u64) -> WindowFit {
         let samples = window_samples(centre, &self.cells, &self.cuts, NOISE_WINDOW_RADIUS);
@@ -572,14 +689,27 @@ impl SceneReading {
         let centre_readings = self.cells.readings(centre).expect("the centre is recorded");
         let readings = centre_readings.to_vec();
         let limits = self.limits;
-        let worker = std::thread::spawn(move || fit_window(&samples, &readings, limits));
+        let worker = self.prefetch_worker.get_or_insert_with(PrefetchWorker::spawn);
+        #[cfg(test)]
+        let thread_id = worker.thread_id;
+        let job = PrefetchJob {
+            samples,
+            readings,
+            limits,
+        };
+        worker.submit(job);
 
-        self.prefetched = Some(PrefetchedFit { centre, last, worker });
+        self.prefetched = Some(PrefetchedFit {
+            centre,
+            last,
+            #[cfg(test)]
+            thread_id,
+        });
 
         Ok(())
     }
 
-    /// Predicts the map of `centre` from `fit` into a fresh map buffer.
+    /// Predicts the map of `centre` from `fit`, reusing `self.map` when untraced.
     fn predict_map(
         &mut self,
         client: &GpuClient,
@@ -604,9 +734,13 @@ impl SceneReading {
             .coefficients
             .as_ref()
             .expect("the coefficients were just written");
-        let cells = cell_map_len(self.shape.width, self.shape.height) as u64;
-        let map_bytes = (cells * WORD_BYTES).max(WORD_BYTES);
-        let map = client.alloc(map_bytes)?;
+        let map = if self.trace.is_some() {
+            let cells = cell_map_len(self.shape.width, self.shape.height) as u64;
+            let map_bytes = (cells * WORD_BYTES).max(WORD_BYTES);
+            client.alloc(map_bytes)?
+        } else {
+            self.map.clone()
+        };
         let frame_geometry = FrameGeometry {
             width: self.shape.width,
             height: self.shape.height,
@@ -618,14 +752,18 @@ impl SceneReading {
             &map,
             frame_geometry,
         )?;
-        self.map = map.clone();
+        if self.trace.is_some() {
+            self.map = map.clone();
+        }
 
         Ok(map)
     }
 
     fn join_prefetched(&mut self) {
-        if let Some(prefetched) = self.prefetched.take() {
-            let _ = prefetched.worker.join();
+        if let Some(prefetched) = self.prefetched.take()
+            && let Some(worker) = self.prefetch_worker.as_ref()
+        {
+            let _ = worker.wait(prefetched.centre);
         }
     }
 }

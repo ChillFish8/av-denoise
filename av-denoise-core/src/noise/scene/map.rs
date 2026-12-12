@@ -61,15 +61,21 @@ fn fitted_cell(reading: &[f32], limits: (f32, f32)) -> bool {
 /// fitted.
 pub(crate) fn frame_sigma(fit: &SceneFit, readings: &[f32], limits: (f32, f32)) -> f32 {
     let fields = FIELDS as usize;
-    let cells = readings.chunks_exact(fields);
-    let mut fitted: Vec<f32> = cells
-        .clone()
-        .filter(|reading| fitted_cell(reading, limits))
-        .map(|reading| predicted_deviation(fit, reading))
-        .collect();
+    let cell_count = readings.len() / fields;
+    let mut fitted = Vec::with_capacity(cell_count);
+
+    for reading in readings.chunks_exact(fields) {
+        if fitted_cell(reading, limits) {
+            let deviation = predicted_deviation(fit, reading);
+            fitted.push(deviation);
+        }
+    }
 
     if fitted.is_empty() {
-        fitted = cells.map(|reading| predicted_deviation(fit, reading)).collect();
+        for reading in readings.chunks_exact(fields) {
+            let deviation = predicted_deviation(fit, reading);
+            fitted.push(deviation);
+        }
     }
 
     let median = median_of(&mut fitted);
@@ -78,16 +84,21 @@ pub(crate) fn frame_sigma(fit: &SceneFit, readings: &[f32], limits: (f32, f32)) 
 }
 
 /// The median of `values`, the mean of the middle two for an even count and 0 when empty.
-fn median_of(values: &mut [f32]) -> f32 {
+pub(crate) fn median_of(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
 
-    values.sort_unstable_by(f32::total_cmp);
-
     let count = values.len();
-    let upper = values[count / 2];
-    let lower = values[(count - 1) / 2];
+    let upper_index = count / 2;
+    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, f32::total_cmp);
+    let upper = *upper_ref;
+
+    if !count.is_multiple_of(2) {
+        return (upper + upper) * 0.5;
+    }
+
+    let lower = below.iter().copied().max_by(f32::total_cmp).unwrap_or(upper);
 
     (lower + upper) * 0.5
 }

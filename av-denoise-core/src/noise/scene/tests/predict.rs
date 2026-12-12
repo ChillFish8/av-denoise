@@ -7,7 +7,7 @@ use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL,
 use crate::noise::scene::cells::{cell_readings_len, clip_limits};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
 use crate::noise::scene::kernels::run_map_predict;
-use crate::noise::scene::map::{coefficient_words, frame_sigma, predicted_deviation};
+use crate::noise::scene::map::{coefficient_words, frame_sigma, median_of, predicted_deviation};
 use crate::noise::scene::state::SceneReading;
 use crate::testing::test_gpu_client;
 
@@ -358,4 +358,48 @@ fn a_centre_fitted_again_over_its_window_fits_once_and_keeps_the_prefetch() {
     assert_eq!(again_sigma, spot_sigma);
     assert_eq!(seeded_map, spot_map);
     assert_eq!(seeded_next, spot_next);
+}
+
+fn sorted_median_reference(values: &mut [f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+
+    values.sort_unstable_by(f32::total_cmp);
+
+    let count = values.len();
+    let upper = values[count / 2];
+    let lower = values[(count - 1) / 2];
+
+    (lower + upper) * 0.5
+}
+
+#[test]
+fn median_of_matches_sorted_median_bit_for_bit() {
+    let cases: [Vec<f32>; 6] = [
+        vec![],
+        vec![4.25],
+        vec![9.0, 1.0],
+        vec![5.0, 2.0, 8.0],
+        vec![3.0, 3.0, 3.0, 3.0],
+        vec![-0.0, 0.0, 1.0e-38, 1.0e30, 2.5, 2.5],
+    ];
+
+    for case in cases {
+        let mut fast = case.clone();
+        let mut reference = case;
+        let got = median_of(&mut fast);
+        let want = sorted_median_reference(&mut reference);
+        assert_eq!(got.to_bits(), want.to_bits());
+    }
+
+    let mut noise = Noise::new(0xBEEF_1234);
+    for count in [32_399usize, 32_400usize] {
+        let values: Vec<f32> = (0..count).map(|_| noise.uniform(0.0, 50.0) as f32).collect();
+        let mut fast = values.clone();
+        let mut reference = values;
+        let got = median_of(&mut fast);
+        let want = sorted_median_reference(&mut reference);
+        assert_eq!(got.to_bits(), want.to_bits(), "count={count}");
+    }
 }

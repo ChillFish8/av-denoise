@@ -242,3 +242,205 @@ fn gpu_scene_reading_drop_joins_prefetched_worker() {
 
     drop(scene);
 }
+
+#[test]
+fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
+    let gpu = test_gpu_client();
+    let shape = SceneShape {
+        width: 64,
+        height: 64,
+        reach: 2,
+        delay: 12,
+        bit_depth: 8,
+        full_range: true,
+    };
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+    scene.write_map();
+    scene.start_trace();
+
+    let fields = crate::noise::scene::cells::cell_fields::FIELDS as usize;
+    let level_idx = crate::noise::scene::cells::cell_fields::LEVEL as usize;
+    let luma_idx = crate::noise::scene::cells::cell_fields::LUMA as usize;
+    let luma_min_idx = crate::noise::scene::cells::cell_fields::LUMA_MIN as usize;
+    let luma_max_idx = crate::noise::scene::cells::cell_fields::LUMA_MAX as usize;
+    let cb_idx = crate::noise::scene::cells::cell_fields::CB as usize;
+    let cr_idx = crate::noise::scene::cells::cell_fields::CR as usize;
+    let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
+
+    let make_readings = |level: f32| {
+        let mut readings = vec![0.0_f32; readings_len];
+        for cell in readings.chunks_exact_mut(fields) {
+            cell[level_idx] = level;
+            cell[luma_idx] = 128.0;
+            cell[luma_min_idx] = 100.0;
+            cell[luma_max_idx] = 150.0;
+            cell[cb_idx] = 128.0;
+            cell[cr_idx] = 128.0;
+        }
+        readings
+    };
+
+    let low = make_readings(4.0);
+    let high = make_readings(25.0);
+    scene.record_for_test(&gpu, 0, &low, None).expect("record 0");
+    scene
+        .record_for_test(&gpu, 1, &high, Some(true))
+        .expect("record 1");
+
+    let _ = scene.fit_centre(&gpu, 0, 1).expect("fit 0");
+    let _ = scene.fit_centre(&gpu, 1, 1).expect("fit 1");
+
+    let trace = scene.take_trace();
+    assert_eq!(trace.fits.len(), 2);
+
+    let map0 = trace.fits[0].map.as_ref().expect("trace 0 map");
+    let map1 = trace.fits[1].map.as_ref().expect("trace 1 map");
+    assert_ne!(format!("{map0:?}"), format!("{map1:?}"));
+
+    let host_map0 = gpu.read::<f32>(map0).expect("read map 0");
+    let host_map1 = gpu.read::<f32>(map1).expect("read map 1");
+    assert!(
+        host_map0.iter().all(|&value| (value - 2.0).abs() < 1.0e-4),
+        "first traced map was overwritten: {:?}",
+        &host_map0[..4]
+    );
+    assert!(
+        host_map1.iter().all(|&value| (value - 5.0).abs() < 1.0e-4),
+        "second traced map unexpected: {:?}",
+        &host_map1[..4]
+    );
+}
+
+#[test]
+fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
+    let gpu = test_gpu_client();
+    let shape = SceneShape {
+        width: 64,
+        height: 64,
+        reach: 2,
+        delay: 12,
+        bit_depth: 8,
+        full_range: true,
+    };
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+    scene.write_map();
+
+    let fields = crate::noise::scene::cells::cell_fields::FIELDS as usize;
+    let level_idx = crate::noise::scene::cells::cell_fields::LEVEL as usize;
+    let luma_idx = crate::noise::scene::cells::cell_fields::LUMA as usize;
+    let luma_min_idx = crate::noise::scene::cells::cell_fields::LUMA_MIN as usize;
+    let luma_max_idx = crate::noise::scene::cells::cell_fields::LUMA_MAX as usize;
+    let cb_idx = crate::noise::scene::cells::cell_fields::CB as usize;
+    let cr_idx = crate::noise::scene::cells::cell_fields::CR as usize;
+    let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
+
+    let make_readings = |level: f32| {
+        let mut readings = vec![0.0_f32; readings_len];
+        for cell in readings.chunks_exact_mut(fields) {
+            cell[level_idx] = level;
+            cell[luma_idx] = 128.0;
+            cell[luma_min_idx] = 100.0;
+            cell[luma_max_idx] = 150.0;
+            cell[cb_idx] = 128.0;
+            cell[cr_idx] = 128.0;
+        }
+        readings
+    };
+
+    let low = make_readings(4.0);
+    let high = make_readings(25.0);
+    scene.record_for_test(&gpu, 0, &low, None).expect("record 0");
+    scene
+        .record_for_test(&gpu, 1, &high, Some(true))
+        .expect("record 1");
+
+    let initial_id = format!("{:?}", scene.map());
+    let _ = scene.fit_centre(&gpu, 0, 1).expect("fit 0");
+    let first_id = format!("{:?}", scene.map());
+    let first_map = gpu.read::<f32>(scene.map()).expect("read map 0");
+
+    let _ = scene.fit_centre(&gpu, 1, 1).expect("fit 1");
+    let second_id = format!("{:?}", scene.map());
+    let second_map = gpu.read::<f32>(scene.map()).expect("read map 1");
+
+    assert_eq!(initial_id, first_id, "untraced fit should reuse self.map");
+    assert_eq!(first_id, second_id, "untraced refit should reuse self.map");
+    assert!(first_map.iter().all(|&value| (value - 2.0).abs() < 1.0e-4));
+    assert!(second_map.iter().all(|&value| (value - 5.0).abs() < 1.0e-4));
+}
+
+#[test]
+fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() {
+    let gpu = test_gpu_client();
+    let shape = test_shape();
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+
+    let grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
+    let layout = RingLayout::new(&grid, REACH, RING_SLOTS, device_align(&gpu));
+    let word = WORD_BYTES as usize;
+    let vector_words = layout.vector_bytes() as usize / word;
+    let stats_words = layout.stats_bytes() as usize / word;
+    let vectors = gpu
+        .upload_read_only(&vec![0_i32; vector_words])
+        .expect("gpu vectors");
+    let offsets = gpu
+        .upload_read_only(&vec![0.0_f32; vector_words])
+        .expect("gpu offsets");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; stats_words])
+        .expect("gpu stats");
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        stats: &stats,
+        layout: &layout,
+    };
+    let no_cut_words = [0_u32; PAIR_STATS_WORDS as usize];
+    let gpu_no_cut = gpu.upload_read_only(&no_cut_words).expect("gpu no cut");
+
+    let radius = u64::from(NOISE_WINDOW_RADIUS);
+    let plane_data = noisy_plane(WIDTH, HEIGHT, 77, 0.03);
+    let plane_buf = gpu.upload_read_only(&plane_data).expect("gpu plane");
+
+    // Out-of-order insert at frame == radius with earlier frames missing must not fail or prefetch.
+    scene
+        .store_plane(&gpu, &plane_buf, 0, radius)
+        .expect("store out of order");
+    scene
+        .queue_frame(&gpu, &ring, 0, radius, &[], Some(gpu_no_cut.whole()))
+        .expect("out-of-order queue_frame must succeed");
+    assert!(
+        scene.prefetched_for_test().is_none(),
+        "incomplete window must not start a prefetch"
+    );
+
+    scene.reset();
+
+    // Steady-state sequential queueing starts prefetching centre 0 once frame == radius arrives.
+    for frame in 0..=radius {
+        scene
+            .store_plane(&gpu, &plane_buf, 0, frame)
+            .expect("store sequential");
+        let pair = (frame > 0).then(|| gpu_no_cut.whole());
+        scene
+            .queue_frame(&gpu, &ring, 0, frame, &[], pair)
+            .expect("queue sequential");
+    }
+
+    let prefetched = scene
+        .prefetched_for_test()
+        .expect("steady-state queue_frame should prefetch centre 0");
+    assert_eq!((prefetched.0, prefetched.1), (0, radius));
+
+    let sigma = scene.fit_centre(&gpu, 0, radius).expect("fit centre 0");
+    assert!(sigma.is_finite());
+
+    // Re-queueing frame == radius when (0, radius) is already fitted must not launch a redundant prefetch.
+    scene
+        .queue_frame(&gpu, &ring, 0, radius, &[], Some(gpu_no_cut.whole()))
+        .expect("re-queue frame");
+    assert!(
+        scene.prefetched_for_test().is_none(),
+        "already-fitted window must not be prefetched again"
+    );
+}

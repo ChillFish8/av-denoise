@@ -420,3 +420,45 @@ fn a_scene_moving_as_a_whole_keeps_its_colour_dependence() {
         assert_near(predicted, expected, SUPPORTED_TOLERANCE, &context);
     }
 }
+
+#[test]
+fn set_chroma_matches_trig_reference() {
+    let mut neutral = plain_sample(1.0, 128.0);
+    neutral.set_chroma(128.0, 128.0);
+    assert_eq!(neutral.saturation, 0.0);
+    assert_eq!(neutral.hue_cos, 0.0);
+    assert_eq!(neutral.hue_sin, 0.0);
+
+    for cb_step in 0..=32 {
+        for cr_step in 0..=32 {
+            let cb = (cb_step as f32) * (255.0 / 32.0);
+            let cr = (cr_step as f32) * (255.0 / 32.0);
+            let blue = cb - 128.0;
+            let red = cr - 128.0;
+            let distance = blue.hypot(red);
+            let expected_sat = (distance / 112.0).clamp(0.0, 1.0);
+            let hue = red.atan2(blue);
+            let expected_cos = expected_sat * hue.cos();
+            let expected_sin = expected_sat * hue.sin();
+
+            let mut sample = plain_sample(1.0, 128.0);
+            sample.set_chroma(cb, cr);
+
+            assert!(
+                (sample.saturation - expected_sat).abs() <= 1.0e-6,
+                "cb={cb} cr={cr}: sat {} vs {expected_sat}",
+                sample.saturation
+            );
+            assert!(
+                (sample.hue_cos - expected_cos).abs() <= 1.0e-6,
+                "cb={cb} cr={cr}: cos {} vs {expected_cos}",
+                sample.hue_cos
+            );
+            assert!(
+                (sample.hue_sin - expected_sin).abs() <= 1.0e-6,
+                "cb={cb} cr={cr}: sin {} vs {expected_sin}",
+                sample.hue_sin
+            );
+        }
+    }
+}
