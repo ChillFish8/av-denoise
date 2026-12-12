@@ -147,9 +147,8 @@ pub struct OpenOptions {
     pub disable_f16: bool,
     /// How many independent hardware queues to open, one per worker. Zero and one mean one queue.
     ///
-    /// Fewer open when the device has no compute family with that many, and the
-    /// `AVD_VULKAN_QUEUES` environment variable caps it. Use [GpuClient::for_worker] to give each
-    /// worker its own queue.
+    /// Fewer open when the device has no compute family with that many. Use
+    /// [GpuClient::for_worker] to give each worker its own queue.
     pub requested_queues: u32,
 }
 

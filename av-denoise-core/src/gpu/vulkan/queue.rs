@@ -108,9 +108,9 @@ impl QueueSet {
         submitted.map_err(|error| backend_error("submit work", error))
     }
 
-    /// Destroys the semaphore. The device must be idle.
+    /// Destroys the semaphore. Every submission on this lane must have finished.
     pub fn destroy(&self, device: &ash::Device) {
-        // SAFETY: the device is idle, so no submission still uses the semaphore.
+        // SAFETY: every submission on this lane has finished, so none still uses the semaphore.
         unsafe { device.destroy_semaphore(self.timeline, None) };
     }
 }
@@ -469,9 +469,11 @@ impl Recorder {
         Ok(Some(command_buffer))
     }
 
-    /// Destroys the pool and every command buffer in it. The device must be idle.
+    /// Destroys the pool and every command buffer in it. Every submission on this lane must have
+    /// finished.
     pub fn destroy(&mut self, device: &ash::Device) {
-        // SAFETY: the device is idle, so no submission still uses the pool's command buffers.
+        // SAFETY: every submission on this lane has finished, so none still uses the pool's
+        // command buffers.
         unsafe { device.destroy_command_pool(self.pool, None) };
         self.open = None;
         self.in_flight.clear();

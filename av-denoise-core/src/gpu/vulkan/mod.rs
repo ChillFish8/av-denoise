@@ -1037,18 +1037,18 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         let device = &self.shared.device.device;
+        let state = self.state.get_mut();
+        let state = state.unwrap_or_else(PoisonError::into_inner);
 
-        // SAFETY: waiting for idle has no preconditions beyond a live device.
-        let idle = unsafe { device.device_wait_idle() };
-        if let Err(error) = idle {
+        if state.submitted > 0
+            && let Err(error) = self.queues.wait(device, state.submitted)
+        {
             tracing::warn!("cannot wait for the GPU to finish, {error}");
         }
 
         self.timestamps.destroy(device);
         self.async_timestamps.destroy(device);
 
-        let state = self.state.get_mut();
-        let state = state.unwrap_or_else(PoisonError::into_inner);
         let mut memory = lock(&self.shared.memory);
 
         for retired in state.retired.drain(..) {
@@ -1086,13 +1086,9 @@ impl Drop for Shared {
     }
 }
 
-/// The queue count a client asks for: its request, capped by `AVD_VULKAN_QUEUES` when set.
+/// The queue count a client asks for, at least one.
 fn requested_queues(options: &OpenOptions) -> u32 {
-    let requested = options.requested_queues.max(1);
-    let forced = std::env::var("AVD_VULKAN_QUEUES").ok();
-    let cap = forced.and_then(|value| value.trim().parse::<u32>().ok());
-
-    cap.map_or(requested, |cap| requested.min(cap.max(1)))
+    options.requested_queues.max(1)
 }
 
 /// Locks `mutex`, carrying on past a panic on another thread.

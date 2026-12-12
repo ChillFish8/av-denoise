@@ -4,8 +4,8 @@ use super::{GpuBuffer, GpuClient, GpuError};
 /// A small GPU buffer the host rewrites only when its contents change.
 ///
 /// The host keeps the bytes it last wrote. An update with the same bytes keeps the current buffer
-/// and uploads nothing. Small word-aligned changes write in place via [GpuClient::write_small];
-/// larger or unaligned changes upload into a fresh buffer of the same size.
+/// and uploads nothing. Small word-aligned changes write in place via [GpuClient::write_small].
+/// Larger or unaligned changes upload into a fresh buffer of the same size.
 pub(crate) struct MirroredBuffer {
     buffer: GpuBuffer,
     contents: Vec<u8>,
