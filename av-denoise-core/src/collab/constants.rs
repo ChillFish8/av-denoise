@@ -10,6 +10,15 @@ pub const TRANSPOSE_STRIDE9_PINGPONG_FLOATS: u32 = 144;
 /// Double-buffered quad-sum floats shared by strip-shared `collab_search`.
 pub const STRIP_SHARED_QUAD_FLOATS: u32 = 18;
 
+/// Reference patches per workgroup along each axis in sliding-box `collab_search`.
+pub const SLIDING_BOX_REFS_SIDE: u32 = 7;
+
+/// Pixels in the 32x32 staged reference tile of sliding-box `collab_search`.
+pub const SLIDING_BOX_TILE_PIXELS: u32 = 32 * 32;
+
+/// Double-buffered sub-block SSD floats shared by sliding-box `collab_search`.
+pub const SLIDING_BOX_SUB_FLOATS: u32 = 128;
+
 /// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterTranspose {
@@ -54,6 +63,8 @@ pub enum Centre {
     Sliding,
     /// Shares 36 unique column partials across eight horizontal references via a 72-byte LDS buffer.
     StripShared,
+    /// Shares 4x4 sub-block SSDs across a 7x7 grid of overlapping references in offset-major order.
+    SlidingBox,
 }
 
 impl Centre {
@@ -64,6 +75,7 @@ impl Centre {
             Centre::Tiled => "_tiled",
             Centre::Sliding => "_sliding",
             Centre::StripShared => "_strip_shared",
+            Centre::SlidingBox => "_sliding_box",
         }
     }
 }
@@ -337,11 +349,17 @@ pub const WEIGHT_CLAMP: f32 = 1.0;
 pub const WEIGHT_GAIN: f32 = ACCUM_CLAMP / WEIGHT_CLAMP;
 
 /// Low 8 bits of the member buffer's group word hold the member count.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by collab tests and gpu verifier")
+)]
 pub const GROUP_SIZE_MASK: u32 = 0xFF;
 
 /// Flag bit in the member buffer's group word indicating a volume grid.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by collab tests"))]
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by collab tests and gpu verifier")
+)]
 pub const GROUP_USES_GRID: u32 = 0x100;
 
 /// Distance an unfilled match slot holds.
@@ -361,13 +379,13 @@ pub(crate) fn pack_pos_t_host(x: u32, y: u32, t: u32) -> u32 {
 }
 
 /// Host mirror of reading the coordinates out of a packed member word.
-#[cfg(test)]
+#[cfg(any(test, feature = "vulkan", feature = "metal"))]
 pub(crate) fn unpack_pos_host(packed: u32) -> (u32, u32) {
     (packed & 0x1FFF, (packed >> 13) & 0x1FFF)
 }
 
 /// Host mirror of reading the neighbour field out of a packed member word.
-#[cfg(test)]
+#[cfg(any(test, feature = "vulkan", feature = "metal"))]
 pub(crate) fn unpack_t_host(packed: u32) -> u32 {
     packed >> 26
 }

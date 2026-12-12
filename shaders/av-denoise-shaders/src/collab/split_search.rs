@@ -16,6 +16,16 @@ use super::group::clamp_top_left;
 use super::motion_members::MotionGrid;
 use super::plane_ops::group_base;
 use super::search::{finish_search_group, load_reference_column, search_group};
+use super::sliding_box::{
+    BOX_REFS_SIDE,
+    BOX_SUB_BUF_FLOATS,
+    BoxSearch,
+    box_ref_tile_elems,
+    finish_sliding_box_group,
+    is_interior_box,
+    sliding_box_edge_centre,
+    sliding_box_interior_centre,
+};
 use super::strip_shared::{STRIP_QUAD_BUF_FLOATS, is_interior_strip, strip_shared_centre_search};
 use super::tile::load_centre_tile;
 use super::{
@@ -748,3 +758,297 @@ f32_strip_search_entry!(collab_search_strip_c1_f32, 1);
 f32_strip_search_entry!(collab_search_strip_c2_f32, 2);
 f16_strip_search_entry!(collab_search_strip_c1_f16, F16LumaSearch, f16, 1);
 f16_strip_search_entry!(collab_search_strip_c2_f16, F16ChromaSearch, u32, 2);
+
+/// Shared body for every offset-major 7x7 sliding-box `collab_search` entry point.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a spirv builtin, binding, spec constant or push constant"
+)]
+fn collab_search_box_body<S: BoxSearch, const C: u32, const REF_TILE: usize>(
+    local_id: UVec3,
+    group_id: UVec3,
+    ring: &[f32],
+    search_ring: &[S::Elem],
+    mv_field: &[i32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    grain_autocov: &[f32],
+    members: &mut [u32],
+    ref_tile: &mut [S::Elem; REF_TILE],
+    sub_buf: &mut [f32; BOX_SUB_BUF_FLOATS],
+    push: &SearchPush,
+    radius: u32,
+    grid_frames: u32,
+    mv_stride: u32,
+    conf_stride: u32,
+    blk_step: u32,
+    blksize: u32,
+    blocks_x: u32,
+    blocks_y: u32,
+    width: u32,
+    height: u32,
+    refs_x: u32,
+    refs_y: u32,
+    spatial_radius: u32,
+    grain_matching: u32,
+) {
+    let lid = local_id.x;
+    let tx = lid & 7;
+    let ty = lid >> 3;
+    let bx = group_id.x;
+    let by = group_id.y;
+
+    let max_x = width - PATCH_SIZE;
+    let max_y = height - PATCH_SIZE;
+    let grain_on = (C == 1) & (grain_matching != 0);
+    let scale = channel_scale(C);
+    let grain_unit = grain_share_unit(scale);
+    let grain_zero = lag_zero_share(grain_autocov, grain_unit, grain_on);
+
+    let motion = MotionGrid {
+        radius,
+        mv_stride,
+        conf_stride,
+        blk_step,
+        blksize,
+        blocks_x,
+        blocks_y,
+    };
+
+    let ref_ix = bx * BOX_REFS_SIDE + tx;
+    let ref_iy = by * BOX_REFS_SIDE + ty;
+    let is_ref = (tx < BOX_REFS_SIDE) & (ty < BOX_REFS_SIDE);
+    let live = is_ref & (ref_ix < refs_x) & (ref_iy < refs_y);
+
+    let interior = is_interior_box(bx, by, spatial_radius, width, height);
+    let mut member_pos = [0_u32; 8];
+
+    let k_use = if interior {
+        let x0 = bx * BOX_REFS_SIDE * STEP;
+        let y0 = by * BOX_REFS_SIDE * STEP;
+        sliding_box_interior_centre::<S, C, REF_TILE>(
+            ring,
+            search_ring,
+            ref_tile,
+            sub_buf,
+            grain_autocov,
+            x0,
+            y0,
+            lid,
+            tx,
+            ty,
+            push.centre_slot,
+            width,
+            height,
+            spatial_radius,
+            scale,
+            grain_unit,
+            grain_zero,
+            grain_on,
+            &mut member_pos,
+        )
+    } else if live {
+        let ref_x_raw = ref_ix * STEP;
+        let ref_y_raw = ref_iy * STEP;
+        let ref_x = ref_x_raw.min(max_x);
+        let ref_y = ref_y_raw.min(max_y);
+        sliding_box_edge_centre::<S, C>(
+            ring,
+            search_ring,
+            grain_autocov,
+            ref_x,
+            ref_y,
+            push.centre_slot,
+            width,
+            height,
+            spatial_radius,
+            scale,
+            grain_unit,
+            grain_zero,
+            grain_on,
+            &mut member_pos,
+        )
+    } else {
+        0
+    };
+
+    if live {
+        let group_word = finish_sliding_box_group::<S, C>(
+            ring,
+            search_ring,
+            mv_field,
+            confidence,
+            neighbour_slots,
+            push.centre_slot,
+            scale,
+            push.c_min,
+            grid_frames,
+            width,
+            height,
+            motion,
+            k_use,
+            &mut member_pos,
+        );
+
+        let ref_idx = ref_iy * refs_x + ref_ix;
+        let first_word = ref_idx * MEMBER_WORDS;
+
+        unroll!(M in 0..8 => {
+            write_unchecked(members, first_word + M, member_pos[M as usize]);
+        });
+        write_unchecked(members, first_word + MAX_K, group_word);
+    }
+}
+
+/// Emits one 64-thread f32 sliding-box `collab_search` compute entry point.
+macro_rules! f32_box_search_entry {
+    ($name:ident, $channels:literal, $ref_tile:expr) => {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "spirv compute entry declares all bindings, builtins and spec constants"
+        )]
+        #[spirv(compute(threads(64)))]
+        pub fn $name(
+            #[spirv(local_invocation_id)] local_id: UVec3,
+            #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] mv_field: &[i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] grain_autocov: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] members: &mut [u32],
+            #[spirv(workgroup)] ref_tile: &mut [f32; $ref_tile],
+            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_SUB_BUF_FLOATS],
+            #[spirv(push_constant)] push: &SearchPush,
+            #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
+            #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
+            #[spirv(spec_constant(id = 2, default = 1))] mv_stride: u32,
+            #[spirv(spec_constant(id = 3, default = 1))] conf_stride: u32,
+            #[spirv(spec_constant(id = 4, default = 8))] blk_step: u32,
+            #[spirv(spec_constant(id = 5, default = 16))] blksize: u32,
+            #[spirv(spec_constant(id = 6, default = 1))] blocks_x: u32,
+            #[spirv(spec_constant(id = 7, default = 1))] blocks_y: u32,
+            #[spirv(spec_constant(id = 8, default = 64))] width: u32,
+            #[spirv(spec_constant(id = 9, default = 64))] height: u32,
+            #[spirv(spec_constant(id = 10, default = 1))] refs_x: u32,
+            #[spirv(spec_constant(id = 11, default = 9))] spatial_radius: u32,
+            #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
+            #[spirv(spec_constant(id = 16, default = 1))] refs_y: u32,
+        ) {
+            collab_search_box_body::<F32Search, $channels, { $ref_tile }>(
+                local_id,
+                group_id,
+                ring,
+                ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                grain_autocov,
+                members,
+                ref_tile,
+                sub_buf,
+                push,
+                radius,
+                grid_frames,
+                mv_stride,
+                conf_stride,
+                blk_step,
+                blksize,
+                blocks_x,
+                blocks_y,
+                width,
+                height,
+                refs_x,
+                refs_y,
+                spatial_radius,
+                grain_matching,
+            );
+        }
+    };
+}
+
+/// Emits one 64-thread f16 sliding-box `collab_search` compute entry point.
+macro_rules! f16_box_search_entry {
+    ($name:ident, $search:ty, $elem:ty, $channels:literal, $ref_tile:expr) => {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "spirv compute entry declares all bindings, builtins and spec constants"
+        )]
+        #[spirv(compute(threads(64)))]
+        pub fn $name(
+            #[spirv(local_invocation_id)] local_id: UVec3,
+            #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[$elem],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] mv_field: &[i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] confidence: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] neighbour_slots: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] grain_autocov: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] members: &mut [u32],
+            #[spirv(workgroup)] ref_tile: &mut [$elem; $ref_tile],
+            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_SUB_BUF_FLOATS],
+            #[spirv(push_constant)] push: &SearchPush,
+            #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
+            #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
+            #[spirv(spec_constant(id = 2, default = 1))] mv_stride: u32,
+            #[spirv(spec_constant(id = 3, default = 1))] conf_stride: u32,
+            #[spirv(spec_constant(id = 4, default = 8))] blk_step: u32,
+            #[spirv(spec_constant(id = 5, default = 16))] blksize: u32,
+            #[spirv(spec_constant(id = 6, default = 1))] blocks_x: u32,
+            #[spirv(spec_constant(id = 7, default = 1))] blocks_y: u32,
+            #[spirv(spec_constant(id = 8, default = 64))] width: u32,
+            #[spirv(spec_constant(id = 9, default = 64))] height: u32,
+            #[spirv(spec_constant(id = 10, default = 1))] refs_x: u32,
+            #[spirv(spec_constant(id = 11, default = 9))] spatial_radius: u32,
+            #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
+            #[spirv(spec_constant(id = 16, default = 1))] refs_y: u32,
+        ) {
+            collab_search_box_body::<$search, $channels, { $ref_tile }>(
+                local_id,
+                group_id,
+                ring,
+                search_ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                grain_autocov,
+                members,
+                ref_tile,
+                sub_buf,
+                push,
+                radius,
+                grid_frames,
+                mv_stride,
+                conf_stride,
+                blk_step,
+                blksize,
+                blocks_x,
+                blocks_y,
+                width,
+                height,
+                refs_x,
+                refs_y,
+                spatial_radius,
+                grain_matching,
+            );
+        }
+    };
+}
+
+f32_box_search_entry!(collab_search_box_c1_f32, 1, box_ref_tile_elems(1));
+f32_box_search_entry!(collab_search_box_c2_f32, 2, box_ref_tile_elems(2));
+f16_box_search_entry!(
+    collab_search_box_c1_f16,
+    F16LumaSearch,
+    f16,
+    1,
+    box_ref_tile_elems(1)
+);
+f16_box_search_entry!(
+    collab_search_box_c2_f16,
+    F16ChromaSearch,
+    u32,
+    2,
+    box_ref_tile_elems(1)
+);

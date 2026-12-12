@@ -222,8 +222,8 @@ fn f32_search_entries_need_no_f16() {
         }
     }
 
-    assert_eq!(f32_count, 9, "expected 9 f32 collab_search entries");
-    assert_eq!(f16_count, 9, "expected 9 f16 collab_search entries");
+    assert_eq!(f32_count, 11, "expected 11 f32 collab_search entries");
+    assert_eq!(f16_count, 11, "expected 11 f16 collab_search entries");
 }
 
 #[test]
@@ -238,6 +238,10 @@ fn f16_entries_are_refused_without_f16() {
     });
     let strip_shared = SearchVariant(CollabVariant {
         centre: Centre::StripShared,
+        ..CollabVariant::BASELINE
+    });
+    let sliding_box = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBox,
         ..CollabVariant::BASELINE
     });
 
@@ -289,6 +293,8 @@ fn f16_entries_are_refused_without_f16() {
         (2, 16, tiled),
         (1, 9, strip_shared),
         (2, 9, strip_shared),
+        (1, 9, sliding_box),
+        (2, 9, sliding_box),
     ];
     let builds_before = gpu.pipeline_builds();
 
@@ -363,6 +369,10 @@ fn every_f16_search_variant_writes_the_baseline_members_on_rust_gpu() {
             let want = run_search_f16_rust_gpu(&gpu, &case, baseline);
 
             for &variant in SearchVariant::ALL {
+                if variant.0.centre == Centre::SlidingBox {
+                    continue;
+                }
+
                 let got = run_search_f16_rust_gpu(&gpu, &case, variant);
                 let label = format!("f16 variant c={channels} grain={grain} {:?}", variant.0);
                 assert_bits_eq(&label, &want, &got);

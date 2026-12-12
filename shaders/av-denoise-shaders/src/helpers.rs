@@ -387,6 +387,12 @@ pub(crate) fn sum_f16x2_to_f32(value: Half2) -> f32 {
     lo + hi
 }
 
+/// Widens both `f16` lanes to `f32` values.
+#[inline(always)]
+pub(crate) fn half2_to_f32x2(value: Half2) -> (f32, f32) {
+    (value.lo as f32, value.hi as f32)
+}
+
 /// Runs a three operand `GLSL.std.450` instruction on a float type.
 ///
 /// Its result is marked `NoContraction`, so the driver keeps the instruction whole.

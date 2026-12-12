@@ -131,10 +131,11 @@ pub(crate) fn fused_kernel(
     search: SearchType,
     variant: CollabVariant,
 ) -> Result<&'static KernelEntry, GpuError> {
-    if variant.centre == Centre::StripShared {
+    if matches!(variant.centre, Centre::StripShared | Centre::SlidingBox) {
+        let name = variant.centre.name_suffix().trim_start_matches('_').to_string();
         return Err(GpuError::MissingVariant {
             name: "collab_fused",
-            variant: "strip_shared".to_string(),
+            variant: name,
         });
     }
 
@@ -173,7 +174,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Global => 0,
         Centre::Tiled => 1,
         Centre::Sliding => 2,
-        Centre::StripShared => unreachable!("strip_shared is search-only"),
+        Centre::StripShared | Centre::SlidingBox => unreachable!("search-only centre variant"),
     }
 }
 

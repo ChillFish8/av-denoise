@@ -19,6 +19,8 @@ pub use self::collab_split::{
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::collab_split::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

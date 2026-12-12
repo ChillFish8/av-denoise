@@ -4,6 +4,8 @@ use crate::collab::constants::{
     ACCUM_SCALE,
     Centre,
     CollabVariant,
+    SLIDING_BOX_SUB_FLOATS,
+    SLIDING_BOX_TILE_PIXELS,
     STRIP_SHARED_QUAD_FLOATS,
     TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
     Walk,
@@ -45,7 +47,6 @@ use crate::tune::{
     DecideLimits,
     DeviceClass,
     DeviceLimits,
-    Fidelity,
     FidelityClass,
     Legality,
     PipelineProfile,
@@ -53,7 +54,6 @@ use crate::tune::{
     SiteCandidate,
     VariantSite,
     choose,
-    compare_outputs,
     legal_candidates,
     priority_for,
     tune_site,
@@ -113,8 +113,8 @@ fn the_listed_variants_cross_every_dimension() {
 }
 
 #[test]
-fn search_variant_inventory_includes_strip_shared() {
-    assert_eq!(SearchVariant::ALL.len(), 12);
+fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
+    assert_eq!(SearchVariant::ALL.len(), 14);
 
     let mut seen = HashSet::new();
     for &variant in SearchVariant::ALL {
@@ -122,6 +122,13 @@ fn search_variant_inventory_includes_strip_shared() {
         let parsed = SearchVariant::from_name(name);
         assert_eq!(parsed, Some(variant), "{name}");
         assert!(seen.insert(name), "{name} names two search variants");
+
+        let expected_class = if variant.0.centre == Centre::SlidingBox {
+            FidelityClass::Rounding
+        } else {
+            FidelityClass::Exact
+        };
+        assert_eq!(variant.fidelity().class(), expected_class, "{name}");
     }
 
     let clipped_strip = SearchVariant(CollabVariant {
@@ -133,12 +140,27 @@ fn search_variant_inventory_includes_strip_shared() {
         centre: Centre::StripShared,
         ..CollabVariant::BASELINE
     });
+    let clipped_box = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBox,
+        ..CollabVariant::BASELINE
+    });
+    let uniform_box = SearchVariant(CollabVariant {
+        walk: Walk::Uniform,
+        centre: Centre::SlidingBox,
+        ..CollabVariant::BASELINE
+    });
     assert_eq!(clipped_strip.name(), "groups8_clipped_strip_shared");
     assert_eq!(uniform_strip.name(), "groups8_uniform_strip_shared");
+    assert_eq!(clipped_box.name(), "groups8_clipped_sliding_box");
+    assert_eq!(uniform_box.name(), "groups8_uniform_sliding_box");
     assert!(SearchVariant::ALL.contains(&clipped_strip));
     assert!(SearchVariant::ALL.contains(&uniform_strip));
+    assert!(SearchVariant::ALL.contains(&clipped_box));
+    assert!(SearchVariant::ALL.contains(&uniform_box));
     assert!(!CollabVariant::ALL.contains(&clipped_strip.0));
     assert!(!CollabVariant::ALL.contains(&uniform_strip.0));
+    assert!(!CollabVariant::ALL.contains(&clipped_box.0));
+    assert!(!CollabVariant::ALL.contains(&uniform_box.0));
 }
 
 #[test]
@@ -342,7 +364,7 @@ fn make_gpu_split_sites(fused: &CollabSite) -> (CollabSearchSite, CollabFilterSi
     (search, filter)
 }
 
-fn assert_all_legal_candidates_exact<S: VariantSite>(
+fn assert_all_legal_candidates_verify<S: VariantSite>(
     site: &S,
     limits: &DeviceLimits,
     legality: &Legality,
@@ -363,8 +385,9 @@ fn assert_all_legal_candidates_exact<S: VariantSite>(
         site.launch(candidate, &candidate_outputs)
             .expect("candidate launch");
 
-        let verdict = compare_outputs(site, &baseline_outputs, &candidate_outputs, Fidelity::Exact)
-            .expect("compare outputs");
+        let verdict = site
+            .verify_candidate(candidate, &baseline_outputs, &candidate_outputs)
+            .expect("verify candidate");
         let name = candidate.name();
         assert!(verdict.passed(), "{label} {name}: {verdict:?}");
     }
@@ -575,8 +598,13 @@ fn fit_uses_entry_shared_bytes() {
         centre: Centre::StripShared,
         ..baseline
     });
+    let box_g8 = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBox,
+        ..baseline
+    });
     let expected_lds_transpose = (8 * TRANSPOSE_STRIDE9_PINGPONG_FLOATS) as usize * size_of::<f32>();
     let expected_strip_lds = STRIP_SHARED_QUAD_FLOATS as usize * size_of::<f32>();
+    let expected_box_lds = (SLIDING_BOX_TILE_PIXELS + SLIDING_BOX_SUB_FLOATS) as usize * size_of::<f32>();
     let expected_grain_r9 = ((2 * 9 + 1) * GRAIN_LAGS) as usize * size_of::<f32>();
     let expected_tile_r9 = (tile_width(8, 9) * tile_height(9)) as usize * size_of::<f32>();
     let runtime_tile_r5 = (tile_width(8, 5) * tile_height(5)) as usize * size_of::<f32>();
@@ -586,6 +614,7 @@ fn fit_uses_entry_shared_bytes() {
     assert_eq!(search.shared_bytes(SearchVariant(baseline)), expected_grain_r9);
     assert_eq!(search.shared_bytes(SearchVariant(tiled_g8)), expected_tile_r9);
     assert_eq!(search.shared_bytes(strip_g8), expected_strip_lds);
+    assert_eq!(search.shared_bytes(box_g8), expected_box_lds);
     assert_eq!(filter.shared_bytes(FilterCandidate::Groups8), 0);
     assert_eq!(
         filter.shared_bytes(FilterCandidate::Groups8Lds),
@@ -633,15 +662,15 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
     let device_limits = DeviceLimits::from_gpu_client(&client);
     let legality = Legality::default();
 
-    assert_all_legal_candidates_exact(&fused, &device_limits, &legality, "collab_fused");
-    assert_all_legal_candidates_exact(&search, &device_limits, &legality, "collab_search");
+    assert_all_legal_candidates_verify(&fused, &device_limits, &legality, "collab_fused");
+    assert_all_legal_candidates_verify(&search, &device_limits, &legality, "collab_search");
 
     let members = search.real_outputs();
     let search_baseline = search.baseline();
     search
         .launch(search_baseline, &members)
         .expect("populate members");
-    assert_all_legal_candidates_exact(&filter, &device_limits, &legality, "collab_filter");
+    assert_all_legal_candidates_verify(&filter, &device_limits, &legality, "collab_filter");
 
     let priority = priority_for(DeviceClass::Unknown, "vulkan");
     let decide_limits = DecideLimits::exhaustive();
@@ -659,10 +688,13 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
         tune_site(&search, priority, SearchMode::Families, &decide_limits).expect("tune search");
     assert!(!search_ranking.candidates.is_empty());
     for record in &search_ranking.candidates {
-        assert_eq!(record.fidelity, FidelityClass::Exact);
+        let parsed = SearchVariant::from_name(&record.name).expect("known search variant");
+        assert_eq!(record.fidelity, parsed.fidelity().class());
     }
     let search_winner = choose(&search_ranking.candidates, false).expect("search winner");
     assert!(SearchVariant::from_name(&search_winner.name).is_some());
+    let deterministic_winner = choose(&search_ranking.candidates, true).expect("deterministic search winner");
+    assert_eq!(deterministic_winner.fidelity, FidelityClass::Exact);
 
     let filter_ranking =
         tune_site(&filter, priority, SearchMode::Exhaustive, &decide_limits).expect("tune filter");

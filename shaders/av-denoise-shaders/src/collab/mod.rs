@@ -17,6 +17,7 @@ pub mod pooled;
 pub mod probe;
 pub mod search;
 pub mod sliding;
+pub mod sliding_box;
 #[cfg(feature = "core")]
 pub mod split_filter;
 #[cfg(feature = "core")]

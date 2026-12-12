@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::constants::{Centre, MEMBER_WORDS, Walk};
+use super::constants::{Centre, MEMBER_WORDS, SLIDING_BOX_REFS_SIDE, Walk};
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use super::{PATCH_SIZE, SEARCH_GROUPS};
@@ -95,31 +95,40 @@ pub(crate) fn search_kernel(
 ) -> Result<&'static KernelEntry, GpuError> {
     let bucket = RadiusBucket::for_radius(spatial_radius)?;
 
-    let key = if variant.0.centre == Centre::StripShared {
-        CollabEntryKey {
+    let key = match variant.0.centre {
+        Centre::StripShared => CollabEntryKey {
             kind: CollabKind::SearchStrip,
             groups: SEARCH_GROUPS,
             channels,
             search,
             tiled: false,
             bucket: None,
-        }
-    } else {
-        let tiled = variant.0.centre == Centre::Tiled;
-        let entry_bucket = if tiled | (channels == 1) {
-            Some(bucket)
-        } else {
-            None
-        };
-
-        CollabEntryKey {
-            kind: CollabKind::Search,
+        },
+        Centre::SlidingBox => CollabEntryKey {
+            kind: CollabKind::SearchBox,
             groups: SEARCH_GROUPS,
             channels,
             search,
-            tiled,
-            bucket: entry_bucket,
-        }
+            tiled: false,
+            bucket: None,
+        },
+        Centre::Global | Centre::Tiled | Centre::Sliding => {
+            let tiled = variant.0.centre == Centre::Tiled;
+            let entry_bucket = if tiled | (channels == 1) {
+                Some(bucket)
+            } else {
+                None
+            };
+
+            CollabEntryKey {
+                kind: CollabKind::Search,
+                groups: SEARCH_GROUPS,
+                channels,
+                search,
+                tiled,
+                bucket: entry_bucket,
+            }
+        },
     };
     let name = collab_entry_name(key)?;
 
@@ -141,6 +150,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Tiled => 1,
         Centre::Sliding => 2,
         Centre::StripShared => 3,
+        Centre::SlidingBox => 4,
     }
 }
 
@@ -195,6 +205,7 @@ pub(crate) fn search_spec(
         centre_code(variant.0.centre),
         u32::from(variant.0.batched),
         u32::from(shape.grain_matching),
+        shape.refs_y,
     ];
 
     spec_values(kernel, &all_spec)
@@ -301,7 +312,14 @@ impl GpuClient {
 
         let refs_x = refs_along(launch.width);
         let refs_y = refs_along(launch.height);
-        let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+        let groups = if variant.0.centre == Centre::SlidingBox {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
+            [cubes_x, cubes_y, 1]
+        } else {
+            let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+            [cubes_x, refs_y, 1]
+        };
 
         let all_spec = [
             launch.radius,
@@ -320,6 +338,7 @@ impl GpuClient {
             centre_code(variant.0.centre),
             u32::from(variant.0.batched),
             u32::from(launch.grain_autocov.is_some()),
+            refs_y,
         ];
         let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
         let spec = &spec_buf[..spec_len];
@@ -351,7 +370,7 @@ impl GpuClient {
                     spec,
                     push: push_bytes,
                     bindings: &bindings,
-                    groups: [cubes_x, refs_y, 1],
+                    groups,
                 };
                 self.dispatch(&dispatch)
             },
@@ -369,7 +388,7 @@ impl GpuClient {
                     spec,
                     push: push_bytes,
                     bindings: &bindings,
-                    groups: [cubes_x, refs_y, 1],
+                    groups,
                 };
                 self.dispatch(&dispatch)
             },

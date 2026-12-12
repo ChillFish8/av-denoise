@@ -17,7 +17,7 @@ const FLOAT16_CAPABILITY: u32 = 9;
 
 /// The entries whose modules use 16-bit floats.
 #[cfg(feature = "vulkan")]
-const F16_ENTRIES: [&str; 33] = [
+const F16_ENTRIES: [&str; 35] = [
     "collab_fma_f16_probe",
     "collab_fused_g16_c1_f16_r16",
     "collab_fused_g16_c1_f16_r9",
@@ -40,6 +40,8 @@ const F16_ENTRIES: [&str; 33] = [
     "collab_fused_tiled_g8_c1_f16_r9",
     "collab_fused_tiled_g8_c2_f16_r16",
     "collab_fused_tiled_g8_c2_f16_r9",
+    "collab_search_box_c1_f16",
+    "collab_search_box_c2_f16",
     "collab_search_c1_f16_r16",
     "collab_search_c1_f16_r9",
     "collab_search_c2_f16",

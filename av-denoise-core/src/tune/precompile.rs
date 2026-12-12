@@ -11,7 +11,7 @@ use super::consts::{BASELINE_INDEX, MAX_LAUNCHES_PER_SAMPLE, REWARM, SAMPLE_TARG
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::decide::{DecideLimits, median};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::fidelity::{CompareResult, Fidelity, PlaneDiff, diff_plane};
+use super::fidelity::CompareResult;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::key::SiteKey;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -363,13 +363,10 @@ fn check_gpu_outputs<S: VariantSite>(
     candidate_outputs: &S::Outputs,
 ) -> Vec<usize> {
     let baseline = allowed[BASELINE_INDEX];
-    let baseline_planes = match run_once(site, baseline, baseline_outputs) {
-        Ok(planes) => planes,
-        Err(error) => {
-            tracing::warn!(site = S::Candidate::SITE, %error, "cannot read baseline outputs");
-            return Vec::new();
-        },
-    };
+    if let Err(error) = run_candidate_outputs(site, baseline, baseline_outputs) {
+        tracing::warn!(site = S::Candidate::SITE, %error, "cannot run baseline outputs");
+        return Vec::new();
+    }
 
     let mut passed = Vec::with_capacity(indices.len());
 
@@ -380,21 +377,25 @@ fn check_gpu_outputs<S: VariantSite>(
         }
 
         let candidate = allowed[index];
-        match run_once(site, candidate, candidate_outputs) {
-            Ok(planes) => {
-                let fidelity = candidate.fidelity();
-                let verdict = judge_planes(&baseline_planes, &planes, fidelity);
-                match verdict {
-                    CompareResult::Pass => passed.push(index),
-                    CompareResult::Fail(reason) => {
-                        tracing::warn!(
-                            site = S::Candidate::SITE,
-                            candidate = candidate.name(),
-                            %reason,
-                            "dropping a candidate whose output differs from the baseline"
-                        );
-                    },
-                }
+        if let Err(error) = run_candidate_outputs(site, candidate, candidate_outputs) {
+            tracing::warn!(
+                site = S::Candidate::SITE,
+                candidate = candidate.name(),
+                %error,
+                "dropping a candidate whose output could not be generated"
+            );
+            continue;
+        }
+
+        match site.verify_candidate(candidate, baseline_outputs, candidate_outputs) {
+            Ok(CompareResult::Pass) => passed.push(index),
+            Ok(CompareResult::Fail(reason)) => {
+                tracing::warn!(
+                    site = S::Candidate::SITE,
+                    candidate = candidate.name(),
+                    %reason,
+                    "dropping a candidate whose output differs from the baseline"
+                );
             },
             Err(error) => {
                 tracing::warn!(
@@ -411,25 +412,13 @@ fn check_gpu_outputs<S: VariantSite>(
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-fn run_once<S: VariantSite>(
+fn run_candidate_outputs<S: VariantSite>(
     site: &S,
     candidate: S::Candidate,
     outputs: &S::Outputs,
-) -> Result<Vec<Vec<f32>>, GpuError> {
+) -> Result<(), GpuError> {
     site.clear_outputs(outputs)?;
-    site.launch(candidate, outputs)?;
-    site.read_planes(outputs)
-}
-
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-fn judge_planes(expected: &[Vec<f32>], actual: &[Vec<f32>], fidelity: Fidelity) -> CompareResult {
-    let diffs: Vec<PlaneDiff> = expected
-        .iter()
-        .zip(actual)
-        .map(|(expected_plane, actual_plane)| diff_plane(expected_plane, actual_plane))
-        .collect();
-
-    fidelity.judge(&diffs)
+    site.launch(candidate, outputs)
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -133,6 +133,21 @@ pub trait VariantSite {
     /// Reads `outputs` back to the host as one `f32` plane per compared field.
     fn read_planes(&self, outputs: &Self::Outputs) -> Result<Vec<Vec<f32>>, GpuError>;
 
+    /// Verifies `candidate_outputs` against `baseline_outputs` for `candidate`.
+    fn verify_candidate(
+        &self,
+        candidate: Self::Candidate,
+        baseline_outputs: &Self::Outputs,
+        candidate_outputs: &Self::Outputs,
+    ) -> Result<CompareResult, GpuError> {
+        let expected = self.read_planes(baseline_outputs)?;
+        let actual = self.read_planes(candidate_outputs)?;
+        let fidelity = candidate.fidelity();
+        let verdict = judge_planes(&expected, &actual, fidelity);
+
+        Ok(verdict)
+    }
+
     /// Builds `candidate`'s pipeline without queueing a dispatch.
     fn prebuild(&self, candidate: Self::Candidate) -> Result<(), GpuError> {
         let entry = self.entry(candidate);
@@ -382,18 +397,14 @@ fn check_gpu_outputs<S: VariantSite>(
     candidate_outputs: &S::Outputs,
 ) -> Vec<usize> {
     let baseline = allowed[BASELINE_INDEX];
-    let baseline_ready = run_once(site, baseline, baseline_outputs);
-    let baseline_planes = match baseline_ready {
-        Ok(planes) => planes,
-        Err(error) => {
-            tracing::warn!(
-                site = S::Candidate::SITE,
-                %error,
-                "cannot read baseline outputs for fidelity check"
-            );
-            return Vec::new();
-        },
-    };
+    if let Err(error) = run_candidate_outputs(site, baseline, baseline_outputs) {
+        tracing::warn!(
+            site = S::Candidate::SITE,
+            %error,
+            "cannot run baseline outputs for fidelity check"
+        );
+        return Vec::new();
+    }
 
     let mut passed = Vec::with_capacity(indices.len());
 
@@ -404,23 +415,27 @@ fn check_gpu_outputs<S: VariantSite>(
         }
 
         let candidate = allowed[index];
-        let checked = run_once(site, candidate, candidate_outputs);
+        if let Err(error) = run_candidate_outputs(site, candidate, candidate_outputs) {
+            tracing::warn!(
+                site = S::Candidate::SITE,
+                candidate = candidate.name(),
+                %error,
+                "dropping a candidate whose output could not be generated"
+            );
+            continue;
+        }
 
-        match checked {
-            Ok(candidate_planes) => {
-                let fidelity = candidate.fidelity();
-                let verdict = judge_planes(&baseline_planes, &candidate_planes, fidelity);
-                match verdict {
-                    CompareResult::Pass => passed.push(index),
-                    CompareResult::Fail(reason) => {
-                        tracing::warn!(
-                            site = S::Candidate::SITE,
-                            candidate = candidate.name(),
-                            %reason,
-                            "dropping a candidate whose output differs from the baseline"
-                        );
-                    },
-                }
+        let verified = site.verify_candidate(candidate, baseline_outputs, candidate_outputs);
+
+        match verified {
+            Ok(CompareResult::Pass) => passed.push(index),
+            Ok(CompareResult::Fail(reason)) => {
+                tracing::warn!(
+                    site = S::Candidate::SITE,
+                    candidate = candidate.name(),
+                    %reason,
+                    "dropping a candidate whose output differs from the baseline"
+                );
             },
             Err(error) => {
                 tracing::warn!(
@@ -437,14 +452,13 @@ fn check_gpu_outputs<S: VariantSite>(
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-fn run_once<S: VariantSite>(
+fn run_candidate_outputs<S: VariantSite>(
     site: &S,
     candidate: S::Candidate,
     outputs: &S::Outputs,
-) -> Result<Vec<Vec<f32>>, GpuError> {
+) -> Result<(), GpuError> {
     site.clear_outputs(outputs)?;
-    site.launch(candidate, outputs)?;
-    site.read_planes(outputs)
+    site.launch(candidate, outputs)
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
