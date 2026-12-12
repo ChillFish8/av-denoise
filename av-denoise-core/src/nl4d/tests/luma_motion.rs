@@ -46,7 +46,7 @@ fn ring(client: &GpuClient, params: &Nl4dParams) -> LumaMotionRing {
     let reading_slots = lookahead_frames(params.temporal_radius);
     let radius = params.temporal_radius;
 
-    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring")
+    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false).expect("luma motion ring")
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when

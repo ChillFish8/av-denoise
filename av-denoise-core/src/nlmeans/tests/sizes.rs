@@ -127,6 +127,7 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         params.temporal_radius,
         FOUR_TWO_ZERO,
         reading_slots,
+        false,
     )
     .expect("build luma motion ring");
     let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);

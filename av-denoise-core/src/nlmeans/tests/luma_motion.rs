@@ -108,6 +108,7 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
         TEMPORAL_RADIUS,
         FOUR_TWO_ZERO,
         reading_slots,
+        false,
     )
     .expect("build luma motion ring");
     let mut luma =
@@ -196,4 +197,86 @@ fn nlmeans_chroma_uses_luma_vectors() {
     for (neighbour, &share) in shares.iter().enumerate() {
         assert_eq!(share, 1.0, "neighbour {neighbour}, all {shares:?}");
     }
+}
+
+#[test]
+fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
+    let client = make_client();
+    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
+    let chroma_ctx = chroma_ctx(&client);
+    let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
+    let ring = LumaMotionRing::new(
+        &client,
+        &chroma_ctx,
+        TEMPORAL_RADIUS,
+        FOUR_TWO_ZERO,
+        reading_slots,
+        true,
+    )
+    .expect("build subpixel luma motion ring");
+
+    let mut luma =
+        NlmDenoiser::new(&client, params(ChannelMode::Luma), WIDTH, HEIGHT).expect("build luma denoiser");
+    luma.set_guides_only();
+    let mut chroma = NlmDenoiser::new(&client, params(ChannelMode::Chroma), CHROMA_WIDTH, CHROMA_HEIGHT)
+        .expect("build chroma denoiser");
+    let mut standalone = NlmDenoiser::new(&client, params(ChannelMode::Luma), WIDTH, HEIGHT)
+        .expect("build standalone luma denoiser");
+    standalone
+        .set_subpixel_fields(true)
+        .expect("enable subpixel fields");
+
+    let writer = RingRole::Writer(ring.clone());
+    let reader = RingRole::Reader(ring);
+    let luma_motion = shared_motion(&fitter, writer);
+    let chroma_motion = shared_motion(&fitter, reader);
+    luma.set_shared_motion(luma_motion).expect("set luma motion");
+    chroma
+        .set_shared_motion(chroma_motion)
+        .expect("set chroma motion");
+    chroma
+        .set_subpixel_fields(true)
+        .expect("enable subpixel fields on reader");
+
+    let luma_clip = panning_luma(WIDTH, HEIGHT, PAN, SIGMA, FRAMES);
+    let chroma_clip = flat_chroma(CHROMA_WIDTH, CHROMA_HEIGHT, SIGMA, FRAMES);
+    let mut chroma_subpixel = None;
+    let mut standalone_subpixel = None;
+
+    for (luma_frame, chroma_frame) in luma_clip.iter().zip(&chroma_clip) {
+        fitter.fit(luma_frame);
+        luma.push_frame(luma_frame);
+        luma.submit_machinery(TEMPORAL_RADIUS)
+            .expect("luma submit_machinery");
+
+        chroma.push_frame(chroma_frame);
+        if let Some(view) = chroma
+            .submit_machinery(TEMPORAL_RADIUS)
+            .expect("chroma submit_machinery")
+        {
+            chroma_subpixel = view.subpixel_mv;
+        }
+
+        standalone.push_frame(luma_frame);
+        if let Some(view) = standalone
+            .submit_machinery(TEMPORAL_RADIUS)
+            .expect("standalone submit_machinery")
+        {
+            standalone_subpixel = view.subpixel_mv;
+        }
+    }
+
+    let standalone_buf = standalone_subpixel.expect("standalone luma produces subpixel_mv");
+    let standalone_values: Vec<f32> = client.read(&standalone_buf).expect("read standalone subpixel");
+    assert!(
+        standalone_values.iter().any(|&v| v.abs() > 0.5),
+        "standalone subpixel_mv should contain non-zero pan vectors"
+    );
+
+    let chroma_buf = chroma_subpixel.expect("guides_only writer populates reader subpixel_mv");
+    let chroma_values: Vec<f32> = client.read(&chroma_buf).expect("read chroma subpixel");
+    assert!(
+        chroma_values.iter().any(|&v| v.abs() > 0.5),
+        "reader subpixel_mv should contain mapped non-zero pan vectors"
+    );
 }

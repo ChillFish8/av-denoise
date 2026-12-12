@@ -999,8 +999,8 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring =
-        LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring");
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false)
+        .expect("luma motion ring");
     let model_depth = 32;
     let mut producer =
         PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)

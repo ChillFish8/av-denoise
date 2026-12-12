@@ -417,7 +417,11 @@ pub(crate) fn build_luma_motion_ring(
     let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
     let subsampling = spec.geometry().chroma.subsampling();
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots)?;
+    let subpixel = matches!(
+        chroma_pass,
+        PassSpec::Nl4d { options, .. } if options.stabilise.is_some()
+    );
+    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots, subpixel)?;
 
     Ok(Some(ring))
 }

@@ -13,6 +13,9 @@ pub(crate) struct RingView {
     pub search_input: Option<GpuBuffer>,
     /// Motion fields, one per neighbour.
     pub mv_field: GpuBuffer,
+    /// Per-block sub-pixel motion fields, one per neighbour, when enabled.
+    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by NL4D stabilisation"))]
+    pub subpixel_mv: Option<GpuBuffer>,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: GpuBuffer,
     /// Physical ring slot of the centre frame.
@@ -59,6 +62,7 @@ impl NlmDenoiser {
             input: self.input_buf.clone(),
             search_input: self.search_buf.clone(),
             mv_field: fields.vectors,
+            subpixel_mv: fields.subpixel,
             confidence: fields.confidence,
             centre_slot: self.phys_frame(center_t as i32),
             neighbour_slots,

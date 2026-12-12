@@ -143,6 +143,14 @@ pub(crate) fn buffer_sizes(
     let front = front_buffer_sizes(client, &nlm_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
+    if params.stabilise.is_some() && !reads_luma_motion && params.temporal_radius > 0 {
+        let align = StorageAlign::from_gpu_client(client);
+        let grid = fine_motion_ctx(width, height, 0, align);
+        let neighbours = 2 * u64::from(params.temporal_radius);
+        let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
+        buffers.push(("gathered subpixel motion field", subpixel));
+    }
+
     if params.grain_data {
         let align = StorageAlign::from_gpu_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);

@@ -128,6 +128,8 @@ pub struct NlmDenoiser {
     pub(super) shifted_edges: bool,
     /// Whether each submit runs only the noise and motion stages and cleans nothing.
     pub(super) guides_only: bool,
+    /// Whether this front requests gathered sub-pixel motion fields.
+    pub(super) subpixel_fields: bool,
 }
 
 impl NlmDenoiser {
@@ -297,6 +299,7 @@ impl NlmDenoiser {
             device_timer,
             shifted_edges: false,
             guides_only: false,
+            subpixel_fields: false,
         };
 
         front.init_noise(auto_noise)?;

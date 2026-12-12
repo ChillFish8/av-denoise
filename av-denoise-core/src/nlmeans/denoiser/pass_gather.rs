@@ -14,6 +14,7 @@ use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 pub(crate) struct PassFields {
     pub vectors: GpuBuffer,
     pub confidence: GpuBuffer,
+    pub subpixel: Option<GpuBuffer>,
 }
 
 impl NlmDenoiser {
@@ -148,6 +149,28 @@ impl NlmDenoiser {
         }
 
         self.luma_motion = motion.luma_motion;
+        self.sync_subpixel_fields()?;
+
+        Ok(())
+    }
+
+    /// Enables or disables gathering per-neighbour sub-pixel motion fields on this front.
+    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by NL4D stabilisation"))]
+    pub(crate) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
+        self.subpixel_fields = enabled;
+        self.sync_subpixel_fields()
+    }
+
+    fn sync_subpixel_fields(&mut self) -> Result<(), GpuError> {
+        let writer_needs_subpixel = matches!(
+            self.luma_motion.as_ref(),
+            Some(RingRole::Writer(ring)) if ring.has_subpixel()
+        );
+        let needs_own_subpixel =
+            !self.reads_pass_fields() && (self.subpixel_fields || writer_needs_subpixel);
+        if let Some(pass) = self.frame_pass.as_mut() {
+            pass.set_subpixel(&self.client, needs_own_subpixel)?;
+        }
 
         Ok(())
     }
@@ -191,12 +214,17 @@ impl NlmDenoiser {
             };
 
             let confidence = ring.confidence_slot(centre_frame);
+            let subpixel = ring.subpixel_slot(centre_frame);
             let client = self.client.clone();
             let vectors = timed(&client, self, move |front| {
                 front.refine_mapped_fields(centre_slot, &mapped)
             })?;
 
-            return Ok(PassFields { vectors, confidence });
+            return Ok(PassFields {
+                vectors,
+                confidence,
+                subpixel,
+            });
         }
 
         let centre = self.slot_pass_frames[centre_slot as usize];
@@ -218,6 +246,7 @@ impl NlmDenoiser {
         let fields = PassFields {
             vectors: pass.gathered_vectors().clone(),
             confidence: pass.gathered_confidence().clone(),
+            subpixel: pass.gathered_subpixel().cloned(),
         };
 
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
@@ -226,6 +255,7 @@ impl NlmDenoiser {
                 &client,
                 &fields.vectors,
                 &fields.confidence,
+                fields.subpixel.as_ref(),
                 &pass.grid,
                 centre_frame,
                 count,
