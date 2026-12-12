@@ -274,6 +274,22 @@ fn check_words(
     })
 }
 
+/// Returns the default coarse search kernel for `radius`.
+pub(crate) fn default_coarse_kernel(radius: u32) -> Result<&'static KernelEntry, GpuError> {
+    if radius == COARSE.radius {
+        return Ok(&PASS_LEVEL_SEARCH_COARSE);
+    }
+
+    if radius == COARSE_STEP.radius {
+        return Ok(&PASS_LEVEL_SEARCH_COARSE_STEP);
+    }
+
+    Err(GpuError::MissingVariant {
+        name: "pass_level_search_coarse",
+        variant: format!("unsupported coarse radius {radius}"),
+    })
+}
+
 /// Returns the default level-1 search kernel for `seeded` and `use_f16`.
 pub(crate) fn default_level1_kernel(seeded: bool, use_f16: bool) -> &'static KernelEntry {
     match (seeded, use_f16) {

@@ -37,6 +37,7 @@ use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::tune::KernelSelector;
 use crate::tune::sites::{
+    MotionCoarseSite,
     MotionLevel1Site,
     MotionLevel2Site,
     MotionLevel3Site,
@@ -833,7 +834,7 @@ impl MotionPass {
         for (lane_index, search) in searches.iter().enumerate() {
             if let Some(coarse_level) = &search.coarse {
                 let lane = &self.lanes[lane_index];
-                self.search_coarse(client, search, coarse_level, lane)?;
+                self.search_coarse(client, kernels, search, coarse_level, lane)?;
             }
         }
 
@@ -922,7 +923,7 @@ impl MotionPass {
         lane: &LagScratch,
     ) -> Result<(), anyhow::Error> {
         if let Some(coarse_level) = &search.coarse {
-            self.search_coarse(client, search, coarse_level, lane)?;
+            self.search_coarse(client, kernels, search, coarse_level, lane)?;
         }
 
         for index in 0..depth.min(LEVELS.len()) {
@@ -1001,10 +1002,11 @@ impl MotionPass {
     fn search_coarse(
         &self,
         client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         search: &PairSearch,
         coarse_level: &LevelSpec,
         lane: &LagScratch,
-    ) -> Result<(), GpuError> {
+    ) -> Result<(), anyhow::Error> {
         let (coarse_width, coarse_height) = coarse_dims(self.width, self.height);
         let inputs = LevelInputs {
             centre: &search.centre.coarse,
@@ -1022,7 +1024,16 @@ impl MotionPass {
             costs: lane.coarse_costs.whole(),
         };
 
-        run_level_search(client, coarse_level, &inputs, &outputs)
+        let tunable_radius =
+            coarse_level.radius == COARSE.radius || coarse_level.radius == COARSE_STEP.radius;
+        if tunable_radius && let Some(kernels) = kernels {
+            let site = MotionCoarseSite::new(client, coarse_level, &inputs, &outputs)?;
+            kernels.run(&site)?;
+        } else {
+            run_level_search(client, coarse_level, &inputs, &outputs)?;
+        }
+
+        Ok(())
     }
 
     /// Queues the `cut` word of every ring slice of the centre and the window's pooled quick

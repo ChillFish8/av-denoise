@@ -13,6 +13,7 @@ mod group;
 mod harness;
 mod identity;
 mod ledger;
+mod motion_coarse;
 mod motion_common;
 mod motion_level1;
 mod motion_level2;

@@ -9,6 +9,7 @@ pub mod recalc;
 pub mod recalc_warp32;
 pub mod search;
 mod search_coarse;
+pub mod search_coarse_warp32;
 mod search_fine_levels;
 pub mod search_level1_warp32;
 pub mod search_level2_warp32;
