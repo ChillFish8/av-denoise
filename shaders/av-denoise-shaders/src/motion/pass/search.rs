@@ -359,7 +359,7 @@ fn closest_parent<const BLOCK: u32, const PIXELS: usize, const PARENT_SCALE: u32
 
 /// The per-component median of the parent's 3x3 neighbourhood, clamped to the parent grid.
 #[inline(always)]
-fn parent_median(
+pub(super) fn parent_median(
     parent: &[i32],
     parent_x: u32,
     parent_y: u32,
@@ -502,6 +502,65 @@ search_entries!(
     (coarse_step, 1024, 32, 16, 12, true, false, false, 4, 1, 2),
     (level1, 4096, 64, 32, 12, true, false, true, 1, 4, 3),
     (level1_seeded, 4096, 64, 32, 12, true, true, true, 1, 4, 4),
-    (level2, 1024, 32, 16, 2, false, false, false, 1, 1, 4),
-    (level3, 256, 16, 8, 2, false, false, false, 1, 1, 4),
 );
+
+/// Emits one fine radius-2 `pass_level_search` entry per row, delegating to `search_fine_levels`.
+macro_rules! fine_search_entries {
+    ($(($suffix:ident, $block:literal, $step:literal, $pixels:literal, $tile_pixels:literal)),* $(,)?) => {
+        $(
+            #[expect(
+                clippy::too_many_arguments,
+                reason = "every argument is a binding, a builtin or a shared array"
+            )]
+            #[spirv(compute(threads(128)))]
+            pub fn ${concat(pass_level_search_, $suffix)}(
+                #[spirv(workgroup_id)] block_id: UVec3,
+                #[spirv(num_workgroups)] grid: UVec3,
+                #[spirv(local_invocation_index)] unit: u32,
+                #[spirv(subgroup_size)] plane_dim: u32,
+                #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
+                #[spirv(push_constant)] params: &LevelSearchParams,
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] parent: &[i32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] camera: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] guide_stats: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_vectors: &mut [i32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_costs: &mut [f32],
+                #[spirv(workgroup)] samples: &mut [f32; $pixels],
+                #[spirv(workgroup)] tile: &mut [f32; $tile_pixels],
+                #[spirv(workgroup)] plane_costs: &mut [f32; super::search_fine_levels::MAX_PLANES],
+                #[spirv(workgroup)] plane_deviations: &mut [u32; super::search_fine_levels::MAX_PLANES],
+                #[spirv(workgroup)] plane_indices: &mut [u32; super::search_fine_levels::MAX_PLANES],
+                #[spirv(workgroup)] plane_ssds: &mut [f32; super::search_fine_levels::MAX_PLANES],
+            ) {
+                let scratch = super::search_fine_levels::FineScratch {
+                    costs: plane_costs,
+                    deviations: plane_deviations,
+                    indices: plane_indices,
+                    ssds: plane_ssds,
+                };
+                super::search_fine_levels::pass_level_search_fine::<$block, $step, $pixels, $tile_pixels>(
+                    block_id,
+                    grid,
+                    unit,
+                    plane_dim,
+                    plane_lane,
+                    params,
+                    centre,
+                    neighbour,
+                    parent,
+                    camera,
+                    guide_stats,
+                    out_vectors,
+                    out_costs,
+                    samples,
+                    tile,
+                    scratch,
+                );
+            }
+        )*
+    };
+}
+
+fine_search_entries!((level2, 32, 16, 1024, 1296), (level3, 16, 8, 256, 400),);
