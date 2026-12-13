@@ -1,6 +1,6 @@
 use std::mem::MaybeUninit;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::Pod;
@@ -176,6 +176,27 @@ pub struct GpuClient {
     dummy: GpuBuffer,
     /// Every queue lane's backend and dummy buffer, in lane order. This client is one of them.
     lanes: Arc<Vec<Lane>>,
+}
+
+/// A non-owning handle to an open [GpuClient] that lets the device drop once every live client
+/// finishes.
+#[derive(Clone)]
+pub struct WeakGpuClient {
+    lanes: Weak<Vec<Lane>>,
+}
+
+impl WeakGpuClient {
+    /// Returns a live [GpuClient] on lane 0 while at least one client on the same device is open.
+    pub fn upgrade(&self) -> Option<GpuClient> {
+        let lanes = self.lanes.upgrade()?;
+        let first = &lanes[0];
+
+        Some(GpuClient {
+            backend: Arc::clone(&first.backend),
+            dummy: first.dummy.clone(),
+            lanes,
+        })
+    }
 }
 
 /// One queue lane of a client: its backend and the dummy buffer made on it.
@@ -394,6 +415,13 @@ impl GpuClient {
             dummy: first.dummy.clone(),
             lanes: Arc::new(lanes),
         })
+    }
+
+    /// A non-owning reference that reuses this device only while at least one live client exists.
+    pub fn downgrade(&self) -> WeakGpuClient {
+        WeakGpuClient {
+            lanes: Arc::downgrade(&self.lanes),
+        }
     }
 
     /// How many independent queue lanes the device was opened with.

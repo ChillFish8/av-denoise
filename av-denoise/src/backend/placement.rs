@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
-use av_denoise_core::{GpuApi, GpuClient, GpuError};
+use av_denoise_core::{GpuApi, GpuClient, GpuError, WeakGpuClient};
 
 use super::accelerate::Accelerator;
 use super::device::Device;
@@ -12,7 +12,7 @@ use crate::cache::open_options;
 /// The API, the device, and how many queue lanes the shared client opened.
 type SharedKey = (GpuApi, Device, u32);
 
-static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, GpuClient>>> =
+static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, WeakGpuClient>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// How a placement opens or shares its [GpuClient].
@@ -136,8 +136,8 @@ fn open_shared(api: GpuApi, device: Device, queues: u32) -> Result<GpuClient, Gp
 
     {
         let clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(existing) = clients.get(&key) {
-            return Ok(existing.clone());
+        if let Some(existing) = clients.get(&key).and_then(WeakGpuClient::upgrade) {
+            return Ok(existing);
         }
     }
 
@@ -146,6 +146,10 @@ fn open_shared(api: GpuApi, device: Device, queues: u32) -> Result<GpuClient, Gp
     let client = GpuClient::open_with(device, options)?;
 
     let mut clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-    let stored = clients.entry(key).or_insert(client);
-    Ok(stored.clone())
+    if let Some(existing) = clients.get(&key).and_then(WeakGpuClient::upgrade) {
+        return Ok(existing);
+    }
+
+    clients.insert(key, client.downgrade());
+    Ok(client)
 }
