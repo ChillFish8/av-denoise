@@ -29,7 +29,6 @@ pub use self::client::{
     PendingRead,
     Placement,
     SubgroupSizes,
-    WeakGpuClient,
 };
 pub use self::device::{Device, EnumeratedDevice};
 pub use self::error::GpuError;

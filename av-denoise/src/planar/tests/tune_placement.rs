@@ -71,8 +71,7 @@ fn tuning_rebuilds_an_own_device_denoiser_on_its_device() {
         ..options()
     };
     let frame_layout = layout();
-    let mut planar =
-        PlanarDenoiser::create_on_own_device(&plane_options, frame_layout).expect("the denoiser builds");
+    let mut planar = PlanarDenoiser::create(&plane_options, frame_layout).expect("the denoiser builds");
     let placement = planar.placement().clone();
     assert!(placement.opened().is_some(), "the denoiser opened a device");
     let built_hosts = placement.handed_out();
@@ -94,8 +93,7 @@ fn tuning_rebuilds_an_own_device_denoiser_on_its_device() {
 fn a_skipped_pass_keeps_the_host() {
     let plane_options = options();
     let frame_layout = layout();
-    let mut planar =
-        PlanarDenoiser::create_on_own_device(&plane_options, frame_layout).expect("the denoiser builds");
+    let mut planar = PlanarDenoiser::create(&plane_options, frame_layout).expect("the denoiser builds");
     let placement = planar.placement().clone();
     let built_hosts = placement.handed_out();
 
@@ -135,4 +133,31 @@ fn a_denoiser_without_a_host_rejects_reseeds_instead_of_panicking() {
     assert!(reseeded_window.is_err());
     assert!(pushed.is_err());
     assert!(received.is_err());
+}
+
+#[test]
+fn tuning_rebuilds_a_with_client_denoiser_on_its_client() {
+    let accelerator = crate::testing::test_accelerator();
+    let device = crate::testing::test_device();
+    let client = crate::backend::selected_client(&[accelerator], &device).expect("client opens");
+
+    let plane_options = PlaneOptions {
+        accelerators: Vec::new(),
+        tuning: TuningMode::Auto,
+        ..options()
+    };
+    let frame_layout = layout();
+    let mut planar = PlanarDenoiser::create_with_client(&plane_options, frame_layout, client)
+        .expect("the denoiser builds");
+    let placement = planar.placement().clone();
+    assert!(placement.opened().is_some());
+    assert_eq!(placement.handed_out(), 1);
+
+    let frames = vec![grey_frame(frame_layout)];
+    let request = families_request();
+    planar.tune(&frames, &request).expect("the denoiser rebuilds");
+
+    let shares_placement = Arc::ptr_eq(planar.placement(), &placement);
+    assert!(shares_placement);
+    assert_eq!(placement.handed_out(), 2);
 }

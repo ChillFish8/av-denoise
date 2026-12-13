@@ -1,39 +1,101 @@
-use std::collections::HashMap;
-#[cfg(all(test, feature = "vulkan"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use av_denoise_core::{GpuApi, GpuClient, GpuError, WeakGpuClient};
+use av_denoise_core::{GpuApi, GpuClient, GpuError};
 
 use super::accelerate::Accelerator;
 use super::device::Device;
 use crate::cache::open_options;
 
-/// The API, the device, and how many queue lanes the shared client opened.
-type SharedKey = (GpuApi, Device, u32);
-
-static SHARED_CLIENTS: LazyLock<Mutex<HashMap<SharedKey, WeakGpuClient>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// How a placement opens or shares its [GpuClient].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlacementMode {
-    /// Always use the process-wide shared client, binding `worker` to one of `queues` lanes.
-    Shared,
-    /// Prefer a shared client with per-worker lanes; if the device exposes only one compute queue
-    /// and `worker > 0`, open a dedicated client so extra workers do not serialize on one queue.
-    SharedOrOwn,
-    /// Always open a dedicated GPU client for this placement.
-    Own,
+/// A scoped GPU device shared across workers by cloning.
+///
+/// Opens one [GpuClient] lazily on first use with the requested queue lane count and clones it for
+/// subsequent callers. The device drops once every clone and every denoiser built on it are
+/// dropped.
+#[derive(Clone)]
+pub struct SharedDevice {
+    inner: Arc<SharedDeviceInner>,
 }
 
-/// Whether a denoiser's engines share the process's client or open a device of their own.
+struct SharedDeviceInner {
+    queues: u32,
+    client: Mutex<Option<GpuClient>>,
+}
+
+impl std::fmt::Debug for SharedDevice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let opened = self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_some();
+
+        formatter
+            .debug_struct("SharedDevice")
+            .field("queues", &self.inner.queues)
+            .field("opened", &opened)
+            .finish()
+    }
+}
+
+impl SharedDevice {
+    /// Creates a shared device handle that opens `lanes` hardware queue lanes on first use.
+    pub fn new(lanes: usize) -> Self {
+        let queues = lanes.clamp(1, u32::MAX as usize) as u32;
+        let inner = SharedDeviceInner {
+            queues,
+            client: Mutex::new(None),
+        };
+
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Opens one [GpuClient] on first call and clones it for subsequent callers.
+    pub(crate) fn open(&self, api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
+        {
+            let guard = self.inner.client.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(existing) = guard.as_ref() {
+                return Ok(existing.clone());
+            }
+        }
+
+        let mut options = open_options(api);
+        options.requested_queues = self.inner.queues;
+        let client = GpuClient::open_with(device, options)?;
+
+        let mut guard = self.inner.client.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+
+        *guard = Some(client.clone());
+        Ok(client)
+    }
+}
+
+/// How a placement opens or shares its [GpuClient].
+#[derive(Debug)]
+enum PlacementMode {
+    /// Opens a dedicated GPU client for this placement and reuses it.
+    Own,
+    /// Uses a caller-provided GPU client stored in `opened`.
+    Provided,
+    /// Shares one [SharedDevice], binding `worker` to one of its queue lanes.
+    Shared { shared: SharedDevice, worker: usize },
+    /// Prefers a queue lane on [SharedDevice]. If the device exposes only one compute queue and
+    /// `worker > 0`, falls back to a dedicated client for this placement.
+    SharedOrOwn { shared: SharedDevice, worker: usize },
+}
+
+/// How a denoiser's engines obtain and reuse their [GpuClient].
 pub(crate) struct DevicePlacement {
     mode: PlacementMode,
-    /// The worker whose queue lane a shared client binds, and how many lanes the run opens.
-    lane: (usize, u32),
     opened: OnceLock<GpuClient>,
-    #[cfg(all(test, feature = "vulkan"))]
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     handed_out: AtomicUsize,
 }
 
@@ -48,66 +110,77 @@ impl std::fmt::Debug for DevicePlacement {
 }
 
 impl DevicePlacement {
-    /// Every engine shares the process-wide client for the selected `(accelerator, device)`.
-    pub(crate) fn shared() -> Self {
-        Self::new(PlacementMode::Shared, (0, 1))
+    /// Opens one dedicated GPU client for this placement and reuses it across its engines.
+    pub(crate) fn own() -> Self {
+        Self::new(PlacementMode::Own, OnceLock::new())
     }
 
-    /// Like [Self::shared], but worker `worker` of `workers` gets its own queue lane on the
-    /// shared device. One worker, or a device with one queue, is the same as [Self::shared].
-    pub(crate) fn shared_lane(worker: usize, workers: usize) -> Self {
-        let queues = workers.clamp(1, u32::MAX as usize) as u32;
-        Self::new(PlacementMode::Shared, (worker, queues))
+    /// Reuses a caller-provided [GpuClient] across engines and rebuilds.
+    pub(crate) fn with_client(client: GpuClient) -> Self {
+        let opened = OnceLock::from(client);
+        Self::new(PlacementMode::Provided, opened)
+    }
+
+    /// Opens through `shared` and binds `worker` to its own queue lane.
+    pub(crate) fn shared_lane(shared: SharedDevice, worker: usize) -> Self {
+        let mode = PlacementMode::Shared { shared, worker };
+        Self::new(mode, OnceLock::new())
     }
 
     /// Like [Self::shared_lane], but when the device exposes only one compute queue, workers
     /// after worker 0 open a dedicated device so they do not serialize on a single queue.
-    pub(crate) fn shared_lane_or_own(worker: usize, workers: usize) -> Self {
-        let queues = workers.clamp(1, u32::MAX as usize) as u32;
-        Self::new(PlacementMode::SharedOrOwn, (worker, queues))
+    pub(crate) fn shared_lane_or_own(shared: SharedDevice, worker: usize) -> Self {
+        let mode = PlacementMode::SharedOrOwn { shared, worker };
+        Self::new(mode, OnceLock::new())
     }
 
-    /// Opens one dedicated GPU client for this placement and reuses it across its engines.
-    pub(crate) fn own() -> Self {
-        Self::new(PlacementMode::Own, (0, 1))
-    }
-
-    fn new(mode: PlacementMode, lane: (usize, u32)) -> Self {
+    fn new(mode: PlacementMode, opened: OnceLock<GpuClient>) -> Self {
         Self {
             mode,
-            lane,
-            opened: OnceLock::new(),
-            #[cfg(all(test, feature = "vulkan"))]
+            opened,
+            #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
             handed_out: AtomicUsize::new(0),
         }
+    }
+
+    /// Returns the caller-provided [GpuClient] when this placement was built with [Self::with_client].
+    pub(crate) fn provided_client(&self) -> Option<GpuClient> {
+        if !matches!(self.mode, PlacementMode::Provided) {
+            return None;
+        }
+
+        let existing = self.opened.get()?;
+        #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+        self.handed_out.fetch_add(1, Ordering::Relaxed);
+        Some(existing.clone())
     }
 
     /// Opens or reuses a [GpuClient] for `accelerator` and `device`.
     pub(crate) fn open(&self, accelerator: Accelerator, device: Device) -> Result<GpuClient, GpuError> {
         let api = accelerator.gpu_api();
 
-        match self.mode {
-            PlacementMode::Shared => {
-                let (worker, queues) = self.lane;
-                let client = open_shared(api, device, queues)?;
-                Ok(client.for_worker(worker))
+        match &self.mode {
+            PlacementMode::Own | PlacementMode::Provided => self.open_own(api, device),
+            PlacementMode::Shared { shared, worker } => {
+                let client = shared.open(api, device)?;
+                let worker_client = client.for_worker(*worker);
+                Ok(worker_client)
             },
-            PlacementMode::SharedOrOwn => {
-                let (worker, queues) = self.lane;
-                let client = open_shared(api, device, queues)?;
-                if client.queue_count() >= 2 || worker == 0 {
-                    return Ok(client.for_worker(worker));
+            PlacementMode::SharedOrOwn { shared, worker } => {
+                let client = shared.open(api, device)?;
+                if client.queue_count() >= 2 || *worker == 0 {
+                    let worker_client = client.for_worker(*worker);
+                    return Ok(worker_client);
                 }
 
                 self.open_own(api, device)
             },
-            PlacementMode::Own => self.open_own(api, device),
         }
     }
 
     fn open_own(&self, api: GpuApi, device: Device) -> Result<GpuClient, GpuError> {
         if let Some(existing) = self.opened.get() {
-            #[cfg(all(test, feature = "vulkan"))]
+            #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
             self.handed_out.fetch_add(1, Ordering::Relaxed);
             return Ok(existing.clone());
         }
@@ -115,41 +188,18 @@ impl DevicePlacement {
         let options = open_options(api);
         let client = GpuClient::open_with(device, options)?;
         let stored = self.opened.get_or_init(|| client);
-        #[cfg(all(test, feature = "vulkan"))]
+        #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
         self.handed_out.fetch_add(1, Ordering::Relaxed);
         Ok(stored.clone())
     }
 
-    #[cfg(all(test, feature = "vulkan"))]
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn opened(&self) -> Option<&GpuClient> {
         self.opened.get()
     }
 
-    #[cfg(all(test, feature = "vulkan"))]
+    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
     pub(crate) fn handed_out(&self) -> usize {
         self.handed_out.load(Ordering::Relaxed)
     }
-}
-
-fn open_shared(api: GpuApi, device: Device, queues: u32) -> Result<GpuClient, GpuError> {
-    let key = (api, device, queues);
-
-    {
-        let clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(existing) = clients.get(&key).and_then(WeakGpuClient::upgrade) {
-            return Ok(existing);
-        }
-    }
-
-    let mut options = open_options(api);
-    options.requested_queues = queues;
-    let client = GpuClient::open_with(device, options)?;
-
-    let mut clients = SHARED_CLIENTS.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(existing) = clients.get(&key).and_then(WeakGpuClient::upgrade) {
-        return Ok(existing);
-    }
-
-    clients.insert(key, client.downgrade());
-    Ok(client)
 }

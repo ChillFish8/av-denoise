@@ -19,7 +19,7 @@ use av_denoise_core::{
 
 pub use self::reseed::ReseedWindow;
 use crate::backend::accelerate::Accelerator;
-use crate::backend::{Device, DevicePlacement};
+use crate::backend::{Device, DevicePlacement, SharedDevice};
 pub use crate::host::ChannelIntent;
 use crate::host::{Algorithm, DenoiserError, DenoiserOptions, Depth, HostDenoiser, PlanarTiming};
 use crate::tune::{TuneReport, TuneRequest, TuningMode, tuning_config};
@@ -292,36 +292,36 @@ pub struct PlanarDenoiser {
 
 impl PlanarDenoiser {
     pub fn create(options: &PlaneOptions, layout: FrameLayout) -> Result<Self, anyhow::Error> {
-        let placement = DevicePlacement::shared();
-        let placement = Arc::new(placement);
-        Self::create_placed(options, layout, &placement)
-    }
-
-    /// [Self::create] on a dedicated GPU device when the denoiser runs on Vulkan.
-    ///
-    /// The device sits on the adapter `options.device` selects and has its own queue, so this
-    /// denoiser's readbacks never wait behind another denoiser's work. It loads the same tuning
-    /// results as the shared device, and [Self::tune] keeps it on this device. Other runtimes build
-    /// exactly as [Self::create] does.
-    pub fn create_on_own_device(options: &PlaneOptions, layout: FrameLayout) -> Result<Self, anyhow::Error> {
         let placement = DevicePlacement::own();
         let placement = Arc::new(placement);
         Self::create_placed(options, layout, &placement)
     }
 
-    /// [Self::create] for worker `worker` of `workers` sharing one device, on a queue lane of its own.
+    /// Builds a denoiser on an existing [GpuClient].
     ///
-    /// The shared device opens one hardware queue per worker when the GPU has them, so workers
-    /// never wait on each other's submissions. With `deterministic` set, or on a GPU with one
-    /// queue, every worker shares the one queue and the output is bit identical.
+    /// [Self::tune] keeps the denoiser on this same client.
+    pub fn create_with_client(
+        options: &PlaneOptions,
+        layout: FrameLayout,
+        client: GpuClient,
+    ) -> Result<Self, anyhow::Error> {
+        let placement = DevicePlacement::with_client(client);
+        let placement = Arc::new(placement);
+        Self::create_placed(options, layout, &placement)
+    }
+
+    /// [Self::create] for `worker` sharing `shared`, on a queue lane of its own.
+    ///
+    /// The shared device opens one hardware queue per lane when the GPU has them, so workers
+    /// never wait on each other's submissions. On a GPU with one queue, or when `shared` was
+    /// created with one lane, every worker shares the one queue.
     pub fn create_on_lane(
         options: &PlaneOptions,
         layout: FrameLayout,
+        shared: &SharedDevice,
         worker: usize,
-        workers: usize,
     ) -> Result<Self, anyhow::Error> {
-        let lanes = if options.deterministic { 1 } else { workers };
-        let placement = DevicePlacement::shared_lane(worker, lanes);
+        let placement = DevicePlacement::shared_lane(shared.clone(), worker);
         let placement = Arc::new(placement);
         Self::create_placed(options, layout, &placement)
     }
@@ -329,19 +329,18 @@ impl PlanarDenoiser {
     /// [Self::create_on_lane], falling back to a dedicated device for workers after worker 0
     /// when the GPU exposes only one compute queue and `deterministic` is unset.
     ///
-    /// On GPUs with two or more compute queues, every worker shares one device with its own
-    /// queue lane. With `deterministic` set or `workers <= 1`, every worker stays on the single
-    /// shared queue.
+    /// On GPUs with two or more compute queues, every worker shares `shared` with its own
+    /// queue lane. With `deterministic` set, every worker stays on `shared`.
     pub fn create_on_lane_or_own(
         options: &PlaneOptions,
         layout: FrameLayout,
+        shared: &SharedDevice,
         worker: usize,
-        workers: usize,
     ) -> Result<Self, anyhow::Error> {
-        let placement = if options.deterministic || workers <= 1 {
-            DevicePlacement::shared_lane(worker, 1)
+        let placement = if options.deterministic {
+            DevicePlacement::shared_lane(shared.clone(), worker)
         } else {
-            DevicePlacement::shared_lane_or_own(worker, workers)
+            DevicePlacement::shared_lane_or_own(shared.clone(), worker)
         };
         let placement = Arc::new(placement);
         Self::create_placed(options, layout, &placement)

@@ -53,7 +53,6 @@ pub use self::gpu::{
     OpenOptions,
     PendingBatchRead,
     PendingRead,
-    WeakGpuClient,
 };
 pub use self::nl4d::grain::{
     DEFAULT_FINE_NOISE,

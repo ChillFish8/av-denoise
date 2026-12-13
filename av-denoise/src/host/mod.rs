@@ -160,8 +160,19 @@ impl HostDenoiser {
         height: u32,
         options: DenoiserOptions,
     ) -> Result<Self, DenoiserError> {
-        let placement = DevicePlacement::shared();
+        let placement = DevicePlacement::own();
         Self::create_with(accelerators, device, &placement, width, height, options)
+    }
+
+    /// Builds a denoiser on an existing [GpuClient].
+    pub fn create_with_client(
+        client: GpuClient,
+        width: u32,
+        height: u32,
+        options: DenoiserOptions,
+    ) -> Result<Self, DenoiserError> {
+        let placement = DevicePlacement::with_client(client);
+        Self::create_with(&[], &Device::Default, &placement, width, height, options)
     }
 
     /// [Self::create] on the client `placement` gives.
