@@ -7,6 +7,8 @@ use crate::helpers::{
     clamp_fast,
     ffloor,
     ffma,
+    plane_shuffle_down_f32,
+    plane_shuffle_up,
     plane_sum,
     read_unchecked,
     sclamp,
@@ -79,6 +81,9 @@ const NBR_TILE_PIXELS: usize = (WIDE_TILE_SIDE * WIDE_TILE_STRIDE) as usize;
 /// Subgroup width required by every entry point in this module.
 const WARP_SHIFT: u32 = 5;
 
+/// Double-buffered subgroup reduction slots for two 32-lane warps.
+const SUM_SLOTS: usize = 4;
+
 const _: () = assert!(
     CENTRE_TILE_PIXELS == 1056,
     "wide centre tile uses 32 * 33 = 1056 floats"
@@ -86,6 +91,10 @@ const _: () = assert!(
 const _: () = assert!(
     NBR_TILE_PIXELS == 1332,
     "wide neighbour tile uses 36 * 37 = 1332 floats"
+);
+const _: () = assert!(
+    LK_WIDE - 2 == 30 && LK_NARROW - 2 == 14,
+    "interior row counts match the static vertical strip schedule"
 );
 const _: () = assert!(
     ((35 * WIDE_TILE_RECIP) >> RECIP_SHIFT) == 0
@@ -114,6 +123,16 @@ struct LkPartials {
     rhs_y: f32,
 }
 
+impl LkPartials {
+    const ZERO: Self = Self {
+        xx: 0.0,
+        yy: 0.0,
+        xy: 0.0,
+        rhs_x: 0.0,
+        rhs_y: 0.0,
+    };
+}
+
 /// Pixel value and central-difference gradients at one interior pixel.
 #[derive(Copy, Clone)]
 struct PixelGrad {
@@ -140,11 +159,11 @@ pub fn pass_subpixel_t64(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_offsets: &mut [f32],
     #[spirv(workgroup)] centre_tile: &mut [f32; CENTRE_TILE_PIXELS],
     #[spirv(workgroup)] nbr_tile: &mut [f32; NBR_TILE_PIXELS],
-    #[spirv(workgroup)] sum_xx: &mut [f32; 2],
-    #[spirv(workgroup)] sum_yy: &mut [f32; 2],
-    #[spirv(workgroup)] sum_xy: &mut [f32; 2],
-    #[spirv(workgroup)] sum_rhs_x: &mut [f32; 2],
-    #[spirv(workgroup)] sum_rhs_y: &mut [f32; 2],
+    #[spirv(workgroup)] sum_xx: &mut [f32; SUM_SLOTS],
+    #[spirv(workgroup)] sum_yy: &mut [f32; SUM_SLOTS],
+    #[spirv(workgroup)] sum_xy: &mut [f32; SUM_SLOTS],
+    #[spirv(workgroup)] sum_rhs_x: &mut [f32; SUM_SLOTS],
+    #[spirv(workgroup)] sum_rhs_y: &mut [f32; SUM_SLOTS],
 ) {
     run_subpixel_multi_warp::<64, 2>(
         block_id,
@@ -169,12 +188,6 @@ pub fn pass_subpixel_t64(
 /// Shared staging geometry for one block's Lucas-Kanade loop.
 #[derive(Copy, Clone)]
 struct WindowSetup {
-    window: u32,
-    window_shift: u32,
-    window_mask: u32,
-    window_pixels: u32,
-    centre_stride: u32,
-    nbr_stride: u32,
     moved_x: i32,
     moved_y: i32,
     bounds: (u32, i32, i32),
@@ -198,11 +211,11 @@ fn run_subpixel_multi_warp<const UNITS: u32, const PLANES: usize>(
     out_offsets: &mut [f32],
     centre_tile: &mut [f32; CENTRE_TILE_PIXELS],
     nbr_tile: &mut [f32; NBR_TILE_PIXELS],
-    sum_xx: &mut [f32; PLANES],
-    sum_yy: &mut [f32; PLANES],
-    sum_xy: &mut [f32; PLANES],
-    sum_rhs_x: &mut [f32; PLANES],
-    sum_rhs_y: &mut [f32; PLANES],
+    sum_xx: &mut [f32; SUM_SLOTS],
+    sum_yy: &mut [f32; SUM_SLOTS],
+    sum_xy: &mut [f32; SUM_SLOTS],
+    sum_rhs_x: &mut [f32; SUM_SLOTS],
+    sum_rhs_y: &mut [f32; SUM_SLOTS],
 ) {
     let (block_x, block_y, own_index, own_x, own_y) = resolve_block(block_id, params, vectors);
     let mut offset_x = 0.0_f32;
@@ -210,99 +223,49 @@ fn run_subpixel_multi_warp<const UNITS: u32, const PLANES: usize>(
 
     if params.rounds > 0 {
         let narrow = is_motion_edge(block_x, block_y, own_x, own_y, params, vectors);
-        let setup = stage_windows::<UNITS>(
-            unit,
-            block_x,
-            block_y,
-            own_x,
-            own_y,
-            narrow,
-            params,
-            centre,
-            neighbour,
-            centre_tile,
-            nbr_tile,
-        );
-
-        sync_cube();
-
-        let v = read_unchecked(guide_stats, STATS_V);
-        let inner = setup.window - 2;
-        let ridge = (inner * inner) as f32 * v;
-        let clip = params.clip;
-        let rounds = params.rounds;
-        let subgroup = unit >> WARP_SHIFT;
-
-        let mut round = 0_u32;
-        loop {
-            let partials = eval_round::<UNITS>(
+        let (final_x, final_y) = if narrow {
+            run_lk_rounds::<UNITS, PLANES, true>(
                 unit,
-                round,
-                offset_x,
-                offset_y,
-                narrow,
-                &setup,
+                plane_lane,
+                block_x,
+                block_y,
+                own_x,
+                own_y,
+                params,
+                centre,
                 neighbour,
+                guide_stats,
                 centre_tile,
                 nbr_tile,
-            );
-            let plane_xx = plane_sum(partials.xx);
-            let plane_yy = plane_sum(partials.yy);
-            let plane_xy = plane_sum(partials.xy);
-            let plane_rhs_x = plane_sum(partials.rhs_x);
-            let plane_rhs_y = plane_sum(partials.rhs_y);
-
-            if plane_lane == 0 {
-                write_unchecked(sum_xx, subgroup, plane_xx);
-                write_unchecked(sum_yy, subgroup, plane_yy);
-                write_unchecked(sum_xy, subgroup, plane_xy);
-                write_unchecked(sum_rhs_x, subgroup, plane_rhs_x);
-                write_unchecked(sum_rhs_y, subgroup, plane_rhs_y);
-            }
-
-            sync_cube();
-
-            let mut total_xx = 0.0_f32;
-            let mut total_yy = 0.0_f32;
-            let mut total_xy = 0.0_f32;
-            let mut total_rhs_x = 0.0_f32;
-            let mut total_rhs_y = 0.0_f32;
-            let mut plane_index = 0_u32;
-            loop {
-                total_xx += read_unchecked(sum_xx, plane_index);
-                total_yy += read_unchecked(sum_yy, plane_index);
-                total_xy += read_unchecked(sum_xy, plane_index);
-                total_rhs_x += read_unchecked(sum_rhs_x, plane_index);
-                total_rhs_y += read_unchecked(sum_rhs_y, plane_index);
-                plane_index += 1;
-
-                if plane_index >= PLANES as u32 {
-                    break;
-                }
-            }
-
-            let (next_x, next_y) = solve_step(
-                offset_x,
-                offset_y,
-                total_xx,
-                total_yy,
-                total_xy,
-                total_rhs_x,
-                total_rhs_y,
-                ridge,
-                clip,
-            );
-            offset_x = next_x;
-            offset_y = next_y;
-
-            round += 1;
-
-            if round >= rounds {
-                break;
-            }
-
-            sync_cube();
-        }
+                sum_xx,
+                sum_yy,
+                sum_xy,
+                sum_rhs_x,
+                sum_rhs_y,
+            )
+        } else {
+            run_lk_rounds::<UNITS, PLANES, false>(
+                unit,
+                plane_lane,
+                block_x,
+                block_y,
+                own_x,
+                own_y,
+                params,
+                centre,
+                neighbour,
+                guide_stats,
+                centre_tile,
+                nbr_tile,
+                sum_xx,
+                sum_yy,
+                sum_xy,
+                sum_rhs_x,
+                sum_rhs_y,
+            )
+        };
+        offset_x = final_x;
+        offset_y = final_y;
     }
 
     if unit == 0 {
@@ -311,12 +274,143 @@ fn run_subpixel_multi_warp<const UNITS: u32, const PLANES: usize>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs the specialized Lucas-Kanade loop over staged shared tiles"
+)]
 #[inline(always)]
-fn resolve_block(
-    block_id: UVec3,
+fn run_lk_rounds<const UNITS: u32, const PLANES: usize, const NARROW: bool>(
+    unit: u32,
+    plane_lane: u32,
+    block_x: u32,
+    block_y: u32,
+    own_x: i32,
+    own_y: i32,
     params: &SubpixelParams,
-    vectors: &[i32],
-) -> (u32, u32, u32, i32, i32) {
+    centre: &[f32],
+    neighbour: &[f32],
+    guide_stats: &[f32],
+    centre_tile: &mut [f32; CENTRE_TILE_PIXELS],
+    nbr_tile: &mut [f32; NBR_TILE_PIXELS],
+    sum_xx: &mut [f32; SUM_SLOTS],
+    sum_yy: &mut [f32; SUM_SLOTS],
+    sum_xy: &mut [f32; SUM_SLOTS],
+    sum_rhs_x: &mut [f32; SUM_SLOTS],
+    sum_rhs_y: &mut [f32; SUM_SLOTS],
+) -> (f32, f32) {
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let setup = stage_windows::<UNITS, NARROW>(
+        unit,
+        block_x,
+        block_y,
+        own_x,
+        own_y,
+        params,
+        centre,
+        neighbour,
+        centre_tile,
+        nbr_tile,
+    );
+
+    sync_cube();
+
+    let variance = read_unchecked(guide_stats, STATS_V);
+    let inner = window - 2;
+    let ridge = (inner * inner) as f32 * variance;
+    let clip = params.clip;
+    let rounds = params.rounds;
+    let subgroup = unit >> WARP_SHIFT;
+    let mut offset_x = 0.0_f32;
+    let mut offset_y = 0.0_f32;
+    let mut round = 0_u32;
+
+    loop {
+        let partials = eval_round::<UNITS, NARROW>(
+            unit,
+            subgroup,
+            plane_lane,
+            round,
+            offset_x,
+            offset_y,
+            &setup,
+            neighbour,
+            centre_tile,
+            nbr_tile,
+        );
+        let plane_xx = plane_sum(partials.xx);
+        let plane_yy = plane_sum(partials.yy);
+        let plane_xy = plane_sum(partials.xy);
+        let plane_rhs_x = plane_sum(partials.rhs_x);
+        let plane_rhs_y = plane_sum(partials.rhs_y);
+        let slot_base = (round & 1) * PLANES as u32;
+
+        if plane_lane == 0 {
+            let write_slot = slot_base + subgroup;
+            write_unchecked(sum_xx, write_slot, plane_xx);
+            write_unchecked(sum_yy, write_slot, plane_yy);
+            write_unchecked(sum_xy, write_slot, plane_xy);
+            write_unchecked(sum_rhs_x, write_slot, plane_rhs_x);
+            write_unchecked(sum_rhs_y, write_slot, plane_rhs_y);
+        }
+
+        sync_cube();
+
+        let mut raw_xx = 0.0_f32;
+        let mut raw_yy = 0.0_f32;
+        let mut raw_xy = 0.0_f32;
+        let mut raw_rhs_x = 0.0_f32;
+        let mut raw_rhs_y = 0.0_f32;
+        let mut plane_index = 0_u32;
+
+        loop {
+            let read_slot = slot_base + plane_index;
+            raw_xx += read_unchecked(sum_xx, read_slot);
+            raw_yy += read_unchecked(sum_yy, read_slot);
+            raw_xy += read_unchecked(sum_xy, read_slot);
+            raw_rhs_x += read_unchecked(sum_rhs_x, read_slot);
+            raw_rhs_y += read_unchecked(sum_rhs_y, read_slot);
+            plane_index += 1;
+
+            if plane_index >= PLANES as u32 {
+                break;
+            }
+        }
+
+        let total_xx = raw_xx * 0.0625;
+        let total_yy = raw_yy * 0.0625;
+        let total_xy = raw_xy * 0.0625;
+        let total_rhs_x = raw_rhs_x * -0.25;
+        let total_rhs_y = raw_rhs_y * -0.25;
+        let (next_x, next_y) = solve_step(
+            offset_x,
+            offset_y,
+            total_xx,
+            total_yy,
+            total_xy,
+            total_rhs_x,
+            total_rhs_y,
+            ridge,
+            clip,
+        );
+        offset_x = next_x;
+        offset_y = next_y;
+
+        round += 1;
+
+        if round >= rounds {
+            break;
+        }
+
+        if !setup.use_tile {
+            sync_cube();
+        }
+    }
+
+    (offset_x, offset_y)
+}
+
+#[inline(always)]
+fn resolve_block(block_id: UVec3, params: &SubpixelParams, vectors: &[i32]) -> (u32, u32, u32, i32, i32) {
     let blocks_x = params.blocks_x;
     let blocks_y = params.blocks_y;
     let block_x = if params.cell_aligned != 0 {
@@ -377,13 +471,12 @@ fn is_motion_edge(
     reason = "stages both centre and neighbour windows into shared memory before round 0"
 )]
 #[inline(always)]
-fn stage_windows<const UNITS: u32>(
+fn stage_windows<const UNITS: u32, const NARROW: bool>(
     unit: u32,
     block_x: u32,
     block_y: u32,
     own_x: i32,
     own_y: i32,
-    narrow: bool,
     params: &SubpixelParams,
     centre: &[f32],
     neighbour: &[f32],
@@ -393,16 +486,16 @@ fn stage_windows<const UNITS: u32>(
     let width = params.width;
     let last_x = width as i32 - 1;
     let last_y = params.height as i32 - 1;
-    let window = if narrow { LK_NARROW } else { LK_WIDE };
-    let window_shift = if narrow { NARROW_SHIFT } else { WIDE_SHIFT };
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let window_shift = if NARROW { NARROW_SHIFT } else { WIDE_SHIFT };
     let window_mask = window - 1;
     let window_pixels = window * window;
-    let centre_stride = if narrow {
+    let centre_stride = if NARROW {
         CENTRE_NARROW_STRIDE
     } else {
         CENTRE_WIDE_STRIDE
     };
-    let nbr_stride = if narrow {
+    let nbr_stride = if NARROW {
         NARROW_TILE_STRIDE
     } else {
         WIDE_TILE_STRIDE
@@ -435,8 +528,12 @@ fn stage_windows<const UNITS: u32>(
 
     if use_tile {
         let tile_origin = (moved_x - TILE_MARGIN as i32, moved_y - TILE_MARGIN as i32);
-        let tile_side = if narrow { NARROW_TILE_SIDE } else { WIDE_TILE_SIDE };
-        let tile_recip = if narrow { NARROW_TILE_RECIP } else { WIDE_TILE_RECIP };
+        let tile_side = if NARROW { NARROW_TILE_SIDE } else { WIDE_TILE_SIDE };
+        let tile_recip = if NARROW {
+            NARROW_TILE_RECIP
+        } else {
+            WIDE_TILE_RECIP
+        };
         let tile_pixels = tile_side * tile_side;
         let mut tile_index = unit;
 
@@ -456,12 +553,6 @@ fn stage_windows<const UNITS: u32>(
     }
 
     WindowSetup {
-        window,
-        window_shift,
-        window_mask,
-        window_pixels,
-        centre_stride,
-        nbr_stride,
         moved_x,
         moved_y,
         bounds,
@@ -474,20 +565,36 @@ fn stage_windows<const UNITS: u32>(
     reason = "evaluates one Lucas-Kanade round from staged tiles or global bilinear resample"
 )]
 #[inline(always)]
-fn eval_round<const UNITS: u32>(
+fn eval_round<const UNITS: u32, const NARROW: bool>(
     unit: u32,
+    subgroup: u32,
+    plane_lane: u32,
     round: u32,
     offset_x: f32,
     offset_y: f32,
-    narrow: bool,
     setup: &WindowSetup,
     neighbour: &[f32],
     centre_tile: &[f32; CENTRE_TILE_PIXELS],
     nbr_tile: &mut [f32; NBR_TILE_PIXELS],
 ) -> LkPartials {
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let window_shift = if NARROW { NARROW_SHIFT } else { WIDE_SHIFT };
+    let window_mask = window - 1;
+    let window_pixels = window * window;
+    let centre_stride = if NARROW {
+        CENTRE_NARROW_STRIDE
+    } else {
+        CENTRE_WIDE_STRIDE
+    };
+    let nbr_stride = if NARROW {
+        NARROW_TILE_STRIDE
+    } else {
+        WIDE_TILE_STRIDE
+    };
+
     if setup.use_tile && round == 0 {
-        let view = (TILE_MARGIN, TILE_MARGIN, setup.nbr_stride);
-        round_partials::<UNITS, false>(unit, centre_tile, nbr_tile, narrow, view, 0.0, 0.0)
+        let view = (TILE_MARGIN, TILE_MARGIN, nbr_stride);
+        round_partials_direct::<NARROW>(subgroup, plane_lane, centre_tile, nbr_tile, view)
     } else {
         let floor_x = ffloor(offset_x);
         let floor_y = ffloor(offset_y);
@@ -499,13 +606,13 @@ fn eval_round<const UNITS: u32>(
         if setup.use_tile {
             let base_x = (whole_offset_x + TILE_MARGIN as i32) as u32;
             let base_y = (whole_offset_y + TILE_MARGIN as i32) as u32;
-            let view = (base_x, base_y, setup.nbr_stride);
-            round_partials::<UNITS, true>(
-                unit,
+            round_partials_bilinear::<NARROW>(
+                subgroup,
+                plane_lane,
                 centre_tile,
                 nbr_tile,
-                narrow,
-                view,
+                base_x,
+                base_y,
                 fraction_x,
                 fraction_y,
             )
@@ -513,86 +620,201 @@ fn eval_round<const UNITS: u32>(
             let base_x = setup.moved_x + whole_offset_x;
             let base_y = setup.moved_y + whole_offset_y;
             let mut pixel = unit;
+
             loop {
-                let pixel_x = pixel & setup.window_mask;
-                let pixel_y = pixel >> setup.window_shift;
+                let pixel_x = pixel & window_mask;
+                let pixel_y = pixel >> window_shift;
                 let whole_x = base_x + pixel_x as i32;
                 let whole_y = base_y + pixel_y as i32;
-                let sample = bilinear_global(
-                    neighbour,
-                    whole_x,
-                    whole_y,
-                    fraction_x,
-                    fraction_y,
-                    setup.bounds,
-                );
-                write_unchecked(nbr_tile, pixel_y * setup.centre_stride + pixel_x, sample);
+                let sample =
+                    bilinear_global(neighbour, whole_x, whole_y, fraction_x, fraction_y, setup.bounds);
+                write_unchecked(nbr_tile, pixel_y * centre_stride + pixel_x, sample);
                 pixel += UNITS;
 
-                if pixel >= setup.window_pixels {
+                if pixel >= window_pixels {
                     break;
                 }
             }
 
             sync_cube();
 
-            let view = (0, 0, setup.centre_stride);
-            round_partials::<UNITS, false>(unit, centre_tile, nbr_tile, narrow, view, 0.0, 0.0)
+            let view = (0, 0, centre_stride);
+            round_partials_direct::<NARROW>(subgroup, plane_lane, centre_tile, nbr_tile, view)
         }
     }
 }
 
 #[inline(always)]
-fn round_partials<const UNITS: u32, const BILINEAR: bool>(
-    unit: u32,
+fn strip_range<const NARROW: bool>(subgroup: u32, plane_lane: u32) -> (u32, u32, u32) {
+    if NARROW {
+        let half = plane_lane >> NARROW_SHIFT;
+        let pixel_x = plane_lane & (LK_NARROW - 1);
+        let y_count = if subgroup == 0 { 4 } else { 3 };
+        let y_start = if subgroup == 0 { 1 + half * 4 } else { 9 + half * 3 };
+
+        (pixel_x, y_start, y_count)
+    } else {
+        let pixel_x = plane_lane;
+        let y_start = 1 + subgroup * 15;
+
+        (pixel_x, y_start, 15)
+    }
+}
+
+#[inline(always)]
+fn round_partials_direct<const NARROW: bool>(
+    subgroup: u32,
+    plane_lane: u32,
     centre_tile: &[f32; CENTRE_TILE_PIXELS],
     nbr_tile: &[f32; NBR_TILE_PIXELS],
-    narrow: bool,
     view: (u32, u32, u32),
-    fraction_x: f32,
-    fraction_y: f32,
 ) -> LkPartials {
     let (base_x, base_y, nbr_stride) = view;
-    let window = if narrow { LK_NARROW } else { LK_WIDE };
-    let window_shift = if narrow { NARROW_SHIFT } else { WIDE_SHIFT };
-    let window_mask = window - 1;
-    let window_pixels = window * window;
-    let centre_stride = if narrow {
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let centre_stride = if NARROW {
         CENTRE_NARROW_STRIDE
     } else {
         CENTRE_WIDE_STRIDE
     };
+    let (pixel_x, y_start, y_count) = strip_range::<NARROW>(subgroup, plane_lane);
+    let is_interior_x = pixel_x > 0 && pixel_x < window - 1;
+    let nbr_col = base_x + pixel_x;
 
-    let mut partials = LkPartials {
-        xx: 0.0,
-        yy: 0.0,
-        xy: 0.0,
-        rhs_x: 0.0,
-        rhs_y: 0.0,
-    };
+    let mut centre_row_offset = (y_start - 1) * centre_stride + pixel_x;
+    let mut centre_above = read_unchecked(centre_tile, centre_row_offset);
+    centre_row_offset += centre_stride;
+    let mut centre_here = read_unchecked(centre_tile, centre_row_offset);
 
-    let mut pixel = unit;
+    let mut nbr_row_offset = (base_y + y_start - 1) * nbr_stride + nbr_col;
+    let mut nbr_above = read_unchecked(nbr_tile, nbr_row_offset);
+    nbr_row_offset += nbr_stride;
+    let mut nbr_here = read_unchecked(nbr_tile, nbr_row_offset);
+
+    let mut partials = LkPartials::ZERO;
+    let mut step = 0_u32;
+
     loop {
-        let pixel_x = pixel & window_mask;
-        let pixel_y = pixel >> window_shift;
+        centre_row_offset += centre_stride;
+        let centre_below = read_unchecked(centre_tile, centre_row_offset);
+        let centre_left = plane_shuffle_up(centre_here, 1);
+        let centre_right = plane_shuffle_down_f32(centre_here, 1);
 
-        if pixel_x > 0 && pixel_x < window - 1 && pixel_y > 0 && pixel_y < window - 1 {
-            let centre_index = pixel_y * centre_stride + pixel_x;
-            let raw_target = read_direct_grad(centre_tile, centre_index, centre_stride);
+        nbr_row_offset += nbr_stride;
+        let nbr_below = read_unchecked(nbr_tile, nbr_row_offset);
+        let nbr_left = plane_shuffle_up(nbr_here, 1);
+        let nbr_right = plane_shuffle_down_f32(nbr_here, 1);
+
+        if is_interior_x {
             let target = PixelGrad {
-                here: raw_target.here,
-                dx: raw_target.dx * 0.5,
-                dy: raw_target.dy * 0.5,
+                here: centre_here,
+                dx: centre_right - centre_left,
+                dy: centre_below - centre_above,
             };
-
-            let nbr_index = (base_y + pixel_y) * nbr_stride + (base_x + pixel_x);
-            let moving = read_moving_grad::<BILINEAR>(nbr_tile, nbr_index, nbr_stride, fraction_x, fraction_y);
+            let moving = PixelGrad {
+                here: nbr_here,
+                dx: nbr_right - nbr_left,
+                dy: nbr_below - nbr_above,
+            };
             accumulate_grad(&mut partials, target, moving);
         }
 
-        pixel += UNITS;
+        centre_above = centre_here;
+        centre_here = centre_below;
+        nbr_above = nbr_here;
+        nbr_here = nbr_below;
+        step += 1;
 
-        if pixel >= window_pixels {
+        if step >= y_count {
+            break;
+        }
+    }
+
+    partials
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates one bilinear Lucas-Kanade round along a contiguous vertical strip"
+)]
+#[inline(always)]
+fn round_partials_bilinear<const NARROW: bool>(
+    subgroup: u32,
+    plane_lane: u32,
+    centre_tile: &[f32; CENTRE_TILE_PIXELS],
+    nbr_tile: &[f32; NBR_TILE_PIXELS],
+    base_x: u32,
+    base_y: u32,
+    fraction_x: f32,
+    fraction_y: f32,
+) -> LkPartials {
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let centre_stride = if NARROW {
+        CENTRE_NARROW_STRIDE
+    } else {
+        CENTRE_WIDE_STRIDE
+    };
+    let nbr_stride = if NARROW {
+        NARROW_TILE_STRIDE
+    } else {
+        WIDE_TILE_STRIDE
+    };
+    let (pixel_x, y_start, y_count) = strip_range::<NARROW>(subgroup, plane_lane);
+    let is_interior_x = pixel_x > 0 && pixel_x < window - 1;
+
+    let mut centre_row_offset = (y_start - 1) * centre_stride + pixel_x;
+    let mut centre_above = read_unchecked(centre_tile, centre_row_offset);
+    centre_row_offset += centre_stride;
+    let mut centre_here = read_unchecked(centre_tile, centre_row_offset);
+
+    let mut nbr_row_base = (base_y + y_start - 1) * nbr_stride;
+    let mut x_m1 = read_bilinear_value_shuffled(nbr_tile, nbr_row_base, base_x, pixel_x, fraction_x);
+    nbr_row_base += nbr_stride;
+    let (mut x_0, mut dx_0) =
+        read_bilinear_row_shuffled::<NARROW>(nbr_tile, nbr_row_base, base_x, pixel_x, fraction_x);
+    nbr_row_base += nbr_stride;
+    let (mut x_1, mut dx_1) =
+        read_bilinear_row_shuffled::<NARROW>(nbr_tile, nbr_row_base, base_x, pixel_x, fraction_x);
+
+    let mut partials = LkPartials::ZERO;
+    let mut step = 0_u32;
+
+    loop {
+        centre_row_offset += centre_stride;
+        let centre_below = read_unchecked(centre_tile, centre_row_offset);
+        let centre_left = plane_shuffle_up(centre_here, 1);
+        let centre_right = plane_shuffle_down_f32(centre_here, 1);
+
+        nbr_row_base += nbr_stride;
+        let (x_2, dx_2) =
+            read_bilinear_row_shuffled::<NARROW>(nbr_tile, nbr_row_base, base_x, pixel_x, fraction_x);
+
+        if is_interior_x {
+            let target = PixelGrad {
+                here: centre_here,
+                dx: centre_right - centre_left,
+                dy: centre_below - centre_above,
+            };
+            let moving_here = lerp_f32(x_0, x_1, fraction_y);
+            let moving_dx = lerp_f32(dx_0, dx_1, fraction_y);
+            let moving_dy = lerp_f32(x_1 - x_m1, x_2 - x_0, fraction_y);
+            let moving = PixelGrad {
+                here: moving_here,
+                dx: moving_dx,
+                dy: moving_dy,
+            };
+            accumulate_grad(&mut partials, target, moving);
+        }
+
+        centre_above = centre_here;
+        centre_here = centre_below;
+        x_m1 = x_0;
+        x_0 = x_1;
+        dx_0 = dx_1;
+        x_1 = x_2;
+        dx_1 = dx_2;
+        step += 1;
+
+        if step >= y_count {
             break;
         }
     }
@@ -651,54 +873,37 @@ fn clamp_coord(value: i32, last: i32) -> u32 {
 }
 
 #[inline(always)]
-fn read_moving_grad<const BILINEAR: bool>(
+fn read_bilinear_value_shuffled(
     tile: &[f32; NBR_TILE_PIXELS],
-    index: u32,
-    stride: u32,
+    row_base: u32,
+    base_x: u32,
+    pixel_x: u32,
     fraction_x: f32,
-    fraction_y: f32,
-) -> PixelGrad {
-    if BILINEAR {
-        let top_here = read_unchecked(tile, index - stride);
-        let top_right = read_unchecked(tile, index - stride + 1);
-        let x_m1 = lerp_f32(top_here, top_right, fraction_x);
-        let (x_0, dx_0) = read_bilinear_row(tile, index, fraction_x);
-        let (x_1, dx_1) = read_bilinear_row(tile, index + stride, fraction_x);
-        let bot_here = read_unchecked(tile, index + stride * 2);
-        let bot_right = read_unchecked(tile, index + stride * 2 + 1);
-        let x_2 = lerp_f32(bot_here, bot_right, fraction_x);
+) -> f32 {
+    let here = read_unchecked(tile, row_base + base_x + pixel_x);
+    let right = plane_shuffle_down_f32(here, 1);
 
-        PixelGrad {
-            here: lerp_f32(x_0, x_1, fraction_y),
-            dx: lerp_f32(dx_0, dx_1, fraction_y),
-            dy: lerp_f32(x_1 - x_m1, x_2 - x_0, fraction_y),
-        }
+    lerp_f32(here, right, fraction_x)
+}
+
+#[inline(always)]
+fn read_bilinear_row_shuffled<const NARROW: bool>(
+    tile: &[f32; NBR_TILE_PIXELS],
+    row_base: u32,
+    base_x: u32,
+    pixel_x: u32,
+    fraction_x: f32,
+) -> (f32, f32) {
+    let window = if NARROW { LK_NARROW } else { LK_WIDE };
+    let here = read_unchecked(tile, row_base + base_x + pixel_x);
+    let left = plane_shuffle_up(here, 1);
+    let right = plane_shuffle_down_f32(here, 1);
+    let shuffled_far = plane_shuffle_down_f32(here, 2);
+    let far = if pixel_x == window - 2 {
+        read_unchecked(tile, row_base + base_x + window)
     } else {
-        read_direct_grad(tile, index, stride)
-    }
-}
-
-#[inline(always)]
-fn read_direct_grad<const N: usize>(tile: &[f32; N], index: u32, stride: u32) -> PixelGrad {
-    let here = read_unchecked(tile, index);
-    let left = read_unchecked(tile, index - 1);
-    let right = read_unchecked(tile, index + 1);
-    let above = read_unchecked(tile, index - stride);
-    let below = read_unchecked(tile, index + stride);
-
-    PixelGrad {
-        here,
-        dx: right - left,
-        dy: below - above,
-    }
-}
-
-#[inline(always)]
-fn read_bilinear_row(tile: &[f32; NBR_TILE_PIXELS], index: u32, fraction_x: f32) -> (f32, f32) {
-    let left = read_unchecked(tile, index - 1);
-    let here = read_unchecked(tile, index);
-    let right = read_unchecked(tile, index + 1);
-    let far = read_unchecked(tile, index + 2);
+        shuffled_far
+    };
     let value = lerp_f32(here, right, fraction_x);
     let dx = lerp_f32(right - left, far - here, fraction_x);
 
@@ -714,19 +919,15 @@ fn lerp_f32(start: f32, end: f32, fraction: f32) -> f32 {
 
 #[inline(always)]
 fn accumulate_grad(partials: &mut LkPartials, target: PixelGrad, moving: PixelGrad) {
-    let summed_x = ffma(moving.dx, 0.5, target.dx);
-    let summed_y = ffma(moving.dy, 0.5, target.dy);
-    let gradient_x = summed_x * 0.5;
-    let gradient_y = summed_y * 0.5;
+    let grad_x = target.dx + moving.dx;
+    let grad_y = target.dy + moving.dy;
     let error = moving.here - target.here;
-    let negative_x = -gradient_x;
-    let negative_y = -gradient_y;
 
-    partials.xx = ffma(gradient_x, gradient_x, partials.xx);
-    partials.yy = ffma(gradient_y, gradient_y, partials.yy);
-    partials.xy = ffma(gradient_x, gradient_y, partials.xy);
-    partials.rhs_x = ffma(negative_x, error, partials.rhs_x);
-    partials.rhs_y = ffma(negative_y, error, partials.rhs_y);
+    partials.xx = ffma(grad_x, grad_x, partials.xx);
+    partials.yy = ffma(grad_y, grad_y, partials.yy);
+    partials.xy = ffma(grad_x, grad_y, partials.xy);
+    partials.rhs_x = ffma(grad_x, error, partials.rhs_x);
+    partials.rhs_y = ffma(grad_y, error, partials.rhs_y);
 }
 
 #[inline(always)]
