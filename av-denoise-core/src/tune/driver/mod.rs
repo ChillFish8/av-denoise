@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use av_gpu_client::tune::{
     DeviceIdentity,
+    PipelineProfile,
     SearchMode,
     TuneLedger,
     TuneLock,
@@ -13,8 +14,8 @@ use av_gpu_client::tune::{
     TunePhase,
     TuningConfig,
     TuningMode,
-    reload_with_filter,
-    resolve_with_filter,
+    reload_with_catalog,
+    resolve_with_catalog,
 };
 
 use self::keep::{keep_result, summarise};
@@ -23,7 +24,7 @@ use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
 use super::profile_key::spec_profile_keys;
 use super::setup::{KernelSetup, device_priority};
-use super::sites::candidate_known;
+use super::sites::{candidate_known, site_catalog};
 use crate::engine::EngineSpec;
 use crate::gpu::GpuClient;
 
@@ -137,7 +138,7 @@ pub fn tune_frames(
     let ledger = TuneLedger::new(config.deterministic);
     let setup = KernelSetup {
         ledger: Some(ledger),
-        profile_override: None,
+        profile_override: Some(PipelineProfile::Baseline),
     };
     let built = EngineSet::build(client, specs, config, &setup);
     let mut set = match built {
@@ -174,7 +175,8 @@ pub(crate) fn is_tuned_on(identity: &DeviceIdentity, specs: &[EngineSpec], confi
     }
 
     let profile_keys = spec_profile_keys(specs);
-    let stored = resolve_with_filter(config.store.as_deref(), identity, candidate_known);
+    let catalog = site_catalog();
+    let stored = resolve_with_catalog(config.store.as_deref(), identity, candidate_known, catalog);
 
     stored.is_complete(&profile_keys)
 }
@@ -204,7 +206,8 @@ pub(crate) fn tune_set(
     let identity = set.device().identity.clone();
     let table = device_priority(set.device());
     let profile_keys = set.profile_keys();
-    let stored = reload_with_filter(store, &identity, candidate_known);
+    let catalog = site_catalog();
+    let stored = reload_with_catalog(store, &identity, candidate_known, catalog);
     let deterministic = ledger.deterministic();
     let stored_plan = stored.kernel_plan(deterministic);
     ledger.seed(&stored_plan);

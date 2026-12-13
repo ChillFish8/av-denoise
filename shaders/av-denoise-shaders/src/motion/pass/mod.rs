@@ -5,15 +5,18 @@ pub mod gather;
 pub mod guide;
 pub mod plane;
 mod quantile;
+pub mod quick_search_warp32;
 pub mod recalc;
 pub mod search;
 mod search_coarse;
 mod search_fine_levels;
+pub mod search_level3_warp32;
 mod search_wide_f16;
 mod search_wide_levels;
 pub mod seed;
 pub mod stats;
 pub mod subpixel;
+pub mod subpixel_warp32;
 pub mod unrelated;
 
 /// The least `v` a block's recalculation threshold or confidence reads, one code value in 8 bits

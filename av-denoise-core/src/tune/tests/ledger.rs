@@ -6,8 +6,33 @@ use av_gpu_client::test_support::tune::{LedgerChoice, Observed};
 use tempfile::TempDir;
 
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
+use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
+use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{AccumulateCandidate, CollabVariant, WindowCandidate, candidate_known};
+use crate::tune::driver::is_tuned_on;
+use crate::tune::profile_key::spec_profile_keys;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::sites::site_shader_matchers;
+use crate::tune::sites::{
+    AccumulateCandidate,
+    COLLAB_FILTER,
+    COLLAB_FUSED,
+    COLLAB_SEARCH,
+    CollabVariant,
+    FilterCandidate,
+    Level3Candidate,
+    MOTION_LEVEL3,
+    MOTION_QUICK_SEARCH,
+    MOTION_SUBPIXEL,
+    NLM_ACCUMULATE,
+    NLM_WINDOW,
+    QuickSearchCandidate,
+    SearchVariant,
+    SubpixelCandidate,
+    WindowCandidate,
+    candidate_known,
+    site_catalog,
+};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
@@ -16,6 +41,9 @@ use crate::tune::{
     FidelityClass,
     KernelPlan,
     KernelSelector,
+    PipelineProfile,
+    ProfileRanking,
+    ProfileRecord,
     SearchMode,
     SiteCandidate,
     SiteKey,
@@ -24,6 +52,8 @@ use crate::tune::{
     TunePhase,
     TuneResult,
     TuneStore,
+    TuningConfig,
+    TuningMode,
     VariantSite,
 };
 
@@ -50,6 +80,9 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
+    assert_all_known::<Level3Candidate>();
+    assert_all_known::<QuickSearchCandidate>();
+    assert_all_known::<SubpixelCandidate>();
 }
 
 #[test]
@@ -354,4 +387,127 @@ fn ledger_result_round_trips_entries_hashes_through_tune_store_v7() {
     assert!(loaded.sites.contains_key(&key_a));
     assert_eq!(loaded.entries_hashes.get(&key_a), Some(&0x1111));
     assert!(!loaded.sites.contains_key(&key_b));
+}
+
+#[test]
+fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
+    let catalog = site_catalog();
+    let expected_sites = [
+        NLM_WINDOW,
+        NLM_ACCUMULATE,
+        COLLAB_FUSED,
+        COLLAB_SEARCH,
+        COLLAB_FILTER,
+        MOTION_SUBPIXEL,
+        MOTION_LEVEL3,
+        MOTION_QUICK_SEARCH,
+    ];
+
+    assert_eq!(catalog.len(), expected_sites.len());
+
+    for site in expected_sites {
+        assert!(catalog.contains_key(site), "catalog missing {site}");
+    }
+
+    assert_all_known::<WindowCandidate>();
+    assert_all_known::<AccumulateCandidate>();
+    assert_all_known::<CollabVariant>();
+    assert_all_known::<SearchVariant>();
+    assert_all_known::<FilterCandidate>();
+    assert_all_known::<SubpixelCandidate>();
+    assert_all_known::<Level3Candidate>();
+    assert_all_known::<QuickSearchCandidate>();
+
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    {
+        for (site, matches_shader) in site_shader_matchers() {
+            let count = crate::gpu::shader_index::ALL
+                .iter()
+                .filter(|entry| matches_shader(entry.name))
+                .count();
+            assert!(count >= 1, "site {site} matched no shader in shader_index::ALL");
+        }
+    }
+}
+
+#[test]
+fn is_tuned_on_rejects_legacy_complete_store_without_site_catalog() {
+    let identity = DeviceIdentity {
+        backend: "vulkan".to_string(),
+        adapter: "Legacy Store Test Adapter".to_string(),
+        vendor_id: 0x10DE,
+        device_id: 0x25A0,
+        driver: "test driver 1.0".to_string(),
+        os: "linux".to_string(),
+        compute_capability: None,
+    };
+    let geometry = Geometry {
+        width: 64,
+        height: 48,
+        chroma: ChromaLayout::Gray,
+        input: SampleFormat::U8,
+        output: SampleFormat::U8,
+        chroma_siting: ChromaSiting::Unknown,
+        full_range: false,
+    };
+    let options = NlmeansOptions {
+        mode: DenoisingMode::Spacial,
+        ..NlmeansOptions::default()
+    };
+    let specs = vec![EngineSpec::Nlmeans {
+        luma: Some(NlmeansAlgorithm::Fast(options)),
+        chroma: None,
+        geometry,
+    }];
+    let profile_keys = spec_profile_keys(&specs);
+    let key = sample_key(64);
+    let winner = AccumulateCandidate::Thin32x8.name();
+    let ranking = sample_ranking(winner, 100, 200);
+
+    let mut legacy = TuneResult::default();
+    legacy.sites.insert(key.clone(), ranking);
+    for profile_key in &profile_keys {
+        let profile = ProfileRanking {
+            complete: true,
+            profiles: vec![ProfileRecord {
+                profile: PipelineProfile::Baseline,
+                median_frame_ns: 10_000_000,
+                blocks: 2,
+            }],
+            sites: vec![key.clone()],
+        };
+        legacy.profiles.insert(profile_key.clone(), profile);
+    }
+
+    let legacy_dir = TempDir::new().expect("legacy temp dir");
+    let legacy_store = TuneStore::at(legacy_dir.path());
+    let path = legacy_store.save(&identity, &legacy).expect("save legacy store");
+    let text = std::fs::read_to_string(&path).expect("read legacy store");
+    let mut document: serde_json::Value = serde_json::from_str(&text).expect("parse legacy json");
+    let object = document.as_object_mut().expect("top-level json object");
+    object.remove("site_catalog");
+    let stripped = serde_json::to_string_pretty(&document).expect("serialize stripped json");
+    std::fs::write(&path, stripped).expect("write stripped store");
+
+    let legacy_config = TuningConfig {
+        mode: TuningMode::Auto,
+        store: Some(legacy_dir.path().to_path_buf()),
+        ..TuningConfig::default()
+    };
+    assert!(!is_tuned_on(&identity, &specs, &legacy_config));
+
+    let stamped_dir = TempDir::new().expect("stamped temp dir");
+    let stamped_store = TuneStore::at(stamped_dir.path());
+    let mut stamped = legacy;
+    stamped.site_catalog = site_catalog().clone();
+    stamped_store
+        .save(&identity, &stamped)
+        .expect("save stamped store");
+
+    let stamped_config = TuningConfig {
+        mode: TuningMode::Auto,
+        store: Some(stamped_dir.path().to_path_buf()),
+        ..TuningConfig::default()
+    };
+    assert!(is_tuned_on(&identity, &specs, &stamped_config));
 }

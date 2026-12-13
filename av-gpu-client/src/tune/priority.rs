@@ -7,6 +7,9 @@ const COLLAB_SEARCH: &str = "collab_search";
 const COLLAB_FILTER: &str = "collab_filter";
 const NLM_WINDOW: &str = "nlm_window";
 const NLM_ACCUMULATE: &str = "nlm_accumulate";
+const MOTION_LEVEL3: &str = "motion_level3";
+const MOTION_QUICK_SEARCH: &str = "motion_quick_search";
+const MOTION_SUBPIXEL: &str = "motion_subpixel";
 
 /// Where a table entry's order comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,27 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_LEVEL3,
+            basis: Basis::Expected,
+            order: &[FamilyId("fine_64_single_blk"), FamilyId("warp32_5wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[FamilyId("quick_128_global"), FamilyId("warp32_7wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
+            skip: &[],
+        },
     ],
     // split -7%, baseline 0%, f32 +3%
     profiles_basis: Basis::Measured,
@@ -135,6 +159,8 @@ const NVIDIA: PriorityTable = PriorityTable {
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
+                FamilyId("centre_slidingboxwide"),
+                FamilyId("centre_slidingbox"),
                 FamilyId("centre_sliding"),
                 FamilyId("batched_on"),
                 FamilyId("centre_tiled"),
@@ -151,6 +177,9 @@ const NVIDIA: PriorityTable = PriorityTable {
         },
         NVIDIA_WINDOW,
         NVIDIA_ACCUMULATE,
+        NVIDIA_MOTION_LEVEL3,
+        NVIDIA_MOTION_QUICK_SEARCH,
+        NVIDIA_MOTION_SUBPIXEL,
     ],
     // split_search fastest, then f32_search
     profiles_basis: Basis::Measured,
@@ -174,6 +203,30 @@ const NVIDIA_ACCUMULATE: SitePriority = SitePriority {
     site: NLM_ACCUMULATE,
     basis: Basis::Expected,
     order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
+    skip: &[],
+};
+
+// No timings, expected order
+const NVIDIA_MOTION_LEVEL3: SitePriority = SitePriority {
+    site: MOTION_LEVEL3,
+    basis: Basis::Expected,
+    order: &[FamilyId("warp32_5wide"), FamilyId("fine_64_single_blk")],
+    skip: &[],
+};
+
+// No timings, expected order
+const NVIDIA_MOTION_QUICK_SEARCH: SitePriority = SitePriority {
+    site: MOTION_QUICK_SEARCH,
+    basis: Basis::Expected,
+    order: &[FamilyId("warp32_7wide"), FamilyId("quick_128_global")],
+    skip: &[],
+};
+
+// No timings, expected order
+const NVIDIA_MOTION_SUBPIXEL: SitePriority = SitePriority {
+    site: MOTION_SUBPIXEL,
+    basis: Basis::Expected,
+    order: &[FamilyId("warp32_dual_tile"), FamilyId("single_tile_256")],
     skip: &[],
 };
 
@@ -225,6 +278,27 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
             site: NLM_ACCUMULATE,
             basis: Basis::Expected,
             order: &[FamilyId("thin32x16"), FamilyId("thin32x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_LEVEL3,
+            basis: Basis::Expected,
+            order: &[FamilyId("fine_64_single_blk"), FamilyId("warp32_5wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[FamilyId("quick_128_global"), FamilyId("warp32_7wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
             skip: &[],
         },
     ],
@@ -292,6 +366,27 @@ const APPLE: PriorityTable = PriorityTable {
             order: &[FamilyId("thin32x8"), FamilyId("thin32x16")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_LEVEL3,
+            basis: Basis::Expected,
+            order: &[FamilyId("fine_64_single_blk"), FamilyId("warp32_5wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[FamilyId("quick_128_global"), FamilyId("warp32_7wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
+            skip: &[],
+        },
     ],
     // No timings, expected order
     profiles_basis: Basis::Expected,
@@ -352,6 +447,27 @@ const INTEL: PriorityTable = PriorityTable {
             site: NLM_ACCUMULATE,
             basis: Basis::Expected,
             order: &[FamilyId("thin32x8"), FamilyId("thin32x16")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_LEVEL3,
+            basis: Basis::Expected,
+            order: &[FamilyId("fine_64_single_blk"), FamilyId("warp32_5wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_QUICK_SEARCH,
+            basis: Basis::Expected,
+            order: &[FamilyId("quick_128_global"), FamilyId("warp32_7wide")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: MOTION_SUBPIXEL,
+            basis: Basis::Expected,
+            order: &[FamilyId("single_tile_256"), FamilyId("warp32_dual_tile")],
             skip: &[],
         },
     ],

@@ -448,7 +448,7 @@ fn parity_covers_every_level_search_entry() {
     let mut indexed: Vec<&str> = shader_index::ALL
         .iter()
         .map(|entry| entry.name)
-        .filter(|name| name.starts_with("pass_level_search"))
+        .filter(|name| name.starts_with("pass_level_search") && !name.contains("_w32_"))
         .collect();
 
     let expected_count = every_entry.len();

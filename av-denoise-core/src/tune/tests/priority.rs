@@ -4,9 +4,12 @@ use crate::tune::sites::{
     COLLAB_SEARCH,
     CollabVariant,
     FilterCandidate,
+    Level3Candidate,
     NLM_ACCUMULATE,
     NLM_WINDOW,
+    QuickSearchCandidate,
     SearchVariant,
+    SubpixelCandidate,
     WindowCandidate,
 };
 use crate::tune::{
@@ -104,6 +107,9 @@ fn every_site() -> Vec<SiteFamilies> {
         site_families(&[FilterCandidate::baseline()]),
         site_families(&[WindowCandidate::baseline()]),
         site_families(&[AccumulateCandidate::baseline()]),
+        site_families(&[Level3Candidate::baseline()]),
+        site_families(&[QuickSearchCandidate::baseline()]),
+        site_families(&[SubpixelCandidate::baseline()]),
     ]
 }
 

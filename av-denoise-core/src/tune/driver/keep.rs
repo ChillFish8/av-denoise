@@ -18,6 +18,7 @@ use av_gpu_client::tune::{
 use super::pass::{PassInputs, PassSummary};
 use super::profiles::ProfilePhase;
 use super::{TuneOutcome, TuneReport};
+use crate::tune::sites::site_catalog;
 
 /// The printed summary of an exhaustive pass, from the rankings it recorded and its profile timings.
 pub(super) fn summarise(
@@ -95,6 +96,8 @@ pub(super) fn keep_result(
         };
         merged.profiles.insert(profile_key.clone(), ranking);
     }
+
+    merged.site_catalog = site_catalog().clone();
 
     remember(store, identity, &merged);
     let saved = save_result(store, identity, &merged);

@@ -15,11 +15,11 @@ use av_gpu_client::tune::{
     TuningConfig,
     TuningMode,
     priority_for,
-    resolve_with_filter,
+    resolve_with_catalog,
 };
 
 use super::profile_key::profile_key;
-use super::sites::candidate_known;
+use super::sites::{candidate_known, site_catalog};
 use crate::engine::{Engine, EngineSpec};
 use crate::error::Error;
 use crate::gpu::GpuClient;
@@ -55,7 +55,13 @@ pub(crate) fn engine_kernels(
         };
     }
 
-    let stored = resolve_with_filter(config.store.as_deref(), &device.identity, candidate_known);
+    let catalog = site_catalog();
+    let stored = resolve_with_catalog(
+        config.store.as_deref(),
+        &device.identity,
+        candidate_known,
+        catalog,
+    );
     if let Some(dir) = config.store.as_deref() {
         let used_keys: Vec<SiteKey> = match stored.profiles.get(profile_key) {
             Some(ranking) if !ranking.sites.is_empty() => ranking.sites.clone(),

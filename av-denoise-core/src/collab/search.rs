@@ -1,19 +1,17 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::constants::{Centre, MEMBER_WORDS, SLIDING_BOX_REFS_SIDE, Walk};
-use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use super::constants::{
+    Centre,
+    MEMBER_WORDS,
+    SLIDING_BOX_REFS_SIDE,
+    SLIDING_BOX_WIDE_REFS_X,
+    SLIDING_BOX_WIDE_REFS_Y,
+    Walk,
+};
+use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use super::{PATCH_SIZE, SEARCH_GROUPS};
-use crate::gpu::{
-    GpuBuffer,
-    GpuClient,
-    GpuError,
-    KernelEntry,
-    Launch,
-    WORD_BYTES,
-    check_channels,
-    shader_index,
-};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::{GRAIN_AUTOCOV_WORDS, check_bytes};
 use crate::tune::sites::SearchVariant;
 
@@ -76,16 +74,6 @@ pub struct CollabSearchLaunch<'a> {
     pub spatial_radius: u32,
 }
 
-/// Resolves `name` to its generated shader entry, or returns a missing-variant error.
-fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
-    let found = shader_index::ALL.iter().copied().find(|entry| entry.name == name);
-
-    found.ok_or_else(|| GpuError::MissingVariant {
-        name: "collab_search",
-        variant: name.to_string(),
-    })
-}
-
 /// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
 pub(crate) fn search_kernel(
     channels: u32,
@@ -112,6 +100,14 @@ pub(crate) fn search_kernel(
             tiled: false,
             bucket: None,
         },
+        Centre::SlidingBoxWide => CollabEntryKey {
+            kind: CollabKind::SearchBoxWide,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
             let tiled = variant.0.centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
@@ -130,9 +126,7 @@ pub(crate) fn search_kernel(
             }
         },
     };
-    let name = collab_entry_name(key)?;
-
-    find_kernel(name)
+    collab_kernel_entry(key)
 }
 
 /// Maps `walk` to its shader spec constant encoding.
@@ -151,6 +145,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Sliding => 2,
         Centre::StripShared => 3,
         Centre::SlidingBox => 4,
+        Centre::SlidingBoxWide => 5,
     }
 }
 
@@ -311,13 +306,21 @@ pub(crate) fn run_collab_search(
 
     let refs_x = refs_along(launch.width);
     let refs_y = refs_along(launch.height);
-    let groups = if variant.0.centre == Centre::SlidingBox {
-        let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
-        let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
-        [cubes_x, cubes_y, 1]
-    } else {
-        let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
-        [cubes_x, refs_y, 1]
+    let groups = match variant.0.centre {
+        Centre::SlidingBox => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::SlidingBoxWide => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_WIDE_REFS_X);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_WIDE_REFS_Y);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::Global | Centre::Tiled | Centre::Sliding | Centre::StripShared => {
+            let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+            [cubes_x, refs_y, 1]
+        },
     };
 
     let all_spec = [

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::cells::cell_fields;
 use super::fit::CellSample;
 
@@ -40,8 +42,8 @@ impl<T> FrameSlots<T> {
 
 /// One frame's raw cell readings and pre-converted window samples.
 struct FrameRecord {
-    readings: Vec<f32>,
-    sampled: Vec<CellSample>,
+    readings: Arc<[f32]>,
+    sampled: Arc<[CellSample]>,
 }
 
 /// The cell readings of the latest stream frames.
@@ -75,7 +77,8 @@ impl CellHistory {
     /// # Panics
     ///
     /// Panics when `readings` does not hold one reading per cell.
-    pub(crate) fn record(&mut self, frame: u64, readings: Vec<f32>) {
+    pub(crate) fn record(&mut self, frame: u64, readings: impl Into<Arc<[f32]>>) {
+        let readings: Arc<[f32]> = readings.into();
         let cells = (self.columns * self.rows) as usize;
         let fields = cell_fields::FIELDS as usize;
         let expected = cells * fields;
@@ -89,18 +92,25 @@ impl CellHistory {
             sampled.push(sample);
         }
 
+        let sampled: Arc<[CellSample]> = Arc::from(sampled);
         let entry = FrameRecord { readings, sampled };
         self.frames.insert(frame, entry);
     }
 
     pub(crate) fn readings(&self, frame: u64) -> Option<&[f32]> {
         let entry = self.frames.get(frame)?;
-        Some(entry.readings.as_slice())
+        Some(&entry.readings)
     }
 
-    fn sampled(&self, frame: u64) -> Option<&[CellSample]> {
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn readings_arc(&self, frame: u64) -> Option<Arc<[f32]>> {
         let entry = self.frames.get(frame)?;
-        Some(entry.sampled.as_slice())
+        Some(Arc::clone(&entry.readings))
+    }
+
+    fn sampled_arc(&self, frame: u64) -> Option<Arc<[CellSample]>> {
+        let entry = self.frames.get(frame)?;
+        Some(Arc::clone(&entry.sampled))
     }
 }
 
@@ -128,22 +138,23 @@ impl CutHistory {
     }
 }
 
-/// The cell samples of the frames within `radius` of `centre` that share its scene.
+/// Shared per-frame sample slices within `radius` of `centre` that share its scene.
 ///
 /// The window stops before a scene cut or a pair with no recorded flag. A frame with no readings
-/// reads as a stream end. Each frame gives the same cells, at most [FRAME_SAMPLE_CELLS], chosen by a
-/// hash of their position.
-pub(crate) fn window_samples(
+/// reads as a stream end.
+pub(crate) fn window_sample_slices(
     centre: u64,
     cells: &CellHistory,
     cuts: &CutHistory,
     radius: u32,
-) -> Vec<CellSample> {
-    let Some(centre_samples) = cells.sampled(centre) else {
+) -> Vec<Arc<[CellSample]>> {
+    let Some(centre_samples) = cells.sampled_arc(centre) else {
         return Vec::new();
     };
 
-    let mut frames = vec![centre_samples];
+    let max_frames = (2 * radius + 1) as usize;
+    let mut frames = Vec::with_capacity(max_frames);
+    frames.push(centre_samples);
     let reach = u64::from(radius);
 
     let earliest = centre.saturating_sub(reach);
@@ -152,7 +163,7 @@ pub(crate) fn window_samples(
             break;
         }
 
-        let Some(frame_samples) = cells.sampled(frame) else {
+        let Some(frame_samples) = cells.sampled_arc(frame) else {
             break;
         };
 
@@ -165,15 +176,32 @@ pub(crate) fn window_samples(
             break;
         }
 
-        let Some(frame_samples) = cells.sampled(frame) else {
+        let Some(frame_samples) = cells.sampled_arc(frame) else {
             break;
         };
 
         frames.push(frame_samples);
     }
 
-    let mut samples = Vec::with_capacity(frames.len() * cells.sampled.len());
-    for frame_samples in frames {
+    frames
+}
+
+/// The cell samples of the frames within `radius` of `centre` that share its scene.
+///
+/// The window stops before a scene cut or a pair with no recorded flag. A frame with no readings
+/// reads as a stream end. Each frame gives the same cells, at most [FRAME_SAMPLE_CELLS], chosen by a
+/// hash of their position.
+pub(crate) fn window_samples(
+    centre: u64,
+    cells: &CellHistory,
+    cuts: &CutHistory,
+    radius: u32,
+) -> Vec<CellSample> {
+    let frames = window_sample_slices(centre, cells, cuts, radius);
+    let total: usize = frames.iter().map(|slice| slice.len()).sum();
+    let mut samples = Vec::with_capacity(total);
+
+    for frame_samples in &frames {
         samples.extend_from_slice(frame_samples);
     }
 

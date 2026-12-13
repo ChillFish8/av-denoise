@@ -30,11 +30,13 @@ use super::stats::{
     queue_quick_search,
     queue_scope_dispatch,
     queue_scope_reset,
-    run_quick_noise,
+    run_quick_noise_with_kernels,
 };
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::tune::KernelSelector;
+use crate::tune::sites::{MotionLevel3Site, MotionQuickSearchSite, MotionSubpixelSite};
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;
@@ -526,9 +528,25 @@ impl MotionPass {
     /// The cut flags and the pooled quick stats come first, then every lag in order of increasing
     /// distance, then zeros over the slices no lag of the window takes. The window must hold the
     /// centre and at most `2 * reach + 1` frames.
+    #[cfg_attr(
+        not(any(test, feature = "bench-api")),
+        expect(dead_code, reason = "convenience wrapper without kernel selector")
+    )]
     pub(crate) fn run_centre(
         &mut self,
         client: &GpuClient,
+        centre_frame: u64,
+        window: &WindowFrames,
+    ) -> Result<(), anyhow::Error> {
+        self.run_centre_with_kernels(client, None, centre_frame, window)
+    }
+
+    /// Queues the pass for `centre_frame` into its ring slot, optionally dispatching tunable sites
+    /// through `kernels`.
+    pub(crate) fn run_centre_with_kernels(
+        &mut self,
+        client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         centre_frame: u64,
         window: &WindowFrames,
     ) -> Result<(), anyhow::Error> {
@@ -552,7 +570,7 @@ impl MotionPass {
 
         let steps = u64::from(window.frames).saturating_sub(1);
         for step in 0..steps {
-            self.run_step(client, window, step)?;
+            self.run_step(client, kernels, window, step)?;
         }
 
         self.run_cut_flags(client, window, centre_frame)?;
@@ -570,7 +588,7 @@ impl MotionPass {
                 group_end += 1;
             }
             let group = &order[group_start..group_end];
-            self.run_lag_group(client, window, centre_frame, group)?;
+            self.run_lag_group(client, kernels, window, centre_frame, group)?;
             group_start = group_end;
         }
 
@@ -598,6 +616,7 @@ impl MotionPass {
     fn run_step(
         &mut self,
         client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         window: &WindowFrames,
         step: u64,
     ) -> Result<(), anyhow::Error> {
@@ -620,8 +639,8 @@ impl MotionPass {
             first_costs: costs,
             coarse: Some(COARSE_STEP),
         };
-        self.run_quick(client, &search, &self.lanes[0])?;
-        self.search_levels(client, &search, 1, &self.lanes[0])?;
+        self.run_quick(client, kernels, &search, &self.lanes[0])?;
+        self.search_levels(client, kernels, &search, 1, &self.lanes[0])?;
 
         let unrelated_inputs = UnrelatedInputs {
             vectors: &self.lanes[0].level_vectors[0],
@@ -649,6 +668,7 @@ impl MotionPass {
     fn run_lag_group(
         &self,
         client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         window: &WindowFrames,
         centre_frame: u64,
         group: &[(u32, i32)],
@@ -698,7 +718,7 @@ impl MotionPass {
             .collect();
 
         // Stage 1: quick noise stats (interleaved across lanes).
-        self.run_quick_group(client, &searches)?;
+        self.run_quick_group(client, kernels, &searches)?;
 
         // Stage 2: apply pooled quick stats (interleaved across lanes).
         for (lane_index, _) in group.iter().enumerate() {
@@ -707,7 +727,7 @@ impl MotionPass {
         }
 
         // Stage 3: coarse and pyramid level searches (interleaved across lanes).
-        self.search_levels_group(client, &searches)?;
+        self.search_levels_group(client, kernels, &searches)?;
 
         // Stage 4: level-3 grain stats (interleaved across lanes), hoisting indirect resets.
         self.run_level3_stats_group(client, &searches)?;
@@ -733,20 +753,37 @@ impl MotionPass {
             client.copy_range(src_stats, dst_stats)?;
 
             run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
-            run_subpixel_cell_aligned_with_stats(client, &fine, &ring, pair_stats, slot, lag)?;
+
+            if let Some(kernels) = kernels {
+                let site = MotionSubpixelSite::new(client, &fine, &ring, pair_stats, slot, lag, true)?;
+                kernels.run(&site)?;
+            } else {
+                run_subpixel_cell_aligned_with_stats(client, &fine, &ring, pair_stats, slot, lag)?;
+            }
         }
 
         Ok(())
     }
 
-    fn run_quick_group(&self, client: &GpuClient, searches: &[PairSearch<'_>]) -> Result<(), GpuError> {
+    fn run_quick_group(
+        &self,
+        client: &GpuClient,
+        kernels: Option<&KernelSelector>,
+        searches: &[PairSearch<'_>],
+    ) -> Result<(), anyhow::Error> {
         let quick_finish = StatsFinish::quick(self.width, self.height, self.params.guide_quantile);
 
         for (lane_index, search) in searches.iter().enumerate() {
             let scratch = &self.lanes[lane_index].stats;
             scratch.check_quick(self.width, self.height)?;
             let quick = self.quick_inputs(search);
-            queue_quick_search(client, &quick, scratch, &self.pooled)?;
+
+            if let Some(kernels) = kernels {
+                let site = MotionQuickSearchSite::new(client, &quick, scratch, &self.pooled);
+                kernels.run(&site)?;
+            } else {
+                queue_quick_search(client, &quick, scratch, &self.pooled)?;
+            }
         }
 
         for (lane_index, search) in searches.iter().enumerate() {
@@ -783,10 +820,17 @@ impl MotionPass {
             })
             .collect();
 
-        queue_finish_batch(client, &finish_items)
+        queue_finish_batch(client, &finish_items)?;
+
+        Ok(())
     }
 
-    fn search_levels_group(&self, client: &GpuClient, searches: &[PairSearch<'_>]) -> Result<(), GpuError> {
+    fn search_levels_group(
+        &self,
+        client: &GpuClient,
+        kernels: Option<&KernelSelector>,
+        searches: &[PairSearch<'_>],
+    ) -> Result<(), anyhow::Error> {
         for (lane_index, search) in searches.iter().enumerate() {
             if let Some(coarse_level) = &search.coarse {
                 let lane = &self.lanes[lane_index];
@@ -797,7 +841,7 @@ impl MotionPass {
         for index in 0..LEVELS.len() {
             for (lane_index, search) in searches.iter().enumerate() {
                 let lane = &self.lanes[lane_index];
-                self.search_level(client, search, index, lane)?;
+                self.search_level(client, kernels, search, index, lane)?;
             }
         }
 
@@ -847,13 +891,21 @@ impl MotionPass {
             })
             .collect();
 
-        queue_finish_batch(client, &finish_items)
+        queue_finish_batch(client, &finish_items)?;
+
+        Ok(())
     }
 
-    fn run_quick(&self, client: &GpuClient, search: &PairSearch, lane: &LagScratch) -> Result<(), GpuError> {
+    fn run_quick(
+        &self,
+        client: &GpuClient,
+        kernels: Option<&KernelSelector>,
+        search: &PairSearch,
+        lane: &LagScratch,
+    ) -> Result<(), anyhow::Error> {
         let quick = self.quick_inputs(search);
 
-        run_quick_noise(client, &quick, &lane.stats, search.stats)
+        run_quick_noise_with_kernels(client, kernels, &quick, &lane.stats, search.stats)
     }
 
     fn quick_inputs<'a>(&self, search: &'a PairSearch<'a>) -> QuickInputs<'a> {
@@ -873,16 +925,17 @@ impl MotionPass {
     fn search_levels(
         &self,
         client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         search: &PairSearch,
         depth: usize,
         lane: &LagScratch,
-    ) -> Result<(), GpuError> {
+    ) -> Result<(), anyhow::Error> {
         if let Some(coarse_level) = &search.coarse {
             self.search_coarse(client, search, coarse_level, lane)?;
         }
 
         for index in 0..depth.min(LEVELS.len()) {
-            self.search_level(client, search, index, lane)?;
+            self.search_level(client, kernels, search, index, lane)?;
         }
 
         Ok(())
@@ -892,10 +945,11 @@ impl MotionPass {
     fn search_level(
         &self,
         client: &GpuClient,
+        kernels: Option<&KernelSelector>,
         search: &PairSearch,
         index: usize,
         lane: &LagScratch,
-    ) -> Result<(), GpuError> {
+    ) -> Result<(), anyhow::Error> {
         let level = &LEVELS[index];
         let first = index == 0;
         let coarse = search.coarse.map(|_| &lane.coarse_vectors);
@@ -929,7 +983,16 @@ impl MotionPass {
             costs,
         };
 
-        run_level_search(client, level, &inputs, &outputs)
+        if index == 2
+            && let Some(kernels) = kernels
+        {
+            let site = MotionLevel3Site::new(client, &inputs, &outputs)?;
+            kernels.run(&site)?;
+        } else {
+            run_level_search(client, level, &inputs, &outputs)?;
+        }
+
+        Ok(())
     }
 
     /// Queues the search of `coarse_level` of one pair into the coarse vectors.

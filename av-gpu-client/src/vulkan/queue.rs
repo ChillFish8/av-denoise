@@ -5,7 +5,7 @@ use ash::vk;
 use crate::GpuError;
 
 /// Commands recorded before the open command buffer is submitted.
-const COMMANDS_PER_SUBMIT: u32 = 256;
+const COMMANDS_PER_SUBMIT: u32 = 512;
 
 /// The kind of work a submission carries.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

@@ -138,9 +138,11 @@ pub use self::store::{
     TuneStore,
     prune_expired,
     reload,
+    reload_with_catalog,
     reload_with_filter,
     remember,
     remembered,
     resolve,
+    resolve_with_catalog,
     resolve_with_filter,
 };

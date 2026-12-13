@@ -1,8 +1,17 @@
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
-use gpu_allocator::{AllocationError, MemoryLocation};
+use gpu_allocator::{AllocationError, AllocationSizes, MemoryLocation};
 
 use crate::{GpuError, Placement};
+
+/// Largest device-local heap size at or below which smaller allocator blocks are used.
+const LOW_VRAM_THRESHOLD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Device memory block size for low-VRAM GPUs.
+const LOW_VRAM_DEVICE_BLOCK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Host memory block size for low-VRAM GPUs.
+const LOW_VRAM_HOST_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 
 /// How the host uses a new buffer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -314,5 +323,84 @@ pub(super) fn vulkan_error(action: &str, bytes: u64, error: vk::Result) -> GpuEr
             let message = format!("cannot {action}, {other}");
             GpuError::Backend(message)
         },
+    }
+}
+
+/// Returns the largest `DEVICE_LOCAL` heap size in bytes, or zero when none exist.
+fn largest_device_heap(memory: &vk::PhysicalDeviceMemoryProperties) -> u64 {
+    memory
+        .memory_heaps_as_slice()
+        .iter()
+        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|heap| heap.size)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Chooses `gpu-allocator` block sizes based on the device's largest `DEVICE_LOCAL` heap.
+pub(super) fn allocation_sizes(memory: &vk::PhysicalDeviceMemoryProperties) -> AllocationSizes {
+    if largest_device_heap(memory) <= LOW_VRAM_THRESHOLD_BYTES {
+        AllocationSizes::new(LOW_VRAM_DEVICE_BLOCK_BYTES, LOW_VRAM_HOST_BLOCK_BYTES)
+    } else {
+        AllocationSizes::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+    use gpu_allocator::AllocationSizes;
+
+    use super::{
+        LOW_VRAM_DEVICE_BLOCK_BYTES,
+        LOW_VRAM_HOST_BLOCK_BYTES,
+        LOW_VRAM_THRESHOLD_BYTES,
+        allocation_sizes,
+        largest_device_heap,
+    };
+
+    fn memory_with_heaps(heaps: &[(u64, vk::MemoryHeapFlags)]) -> vk::PhysicalDeviceMemoryProperties {
+        let mut memory = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: heaps.len() as u32,
+            ..Default::default()
+        };
+        for (index, &(size, flags)) in heaps.iter().enumerate() {
+            memory.memory_heaps[index] = vk::MemoryHeap { size, flags };
+        }
+        memory
+    }
+
+    #[test]
+    fn allocation_sizes_scales_down_for_low_vram_heaps() {
+        let low_vram_expected = format!(
+            "{:?}",
+            AllocationSizes::new(LOW_VRAM_DEVICE_BLOCK_BYTES, LOW_VRAM_HOST_BLOCK_BYTES)
+        );
+        let default_expected = format!("{:?}", AllocationSizes::default());
+
+        let exact_8_gib = memory_with_heaps(&[
+            (LOW_VRAM_THRESHOLD_BYTES, vk::MemoryHeapFlags::DEVICE_LOCAL),
+            (32 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::empty()),
+        ]);
+        assert_eq!(largest_device_heap(&exact_8_gib), LOW_VRAM_THRESHOLD_BYTES);
+        let sizes_8_gib = allocation_sizes(&exact_8_gib);
+        assert_eq!(format!("{sizes_8_gib:?}"), low_vram_expected);
+
+        let small_4_gib = memory_with_heaps(&[(4 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL)]);
+        let sizes_4_gib = allocation_sizes(&small_4_gib);
+        assert_eq!(format!("{sizes_4_gib:?}"), low_vram_expected);
+
+        let large_16_gib = memory_with_heaps(&[
+            (256 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL),
+            (16 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL),
+        ]);
+        assert_eq!(largest_device_heap(&large_16_gib), 16 * 1024 * 1024 * 1024);
+        let sizes_16_gib = allocation_sizes(&large_16_gib);
+        assert_eq!(format!("{sizes_16_gib:?}"), default_expected);
+
+        let just_over_8_gib =
+            memory_with_heaps(&[(LOW_VRAM_THRESHOLD_BYTES + 1, vk::MemoryHeapFlags::DEVICE_LOCAL)]);
+        let sizes_over_8_gib = allocation_sizes(&just_over_8_gib);
+        assert_eq!(format!("{sizes_over_8_gib:?}"), default_expected);
     }
 }

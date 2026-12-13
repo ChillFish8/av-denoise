@@ -23,6 +23,10 @@ use crate::gpu::shader_index::{
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::AFFINE_WORDS;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::KernelSelector;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::sites::MotionQuickSearchSite;
 
 /// The blocks of the quick estimate's search, touching without overlap.
 pub(crate) const QUICK_LEVEL: LevelSpec = LevelSpec {
@@ -360,6 +364,7 @@ pub(crate) struct Level3Inputs<'a> {
 /// The area counts only blocks whose centre and moved footprints lie inside the frame, or every
 /// block when none does.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_quick_noise(
     client: &GpuClient,
     inputs: &QuickInputs,
@@ -369,9 +374,50 @@ pub(crate) fn run_quick_noise(
     run_quick_noise_if_unpooled(client, inputs, scratch, &scratch.never_pooled, out_stats)
 }
 
+/// Queues the pair's `quick_v` and `quick_area` into `out_stats`, selecting the quick search
+/// kernel through `kernels` when provided.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn run_quick_noise_with_kernels(
+    client: &GpuClient,
+    kernels: Option<&KernelSelector>,
+    inputs: &QuickInputs,
+    scratch: &StatsScratch,
+    out_stats: BufferRange<'_>,
+) -> Result<(), anyhow::Error> {
+    let width = inputs.width;
+    let height = inputs.height;
+    scratch.check(&PASS_QUICK_SEARCH, width, height)?;
+
+    if let Some(kernels) = kernels {
+        let site = MotionQuickSearchSite::new(client, inputs, scratch, &scratch.never_pooled);
+        kernels.run(&site)?;
+    } else {
+        queue_quick_search(client, inputs, scratch, &scratch.never_pooled)?;
+    }
+
+    let residuals = ResidualLaunch {
+        centre: inputs.centre,
+        neighbour: inputs.neighbour,
+        source: VectorSource::Camera {
+            camera: inputs.camera,
+            index: inputs.camera_index,
+        },
+        width,
+        height,
+    };
+    residuals.queue(client, scratch, &scratch.never_pooled)?;
+
+    let finish = StatsFinish::quick(width, height, inputs.quantile);
+    queue_scope(client, scratch, &finish, &scratch.never_pooled)?;
+    queue_finish(client, scratch, &finish, &scratch.never_pooled, out_stats)?;
+
+    Ok(())
+}
+
 /// Queues the pair's `quick_v` and `quick_area` into `out_stats`, skipping on the GPU when
 /// `pooled` marks the window as pooled.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_quick_noise_if_unpooled(
     client: &GpuClient,
     inputs: &QuickInputs,
@@ -439,13 +485,16 @@ pub(crate) fn run_level3_stats(
     queue_finish(client, scratch, &finish, &scratch.never_pooled, out_stats)
 }
 
-/// Queues each quick block's grain variance into the scratch's `block_values`.
+/// Dispatches a quick search kernel entry with caller-chosen `groups` and optional output override.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) fn queue_quick_search(
+pub(crate) fn dispatch_quick_search_entry(
     client: &GpuClient,
+    kernel: &'static KernelEntry,
     inputs: &QuickInputs,
     scratch: &StatsScratch,
     pooled: &GpuBuffer,
+    groups: [u32; 3],
+    out_values_override: Option<BufferRange<'_>>,
 ) -> Result<(), GpuError> {
     let width = inputs.width;
     let height = inputs.height;
@@ -454,24 +503,39 @@ pub(crate) fn queue_quick_search(
     let camera_bytes = u64::from((inputs.camera_index + 1) * AFFINE_WORDS) * WORD_BYTES;
     let values_bytes = grid.blocks() * WORD_BYTES;
     let pooled_bytes = u64::from(POOLED_WORDS) * WORD_BYTES;
+    let out_values = out_values_override.unwrap_or_else(|| scratch.block_values.range(0, values_bytes));
 
     let push = [width, height, inputs.camera_index];
     let bindings = [
         inputs.centre.range(0, guide_bytes),
         inputs.neighbour.range(0, guide_bytes),
         inputs.camera.range(0, camera_bytes),
-        scratch.block_values.range(0, values_bytes),
+        out_values,
         pooled.range(0, pooled_bytes),
     ];
     let launch = Launch {
-        kernel: &PASS_QUICK_SEARCH,
+        kernel,
         spec: &[],
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,
-        groups: [grid.blocks_x, grid.blocks_y, 1],
+        groups,
     };
 
     client.dispatch(&launch)
+}
+
+/// Queues each quick block's grain variance into the scratch's `block_values`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn queue_quick_search(
+    client: &GpuClient,
+    inputs: &QuickInputs,
+    scratch: &StatsScratch,
+    pooled: &GpuBuffer,
+) -> Result<(), GpuError> {
+    let grid = PassGrid::for_level(inputs.width, inputs.height, &QUICK_LEVEL);
+    let groups = [grid.blocks_x, grid.blocks_y, 1];
+
+    dispatch_quick_search_entry(client, &PASS_QUICK_SEARCH, inputs, scratch, pooled, groups, None)
 }
 
 /// Where a residual launch reads each block's vector from.
