@@ -50,6 +50,8 @@ pub struct DeviceProperties {
     pub max_workgroup_size: [u32; 3],
     /// Whether the device has memory that is both device-local and host-visible.
     pub host_mapped_device_memory: bool,
+    /// The device's working memory size in bytes, or zero when unknown.
+    pub device_memory_bytes: u64,
     /// The byte multiple every ranged binding's offset must be, never below 4.
     pub storage_offset_alignment: u64,
 }

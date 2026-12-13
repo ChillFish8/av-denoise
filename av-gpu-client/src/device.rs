@@ -89,4 +89,6 @@ pub struct EnumeratedDevice {
     pub vendor_id: u32,
     pub device_id: u32,
     pub is_discrete: bool,
+    /// The device's working memory size in bytes, or zero when unknown.
+    pub device_memory_bytes: u64,
 }

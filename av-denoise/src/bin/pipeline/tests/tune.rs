@@ -35,8 +35,8 @@ fn run_clip(bytes: Vec<u8>, tuning: TuningMode) -> Vec<u8> {
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers: 2,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(2),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds: None,
         timing_report: false,

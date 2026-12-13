@@ -32,9 +32,9 @@ use crate::collab::entries::{
 use crate::collab::fused::{CollabFusedLaunch, fused_kernel, fused_spec};
 use crate::collab::geometry::BASELINE_GROUPS;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
+use crate::gpu::zero_words;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 
 /// Group counts per cube, the baseline's first.
 const GROUP_OPTIONS: [u32; 3] = [BASELINE_GROUPS, 4, 16];

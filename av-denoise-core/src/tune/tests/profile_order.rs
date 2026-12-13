@@ -83,7 +83,7 @@ fn run_profiles(
     order: &[PipelineProfile],
     mode: SearchMode,
     millis: impl Fn(PipelineProfile) -> u64,
-) -> (ProfileRun<PipelineProfile>, Vec<PipelineProfile>) {
+) -> (ProfileRun, Vec<PipelineProfile>) {
     run_with_faults(order, mode, millis, |_| None)
 }
 
@@ -92,8 +92,8 @@ fn run_with_faults(
     order: &[PipelineProfile],
     mode: SearchMode,
     millis: impl Fn(PipelineProfile) -> u64,
-    fault: impl Fn(PipelineProfile) -> Option<ProfileTrial<PipelineProfile>>,
-) -> (ProfileRun<PipelineProfile>, Vec<PipelineProfile>) {
+    fault: impl Fn(PipelineProfile) -> Option<ProfileTrial>,
+) -> (ProfileRun, Vec<PipelineProfile>) {
     let mut tried = Vec::new();
 
     let run = time_profiles(order, mode, |profile| {
@@ -112,16 +112,13 @@ fn run_with_faults(
             finished: true,
         };
 
-        ProfileTrial::Timed {
-            comparison,
-            built: profile,
-        }
+        ProfileTrial::Timed(comparison)
     });
 
     (run, tried)
 }
 
-fn compared_records(run: &ProfileRun<PipelineProfile>) -> &[ProfileRecord] {
+fn compared_records(run: &ProfileRun) -> &[ProfileRecord] {
     match &run.phase {
         ProfilePhase::Compared { records, .. } => records,
         other => panic!("the profiles were not compared: {other:?}"),
@@ -132,8 +129,8 @@ fn record_profiles(records: &[ProfileRecord]) -> Vec<PipelineProfile> {
     records.iter().map(|record| record.profile).collect()
 }
 
-fn winner_of(run: &ProfileRun<PipelineProfile>) -> Option<PipelineProfile> {
-    run.winner.as_ref().map(|winner| winner.built)
+fn winner_of(run: &ProfileRun) -> Option<PipelineProfile> {
+    run.winner.as_ref().map(|winner| winner.profile)
 }
 
 #[test]

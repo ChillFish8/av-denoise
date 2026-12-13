@@ -1,6 +1,5 @@
 use super::consts::CHUNK_FRAMES;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::colour_fit::ColourFit;
 use crate::noise::history::ReadingHistory;

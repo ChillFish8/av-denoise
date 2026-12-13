@@ -56,9 +56,9 @@ use crate::collab::search::{CollabSearchLaunch, search_kernel, search_spec};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::{MAX_K, PATCH_SIZE};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
+use crate::gpu::zero_words;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::noise::GRAIN_LAGS;
 

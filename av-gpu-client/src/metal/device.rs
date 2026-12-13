@@ -40,22 +40,26 @@ impl MetalDevice {
 
         let mut devices = Vec::with_capacity(discrete.len() + integrated.len());
         for (index, adapter) in discrete.into_iter().enumerate() {
+            let device_memory_bytes = adapter.adapter.raw_device().recommendedMaxWorkingSetSize();
             devices.push(EnumeratedDevice {
                 selector: Device::Discrete { index },
                 name: adapter.info.name,
                 vendor_id: adapter.info.vendor,
                 device_id: adapter.info.device,
                 is_discrete: true,
+                device_memory_bytes,
             });
         }
 
         for (index, adapter) in integrated.into_iter().enumerate() {
+            let device_memory_bytes = adapter.adapter.raw_device().recommendedMaxWorkingSetSize();
             devices.push(EnumeratedDevice {
                 selector: Device::Integrated { index },
                 name: adapter.info.name,
                 vendor_id: adapter.info.vendor,
                 device_id: adapter.info.device,
                 is_discrete: false,
+                device_memory_bytes,
             });
         }
 
@@ -109,6 +113,7 @@ impl MetalDevice {
             max_workgroup_invocations: limits.max_compute_invocations_per_workgroup,
             max_workgroup_size,
             host_mapped_device_memory: true,
+            device_memory_bytes: working_set,
             storage_offset_alignment: COMPUTE_BUFFER_OFFSET_ALIGNMENT,
         };
 

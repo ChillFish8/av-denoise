@@ -147,17 +147,40 @@ impl EngineSet {
         self.ledger.as_ref()
     }
 
+    /// Waits for submitted GPU work so retired buffers are freed before new allocations.
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        self.client.sync()?;
+        Ok(())
+    }
+
+    /// Drops every engine and scratch buffer, then syncs the device to reclaim GPU memory.
+    pub(crate) fn release_engines(&mut self) -> Result<(), Error> {
+        self.engines.clear();
+        self.scratch.clear();
+        self.client.sync()?;
+        Ok(())
+    }
+
+    /// The same engines rebuilt on the same ledger, with an optional profile override.
+    pub(crate) fn build_profile(
+        &self,
+        config: &TuningConfig,
+        profile: Option<PipelineProfile>,
+    ) -> Result<EngineSet, Error> {
+        let setup = KernelSetup {
+            ledger: self.ledger.clone(),
+            profile_override: profile,
+        };
+
+        Self::build(&self.client, &self.specs, config, &setup)
+    }
+
     /// The same engines rebuilt on the same ledger, all running `profile`.
     pub(crate) fn alternative(
         &self,
         config: &TuningConfig,
         profile: PipelineProfile,
     ) -> Result<EngineSet, Error> {
-        let setup = KernelSetup {
-            ledger: self.ledger.clone(),
-            profile_override: Some(profile),
-        };
-
-        Self::build(&self.client, &self.specs, config, &setup)
+        self.build_profile(config, Some(profile))
     }
 }

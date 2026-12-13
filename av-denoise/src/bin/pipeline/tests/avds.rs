@@ -84,8 +84,8 @@ fn run(
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(workers),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds,
         timing_report: false,

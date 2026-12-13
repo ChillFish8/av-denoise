@@ -17,6 +17,8 @@ use crate::gpu::shader_index::{
     NOISE_COLOUR_WINDOW,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::zero_words;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// The threads of one cube of the per-block, per-word and per-cell colour launches.
@@ -274,17 +276,21 @@ impl ColourCells {
         check_channels(&NOISE_COLOUR_ACCUMULATE, planes)?;
 
         let records = record_count(planes, luma);
-        let words = (records * COLOUR_CELL_WORDS) as usize;
-        let ring_words = words * capacity as usize;
-        let ring_zeroes = vec![0_i32; ring_words];
-        let window_zeroes = vec![0.0_f32; words];
+        let words = u64::from(records * COLOUR_CELL_WORDS);
+        let ring_bytes = words * u64::from(capacity) * WORD_BYTES;
+        let window_bytes = words * WORD_BYTES;
+
+        let frames = client.alloc(ring_bytes)?;
+        zero_words(client, frames.whole())?;
+        let window = client.alloc(window_bytes)?;
+        zero_words(client, window.whole())?;
 
         let cells = ColourCells {
             planes,
             luma,
             capacity,
-            frames: client.upload(&ring_zeroes)?,
-            window: client.upload(&window_zeroes)?,
+            frames,
+            window,
         };
 
         Ok(cells)

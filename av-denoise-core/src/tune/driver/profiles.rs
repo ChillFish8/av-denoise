@@ -29,6 +29,8 @@ use super::pass::{
     tune_keys,
 };
 use crate::engine::EngineSpec;
+use crate::error::Error;
+use crate::gpu::GpuError;
 use crate::tune::engine_set::EngineSet;
 use crate::tune::setup::device_priority;
 
@@ -58,9 +60,9 @@ pub(crate) struct ProfileComparison {
 }
 
 /// How comparing one alternative profile with the baseline went.
-pub(crate) enum ProfileTrial<P> {
-    /// Both were timed, and `built` runs the alternative.
-    Timed { comparison: ProfileComparison, built: P },
+pub(crate) enum ProfileTrial {
+    /// Both were timed.
+    Timed(ProfileComparison),
     /// The alternative cannot be built.
     Unbuilt,
     /// The comparison failed part way.
@@ -68,17 +70,56 @@ pub(crate) enum ProfileTrial<P> {
 }
 
 /// The fastest alternative profile compared so far.
-pub(crate) struct BestAlternative<P> {
+pub(crate) struct BestAlternative {
     pub(crate) profile: PipelineProfile,
     pub(crate) median: Duration,
-    pub(crate) built: P,
 }
 
 /// What timing the alternative profiles produced.
-pub(crate) struct ProfileRun<P> {
+pub(crate) struct ProfileRun {
     pub(crate) phase: ProfilePhase,
     /// The fastest alternative, when it beats the baseline by the profile margin.
-    pub(crate) winner: Option<BestAlternative<P>>,
+    pub(crate) winner: Option<BestAlternative>,
+}
+
+/// Operations used to compare alternative pipeline profiles against a baseline engine set.
+pub(crate) trait ProfileRunner {
+    type Set;
+
+    fn sync(&mut self) -> Result<(), Error>;
+
+    fn build_alternative(&mut self, profile: PipelineProfile) -> Result<Self::Set, Error>;
+
+    fn compare_concurrent(&mut self, alternative: &mut Self::Set)
+    -> Result<ProfileComparison, anyhow::Error>;
+
+    fn time_baseline(&mut self) -> Result<Vec<Duration>, anyhow::Error>;
+
+    fn release_baseline(&mut self) -> Result<(), Error>;
+
+    fn time_alternative(&mut self, alternative: &mut Self::Set) -> Result<ProfileComparison, anyhow::Error>;
+
+    fn rebuild_active(&mut self, profile: Option<PipelineProfile>) -> Result<(), Error>;
+}
+
+/// Whether `error` was caused by a GPU out-of-memory allocation failure.
+pub(crate) fn is_out_of_memory_error(error: &Error) -> bool {
+    match error {
+        Error::Gpu(inner) => is_out_of_memory_anyhow(inner),
+        _ => false,
+    }
+}
+
+fn is_out_of_memory_anyhow(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let is_gpu_oom = matches!(
+            cause.downcast_ref::<GpuError>(),
+            Some(GpuError::OutOfMemory { .. })
+        );
+        let is_wrapped_oom = cause.downcast_ref::<Error>().is_some_and(is_out_of_memory_error);
+
+        is_gpu_oom || is_wrapped_oom
+    })
 }
 
 /// The profiles worth comparing with the baseline for this group on `device`, in the order
@@ -128,41 +169,165 @@ pub(crate) fn f32_profile_applies(is_nl4d: bool, device: &DeviceProfile) -> bool
     is_nl4d && runs_f16
 }
 
+struct EngineSetRunner<'a, 'b> {
+    set: &'a mut EngineSet,
+    inputs: &'a PassInputs<'b>,
+}
+
+impl ProfileRunner for EngineSetRunner<'_, '_> {
+    type Set = EngineSet;
+
+    fn sync(&mut self) -> Result<(), Error> {
+        self.set.sync()
+    }
+
+    fn build_alternative(&mut self, profile: PipelineProfile) -> Result<Self::Set, Error> {
+        self.set.alternative(self.inputs.config, profile)
+    }
+
+    fn compare_concurrent(
+        &mut self,
+        alternative: &mut Self::Set,
+    ) -> Result<ProfileComparison, anyhow::Error> {
+        compare_with(self.set, alternative, self.inputs)
+    }
+
+    fn time_baseline(&mut self) -> Result<Vec<Duration>, anyhow::Error> {
+        time_baseline_only(self.set, self.inputs)
+    }
+
+    fn release_baseline(&mut self) -> Result<(), Error> {
+        self.set.release_engines()
+    }
+
+    fn time_alternative(&mut self, alternative: &mut Self::Set) -> Result<ProfileComparison, anyhow::Error> {
+        time_alternative_only(alternative, self.inputs)
+    }
+
+    fn rebuild_active(&mut self, profile: Option<PipelineProfile>) -> Result<(), Error> {
+        let rebuilt = self.set.build_profile(self.inputs.config, profile)?;
+        *self.set = rebuilt;
+        Ok(())
+    }
+}
+
 /// Compares the applicable profiles with the baseline on whole frames, in the device table's order.
 ///
-/// Only the fastest alternative so far stays alive. The winner, if it beats the baseline by the
-/// profile margin, replaces `set`. A configuration where no alternative can be built has no
-/// profile to compare.
+/// Each alternative is dropped right after timing. When an alternative does not fit alongside the
+/// baseline, the comparison switches to sequential one-set-at-a-time timing and rebuilds the
+/// winning profile or the baseline at the end.
 pub(super) fn compare_profiles(
     set: &mut EngineSet,
     inputs: &PassInputs<'_>,
     mode: SearchMode,
-) -> ProfilePhase {
+) -> Result<ProfilePhase, Error> {
     let alternatives = alternative_profiles(set);
     if alternatives.is_empty() || inputs.ledger.deterministic() {
-        return ProfilePhase::NotApplicable;
+        return Ok(ProfilePhase::NotApplicable);
     }
 
-    let run = time_profiles(&alternatives, mode, |profile| try_profile(set, inputs, profile));
+    let mut runner = EngineSetRunner { set, inputs };
 
-    if let Some(mut winner) = run.winner {
+    execute_profile_comparison(&mut runner, &alternatives, mode)
+}
+
+/// Runs profile comparisons through `runner`, falling back to sequential mode on out-of-memory.
+pub(crate) fn execute_profile_comparison<R: ProfileRunner>(
+    runner: &mut R,
+    alternatives: &[PipelineProfile],
+    mode: SearchMode,
+) -> Result<ProfilePhase, Error> {
+    let mut sequential = false;
+    let mut baseline_released = false;
+    let mut sequential_baseline: Option<Vec<Duration>> = None;
+
+    let run = time_profiles(alternatives, mode, |profile| {
+        if let Err(error) = runner.sync() {
+            tracing::warn!(%error, profile = profile.name(), "cannot sync before building profile");
+        }
+
+        if !sequential {
+            let outcome = try_concurrent_profile(runner, profile);
+            match outcome {
+                ConcurrentOutcome::Done(trial) => return trial,
+                ConcurrentOutcome::OutOfMemory => {
+                    tracing::info!(
+                        profile = profile.name(),
+                        "alternative profile does not fit alongside baseline, switching to sequential comparison"
+                    );
+                    sequential = true;
+
+                    let baseline_times = match runner.time_baseline() {
+                        Ok(times) => times,
+                        Err(error) => {
+                            tracing::warn!(%error, "timing baseline before sequential fallback failed");
+                            return ProfileTrial::Failed;
+                        },
+                    };
+
+                    if let Err(error) = runner.release_baseline() {
+                        tracing::warn!(%error, "releasing baseline before sequential fallback failed");
+                        return ProfileTrial::Failed;
+                    }
+
+                    baseline_released = true;
+                    sequential_baseline = Some(baseline_times);
+                },
+            }
+        }
+
+        try_sequential_profile(runner, profile, &mut sequential_baseline)
+    });
+
+    if let Some(winner) = run.winner {
         tracing::info!(
             profile = winner.profile.name(),
             "a pipeline profile is faster on this device"
         );
-        std::mem::swap(set, &mut winner.built);
+        install_profile(runner, baseline_released, Some(winner.profile))?;
+    } else if baseline_released {
+        install_profile(runner, true, None)?;
     }
 
-    run.phase
+    Ok(run.phase)
 }
 
-/// Builds `profile` and compares it with `set`.
-fn try_profile(
-    set: &mut EngineSet,
-    inputs: &PassInputs<'_>,
+enum ConcurrentOutcome {
+    Done(ProfileTrial),
+    OutOfMemory,
+}
+
+fn try_concurrent_profile<R: ProfileRunner>(runner: &mut R, profile: PipelineProfile) -> ConcurrentOutcome {
+    let created = runner.build_alternative(profile);
+    let mut alternative = match created {
+        Ok(alternative) => alternative,
+        Err(error) if is_out_of_memory_error(&error) => return ConcurrentOutcome::OutOfMemory,
+        Err(error) => {
+            tracing::warn!(%error, profile = profile.name(), "cannot build a profile to compare");
+            return ConcurrentOutcome::Done(ProfileTrial::Unbuilt);
+        },
+    };
+
+    let compared = runner.compare_concurrent(&mut alternative);
+    drop(alternative);
+    let _ = runner.sync();
+
+    match compared {
+        Ok(comparison) => ConcurrentOutcome::Done(ProfileTrial::Timed(comparison)),
+        Err(error) if is_out_of_memory_anyhow(&error) => ConcurrentOutcome::OutOfMemory,
+        Err(error) => {
+            tracing::warn!(%error, profile = profile.name(), "the profile comparison failed");
+            ConcurrentOutcome::Done(ProfileTrial::Failed)
+        },
+    }
+}
+
+fn try_sequential_profile<R: ProfileRunner>(
+    runner: &mut R,
     profile: PipelineProfile,
-) -> ProfileTrial<EngineSet> {
-    let created = set.alternative(inputs.config, profile);
+    sequential_baseline: &mut Option<Vec<Duration>>,
+) -> ProfileTrial {
+    let created = runner.build_alternative(profile);
     let mut alternative = match created {
         Ok(alternative) => alternative,
         Err(error) => {
@@ -171,11 +336,14 @@ fn try_profile(
         },
     };
 
-    let compared = compare_with(set, &mut alternative, inputs);
-    match compared {
-        Ok(comparison) => ProfileTrial::Timed {
-            comparison,
-            built: alternative,
+    let timed = runner.time_alternative(&mut alternative);
+    drop(alternative);
+    let _ = runner.sync();
+
+    match timed {
+        Ok(mut comparison) => {
+            comparison.baseline_times = sequential_baseline.take().unwrap_or_default();
+            ProfileTrial::Timed(comparison)
         },
         Err(error) => {
             tracing::warn!(%error, profile = profile.name(), "the profile comparison failed");
@@ -184,26 +352,62 @@ fn try_profile(
     }
 }
 
+fn install_profile<R: ProfileRunner>(
+    runner: &mut R,
+    baseline_released: bool,
+    profile: Option<PipelineProfile>,
+) -> Result<(), Error> {
+    let _ = runner.sync();
+
+    if !baseline_released {
+        let rebuilt = runner.rebuild_active(profile);
+        match rebuilt {
+            Ok(()) => return Ok(()),
+            Err(error) if is_out_of_memory_error(&error) => {
+                tracing::info!(
+                    "rebuilding winning profile alongside baseline hit out-of-memory, releasing baseline first"
+                );
+                runner.release_baseline()?;
+            },
+            Err(error) => {
+                tracing::warn!(%error, "cannot rebuild the winning profile, keeping baseline");
+                return Ok(());
+            },
+        }
+    }
+
+    let rebuilt = runner.rebuild_active(profile);
+    match rebuilt {
+        Ok(()) => Ok(()),
+        Err(error) if profile.is_some() => {
+            tracing::warn!(%error, "cannot rebuild the winning profile, restoring baseline");
+            let _ = runner.sync();
+            runner.rebuild_active(None)
+        },
+        Err(error) => Err(error),
+    }
+}
+
 /// Times `alternatives` in order through `trial`, and picks the winner.
 ///
 /// [SearchMode::Families] stops at the first profile that does not beat the best so far, the
 /// baseline included, by the profile margin. The profiles after it stay untimed and are left out
 /// of the records. [SearchMode::Exhaustive] times every profile.
-pub(crate) fn time_profiles<P>(
+pub(crate) fn time_profiles(
     alternatives: &[PipelineProfile],
     mode: SearchMode,
-    mut trial: impl FnMut(PipelineProfile) -> ProfileTrial<P>,
-) -> ProfileRun<P> {
+    mut trial: impl FnMut(PipelineProfile) -> ProfileTrial,
+) -> ProfileRun {
     let mut baseline_times = Vec::new();
     let mut records = Vec::new();
     let mut significant = Vec::new();
     let mut finished = true;
-    let mut best: Option<BestAlternative<P>> = None;
+    let mut best: Option<BestAlternative> = None;
 
     for (position, &profile) in alternatives.iter().enumerate() {
         let tried = trial(profile);
-        let (comparison, built) = match tried {
-            ProfileTrial::Timed { comparison, built } => (comparison, built),
+        let comparison = match tried {
+            ProfileTrial::Timed(comparison) => comparison,
             ProfileTrial::Unbuilt => continue,
             ProfileTrial::Failed => {
                 finished = false;
@@ -233,7 +437,6 @@ pub(crate) fn time_profiles<P>(
             best = Some(BestAlternative {
                 profile,
                 median: alternative_median,
-                built,
             });
         }
 
@@ -286,19 +489,18 @@ pub(crate) fn time_profiles<P>(
     ProfileRun { phase, winner }
 }
 
-/// Tunes the keys only `alternative` reaches, then times both sets in interleaved blocks.
-fn compare_with(
-    baseline: &mut EngineSet,
+/// Warms up `alternative`, takes its census, and tunes any launch sites it reaches that are not
+/// yet settled.
+fn prepare_alternative(
     alternative: &mut EngineSet,
+    alternative_cycle: &mut FrameCycle<'_>,
     inputs: &PassInputs<'_>,
-) -> Result<ProfileComparison, anyhow::Error> {
-    let mut baseline_cycle = FrameCycle::new(inputs.frames);
-    let mut alternative_cycle = FrameCycle::new(inputs.frames);
+) -> Result<(Vec<SiteKey>, bool), anyhow::Error> {
     let fill_limit = inputs.frames.len() * PASSES_PER_KEY + WARM_WINDOW;
     let mut produced = 0;
 
     for _ in 0..fill_limit {
-        let timed = timed_frame(alternative, &mut alternative_cycle)?;
+        let timed = timed_frame(alternative, alternative_cycle)?;
         if timed.is_some() {
             produced += 1;
         }
@@ -308,17 +510,39 @@ fn compare_with(
         }
     }
 
-    let census = take_census(alternative, inputs.ledger, &mut alternative_cycle)?;
+    let census = take_census(alternative, inputs.ledger, alternative_cycle)?;
     let census_measured = check_census(&census);
     let census_time = census_frame_time(&census);
     let significant = significant_keys(&census, census_time);
     let known = known_keys(inputs);
     let order = pending_keys(&census, &known);
-    let tuned = tune_keys(alternative, inputs.ledger, &mut alternative_cycle, &order);
+    let tuned = tune_keys(alternative, inputs.ledger, alternative_cycle, &order);
 
     if let Some(error) = tuned.frame_error {
         return Err(error);
     }
+
+    Ok((significant, census_measured))
+}
+
+fn is_profile_finished(inputs: &PassInputs<'_>, significant: &[SiteKey], census_measured: bool) -> bool {
+    let mut settled = inputs.stored.clone();
+    let ranked = inputs.ledger.result();
+    settled.merge(ranked);
+    let keys_settled = significant.iter().all(|key| settled.is_settled(key));
+
+    census_measured && keys_settled
+}
+
+/// Tunes the keys only `alternative` reaches, then times both sets in interleaved blocks.
+fn compare_with(
+    baseline: &mut EngineSet,
+    alternative: &mut EngineSet,
+    inputs: &PassInputs<'_>,
+) -> Result<ProfileComparison, anyhow::Error> {
+    let mut baseline_cycle = FrameCycle::new(inputs.frames);
+    let mut alternative_cycle = FrameCycle::new(inputs.frames);
+    let (significant, census_measured) = prepare_alternative(alternative, &mut alternative_cycle, inputs)?;
 
     let mut baseline_times = Vec::new();
     let mut alternative_times = Vec::new();
@@ -328,14 +552,49 @@ fn compare_with(
         time_block(alternative, &mut alternative_cycle, &mut alternative_times)?;
     }
 
-    let mut settled = inputs.stored.clone();
-    let ranked = inputs.ledger.result();
-    settled.merge(ranked);
-    let keys_settled = significant.iter().all(|key| settled.is_settled(key));
-    let finished = census_measured && keys_settled;
+    let finished = is_profile_finished(inputs, &significant, census_measured);
 
     Ok(ProfileComparison {
         baseline_times,
+        alternative_times,
+        significant,
+        finished,
+    })
+}
+
+/// Times the baseline set alone before releasing it for sequential profile comparison.
+fn time_baseline_only(
+    baseline: &mut EngineSet,
+    inputs: &PassInputs<'_>,
+) -> Result<Vec<Duration>, anyhow::Error> {
+    let mut baseline_cycle = FrameCycle::new(inputs.frames);
+    let mut baseline_times = Vec::new();
+
+    for _ in 0..PROFILE_MIN_BLOCKS {
+        time_block(baseline, &mut baseline_cycle, &mut baseline_times)?;
+    }
+
+    Ok(baseline_times)
+}
+
+/// Tunes the keys only `alternative` reaches, then times `alternative` alone.
+fn time_alternative_only(
+    alternative: &mut EngineSet,
+    inputs: &PassInputs<'_>,
+) -> Result<ProfileComparison, anyhow::Error> {
+    let mut alternative_cycle = FrameCycle::new(inputs.frames);
+    let (significant, census_measured) = prepare_alternative(alternative, &mut alternative_cycle, inputs)?;
+
+    let mut alternative_times = Vec::new();
+
+    for _ in 0..PROFILE_MIN_BLOCKS {
+        time_block(alternative, &mut alternative_cycle, &mut alternative_times)?;
+    }
+
+    let finished = is_profile_finished(inputs, &significant, census_measured);
+
+    Ok(ProfileComparison {
+        baseline_times: Vec::new(),
         alternative_times,
         significant,
         finished,

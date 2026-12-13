@@ -50,7 +50,7 @@ pub use av_denoise_core::{
     parse_prefilter,
 };
 
-pub use self::backend::{accelerate, device, enumerate, sniff};
+pub use self::backend::{accelerate, device, enumerate, selected_device_memory_bytes, sniff};
 pub use self::cache::{CACHE_ENV, cache_root, default_cache_dir, pipeline_cache_dir, tune_store_dir};
 pub use self::host::{
     Algorithm,
