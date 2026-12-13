@@ -145,7 +145,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Sliding => 2,
         Centre::StripShared => 3,
         Centre::SlidingBox => 4,
-        Centre::SlidingBoxWide => 6,
+        Centre::SlidingBoxWide => 5,
     }
 }
 

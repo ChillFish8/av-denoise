@@ -11,6 +11,8 @@ use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::testing::test_gpu_client;
 use crate::tune::driver::is_tuned_on;
 use crate::tune::profile_key::spec_profile_keys;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::tune::sites::site_shader_matchers;
 use crate::tune::sites::{
     AccumulateCandidate,
     COLLAB_FILTER,
@@ -30,7 +32,6 @@ use crate::tune::sites::{
     WindowCandidate,
     candidate_known,
     site_catalog,
-    site_shader_matchers,
 };
 use crate::tune::{
     CandidateRecord,

@@ -153,40 +153,26 @@ fn site_digest<C: SiteCandidate>(matches_shader: ShaderMatcher) -> u64 {
     hash
 }
 
+fn insert_site<C: SiteCandidate>(
+    catalog: &mut BTreeMap<String, u64>,
+    name: &str,
+    matches_shader: ShaderMatcher,
+) {
+    let key = name.to_string();
+    let digest = site_digest::<C>(matches_shader);
+    catalog.insert(key, digest);
+}
+
 fn build_site_catalog() -> BTreeMap<String, u64> {
     let mut catalog = BTreeMap::new();
-    catalog.insert(
-        NLM_WINDOW.to_string(),
-        site_digest::<WindowCandidate>(matches_nlm_window),
-    );
-    catalog.insert(
-        NLM_ACCUMULATE.to_string(),
-        site_digest::<AccumulateCandidate>(matches_nlm_accumulate),
-    );
-    catalog.insert(
-        COLLAB_FUSED.to_string(),
-        site_digest::<CollabVariant>(matches_collab_fused),
-    );
-    catalog.insert(
-        COLLAB_SEARCH.to_string(),
-        site_digest::<SearchVariant>(matches_collab_search),
-    );
-    catalog.insert(
-        COLLAB_FILTER.to_string(),
-        site_digest::<FilterCandidate>(matches_collab_filter),
-    );
-    catalog.insert(
-        MOTION_SUBPIXEL.to_string(),
-        site_digest::<SubpixelCandidate>(matches_motion_subpixel),
-    );
-    catalog.insert(
-        MOTION_LEVEL3.to_string(),
-        site_digest::<Level3Candidate>(matches_motion_level3),
-    );
-    catalog.insert(
-        MOTION_QUICK_SEARCH.to_string(),
-        site_digest::<QuickSearchCandidate>(matches_motion_quick_search),
-    );
+    insert_site::<WindowCandidate>(&mut catalog, NLM_WINDOW, matches_nlm_window);
+    insert_site::<AccumulateCandidate>(&mut catalog, NLM_ACCUMULATE, matches_nlm_accumulate);
+    insert_site::<CollabVariant>(&mut catalog, COLLAB_FUSED, matches_collab_fused);
+    insert_site::<SearchVariant>(&mut catalog, COLLAB_SEARCH, matches_collab_search);
+    insert_site::<FilterCandidate>(&mut catalog, COLLAB_FILTER, matches_collab_filter);
+    insert_site::<SubpixelCandidate>(&mut catalog, MOTION_SUBPIXEL, matches_motion_subpixel);
+    insert_site::<Level3Candidate>(&mut catalog, MOTION_LEVEL3, matches_motion_level3);
+    insert_site::<QuickSearchCandidate>(&mut catalog, MOTION_QUICK_SEARCH, matches_motion_quick_search);
     catalog
 }
 
@@ -197,7 +183,7 @@ pub fn site_catalog() -> &'static BTreeMap<String, u64> {
     &SITE_CATALOG
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
     vec![
         (NLM_WINDOW, matches_nlm_window),

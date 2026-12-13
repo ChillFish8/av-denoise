@@ -11,15 +11,15 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
+use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
-use gpu_allocator::{AllocationSizes, MemoryLocation};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use self::device::SubgroupControl;
 use self::device::VulkanDevice;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::memory::HeapBudget;
-use self::memory::{BufferMemory, query_budgets};
+use self::memory::{BufferMemory, allocation_sizes, query_budgets};
 pub use self::memory::{FitCheck, Intent};
 use self::pipeline::{FastPipelineCache, Pipelines, record_dispatch, record_dispatch_indirect};
 #[cfg(any(test, feature = "test-support"))]
@@ -93,15 +93,6 @@ impl Drop for VulkanBuffer {
 
 /// Byte alignment for every slice packed into a batched readback staging buffer.
 const READBACK_ALIGN: u64 = 16;
-
-/// Largest device-local heap size at or below which smaller allocator blocks are used.
-const LOW_VRAM_THRESHOLD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-
-/// Device memory block size for low-VRAM GPUs.
-const LOW_VRAM_DEVICE_BLOCK_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Host memory block size for low-VRAM GPUs.
-const LOW_VRAM_HOST_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 
 /// One packed slice inside a batched readback staging buffer.
 #[derive(Copy, Clone)]
@@ -1118,86 +1109,7 @@ fn requested_queues(options: &OpenOptions) -> u32 {
     options.requested_queues.max(1)
 }
 
-/// Returns the largest `DEVICE_LOCAL` heap size in bytes, or zero when none exist.
-fn largest_device_heap(memory: &vk::PhysicalDeviceMemoryProperties) -> u64 {
-    memory
-        .memory_heaps_as_slice()
-        .iter()
-        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-        .map(|heap| heap.size)
-        .max()
-        .unwrap_or(0)
-}
-
-/// Chooses `gpu-allocator` block sizes based on the device's largest `DEVICE_LOCAL` heap.
-fn allocation_sizes(memory: &vk::PhysicalDeviceMemoryProperties) -> AllocationSizes {
-    if largest_device_heap(memory) <= LOW_VRAM_THRESHOLD_BYTES {
-        AllocationSizes::new(LOW_VRAM_DEVICE_BLOCK_BYTES, LOW_VRAM_HOST_BLOCK_BYTES)
-    } else {
-        AllocationSizes::default()
-    }
-}
-
 /// Locks `mutex`, carrying on past a panic on another thread.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[cfg(test)]
-mod tests {
-    use ash::vk;
-    use gpu_allocator::AllocationSizes;
-
-    use super::{
-        LOW_VRAM_DEVICE_BLOCK_BYTES,
-        LOW_VRAM_HOST_BLOCK_BYTES,
-        LOW_VRAM_THRESHOLD_BYTES,
-        allocation_sizes,
-        largest_device_heap,
-    };
-
-    fn memory_with_heaps(heaps: &[(u64, vk::MemoryHeapFlags)]) -> vk::PhysicalDeviceMemoryProperties {
-        let mut memory = vk::PhysicalDeviceMemoryProperties {
-            memory_heap_count: heaps.len() as u32,
-            ..Default::default()
-        };
-        for (index, &(size, flags)) in heaps.iter().enumerate() {
-            memory.memory_heaps[index] = vk::MemoryHeap { size, flags };
-        }
-        memory
-    }
-
-    #[test]
-    fn allocation_sizes_scales_down_for_low_vram_heaps() {
-        let low_vram_expected = format!(
-            "{:?}",
-            AllocationSizes::new(LOW_VRAM_DEVICE_BLOCK_BYTES, LOW_VRAM_HOST_BLOCK_BYTES)
-        );
-        let default_expected = format!("{:?}", AllocationSizes::default());
-
-        let exact_8_gib = memory_with_heaps(&[
-            (LOW_VRAM_THRESHOLD_BYTES, vk::MemoryHeapFlags::DEVICE_LOCAL),
-            (32 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::empty()),
-        ]);
-        assert_eq!(largest_device_heap(&exact_8_gib), LOW_VRAM_THRESHOLD_BYTES);
-        let sizes_8_gib = allocation_sizes(&exact_8_gib);
-        assert_eq!(format!("{sizes_8_gib:?}"), low_vram_expected);
-
-        let small_4_gib = memory_with_heaps(&[(4 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL)]);
-        let sizes_4_gib = allocation_sizes(&small_4_gib);
-        assert_eq!(format!("{sizes_4_gib:?}"), low_vram_expected);
-
-        let large_16_gib = memory_with_heaps(&[
-            (256 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL),
-            (16 * 1024 * 1024 * 1024, vk::MemoryHeapFlags::DEVICE_LOCAL),
-        ]);
-        assert_eq!(largest_device_heap(&large_16_gib), 16 * 1024 * 1024 * 1024);
-        let sizes_16_gib = allocation_sizes(&large_16_gib);
-        assert_eq!(format!("{sizes_16_gib:?}"), default_expected);
-
-        let just_over_8_gib =
-            memory_with_heaps(&[(LOW_VRAM_THRESHOLD_BYTES + 1, vk::MemoryHeapFlags::DEVICE_LOCAL)]);
-        let sizes_over_8_gib = allocation_sizes(&just_over_8_gib);
-        assert_eq!(format!("{sizes_over_8_gib:?}"), default_expected);
-    }
 }

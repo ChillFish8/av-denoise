@@ -3,10 +3,8 @@ use av_gpu_client::tune::{CompareResult, DeviceLimits, Fidelity, FidelityClass, 
 use bytemuck::Pod;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::motion::pass::params::PassParams;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::zero::zero_words;
 
 /// Floor on expected grain energy so a zero noise reading never divides by zero.
 const MIN_NOISE_ENERGY: f32 = 1.0e-12;
@@ -15,6 +13,10 @@ const MIN_NOISE_ENERGY: f32 = 1.0e-12;
 const SSD_CHECK_ABS: f32 = 1.0e-4;
 
 /// Whether the device supports 32-lane subgroups.
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "used by GPU motion tuner sites")
+)]
 pub(crate) fn supports_warp32(limits: &DeviceLimits) -> bool {
     limits.plane_size_min <= 32 && limits.plane_size_max >= 32
 }
