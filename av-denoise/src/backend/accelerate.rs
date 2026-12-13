@@ -45,6 +45,15 @@ impl Accelerator {
             _ => unreachable!(),
         }
     }
+
+    pub(crate) fn from_gpu_api(api: GpuApi) -> Self {
+        match api {
+            #[cfg(feature = "vulkan")]
+            GpuApi::Vulkan => Accelerator::Vulkan,
+            #[cfg(feature = "metal")]
+            GpuApi::Metal => Accelerator::Metal,
+        }
+    }
 }
 
 /// Returns every accelerator this build enables, in the order to try them.

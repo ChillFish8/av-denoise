@@ -2,7 +2,15 @@ use std::collections::VecDeque;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use av_denoise::{FrameLayout, PlanarDenoiser, PlaneOptions, Planes, SceneGrain, push_needs_retry};
+use av_denoise::{
+    FrameLayout,
+    PlanarDenoiser,
+    PlaneOptions,
+    Planes,
+    SceneGrain,
+    SharedDevice,
+    push_needs_retry,
+};
 
 use super::coordinator::OutputMsg;
 use super::report::{DEVICE_SAMPLE_EVERY, WorkerTiming};
@@ -27,8 +35,6 @@ pub struct WorkerSettings {
     pub device_timing: bool,
     /// How workers share or split GPU devices.
     pub placement: WorkerPlacement,
-    /// How many workers the run has, which sets how many queue lanes a shared device opens.
-    pub workers: usize,
 }
 
 impl WorkerSettings {
@@ -47,7 +53,6 @@ impl WorkerSettings {
         Self {
             device_timing: timing_report,
             placement,
-            workers,
         }
     }
 }
@@ -72,18 +77,21 @@ pub fn spawn_workers(
     let (job_tx, job_rx) = crossbeam_channel::bounded::<SceneJob>(0);
     let (output_tx, output_rx) = crossbeam_channel::unbounded::<OutputMsg>();
     let mut worker_handles: Vec<WorkerJoin> = Vec::with_capacity(workers);
+    let lanes = if opts.deterministic { 1 } else { workers };
+    let shared = SharedDevice::new(lanes);
 
     for worker_id in 0..workers {
         let opts = opts.clone();
         let output_tx = output_tx.clone();
         let job_rx = job_rx.clone();
+        let shared = shared.clone();
         let channels = WorkerChannels {
             jobs: job_rx,
             output: output_tx,
             grain: grain.cloned(),
         };
 
-        let handle = thread::spawn(move || run_worker(worker_id, opts, layout, channels, settings));
+        let handle = thread::spawn(move || run_worker(worker_id, opts, layout, channels, settings, shared));
         worker_handles.push(handle);
     }
 
@@ -112,6 +120,7 @@ pub fn run_worker(
     layout: FrameLayout,
     channels: WorkerChannels,
     settings: WorkerSettings,
+    shared: SharedDevice,
 ) -> Result<WorkerTiming, anyhow::Error> {
     let WorkerChannels {
         jobs,
@@ -138,10 +147,10 @@ pub fn run_worker(
             let building = Instant::now();
             let mut denoiser = match settings.placement {
                 WorkerPlacement::SharedDevice => {
-                    PlanarDenoiser::create_on_lane(&opts, layout, worker_id, settings.workers)?
+                    PlanarDenoiser::create_on_lane(&opts, layout, &shared, worker_id)?
                 },
                 WorkerPlacement::SharedQueuesOrOwnDevice => {
-                    PlanarDenoiser::create_on_lane_or_own(&opts, layout, worker_id, settings.workers)?
+                    PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)?
                 },
             };
             if settings.device_timing {

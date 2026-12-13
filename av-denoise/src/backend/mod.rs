@@ -22,6 +22,7 @@ use self::accelerate::Accelerator;
 pub use self::device::Device;
 pub use self::enumerate::selected_device_memory_bytes;
 pub(crate) use self::placement::DevicePlacement;
+pub use self::placement::SharedDevice;
 use self::resolve::resolve;
 use self::sniff::sniff_best_accelerator;
 use crate::host::DenoiserError;
@@ -107,6 +108,11 @@ fn run_on_best<T: OnClient>(
     placement: &DevicePlacement,
     task: T,
 ) -> Result<T::Output, DenoiserError> {
+    if let Some(client) = placement.provided_client() {
+        let accelerator = Accelerator::from_gpu_api(client.api());
+        return task.run(client, accelerator);
+    }
+
     let Some(accelerator) = sniff_best_accelerator(accelerators, device) else {
         let error = unavailable_error(accelerators, device);
         return Err(error);
@@ -154,12 +160,12 @@ pub(crate) fn build_engine(
     run_on_best(accelerators, device, placement, task)
 }
 
-/// The shared client [build_engine] opens for `accelerators` and `device`.
+/// Opens a client for `accelerators` and `device`.
 pub(crate) fn selected_client(
     accelerators: &[Accelerator],
     device: &Device,
 ) -> Result<GpuClient, DenoiserError> {
-    let placement = DevicePlacement::shared();
+    let placement = DevicePlacement::own();
     run_on_best(accelerators, device, &placement, OpenClient)
 }
 
@@ -168,6 +174,6 @@ pub fn selected_device(
     accelerators: &[Accelerator],
     device: &Device,
 ) -> Result<DeviceProfile, DenoiserError> {
-    let placement = DevicePlacement::shared();
+    let placement = DevicePlacement::own();
     run_on_best(accelerators, device, &placement, DescribeDevice)
 }
