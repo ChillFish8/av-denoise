@@ -98,7 +98,7 @@ pub(crate) const MIN_BLOCKS_PER_BIN: u64 = 200;
 pub(crate) const MIN_POPULATED_BINS: usize = 3;
 /// Fewest source pixels for a segment to solve its own texture.
 pub(crate) const MIN_AR_PIXELS: f64 = 50_000.0;
-/// Most completed frames per [GrainChunk](crate::nl4d::grain::GrainChunk).
+/// Most completed frames per [GrainChunk](crate::grain::GrainChunk).
 pub(crate) const CHUNK_FRAMES: u32 = 24;
 /// The median source std ratio, either way, past which a chunk starts a new segment.
 pub(crate) const DRIFT: f64 = 1.15;

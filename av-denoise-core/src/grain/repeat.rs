@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use crate::nl4d::grain::consts::AR_COEFFS;
-use crate::nl4d::grain::seeds::FGSE_SEEDS;
-use crate::nl4d::grain::template::{LUMA_TEMPLATE_COLS, luma_template};
+use super::consts::AR_COEFFS;
+use super::seeds::FGSE_SEEDS;
+use super::template::{LUMA_TEMPLATE_COLS, luma_template};
 
 const FIELD_SIZE: usize = 512;
 const BLOCK_SIZE: usize = 32;

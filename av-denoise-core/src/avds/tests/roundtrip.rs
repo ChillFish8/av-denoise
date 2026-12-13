@@ -13,7 +13,7 @@ use crate::avds::meta::{BIT_DEPTH_KEY, FRAMES_KEY, VERSION_KEY, metadata_pairs};
 use crate::avds::schema::{arrow_schema, columns, writer_properties};
 use crate::avds::write::record_batch;
 use crate::avds::{AvdsFrame, AvdsGroup, read_avds, read_avds_groups, rows_from_scenes, scenes_from_rows};
-use crate::nl4d::grain::consts::{CHROMA_PLANES, FRAME_TABLE_LEN};
+use crate::grain::consts::{CHROMA_PLANES, FRAME_TABLE_LEN};
 
 /// A file of `batch` with `pairs` as its metadata, written without the grain data writer.
 fn raw_file(batch: &RecordBatch, pairs: Vec<KeyValue>) -> File {

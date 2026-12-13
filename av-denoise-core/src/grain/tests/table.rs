@@ -7,10 +7,10 @@ use super::synthetic::{
     table_chunk,
     table_text,
 };
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{AR_COEFFS, CHUNK_FRAMES};
-use crate::nl4d::grain::segment::{FittedEntry, PlaneEntry, SceneGrain};
-use crate::nl4d::grain::table::{FitOptions, boundary_ticks, format_table};
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{AR_COEFFS, CHUNK_FRAMES};
+use crate::grain::segment::{FittedEntry, PlaneEntry, SceneGrain};
+use crate::grain::table::{FitOptions, boundary_ticks, format_table};
 
 const NTSC: (u64, u64) = (24_000, 1_001);
 /// The frame count of [measured_scenes].

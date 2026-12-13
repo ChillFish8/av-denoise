@@ -15,14 +15,8 @@ use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::Subsampling;
-use crate::motion::global::producer::PairModelProducer;
-use crate::motion::luma_ring::LumaMotionRing;
-use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::shared::{ModelRing, SharedMotion};
-use crate::nl4d::denoiser::buffer_sizes;
-use crate::nl4d::grain::chunk::{GrainChunk, TableSums};
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::{GrainChunk, TableSums};
+use crate::grain::consts::{
     AUTOCOV_LEN,
     CHROMA_PLANES,
     CHROMA_RECORD_LEN,
@@ -35,10 +29,16 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
-use crate::nl4d::grain::export::{GrainExport, LastFields};
-use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
-use crate::nl4d::grain::segment::SceneGrain;
-use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::grain::export::{GrainExport, LastFields};
+use crate::grain::fit::{bucket_edges, bucket_of, hist_median};
+use crate::grain::segment::SceneGrain;
+use crate::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::motion::Subsampling;
+use crate::motion::global::producer::PairModelProducer;
+use crate::motion::luma_ring::LumaMotionRing;
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::shared::{ModelRing, SharedMotion};
+use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
 use crate::nlmeans::tests::helpers::centre;
 use crate::options::{ChannelMode, HqParams};

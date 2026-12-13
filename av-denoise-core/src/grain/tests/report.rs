@@ -1,7 +1,7 @@
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{CHROMA_RECORD_LEN, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
-use crate::nl4d::grain::report::{FrameGrain, frame_rows};
-use crate::nl4d::grain::segment::SceneGrain;
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{CHROMA_RECORD_LEN, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
+use crate::grain::report::{FrameGrain, frame_rows};
+use crate::grain::segment::SceneGrain;
 
 fn chunk_with<const LEN: usize>(records: &[[f64; LEN]]) -> GrainChunk {
     let mut chunk = GrainChunk::empty();

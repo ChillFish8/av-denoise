@@ -7,7 +7,7 @@ use crate::collab::{CollabClientExt, grid_frames};
 use crate::engine::timing::timed;
 use crate::front::RingView;
 use crate::gpu::GpuBuffer;
-use crate::nl4d::grain::export::LastFields;
+use crate::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
 use crate::noise::colour_blocks::ColourGainInputs;
 use crate::noise::grain_autocov::launch_grain_autocov;

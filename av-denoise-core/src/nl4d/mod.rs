@@ -5,13 +5,11 @@
 //! from frame to frame while texture stays, so a transform along time separates the two.
 //!
 //! - [Nl4dOptions] and the per-preset defaults it is built from
-//! - per-frame film grain measurements for a grain data file and AV1 grain tables
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod denoiser;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod engine;
-pub mod grain;
 #[cfg(any(test, feature = "bench-api"))]
 pub(crate) mod harness;
 mod options;

@@ -6,8 +6,8 @@ use super::synthetic::{
     gaussian_field,
     sample_std,
 };
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     AUTOCOV_LEN,
@@ -20,7 +20,7 @@ use crate::nl4d::grain::consts::{
     STD_MIN,
     STRENGTH_GROUPS,
 };
-use crate::nl4d::grain::fit::{
+use crate::grain::fit::{
     bucket_edges,
     bucket_of,
     code_step,
@@ -36,7 +36,7 @@ use crate::nl4d::grain::fit::{
     undo_mean_removal,
     yule_walker,
 };
-use crate::nl4d::grain::template::{TemplatePlane, high_pass_curve, median_of};
+use crate::grain::template::{TemplatePlane, high_pass_curve, median_of};
 
 fn set_weight(weights: &mut [f64; AR_COEFFS], offset: (i32, i32), value: f64) {
     let index = AR_OFFSETS

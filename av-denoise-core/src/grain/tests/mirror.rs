@@ -1,6 +1,6 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
     CELL,
@@ -19,7 +19,7 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STD_MIN,
 };
-use crate::nl4d::grain::fit::bucket_of;
+use crate::grain::fit::bucket_of;
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour::{COLOUR_BRIGHTNESS_STEP, COLOUR_MEAN_FIELDS};
 

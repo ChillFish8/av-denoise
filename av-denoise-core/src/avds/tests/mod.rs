@@ -7,7 +7,7 @@ use std::io::Write;
 
 use super::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
 use crate::collab::geometry::cell_map_len;
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     CHROMA_RECORD_LEN,
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,

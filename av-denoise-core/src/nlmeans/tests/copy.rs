@@ -1,6 +1,6 @@
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
-use crate::nl4d::grain::consts::{CHUNK_FRAMES, colour_frame_len};
+use crate::grain::consts::{CHUNK_FRAMES, colour_frame_len};
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
 use crate::testing::test_gpu_client;

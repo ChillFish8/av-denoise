@@ -1,6 +1,6 @@
 use super::AvdsFrame;
 use super::schema::AvdsGroup;
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     CHROMA_PLANES,
     CHROMA_RECORD_LEN,
     CHUNK_FRAMES,

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use crate::nl4d::grain::consts::AR_COEFFS;
-use crate::nl4d::grain::seeds::{FGSE_SEEDS, SeedSigmas, fresh_seed};
-use crate::nl4d::grain::template::{ChromaPlane, TemplatePlane, luma_template, seed_sigma};
+use crate::grain::consts::AR_COEFFS;
+use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas, fresh_seed};
+use crate::grain::template::{ChromaPlane, TemplatePlane, luma_template, seed_sigma};
 
 /// Weight 71 on the left neighbour at shift 7, the rest 0.
 fn left_neighbour_coeffs() -> [i32; AR_COEFFS] {

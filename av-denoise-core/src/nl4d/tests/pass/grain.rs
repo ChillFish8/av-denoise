@@ -1,6 +1,6 @@
 use super::twin::PassConfig;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     CELL,
     CHROMA_LAGS,
     CHROMA_PLANES,
@@ -11,7 +11,7 @@ use crate::nl4d::grain::consts::{
     PARTIAL_LEN,
     PERSISTENCE_LAGS,
 };
-use crate::nl4d::grain::kernels::{
+use crate::grain::kernels::{
     GrainFrame,
     PassFields,
     SavedVectors,
@@ -20,14 +20,14 @@ use crate::nl4d::grain::kernels::{
     run_grain_measure_plan,
     run_grain_save_vectors,
 };
-use crate::nl4d::grain::persistence::{
+use crate::grain::persistence::{
     PersistChannel,
     PersistPlan,
     PersistTarget,
     ProjectFrame,
     run_grain_persistence,
 };
-use crate::nl4d::grain::{
+use crate::grain::{
     MeasuredPlanes,
     bucket_edges,
     pattern_words,

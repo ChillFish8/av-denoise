@@ -1,7 +1,7 @@
-use crate::nl4d::grain::consts::{AR_COEFFS, AR_OFFSETS, CELL, LAGS, STD_MAX, TEMPLATE_SEEDS};
-use crate::nl4d::grain::fit::code_step;
-use crate::nl4d::grain::gaussian::GAUSSIAN_SEQUENCE;
-use crate::nl4d::grain::template::{
+use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, CELL, LAGS, STD_MAX, TEMPLATE_SEEDS};
+use crate::grain::fit::code_step;
+use crate::grain::gaussian::GAUSSIAN_SEQUENCE;
+use crate::grain::template::{
     Av1Random,
     ChromaPlane,
     TemplatePlane,

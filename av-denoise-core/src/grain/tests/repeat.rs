@@ -1,6 +1,6 @@
-use crate::nl4d::grain::consts::AR_COEFFS;
-use crate::nl4d::grain::repeat::{SeedScores, block_offsets, fft, kept_lags, repeat_score};
-use crate::nl4d::grain::seeds::FGSE_SEEDS;
+use crate::grain::consts::AR_COEFFS;
+use crate::grain::repeat::{SeedScores, block_offsets, fft, kept_lags, repeat_score};
+use crate::grain::seeds::FGSE_SEEDS;
 
 const NINETY_ONE_DAYS: [i32; AR_COEFFS] = [
     2, -7, 2, 15, 11, -4, 2, -10, 14, -5, -4, -12, 14, -6, 3, -2, 2, 81, 35, 5, 8, 6, -13, 88,

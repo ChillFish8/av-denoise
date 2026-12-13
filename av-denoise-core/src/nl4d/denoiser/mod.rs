@@ -2,9 +2,6 @@ mod collab_pass;
 
 use std::collections::VecDeque;
 
-use super::grain::export::{GrainExport, LastFields};
-use super::grain::snapshot::PassSources;
-use super::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 #[cfg(any(test, feature = "bench-api"))]
 use super::params::MotionSnapshot;
 use super::params::Nl4dParams;
@@ -25,6 +22,9 @@ use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::grain::export::{GrainExport, LastFields};
+use crate::grain::snapshot::PassSources;
+use crate::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]

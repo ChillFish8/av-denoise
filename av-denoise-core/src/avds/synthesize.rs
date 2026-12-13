@@ -1,5 +1,5 @@
 use super::{AvdsFrame, AvdsGroup, AvdsMeta, PlanesMeasured, scenes_from_rows};
-use crate::nl4d::grain::consts::{FRAME_TABLE_LEN, HIST_LEN};
+use crate::grain::consts::{FRAME_TABLE_LEN, HIST_LEN};
 use crate::{ChromaLayout, FitOptions, FrameGrain, GrainTable, MAX_STRENGTH, build_table, frame_rows};
 
 /// The groups [av1_table] reads, for [read_avds_groups](crate::avds::read_avds_groups).

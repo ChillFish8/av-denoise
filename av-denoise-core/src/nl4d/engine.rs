@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 
 use super::denoiser::{CompletedRegion, Nl4dDenoiser, buffer_sizes};
-use super::grain::GrainChunk;
 use super::options::{Nl4dOptions, hq_params, resolve_params};
 use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
@@ -9,6 +8,7 @@ use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, Windo
 use crate::error::Error;
 use crate::front::{FrontParams, check_u32_indexable, lookahead_depth_for, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
+use crate::grain::GrainChunk;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
