@@ -166,6 +166,7 @@ fn request() -> TuneRequest {
     TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     }
 }
 
@@ -674,6 +675,7 @@ fn a_report_run_overwrites_a_stored_key() {
     let report_request = TuneRequest {
         force: true,
         mode: SearchMode::Exhaustive,
+        ..TuneRequest::default()
     };
     let report = tune_frames(&client, &specs, &clip, &config, &report_request);
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");

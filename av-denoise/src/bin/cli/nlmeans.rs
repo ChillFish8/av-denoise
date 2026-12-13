@@ -441,9 +441,9 @@ mod tests {
 
     #[test]
     fn progress_flag_is_accepted_before_the_subcommand() {
-        let args = Args::parse_from(["av-denoise", "--progress", "nlmeans", "-i", "-"]);
+        let args = Args::parse_from(["av-denoise", "--progress", "on", "nlmeans", "-i", "-"]);
 
-        assert!(args.progress);
+        assert_eq!(args.progress, crate::cli::ProgressMode::On);
     }
 
     /// `--strength` belongs to the `nlmeans` subcommand rather than
@@ -513,17 +513,21 @@ mod tests {
     }
 
     #[test]
-    fn progress_defaults_to_false() {
+    fn progress_defaults_to_auto() {
         let (args, _) = parse(&[]);
 
-        assert!(!args.progress);
+        assert_eq!(args.progress, crate::cli::ProgressMode::Auto);
     }
 
     #[test]
-    fn progress_flag_sets_it_true() {
-        let (args, _) = parse(&["--progress"]);
+    fn progress_flag_parses_on_off_and_auto() {
+        let (on_args, _) = parse(&["--progress", "on"]);
+        let (off_args, _) = parse(&["--progress", "off"]);
+        let (auto_args, _) = parse(&["--progress", "auto"]);
 
-        assert!(args.progress);
+        assert_eq!(on_args.progress, crate::cli::ProgressMode::On);
+        assert_eq!(off_args.progress, crate::cli::ProgressMode::Off);
+        assert_eq!(auto_args.progress, crate::cli::ProgressMode::Auto);
     }
 
     #[test]

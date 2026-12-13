@@ -36,7 +36,7 @@ pub use self::staged_file::StagedFile;
 pub use self::tune::tune_input;
 use self::worker::{WorkerJoin, WorkerSettings, spawn_workers};
 use crate::cli::{InputSource, RunOptions};
-use crate::progress::denoise_bar_visible;
+use crate::progress::ProgressVisibility;
 use crate::y4m_format::FLOAT_UNSUPPORTED;
 
 const FOUR_GIB: u64 = 4 << 30;
@@ -91,8 +91,8 @@ fn resolve_frame_budget(device_memory_bytes: Option<u64>, explicit: Option<u64>)
 pub struct RunSettings {
     pub workers: Option<usize>,
     pub frame_budget_bytes: Option<u64>,
-    /// Whether to draw the denoising progress bar.
-    pub visible: bool,
+    /// Which progress indicators are visible for this run.
+    pub progress: ProgressVisibility,
     /// Where to write the grain data file, when one was asked for.
     pub avds: Option<PathBuf>,
     /// Whether the workers sample device time for the timing report.
@@ -110,15 +110,16 @@ pub fn run(
     frame_budget_bytes: Option<u64>,
 ) -> Result<(), anyhow::Error> {
     let is_terminal = std::io::stderr().is_terminal();
-    let visible = denoise_bar_visible(opts.progress, is_terminal);
+    let progress = ProgressVisibility::resolve(opts.progress, is_terminal);
     let owned_input = input.clone();
-    let opener = move || source::open_source(&owned_input, cache);
+    let indexing_visible = progress.indexing;
+    let opener = move || source::open_source(&owned_input, cache, indexing_visible);
     let output = stdout();
     let avds = opts.avds.clone();
     let settings = RunSettings {
         workers,
         frame_budget_bytes,
-        visible,
+        progress,
         avds,
         timing_report: opts.timing_report,
         shared_device: opts.shared_device,
@@ -162,7 +163,7 @@ where
     let RunSettings {
         workers,
         frame_budget_bytes,
-        visible,
+        progress,
         avds,
         timing_report,
         shared_device,
@@ -222,7 +223,7 @@ where
     };
 
     let frames = decode_thread.start(take);
-    let prefix = tune::tune_before_workers(planes, &info, &frames, permits);
+    let prefix = tune::tune_before_workers(planes, &info, &frames, permits, progress.tuning);
 
     let (staged_tx, staged_rx) = crossbeam_channel::bounded::<u64>(1);
     let worker_planes = tune::worker_options(planes);
@@ -231,7 +232,14 @@ where
     let (job_tx, worker_handles, output_rx) =
         spawn_workers(&worker_planes, layout, workers, worker_settings, grain_tx);
     let coordinator_info = info.clone();
-    let coordinator = spawn_coordinator(coordinator_info, output_rx, staged_rx, visible, give, output);
+    let coordinator = spawn_coordinator(
+        coordinator_info,
+        output_rx,
+        staged_rx,
+        progress.denoising,
+        give,
+        output,
+    );
 
     let feed = prefix.into_iter().chain(frames.iter());
     let dispatched = match layout.depth {

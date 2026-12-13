@@ -29,12 +29,24 @@ pub use self::synthesize::{Av1FgsArgs, GrainPlane, ReportArgs, SynthesizeKind, r
 pub use self::synthesize::{SynthesizeArgs, run_synthesize};
 pub use self::tune::{TuneArgs, run_tune};
 
+/// Controls which progress indicators are drawn on a terminal.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ProgressMode {
+    /// Shows indexing and tuning progress, leaving denoising off.
+    #[default]
+    Auto,
+    /// Shows indexing, tuning, and denoising progress.
+    On,
+    /// Disables all progress indicators.
+    Off,
+}
+
 /// The options a denoising run takes.
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     pub planes: PlaneOptions,
-    /// Whether to draw the denoising progress bar.
-    pub progress: bool,
+    /// Which progress indicators to draw.
+    pub progress: ProgressMode,
     /// Where to write the grain data file, when one was asked for.
     pub avds: Option<PathBuf>,
     /// Whether to print the timing report at the end of the run.
@@ -166,15 +178,24 @@ pub struct Args {
     )]
     pub channel_mode: Vec<CliChannelMode>,
 
-    /// Shows a progress bar for the denoising pass.
+    /// Controls which progress indicators are drawn on a terminal.
     ///
-    /// Off by default because that bar runs for the whole encode, and
-    /// anything else writing to the terminal, such as the ffmpeg the
-    /// output is usually piped into, scrambles it.
+    /// `auto` (default) shows indexing and tuning progress in a terminal while keeping denoising
+    /// progress off, so piped encodes stay readable.
     ///
-    /// The bar is only drawn when stderr is a terminal.
-    #[arg(long, env = "AVD_PROGRESS", global = true, help_heading = DENOISE_OPTIONS)]
-    pub progress: bool,
+    /// `on` enables indexing, tuning, and denoising progress in a terminal.
+    ///
+    /// `off` disables all progress indicators. When stderr is not a terminal, all progress
+    /// indicators are disabled regardless of this setting.
+    #[arg(
+        long,
+        env = "AVD_PROGRESS",
+        value_enum,
+        default_value_t = ProgressMode::Auto,
+        global = true,
+        help_heading = DENOISE_OPTIONS
+    )]
+    pub progress: ProgressMode,
 
     #[command(subcommand)]
     pub command: Command,

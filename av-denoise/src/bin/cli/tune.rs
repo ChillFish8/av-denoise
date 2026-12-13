@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::io::IsTerminal;
 
 use av_denoise::tune::{
     DeviceIdentity,
@@ -14,6 +15,7 @@ use av_denoise_core::tune::{SiteRanking, choose};
 
 use super::{Args, Nl4dArgs, NlmeansArgs, NlmeansHqArgs};
 use crate::pipeline::tune_input;
+use crate::progress::ProgressVisibility;
 
 /// Tunes kernels for this device ahead of time, or shows or clears what is stored.
 #[derive(Debug, clap::Args)]
@@ -80,8 +82,10 @@ pub fn run_tune(tune: &TuneArgs, globals: &Args) -> Result<(), anyhow::Error> {
         ),
     };
 
+    let is_terminal = std::io::stderr().is_terminal();
+    let visibility = ProgressVisibility::resolve(globals.progress, is_terminal);
     let request = tune_request(tune);
-    let report = tune_input(&opts.planes, input, cache, &request)?;
+    let report = tune_input(&opts.planes, input, cache, &request, visibility)?;
 
     if let Some(summary) = &report.summary {
         print!("{summary}");
@@ -111,12 +115,14 @@ fn tune_request(tune: &TuneArgs) -> TuneRequest {
         return TuneRequest {
             force: true,
             mode: SearchMode::Exhaustive,
+            ..TuneRequest::default()
         };
     }
 
     TuneRequest {
         force: tune.force,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     }
 }
 
@@ -243,6 +249,14 @@ mod tests {
         };
 
         assert_eq!(nl4d.common.index_cache(), IndexCache::Disabled);
+    }
+
+    #[test]
+    fn tune_accepts_progress_off() {
+        let args = Args::try_parse_from(["av-denoise", "tune", "--progress", "off", "nl4d", "-i", "a.mkv"])
+            .expect("tune accepts --progress off");
+
+        assert_eq!(args.progress, crate::cli::ProgressMode::Off);
     }
 
     #[test]

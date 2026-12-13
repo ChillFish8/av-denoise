@@ -159,7 +159,7 @@ fn a_file_header_carries_the_declared_frame_rate() {
         return;
     };
 
-    let opened = open_file(&path, IndexCache::Disabled).expect("the clip opens");
+    let opened = open_file(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     let header_line = written_header(opened.info);
 

@@ -17,6 +17,7 @@ use v_frame::plane::Plane;
 
 use super::convert::SourcePixel;
 use super::source::{SourceInfo, color_range_extension, is_full_range, layout_from_details};
+use crate::progress::{self, indexing_spinner};
 use crate::y4m_format::siting_from_chroma_location;
 
 /// Planes in a YUV frame.
@@ -71,12 +72,17 @@ pub struct BestSourceReader {
 pub fn open_bestsource(
     path: &Path,
     cache: IndexCache,
+    show_indexing_spinner: bool,
 ) -> Result<(BestSourceReader, SourceInfo), anyhow::Error> {
     if !matches!(cache, IndexCache::Disabled) {
-        tracing::info!(path = %path.display(), "opening the input, which may need indexing first");
+        if show_indexing_spinner {
+            tracing::debug!(path = %path.display(), "opening the input, which may need indexing first");
+        } else {
+            tracing::info!(path = %path.display(), "opening the input, which may need indexing first");
+        }
     }
 
-    let mut source = open_video_source(path, cache)?;
+    let mut source = open_video_source(path, cache, show_indexing_spinner)?;
     let properties = *source.properties();
 
     let shape = frame_shape(&properties)?;
@@ -136,13 +142,20 @@ pub fn pixel_aspect_from_sar(numerator: i32, denominator: i32) -> Option<y4m::Ra
 /// Opens the track, indexing without a cache when the index location is not writable.
 ///
 /// BestSource only fails a read-only index location after indexing, so the location is checked first.
-fn open_video_source(path: &Path, cache: IndexCache) -> Result<VideoSource, anyhow::Error> {
+fn open_video_source(
+    path: &Path,
+    cache: IndexCache,
+    show_indexing_spinner: bool,
+) -> Result<VideoSource, anyhow::Error> {
     let cache = usable_cache(path, cache);
     let options = OpenOptions {
         cache,
         ..OpenOptions::default()
     };
-    let source = VideoSource::open(path, &options)?;
+    let spinner = indexing_spinner(show_indexing_spinner);
+    let opened = VideoSource::open(path, &options);
+    progress::finish(&spinner);
+    let source = opened?;
 
     Ok(source)
 }

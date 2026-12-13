@@ -291,6 +291,15 @@ where
 
         let precompiled = (self.precompile)(&fresh)?;
         self.sampler.exclude(precompiled.spent);
+
+        for &(index, _) in &precompiled.dropped {
+            self.sampler.on_candidate_done(index);
+        }
+
+        for &index in &precompiled.skipped {
+            self.sampler.on_candidate_done(index);
+        }
+
         let kept = precompiled.kept;
 
         if kept.is_empty() {
@@ -314,6 +323,11 @@ where
         };
 
         let checked = (self.check)(&screened);
+        for &index in &screened {
+            if !checked.contains(&index) {
+                self.sampler.on_candidate_done(index);
+            }
+        }
         let elapsed = self.sampler.elapsed();
         let batch_limits = DecideLimits {
             hard_cap: elapsed.saturating_add(self.limits.hard_cap),

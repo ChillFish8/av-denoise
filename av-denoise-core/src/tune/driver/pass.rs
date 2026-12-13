@@ -10,6 +10,7 @@ use av_gpu_client::tune::{
     SiteKey,
     TuneLedger,
     TunePhase,
+    TuneProgressEvent,
     TuneResult,
     TuningConfig,
     WARM_MAX,
@@ -193,6 +194,8 @@ pub(super) struct PassSummary {
 
 pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<PassSummary, anyhow::Error> {
     let mut cycle = FrameCycle::new(inputs.frames);
+
+    inputs.ledger.notify_progress(TuneProgressEvent::WarmUp);
     let frame_time = warm_up(set, &mut cycle)?;
 
     tracing::info!(
@@ -203,12 +206,21 @@ pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<P
 
     inputs.ledger.begin_prebuild_pass();
 
+    inputs.ledger.notify_progress(TuneProgressEvent::Census);
     let census = take_census(set, inputs.ledger, &mut cycle)?;
     let census_measured = check_census(&census);
     let census_time = census_frame_time(&census);
     let significant = significant_keys(&census, census_time);
     let known = known_keys(inputs);
     let order = pending_keys(&census, &known);
+
+    let total_candidates = order.iter().map(|value| value.candidates).sum();
+    let tune_start = TuneProgressEvent::TuneStart {
+        total_candidates,
+        total_sites: order.len(),
+    };
+    inputs.ledger.notify_progress(tune_start);
+
     let tuned = tune_keys(set, inputs.ledger, &mut cycle, &order);
 
     let profiles = match tuned.frame_error {
@@ -352,20 +364,37 @@ pub(crate) fn tune_keys(
     order: &[KeyValue],
 ) -> TunedKeys {
     let frame_limit = cycle.len() * PASSES_PER_KEY + 1;
+    let total_sites = order.len();
     let mut frame_error = None;
     ledger.set_phase(TunePhase::Tune);
 
-    for value in order {
+    for (site_index, value) in order.iter().enumerate() {
         ledger.set_target(value.key.clone());
-        tracing::info!(key = %value.key, candidates = value.candidates, "tuning a launch site");
+
+        let log_line = format!(
+            "tuning launch site {} (candidates={})",
+            value.key, value.candidates
+        );
+        ledger.record_log(log_line);
+        tracing::debug!(key = %value.key, candidates = value.candidates, "tuning a launch site");
+
+        let site_event = TuneProgressEvent::SiteStart {
+            site: value.key.site().to_string(),
+            site_index,
+            total_sites,
+            candidates: value.candidates,
+        };
+        ledger.notify_progress(site_event);
 
         let reached = drive_until_settled(set, ledger, cycle, frame_limit);
         match reached {
             Ok(true) => {},
             Ok(false) => {
-                tracing::warn!(key = %value.key, "the launch site was not reached, it keeps its baseline")
+                ledger.flush_logs_at_info();
+                tracing::warn!(key = %value.key, "the launch site was not reached, it keeps its baseline");
             },
             Err(error) => {
+                ledger.flush_logs_at_info();
                 tracing::warn!(%error, "a frame failed while tuning, stopping");
                 frame_error = Some(error);
                 break;

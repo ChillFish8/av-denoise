@@ -281,7 +281,10 @@ impl KernelSelector {
 
         match outcome {
             Ok(Ok(ranking)) => {
-                tracing::info!(%key, ranked = ranking.candidates.len(), "tuned a launch site");
+                let ranked = ranking.candidates.len();
+                let line = format!("tuned launch site {key} (ranked={ranked})");
+                ledger.record_log(line);
+                tracing::debug!(%key, ranked, "tuned a launch site");
 
                 if mode == SearchMode::Exhaustive {
                     log_timings(key, &ranking);
@@ -290,9 +293,11 @@ impl KernelSelector {
                 guard.record_ranking(ranking, hash);
             },
             Ok(Err(error)) => {
+                ledger.flush_logs_at_info();
                 tracing::warn!(%key, %error, "tuning failed, the baseline runs for this key");
             },
             Err(_) => {
+                ledger.flush_logs_at_info();
                 tracing::warn!(%key, "tuning panicked, the baseline runs for this key");
             },
         }

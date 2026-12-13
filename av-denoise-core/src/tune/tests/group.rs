@@ -260,6 +260,7 @@ fn a_complete_store_builds_settled_with_no_buffering() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let report = tune_frames(&client, &specs, &tuning_frames, &config, &request);

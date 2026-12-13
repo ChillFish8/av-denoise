@@ -326,6 +326,7 @@ impl TunedGroup {
         let request = TuneRequest {
             force: false,
             mode: SearchMode::Families,
+            ..TuneRequest::default()
         };
 
         let report = tune_frames(&self.client, &self.specs, &tuning_frames, &self.config, &request);

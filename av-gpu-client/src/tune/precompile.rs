@@ -15,7 +15,7 @@ use super::fidelity::CompareResult;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::key::SiteKey;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::ledger::TuneLedger;
+use super::ledger::{TuneLedger, TuneProgressEvent};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::priority::PriorityTable;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -23,7 +23,7 @@ use super::result::{CandidateRecord, CompileProgress, SiteRanking};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::sampler::TimestampSampler;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::search::{SearchMode, SearchOutcome, SearchSpace, search_candidates};
+use super::search::{SearchMode, SearchOutcome, SearchSpace, first_timed, search_candidates};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::site::{SiteCandidate, VariantSite};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -228,6 +228,7 @@ pub(crate) fn tune_site_with_ledger<S: VariantSite>(
 
     if allowed.len() == 1 {
         let ranking = untimed_baseline(allowed[BASELINE_INDEX], key_identity);
+        ledger.notify_progress(TuneProgressEvent::CandidateDone);
         return Ok(ranking);
     }
 
@@ -274,8 +275,11 @@ pub(crate) fn tune_site_with_ledger<S: VariantSite>(
         mode,
         prescreen: S::PRESCREEN,
     };
-    let mut sampler = TimestampSampler::new(site, allowed, &candidate_outputs, launches);
+    let expected = first_timed(allowed, priority, mode);
+    let sampler = TimestampSampler::new(site, allowed, &candidate_outputs, launches);
+    let mut sampler = sampler.with_progress(ledger, expected);
     let outcome = search_candidates(&mut sampler, space, &limits, precompile_batch, check)?;
+    sampler.finish_progress();
 
     let progress = tried.borrow().progress();
     let ranking = ranking_from(allowed, outcome, progress, key_identity);

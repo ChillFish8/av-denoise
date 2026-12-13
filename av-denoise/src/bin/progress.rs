@@ -1,10 +1,22 @@
-use std::sync::OnceLock;
+use std::fmt::Write;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use av_denoise::tune::{TuneProgressCallback, TuneProgressEvent};
+use indicatif::style::TemplateError;
+use indicatif::{MultiProgress, ProgressBar, ProgressState, ProgressStyle};
 use tracing_indicatif::IndicatifWriter;
 use tracing_indicatif::writer::Stderr;
 
-const BAR_TEMPLATE: &str = "{msg} [{bar:40}] {pos}/{len} ({per_sec}, eta {eta})";
+use crate::cli::ProgressMode;
+
+const DENOISE_BAR_TEMPLATE: &str =
+    "{msg} [{bar:40.cyan/dim}] {pos} / {len} frames | {fps:.green} | eta {eta:.yellow}";
+const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps:.green}";
+const SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg} | {elapsed:.yellow}";
+const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta:.yellow}";
+const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
+const SPINNER_TICK: Duration = Duration::from_millis(100);
 
 static PROGRESS: OnceLock<MultiProgress> = OnceLock::new();
 
@@ -25,13 +37,44 @@ pub fn tracing_writer() -> IndicatifWriter<Stderr> {
     IndicatifWriter::new(progress)
 }
 
-/// Whether the denoising progress bar should be drawn.
-///
-/// The bar is opt-in because it runs for the whole encode alongside whatever the consumer of the
-/// output prints, and leaving it off keeps a piped run readable. The terminal check is a parameter
-/// so this stays testable without a real tty.
-pub fn denoise_bar_visible(progress: bool, stream_is_terminal: bool) -> bool {
-    progress && stream_is_terminal
+/// Which progress indicators are visible for the current run.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct ProgressVisibility {
+    pub indexing: bool,
+    pub tuning: bool,
+    pub denoising: bool,
+}
+
+impl ProgressVisibility {
+    /// Resolves which progress indicators should be drawn for `mode` and terminal state.
+    pub fn resolve(mode: ProgressMode, stream_is_terminal: bool) -> Self {
+        if !stream_is_terminal {
+            return Self::default();
+        }
+
+        match mode {
+            ProgressMode::Off => Self::default(),
+            ProgressMode::Auto => Self {
+                indexing: true,
+                tuning: true,
+                denoising: false,
+            },
+            ProgressMode::On => Self {
+                indexing: true,
+                tuning: true,
+                denoising: true,
+            },
+        }
+    }
+}
+
+fn denoise_style(template: &str) -> Result<ProgressStyle, TemplateError> {
+    let style = ProgressStyle::with_template(template)?;
+    let formatted = style.with_key("fps", |state: &ProgressState, writer: &mut dyn Write| {
+        let _ = write!(writer, "{:.1} fps", state.per_sec());
+    });
+
+    Ok(formatted)
 }
 
 /// Builds a bar registered on the shared [multi].
@@ -42,18 +85,20 @@ fn bar(total_frames: Option<usize>, message: &str, visible: bool) -> ProgressBar
         return ProgressBar::hidden();
     }
 
-    let progress_bar = match total_frames {
-        Some(total) => ProgressBar::new(total as u64),
-        None => ProgressBar::no_length(),
+    let (raw_bar, template) = match total_frames {
+        Some(total) => (ProgressBar::new(total as u64), DENOISE_BAR_TEMPLATE),
+        None => (ProgressBar::no_length(), DENOISE_UNBOUNDED_TEMPLATE),
     };
 
-    if let Ok(style) = ProgressStyle::with_template(BAR_TEMPLATE) {
+    let progress_bar = multi().add(raw_bar);
+
+    if let Ok(style) = denoise_style(template) {
         progress_bar.set_style(style);
     }
 
     progress_bar.set_message(message.to_owned());
 
-    multi().add(progress_bar)
+    progress_bar
 }
 
 /// Builds the denoising progress bar, which tracks frames written to the output.
@@ -61,49 +106,452 @@ pub fn denoise_progress_bar(total_frames: Option<usize>, visible: bool) -> Progr
     bar(total_frames, "denoising", visible)
 }
 
+/// Builds a spinner registered on [multi] for indexing an input file.
+///
+/// Returns a hidden bar when `visible` is false.
+pub fn indexing_spinner(visible: bool) -> ProgressBar {
+    if !visible {
+        return ProgressBar::hidden();
+    }
+
+    let raw_spinner = ProgressBar::new_spinner();
+    let spinner = multi().add(raw_spinner);
+
+    if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
+        spinner.set_style(style);
+    }
+
+    spinner.set_message("indexing input");
+    spinner.enable_steady_tick(SPINNER_TICK);
+
+    spinner
+}
+
+/// Maps a launch site name to its pipeline section label.
+pub fn site_section(site: &str) -> &'static str {
+    if site.starts_with("motion_") {
+        return "motion";
+    }
+
+    if site.starts_with("collab_") {
+        return "collab";
+    }
+
+    if site.starts_with("nlm_") {
+        return "nlm";
+    }
+
+    "other"
+}
+
+struct TuneBarState {
+    overall: ProgressBar,
+    detail: ProgressBar,
+    visible: bool,
+    overall_active: bool,
+    detail_active: bool,
+    started_sites: bool,
+    base_sites: u64,
+}
+
+impl TuneBarState {
+    fn ensure_overall(&mut self) {
+        if self.overall_active {
+            return;
+        }
+
+        let raw_bar = ProgressBar::new_spinner();
+        self.overall = multi().add(raw_bar);
+        self.overall_active = true;
+    }
+
+    fn apply(&mut self, event: TuneProgressEvent) {
+        if !self.visible {
+            return;
+        }
+
+        match event {
+            TuneProgressEvent::WarmUp => {
+                self.set_overall_spinner("tuning: warming up GPU");
+            },
+            TuneProgressEvent::Census => {
+                self.set_overall_spinner("tuning: measuring kernels");
+            },
+            TuneProgressEvent::TuneStart { total_sites, .. } => {
+                self.begin_sites(total_sites as u64);
+            },
+            TuneProgressEvent::SiteStart {
+                site,
+                site_index,
+                candidates,
+                ..
+            } => {
+                self.ensure_overall();
+                let position = self.base_sites + site_index as u64;
+                self.overall.set_position(position);
+                self.start_site_detail(&site, candidates as u64);
+            },
+            TuneProgressEvent::CandidateDone => {
+                self.detail.inc(1);
+            },
+            TuneProgressEvent::ProfileStart {
+                profile,
+                index,
+                total,
+            } => {
+                self.ensure_overall();
+                let message = format!("comparing profile {profile} ({}/{total})", index + 1);
+                self.overall.set_message(message);
+                if self.started_sites {
+                    let completed = self.overall.length().unwrap_or(0);
+                    self.overall.set_position(completed);
+                }
+
+                if self.detail_active {
+                    finish(&self.detail);
+                    self.detail = ProgressBar::hidden();
+                    self.detail_active = false;
+                }
+            },
+            TuneProgressEvent::Finished => {
+                self.clear();
+            },
+        }
+    }
+
+    fn set_overall_spinner(&mut self, message: &str) {
+        self.ensure_overall();
+        if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
+            self.overall.set_style(style);
+        }
+
+        self.overall.set_message(message.to_owned());
+        self.overall.enable_steady_tick(SPINNER_TICK);
+    }
+
+    fn begin_sites(&mut self, total_sites: u64) {
+        self.ensure_overall();
+
+        if !self.started_sites {
+            self.overall.disable_steady_tick();
+            if let Ok(style) = ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE) {
+                self.overall.set_style(style);
+            }
+
+            self.overall.set_message("tuning");
+            self.overall.set_length(total_sites);
+            self.overall.set_position(0);
+            self.overall.reset_eta();
+            self.started_sites = true;
+            self.base_sites = 0;
+            return;
+        }
+
+        let previous_len = self.overall.length().unwrap_or(0);
+        self.base_sites = previous_len;
+        self.overall.set_position(previous_len);
+        self.overall.set_length(previous_len + total_sites);
+    }
+
+    fn start_site_detail(&mut self, site: &str, candidates: u64) {
+        if !self.detail_active {
+            let detail_bar = ProgressBar::new(candidates);
+            self.detail = multi().insert_after(&self.overall, detail_bar);
+            self.detail_active = true;
+        }
+
+        if let Ok(style) = ProgressStyle::with_template(TUNE_DETAIL_TEMPLATE) {
+            self.detail.set_style(style);
+        }
+
+        let section = site_section(site);
+        let message = format!("{section}: {site}");
+        self.detail.set_length(candidates);
+        self.detail.set_position(0);
+        self.detail.set_message(message);
+    }
+
+    fn clear(&mut self) {
+        if self.detail_active {
+            finish(&self.detail);
+            self.detail_active = false;
+        }
+
+        if self.overall_active {
+            finish(&self.overall);
+            self.overall_active = false;
+        }
+    }
+}
+
+/// Two-line progress display for kernel tuning, tracking sites on top and candidates below.
+pub struct TuneProgressBar {
+    state: Arc<Mutex<TuneBarState>>,
+}
+
+impl TuneProgressBar {
+    /// Builds a tuning progress display that activates lazily on [multi] when tuning events arrive.
+    pub fn new(visible: bool) -> Self {
+        let bar_state = TuneBarState {
+            overall: ProgressBar::hidden(),
+            detail: ProgressBar::hidden(),
+            visible,
+            overall_active: false,
+            detail_active: false,
+            started_sites: false,
+            base_sites: 0,
+        };
+        let state = Arc::new(Mutex::new(bar_state));
+
+        Self { state }
+    }
+
+    /// Returns a callback that updates this display as tuning events arrive.
+    pub fn callback(&self) -> TuneProgressCallback {
+        let state = Arc::clone(&self.state);
+
+        Arc::new(move |event| {
+            let Ok(mut guard) = state.lock() else {
+                return;
+            };
+
+            guard.apply(event);
+        })
+    }
+
+    /// Clears both progress bars and removes them from [multi].
+    pub fn finish(&self) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+
+        guard.clear();
+    }
+}
+
+impl Drop for TuneProgressBar {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// Clears a finished bar and removes it from [multi] so it leaves no blank line behind.
 pub fn finish(progress_bar: &ProgressBar) {
+    if progress_bar.is_finished() {
+        return;
+    }
+
+    progress_bar.disable_steady_tick();
     progress_bar.finish_and_clear();
     multi().remove(progress_bar);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
+    use indicatif::{ProgressDrawTarget, TermLike};
+
     use super::*;
 
-    #[test]
-    fn denoise_bar_shown_when_requested_and_terminal() {
-        let visible = denoise_bar_visible(true, true);
+    #[derive(Debug)]
+    struct BufferTerm {
+        output: Arc<Mutex<String>>,
+    }
 
-        assert!(visible);
+    impl BufferTerm {
+        fn new() -> (Self, Arc<Mutex<String>>) {
+            let output = Arc::new(Mutex::new(String::new()));
+            let shared = Arc::clone(&output);
+            let term = Self { output };
+
+            (term, shared)
+        }
+    }
+
+    impl TermLike for BufferTerm {
+        fn width(&self) -> u16 {
+            120
+        }
+
+        fn move_cursor_up(&self, _lines: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_down(&self, _lines: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_right(&self, _columns: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_left(&self, _columns: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write_line(&self, text: &str) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.push_str(text);
+            buffer.push('\n');
+            Ok(())
+        }
+
+        fn write_str(&self, text: &str) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.push_str(text);
+            Ok(())
+        }
+
+        fn clear_line(&self) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.clear();
+            Ok(())
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn render_bar(length: Option<u64>, style: ProgressStyle, message: &str, position: u64) -> String {
+        let (term, output) = BufferTerm::new();
+        let boxed_term = Box::new(term);
+        let draw_target = ProgressDrawTarget::term_like(boxed_term);
+        let bar = ProgressBar::with_draw_target(length, draw_target);
+        bar.set_style(style);
+        bar.set_message(message.to_owned());
+        if position > 0 {
+            bar.set_position(position);
+        }
+
+        bar.tick();
+
+        let guard = output.lock().expect("buffer lock");
+        guard.clone()
     }
 
     #[test]
-    fn denoise_bar_hidden_when_not_requested() {
-        let visible = denoise_bar_visible(false, true);
+    fn visibility_auto_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::Auto, true);
 
-        assert!(!visible);
+        assert_eq!(
+            visibility,
+            ProgressVisibility {
+                indexing: true,
+                tuning: true,
+                denoising: false,
+            }
+        );
     }
 
     #[test]
-    fn denoise_bar_hidden_when_stream_is_not_a_terminal() {
-        let visible = denoise_bar_visible(true, false);
+    fn visibility_on_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::On, true);
 
-        assert!(!visible);
+        assert_eq!(
+            visibility,
+            ProgressVisibility {
+                indexing: true,
+                tuning: true,
+                denoising: true,
+            }
+        );
     }
 
     #[test]
-    fn denoise_bar_hidden_when_neither_requested_nor_a_terminal() {
-        let visible = denoise_bar_visible(false, false);
+    fn visibility_off_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::Off, true);
 
-        assert!(!visible);
+        assert_eq!(
+            visibility,
+            ProgressVisibility {
+                indexing: false,
+                tuning: false,
+                denoising: false,
+            }
+        );
     }
 
     #[test]
-    fn bar_template_parses() {
-        let style = ProgressStyle::with_template(BAR_TEMPLATE);
+    fn visibility_auto_non_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::Auto, false);
 
-        assert!(style.is_ok());
+        assert_eq!(visibility, ProgressVisibility::default());
+    }
+
+    #[test]
+    fn visibility_on_non_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::On, false);
+
+        assert_eq!(visibility, ProgressVisibility::default());
+    }
+
+    #[test]
+    fn visibility_off_non_terminal() {
+        let visibility = ProgressVisibility::resolve(ProgressMode::Off, false);
+
+        assert_eq!(visibility, ProgressVisibility::default());
+    }
+
+    #[test]
+    fn templates_parse() {
+        assert!(denoise_style(DENOISE_BAR_TEMPLATE).is_ok());
+        assert!(denoise_style(DENOISE_UNBOUNDED_TEMPLATE).is_ok());
+        assert!(ProgressStyle::with_template(SPINNER_TEMPLATE).is_ok());
+        assert!(ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE).is_ok());
+        assert!(ProgressStyle::with_template(TUNE_DETAIL_TEMPLATE).is_ok());
+    }
+
+    #[test]
+    fn templates_render_all_placeholders() {
+        let denoise_bar_style = denoise_style(DENOISE_BAR_TEMPLATE).expect("denoise bar template");
+        let denoise_bar = render_bar(Some(10), denoise_bar_style, "denoising", 5);
+        assert!(denoise_bar.contains("fps"), "rendered: {denoise_bar:?}");
+        let (_, denoise_eta) = denoise_bar
+            .split_once("eta ")
+            .expect("denoise bar should contain eta label");
+        assert!(
+            !denoise_eta.trim().is_empty(),
+            "denoise bar eta was empty: {denoise_bar:?}"
+        );
+
+        let unbounded_style = denoise_style(DENOISE_UNBOUNDED_TEMPLATE).expect("denoise unbounded template");
+        let unbounded_bar = render_bar(None, unbounded_style, "denoising", 5);
+        assert!(unbounded_bar.contains("fps"), "rendered: {unbounded_bar:?}");
+
+        let spinner_style = ProgressStyle::with_template(SPINNER_TEMPLATE).expect("spinner template");
+        let spinner = render_bar(None, spinner_style, "indexing input", 0);
+        let (spinner_prefix, _) = spinner
+            .split_once("indexing input")
+            .expect("spinner should contain message");
+        assert!(
+            !spinner_prefix.trim().is_empty(),
+            "spinner prefix was empty: {spinner:?}"
+        );
+        let (_, spinner_elapsed) = spinner
+            .split_once("| ")
+            .expect("spinner should contain elapsed separator");
+        assert!(
+            !spinner_elapsed.trim().is_empty(),
+            "spinner elapsed was empty: {spinner:?}"
+        );
+
+        let tune_overall_style =
+            ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE).expect("tune overall template");
+        let tune_overall = render_bar(Some(4), tune_overall_style, "tuning", 1);
+        let (_, tune_eta) = tune_overall
+            .split_once("eta ")
+            .expect("tune overall should contain eta label");
+        assert!(
+            !tune_eta.trim().is_empty(),
+            "tune overall eta was empty: {tune_overall:?}"
+        );
+
+        let tune_detail_style =
+            ProgressStyle::with_template(TUNE_DETAIL_TEMPLATE).expect("tune detail template");
+        let tune_detail = render_bar(Some(8), tune_detail_style, "motion: motion_search", 2);
+        assert!(tune_detail.contains("kernels"), "rendered: {tune_detail:?}");
     }
 
     #[test]
@@ -118,6 +566,7 @@ mod tests {
         let progress_bar = denoise_progress_bar(Some(10), true);
 
         assert_eq!(progress_bar.length(), Some(10));
+        finish(&progress_bar);
     }
 
     #[test]
@@ -125,6 +574,7 @@ mod tests {
         let progress_bar = denoise_progress_bar(None, true);
 
         assert_eq!(progress_bar.length(), None);
+        finish(&progress_bar);
     }
 
     #[test]
@@ -134,5 +584,173 @@ mod tests {
         finish(&progress_bar);
 
         assert!(progress_bar.is_finished());
+    }
+
+    #[test]
+    fn indexing_spinner_hidden_when_not_visible() {
+        let spinner = indexing_spinner(false);
+
+        assert!(spinner.is_hidden());
+    }
+
+    #[test]
+    fn indexing_spinner_sets_message_when_visible() {
+        let spinner = indexing_spinner(true);
+
+        assert_eq!(spinner.message(), "indexing input");
+        finish(&spinner);
+        assert!(spinner.is_finished());
+    }
+
+    #[test]
+    fn site_section_maps_known_prefixes_and_fallback() {
+        assert_eq!(site_section("motion_search"), "motion");
+        assert_eq!(site_section("collab_group"), "collab");
+        assert_eq!(site_section("nlm_window"), "nlm");
+        assert_eq!(site_section("custom_kernel"), "other");
+    }
+
+    #[test]
+    fn tune_progress_bar_transitions_through_tuning_events() {
+        let tune_bar = TuneProgressBar::new(true);
+        let callback = tune_bar.callback();
+
+        callback(TuneProgressEvent::WarmUp);
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "tuning: warming up GPU");
+            assert!(guard.detail.is_hidden());
+        }
+
+        callback(TuneProgressEvent::Census);
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "tuning: measuring kernels");
+        }
+
+        callback(TuneProgressEvent::TuneStart {
+            total_candidates: 20,
+            total_sites: 3,
+        });
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "tuning");
+            assert_eq!(guard.overall.length(), Some(3));
+            assert_eq!(guard.overall.position(), 0);
+        }
+
+        callback(TuneProgressEvent::SiteStart {
+            site: "motion_search".to_string(),
+            site_index: 1,
+            total_sites: 3,
+            candidates: 8,
+        });
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.position(), 1);
+            assert_eq!(guard.detail.message(), "motion: motion_search");
+            assert_eq!(guard.detail.length(), Some(8));
+            assert_eq!(guard.detail.position(), 0);
+        }
+
+        callback(TuneProgressEvent::CandidateDone);
+        callback(TuneProgressEvent::CandidateDone);
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.detail.position(), 2);
+        }
+
+        callback(TuneProgressEvent::ProfileStart {
+            profile: "wide".to_string(),
+            index: 0,
+            total: 2,
+        });
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "comparing profile wide (1/2)");
+            assert_eq!(guard.overall.position(), 3);
+            assert!(guard.detail.is_hidden());
+        }
+
+        callback(TuneProgressEvent::TuneStart {
+            total_candidates: 10,
+            total_sites: 2,
+        });
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.length(), Some(5));
+            assert_eq!(guard.overall.position(), 3);
+        }
+
+        callback(TuneProgressEvent::SiteStart {
+            site: "nlm_window".to_string(),
+            site_index: 1,
+            total_sites: 2,
+            candidates: 5,
+        });
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.position(), 4);
+            assert_eq!(guard.detail.message(), "nlm: nlm_window");
+            assert_eq!(guard.detail.length(), Some(5));
+        }
+
+        callback(TuneProgressEvent::Finished);
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_finished());
+            assert!(guard.detail.is_finished());
+        }
+    }
+
+    #[test]
+    fn tune_progress_bar_hidden_mode_stays_hidden() {
+        let tune_bar = TuneProgressBar::new(false);
+        let callback = tune_bar.callback();
+
+        callback(TuneProgressEvent::WarmUp);
+        callback(TuneProgressEvent::TuneStart {
+            total_candidates: 10,
+            total_sites: 2,
+        });
+        callback(TuneProgressEvent::SiteStart {
+            site: "collab_shrink".to_string(),
+            site_index: 0,
+            total_sites: 2,
+            candidates: 4,
+        });
+        callback(TuneProgressEvent::CandidateDone);
+
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(guard.detail.is_hidden());
+        }
+
+        tune_bar.finish();
+    }
+
+    #[test]
+    fn tune_progress_bar_stays_hidden_until_first_event() {
+        let tune_bar = TuneProgressBar::new(true);
+
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(!guard.overall_active);
+            assert!(guard.detail.is_hidden());
+            assert!(!guard.detail_active);
+        }
+
+        tune_bar.finish();
+
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(!guard.overall_active);
+            assert!(!guard.overall.is_finished());
+        }
+
+        drop(tune_bar);
     }
 }
