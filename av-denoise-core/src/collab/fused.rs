@@ -2,18 +2,9 @@ use bytemuck::{Pod, Zeroable};
 
 use super::PATCH_SIZE;
 use super::constants::{Centre, CollabVariant, Walk};
-use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
-use crate::gpu::{
-    GpuBuffer,
-    GpuClient,
-    GpuError,
-    KernelEntry,
-    Launch,
-    WORD_BYTES,
-    check_channels,
-    shader_index,
-};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::colour_fit::colour_table_spec;
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS, check_bytes};
 
@@ -114,16 +105,6 @@ pub struct CollabFusedLaunch<'a> {
     pub pooled: bool,
 }
 
-/// Resolves `name` to its generated shader entry, or returns a missing-variant error.
-fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
-    let found = shader_index::ALL.iter().copied().find(|entry| entry.name == name);
-
-    found.ok_or_else(|| GpuError::MissingVariant {
-        name: "collab_fused",
-        variant: name.to_string(),
-    })
-}
-
 /// Picks the `collab_fused` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
 pub(crate) fn fused_kernel(
     channels: u32,
@@ -158,9 +139,7 @@ pub(crate) fn fused_kernel(
         tiled,
         bucket: entry_bucket,
     };
-    let name = collab_entry_name(key)?;
-
-    find_kernel(name)
+    collab_kernel_entry(key)
 }
 
 /// Maps `walk` to its shader spec constant encoding.

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use super::SEARCH_GROUPS;
 use super::constants::{
     SLIDING_BOX_SUB_FLOATS,
@@ -11,7 +14,7 @@ use super::constants::{
     tile_height,
     tile_width,
 };
-use crate::gpu::GpuError;
+use crate::gpu::{GpuError, KernelEntry, shader_index};
 use crate::noise::GRAIN_LAGS;
 
 /// The size bucket a user-sized collab workgroup array takes, by the largest spatial radius it holds.
@@ -254,6 +257,23 @@ const FILTER_LDS: [[&str; 2]; 3] = [
     ["collab_filter_lds_g8_c1", "collab_filter_lds_g8_c2"],
     ["collab_filter_lds_g16_c1", "collab_filter_lds_g16_c2"],
 ];
+
+static COLLAB_KERNELS: LazyLock<HashMap<&'static str, &'static KernelEntry>> = LazyLock::new(|| {
+    shader_index::ALL
+        .iter()
+        .copied()
+        .filter(|entry| entry.name.starts_with("collab_"))
+        .map(|entry| (entry.name, entry))
+        .collect()
+});
+
+/// The generated shader entry that `key` picks.
+pub(crate) fn collab_kernel_entry(key: CollabEntryKey) -> Result<&'static KernelEntry, GpuError> {
+    let name = collab_entry_name(key)?;
+    let found = COLLAB_KERNELS.get(name).copied();
+
+    found.ok_or_else(|| missing_entry(key))
+}
 
 /// The name of the collab entry `key` picks.
 ///

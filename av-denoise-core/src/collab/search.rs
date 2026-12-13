@@ -8,19 +8,10 @@ use super::constants::{
     SLIDING_BOX_WIDE_REFS_Y,
     Walk,
 };
-use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
+use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use super::{PATCH_SIZE, SEARCH_GROUPS};
-use crate::gpu::{
-    GpuBuffer,
-    GpuClient,
-    GpuError,
-    KernelEntry,
-    Launch,
-    WORD_BYTES,
-    check_channels,
-    shader_index,
-};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::{GRAIN_AUTOCOV_WORDS, check_bytes};
 use crate::tune::sites::SearchVariant;
 
@@ -83,16 +74,6 @@ pub struct CollabSearchLaunch<'a> {
     pub spatial_radius: u32,
 }
 
-/// Resolves `name` to its generated shader entry, or returns a missing-variant error.
-fn find_kernel(name: &'static str) -> Result<&'static KernelEntry, GpuError> {
-    let found = shader_index::ALL.iter().copied().find(|entry| entry.name == name);
-
-    found.ok_or_else(|| GpuError::MissingVariant {
-        name: "collab_search",
-        variant: name.to_string(),
-    })
-}
-
 /// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
 pub(crate) fn search_kernel(
     channels: u32,
@@ -153,9 +134,7 @@ pub(crate) fn search_kernel(
             }
         },
     };
-    let name = collab_entry_name(key)?;
-
-    find_kernel(name)
+    collab_kernel_entry(key)
 }
 
 /// Maps `walk` to its shader spec constant encoding.

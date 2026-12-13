@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ffi::CString;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -19,11 +20,142 @@ use crate::{GpuError, SubgroupSizes};
 /// New pipelines built between saves of the disk cache.
 const PIPELINES_PER_SAVE: u64 = 32;
 
+/// Maximum specialisation constants cached inline by [FastPipelineCache].
+const MAX_FAST_SPEC: usize = 24;
+
 /// A pipeline and the layout its descriptors and push constants bind to.
 #[derive(Debug, Copy, Clone)]
 pub(super) struct BoundPipeline {
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
+}
+
+#[derive(Debug, Copy, Clone)]
+struct FastPipelineKey {
+    kernel_ptr: usize,
+    spec_len: u8,
+    spec: [u32; MAX_FAST_SPEC],
+}
+
+impl FastPipelineKey {
+    fn from_parts(kernel: &'static KernelEntry, spec: &[u32]) -> Option<Self> {
+        if spec.len() > MAX_FAST_SPEC {
+            return None;
+        }
+
+        let mut values = [0u32; MAX_FAST_SPEC];
+        values[..spec.len()].copy_from_slice(spec);
+        let kernel_ptr = std::ptr::from_ref(kernel) as usize;
+
+        Some(Self {
+            kernel_ptr,
+            spec_len: spec.len() as u8,
+            spec: values,
+        })
+    }
+}
+
+impl PartialEq for FastPipelineKey {
+    fn eq(&self, other: &Self) -> bool {
+        if self.kernel_ptr != other.kernel_ptr || self.spec_len != other.spec_len {
+            return false;
+        }
+
+        let count = usize::from(self.spec_len);
+        self.spec[..count] == other.spec[..count]
+    }
+}
+
+impl Eq for FastPipelineKey {}
+
+impl Hash for FastPipelineKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_usize(self.kernel_ptr);
+        state.write_u8(self.spec_len);
+        let count = usize::from(self.spec_len);
+        for &word in &self.spec[..count] {
+            state.write_u32(word);
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct FastKeyBuildHasher;
+
+struct FastKeyHasher(u64);
+
+impl BuildHasher for FastKeyBuildHasher {
+    type Hasher = FastKeyHasher;
+
+    fn build_hasher(&self) -> FastKeyHasher {
+        FastKeyHasher(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for FastKeyHasher {
+    fn finish(&self) -> u64 {
+        let mut mixed = self.0;
+        mixed ^= mixed >> 30;
+        mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 27;
+        mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.0 ^= u64::from(value);
+        self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.0 ^= u64::from(value);
+        self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.0 ^= value as u64;
+        self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+/// Lane-local pipeline cache avoiding the shared lock and kernel-name hashing on cache hits.
+pub(super) struct FastPipelineCache {
+    entries: HashMap<FastPipelineKey, BoundPipeline, FastKeyBuildHasher>,
+}
+
+impl FastPipelineCache {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: HashMap::with_hasher(FastKeyBuildHasher),
+        }
+    }
+
+    pub(super) fn get(
+        &mut self,
+        pipelines: &Pipelines,
+        device: &ash::Device,
+        kernel: &'static KernelEntry,
+        spec: &[u32],
+    ) -> Result<BoundPipeline, GpuError> {
+        let Some(key) = FastPipelineKey::from_parts(kernel, spec) else {
+            return pipelines.get(device, kernel, spec);
+        };
+
+        if let Some(&bound) = self.entries.get(&key) {
+            return Ok(bound);
+        }
+
+        let bound = pipelines.get(device, kernel, spec)?;
+        self.entries.insert(key, bound);
+        Ok(bound)
+    }
 }
 
 /// Compute pipelines built so far, one per kernel and set of spec values.
@@ -407,5 +539,67 @@ pub(super) fn record_dispatch_indirect<'a>(
         device
             .device
             .cmd_dispatch_indirect(command_buffer, indirect, indirect_offset);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::BuildHasher;
+
+    use super::{FastKeyBuildHasher, FastPipelineKey, MAX_FAST_SPEC};
+    use crate::shaders::KernelEntry;
+
+    const fn dummy_kernel(name: &'static str) -> KernelEntry {
+        KernelEntry {
+            name,
+            entry: "main",
+            spirv: &[],
+            spirv_dict: None,
+            #[cfg(feature = "metal")]
+            msl_entry: "main",
+            #[cfg(feature = "metal")]
+            msl: &[],
+            #[cfg(feature = "metal")]
+            msl_dict: None,
+            spec_ids: &[],
+            bindings: &[0],
+            writable_bindings: 1,
+            push_bytes: 0,
+            workgroup: [64, 1, 1],
+            subgroup_size: None,
+            needs_f16: false,
+            source_hash: 0,
+        }
+    }
+
+    static KERNEL_A: KernelEntry = dummy_kernel("kernel_a");
+    static KERNEL_B: KernelEntry = dummy_kernel("kernel_b");
+
+    fn hash_key(key: &FastPipelineKey) -> u64 {
+        FastKeyBuildHasher.hash_one(key)
+    }
+
+    #[test]
+    fn fast_pipeline_key_distinguishes_kernel_and_spec() {
+        let key_a = FastPipelineKey::from_parts(&KERNEL_A, &[1, 2, 3]).expect("fits inline");
+        let key_a_same = FastPipelineKey::from_parts(&KERNEL_A, &[1, 2, 3]).expect("fits inline");
+        let key_a_diff = FastPipelineKey::from_parts(&KERNEL_A, &[1, 2, 4]).expect("fits inline");
+        let key_a_short = FastPipelineKey::from_parts(&KERNEL_A, &[1, 2]).expect("fits inline");
+        let key_b = FastPipelineKey::from_parts(&KERNEL_B, &[1, 2, 3]).expect("fits inline");
+
+        assert_eq!(key_a, key_a_same);
+        assert_eq!(hash_key(&key_a), hash_key(&key_a_same));
+        assert_ne!(key_a, key_a_diff);
+        assert_ne!(key_a, key_a_short);
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn fast_pipeline_key_rejects_oversized_spec() {
+        let max_spec = [7u32; MAX_FAST_SPEC];
+        let oversized = [7u32; MAX_FAST_SPEC + 1];
+
+        assert!(FastPipelineKey::from_parts(&KERNEL_A, &max_spec).is_some());
+        assert!(FastPipelineKey::from_parts(&KERNEL_A, &oversized).is_none());
     }
 }

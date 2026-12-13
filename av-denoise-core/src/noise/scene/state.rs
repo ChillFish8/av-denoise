@@ -1,7 +1,7 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::collections::VecDeque;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use std::sync::{Once, mpsc};
+use std::sync::{Arc, Once, mpsc};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::thread::JoinHandle;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -19,7 +19,7 @@ use super::kernels::{CellStack, PassRing, StackMember, run_cell_colour, run_map_
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::map::{coefficient_words, frame_sigma};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::window::{CellHistory, CutHistory, window_samples};
+use super::window::{CellHistory, CutHistory, window_sample_slices, window_samples};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -77,8 +77,8 @@ struct PendingFrameRead {
 /// Inputs of one prefetched window fit.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 struct PrefetchJob {
-    samples: Vec<CellSample>,
-    readings: Vec<f32>,
+    sample_frames: Vec<Arc<[CellSample]>>,
+    readings: Arc<[f32]>,
     limits: (f32, f32),
 }
 
@@ -100,8 +100,16 @@ impl PrefetchWorker {
         let handle = std::thread::Builder::new()
             .name("scene-prefetch".to_string())
             .spawn(move || {
+                let mut scratch_samples: Vec<CellSample> = Vec::new();
                 while let Ok(job) = job_rx.recv() {
-                    let fitted = fit_window(&job.samples, &job.readings, job.limits);
+                    scratch_samples.clear();
+                    let total: usize = job.sample_frames.iter().map(|slice| slice.len()).sum();
+                    scratch_samples.reserve(total);
+                    for frame_samples in &job.sample_frames {
+                        scratch_samples.extend_from_slice(frame_samples);
+                    }
+
+                    let fitted = fit_window(&scratch_samples, &job.readings, job.limits);
                     if result_tx.send(fitted).is_err() {
                         break;
                     }
@@ -598,12 +606,12 @@ impl SceneReading {
 
         let (host_readings, cut) = batch.finish_with(|slices| {
             let mut cursor = 0usize;
-            let host_readings = if has_readings {
+            let host_readings: Arc<[f32]> = if has_readings {
                 let reading_words: &[f32] = bytemuck::cast_slice(slices[cursor]);
                 cursor += 1;
-                reading_words.to_vec()
+                Arc::from(reading_words)
             } else {
-                Vec::new()
+                Arc::from([])
             };
 
             let cut = if has_pair_stats {
@@ -665,7 +673,7 @@ impl SceneReading {
     }
 
     /// Records stream frame `frame`'s cell `readings` and the `cut` flag of the pair ending at it.
-    fn take_frame(&mut self, frame: u64, readings: Vec<f32>, cut: Option<bool>) {
+    fn take_frame(&mut self, frame: u64, readings: impl Into<Arc<[f32]>>, cut: Option<bool>) {
         self.cells.record(frame, readings);
         let highest = self
             .highest_recorded
@@ -873,15 +881,14 @@ impl SceneReading {
             self.join_prefetched();
         }
 
-        let samples = window_samples(centre, &self.cells, &self.cuts, NOISE_WINDOW_RADIUS);
-        let centre_readings = self.cells.readings(centre).expect("the centre is recorded");
-        let readings = centre_readings.to_vec();
+        let sample_frames = window_sample_slices(centre, &self.cells, &self.cuts, NOISE_WINDOW_RADIUS);
+        let readings = self.cells.readings_arc(centre).expect("the centre is recorded");
         let limits = self.limits;
         let worker = self.prefetch_worker.get_or_insert_with(PrefetchWorker::spawn);
         #[cfg(test)]
         let thread_id = worker.thread_id;
         let job = PrefetchJob {
-            samples,
+            sample_frames,
             readings,
             limits,
         };

@@ -21,7 +21,7 @@ use self::device::VulkanDevice;
 pub use self::memory::HeapBudget;
 use self::memory::{BufferMemory, query_budgets};
 pub use self::memory::{FitCheck, Intent};
-use self::pipeline::{Pipelines, record_dispatch, record_dispatch_indirect};
+use self::pipeline::{FastPipelineCache, Pipelines, record_dispatch, record_dispatch_indirect};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::pipeline_cache::{CacheIdentity, ENVELOPE_BYTES, cache_file, is_stale_sibling, seal, unseal};
 use self::queue::{QueueRole, QueueSet, Recorder, record_update_buffer};
@@ -205,6 +205,8 @@ impl Deref for Core {
 struct State {
     /// One recorder per queue, in [QueueSet::queues] order.
     recorders: Vec<Recorder>,
+    /// Lane-local pipeline cache populated on demand from [Shared::pipelines].
+    pipeline_cache: FastPipelineCache,
     /// The timeline value of the latest submission.
     submitted: u64,
     /// Dropped buffers the GPU may still use.
@@ -491,12 +493,14 @@ impl VulkanBackend {
         }
 
         let device = &self.core.device;
-        let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
         let infos = &infos[..count];
         let reads = &reads[..read_count];
         let writes = &writes[..write_count];
 
         let mut state = lock(&self.core.state);
+        let pipeline = state
+            .pipeline_cache
+            .get(&self.core.pipelines, &device.device, kernel, spec)?;
         self.core.record(
             &mut state,
             QueueRole::Compute,
@@ -566,13 +570,15 @@ impl VulkanBackend {
         read_count += 1;
 
         let device = &self.core.device;
-        let pipeline = self.core.pipelines.get(&device.device, kernel, spec)?;
         let infos = &infos[..count];
         let reads = &reads[..read_count];
         let writes = &writes[..write_count];
         let dst_stage = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::DRAW_INDIRECT;
 
         let mut state = lock(&self.core.state);
+        let pipeline = state
+            .pipeline_cache
+            .get(&self.core.pipelines, &device.device, kernel, spec)?;
         self.core.record(
             &mut state,
             QueueRole::Compute,
@@ -1032,6 +1038,7 @@ impl Core {
         let queues = QueueSet::new(&shared.device.device, shared.device.family, index)?;
         let state = State {
             recorders: Vec::new(),
+            pipeline_cache: FastPipelineCache::new(),
             submitted: 0,
             retired: Vec::new(),
         };
