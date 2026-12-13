@@ -1,4 +1,4 @@
-pub(crate) mod helpers;
+mod helpers;
 
 mod buffers;
 mod clear;

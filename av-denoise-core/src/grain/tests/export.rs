@@ -40,8 +40,8 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
-use crate::nlmeans::tests::helpers::centre;
 use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::centre;
 use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 96;

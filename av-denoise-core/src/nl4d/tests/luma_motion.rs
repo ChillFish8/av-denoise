@@ -10,10 +10,15 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
-use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
-use crate::nlmeans::tests::models::{matched_flags, mean_over_blocks, stays_inside};
 use crate::options::ChannelMode;
+use crate::testing::models::{matched_flags, mean_over_blocks, stays_inside};
+use crate::testing::signals::{
+    flat_chroma,
+    interleave_planes,
+    panning_frames,
+    panning_luma,
+    raw_reading_sigma,
+};
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 96;

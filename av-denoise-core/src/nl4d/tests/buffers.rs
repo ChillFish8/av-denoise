@@ -1,14 +1,6 @@
 use bytemuck::Pod;
 
-use super::helpers::{
-    RAMP_HEIGHT,
-    RAMP_WIDTH,
-    make_client,
-    noisy_frames,
-    ramp_clip,
-    ramp_params,
-    static_clip_params,
-};
+use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::collab::constants::{dct_noise_profile, weight_scale};
 use crate::front::{FrameFront, lookahead_frames};
@@ -18,6 +10,7 @@ use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{DerivedValues, NOISE_CHANNELS, NoiseSnapshot, SIGMA_FLOOR};
 use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::noisy_frames;
 
 const SIZE: u32 = 64;
 /// Ten frames run as centres while the stream is pushed, after the noise look-ahead fills.

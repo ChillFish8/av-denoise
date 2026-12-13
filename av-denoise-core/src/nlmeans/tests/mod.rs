@@ -1,4 +1,4 @@
-pub(crate) mod helpers;
+mod helpers;
 
 mod alignment;
 mod bilateral;
@@ -15,10 +15,9 @@ mod engine;
 mod fill;
 mod hq;
 mod lookahead;
-pub(crate) mod luma_motion;
+mod luma_motion;
 mod machinery;
 mod mirror;
-pub(crate) mod models;
 mod motion_compensation;
 mod noise;
 mod noise_derived;
@@ -27,7 +26,7 @@ mod params;
 mod pass_window;
 mod pixel;
 mod prefilter;
-pub(crate) mod reference;
+mod reference;
 mod residual_correlation;
 mod scene_sigma;
 mod search_ring;

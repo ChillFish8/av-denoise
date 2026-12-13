@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use super::helpers::{make_client, noisy_frames, upload_gpu_planes};
+use super::helpers::{make_client, upload_gpu_planes};
 use crate::bench_api::HostIo;
 use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::{EdgePadding, PassGeometry, SampleFormat};
@@ -9,8 +9,8 @@ use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::grain::GrainChunk;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, StabilizeStrength, resolve_params};
-use crate::nlmeans::tests::helpers::{centre, uncentre};
 use crate::options::ChannelMode;
+use crate::testing::signals::{centre, noisy_frames, uncentre};
 use crate::tune::EngineKernels;
 
 const WIDTH: u32 = 64;

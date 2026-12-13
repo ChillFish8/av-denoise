@@ -1,5 +1,6 @@
 use super::{Sample, measure_flat};
 use crate::nlmeans::tests::helpers::*;
+use crate::testing::signals::{correlated_noisy_frame, correlated_noisy_frame_with_tap, noisy_field_over};
 
 /// The standard deviation an `a, 1 - 2a, a` horizontal blur leaves on white noise of `sigma_pre`.
 fn tap_sigma(sigma_pre: f32, tap: f32) -> f32 {

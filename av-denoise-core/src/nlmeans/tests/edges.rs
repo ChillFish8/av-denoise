@@ -1,9 +1,9 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::gpu::GpuClient;
-use crate::nl4d::tests::helpers::textured_base;
 use crate::nlmeans::*;
 use crate::options::*;
+use crate::testing::signals::{noisy_field_over, textured_base};
 
 const RADIUS: u32 = 2;
 const SIZE: u32 = 256;

@@ -17,7 +17,7 @@ pub(crate) mod params;
 mod stabilise;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) mod tests;
+mod tests;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::denoiser::Nl4dDenoiser;

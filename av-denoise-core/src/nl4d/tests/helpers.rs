@@ -6,8 +6,8 @@ use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::neighbour_idx_for_k;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::Nl4dParams;
-use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
 use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::seeded_unit_gaussian;
 use crate::testing::test_gpu_client;
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
@@ -48,27 +48,6 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         grain_data: false,
         stabilize: None,
     }
-}
-
-/// A non-flat luma field built from two out-of-phase sine waves.
-///
-/// It carries real spatial structure rather than noise, which a denoiser can either preserve or
-/// destroy.
-pub(crate) fn textured_base(width: u32, height: u32) -> Vec<f32> {
-    let mut frame = vec![0.0f32; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let x_fraction = x as f32 / width as f32;
-            let y_fraction = y as f32 / height as f32;
-            let value = 0.5
-                + 0.15
-                    * (x_fraction * 6.0 * std::f32::consts::PI).sin()
-                    * (y_fraction * 4.0 * std::f32::consts::PI).cos();
-            frame[(y * width + x) as usize] = value.clamp(0.05, 0.95);
-        }
-    }
-
-    frame
 }
 
 /// PSNR between two equal-length planes, in dB.
@@ -317,34 +296,6 @@ pub(super) fn noisy_ring(width: u32, height: u32, radius: u32, confidence_value:
         width,
         height,
     }
-}
-
-/// `count` interleaved frames of a drifting texture with independent noise per frame and channel.
-pub(crate) fn noisy_frames(width: u32, height: u32, channels: u32, count: usize) -> Vec<Vec<f32>> {
-    let base = textured_base(width + count as u32, height);
-    let mut frames = Vec::with_capacity(count);
-
-    for index in 0..count {
-        let mut frame = vec![0.0f32; (width * height * channels) as usize];
-
-        for channel in 0..channels {
-            let mut clean = Vec::with_capacity((width * height) as usize);
-            for row in 0..height {
-                let start = (row * (width + count as u32) + index as u32) as usize;
-                clean.extend_from_slice(&base[start..start + width as usize]);
-            }
-
-            let seed = (index as u32) * 3 + channel;
-            let noisy = noisy_field_over(&clean, width, height, 0.03, seed);
-            for pixel in 0..(width * height) as usize {
-                frame[pixel * channels as usize + channel as usize] = noisy[pixel];
-            }
-        }
-
-        frames.push(frame);
-    }
-
-    frames
 }
 
 fn ramp_luma(y: u32) -> f32 {

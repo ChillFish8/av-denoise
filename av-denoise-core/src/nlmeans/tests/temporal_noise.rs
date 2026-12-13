@@ -10,6 +10,7 @@ use crate::noise::{
     temporal_stats_record_len,
     temporal_stats_slot_len,
 };
+use crate::testing::signals::{correlated_noisy_frame, noisy_copy, noisy_field_over};
 
 /// Runs the temporal-residual stats kernel on `previous` and `new` as ring slots 0 and 1.
 ///

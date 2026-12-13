@@ -1,6 +1,7 @@
 use super::{Sample, denoised_difference, lag1_horizontal_rect, lag1_vertical_rect, std_dev_rect};
 use crate::gpu::GpuClient as Client;
 use crate::nlmeans::tests::helpers::*;
+use crate::testing::signals::noisy_field_over;
 
 /// A rectangle as `(left, top, right, bottom)`, covering `left..right` by `top..bottom`.
 type Region = (u32, u32, u32, u32);

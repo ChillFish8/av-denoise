@@ -1,4 +1,4 @@
-use super::helpers::{make_client, seeded_unit_gaussian};
+use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::collab::constants::weight_scale_with_g_max;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
@@ -16,6 +16,7 @@ use crate::noise::{
     spatial_offset_index,
 };
 use crate::options::*;
+use crate::testing::signals::seeded_unit_gaussian;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;

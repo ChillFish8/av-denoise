@@ -10,7 +10,6 @@ use super::helpers::{
     ramp_clip,
     ramp_params,
     static_clip_params,
-    textured_base,
 };
 use crate::bench_api::HostIo;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
@@ -29,9 +28,9 @@ use crate::engine::SampleFormat;
 use crate::front::{FrameFront, FrontParams, lookahead_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::noise::DerivedValues;
 use crate::options::ChannelMode;
+use crate::testing::signals::{noisy_field_over, textured_base};
 
 #[test]
 fn denoises_a_static_noisy_clip() {

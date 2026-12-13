@@ -1,4 +1,4 @@
-use super::helpers::{correlated_noisy_frame, noisy_field_over};
+use super::signals::{correlated_noisy_frame, noisy_field_over};
 use crate::engine::SampleFormat;
 use crate::gpu::GpuClient;
 use crate::motion::global::producer::PairModelProducer;

@@ -1,8 +1,9 @@
-use super::helpers::{make_client, noisy_frames, static_clip_params};
+use super::helpers::{make_client, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dDenoiser;
 use crate::options::HqParams;
+use crate::testing::signals::noisy_frames;
 
 const SIZE: u32 = 64;
 const FRAMES: u32 = 8;

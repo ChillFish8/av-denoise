@@ -3,9 +3,9 @@ use crate::bench_api::HostIo;
 use crate::front::lookahead_frames;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
 use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};
 use crate::options::ChannelMode;
+use crate::testing::signals::{interleave_planes, panning_frames, raw_reading_sigma};
 
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;

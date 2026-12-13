@@ -1,8 +1,8 @@
-use super::helpers::{SIGMA, make_client, static_clip_params, textured_base};
+use super::helpers::{SIGMA, make_client, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::nl4d::Nl4dDenoiser;
-use crate::nlmeans::tests::helpers::noisy_field_over;
 use crate::options::ChannelMode;
+use crate::testing::signals::{noisy_field_over, textured_base};
 use crate::tune::{DeviceLimits, Legality, PipelineProfile};
 
 const WIDTH: u32 = 64;

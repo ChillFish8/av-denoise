@@ -1,4 +1,4 @@
-use super::helpers::{correlated_noisy_frame, interleave_planes, make_client, make_noisy_gaussian_frame};
+use super::helpers::{make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
 use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nlmeans::*;
@@ -6,6 +6,7 @@ use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{DerivedValues, build_spatial_offset_lut};
 use crate::options::*;
+use crate::testing::signals::{correlated_noisy_frame, interleave_planes};
 
 const SIZE: u32 = 64;
 

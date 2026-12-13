@@ -5,6 +5,7 @@ use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::*;
 use crate::noise::NOISE_WINDOW_RADIUS;
 use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::panning_frames;
 
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;

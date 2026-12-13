@@ -2,6 +2,7 @@ use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
 use crate::options::*;
+use crate::testing::signals::correlated_noisy_frame;
 
 /// Spatial-only parameters with a fixed sigma, so the noise offset is nonzero and steady.
 ///

@@ -37,7 +37,7 @@ mod window_entries;
 pub(crate) mod zero;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) mod tests;
+mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
