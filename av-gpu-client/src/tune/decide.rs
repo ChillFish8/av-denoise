@@ -67,6 +67,9 @@ pub trait Sampler {
 
     /// Leaves `spent` out of [Sampler::elapsed] from now on.
     fn exclude(&mut self, _spent: Duration) {}
+
+    /// Called when the candidate at `index` finishes evaluation.
+    fn on_candidate_done(&mut self, _index: usize) {}
 }
 
 /// The samples one candidate has collected.
@@ -227,6 +230,7 @@ pub fn prescreen<S: Sampler>(
                 },
                 Err(error) => {
                     tracing::warn!(index, %error, "dropping a candidate that failed the pre-screen");
+                    sampler.on_candidate_done(index);
                     break;
                 },
             }
@@ -255,6 +259,7 @@ pub fn prescreen<S: Sampler>(
 
         let name = sampler.candidate_name(index);
         tracing::debug!(candidate = %name, median = ?sample_median, "the pre-screen dropped a candidate");
+        sampler.on_candidate_done(index);
     }
 
     Ok(survivors)
@@ -312,6 +317,7 @@ pub fn sample_until_settled<S: Sampler>(
                     tracing::warn!(index, %error, "dropping a candidate that failed while being timed");
                     failed.push(index);
                     active.remove(position);
+                    sampler.on_candidate_done(index);
                 },
             }
         }
@@ -338,6 +344,10 @@ pub fn sample_until_settled<S: Sampler>(
         }
 
         if leader_separated(&active) {
+            for stats in &active {
+                sampler.on_candidate_done(stats.index);
+            }
+
             let timing = site_timing(candidates, active, raced, failed, false);
             return Ok(timing);
         }
@@ -347,6 +357,10 @@ pub fn sample_until_settled<S: Sampler>(
         }
 
         if elapsed >= limits.site_cap {
+            for stats in &active {
+                sampler.on_candidate_done(stats.index);
+            }
+
             let timing = site_timing(candidates, active, raced, failed, true);
             return Ok(timing);
         }
@@ -361,7 +375,7 @@ pub fn sample_until_settled<S: Sampler>(
 /// candidate must also sit that far above the fastest Exact candidate's median. The baseline, the
 /// leader and the Exact candidate with the lowest median are never raced out.
 fn race_out<S: Sampler>(
-    sampler: &S,
+    sampler: &mut S,
     active: &mut Vec<CandidateStats>,
     raced: &mut Vec<CandidateStats>,
     baseline: usize,
@@ -404,6 +418,7 @@ fn race_out<S: Sampler>(
         let samples = stats.samples.count();
         let median = stats.samples.median();
         tracing::debug!(candidate = %name, samples, median = ?median, "raced a candidate out");
+        sampler.on_candidate_done(stats.index);
 
         raced.push(stats);
     }

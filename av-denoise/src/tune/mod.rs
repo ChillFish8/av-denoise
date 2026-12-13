@@ -23,6 +23,8 @@ pub use av_denoise_core::tune::{
     SearchMode,
     StoreError,
     TuneOutcome,
+    TuneProgressCallback,
+    TuneProgressEvent,
     TuneReport,
     TuneRequest,
     TuneResult,
@@ -71,6 +73,10 @@ pub fn tune_planes(
     let config = tuning_config(options);
 
     if config.mode == TuningMode::Off {
+        if let Some(callback) = &request.progress {
+            callback(TuneProgressEvent::Finished);
+        }
+
         return TuneReport::skipped("tuning is off");
     }
 
@@ -82,6 +88,10 @@ pub fn tune_planes(
     let planar = match created {
         Ok(planar) => planar,
         Err(error) => {
+            if let Some(callback) = &request.progress {
+                callback(TuneProgressEvent::Finished);
+            }
+
             let reason = format!("{error:#}");
             return TuneReport::skipped(reason);
         },

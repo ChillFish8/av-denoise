@@ -2,6 +2,7 @@ mod keep;
 pub(super) mod pass;
 pub(super) mod profiles;
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use av_gpu_client::tune::{
@@ -12,6 +13,8 @@ use av_gpu_client::tune::{
     TuneLock,
     TuneLockOutcome,
     TunePhase,
+    TuneProgressCallback,
+    TuneProgressEvent,
     TuningConfig,
     TuningMode,
     reload_with_catalog,
@@ -29,7 +32,7 @@ use crate::engine::EngineSpec;
 use crate::gpu::GpuClient;
 
 /// What a tuning pass asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct TuneRequest {
     /// Tunes every key again, including those the store already holds.
     pub force: bool,
@@ -38,6 +41,43 @@ pub struct TuneRequest {
     /// [SearchMode::Exhaustive] times every candidate and every profile. Its report then sums up
     /// how the families search compares.
     pub mode: SearchMode,
+    /// Optional callback notified as tuning progresses.
+    pub progress: Option<TuneProgressCallback>,
+}
+
+impl fmt::Debug for TuneRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TuneRequest")
+            .field("force", &self.force)
+            .field("mode", &self.mode)
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
+}
+
+fn notify_finished(progress: &Option<TuneProgressCallback>) {
+    if let Some(callback) = progress {
+        callback(TuneProgressEvent::Finished);
+    }
+}
+
+struct ProgressGuard<'a> {
+    ledger: &'a TuneLedger,
+}
+
+impl<'a> ProgressGuard<'a> {
+    fn install(ledger: &'a TuneLedger, progress: Option<TuneProgressCallback>) -> Self {
+        ledger.set_progress(progress);
+        Self { ledger }
+    }
+}
+
+impl Drop for ProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.ledger.notify_progress(TuneProgressEvent::Finished);
+        self.ledger.set_progress(None);
+    }
 }
 
 /// How a tuning pass ended.
@@ -126,11 +166,13 @@ pub fn tune_frames(
     let started = Instant::now();
 
     if config.mode == TuningMode::Off {
+        notify_finished(&request.progress);
         return TuneReport::skipped_since("tuning is off", started);
     }
 
     let checked = check_frames(specs, frames);
     if let Err(error) = checked {
+        notify_finished(&request.progress);
         let reason = error.to_string();
         return TuneReport::skipped_since(reason, started);
     }
@@ -144,6 +186,7 @@ pub fn tune_frames(
     let mut set = match built {
         Ok(set) => set,
         Err(error) => {
+            notify_finished(&request.progress);
             let reason = format!("{error:#}");
             return TuneReport::skipped_since(reason, started);
         },
@@ -194,8 +237,11 @@ pub(crate) fn tune_set(
     let started = Instant::now();
 
     let Some(ledger) = set.ledger().cloned() else {
+        notify_finished(&request.progress);
         return TuneReport::skipped_since("tuning is not on for this engine set", started);
     };
+
+    let _progress_guard = ProgressGuard::install(&ledger, request.progress.clone());
 
     if frames.is_empty() {
         return TuneReport::skipped_since("there are no frames to tune on", started);
@@ -254,6 +300,7 @@ pub(crate) fn tune_set(
             report
         },
         Err(error) => {
+            ledger.flush_logs_at_info();
             let reason = format!("{error:#}");
             TuneReport::skipped_since(reason, started)
         },

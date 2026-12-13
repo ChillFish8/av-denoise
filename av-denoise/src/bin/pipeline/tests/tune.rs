@@ -160,6 +160,7 @@ fn tuning_an_input_with_tuning_off_decodes_it_and_skips() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let report = tune_input(&options, &input, IndexCache::Disabled, &request).expect("the input decodes");
@@ -176,6 +177,7 @@ fn tuning_an_input_without_frames_is_an_error() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let result = tune_input(&options, &input, IndexCache::Disabled, &request);

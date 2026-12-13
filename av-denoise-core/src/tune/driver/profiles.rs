@@ -10,6 +10,7 @@ use av_gpu_client::tune::{
     ProfileRecord,
     SearchMode,
     SiteKey,
+    TuneProgressEvent,
     WARM_WINDOW,
     median,
     profile_wins,
@@ -100,6 +101,10 @@ pub(crate) trait ProfileRunner {
     fn time_alternative(&mut self, alternative: &mut Self::Set) -> Result<ProfileComparison, anyhow::Error>;
 
     fn rebuild_active(&mut self, profile: Option<PipelineProfile>) -> Result<(), Error>;
+
+    fn on_profile_start(&mut self, _profile: PipelineProfile, _index: usize, _total: usize) {}
+
+    fn flush_logs(&mut self) {}
 }
 
 /// Whether `error` was caused by a GPU out-of-memory allocation failure.
@@ -209,6 +214,23 @@ impl ProfileRunner for EngineSetRunner<'_, '_> {
         *self.set = rebuilt;
         Ok(())
     }
+
+    fn on_profile_start(&mut self, profile: PipelineProfile, index: usize, total: usize) {
+        let name = profile.name().to_string();
+        let line = format!("comparing pipeline profile {name} ({}/{total})", index + 1);
+        self.inputs.ledger.record_log(line);
+
+        let event = TuneProgressEvent::ProfileStart {
+            profile: name,
+            index,
+            total,
+        };
+        self.inputs.ledger.notify_progress(event);
+    }
+
+    fn flush_logs(&mut self) {
+        self.inputs.ledger.flush_logs_at_info();
+    }
 }
 
 /// Compares the applicable profiles with the baseline on whole frames, in the device table's order.
@@ -241,8 +263,15 @@ pub(crate) fn execute_profile_comparison<R: ProfileRunner>(
     let mut baseline_released = false;
     let mut sequential_baseline: Option<Vec<Duration>> = None;
 
+    let total = alternatives.len();
+    let mut index = 0usize;
+
     let run = time_profiles(alternatives, mode, |profile| {
+        runner.on_profile_start(profile, index, total);
+        index += 1;
+
         if let Err(error) = runner.sync() {
+            runner.flush_logs();
             tracing::warn!(%error, profile = profile.name(), "cannot sync before building profile");
         }
 
@@ -260,12 +289,14 @@ pub(crate) fn execute_profile_comparison<R: ProfileRunner>(
                     let baseline_times = match runner.time_baseline() {
                         Ok(times) => times,
                         Err(error) => {
+                            runner.flush_logs();
                             tracing::warn!(%error, "timing baseline before sequential fallback failed");
                             return ProfileTrial::Failed;
                         },
                     };
 
                     if let Err(error) = runner.release_baseline() {
+                        runner.flush_logs();
                         tracing::warn!(%error, "releasing baseline before sequential fallback failed");
                         return ProfileTrial::Failed;
                     }
@@ -303,6 +334,7 @@ fn try_concurrent_profile<R: ProfileRunner>(runner: &mut R, profile: PipelinePro
         Ok(alternative) => alternative,
         Err(error) if is_out_of_memory_error(&error) => return ConcurrentOutcome::OutOfMemory,
         Err(error) => {
+            runner.flush_logs();
             tracing::warn!(%error, profile = profile.name(), "cannot build a profile to compare");
             return ConcurrentOutcome::Done(ProfileTrial::Unbuilt);
         },
@@ -316,6 +348,7 @@ fn try_concurrent_profile<R: ProfileRunner>(runner: &mut R, profile: PipelinePro
         Ok(comparison) => ConcurrentOutcome::Done(ProfileTrial::Timed(comparison)),
         Err(error) if is_out_of_memory_anyhow(&error) => ConcurrentOutcome::OutOfMemory,
         Err(error) => {
+            runner.flush_logs();
             tracing::warn!(%error, profile = profile.name(), "the profile comparison failed");
             ConcurrentOutcome::Done(ProfileTrial::Failed)
         },
@@ -331,6 +364,7 @@ fn try_sequential_profile<R: ProfileRunner>(
     let mut alternative = match created {
         Ok(alternative) => alternative,
         Err(error) => {
+            runner.flush_logs();
             tracing::warn!(%error, profile = profile.name(), "cannot build a profile to compare");
             return ProfileTrial::Unbuilt;
         },
@@ -346,6 +380,7 @@ fn try_sequential_profile<R: ProfileRunner>(
             ProfileTrial::Timed(comparison)
         },
         Err(error) => {
+            runner.flush_logs();
             tracing::warn!(%error, profile = profile.name(), "the profile comparison failed");
             ProfileTrial::Failed
         },
@@ -370,6 +405,7 @@ fn install_profile<R: ProfileRunner>(
                 runner.release_baseline()?;
             },
             Err(error) => {
+                runner.flush_logs();
                 tracing::warn!(%error, "cannot rebuild the winning profile, keeping baseline");
                 return Ok(());
             },
@@ -380,6 +416,7 @@ fn install_profile<R: ProfileRunner>(
     match rebuilt {
         Ok(()) => Ok(()),
         Err(error) if profile.is_some() => {
+            runner.flush_logs();
             tracing::warn!(%error, "cannot rebuild the winning profile, restoring baseline");
             let _ = runner.sync();
             runner.rebuild_active(None)
@@ -516,6 +553,15 @@ fn prepare_alternative(
     let significant = significant_keys(&census, census_time);
     let known = known_keys(inputs);
     let order = pending_keys(&census, &known);
+    if !order.is_empty() {
+        let total_candidates = order.iter().map(|value| value.candidates).sum();
+        let tune_start = TuneProgressEvent::TuneStart {
+            total_candidates,
+            total_sites: order.len(),
+        };
+        inputs.ledger.notify_progress(tune_start);
+    }
+
     let tuned = tune_keys(alternative, inputs.ledger, alternative_cycle, &order);
 
     if let Some(error) = tuned.frame_error {

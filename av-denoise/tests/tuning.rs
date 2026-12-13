@@ -150,6 +150,7 @@ fn tuning_stores_results_and_a_later_run_loads_them() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let first = tune_planes(&plane_options, frame_layout, &clip, &request);
@@ -181,6 +182,7 @@ fn deterministic_output_equals_baseline_output() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
     let report = tune_planes(&tuned_options, frame_layout, &clip, &request);
     assert_eq!(report.outcome, TuneOutcome::Tuned, "{report:?}");
@@ -206,6 +208,7 @@ fn tuning_off_output_is_unchanged_by_a_stored_result() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
     tune_planes(&tuned_options, frame_layout, &clip, &request);
     assert!(is_tuned(&tuned_options, frame_layout));
@@ -233,6 +236,7 @@ fn a_tuned_planar_denoiser_matches_a_fresh_cached_one() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let mut planar = PlanarDenoiser::create(&tuned_options, frame_layout).expect("the denoiser builds");
@@ -259,6 +263,7 @@ fn a_rebuilt_planar_denoiser_reads_the_result_it_just_tuned() {
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
 
     let mut planar = PlanarDenoiser::create(&plane_options, frame_layout).expect("the denoiser builds");

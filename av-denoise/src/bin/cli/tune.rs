@@ -111,12 +111,14 @@ fn tune_request(tune: &TuneArgs) -> TuneRequest {
         return TuneRequest {
             force: true,
             mode: SearchMode::Exhaustive,
+            ..TuneRequest::default()
         };
     }
 
     TuneRequest {
         force: tune.force,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     }
 }
 

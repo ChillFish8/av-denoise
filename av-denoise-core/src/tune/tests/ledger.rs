@@ -511,3 +511,51 @@ fn is_tuned_on_rejects_legacy_complete_store_without_site_catalog() {
     };
     assert!(is_tuned_on(&identity, &specs, &stamped_config));
 }
+
+#[test]
+fn tune_request_default_and_debug_reflect_progress_presence() {
+    use crate::tune::{TuneProgressCallback, TuneProgressEvent, TuneRequest};
+
+    let default_request = TuneRequest::default();
+    assert!(!default_request.force);
+    assert_eq!(default_request.mode, SearchMode::Families);
+    assert!(default_request.progress.is_none());
+
+    let default_debug = format!("{default_request:?}");
+    assert!(default_debug.contains("progress: false"), "{default_debug}");
+
+    let callback: TuneProgressCallback = Arc::new(|_event: TuneProgressEvent| {});
+    let with_progress = TuneRequest {
+        progress: Some(callback),
+        ..TuneRequest::default()
+    };
+    let progress_debug = format!("{with_progress:?}");
+    assert!(progress_debug.contains("progress: true"), "{progress_debug}");
+}
+
+#[test]
+fn tune_frames_with_tuning_off_notifies_finished() {
+    use std::sync::Mutex;
+
+    use crate::tune::{TuneProgressCallback, TuneProgressEvent, TuneRequest, tune_frames};
+
+    let client = test_gpu_client();
+    let events: Arc<Mutex<Vec<TuneProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let callback: TuneProgressCallback = Arc::new(move |event| {
+        sink.lock().unwrap().push(event);
+    });
+    let request = TuneRequest {
+        progress: Some(callback),
+        ..TuneRequest::default()
+    };
+    let config = TuningConfig {
+        mode: TuningMode::Off,
+        ..TuningConfig::default()
+    };
+
+    let _report = tune_frames(&client, &[], &[], &config, &request);
+
+    let recorded = events.lock().unwrap().clone();
+    assert_eq!(recorded, vec![TuneProgressEvent::Finished]);
+}

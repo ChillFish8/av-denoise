@@ -131,6 +131,7 @@ pub fn tune_before_workers(
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     };
     let report = tune_planes(planes, info.layout, &decoded, &request);
     log_report(&report);

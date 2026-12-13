@@ -4,6 +4,7 @@ mod decide;
 mod fidelity;
 mod identity;
 mod key;
+mod ledger;
 mod legality;
 mod lock;
 mod plan;

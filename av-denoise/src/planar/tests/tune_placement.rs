@@ -60,6 +60,7 @@ fn families_request() -> TuneRequest {
     TuneRequest {
         force: false,
         mode: SearchMode::Families,
+        ..TuneRequest::default()
     }
 }
 

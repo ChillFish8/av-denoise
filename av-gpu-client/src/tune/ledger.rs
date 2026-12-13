@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -6,6 +7,33 @@ use super::key::SiteKey;
 use super::plan::KernelPlan;
 use super::result::{SiteRanking, TuneResult, choose};
 use super::search::SearchMode;
+
+/// Progress updates emitted while a tuning pass runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuneProgressEvent {
+    WarmUp,
+    Census,
+    TuneStart {
+        total_candidates: usize,
+        total_sites: usize,
+    },
+    SiteStart {
+        site: String,
+        site_index: usize,
+        total_sites: usize,
+        candidates: usize,
+    },
+    CandidateDone,
+    ProfileStart {
+        profile: String,
+        index: usize,
+        total: usize,
+    },
+    Finished,
+}
+
+/// Callback invoked as a tuning pass moves through phases, sites and candidates.
+pub type TuneProgressCallback = Arc<dyn Fn(TuneProgressEvent) + Send + Sync>;
 
 /// What the selector does at each launch while a ledger is attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,7 +90,7 @@ struct PrebuildState {
     failed_candidates: BTreeMap<SiteKey, BTreeMap<String, String>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct LedgerState {
     phase: TunePhase,
     search_mode: SearchMode,
@@ -72,6 +100,26 @@ struct LedgerState {
     seen: BTreeMap<SiteKey, usize>,
     target: Option<Target>,
     prebuild: PrebuildState,
+    progress: Option<TuneProgressCallback>,
+    logs: Vec<String>,
+}
+
+impl fmt::Debug for LedgerState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LedgerState")
+            .field("phase", &self.phase)
+            .field("search_mode", &self.search_mode)
+            .field("plan", &self.plan)
+            .field("result", &self.result)
+            .field("census", &self.census)
+            .field("seen", &self.seen)
+            .field("target", &self.target)
+            .field("prebuild", &self.prebuild)
+            .field("progress", &self.progress.is_some())
+            .field("logs", &self.logs.len())
+            .finish()
+    }
 }
 
 /// Tuning state shared by engines driven by a tuning pass.
@@ -109,6 +157,42 @@ impl TuneLedger {
 
     pub fn set_search_mode(&self, mode: SearchMode) {
         self.lock().search_mode = mode;
+    }
+
+    /// Installs or clears the callback notified of tuning progress events.
+    pub fn set_progress(&self, callback: Option<TuneProgressCallback>) {
+        self.lock().progress = callback;
+    }
+
+    /// Delivers `event` to the installed progress callback, if any.
+    pub fn notify_progress(&self, event: TuneProgressEvent) {
+        let callback = self.lock().progress.clone();
+        if let Some(callback) = callback {
+            callback(event);
+        }
+    }
+
+    /// Buffers a tuning log line so it can be replayed at `INFO` if an error occurs.
+    pub fn record_log(&self, line: String) {
+        self.lock().logs.push(line);
+    }
+
+    /// Drains buffered tuning log lines and emits each at `INFO`.
+    pub fn flush_logs_at_info(&self) {
+        let lines = {
+            let mut state = self.lock();
+            std::mem::take(&mut state.logs)
+        };
+
+        for line in lines {
+            tracing::info!("{line}");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_logs(&self) -> Vec<String> {
+        let mut state = self.lock();
+        std::mem::take(&mut state.logs)
     }
 
     fn lock(&self) -> MutexGuard<'_, LedgerState> {

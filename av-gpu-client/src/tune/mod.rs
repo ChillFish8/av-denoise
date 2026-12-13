@@ -78,7 +78,7 @@ pub use self::fidelity::{
     diff_plane,
 };
 pub use self::key::{SiteKey, SiteKeyBuilder, bucket_dim};
-pub use self::ledger::{CensusEntry, TuneLedger, TunePhase};
+pub use self::ledger::{CensusEntry, TuneLedger, TunePhase, TuneProgressCallback, TuneProgressEvent};
 pub use self::legality::{
     AMD_VENDOR_ID,
     APPLE_VENDOR_ID,

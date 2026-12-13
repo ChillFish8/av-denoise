@@ -189,6 +189,7 @@ impl StreamDriver {
         let request = TuneRequest {
             force: false,
             mode: SearchMode::Families,
+            ..TuneRequest::default()
         };
         let report = state.denoiser.tune(&window, &request)?;
 
