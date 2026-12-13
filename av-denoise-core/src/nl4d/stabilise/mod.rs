@@ -8,9 +8,9 @@ mod tests;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::state::{Stabiliser, stabilise_buffer_sizes};
 
-/// Strength preset for post-denoising temporal stabilisation.
+/// Strength preset for post-denoising temporal stabilization.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum StabiliseStrength {
+pub enum StabilizeStrength {
     VeryLow,
     Low,
     Medium,
@@ -30,7 +30,7 @@ pub(crate) struct StabilisePreset {
     pub conf_floor: f32,
 }
 
-impl StabiliseStrength {
+impl StabilizeStrength {
     /// Returns the MAD threshold, maximum neighbour blend, and confidence floor for this preset.
     #[cfg_attr(
         not(any(test, feature = "vulkan", feature = "metal")),
@@ -74,11 +74,11 @@ mod preset_tests {
     #[test]
     fn presets_stay_within_valid_ranges() {
         let all = [
-            StabiliseStrength::VeryLow,
-            StabiliseStrength::Low,
-            StabiliseStrength::Medium,
-            StabiliseStrength::High,
-            StabiliseStrength::VeryHigh,
+            StabilizeStrength::VeryLow,
+            StabilizeStrength::Low,
+            StabilizeStrength::Medium,
+            StabilizeStrength::High,
+            StabilizeStrength::VeryHigh,
         ];
 
         for strength in all {

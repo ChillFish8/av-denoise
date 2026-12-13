@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nl4d::grain::GrainChunk;
-use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, StabiliseStrength, resolve_params};
+use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, StabilizeStrength, resolve_params};
 use crate::nlmeans::ChannelMode;
 use crate::nlmeans::tests::helpers::{centre, uncentre};
 use crate::tune::EngineKernels;
@@ -910,9 +910,9 @@ fn hd_and_4k_geometries_construct() {
     }
 }
 
-fn stabilised_options(radius: u32, strength: StabiliseStrength) -> Nl4dOptions {
+fn stabilised_options(radius: u32, strength: StabilizeStrength) -> Nl4dOptions {
     Nl4dOptions {
-        stabilise: Some(strength),
+        stabilize: Some(strength),
         ..options(radius, false)
     }
 }
@@ -923,7 +923,7 @@ fn held_frames_for_adds_temporal_radius_when_stabilised() {
     let radius = 2u32;
 
     let measured_off = options(radius, false);
-    let measured_on = stabilised_options(radius, StabiliseStrength::Medium);
+    let measured_on = stabilised_options(radius, StabilizeStrength::Medium);
     let expected_measured = 2 * radius as usize + lookahead_frames(radius) as usize;
 
     assert_eq!(
@@ -984,7 +984,7 @@ fn stabilised_short_streams_emit_exact_frame_counts() {
 
     for &count in &lengths {
         let geom = geometry(ChannelMode::Luma);
-        let opts = stabilised_options(radius, StabiliseStrength::Medium);
+        let opts = stabilised_options(radius, StabilizeStrength::Medium);
         let mut engine = Nl4d::new(&client, opts, geom).expect("build stabilised");
 
         let mut outputs = Vec::new();
@@ -1024,7 +1024,7 @@ fn stabilised_reset_and_reuse_matches_fresh_engine() {
     let client = make_client();
     let radius = 2u32;
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 10);
-    let opts = stabilised_options(radius, StabiliseStrength::Medium);
+    let opts = stabilised_options(radius, StabilizeStrength::Medium);
     let geom = geometry(ChannelMode::Luma);
 
     let mut reused = Nl4d::new(&client, opts, geom).expect("build reused");
@@ -1051,12 +1051,12 @@ fn push_context_seek_matches_streaming_with_stabilise() {
     let geom = geometry(ChannelMode::Luma);
 
     let configs = [
-        ("measured", stabilised_options(radius, StabiliseStrength::Medium)),
+        ("measured", stabilised_options(radius, StabilizeStrength::Medium)),
         (
             "pinned",
             Nl4dOptions {
                 sigma: Some(0.02),
-                ..stabilised_options(radius, StabiliseStrength::Medium)
+                ..stabilised_options(radius, StabilizeStrength::Medium)
             },
         ),
     ];
@@ -1096,7 +1096,7 @@ fn stabilised_coexists_with_grain_data() {
     let count = 10usize;
     let frames = noisy_frames(WIDTH, HEIGHT, 1, count);
     let opts = Nl4dOptions {
-        stabilise: Some(StabiliseStrength::Medium),
+        stabilize: Some(StabilizeStrength::Medium),
         ..options(radius, true)
     };
     let geom = geometry(ChannelMode::Luma);
@@ -1125,7 +1125,7 @@ fn guides_only_stabilise_paces_emits_and_finish_count() {
     let radius = 2u32;
     let count = 11usize;
     let frames = noisy_frames(WIDTH, HEIGHT, 1, count);
-    let opts = stabilised_options(radius, StabiliseStrength::Medium);
+    let opts = stabilised_options(radius, StabilizeStrength::Medium);
     let geom = geometry(ChannelMode::Luma);
 
     let mut real =

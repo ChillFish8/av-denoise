@@ -8,7 +8,7 @@ use super::kernels::{
     launch_stabilise_blend,
     launch_stabilise_weights,
 };
-use super::{StabilisePreset, StabiliseStrength};
+use super::{StabilisePreset, StabilizeStrength};
 use crate::engine::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
@@ -66,7 +66,7 @@ impl Stabiliser {
     /// Allocates the denoised ring, saved field rings, weight scratch, and alternating outputs.
     pub(crate) fn new(
         client: &GpuClient,
-        strength: StabiliseStrength,
+        strength: StabilizeStrength,
         width: u32,
         height: u32,
         channels: u32,

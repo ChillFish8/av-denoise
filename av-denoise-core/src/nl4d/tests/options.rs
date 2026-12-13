@@ -2,7 +2,7 @@ use crate::error::Error;
 use crate::nl4d::{
     Nl4dOptions,
     Nl4dParams,
-    StabiliseStrength,
+    StabilizeStrength,
     nl4d_default_lambda_ht,
     nl4d_pool_ratio,
     resolve_params,
@@ -226,40 +226,40 @@ fn the_temporal_radius_reaches_both_the_front_end_and_the_grouping_stage() {
 }
 
 #[test]
-fn nl4d_options_default_to_stabilise_none() {
+fn nl4d_options_default_to_stabilize_none() {
     let options = Nl4dOptions::default();
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
 
-    assert_eq!(options.stabilise, None);
-    assert_eq!(Nl4dParams::default().stabilise, None);
-    assert_eq!(params.stabilise, None);
+    assert_eq!(options.stabilize, None);
+    assert_eq!(Nl4dParams::default().stabilize, None);
+    assert_eq!(params.stabilize, None);
 }
 
 #[test]
-fn resolve_params_propagates_stabilise_for_both_planes() {
+fn resolve_params_propagates_stabilize_for_both_planes() {
     let options = Nl4dOptions {
-        stabilise: Some(StabiliseStrength::High),
+        stabilize: Some(StabilizeStrength::High),
         ..Nl4dOptions::default()
     };
 
     for channels in ALL_CHANNELS {
         let params = resolve_params(&options, channels).expect("resolve");
         assert_eq!(
-            params.stabilise,
-            Some(StabiliseStrength::High),
+            params.stabilize,
+            Some(StabilizeStrength::High),
             "channels {channels:?}"
         );
     }
 }
 
 #[test]
-fn stabilise_strength_presets_match_spec() {
+fn stabilize_strength_presets_match_spec() {
     let expected = [
-        (StabiliseStrength::VeryLow, 60.0 / 16320.0, 0.25, 0.50),
-        (StabiliseStrength::Low, 100.0 / 16320.0, 0.40, 0.40),
-        (StabiliseStrength::Medium, 150.0 / 16320.0, 0.55, 0.30),
-        (StabiliseStrength::High, 220.0 / 16320.0, 0.70, 0.25),
-        (StabiliseStrength::VeryHigh, 320.0 / 16320.0, 0.85, 0.20),
+        (StabilizeStrength::VeryLow, 60.0 / 16320.0, 0.25, 0.50),
+        (StabilizeStrength::Low, 100.0 / 16320.0, 0.40, 0.40),
+        (StabilizeStrength::Medium, 150.0 / 16320.0, 0.55, 0.30),
+        (StabilizeStrength::High, 220.0 / 16320.0, 0.70, 0.25),
+        (StabilizeStrength::VeryHigh, 320.0 / 16320.0, 0.85, 0.20),
     ];
 
     let presets: Vec<_> = expected

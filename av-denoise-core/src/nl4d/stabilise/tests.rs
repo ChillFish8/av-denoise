@@ -5,7 +5,7 @@ use super::kernels::{
     launch_stabilise_blend,
     launch_stabilise_weights,
 };
-use super::{StabilisePreset, StabiliseStrength, Stabiliser, stabilise_buffer_sizes};
+use super::{StabilisePreset, Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -337,7 +337,7 @@ fn assert_kernel_parity(width: u32, height: u32, channels: u32) {
         ring_frames,
     };
 
-    let preset = StabiliseStrength::Medium.preset();
+    let preset = StabilizeStrength::Medium.preset();
     let centre_slot = 2_u32;
     // Include one inactive lag (u32::MAX).
     let neighbour_slots = vec![0_u32, 1_u32, 3_u32, u32::MAX];
@@ -481,7 +481,7 @@ fn zero_confidence_and_above_th_mad_rejection_bit_identical() {
         ring_frames,
     };
 
-    let preset = StabiliseStrength::Medium.preset();
+    let preset = StabilizeStrength::Medium.preset();
     let centre_slot = 1_u32;
     let neighbour_slots = vec![0_u32, 2_u32];
 
@@ -584,7 +584,7 @@ fn identical_frames_stay_unchanged() {
         ring_frames,
     };
 
-    let preset = StabiliseStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VeryHigh.preset();
     let centre_slot = 2_u32;
     let neighbour_slots = vec![0_u32, 1_u32, 3_u32, 4_u32];
 
@@ -666,7 +666,7 @@ fn stabiliser_ring_head_steady_tail_and_priming() {
 
     let mut stabiliser = Stabiliser::new(
         &client,
-        StabiliseStrength::Medium,
+        StabilizeStrength::Medium,
         width,
         height,
         channels,
@@ -707,7 +707,7 @@ fn stabiliser_ring_head_steady_tail_and_priming() {
         conf_stride: grid.conf_stride(),
         ring_frames,
     };
-    let preset = StabiliseStrength::Medium.preset();
+    let preset = StabilizeStrength::Medium.preset();
 
     let mut emitted = Vec::new();
     for f in 0..total_frames {

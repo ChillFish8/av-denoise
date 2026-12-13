@@ -70,7 +70,7 @@ pub use self::nl4d::grain::{
     build_table,
     frame_rows,
 };
-pub use self::nl4d::{Nl4dOptions, StabiliseStrength};
+pub use self::nl4d::{Nl4dOptions, StabilizeStrength};
 pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     DenoisingMode,

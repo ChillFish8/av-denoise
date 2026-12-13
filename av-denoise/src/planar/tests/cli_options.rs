@@ -1,4 +1,4 @@
-use av_denoise_core::{Nl4dOptions, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions, StabiliseStrength};
+use av_denoise_core::{Nl4dOptions, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions, StabilizeStrength};
 
 use super::*;
 
@@ -360,9 +360,9 @@ fn sigma_scale_overrides_set_each_plane_for_hq() {
 }
 
 #[test]
-fn stabilise_reaches_both_nl4d_planes() {
+fn stabilize_reaches_both_nl4d_planes() {
     let shared = Nl4dOptions {
-        stabilise: Some(StabiliseStrength::High),
+        stabilize: Some(StabilizeStrength::High),
         ..Nl4dOptions::default()
     };
     let plane_options = PlaneOptions {
@@ -372,6 +372,6 @@ fn stabilise_reaches_both_nl4d_planes() {
 
     let (luma, chroma) = nl4d_planes(&plane_options);
 
-    assert_eq!(luma.stabilise, Some(StabiliseStrength::High));
-    assert_eq!(chroma.stabilise, Some(StabiliseStrength::High));
+    assert_eq!(luma.stabilize, Some(StabilizeStrength::High));
+    assert_eq!(chroma.stabilize, Some(StabilizeStrength::High));
 }

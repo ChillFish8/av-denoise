@@ -1,4 +1,4 @@
-use super::StabiliseStrength;
+use super::StabilizeStrength;
 use crate::collab::MAX_TEMPORAL_RADIUS;
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 
@@ -76,8 +76,8 @@ pub struct Nl4dParams {
     /// changes the output. Measured chunks stay on the GPU until drained, so callers drain after
     /// each flush.
     pub grain_data: bool,
-    /// Post-denoising temporal stabilisation strength, or `None` when disabled.
-    pub stabilise: Option<StabiliseStrength>,
+    /// Post-denoising temporal stabilization strength, or `None` when disabled.
+    pub stabilize: Option<StabilizeStrength>,
 }
 
 impl Default for Nl4dParams {
@@ -97,7 +97,7 @@ impl Default for Nl4dParams {
             frame_spectrum: true,
             pooled_threshold: true,
             grain_data: false,
-            stabilise: None,
+            stabilize: None,
         }
     }
 }

@@ -1,7 +1,7 @@
 use super::pan_reseed::stream;
 use super::reseed::test_plane_options;
 use super::*;
-use crate::{Nl4dOptions, StabiliseStrength};
+use crate::{Nl4dOptions, StabilizeStrength};
 
 const STATIC_WIDTH: u32 = 96;
 const STATIC_HEIGHT: u32 = 96;
@@ -25,13 +25,13 @@ fn yuv420_layout(width: u32, height: u32) -> FrameLayout {
 }
 
 fn nl4d_stabilise_options(
-    stabilise: Option<StabiliseStrength>,
+    stabilize: Option<StabilizeStrength>,
     intent: ChannelIntent,
     deterministic: bool,
 ) -> PlaneOptions {
     let nl4d = Nl4dOptions {
         sigma: Some(1.0 / 255.0),
-        stabilise,
+        stabilize,
         ..Nl4dOptions::default()
     };
 
@@ -246,11 +246,11 @@ fn stabilise_reduces_static_dither_monotonically() {
     let frames = static_dither_clip(&layout, STATIC_FRAMES);
     let levels = [
         None,
-        Some(StabiliseStrength::VeryLow),
-        Some(StabiliseStrength::Low),
-        Some(StabiliseStrength::Medium),
-        Some(StabiliseStrength::High),
-        Some(StabiliseStrength::VeryHigh),
+        Some(StabilizeStrength::VeryLow),
+        Some(StabilizeStrength::Low),
+        Some(StabilizeStrength::Medium),
+        Some(StabilizeStrength::High),
+        Some(StabilizeStrength::VeryHigh),
     ];
 
     let mut luma_mses = Vec::with_capacity(levels.len());
@@ -286,7 +286,7 @@ fn stabilise_tracks_subpixel_camera_pan_luma_and_chroma() {
     let baseline = stream(&mut baseline_denoiser, &frames);
 
     let stabilised_options =
-        nl4d_stabilise_options(Some(StabiliseStrength::Medium), ChannelIntent::LumaChroma, true);
+        nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
     let mut stabilised_denoiser = PlanarDenoiser::create(&stabilised_options, layout).unwrap();
     let stabilised = stream(&mut stabilised_denoiser, &frames);
     assert_eq!(baseline.len(), PAN_FRAMES);
@@ -387,13 +387,13 @@ fn stabilise_chroma_only_channel_mode_succeeds() {
     let layout = yuv420_layout(STATIC_WIDTH, STATIC_HEIGHT);
     let frames = static_dither_clip(&layout, STATIC_FRAMES);
 
-    let chroma_options = nl4d_stabilise_options(Some(StabiliseStrength::Medium), ChannelIntent::Chroma, true);
+    let chroma_options = nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::Chroma, true);
     let mut chroma_denoiser = PlanarDenoiser::create(&chroma_options, layout).unwrap();
     let chroma_output = stream(&mut chroma_denoiser, &frames);
     assert_eq!(chroma_output.len(), STATIC_FRAMES);
 
     let both_options =
-        nl4d_stabilise_options(Some(StabiliseStrength::Medium), ChannelIntent::LumaChroma, true);
+        nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
     let mut both_denoiser = PlanarDenoiser::create(&both_options, layout).unwrap();
     let both_output = stream(&mut both_denoiser, &frames);
     assert_eq!(both_output.len(), STATIC_FRAMES);
@@ -418,7 +418,7 @@ fn stabilise_chroma_only_channel_mode_succeeds() {
 fn stabilise_is_deterministic_bit_exact() {
     let layout = yuv420_layout(PAN_WIDTH, PAN_HEIGHT);
     let frames = pan_flicker_clip(&layout, 12);
-    let options = nl4d_stabilise_options(Some(StabiliseStrength::Medium), ChannelIntent::LumaChroma, true);
+    let options = nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
 
     let mut first_denoiser = PlanarDenoiser::create(&options, layout).unwrap();
     let first = stream(&mut first_denoiser, &frames);

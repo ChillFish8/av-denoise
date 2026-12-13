@@ -146,7 +146,7 @@ impl Nl4d {
             client: client.clone(),
             geometry,
             temporal_radius: options.temporal_radius,
-            stabilise: options.stabilise.is_some(),
+            stabilise: options.stabilize.is_some(),
             pending: VecDeque::new(),
             stabilised_ready: 0,
             tail_remaining: 0,
@@ -236,7 +236,7 @@ impl Nl4d {
         let front_params = FrontParams::new(nlm.channels, nlm.temporal_radius, nlm.hq);
         let lookahead = lookahead_depth_for(&front_params);
 
-        held_frames(options.temporal_radius, lookahead, options.stabilise.is_some())
+        held_frames(options.temporal_radius, lookahead, options.stabilize.is_some())
     }
 
     /// Whether an engine built from `options` reads the block means of each frame's colour.

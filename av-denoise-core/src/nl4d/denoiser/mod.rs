@@ -158,7 +158,7 @@ pub(crate) fn buffer_sizes(
     let front = front_buffer_sizes(client, &front_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
-    if params.stabilise.is_some() {
+    if params.stabilize.is_some() {
         let align = StorageAlign::from_gpu_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
         if !reads_luma_motion && params.temporal_radius > 0 {
@@ -361,7 +361,7 @@ impl Nl4dDenoiser {
             None
         };
 
-        let (stabiliser, guides_stabilise_delay) = match params.stabilise {
+        let (stabiliser, guides_stabilise_delay) = match params.stabilize {
             Some(strength) if !guides_only => {
                 front.set_subpixel_fields(true)?;
                 let motion_ctx = front.grouping_ctx();
