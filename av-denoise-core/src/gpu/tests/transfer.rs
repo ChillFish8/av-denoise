@@ -620,3 +620,65 @@ fn async_timestamp_spans_measure_without_mid_stream_sync_and_survive_concurrent_
     assert_eq!(samples, 1);
     assert!(total > Duration::ZERO, "total={total:?}");
 }
+
+#[test]
+fn large_one_off_upload_does_not_ratchet_staging_pool() {
+    let client = test_gpu_client();
+    let large_bytes = 68 * 1024 * 1024;
+    let large_data = vec![0x5A_u8; large_bytes];
+
+    let large_buffer = client.upload(&large_data).unwrap();
+    client.sync().unwrap();
+    let after_large_sync = client.transfer_bytes();
+    assert_eq!(
+        after_large_sync, 0,
+        "one-off upload slot was not freed after sync: {after_large_sync} bytes"
+    );
+
+    let small_data = vec![0x3C_u8; 4096];
+    for _ in 0..16 {
+        let _small = client.upload(&small_data).unwrap();
+    }
+    client.sync().unwrap();
+
+    let after_small_uploads = client.transfer_bytes();
+    assert!(
+        after_small_uploads < 4 * 1024 * 1024,
+        "staging pool ratcheted after one-off large upload: {after_small_uploads} bytes"
+    );
+
+    let read_len = client
+        .read_with(&large_buffer, |bytes| {
+            assert_eq!(bytes[0], 0x5A);
+            assert_eq!(bytes[bytes.len() - 1], 0x5A);
+            bytes.len()
+        })
+        .unwrap();
+    assert_eq!(read_len, large_bytes);
+
+    client.sync().unwrap();
+    let after_large_read = client.transfer_bytes();
+    assert_eq!(
+        after_large_read, after_small_uploads,
+        "oversized readback stayed in readback pool: {after_large_read} vs {after_small_uploads}"
+    );
+}
+
+#[test]
+fn pooled_upload_grows_only_its_own_slot() {
+    let client = test_gpu_client();
+    let medium_data = vec![0xA5_u8; 4 * 1024 * 1024];
+    let _medium = client.upload(&medium_data).unwrap();
+
+    let small_data = vec![0x11_u8; 4096];
+    for _ in 0..15 {
+        let _small = client.upload(&small_data).unwrap();
+    }
+    client.sync().unwrap();
+
+    let transfer_bytes = client.transfer_bytes();
+    assert!(
+        transfer_bytes < 8 * 1024 * 1024,
+        "pooled slots ratcheted to global largest upload: {transfer_bytes} bytes"
+    );
+}

@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use ash::vk;
@@ -13,6 +13,9 @@ pub const RING_SLOTS: usize = 8;
 
 /// Slots in the upload staging ring.
 pub(super) const STAGING_SLOTS: usize = 12;
+
+/// Transfers larger than this bypass the staging and readback pools.
+pub(super) const MAX_POOLED_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One mapped buffer in a [Ring].
 #[derive(Default)]
@@ -54,11 +57,10 @@ fn unmapped_slot() -> GpuError {
     GpuError::Backend(message)
 }
 
-/// Mapped transfer buffers used in turn, each grown to the largest transfer seen.
+/// Mapped transfer buffers used in turn, each grown to fit the transfers it carries.
 pub(super) struct Ring {
     slots: [Mutex<Slot>; STAGING_SLOTS],
     next: AtomicUsize,
-    largest: AtomicU64,
 }
 
 impl Ring {
@@ -66,7 +68,6 @@ impl Ring {
         Ring {
             slots: Default::default(),
             next: AtomicUsize::new(0),
-            largest: AtomicU64::new(0),
         }
     }
 
@@ -96,12 +97,6 @@ impl Ring {
         lock(&self.slots[index])
     }
 
-    /// Notes a transfer of `bytes` and returns the size a slot grows to for it.
-    pub fn grown_size(&self, bytes: u64) -> u64 {
-        let previous = self.largest.fetch_max(bytes, Ordering::Relaxed);
-        previous.max(bytes)
-    }
-
     pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
         self.slots.iter_mut().map(|slot| {
             let inner = slot.get_mut();
@@ -113,7 +108,6 @@ impl Ring {
 /// Pooled readback slots that callers check out by value and return on drop.
 pub(super) struct ReadbackPool {
     state: Mutex<PoolState>,
-    largest: AtomicU64,
 }
 
 #[derive(Default)]
@@ -127,7 +121,6 @@ impl ReadbackPool {
     pub fn new() -> ReadbackPool {
         ReadbackPool {
             state: Mutex::new(PoolState::default()),
-            largest: AtomicU64::new(0),
         }
     }
 
@@ -159,12 +152,6 @@ impl ReadbackPool {
         state.checked_out = state.checked_out.saturating_sub(1);
         state.free.push_back(slot);
         None
-    }
-
-    /// Notes a transfer of `bytes` and returns the size a pooled slot grows to for it.
-    pub fn grown_size(&self, bytes: u64) -> u64 {
-        let previous = self.largest.fetch_max(bytes, Ordering::Relaxed);
-        previous.max(bytes)
     }
 
     pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
