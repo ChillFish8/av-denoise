@@ -1,11 +1,13 @@
+use av_gpu_client::tune::FidelityClass;
+
 use super::search::{SearchCase, run_search_rust_gpu};
 use crate::collab::constants::CollabVariant;
 use crate::gpu::parity::assert_bits_eq;
 use crate::testing::test_gpu_client;
 use crate::tune::SiteCandidate;
-use crate::tune::sites::SearchVariant;
+use crate::tune::sites::{SEARCH_TIE_MARGIN, SearchVariant, SearchVerifyContext, verify_search_members};
 
-/// Checks that every `SearchVariant` writes bit-identical members to the baseline on rust-gpu.
+/// Checks that every `SearchVariant` matches the baseline on rust-gpu.
 fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
     let gpu = test_gpu_client();
     let baseline = SearchVariant(CollabVariant::BASELINE);
@@ -19,7 +21,26 @@ fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
         let got = run_search_rust_gpu(&gpu, case, variant);
         let name = variant.name();
         let case_label = format!("{label} {name}");
-        assert_bits_eq(&case_label, &expected, &got);
+
+        if variant.fidelity().class() == FidelityClass::Exact {
+            assert_bits_eq(&case_label, &expected, &got);
+        } else {
+            let context = SearchVerifyContext {
+                ring: &case.ring,
+                neighbour_slots: &case.neighbour_slots,
+                grain_autocov: case.grain_autocov.as_deref(),
+                centre_slot: case.centre_slot,
+                width: case.width,
+                height: case.height,
+                channels: case.channels,
+                radius: case.radius,
+                grid_frames: case.grid_frames,
+                f16_search: false,
+                tie_margin: SEARCH_TIE_MARGIN,
+            };
+            let verdict = verify_search_members(&expected, &got, &context);
+            assert!(verdict.passed(), "{case_label}: {verdict:?}");
+        }
     }
 }
 

@@ -19,6 +19,12 @@ pub const SLIDING_BOX_TILE_PIXELS: u32 = 32 * 32;
 /// Double-buffered sub-block SSD floats shared by sliding-box `collab_search`.
 pub const SLIDING_BOX_SUB_FLOATS: u32 = 128;
 
+/// Pixels in the padded 52x50 candidate tile of LDS-tiled sliding-box `collab_search`.
+pub const SLIDING_BOX_TILED_CAND_PIXELS: u32 = 52 * 50;
+
+/// Double-buffered 4-offset sub-block SSD floats shared by LDS-tiled sliding-box `collab_search`.
+pub const SLIDING_BOX_TILED_SUB_FLOATS: u32 = 512;
+
 /// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterTranspose {
@@ -65,6 +71,8 @@ pub enum Centre {
     StripShared,
     /// Shares 4x4 sub-block SSDs across a 7x7 grid of overlapping references in offset-major order.
     SlidingBox,
+    /// Shares 4x4 sub-block SSDs across a 7x7 grid reading from an LDS candidate tile.
+    SlidingBoxTiled,
 }
 
 impl Centre {
@@ -76,6 +84,7 @@ impl Centre {
             Centre::Sliding => "_sliding",
             Centre::StripShared => "_strip_shared",
             Centre::SlidingBox => "_sliding_box",
+            Centre::SlidingBoxTiled => "_sliding_box_tiled",
         }
     }
 }

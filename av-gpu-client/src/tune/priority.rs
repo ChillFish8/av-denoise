@@ -217,6 +217,8 @@ const NVIDIA: PriorityTable = PriorityTable {
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
+                FamilyId("centre_slidingboxtiled"),
+                FamilyId("centre_slidingbox"),
                 FamilyId("centre_sliding"),
                 FamilyId("batched_on"),
                 FamilyId("centre_tiled"),

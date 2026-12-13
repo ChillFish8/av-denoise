@@ -797,3 +797,154 @@ fn sliding_box_end_to_end_collab_psnr_exceeds_80_db() {
         }
     }
 }
+
+fn assert_sliding_box_tiled_passes_tie_bound(
+    gpu: &GpuClient,
+    label: &str,
+    case: &SearchCase,
+    f16_search: bool,
+) {
+    let baseline = SearchVariant(CollabVariant::BASELINE);
+    let sliding_box_tiled = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBoxTiled,
+        ..CollabVariant::BASELINE
+    });
+
+    let expected = run_search_mode(gpu, case, baseline, f16_search);
+    let got = run_search_mode(gpu, case, sliding_box_tiled, f16_search);
+
+    let context = SearchVerifyContext {
+        ring: &case.ring,
+        neighbour_slots: &case.neighbour_slots,
+        grain_autocov: case.grain_autocov.as_deref(),
+        centre_slot: case.centre_slot,
+        width: case.width,
+        height: case.height,
+        channels: case.channels,
+        radius: case.radius,
+        grid_frames: case.grid_frames,
+        f16_search,
+        tie_margin: SEARCH_TIE_MARGIN,
+    };
+    let verdict = verify_search_members(&expected, &got, &context);
+    assert!(
+        verdict.passed(),
+        "{label} sliding_box_tiled f16={f16_search}: {verdict:?}"
+    );
+}
+
+#[test]
+fn sliding_box_tiled_passes_tie_bound_across_channels_radii_precision_and_volumes() {
+    let gpu = test_gpu_client();
+    let supports_f16 = gpu.properties().supports_f16;
+    let modes: &[bool] = if supports_f16 { &[false, true] } else { &[false] };
+
+    for &f16_search in modes {
+        for channels in [1_u32, 2] {
+            for spatial_radius in [4_u32, 9] {
+                for radius in [1_u32, 2] {
+                    let case = SearchCase::synthetic(128, 96, channels, radius, spatial_radius, false);
+                    let label = format!("c{channels}_r{spatial_radius}_t{radius}_grid");
+                    assert_sliding_box_tiled_passes_tie_bound(&gpu, &label, &case, f16_search);
+
+                    let mut centre_only =
+                        SearchCase::synthetic(128, 96, channels, radius, spatial_radius, false);
+                    centre_only.c_min = 2.0;
+                    let centre_label = format!("c{channels}_r{spatial_radius}_t{radius}_centre");
+                    assert_sliding_box_tiled_passes_tie_bound(&gpu, &centre_label, &centre_only, f16_search);
+
+                    if channels == 1 {
+                        let grain_case = SearchCase::synthetic(128, 96, 1, radius, spatial_radius, true);
+                        let grain_label = format!("c1_r{spatial_radius}_t{radius}_grain");
+                        assert_sliding_box_tiled_passes_tie_bound(
+                            &gpu,
+                            &grain_label,
+                            &grain_case,
+                            f16_search,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sliding_box_tiled_passes_tie_bound_on_odd_dimensions_and_flat_letterbox() {
+    let gpu = test_gpu_client();
+    let supports_f16 = gpu.properties().supports_f16;
+
+    for (width, height) in [(37_u32, 29_u32), (65, 49), (130, 94)] {
+        let case = SearchCase::synthetic(width, height, 1, 1, 9, false);
+        let label = format!("odd_{width}x{height}_c1");
+        assert_sliding_box_tiled_passes_tie_bound(&gpu, &label, &case, false);
+
+        if supports_f16 {
+            assert_sliding_box_tiled_passes_tie_bound(&gpu, &label, &case, true);
+        }
+    }
+
+    let (width, height) = (130_u32, 94_u32);
+    let mut flat = SearchCase::synthetic(width, height, 1, 1, 9, false);
+    flat.ring.fill(0.5);
+    flat.c_min = 2.0;
+    assert_sliding_box_tiled_passes_tie_bound(&gpu, "flat_c1", &flat, false);
+
+    let mut letterbox = SearchCase::synthetic(width, height, 1, 1, 9, false);
+    let frames = 2 * letterbox.radius + 1;
+    let pixels = (width * height) as usize;
+    for slot in 0..frames as usize {
+        for y in 0..height as usize {
+            if y < 12 || y >= (height as usize - 12) {
+                let row_start = slot * pixels + y * width as usize;
+                let row_end = row_start + width as usize;
+                letterbox.ring[row_start..row_end].fill(0.0);
+            }
+        }
+    }
+    letterbox.c_min = 2.0;
+    assert_sliding_box_tiled_passes_tie_bound(&gpu, "letterbox_c1", &letterbox, false);
+
+    if supports_f16 {
+        assert_sliding_box_tiled_passes_tie_bound(&gpu, "flat_c1", &flat, true);
+        assert_sliding_box_tiled_passes_tie_bound(&gpu, "letterbox_c1", &letterbox, true);
+    }
+}
+
+#[test]
+fn sliding_box_tiled_end_to_end_collab_psnr_exceeds_80_db() {
+    let gpu = test_gpu_client();
+    let baseline = SearchVariant(CollabVariant::BASELINE);
+    let sliding_box_tiled = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBoxTiled,
+        ..CollabVariant::BASELINE
+    });
+
+    for channels in [1_u32, 2] {
+        let case = SearchCase::synthetic(128, 96, channels, 2, 9, channels == 1);
+        let want_f32 = run_split_collab_output(&gpu, &case, baseline, false);
+        let got_f32 = run_split_collab_output(&gpu, &case, sliding_box_tiled, false);
+        let diff_f32 = diff_plane(&want_f32, &got_f32);
+
+        assert!(
+            diff_f32.psnr >= 80.0 && diff_f32.max_abs < 1e-3,
+            "c={channels} f32: psnr={:.2} dB max_abs={:.3e}",
+            diff_f32.psnr,
+            diff_f32.max_abs
+        );
+
+        if gpu.properties().supports_f16 {
+            let base_f16 = run_split_collab_output(&gpu, &case, baseline, true);
+            let tiled_f16 = run_split_collab_output(&gpu, &case, sliding_box_tiled, true);
+            let base_vs_f32 = diff_plane(&want_f32, &base_f16);
+            let tiled_vs_f32 = diff_plane(&want_f32, &tiled_f16);
+
+            assert!(
+                tiled_vs_f32.psnr + 1.0 >= base_vs_f32.psnr,
+                "c={channels} f16 vs f32: sliding_box_tiled {:.2} dB < global {:.2} dB",
+                tiled_vs_f32.psnr,
+                base_vs_f32.psnr
+            );
+        }
+    }
+}

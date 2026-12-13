@@ -112,6 +112,14 @@ pub(crate) fn search_kernel(
             tiled: false,
             bucket: None,
         },
+        Centre::SlidingBoxTiled => CollabEntryKey {
+            kind: CollabKind::SearchBoxTiled,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
             let tiled = variant.0.centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
@@ -151,6 +159,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Sliding => 2,
         Centre::StripShared => 3,
         Centre::SlidingBox => 4,
+        Centre::SlidingBoxTiled => 5,
     }
 }
 
@@ -311,7 +320,7 @@ pub(crate) fn run_collab_search(
 
     let refs_x = refs_along(launch.width);
     let refs_y = refs_along(launch.height);
-    let groups = if variant.0.centre == Centre::SlidingBox {
+    let groups = if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxTiled) {
         let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
         let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
         [cubes_x, cubes_y, 1]
