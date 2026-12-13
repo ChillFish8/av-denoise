@@ -11,6 +11,7 @@ use crate::helpers::{
     ffma,
     half2_from_bits,
     half2_to_f32x2,
+    plane_shuffle_down_f32,
     read_unchecked,
     sync_cube,
     unroll,
@@ -27,12 +28,30 @@ pub const BOX_TILED_BATCH: u32 = 4;
 /// Signed grain lag table side.
 const LAGS: i32 = GRAIN_LAGS as i32;
 
+/// Unpacked `f32` register cache of a 4x4 chroma reference sub-block.
+#[derive(Clone, Copy)]
+pub(super) struct ChromaRefCache {
+    u: [f32; 16],
+    v: [f32; 16],
+}
+
+/// Seven unpacked horizontal chroma candidate samples for one row of a 4-offset batch.
+#[derive(Clone, Copy)]
+pub(super) struct ChromaCandRow {
+    u: [f32; 7],
+    v: [f32; 7],
+}
+
 /// Precision-specific candidate-tile loading and 4-offset sub-block scoring.
 pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
     /// Per-thread register cache of the 4x4 reference sub-block.
     type RefCache: Copy;
 
-    /// Cooperatively loads the `active_w x active_h` candidate tile from `(tile_x0, tile_y0)`.
+    /// Seven horizontal candidate samples for one row of a 4-offset horizontal batch.
+    type CandRow: Copy;
+
+    /// Cooperatively loads the `active_w x active_h` candidate tile from `(tile_x0, tile_y0)`
+    /// and zero-pads trailing columns up to `CAND_STRIDE`.
     #[expect(
         clippy::too_many_arguments,
         reason = "every argument is a buffer, tile coordinate or frame dimension"
@@ -58,20 +77,137 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
         ref_ly: u32,
     ) -> Self::RefCache;
 
-    /// Scores four consecutive horizontal candidate sub-blocks starting at `(cand_lx_base, cand_ly)`.
-    fn subblock_ssd_4x<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+    /// Loads seven consecutive horizontal candidate samples at `(cand_lx_base, cand_y)`.
+    fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
         cand_tile: &[Self::Elem; CAND_ELEMS],
-        ref_cache: &Self::RefCache,
-        ref_lx: u32,
-        ref_ly: u32,
         cand_lx_base: u32,
-        cand_ly: u32,
-        active_w: u32,
+        cand_y: u32,
+    ) -> Self::CandRow;
+
+    /// Accumulates one row of 4-offset squared differences for reference row `REF_ROW` into `acc`.
+    fn accumulate_row<const REF_ROW: u32>(
+        ref_cache: &Self::RefCache,
+        cand_row: &Self::CandRow,
+        acc: [f32; 4],
     ) -> [f32; 4];
+}
+
+/// Cooperatively loads `active_w x active_h` elements in 4-load batches and zero-pads trailing
+/// columns up to `CAND_STRIDE`.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, tile coordinate or frame dimension"
+)]
+fn load_cand_tile_batched<T: Copy, const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
+    src: &[T],
+    cand_tile: &mut [T; CAND_ELEMS],
+    tile_x0: u32,
+    tile_y0: u32,
+    active_w: u32,
+    active_h: u32,
+    centre_slot: u32,
+    width: u32,
+    height: u32,
+    lid: u32,
+    zero: T,
+) {
+    let total = active_w * active_h;
+    let slot_base = centre_slot * height;
+    let stride4 = 4 * THREADS;
+    let mut index = lid;
+
+    if index + 3 * THREADS < total {
+        loop {
+            let mut samples = [zero; 4];
+            let mut tile_indices = [0_u32; 4];
+
+            unroll!(K in 0..4 => {
+                let current = index + K * THREADS;
+                let local_y = current / active_w;
+                let local_x = current - local_y * active_w;
+                let global_x = tile_x0 + local_x;
+                let global_y = tile_y0 + local_y;
+                let ring_index = (slot_base + global_y) * width + global_x;
+                samples[K as usize] = read_unchecked(src, ring_index);
+                tile_indices[K as usize] = local_y * CAND_STRIDE + local_x;
+            });
+
+            unroll!(K in 0..4 => {
+                write_unchecked(cand_tile, tile_indices[K as usize], samples[K as usize]);
+            });
+
+            index += stride4;
+            if index + 3 * THREADS >= total {
+                break;
+            }
+        }
+    }
+
+    if index < total {
+        loop {
+            let local_y = index / active_w;
+            let local_x = index - local_y * active_w;
+            let global_x = tile_x0 + local_x;
+            let global_y = tile_y0 + local_y;
+            let ring_index = (slot_base + global_y) * width + global_x;
+            let sample = read_unchecked(src, ring_index);
+            let tile_index = local_y * CAND_STRIDE + local_x;
+            write_unchecked(cand_tile, tile_index, sample);
+
+            index += THREADS;
+            if index >= total {
+                break;
+            }
+        }
+    }
+
+    let pad_w = (active_w + 3).min(CAND_STRIDE);
+    let pad_cols = pad_w - active_w;
+
+    if pad_cols > 0 {
+        let pad_total = pad_cols * active_h;
+        let mut pad_index = lid;
+
+        if pad_index < pad_total {
+            loop {
+                let local_y = pad_index / pad_cols;
+                let local_x = active_w + (pad_index - local_y * pad_cols);
+                let tile_index = local_y * CAND_STRIDE + local_x;
+                write_unchecked(cand_tile, tile_index, zero);
+
+                pad_index += THREADS;
+                if pad_index >= pad_total {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Accumulates one single-channel row of 4-offset squared differences into `acc`.
+#[inline(always)]
+fn accumulate_luma_row<const REF_ROW: u32>(
+    ref_cache: &[f32; 16],
+    cand_row: &[f32; 7],
+    mut acc: [f32; 4],
+) -> [f32; 4] {
+    unroll!(COL in 0..4 => {
+        let ref_val = ref_cache[(REF_ROW * 4 + COL) as usize];
+
+        unroll!(B in 0..4 => {
+            let cand_val = cand_row[(COL + B) as usize];
+            let diff = ref_val - cand_val;
+            acc[B as usize] = ffma(diff, diff, acc[B as usize]);
+        });
+    });
+
+    acc
 }
 
 impl TiledBoxSearch<1> for F32Search {
     type RefCache = [f32; 16];
+    type CandRow = [f32; 7];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -87,27 +223,19 @@ impl TiledBoxSearch<1> for F32Search {
         height: u32,
         lid: u32,
     ) {
-        let total = active_w * active_h;
-        let slot_base = centre_slot * height;
-        let mut index = lid;
-
-        if index < total {
-            loop {
-                let local_y = index / active_w;
-                let local_x = index - local_y * active_w;
-                let global_x = tile_x0 + local_x;
-                let global_y = tile_y0 + local_y;
-                let ring_index = (slot_base + global_y) * width + global_x;
-                let sample = read_unchecked(ring, ring_index);
-                let tile_index = local_y * CAND_STRIDE + local_x;
-                write_unchecked(cand_tile, tile_index, sample);
-
-                index += THREADS;
-                if index >= total {
-                    break;
-                }
-            }
-        }
+        load_cand_tile_batched::<f32, CAND_ELEMS, CAND_STRIDE, THREADS>(
+            ring,
+            cand_tile,
+            tile_x0,
+            tile_y0,
+            active_w,
+            active_h,
+            centre_slot,
+            width,
+            height,
+            lid,
+            0.0_f32,
+        );
     }
 
     #[inline(always)]
@@ -131,44 +259,34 @@ impl TiledBoxSearch<1> for F32Search {
     }
 
     #[inline(always)]
-    fn subblock_ssd_4x<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+    fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
         cand_tile: &[f32; CAND_ELEMS],
-        ref_cache: &[f32; 16],
-        _ref_lx: u32,
-        _ref_ly: u32,
         cand_lx_base: u32,
-        cand_ly: u32,
-        active_w: u32,
-    ) -> [f32; 4] {
-        let max_col = active_w - 1;
-        let mut acc = [0.0_f32; 4];
+        cand_y: u32,
+    ) -> [f32; 7] {
+        let row_base = cand_y * CAND_STRIDE + cand_lx_base;
+        let mut cand_row = [0.0_f32; 7];
 
-        unroll!(R in 0..4 => {
-            let row_base = (cand_ly + R) * CAND_STRIDE;
-            let mut cand_row = [0.0_f32; 7];
-
-            unroll!(K in 0..7 => {
-                let col = (cand_lx_base + K).min(max_col);
-                cand_row[K as usize] = read_unchecked(cand_tile, row_base + col);
-            });
-
-            unroll!(COL in 0..4 => {
-                let ref_val = ref_cache[(R * 4 + COL) as usize];
-
-                unroll!(B in 0..4 => {
-                    let cand_val = cand_row[(COL + B) as usize];
-                    let diff = ref_val - cand_val;
-                    acc[B as usize] = ffma(diff, diff, acc[B as usize]);
-                });
-            });
+        unroll!(K in 0..7 => {
+            cand_row[K as usize] = read_unchecked(cand_tile, row_base + K);
         });
 
-        acc
+        cand_row
+    }
+
+    #[inline(always)]
+    fn accumulate_row<const REF_ROW: u32>(
+        ref_cache: &[f32; 16],
+        cand_row: &[f32; 7],
+        acc: [f32; 4],
+    ) -> [f32; 4] {
+        accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
     }
 }
 
 impl TiledBoxSearch<1> for F16LumaSearch {
     type RefCache = [f32; 16];
+    type CandRow = [f32; 7];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -184,27 +302,19 @@ impl TiledBoxSearch<1> for F16LumaSearch {
         height: u32,
         lid: u32,
     ) {
-        let total = active_w * active_h;
-        let slot_base = centre_slot * height;
-        let mut index = lid;
-
-        if index < total {
-            loop {
-                let local_y = index / active_w;
-                let local_x = index - local_y * active_w;
-                let global_x = tile_x0 + local_x;
-                let global_y = tile_y0 + local_y;
-                let ring_index = (slot_base + global_y) * width + global_x;
-                let sample = read_unchecked(search_ring, ring_index);
-                let tile_index = local_y * CAND_STRIDE + local_x;
-                write_unchecked(cand_tile, tile_index, sample);
-
-                index += THREADS;
-                if index >= total {
-                    break;
-                }
-            }
-        }
+        load_cand_tile_batched::<f16, CAND_ELEMS, CAND_STRIDE, THREADS>(
+            search_ring,
+            cand_tile,
+            tile_x0,
+            tile_y0,
+            active_w,
+            active_h,
+            centre_slot,
+            width,
+            height,
+            lid,
+            0.0_f16,
+        );
     }
 
     #[inline(always)]
@@ -228,44 +338,34 @@ impl TiledBoxSearch<1> for F16LumaSearch {
     }
 
     #[inline(always)]
-    fn subblock_ssd_4x<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+    fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
         cand_tile: &[f16; CAND_ELEMS],
-        ref_cache: &[f32; 16],
-        _ref_lx: u32,
-        _ref_ly: u32,
         cand_lx_base: u32,
-        cand_ly: u32,
-        active_w: u32,
-    ) -> [f32; 4] {
-        let max_col = active_w - 1;
-        let mut acc = [0.0_f32; 4];
+        cand_y: u32,
+    ) -> [f32; 7] {
+        let row_base = cand_y * CAND_STRIDE + cand_lx_base;
+        let mut cand_row = [0.0_f32; 7];
 
-        unroll!(R in 0..4 => {
-            let row_base = (cand_ly + R) * CAND_STRIDE;
-            let mut cand_row = [0.0_f32; 7];
-
-            unroll!(K in 0..7 => {
-                let col = (cand_lx_base + K).min(max_col);
-                cand_row[K as usize] = read_unchecked(cand_tile, row_base + col) as f32;
-            });
-
-            unroll!(COL in 0..4 => {
-                let ref_val = ref_cache[(R * 4 + COL) as usize];
-
-                unroll!(B in 0..4 => {
-                    let cand_val = cand_row[(COL + B) as usize];
-                    let diff = ref_val - cand_val;
-                    acc[B as usize] = ffma(diff, diff, acc[B as usize]);
-                });
-            });
+        unroll!(K in 0..7 => {
+            cand_row[K as usize] = read_unchecked(cand_tile, row_base + K) as f32;
         });
 
-        acc
+        cand_row
+    }
+
+    #[inline(always)]
+    fn accumulate_row<const REF_ROW: u32>(
+        ref_cache: &[f32; 16],
+        cand_row: &[f32; 7],
+        acc: [f32; 4],
+    ) -> [f32; 4] {
+        accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
     }
 }
 
 impl TiledBoxSearch<2> for F16ChromaSearch {
-    type RefCache = [u32; 16];
+    type RefCache = ChromaRefCache;
+    type CandRow = ChromaCandRow;
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -281,27 +381,19 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         height: u32,
         lid: u32,
     ) {
-        let total = active_w * active_h;
-        let slot_base = centre_slot * height;
-        let mut index = lid;
-
-        if index < total {
-            loop {
-                let local_y = index / active_w;
-                let local_x = index - local_y * active_w;
-                let global_x = tile_x0 + local_x;
-                let global_y = tile_y0 + local_y;
-                let ring_index = (slot_base + global_y) * width + global_x;
-                let packed_word = read_unchecked(search_ring, ring_index);
-                let tile_index = local_y * CAND_STRIDE + local_x;
-                write_unchecked(cand_tile, tile_index, packed_word);
-
-                index += THREADS;
-                if index >= total {
-                    break;
-                }
-            }
-        }
+        load_cand_tile_batched::<u32, CAND_ELEMS, CAND_STRIDE, THREADS>(
+            search_ring,
+            cand_tile,
+            tile_x0,
+            tile_y0,
+            active_w,
+            active_h,
+            centre_slot,
+            width,
+            height,
+            lid,
+            0_u32,
+        );
     }
 
     #[inline(always)]
@@ -309,60 +401,64 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
-    ) -> [u32; 16] {
-        let mut cache = [0_u32; 16];
+    ) -> ChromaRefCache {
+        let mut ref_u = [0.0_f32; 16];
+        let mut ref_v = [0.0_f32; 16];
 
         unroll!(R in 0..4 => {
             let row_base = (ref_ly + R) * CAND_STRIDE + ref_lx;
 
             unroll!(COL in 0..4 => {
                 let packed_word = read_unchecked(cand_tile, row_base + COL);
-                cache[(R * 4 + COL) as usize] = packed_word;
+                let ref_pair = half2_from_bits(packed_word);
+                let (val_u, val_v) = half2_to_f32x2(ref_pair);
+                let index = (R * 4 + COL) as usize;
+                ref_u[index] = val_u;
+                ref_v[index] = val_v;
             });
         });
 
-        cache
+        ChromaRefCache { u: ref_u, v: ref_v }
     }
 
     #[inline(always)]
-    fn subblock_ssd_4x<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+    fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
         cand_tile: &[u32; CAND_ELEMS],
-        ref_cache: &[u32; 16],
-        _ref_lx: u32,
-        _ref_ly: u32,
         cand_lx_base: u32,
-        cand_ly: u32,
-        active_w: u32,
+        cand_y: u32,
+    ) -> ChromaCandRow {
+        let row_base = cand_y * CAND_STRIDE + cand_lx_base;
+        let mut cand_u = [0.0_f32; 7];
+        let mut cand_v = [0.0_f32; 7];
+
+        unroll!(K in 0..7 => {
+            let cand_word = read_unchecked(cand_tile, row_base + K);
+            let cand_pair = half2_from_bits(cand_word);
+            let (val_u, val_v) = half2_to_f32x2(cand_pair);
+            cand_u[K as usize] = val_u;
+            cand_v[K as usize] = val_v;
+        });
+
+        ChromaCandRow { u: cand_u, v: cand_v }
+    }
+
+    #[inline(always)]
+    fn accumulate_row<const REF_ROW: u32>(
+        ref_cache: &ChromaRefCache,
+        cand_row: &ChromaCandRow,
+        mut acc: [f32; 4],
     ) -> [f32; 4] {
-        let max_col = active_w - 1;
-        let mut acc = [0.0_f32; 4];
+        unroll!(COL in 0..4 => {
+            let ref_index = (REF_ROW * 4 + COL) as usize;
+            let ref_u = ref_cache.u[ref_index];
+            let ref_v = ref_cache.v[ref_index];
 
-        unroll!(R in 0..4 => {
-            let row_base = (cand_ly + R) * CAND_STRIDE;
-            let mut cand_u = [0.0_f32; 7];
-            let mut cand_v = [0.0_f32; 7];
-
-            unroll!(K in 0..7 => {
-                let col = (cand_lx_base + K).min(max_col);
-                let cand_word = read_unchecked(cand_tile, row_base + col);
-                let cand_pair = half2_from_bits(cand_word);
-                let (val_u, val_v) = half2_to_f32x2(cand_pair);
-                cand_u[K as usize] = val_u;
-                cand_v[K as usize] = val_v;
-            });
-
-            unroll!(COL in 0..4 => {
-                let ref_word = ref_cache[(R * 4 + COL) as usize];
-                let ref_pair = half2_from_bits(ref_word);
-                let (ref_u, ref_v) = half2_to_f32x2(ref_pair);
-
-                unroll!(B in 0..4 => {
-                    let offset = (COL + B) as usize;
-                    let diff_u = ref_u - cand_u[offset];
-                    let diff_v = ref_v - cand_v[offset];
-                    let next = ffma(diff_u, diff_u, acc[B as usize]);
-                    acc[B as usize] = ffma(diff_v, diff_v, next);
-                });
+            unroll!(B in 0..4 => {
+                let offset = (COL + B) as usize;
+                let diff_u = ref_u - cand_row.u[offset];
+                let diff_v = ref_v - cand_row.v[offset];
+                let next = ffma(diff_u, diff_u, acc[B as usize]);
+                acc[B as usize] = ffma(diff_v, diff_v, next);
             });
         });
 
@@ -528,34 +624,53 @@ fn sliding_box_tiled_interior_centre<
     let mut best_d = [UNFILLED_DISTANCE; 8];
     let radius_i32 = spatial_radius as i32;
     let span = 2 * spatial_radius + 1;
+    let sub_slice = REFS_Y * SUB_X;
     let mut batch_iter = 0_u32;
-    let mut dy_step = 0_u32;
+    let mut dx_base = 0_u32;
 
-    if dy_step < span {
+    if dx_base < span {
         loop {
-            let dy = dy_step as i32 - radius_i32;
-            let cand_ly = ty * STEP + dy_step;
-            let cand_ref_y = (ref_y as i32 + dy) as u32;
-            let mut dx_base = 0_u32;
+            let cand_lx_base = tx * STEP + dx_base;
+            let cand_y0 = ty * STEP;
+            let mut row0 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0);
+            let mut row1 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 1);
+            let mut row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 2);
+            let mut dy_step = 0_u32;
 
-            if dx_base < span {
+            if dy_step < span {
                 loop {
-                    let bank = (batch_iter & 1) * (BOX_TILED_BATCH * THREADS);
-                    let cand_lx_base = tx * STEP + dx_base;
+                    let dy = dy_step as i32 - radius_i32;
+                    let cand_ref_y = (ref_y as i32 + dy) as u32;
+                    let bank = (batch_iter & 1) * (BOX_TILED_BATCH * sub_slice);
 
-                    let ssds = S::subblock_ssd_4x::<CAND_ELEMS, CAND_STRIDE>(
+                    let acc = S::accumulate_row::<0>(&ref_cache, &row0, [0.0_f32; 4]);
+                    row0 = row1;
+                    let acc = S::accumulate_row::<1>(&ref_cache, &row0, acc);
+                    row1 = row2;
+                    let acc = S::accumulate_row::<2>(&ref_cache, &row1, acc);
+                    row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(
                         cand_tile,
-                        &ref_cache,
-                        ref_lx,
-                        ref_ly,
                         cand_lx_base,
-                        cand_ly,
-                        active_w,
+                        cand_y0 + dy_step + 3,
                     );
+                    let ssds = S::accumulate_row::<3>(&ref_cache, &row2, acc);
+
+                    let mut pair_sums = [0.0_f32; 4];
 
                     unroll!(B in 0..4 => {
-                        write_unchecked(sub_buf, bank + B * THREADS + lid, ssds[B as usize]);
+                        let b_index = B as usize;
+                        let right = plane_shuffle_down_f32(ssds[b_index], 1);
+                        pair_sums[b_index] = ssds[b_index] + right;
                     });
+
+                    if ty > 0 {
+                        let write_offset = lid - SUB_X;
+
+                        unroll!(B in 0..4 => {
+                            let slot = bank + B * sub_slice + write_offset;
+                            write_unchecked(sub_buf, slot, pair_sums[B as usize]);
+                        });
+                    }
                     sync_cube();
 
                     unroll!(B in 0..4 => {
@@ -571,12 +686,9 @@ fn sliding_box_tiled_interior_centre<
                             let is_self = (dx == 0) & (dy == 0);
 
                             if is_ref {
-                                let slot = bank + B * THREADS;
-                                let s00 = read_unchecked(sub_buf, slot + lid);
-                                let s01 = read_unchecked(sub_buf, slot + lid + 1);
-                                let s10 = read_unchecked(sub_buf, slot + lid + SUB_X);
-                                let s11 = read_unchecked(sub_buf, slot + lid + SUB_X + 1);
-                                let raw_ssd = (s00 + s01) + (s10 + s11);
+                                let slot = bank + B * sub_slice + lid;
+                                let below = read_unchecked(sub_buf, slot);
+                                let raw_ssd = pair_sums[B as usize] + below;
                                 let scored = raw_ssd * scale;
 
                                 let corrected = if grain_on {
@@ -597,15 +709,15 @@ fn sliding_box_tiled_interior_centre<
                     });
 
                     batch_iter += 1;
-                    dx_base += BOX_TILED_BATCH;
-                    if dx_base >= span {
+                    dy_step += 1;
+                    if dy_step >= span {
                         break;
                     }
                 }
             }
 
-            dy_step += 1;
-            if dy_step >= span {
+            dx_base += BOX_TILED_BATCH;
+            if dx_base >= span {
                 break;
             }
         }

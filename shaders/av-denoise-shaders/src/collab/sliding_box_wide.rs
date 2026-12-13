@@ -29,15 +29,15 @@ const fn box_wide_cand_elems(pixel_elems: u32) -> usize {
     (BOX_WIDE_CAND_STRIDE * BOX_WIDE_CAND_HEIGHT * pixel_elems) as usize
 }
 
-/// Double-buffered 4-offset sub-block SSD floats for one 128-thread workgroup.
-const BOX_WIDE_SUB_BUF_FLOATS: usize = (2 * BOX_TILED_BATCH * BOX_WIDE_THREADS) as usize;
+/// Double-buffered 4-offset horizontal-pair SSD floats for rows `1..=BOX_WIDE_REFS_Y`.
+const BOX_WIDE_SUB_BUF_FLOATS: usize = (2 * BOX_TILED_BATCH * BOX_WIDE_REFS_Y * BOX_WIDE_SUB_X) as usize;
 
 const _: () = assert!(
     BOX_WIDE_THREADS == 128
         && BOX_WIDE_CAND_HEIGHT == 50
         && box_wide_cand_elems(1) == 4200
-        && BOX_WIDE_SUB_BUF_FLOATS == 1024,
-    "128-thread wide sliding-box assumes 15x7 refs, 84x50 candidate tile and 1024-float sub_buf"
+        && BOX_WIDE_SUB_BUF_FLOATS == 896,
+    "128-thread wide sliding-box assumes 15x7 refs, 84x50 candidate tile and 896-float sub_buf"
 );
 
 /// Emits one 128-thread f32 wide sliding-box `collab_search` compute entry point.
