@@ -20,6 +20,7 @@ use av_denoise_core::{Engine, EngineSpec, GpuClient};
 
 use self::accelerate::Accelerator;
 pub use self::device::Device;
+pub use self::enumerate::selected_device_memory_bytes;
 pub(crate) use self::placement::DevicePlacement;
 use self::resolve::resolve;
 use self::sniff::sniff_best_accelerator;

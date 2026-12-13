@@ -37,7 +37,8 @@ pub struct CommonArgs {
     /// two, and otherwise open separate devices unless
     /// `--shared-device` is set.
     ///
-    /// `1` is valid and useful for debugging. Defaults to 2 when unset.
+    /// `1` is valid and useful for debugging. When unset, defaults to 1 for 4K
+    /// inputs or GPUs with 4 GiB or less of working memory, and 2 otherwise.
     #[arg(short = 'W', long)]
     pub workers: Option<usize>,
 
@@ -55,7 +56,8 @@ pub struct CommonArgs {
     /// Av1an chunking does. Raise it when one run has the machine to
     /// itself and the decoder is the bottleneck.
     ///
-    /// Defaults to 1.5GiB when unset.
+    /// When unset, defaults to 1 GiB on GPUs with 8 GiB or less of working
+    /// memory, and 1.5 GiB otherwise.
     #[arg(long, value_name = "SIZE", value_parser = parse_frame_budget)]
     pub frame_budget: Option<u64>,
 

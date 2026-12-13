@@ -3,6 +3,7 @@ mod bestsource;
 mod convert;
 mod coordinator;
 mod decode;
+mod defaults;
 mod dispatch;
 mod report;
 mod run;

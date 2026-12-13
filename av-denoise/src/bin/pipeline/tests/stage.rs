@@ -225,9 +225,9 @@ fn the_default_budget_feeds_the_default_workers_at_4k_10_bit() {
     for temporal_radius in [2, 4] {
         let held_frames = nl4d_held_frames(temporal_radius);
         let permits = checked_frame_permits(
-            crate::DEFAULT_FRAME_BUDGET_BYTES,
+            crate::pipeline::DEFAULT_FRAME_BUDGET_BYTES,
             UHD_10_BIT_FRAME_BYTES,
-            crate::DEFAULT_WORKERS,
+            crate::pipeline::DEFAULT_WORKERS,
             held_frames,
         );
 
@@ -245,7 +245,7 @@ fn an_explicit_budget_below_the_floor_is_still_rejected_at_4k_10_bit() {
     let permits = checked_frame_permits(
         1 << 30,
         UHD_10_BIT_FRAME_BYTES,
-        crate::DEFAULT_WORKERS,
+        crate::pipeline::DEFAULT_WORKERS,
         held_frames,
     );
 

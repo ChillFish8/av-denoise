@@ -14,13 +14,7 @@ use self::cli::{Args, Command, InputSource, RunOptions, run_list_devices, run_sy
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Scene workers used when `--workers` is not given.
-const DEFAULT_WORKERS: usize = 2;
-
-/// Frame budget in bytes used when `--frame-budget` is not given, 1.5 GiB.
-const DEFAULT_FRAME_BUDGET_BYTES: u64 = 1536 << 20;
-
-/// Runs the scene-parallel pipeline on an input, with defaults for unset worker and budget flags.
+/// Runs the scene-parallel pipeline on an input.
 fn run_input(
     opts: &RunOptions,
     input: &InputSource,
@@ -28,9 +22,6 @@ fn run_input(
     workers: Option<usize>,
     frame_budget: Option<u64>,
 ) -> Result<(), anyhow::Error> {
-    let workers = workers.unwrap_or(DEFAULT_WORKERS);
-    let frame_budget = frame_budget.unwrap_or(DEFAULT_FRAME_BUDGET_BYTES);
-
     tracing::info!(input = %input, "reading input");
 
     pipeline::run(opts, input, cache, workers, frame_budget)

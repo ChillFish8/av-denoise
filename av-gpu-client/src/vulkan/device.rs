@@ -210,6 +210,9 @@ fn enumerate_on(instance: &ash::Instance) -> Result<Vec<EnumeratedDevice>, GpuEr
             _ => continue,
         };
 
+        // SAFETY: `physical` came from this instance.
+        let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+        let device_memory_bytes = device_local_memory_bytes(&memory);
         let raw_name = properties.device_name_as_c_str();
         let name = raw_name.map(CStr::to_string_lossy).unwrap_or_default();
         devices.push(EnumeratedDevice {
@@ -218,6 +221,7 @@ fn enumerate_on(instance: &ash::Instance) -> Result<Vec<EnumeratedDevice>, GpuEr
             vendor_id: properties.vendor_id,
             device_id: properties.device_id,
             is_discrete,
+            device_memory_bytes,
         });
     }
 
@@ -429,6 +433,7 @@ impl Support {
             .memory_types_as_slice()
             .iter()
             .any(|memory_type| memory_type.property_flags.contains(host_mapped));
+        let device_memory_bytes = device_local_memory_bytes(memory);
         let limits = &self.properties.limits;
         let storage_offset_alignment = limits.min_storage_buffer_offset_alignment;
 
@@ -445,9 +450,21 @@ impl Support {
             max_workgroup_invocations: limits.max_compute_work_group_invocations,
             max_workgroup_size: limits.max_compute_work_group_size,
             host_mapped_device_memory,
+            device_memory_bytes,
             storage_offset_alignment: storage_offset_alignment.max(4),
         }
     }
+}
+
+/// The size in bytes of the largest device-local memory heap on the device.
+fn device_local_memory_bytes(memory: &vk::PhysicalDeviceMemoryProperties) -> u64 {
+    memory
+        .memory_heaps_as_slice()
+        .iter()
+        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|heap| heap.size)
+        .max()
+        .unwrap_or(0)
 }
 
 /// How far pipelines on a device can control their subgroups.

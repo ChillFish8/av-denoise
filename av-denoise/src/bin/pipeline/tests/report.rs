@@ -179,8 +179,8 @@ fn run_clip(bytes: Vec<u8>, workers: usize, timing_report: bool) -> (Vec<u8>, Ru
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(workers),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds: None,
         timing_report,
@@ -240,8 +240,8 @@ fn deterministic_and_single_worker_runs_stay_on_one_queue() {
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers: 2,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(2),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds: None,
         timing_report: false,

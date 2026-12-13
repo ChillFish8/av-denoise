@@ -44,8 +44,8 @@ fn run_over_with(
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers,
-        frame_budget_bytes: budget,
+        workers: Some(workers),
+        frame_budget_bytes: Some(budget),
         visible: false,
         avds: None,
         timing_report: false,
@@ -93,8 +93,8 @@ fn a_file_input_round_trips_every_frame() {
     let writer = output.clone();
     let opener = move || open_file(&path, IndexCache::Disabled);
     let settings = RunSettings {
-        workers: 1,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(1),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds: None,
         timing_report: false,
@@ -200,8 +200,8 @@ fn a_failed_write_is_reported_over_the_worker_disconnect() {
         open_y4m(reader)
     };
     let settings = RunSettings {
-        workers: 2,
-        frame_budget_bytes: 1 << 30,
+        workers: Some(2),
+        frame_budget_bytes: Some(1 << 30),
         visible: false,
         avds: None,
         timing_report: false,
