@@ -11,10 +11,10 @@ use tracing_indicatif::writer::Stderr;
 use crate::cli::ProgressMode;
 
 const DENOISE_BAR_TEMPLATE: &str =
-    "{msg} [{bar:40.cyan/dim}] {pos} / {len} frames | {fps.green} | eta {eta.yellow}";
-const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps.green}";
-const SPINNER_TEMPLATE: &str = "{spinner.cyan} {msg} | {elapsed.yellow}";
-const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta.yellow}";
+    "{msg} [{bar:40.cyan/dim}] {pos} / {len} frames | {fps:.green} | eta {eta:.yellow}";
+const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps:.green}";
+const SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg} | {elapsed:.yellow}";
+const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta:.yellow}";
 const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
 const SPINNER_TICK: Duration = Duration::from_millis(100);
 
@@ -241,6 +241,7 @@ impl TuneBarState {
             self.overall.set_message("tuning");
             self.overall.set_length(total_sites);
             self.overall.set_position(0);
+            self.overall.reset_eta();
             self.started_sites = true;
             self.base_sites = 0;
             return;
@@ -347,7 +348,88 @@ pub fn finish(progress_bar: &ProgressBar) {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
+    use indicatif::{ProgressDrawTarget, TermLike};
+
     use super::*;
+
+    #[derive(Debug)]
+    struct BufferTerm {
+        output: Arc<Mutex<String>>,
+    }
+
+    impl BufferTerm {
+        fn new() -> (Self, Arc<Mutex<String>>) {
+            let output = Arc::new(Mutex::new(String::new()));
+            let shared = Arc::clone(&output);
+            let term = Self { output };
+
+            (term, shared)
+        }
+    }
+
+    impl TermLike for BufferTerm {
+        fn width(&self) -> u16 {
+            120
+        }
+
+        fn move_cursor_up(&self, _lines: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_down(&self, _lines: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_right(&self, _columns: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn move_cursor_left(&self, _columns: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write_line(&self, text: &str) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.push_str(text);
+            buffer.push('\n');
+            Ok(())
+        }
+
+        fn write_str(&self, text: &str) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.push_str(text);
+            Ok(())
+        }
+
+        fn clear_line(&self) -> io::Result<()> {
+            let mut buffer = self.output.lock().expect("buffer lock");
+            buffer.clear();
+            Ok(())
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn render_bar(length: Option<u64>, style: ProgressStyle, message: &str, position: u64) -> String {
+        let (term, output) = BufferTerm::new();
+        let boxed_term = Box::new(term);
+        let draw_target = ProgressDrawTarget::term_like(boxed_term);
+        let bar = ProgressBar::with_draw_target(length, draw_target);
+        bar.set_style(style);
+        bar.set_message(message.to_owned());
+        if position > 0 {
+            bar.set_position(position);
+        }
+
+        bar.tick();
+
+        let guard = output.lock().expect("buffer lock");
+        guard.clone()
+    }
 
     #[test]
     fn visibility_auto_terminal() {
@@ -419,6 +501,57 @@ mod tests {
         assert!(ProgressStyle::with_template(SPINNER_TEMPLATE).is_ok());
         assert!(ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE).is_ok());
         assert!(ProgressStyle::with_template(TUNE_DETAIL_TEMPLATE).is_ok());
+    }
+
+    #[test]
+    fn templates_render_all_placeholders() {
+        let denoise_bar_style = denoise_style(DENOISE_BAR_TEMPLATE).expect("denoise bar template");
+        let denoise_bar = render_bar(Some(10), denoise_bar_style, "denoising", 5);
+        assert!(denoise_bar.contains("fps"), "rendered: {denoise_bar:?}");
+        let (_, denoise_eta) = denoise_bar
+            .split_once("eta ")
+            .expect("denoise bar should contain eta label");
+        assert!(
+            !denoise_eta.trim().is_empty(),
+            "denoise bar eta was empty: {denoise_bar:?}"
+        );
+
+        let unbounded_style = denoise_style(DENOISE_UNBOUNDED_TEMPLATE).expect("denoise unbounded template");
+        let unbounded_bar = render_bar(None, unbounded_style, "denoising", 5);
+        assert!(unbounded_bar.contains("fps"), "rendered: {unbounded_bar:?}");
+
+        let spinner_style = ProgressStyle::with_template(SPINNER_TEMPLATE).expect("spinner template");
+        let spinner = render_bar(None, spinner_style, "indexing input", 0);
+        let (spinner_prefix, _) = spinner
+            .split_once("indexing input")
+            .expect("spinner should contain message");
+        assert!(
+            !spinner_prefix.trim().is_empty(),
+            "spinner prefix was empty: {spinner:?}"
+        );
+        let (_, spinner_elapsed) = spinner
+            .split_once("| ")
+            .expect("spinner should contain elapsed separator");
+        assert!(
+            !spinner_elapsed.trim().is_empty(),
+            "spinner elapsed was empty: {spinner:?}"
+        );
+
+        let tune_overall_style =
+            ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE).expect("tune overall template");
+        let tune_overall = render_bar(Some(4), tune_overall_style, "tuning", 1);
+        let (_, tune_eta) = tune_overall
+            .split_once("eta ")
+            .expect("tune overall should contain eta label");
+        assert!(
+            !tune_eta.trim().is_empty(),
+            "tune overall eta was empty: {tune_overall:?}"
+        );
+
+        let tune_detail_style =
+            ProgressStyle::with_template(TUNE_DETAIL_TEMPLATE).expect("tune detail template");
+        let tune_detail = render_bar(Some(8), tune_detail_style, "motion: motion_search", 2);
+        assert!(tune_detail.contains("kernels"), "rendered: {tune_detail:?}");
     }
 
     #[test]
