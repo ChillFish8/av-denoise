@@ -22,6 +22,8 @@ pub struct TuneResult {
     pub entries_hashes: BTreeMap<SiteKey, u64>,
     /// Unix epoch seconds when each site key was last tuned or used.
     pub last_used: BTreeMap<SiteKey, u64>,
+    /// Per-site catalog hashes recorded when this result was last saved.
+    pub site_catalog: BTreeMap<String, u64>,
 }
 
 /// The candidates that passed their output check at one site key.
@@ -209,6 +211,8 @@ impl TuneResult {
             let entry = self.last_used.entry(key).or_insert(ts);
             *entry = (*entry).max(ts);
         }
+
+        self.site_catalog.extend(newer.site_catalog);
     }
 
     /// Whether `key` was fully ranked or its tuning failed, so it needs no more tuning.

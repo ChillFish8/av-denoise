@@ -9,6 +9,9 @@ mod motion_quick_search;
 mod motion_subpixel;
 mod window;
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 use av_gpu_client::tune::SiteCandidate;
 
 pub use self::accumulate::AccumulateCandidate;
@@ -64,4 +67,146 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         MOTION_SUBPIXEL => SubpixelCandidate::from_name(name).is_some(),
         _ => false,
     }
+}
+
+/// FNV-1a 64-bit offset basis.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a 64-bit prime.
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    hash
+}
+
+fn fnv_u64(hash: u64, value: u64) -> u64 {
+    let bytes = value.to_le_bytes();
+    fnv_bytes(hash, &bytes)
+}
+
+fn matches_nlm_window(name: &str) -> bool {
+    name.starts_with("nlm_window_")
+}
+
+fn matches_nlm_accumulate(name: &str) -> bool {
+    name.starts_with("nlm_accumulate_")
+}
+
+fn matches_collab_fused(name: &str) -> bool {
+    name.starts_with("collab_fused_")
+}
+
+fn matches_collab_search(name: &str) -> bool {
+    name.starts_with("collab_search_")
+}
+
+fn matches_collab_filter(name: &str) -> bool {
+    name.starts_with("collab_filter_")
+}
+
+fn matches_motion_subpixel(name: &str) -> bool {
+    name == "pass_subpixel" || name.starts_with("pass_subpixel_")
+}
+
+fn matches_motion_level3(name: &str) -> bool {
+    name == "pass_level_search_level3" || name.starts_with("pass_level_search_level3_")
+}
+
+fn matches_motion_quick_search(name: &str) -> bool {
+    name == "pass_quick_search" || name.starts_with("pass_quick_search_")
+}
+
+pub(crate) type ShaderMatcher = fn(&str) -> bool;
+
+fn site_digest<C: SiteCandidate>(matches_shader: ShaderMatcher) -> u64 {
+    let mut hash = FNV_OFFSET;
+    hash = fnv_bytes(hash, C::SITE.as_bytes());
+    hash = fnv_u64(hash, C::ALL.len() as u64);
+
+    for &candidate in C::ALL {
+        let name_bytes = candidate.name().as_bytes();
+        let fidelity_bytes = candidate.fidelity().class().name().as_bytes();
+        hash = fnv_bytes(hash, name_bytes);
+        hash = fnv_bytes(hash, fidelity_bytes);
+    }
+
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    {
+        for entry in crate::gpu::shader_index::ALL {
+            if matches_shader(entry.name) {
+                hash = fnv_bytes(hash, entry.name.as_bytes());
+                hash = fnv_u64(hash, entry.source_hash);
+            }
+        }
+    }
+
+    #[cfg(not(any(feature = "vulkan", feature = "metal")))]
+    {
+        let _ = matches_shader;
+    }
+
+    hash
+}
+
+fn build_site_catalog() -> BTreeMap<String, u64> {
+    let mut catalog = BTreeMap::new();
+    catalog.insert(
+        NLM_WINDOW.to_string(),
+        site_digest::<WindowCandidate>(matches_nlm_window),
+    );
+    catalog.insert(
+        NLM_ACCUMULATE.to_string(),
+        site_digest::<AccumulateCandidate>(matches_nlm_accumulate),
+    );
+    catalog.insert(
+        COLLAB_FUSED.to_string(),
+        site_digest::<CollabVariant>(matches_collab_fused),
+    );
+    catalog.insert(
+        COLLAB_SEARCH.to_string(),
+        site_digest::<SearchVariant>(matches_collab_search),
+    );
+    catalog.insert(
+        COLLAB_FILTER.to_string(),
+        site_digest::<FilterCandidate>(matches_collab_filter),
+    );
+    catalog.insert(
+        MOTION_SUBPIXEL.to_string(),
+        site_digest::<SubpixelCandidate>(matches_motion_subpixel),
+    );
+    catalog.insert(
+        MOTION_LEVEL3.to_string(),
+        site_digest::<Level3Candidate>(matches_motion_level3),
+    );
+    catalog.insert(
+        MOTION_QUICK_SEARCH.to_string(),
+        site_digest::<QuickSearchCandidate>(matches_motion_quick_search),
+    );
+    catalog
+}
+
+static SITE_CATALOG: LazyLock<BTreeMap<String, u64>> = LazyLock::new(build_site_catalog);
+
+/// Per-site catalog hashes for every tunable launch site in this build.
+pub fn site_catalog() -> &'static BTreeMap<String, u64> {
+    &SITE_CATALOG
+}
+
+#[cfg(test)]
+pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
+    vec![
+        (NLM_WINDOW, matches_nlm_window),
+        (NLM_ACCUMULATE, matches_nlm_accumulate),
+        (COLLAB_FUSED, matches_collab_fused),
+        (COLLAB_SEARCH, matches_collab_search),
+        (COLLAB_FILTER, matches_collab_filter),
+        (MOTION_SUBPIXEL, matches_motion_subpixel),
+        (MOTION_LEVEL3, matches_motion_level3),
+        (MOTION_QUICK_SEARCH, matches_motion_quick_search),
+    ]
 }

@@ -127,6 +127,9 @@ struct StoredFile {
     /// Unix epoch seconds when each site key was last tuned or used.
     #[serde(default)]
     last_used: BTreeMap<String, u64>,
+    /// Per-site catalog hashes recorded when this result was saved.
+    #[serde(default)]
+    site_catalog: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -252,6 +255,30 @@ impl TuneStore {
             mark_incomplete(&mut result);
         }
 
+        result
+    }
+
+    /// Loads the result stored for `identity` and reconciles it against `current_catalog`.
+    pub fn load_with_catalog(
+        &self,
+        identity: &DeviceIdentity,
+        known: impl Fn(&str, &str) -> bool,
+        current_catalog: &BTreeMap<String, u64>,
+    ) -> TuneResult {
+        let now = now_secs();
+        self.load_at_with_catalog(identity, now, known, current_catalog)
+    }
+
+    /// Loads the result stored for `identity` at `now` and reconciles it against `current_catalog`.
+    pub fn load_at_with_catalog(
+        &self,
+        identity: &DeviceIdentity,
+        now: u64,
+        known: impl Fn(&str, &str) -> bool,
+        current_catalog: &BTreeMap<String, u64>,
+    ) -> TuneResult {
+        let mut result = self.load_at(identity, now, known);
+        reconcile_catalog(&mut result, current_catalog);
         result
     }
 
@@ -541,6 +568,7 @@ fn encode(identity: &DeviceIdentity, result: &TuneResult) -> StoredFile {
         identities,
         entries_hashes,
         last_used,
+        site_catalog: result.site_catalog.clone(),
     }
 }
 
@@ -581,6 +609,68 @@ fn decode_progress(stored: Option<&StoredProgress>) -> CompileProgress {
 fn mark_incomplete(result: &mut TuneResult) {
     for ranking in result.profiles.values_mut() {
         ranking.complete = false;
+    }
+}
+
+/// Reconciles `result` against `current_catalog`, dropping stale sites and invalidating affected
+/// profiles.
+fn reconcile_catalog(result: &mut TuneResult, current_catalog: &BTreeMap<String, u64>) {
+    let has_unseen = current_catalog
+        .keys()
+        .any(|site| !result.site_catalog.contains_key(site));
+
+    let mut stale_sites = BTreeSet::new();
+
+    for (site, &current_hash) in current_catalog {
+        let stored_hash = result.site_catalog.get(site).copied();
+        if stored_hash != Some(current_hash) {
+            stale_sites.insert(site.clone());
+        }
+    }
+
+    for key in result.sites.keys() {
+        let site = key.site();
+        if !current_catalog.contains_key(site) {
+            stale_sites.insert(site.to_string());
+        }
+    }
+
+    for key in &result.failed {
+        let site = key.site();
+        if !current_catalog.contains_key(site) {
+            stale_sites.insert(site.to_string());
+        }
+    }
+
+    for ranking in result.profiles.values() {
+        for key in &ranking.sites {
+            let site = key.site();
+            if !current_catalog.contains_key(site) {
+                stale_sites.insert(site.to_string());
+            }
+        }
+    }
+
+    if !stale_sites.is_empty() {
+        result.sites.retain(|key, _| !stale_sites.contains(key.site()));
+        result.failed.retain(|key| !stale_sites.contains(key.site()));
+        result
+            .entries_hashes
+            .retain(|key, _| !stale_sites.contains(key.site()));
+        result
+            .last_used
+            .retain(|key, _| !stale_sites.contains(key.site()));
+    }
+
+    if has_unseen {
+        mark_incomplete(result);
+    } else if !stale_sites.is_empty() {
+        for ranking in result.profiles.values_mut() {
+            let affected = ranking.sites.iter().any(|key| stale_sites.contains(key.site()));
+            if affected {
+                ranking.complete = false;
+            }
+        }
     }
 }
 
@@ -768,6 +858,7 @@ fn decode(text: &str, identity: &DeviceIdentity, now: u64) -> Result<(TuneResult
         }
     }
 
+    result.site_catalog = stored.site_catalog;
     stamp_missing_last_used(&mut result, now);
 
     Ok((result, dropped))
@@ -806,6 +897,22 @@ pub fn resolve_with_filter(
     reload_with_filter(store, identity, known)
 }
 
+/// Like [resolve_with_filter], reconciling both remembered and disk results against
+/// `current_catalog`.
+pub fn resolve_with_catalog(
+    store: Option<&Path>,
+    identity: &DeviceIdentity,
+    known: impl Fn(&str, &str) -> bool,
+    current_catalog: &BTreeMap<String, u64>,
+) -> TuneResult {
+    if let Some(mut result) = remembered(store, identity) {
+        reconcile_catalog(&mut result, current_catalog);
+        return result;
+    }
+
+    reload_with_catalog(store, identity, known, current_catalog)
+}
+
 /// Reads the store's file for `identity` afresh and remembers it.
 ///
 /// With no store there is no file, so it returns what this process already holds, or an empty
@@ -826,6 +933,27 @@ pub fn reload_with_filter(
     };
 
     let loaded = TuneStore::at(dir).load_with_filter(identity, known);
+    remember(store, identity, &loaded);
+    loaded
+}
+
+/// Like [reload_with_filter], reconciling the loaded or remembered result against
+/// `current_catalog`.
+pub fn reload_with_catalog(
+    store: Option<&Path>,
+    identity: &DeviceIdentity,
+    known: impl Fn(&str, &str) -> bool,
+    current_catalog: &BTreeMap<String, u64>,
+) -> TuneResult {
+    let Some(dir) = store else {
+        let held = remembered(None, identity);
+        let mut result = held.unwrap_or_default();
+        reconcile_catalog(&mut result, current_catalog);
+        return result;
+    };
+
+    let store_handle = TuneStore::at(dir);
+    let loaded = store_handle.load_with_catalog(identity, known, current_catalog);
     remember(store, identity, &loaded);
     loaded
 }
