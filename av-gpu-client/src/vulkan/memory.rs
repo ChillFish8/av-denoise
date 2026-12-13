@@ -189,6 +189,7 @@ pub(super) fn query_budgets(instance: &ash::Instance, physical: vk::PhysicalDevi
 pub(super) struct BufferMemory {
     pub buffer: vk::Buffer,
     pub allocation: Allocation,
+    buffer_size: u64,
 }
 
 impl BufferMemory {
@@ -261,7 +262,11 @@ impl BufferMemory {
             return Err(bind_failure);
         }
 
-        Ok(BufferMemory { buffer, allocation })
+        Ok(BufferMemory {
+            buffer,
+            allocation,
+            buffer_size: size,
+        })
     }
 
     pub fn is_device_local(&self) -> bool {
@@ -277,6 +282,10 @@ impl BufferMemory {
 
     pub fn size(&self) -> u64 {
         self.allocation.size()
+    }
+
+    pub fn buffer_size(&self) -> u64 {
+        self.buffer_size
     }
 
     /// The mapped bytes, for memory the host can see.

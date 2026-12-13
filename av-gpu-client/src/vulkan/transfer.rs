@@ -27,7 +27,7 @@ pub(super) struct Slot {
 
 impl Slot {
     pub fn capacity(&self) -> u64 {
-        self.memory.as_ref().map_or(0, BufferMemory::size)
+        self.memory.as_ref().map_or(0, BufferMemory::buffer_size)
     }
 
     /// The slot's buffer. It is null until the slot first grows.

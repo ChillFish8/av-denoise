@@ -3,6 +3,8 @@ mod memory;
 mod pipeline;
 mod pipeline_cache;
 mod queue;
+#[cfg(test)]
+mod tests;
 mod timestamps;
 mod transfer;
 

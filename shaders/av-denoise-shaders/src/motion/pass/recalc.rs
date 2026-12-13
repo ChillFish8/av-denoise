@@ -388,6 +388,8 @@ pub fn pass_recalculate_search(
     sync_cube();
 
     let energy = sum_search_planes(plane_ssds, planes);
+    sync_cube();
+
     let v = read_unchecked(guide_stats, STATS_V);
     let area = read_unchecked(guide_stats, STATS_AREA);
     let weight = compute_recalc_weight(energy, v, area, params);

@@ -149,6 +149,8 @@ pub(super) fn pass_level_search_fine<
     } else {
         subgroup_sq
     };
+    sync_cube();
+
     let mean = total * const { 1.0 / (BLOCK * BLOCK) as f32 };
     let energy = fmax(ffma(-total, mean, total_sq), 0.0);
     let quick_v = read_unchecked(guide_stats, STATS_QUICK_V);

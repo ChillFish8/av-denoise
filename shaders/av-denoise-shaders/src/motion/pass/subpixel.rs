@@ -414,6 +414,8 @@ pub fn pass_subpixel(
             if round >= rounds {
                 break;
             }
+
+            sync_cube();
         }
     }
 
