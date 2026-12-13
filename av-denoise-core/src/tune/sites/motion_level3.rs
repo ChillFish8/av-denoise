@@ -12,12 +12,7 @@ use super::motion_common::{
     verify_motion_search_outputs,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::shader_index::{
-    PASS_LEVEL_SEARCH_LEVEL3,
-    PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE,
-    PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE,
-    PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25,
-};
+use crate::gpu::shader_index::{PASS_LEVEL_SEARCH_LEVEL3, PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -64,17 +59,12 @@ const STATS_QUICK_AREA: u32 = 1;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const BASELINE_SHARED_BYTES: usize = 2_896;
 
-/// Shared memory bytes used by the 4-block-per-workgroup Warp32 level-3 kernels.
+/// Shared memory bytes used by the 4-block-per-workgroup Warp32 level-3 kernel.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const WARP32_4BLK_SHARED_BYTES: usize = 11_072;
 
-/// Shared memory bytes used by the 2-block-per-workgroup Warp32 level-3 kernel.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-const WARP32_2BLK_SHARED_BYTES: usize = 5_536;
-
 const FAMILY_FINE_64_SINGLE_BLK: FamilyId = FamilyId("fine_64_single_blk");
 const FAMILY_WARP32_5WIDE: FamilyId = FamilyId("warp32_5wide");
-const FAMILY_WARP32_C25: FamilyId = FamilyId("warp32_c25");
 
 /// One kernel candidate for the `motion_level3` site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,10 +73,6 @@ pub enum Level3Candidate {
     Baseline,
     /// 128-thread Warp32 kernel with 4 blocks per workgroup and 5-wide horizontal blocking.
     Warp32Blocks4Wide5,
-    /// 64-thread Warp32 kernel with 2 blocks per workgroup and 5-wide horizontal blocking.
-    Warp32Blocks2Wide5,
-    /// 128-thread Warp32 kernel with 4 blocks per workgroup and one candidate per lane.
-    Warp32Blocks4C25,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -95,32 +81,27 @@ impl Level3Candidate {
         match self {
             Self::Baseline => &PASS_LEVEL_SEARCH_LEVEL3,
             Self::Warp32Blocks4Wide5 => &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE,
-            Self::Warp32Blocks2Wide5 => &PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE,
-            Self::Warp32Blocks4C25 => &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25,
         }
     }
 
     fn threads(self) -> u32 {
         match self {
             Self::Baseline => 64,
-            Self::Warp32Blocks4Wide5 | Self::Warp32Blocks4C25 => 128,
-            Self::Warp32Blocks2Wide5 => 64,
+            Self::Warp32Blocks4Wide5 => 128,
         }
     }
 
     fn blocks_per_wg(self) -> u32 {
         match self {
             Self::Baseline => 1,
-            Self::Warp32Blocks4Wide5 | Self::Warp32Blocks4C25 => 4,
-            Self::Warp32Blocks2Wide5 => 2,
+            Self::Warp32Blocks4Wide5 => 4,
         }
     }
 
     fn shared_bytes(self) -> usize {
         match self {
             Self::Baseline => BASELINE_SHARED_BYTES,
-            Self::Warp32Blocks4Wide5 | Self::Warp32Blocks4C25 => WARP32_4BLK_SHARED_BYTES,
-            Self::Warp32Blocks2Wide5 => WARP32_2BLK_SHARED_BYTES,
+            Self::Warp32Blocks4Wide5 => WARP32_4BLK_SHARED_BYTES,
         }
     }
 }
@@ -134,44 +115,27 @@ const LEVEL3_FAMILIES: &[FlatFamily<Level3Candidate>] = &[
     FlatFamily {
         id: FAMILY_WARP32_5WIDE,
         representative: Level3Candidate::Warp32Blocks4Wide5,
-        members: &[
-            Level3Candidate::Warp32Blocks4Wide5,
-            Level3Candidate::Warp32Blocks2Wide5,
-        ],
-    },
-    FlatFamily {
-        id: FAMILY_WARP32_C25,
-        representative: Level3Candidate::Warp32Blocks4C25,
-        members: &[Level3Candidate::Warp32Blocks4C25],
+        members: &[Level3Candidate::Warp32Blocks4Wide5],
     },
 ];
 
 impl SiteCandidate for Level3Candidate {
     const SITE: &'static str = MOTION_LEVEL3;
-    const ALL: &'static [Self] = &[
-        Self::Baseline,
-        Self::Warp32Blocks4Wide5,
-        Self::Warp32Blocks2Wide5,
-        Self::Warp32Blocks4C25,
-    ];
+    const ALL: &'static [Self] = &[Self::Baseline, Self::Warp32Blocks4Wide5];
 
     fn name(self) -> &'static str {
         match self {
             Self::Baseline => "baseline",
             Self::Warp32Blocks4Wide5 => "warp32_4blk_5wide",
-            Self::Warp32Blocks2Wide5 => "warp32_2blk_5wide",
-            Self::Warp32Blocks4C25 => "warp32_4blk_c25",
         }
     }
 
     fn fidelity(self) -> Fidelity {
         match self {
             Self::Baseline => Fidelity::Exact,
-            Self::Warp32Blocks4Wide5 | Self::Warp32Blocks2Wide5 | Self::Warp32Blocks4C25 => {
-                Fidelity::Rounding {
-                    min_psnr: LEVEL3_MIN_PSNR,
-                    max_abs: LEVEL3_MAX_ABS,
-                }
+            Self::Warp32Blocks4Wide5 => Fidelity::Rounding {
+                min_psnr: LEVEL3_MIN_PSNR,
+                max_abs: LEVEL3_MAX_ABS,
             },
         }
     }
@@ -255,9 +219,7 @@ impl<'a> VariantSite for MotionLevel3Site<'a> {
     fn min_plane_size(&self, candidate: Level3Candidate) -> u32 {
         match candidate {
             Level3Candidate::Baseline => 1,
-            Level3Candidate::Warp32Blocks4Wide5
-            | Level3Candidate::Warp32Blocks2Wide5
-            | Level3Candidate::Warp32Blocks4C25 => 32,
+            Level3Candidate::Warp32Blocks4Wide5 => 32,
         }
     }
 
@@ -272,9 +234,7 @@ impl<'a> VariantSite for MotionLevel3Site<'a> {
     fn legal(&self, candidate: Level3Candidate, limits: &DeviceLimits, _legality: &Legality) -> bool {
         match candidate {
             Level3Candidate::Baseline => true,
-            Level3Candidate::Warp32Blocks4Wide5
-            | Level3Candidate::Warp32Blocks2Wide5
-            | Level3Candidate::Warp32Blocks4C25 => supports_warp32(limits),
+            Level3Candidate::Warp32Blocks4Wide5 => supports_warp32(limits),
         }
     }
 

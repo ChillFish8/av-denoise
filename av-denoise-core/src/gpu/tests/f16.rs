@@ -17,7 +17,7 @@ const FLOAT16_CAPABILITY: u32 = 9;
 
 /// The entries whose modules use 16-bit floats.
 #[cfg(feature = "vulkan")]
-const F16_ENTRIES: [&str; 49] = [
+const F16_ENTRIES: [&str; 39] = [
     "collab_fma_f16_probe",
     "collab_fused_g16_c1_f16_r16",
     "collab_fused_g16_c1_f16_r9",
@@ -42,8 +42,6 @@ const F16_ENTRIES: [&str; 49] = [
     "collab_fused_tiled_g8_c2_f16_r9",
     "collab_search_box_c1_f16",
     "collab_search_box_c2_f16",
-    "collab_search_box_tiled_c1_f16_r9",
-    "collab_search_box_tiled_c2_f16_r9",
     "collab_search_box_wide_c1_f16_r9",
     "collab_search_box_wide_c2_f16_r9",
     "collab_search_c1_f16_r16",
@@ -57,16 +55,8 @@ const F16_ENTRIES: [&str; 49] = [
     "collab_search_tiled_c2_f16_r9",
     "helper_probe",
     "nlm_cast_f16",
-    "pass_level_search_coarse_step_w32_h2_g10_256",
-    "pass_level_search_coarse_step_w32_h2_g5_128",
-    "pass_level_search_coarse_step_w32_h2_g5_256",
-    "pass_level_search_coarse_w32_h2_g10_256",
-    "pass_level_search_coarse_w32_h2_g5_128",
-    "pass_level_search_coarse_w32_h2_g5_256",
     "pass_level_search_level1_f16",
     "pass_level_search_level1_seeded_f16",
-    "pass_level_search_level1_w32_f16_256",
-    "pass_level_search_level1_w32_f16_256_seeded",
 ];
 
 /// Values in each buffer of the cast the missing-feature test tries.

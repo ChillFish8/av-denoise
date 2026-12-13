@@ -223,8 +223,8 @@ fn f32_search_entries_need_no_f16() {
         }
     }
 
-    assert_eq!(f32_count, 14, "expected 14 f32 collab_search entries");
-    assert_eq!(f16_count, 15, "expected 15 f16 collab_search entries");
+    assert_eq!(f32_count, 12, "expected 12 f32 collab_search entries");
+    assert_eq!(f16_count, 13, "expected 13 f16 collab_search entries");
 }
 
 #[test]
@@ -370,10 +370,7 @@ fn every_f16_search_variant_writes_the_baseline_members_on_rust_gpu() {
             let want = run_search_f16_rust_gpu(&gpu, &case, baseline);
 
             for &variant in SearchVariant::ALL {
-                if matches!(
-                    variant.0.centre,
-                    Centre::SlidingBox | Centre::SlidingBoxTiled | Centre::SlidingBoxWide
-                ) {
+                if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
                     continue;
                 }
 

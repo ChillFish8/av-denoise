@@ -15,8 +15,6 @@ use crate::helpers::{
     ffma,
     fmax,
     fsqrt,
-    plane_min_f32,
-    plane_min_u32,
     plane_sum,
     read_unchecked,
     sync_plane,
@@ -75,16 +73,9 @@ const SAMPLES_4BLK: usize = (4 * SAMPLE_SLOTS) as usize;
 /// Shared neighbour tile elements for 4 blocks per workgroup.
 const TILE_4BLK: usize = (4 * TILE_SLOTS) as usize;
 
-/// Shared centre elements for 2 blocks per workgroup.
-const SAMPLES_2BLK: usize = (2 * SAMPLE_SLOTS) as usize;
-
-/// Shared neighbour tile elements for 2 blocks per workgroup.
-const TILE_2BLK: usize = (2 * TILE_SLOTS) as usize;
-
 const _: () = assert!(SAMPLE_SLOTS == 272, "16x17 centre tile uses 272 floats");
 const _: () = assert!(TILE_SLOTS == 420, "20x21 neighbour tile uses 420 floats");
 const _: () = assert!(SAMPLES_4BLK + TILE_4BLK == 2768, "4blk LDS uses 11,072 B");
-const _: () = assert!(SAMPLES_2BLK + TILE_2BLK == 1384, "2blk LDS uses 5,536 B");
 
 /// Running best candidate across search starts.
 #[derive(Copy, Clone)]
@@ -117,82 +108,6 @@ pub fn pass_level_search_level3_w32_4blk_5wide(
     #[spirv(workgroup)] tile: &mut [f32; TILE_4BLK],
 ) {
     pass_level_search_level3_w32_5wide::<4, SAMPLES_4BLK, TILE_4BLK>(
-        block_id,
-        unit,
-        plane_lane,
-        params,
-        centre,
-        neighbour,
-        parent,
-        camera,
-        guide_stats,
-        out_vectors,
-        out_costs,
-        samples,
-        tile,
-    );
-}
-
-/// Level-3 multi-block Warp32 search with 2 blocks per workgroup and 5-wide horizontal blocking.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[spirv(compute(threads(64)))]
-pub fn pass_level_search_level3_w32_2blk_5wide(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
-    #[spirv(push_constant)] params: &LevelSearchParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] parent: &[i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] camera: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] guide_stats: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_vectors: &mut [i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_costs: &mut [f32],
-    #[spirv(workgroup)] samples: &mut [f32; SAMPLES_2BLK],
-    #[spirv(workgroup)] tile: &mut [f32; TILE_2BLK],
-) {
-    pass_level_search_level3_w32_5wide::<2, SAMPLES_2BLK, TILE_2BLK>(
-        block_id,
-        unit,
-        plane_lane,
-        params,
-        centre,
-        neighbour,
-        parent,
-        camera,
-        guide_stats,
-        out_vectors,
-        out_costs,
-        samples,
-        tile,
-    );
-}
-
-/// Level-3 multi-block Warp32 search with 4 blocks per workgroup and one candidate per lane.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[spirv(compute(threads(128)))]
-pub fn pass_level_search_level3_w32_4blk_c25(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
-    #[spirv(push_constant)] params: &LevelSearchParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] parent: &[i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] camera: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] guide_stats: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_vectors: &mut [i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_costs: &mut [f32],
-    #[spirv(workgroup)] samples: &mut [f32; SAMPLES_4BLK],
-    #[spirv(workgroup)] tile: &mut [f32; TILE_4BLK],
-) {
-    pass_level_search_level3_w32_c25::<4, SAMPLES_4BLK, TILE_4BLK>(
         block_id,
         unit,
         plane_lane,
@@ -378,193 +293,6 @@ fn pass_level_search_level3_w32_5wide<
             block_index,
             best.index,
             best.ssd,
-            candidates,
-            &distinct_x,
-            &distinct_y,
-            predictor.dx,
-            predictor.dy,
-        );
-    }
-}
-
-/// Searches one level-3 block per 32-lane warp with lanes `0..25` each owning one candidate.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[inline(always)]
-fn pass_level_search_level3_w32_c25<
-    const BLOCKS_PER_WG: u32,
-    const SAMPLE_ARR: usize,
-    const TILE_ARR: usize,
->(
-    block_id: UVec3,
-    unit: u32,
-    plane_lane: u32,
-    params: &LevelSearchParams,
-    centre: &[f32],
-    neighbour: &[f32],
-    parent: &[i32],
-    camera: &[f32],
-    guide_stats: &[f32],
-    out_vectors: &mut [i32],
-    out_costs: &mut [f32],
-    samples: &mut [f32; SAMPLE_ARR],
-    tile: &mut [f32; TILE_ARR],
-) {
-    let width = params.width;
-    let height = params.height;
-    let blocks_x = width.div_ceil(STEP).max(1);
-    let blocks_y = height.div_ceil(STEP).max(1);
-    let warp_id = unit >> WARP_SHIFT;
-    let block_x = block_id.x * BLOCKS_PER_WG + warp_id;
-    let block_y = block_id.y;
-
-    if (block_x >= blocks_x) | (block_y >= blocks_y) {
-        return;
-    }
-
-    let sample_base = warp_id * SAMPLE_SLOTS;
-    let tile_base = warp_id * TILE_SLOTS;
-    let margin = ((BLOCK - STEP) / 2) as i32;
-    let origin_x = (block_x * STEP) as i32 - margin;
-    let origin_y = (block_y * STEP) as i32 - margin;
-    let parent_blocks_x = blocks_x.div_ceil(2);
-    let parent_blocks_y = blocks_y.div_ceil(2);
-    let block_index = block_y * blocks_x + block_x;
-
-    let parent_x = block_x / 2;
-    let parent_y = block_y / 2;
-    let own_index = (parent_y * parent_blocks_x + parent_x) * 2;
-    let own_x = read_unchecked(parent, own_index);
-    let own_y = read_unchecked(parent, own_index + 1);
-
-    let (local_total, local_sq) = stage_centre_and_moments_w32(
-        plane_lane,
-        centre,
-        samples,
-        sample_base,
-        origin_x,
-        origin_y,
-        width,
-        height,
-    );
-    let total = plane_sum(local_total);
-    let total_sq = plane_sum(local_sq);
-
-    stage_tile_w32(
-        plane_lane,
-        neighbour,
-        tile,
-        tile_base,
-        origin_x + own_x - REACH,
-        origin_y + own_y - REACH,
-        width,
-        height,
-    );
-    sync_plane();
-
-    let mean = total * const { 1.0 / (BLOCK * BLOCK) as f32 };
-    let energy = fmax(ffma(-total, mean, total_sq), 0.0);
-    let quick_v = read_unchecked(guide_stats, STATS_QUICK_V);
-    let quick_area = read_unchecked(guide_stats, STATS_QUICK_AREA);
-    let weight = compute_weight(energy, quick_v, quick_area, params);
-
-    let camera_start =
-        scaled_camera_vector::<STEP, 1>(camera, params.camera_index, block_x, block_y, width, height);
-    let predictor = parent_median(parent, parent_x, parent_y, parent_blocks_x, parent_blocks_y);
-
-    let start_x = [own_x, predictor.dx, 0, camera_start.dx];
-    let start_y = [own_y, predictor.dy, 0, camera_start.dy];
-    let mut distinct_x = [0_i32; MAX_STARTS];
-    let mut distinct_y = [0_i32; MAX_STARTS];
-    let distinct = deduplicate_starts::<MAX_STARTS>(&start_x, &start_y, &mut distinct_x, &mut distinct_y);
-    let candidates = distinct * WINDOW;
-
-    let in_window = plane_lane < WINDOW;
-    let dy_idx = if in_window { plane_lane / SIDE } else { 0 };
-    let dx_idx = if in_window { plane_lane % SIDE } else { 0 };
-
-    let mut best = FineBest {
-        cost: UNSEARCHED_COST,
-        deviation: UNSEARCHED_INDEX,
-        index: UNSEARCHED_INDEX,
-        ssd: 0.0_f32,
-    };
-    let mut start = 0_u32;
-
-    while start < distinct {
-        let window_x = read_unchecked(&distinct_x, start);
-        let window_y = read_unchecked(&distinct_y, start);
-
-        if start > 0 {
-            sync_plane();
-            stage_tile_w32(
-                plane_lane,
-                neighbour,
-                tile,
-                tile_base,
-                origin_x + window_x - REACH,
-                origin_y + window_y - REACH,
-                width,
-                height,
-            );
-            sync_plane();
-        }
-
-        let candidate_y = window_y + dy_idx as i32 - REACH;
-        let active_mask = if !in_window {
-            0_u32
-        } else if start == 0 {
-            0x1f_u32
-        } else {
-            row_active_mask(start, &distinct_x, &distinct_y, window_x, candidate_y)
-        };
-
-        if ((active_mask >> dx_idx) & 1) != 0 {
-            let ssd = full_block_ssd(
-                samples,
-                tile,
-                sample_base,
-                tile_base,
-                dx_idx,
-                dy_idx,
-                params.loop_base,
-            );
-            let dx = window_x + dx_idx as i32 - REACH - predictor.dx;
-            let abs_dy = (candidate_y - predictor.dy).abs();
-            let dev = (dx.abs() + abs_dy) as u32;
-            update_best(&mut best, ssd, dev, weight, start * WINDOW + plane_lane);
-        }
-
-        start += 1;
-    }
-
-    let win_cost = plane_min_f32(best.cost);
-    let tied_cost = best.cost == win_cost;
-    let cand_deviation = if tied_cost {
-        best.deviation
-    } else {
-        UNSEARCHED_INDEX
-    };
-    let win_deviation = plane_min_u32(cand_deviation);
-    let tied_deviation = tied_cost & (best.deviation == win_deviation);
-    let cand_index = if tied_deviation {
-        best.index
-    } else {
-        UNSEARCHED_INDEX
-    };
-    let win_index = plane_min_u32(cand_index);
-    let is_winner = (win_index != UNSEARCHED_INDEX) & (best.index == win_index);
-    let win_ssd = plane_sum(if is_winner { best.ssd } else { 0.0_f32 });
-
-    if plane_lane == 0 {
-        write_block_result(
-            out_vectors,
-            out_costs,
-            block_index,
-            win_index,
-            win_ssd,
             candidates,
             &distinct_x,
             &distinct_y,
@@ -812,41 +540,6 @@ fn half_row_five_ssds<const SAMPLE_ARR: usize, const TILE_ARR: usize>(
     });
 
     acc
-}
-
-/// Evaluates the full 16x16 SSD for one `(dx_idx, dy_idx)` candidate from shared tiles.
-#[inline(always)]
-fn full_block_ssd<const SAMPLE_ARR: usize, const TILE_ARR: usize>(
-    samples: &[f32; SAMPLE_ARR],
-    tile: &[f32; TILE_ARR],
-    sample_base: u32,
-    tile_base: u32,
-    dx_idx: u32,
-    dy_idx: u32,
-    loop_base: u32,
-) -> f32 {
-    let end_iter = loop_base + BLOCK;
-    let mut iter = loop_base;
-    let mut row = 0_u32;
-    let mut ssd = 0.0_f32;
-
-    loop {
-        let sample_row = sample_base + row * SAMPLE_STRIDE;
-        let tile_row = tile_base + (dy_idx + row) * TILE_STRIDE + dx_idx;
-
-        unroll!(COL in 0..16 => {
-            let diff = read_unchecked(tile, tile_row + COL) - read_unchecked(samples, sample_row + COL);
-            ssd = ffma(diff, diff, ssd);
-        });
-
-        row += 1;
-        iter += 1;
-        if iter >= end_iter {
-            break;
-        }
-    }
-
-    ssd
 }
 
 /// Returns a 5-bit mask of horizontal offsets `dx_idx` in `0..5` not covered by earlier starts.

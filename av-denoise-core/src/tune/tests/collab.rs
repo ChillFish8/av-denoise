@@ -116,7 +116,7 @@ fn the_listed_variants_cross_every_dimension() {
 
 #[test]
 fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
-    assert_eq!(SearchVariant::ALL.len(), 18);
+    assert_eq!(SearchVariant::ALL.len(), 16);
 
     let mut seen = HashSet::new();
     for &variant in SearchVariant::ALL {
@@ -125,10 +125,7 @@ fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
         assert_eq!(parsed, Some(variant), "{name}");
         assert!(seen.insert(name), "{name} names two search variants");
 
-        let expected_class = if matches!(
-            variant.0.centre,
-            Centre::SlidingBox | Centre::SlidingBoxTiled | Centre::SlidingBoxWide
-        ) {
+        let expected_class = if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
             FidelityClass::Rounding
         } else {
             FidelityClass::Exact
@@ -435,9 +432,8 @@ fn every_collab_variant_maps_to_an_emitted_entry() {
                 }
 
                 for &variant in SearchVariant::ALL {
-                    let excluded = (variant.0.centre == Centre::SlidingBoxTiled && spatial_radius > 9)
-                        || (variant.0.centre == Centre::SlidingBoxWide
-                            && (spatial_radius > 9 || (mode == ChannelMode::Chroma && !f16_search)));
+                    let excluded = variant.0.centre == Centre::SlidingBoxWide
+                        && (spatial_radius > 9 || (mode == ChannelMode::Chroma && !f16_search));
                     if excluded {
                         continue;
                     }
@@ -724,27 +720,6 @@ fn rust_gpu_collab_candidates_rank_on_the_harness() {
     }
     let filter_winner = choose(&filter_ranking.candidates, false).expect("filter winner");
     assert!(FilterCandidate::from_name(&filter_winner.name).is_some());
-}
-
-#[test]
-fn sliding_box_tiled_is_illegal_at_r16_and_legal_at_r9() {
-    let client = test_gpu_client();
-    let limits = DeviceLimits::from_gpu_client(&client);
-    let legality = Legality::default();
-    let variant = SearchVariant(CollabVariant {
-        centre: Centre::SlidingBoxTiled,
-        ..CollabVariant::BASELINE
-    });
-
-    let r9_spec = SiteSpec::new(64, 48, ChannelMode::Luma, 9);
-    let r9_fused = make_gpu_collab_site(&client, &r9_spec);
-    let (r9_search, _) = make_gpu_split_sites(&r9_fused);
-    assert!(r9_search.legal(variant, &limits, &legality));
-
-    let r12_spec = SiteSpec::new(64, 48, ChannelMode::Luma, 12);
-    let r12_fused = make_gpu_collab_site(&client, &r12_spec);
-    let (r12_search, _) = make_gpu_split_sites(&r12_fused);
-    assert!(!r12_search.legal(variant, &limits, &legality));
 }
 
 #[test]

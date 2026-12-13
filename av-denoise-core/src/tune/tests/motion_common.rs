@@ -8,7 +8,6 @@ use crate::tune::sites::motion_common::{
     block_energy,
     block_ssd,
     compute_penalty_weight,
-    recalc_inherited_vector,
     supports_warp32,
     verify_differing_blocks,
     verify_fast_path,
@@ -223,7 +222,7 @@ fn differing_vector_tied_penalized_cost_with_differing_raw_ssd_passes() {
     let delta = weight.sqrt();
     neighbour[(5 * width + 6) as usize] = 0.5 + delta;
 
-    let camera = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    let parent = [1, 0, 1, 0, 1, 0, 1, 0];
     let host = HostVerifyData {
         centre: &centre,
         neighbour: &neighbour,
@@ -236,10 +235,10 @@ fn differing_vector_tied_penalized_cost_with_differing_raw_ssd_passes() {
         block,
         step,
         params,
-        predictor: HostPredictor::Camera {
-            camera: &camera,
-            camera_index: 0,
-            scale: 1,
+        predictor: HostPredictor::ParentMedian {
+            parent: &parent,
+            parent_blocks_x: 2,
+            parent_blocks_y: 2,
         },
     };
 
@@ -414,118 +413,4 @@ fn differing_vector_mismatch_fraction_exceeded_fails() {
         &rounding_policy(),
     );
     assert!(!verdict.passed());
-}
-
-#[test]
-fn recalc_inherited_vector_blends_and_rounds_half_up() {
-    // 2x2 parent grid of (dx, dy) vectors:
-    // (0, 0) = (0, -2), (1, 0) = (2, 0)
-    // (0, 1) = (0, -2), (1, 1) = (2, 0)
-    let parent = [0, -2, 2, 0, 0, -2, 2, 0];
-
-    // Fine block (0, 0): distance = 0 + 2 - 4 = -2 -> clamped to 0.0 -> (0, -2).
-    assert_eq!(recalc_inherited_vector(&parent, 0, 0, 8, 4, 2, 2), (0, -2));
-
-    // Fine block (1, 0): distance_x = 4 + 2 - 4 = 2 -> scaled_x = 0.25 -> dx = 0.5 -> floor(0.5 + 0.5) = 1.
-    // dy = -2 + 0.25 * 2 = -1.5 -> floor(-1.5 + 0.5) = -1.
-    assert_eq!(recalc_inherited_vector(&parent, 1, 0, 8, 4, 2, 2), (1, -1));
-
-    // Fine block (2, 0): distance_x = 8 + 2 - 4 = 6 -> scaled_x = 0.75 -> dx = 1.5 -> floor(1.5 + 0.5) = 2.
-    // dy = -2 + 0.75 * 2 = -0.5 -> floor(-0.5 + 0.5) = 0.
-    assert_eq!(recalc_inherited_vector(&parent, 2, 0, 8, 4, 2, 2), (2, 0));
-
-    // Fine block (3, 0): distance_x = 12 + 2 - 4 = 10 -> clamped to 1.0 -> (2, 0).
-    assert_eq!(recalc_inherited_vector(&parent, 3, 0, 8, 4, 2, 2), (2, 0));
-}
-
-#[test]
-fn differing_vector_uses_scaled_stats_and_recalc_inherited_predictor() {
-    let width = 16;
-    let height = 16;
-    let block = 8;
-    let step = 4;
-    let params = PassParams::default();
-    let raw_v = 0.05;
-    let raw_area = 20.0;
-    let v_scale = 0.2;
-    let area_scale = 0.05;
-
-    let centre = vec![0.5_f32; (width * height) as usize];
-    let mut neighbour = vec![0.5_f32; (width * height) as usize];
-
-    let energy = block_energy(&centre, width, height, block, -2, -2);
-    let scaled_weight = compute_penalty_weight(block, energy, raw_v * v_scale, raw_area * area_scale, params);
-
-    // Perturb pixel (6, 5) so shift (1, 0) has raw SSD == scaled_weight while (0, 0) has raw SSD == 0.
-    // With parent (1, 0) everywhere, RecalcInherited predicts (1, 0), so (1, 0) and (0, 0) tie
-    // under the scaled stats weight.
-    let delta = scaled_weight.sqrt();
-    neighbour[(5 * width + 6) as usize] = 0.5 + delta;
-
-    let parent = [1, 0, 1, 0, 1, 0, 1, 0];
-    let host_scaled = HostVerifyData {
-        centre: &centre,
-        neighbour: &neighbour,
-        quick_v: raw_v,
-        quick_area: raw_area,
-        stats_v_scale: v_scale,
-        stats_area_scale: area_scale,
-        width,
-        height,
-        block,
-        step,
-        params,
-        predictor: HostPredictor::RecalcInherited {
-            parent: &parent,
-            parent_blocks_x: 2,
-            parent_blocks_y: 2,
-        },
-    };
-
-    let blocks = 16;
-    let mut base_vecs = vec![0_i32; blocks * 2];
-    let mut base_costs = vec![0.0_f32; blocks];
-    let mut cand_vecs = vec![0_i32; blocks * 2];
-    let mut cand_costs = vec![0.0_f32; blocks];
-
-    base_vecs[0] = 1;
-    base_vecs[1] = 0;
-    base_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -2, -2, 1, 0);
-
-    cand_vecs[0] = 0;
-    cand_vecs[1] = 0;
-    cand_costs[0] = block_ssd(&centre, &neighbour, width, height, block, -2, -2, 0, 0);
-
-    let verdict_scaled = verify_host(
-        &base_vecs,
-        &base_costs,
-        &cand_vecs,
-        &cand_costs,
-        &host_scaled,
-        &rounding_policy(),
-    );
-    assert!(
-        verdict_scaled.passed(),
-        "scaled tie with RecalcInherited failed: {verdict_scaled:?}"
-    );
-
-    // Without scaling (1.0, 1.0), the penalty weight is much larger, so shifting away from (1, 0)
-    // to (0, 0) has a strictly worse penalized cost and must fail.
-    let host_unscaled = HostVerifyData {
-        stats_v_scale: 1.0,
-        stats_area_scale: 1.0,
-        ..host_scaled
-    };
-    let verdict_unscaled = verify_host(
-        &base_vecs,
-        &base_costs,
-        &cand_vecs,
-        &cand_costs,
-        &host_unscaled,
-        &rounding_policy(),
-    );
-    assert!(
-        !verdict_unscaled.passed(),
-        "unscaled stats should reject larger penalty mismatch"
-    );
 }

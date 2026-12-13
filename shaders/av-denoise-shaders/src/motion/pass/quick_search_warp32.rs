@@ -6,10 +6,8 @@ use super::stats::StatsFrameParams;
 use crate::helpers::{
     ffma,
     fmin,
-    plane_min_f32,
     plane_sum,
     read_unchecked,
-    sync_cube,
     sync_plane,
     unroll,
     write_unchecked,
@@ -29,9 +27,6 @@ const QUICK_REACH: i32 = QUICK_RADIUS as i32;
 
 /// Side of the quick search candidate square.
 const QUICK_SIDE: u32 = 2 * QUICK_RADIUS + 1;
-
-/// Total candidates per quick search block.
-const QUICK_CANDIDATES: u32 = QUICK_SIDE * QUICK_SIDE;
 
 /// `1 / QUICK_PIXELS`, a power of two.
 const QUICK_INVERSE_PIXELS: f32 = 1.0 / QUICK_PIXELS as f32;
@@ -60,12 +55,6 @@ const WARP_SIZE: u32 = 32;
 /// Shift for dividing a local invocation index by [WARP_SIZE].
 const WARP_SHIFT: u32 = WARP_SIZE.trailing_zeros();
 
-/// Shared centre elements for 1 block per workgroup.
-const SAMPLES_1BLK: usize = SAMPLE_SLOTS as usize;
-
-/// Shared neighbour tile elements for 1 block per workgroup.
-const TILE_1BLK: usize = TILE_SLOTS as usize;
-
 /// Shared centre elements for 4 blocks per workgroup.
 const SAMPLES_4BLK: usize = (4 * SAMPLE_SLOTS) as usize;
 
@@ -75,41 +64,9 @@ const TILE_4BLK: usize = (4 * TILE_SLOTS) as usize;
 const _: () = assert!(SAMPLE_SLOTS == 272, "16x17 centre tile uses 272 floats");
 const _: () = assert!(TILE_SLOTS == 506, "22x23 neighbour tile uses 506 floats");
 const _: () = assert!(
-    (SAMPLES_1BLK + TILE_1BLK) * 4 == 3_112,
-    "1blk 7-wide LDS uses 3,112 B"
-);
-const _: () = assert!(
     (SAMPLES_4BLK + TILE_4BLK) * 4 == 12_448,
     "4blk 7-wide LDS uses 12,448 B"
 );
-const _: () = assert!(
-    (SAMPLES_1BLK + TILE_1BLK + 2) * 4 == 3_120,
-    "1blk c49 LDS uses 3,120 B"
-);
-
-/// Single-block 32-thread Warp32 quick search using a 7-wide horizontal sliding window.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[spirv(compute(threads(32)))]
-pub fn pass_quick_search_w32_1blk_t32_7wide(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
-    #[spirv(push_constant)] params: &StatsFrameParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] camera: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_values: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] pooled: &[f32],
-    #[spirv(workgroup)] samples: &mut [f32; SAMPLES_1BLK],
-    #[spirv(workgroup)] tile: &mut [f32; TILE_1BLK],
-) {
-    pass_quick_search_w32_7wide::<1, SAMPLES_1BLK, TILE_1BLK>(
-        block_id, unit, plane_lane, params, centre, neighbour, camera, out_values, pooled, samples, tile,
-    );
-}
 
 /// Multi-block 128-thread Warp32 quick search packing 4 blocks per workgroup with 7-wide sliding window.
 #[expect(
@@ -133,107 +90,6 @@ pub fn pass_quick_search_w32_4blk_t128_7wide(
     pass_quick_search_w32_7wide::<4, SAMPLES_4BLK, TILE_4BLK>(
         block_id, unit, plane_lane, params, centre, neighbour, camera, out_values, pooled, samples, tile,
     );
-}
-
-/// Single-block 64-thread Warp32 quick search with one candidate per lane over odd-padded LDS.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-#[spirv(compute(threads(64)))]
-pub fn pass_quick_search_w32_1blk_t64_c49(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
-    #[spirv(push_constant)] params: &StatsFrameParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] camera: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_values: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] pooled: &[f32],
-    #[spirv(workgroup)] samples: &mut [f32; SAMPLES_1BLK],
-    #[spirv(workgroup)] tile: &mut [f32; TILE_1BLK],
-    #[spirv(workgroup)] min_planes: &mut [f32; 2],
-) {
-    let any_pooled = read_unchecked(pooled, 2);
-    if any_pooled > 0.5 {
-        return;
-    }
-
-    let width = params.width;
-    let height = params.height;
-    let blocks_x = width.div_ceil(QUICK_BLOCK).max(1);
-    let blocks_y = height.div_ceil(QUICK_BLOCK).max(1);
-    let block_x = block_id.x;
-    let block_y = block_id.y;
-
-    if block_x >= blocks_x || block_y >= blocks_y {
-        return;
-    }
-
-    let origin_x = (block_x * QUICK_BLOCK) as i32;
-    let origin_y = (block_y * QUICK_BLOCK) as i32;
-    let start = camera_vector::<QUICK_BLOCK>(camera, params.camera_index, block_x, block_y, width, height);
-    let tile_origin_x = origin_x + start.dx - QUICK_REACH;
-    let tile_origin_y = origin_y + start.dy - QUICK_REACH;
-
-    stage_centre_cooperative::<64, SAMPLES_1BLK>(unit, centre, samples, 0, origin_x, origin_y, width, height);
-    stage_tile_cooperative::<64, TILE_1BLK>(
-        unit,
-        neighbour,
-        tile,
-        0,
-        tile_origin_x,
-        tile_origin_y,
-        width,
-        height,
-    );
-
-    sync_cube();
-
-    let mut cand_cost = UNSEARCHED_COST;
-
-    if unit < QUICK_CANDIDATES {
-        let dy_idx = unit / QUICK_SIDE;
-        let dx_idx = unit - dy_idx * QUICK_SIDE;
-        let mut ssd = 0.0_f32;
-        let mut row = 0_u32;
-
-        while row < QUICK_BLOCK {
-            let sample_row = row * SAMPLE_STRIDE;
-            let tile_row = (row + dy_idx) * TILE_STRIDE + dx_idx;
-
-            unroll!(COL in 0..16 => {
-                let sample = read_unchecked(samples, sample_row + COL);
-                let neighbour_sample = read_unchecked(tile, tile_row + COL);
-                let diff = sample - neighbour_sample;
-                ssd = ffma(diff, diff, ssd);
-            });
-
-            row += 1;
-        }
-
-        cand_cost = ssd;
-    }
-
-    let warp_min = plane_min_f32(cand_cost);
-    let warp_id = unit >> WARP_SHIFT;
-
-    if plane_lane == 0 {
-        write_unchecked(min_planes, warp_id, warp_min);
-    }
-
-    sync_cube();
-
-    if unit == 0 {
-        let min0 = read_unchecked(min_planes, 0);
-        let min1 = read_unchecked(min_planes, 1);
-        let lowest = fmin(min0, min1);
-        let block_index = block_y * blocks_x + block_x;
-        let per_pixel = lowest * QUICK_INVERSE_PIXELS;
-        let variance = per_pixel * 0.5;
-        write_unchecked(out_values, block_index, variance);
-    }
 }
 
 /// Shared 1-warp-per-block 7-wide sliding window quick search implementation.

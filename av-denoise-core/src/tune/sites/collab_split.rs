@@ -64,13 +64,12 @@ pub const COLLAB_SEARCH: &str = "collab_search";
 pub const COLLAB_FILTER: &str = "collab_filter";
 
 /// Centre sources the split search kernel builds, the global baseline first.
-const SEARCH_CENTRE_OPTIONS: [Centre; 7] = [
+const SEARCH_CENTRE_OPTIONS: [Centre; 6] = [
     Centre::Global,
     Centre::Tiled,
     Centre::Sliding,
     Centre::StripShared,
     Centre::SlidingBox,
-    Centre::SlidingBoxTiled,
     Centre::SlidingBoxWide,
 ];
 
@@ -78,11 +77,7 @@ const SEARCH_CENTRE_OPTIONS: [Centre; 7] = [
 const fn builds_search(centre: Centre, batched: bool) -> bool {
     let unbatched_only = matches!(
         centre,
-        Centre::Sliding
-            | Centre::StripShared
-            | Centre::SlidingBox
-            | Centre::SlidingBoxTiled
-            | Centre::SlidingBoxWide
+        Centre::Sliding | Centre::StripShared | Centre::SlidingBox | Centre::SlidingBoxWide
     );
     !(unbatched_only && batched)
 }
@@ -194,9 +189,6 @@ const SEARCH_CENTRE_DIMENSION: Dimension = Dimension {
             id: FamilyId("centre_slidingbox"),
         },
         DimensionValue {
-            id: FamilyId("centre_slidingboxtiled"),
-        },
-        DimensionValue {
             id: FamilyId("centre_slidingboxwide"),
         },
     ],
@@ -262,10 +254,7 @@ impl SiteCandidate for SearchVariant {
     }
 
     fn fidelity(self) -> Fidelity {
-        if matches!(
-            self.0.centre,
-            Centre::SlidingBox | Centre::SlidingBoxTiled | Centre::SlidingBoxWide
-        ) {
+        if matches!(self.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
             Fidelity::Rounding {
                 min_psnr: 80.0,
                 max_abs: 1e-3,
@@ -462,14 +451,6 @@ impl CollabSearchSite {
                 tiled: false,
                 bucket: None,
             },
-            Centre::SlidingBoxTiled => CollabEntryKey {
-                kind: CollabKind::SearchBoxTiled,
-                groups: SEARCH_GROUPS,
-                channels: self.shape.channels,
-                search: self.search_type(),
-                tiled: false,
-                bucket: Some(self.bucket),
-            },
             Centre::SlidingBoxWide => CollabEntryKey {
                 kind: CollabKind::SearchBoxWide,
                 groups: SEARCH_GROUPS,
@@ -534,10 +515,7 @@ impl VariantSite for CollabSearchSite {
     }
 
     fn min_plane_size(&self, candidate: SearchVariant) -> u32 {
-        if matches!(
-            candidate.0.centre,
-            Centre::SlidingBox | Centre::SlidingBoxTiled | Centre::SlidingBoxWide
-        ) {
+        if matches!(candidate.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
             1
         } else {
             GROUP_LANES

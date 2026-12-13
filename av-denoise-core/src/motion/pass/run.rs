@@ -36,15 +36,7 @@ use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::tune::KernelSelector;
-use crate::tune::sites::{
-    MotionCoarseSite,
-    MotionLevel1Site,
-    MotionLevel2Site,
-    MotionLevel3Site,
-    MotionQuickSearchSite,
-    MotionRecalculateSite,
-    MotionSubpixelSite,
-};
+use crate::tune::sites::{MotionLevel3Site, MotionQuickSearchSite, MotionSubpixelSite};
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;
@@ -760,13 +752,7 @@ impl MotionPass {
             let dst_stats = self.ring.stats_copy_slice(slot, lag);
             client.copy_range(src_stats, dst_stats)?;
 
-            if let Some(kernels) = kernels {
-                let site =
-                    MotionRecalculateSite::new(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
-                kernels.run(&site)?;
-            } else {
-                run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
-            }
+            run_recalculate_search(client, &fine, &lane.recalc, &ring, pair_stats, slot, lag)?;
 
             if let Some(kernels) = kernels {
                 let site = MotionSubpixelSite::new(client, &fine, &ring, pair_stats, slot, lag, true)?;
@@ -848,7 +834,7 @@ impl MotionPass {
         for (lane_index, search) in searches.iter().enumerate() {
             if let Some(coarse_level) = &search.coarse {
                 let lane = &self.lanes[lane_index];
-                self.search_coarse(client, kernels, search, coarse_level, lane)?;
+                self.search_coarse(client, search, coarse_level, lane)?;
             }
         }
 
@@ -945,7 +931,7 @@ impl MotionPass {
         lane: &LagScratch,
     ) -> Result<(), anyhow::Error> {
         if let Some(coarse_level) = &search.coarse {
-            self.search_coarse(client, kernels, search, coarse_level, lane)?;
+            self.search_coarse(client, search, coarse_level, lane)?;
         }
 
         for index in 0..depth.min(LEVELS.len()) {
@@ -997,18 +983,7 @@ impl MotionPass {
             costs,
         };
 
-        if index == 0
-            && matches!(inputs.starts, LevelStarts::Camera { coarse: Some(_), .. })
-            && let Some(kernels) = kernels
-        {
-            let site = MotionLevel1Site::new(client, &inputs, &outputs)?;
-            kernels.run(&site)?;
-        } else if index == 1
-            && let Some(kernels) = kernels
-        {
-            let site = MotionLevel2Site::new(client, &inputs, &outputs)?;
-            kernels.run(&site)?;
-        } else if index == 2
+        if index == 2
             && let Some(kernels) = kernels
         {
             let site = MotionLevel3Site::new(client, &inputs, &outputs)?;
@@ -1024,11 +999,10 @@ impl MotionPass {
     fn search_coarse(
         &self,
         client: &GpuClient,
-        kernels: Option<&KernelSelector>,
         search: &PairSearch,
         coarse_level: &LevelSpec,
         lane: &LagScratch,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<(), GpuError> {
         let (coarse_width, coarse_height) = coarse_dims(self.width, self.height);
         let inputs = LevelInputs {
             centre: &search.centre.coarse,
@@ -1046,16 +1020,7 @@ impl MotionPass {
             costs: lane.coarse_costs.whole(),
         };
 
-        let tunable_radius =
-            coarse_level.radius == COARSE.radius || coarse_level.radius == COARSE_STEP.radius;
-        if tunable_radius && let Some(kernels) = kernels {
-            let site = MotionCoarseSite::new(client, coarse_level, &inputs, &outputs)?;
-            kernels.run(&site)?;
-        } else {
-            run_level_search(client, coarse_level, &inputs, &outputs)?;
-        }
-
-        Ok(())
+        run_level_search(client, coarse_level, &inputs, &outputs)
     }
 
     /// Queues the `cut` word of every ring slice of the centre and the window's pooled quick

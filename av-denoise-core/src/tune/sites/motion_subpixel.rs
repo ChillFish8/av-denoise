@@ -5,7 +5,7 @@ use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, SiteCandidat
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::motion_common::{OwnedBufferRange, supports_warp32};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::shader_index::{PASS_SUBPIXEL, PASS_SUBPIXEL_T32, PASS_SUBPIXEL_T64, PASS_SUBPIXEL_T128};
+use crate::gpu::shader_index::{PASS_SUBPIXEL, PASS_SUBPIXEL_T64};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, WORD_BYTES};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -30,17 +30,9 @@ const SUBPIXEL_MAX_ABS: f32 = 1.0e-3;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const BASELINE_SHARED_BYTES: usize = 5_504;
 
-/// Shared memory bytes used by the 128-thread dual-tile Warp32 sub-pixel kernel.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-const WARP32_T128_SHARED_BYTES: usize = 9_632;
-
 /// Shared memory bytes used by the 64-thread dual-tile Warp32 sub-pixel kernel.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const WARP32_T64_SHARED_BYTES: usize = 9_592;
-
-/// Shared memory bytes used by the 32-thread dual-tile Warp32 sub-pixel kernel.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-const WARP32_T32_SHARED_BYTES: usize = 9_552;
 
 const FAMILY_SINGLE_TILE_256: FamilyId = FamilyId("single_tile_256");
 const FAMILY_WARP32_DUAL_TILE: FamilyId = FamilyId("warp32_dual_tile");
@@ -50,12 +42,8 @@ const FAMILY_WARP32_DUAL_TILE: FamilyId = FamilyId("warp32_dual_tile");
 pub enum SubpixelCandidate {
     /// Original 256-thread single-tile kernel.
     Baseline,
-    /// 128-thread dual odd-padded tile Warp32 kernel.
-    Warp32T128,
     /// 64-thread dual odd-padded tile Warp32 kernel.
     Warp32T64,
-    /// 32-thread single-warp dual odd-padded tile Warp32 kernel.
-    Warp32T32,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -63,27 +51,21 @@ impl SubpixelCandidate {
     fn entry(self) -> &'static KernelEntry {
         match self {
             Self::Baseline => &PASS_SUBPIXEL,
-            Self::Warp32T128 => &PASS_SUBPIXEL_T128,
             Self::Warp32T64 => &PASS_SUBPIXEL_T64,
-            Self::Warp32T32 => &PASS_SUBPIXEL_T32,
         }
     }
 
     fn threads(self) -> u32 {
         match self {
             Self::Baseline => 256,
-            Self::Warp32T128 => 128,
             Self::Warp32T64 => 64,
-            Self::Warp32T32 => 32,
         }
     }
 
     fn shared_bytes(self) -> usize {
         match self {
             Self::Baseline => BASELINE_SHARED_BYTES,
-            Self::Warp32T128 => WARP32_T128_SHARED_BYTES,
             Self::Warp32T64 => WARP32_T64_SHARED_BYTES,
-            Self::Warp32T32 => WARP32_T32_SHARED_BYTES,
         }
     }
 }
@@ -96,32 +78,26 @@ const SUBPIXEL_FAMILIES: &[FlatFamily<SubpixelCandidate>] = &[
     },
     FlatFamily {
         id: FAMILY_WARP32_DUAL_TILE,
-        representative: SubpixelCandidate::Warp32T128,
-        members: &[
-            SubpixelCandidate::Warp32T128,
-            SubpixelCandidate::Warp32T64,
-            SubpixelCandidate::Warp32T32,
-        ],
+        representative: SubpixelCandidate::Warp32T64,
+        members: &[SubpixelCandidate::Warp32T64],
     },
 ];
 
 impl SiteCandidate for SubpixelCandidate {
     const SITE: &'static str = MOTION_SUBPIXEL;
-    const ALL: &'static [Self] = &[Self::Baseline, Self::Warp32T128, Self::Warp32T64, Self::Warp32T32];
+    const ALL: &'static [Self] = &[Self::Baseline, Self::Warp32T64];
 
     fn name(self) -> &'static str {
         match self {
             Self::Baseline => "baseline",
-            Self::Warp32T128 => "warp32_t128",
             Self::Warp32T64 => "warp32_t64",
-            Self::Warp32T32 => "warp32_t32",
         }
     }
 
     fn fidelity(self) -> Fidelity {
         match self {
             Self::Baseline => Fidelity::Exact,
-            Self::Warp32T128 | Self::Warp32T64 | Self::Warp32T32 => Fidelity::Rounding {
+            Self::Warp32T64 => Fidelity::Rounding {
                 min_psnr: SUBPIXEL_MIN_PSNR,
                 max_abs: SUBPIXEL_MAX_ABS,
             },
@@ -207,7 +183,7 @@ impl<'a> VariantSite for MotionSubpixelSite<'a> {
     fn min_plane_size(&self, candidate: SubpixelCandidate) -> u32 {
         match candidate {
             SubpixelCandidate::Baseline => 1,
-            SubpixelCandidate::Warp32T128 | SubpixelCandidate::Warp32T64 | SubpixelCandidate::Warp32T32 => 32,
+            SubpixelCandidate::Warp32T64 => 32,
         }
     }
 
@@ -222,9 +198,7 @@ impl<'a> VariantSite for MotionSubpixelSite<'a> {
     fn legal(&self, candidate: SubpixelCandidate, limits: &DeviceLimits, _legality: &Legality) -> bool {
         match candidate {
             SubpixelCandidate::Baseline => true,
-            SubpixelCandidate::Warp32T128 | SubpixelCandidate::Warp32T64 | SubpixelCandidate::Warp32T32 => {
-                supports_warp32(limits)
-            },
+            SubpixelCandidate::Warp32T64 => supports_warp32(limits),
         }
     }
 

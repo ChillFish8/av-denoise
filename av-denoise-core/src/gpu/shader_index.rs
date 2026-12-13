@@ -1494,7 +1494,7 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe64887fc42f7f9d1,
+    source_hash: 0x7d98eeff1937a2c1,
 };
 
 #[cfg(test)]
@@ -1597,7 +1597,7 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x22f6613598eb3110,
+    source_hash: 0xfbb51541d69541bc,
 };
 
 #[cfg(test)]
@@ -1750,106 +1750,6 @@ pub(crate) const COLLAB_SEARCH_BOX_C2_F32: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0x93fb946d1d83e4e0,
-};
-
-pub(crate) const COLLAB_SEARCH_BOX_TILED_C1_F16_R9: KernelEntry = KernelEntry {
-    name: "collab_search_box_tiled_c1_f16_r9",
-    #[cfg(feature = "vulkan")]
-    entry: "collab::sliding_box_tiled::collab_search_box_tiled_c1_f16_r9",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_tiled_c1_f16_r9.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "collab_sliding_box_tiled_collab_search_box_tiled_c1_f16_r9",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_tiled_c1_f16_r9.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
-    bindings: &[1, 2, 3, 4, 5, 6],
-    writable_bindings: 0x00000040,
-    push_bytes: 8,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: None,
-    needs_f16: true,
-    source_hash: 0x401dadd6bf093169,
-};
-
-pub(crate) const COLLAB_SEARCH_BOX_TILED_C1_F32_R9: KernelEntry = KernelEntry {
-    name: "collab_search_box_tiled_c1_f32_r9",
-    #[cfg(feature = "vulkan")]
-    entry: "collab::sliding_box_tiled::collab_search_box_tiled_c1_f32_r9",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_tiled_c1_f32_r9.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "collab_sliding_box_tiled_collab_search_box_tiled_c1_f32_r9",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_tiled_c1_f32_r9.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
-    bindings: &[0, 1, 2, 3, 4, 5],
-    writable_bindings: 0x00000020,
-    push_bytes: 8,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: None,
-    needs_f16: false,
-    source_hash: 0xd993dc39251172a6,
-};
-
-pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F16_R9: KernelEntry = KernelEntry {
-    name: "collab_search_box_tiled_c2_f16_r9",
-    #[cfg(feature = "vulkan")]
-    entry: "collab::sliding_box_tiled::collab_search_box_tiled_c2_f16_r9",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_tiled_c2_f16_r9.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "collab_sliding_box_tiled_collab_search_box_tiled_c2_f16_r9",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_tiled_c2_f16_r9.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
-    bindings: &[1, 2, 3, 4, 6],
-    writable_bindings: 0x00000040,
-    push_bytes: 8,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: None,
-    needs_f16: true,
-    source_hash: 0xb4cbb42393733a47,
-};
-
-pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F32_R9: KernelEntry = KernelEntry {
-    name: "collab_search_box_tiled_c2_f32_r9",
-    #[cfg(feature = "vulkan")]
-    entry: "collab::sliding_box_tiled::collab_search_box_tiled_c2_f32_r9",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_tiled_c2_f32_r9.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "collab_sliding_box_tiled_collab_search_box_tiled_c2_f32_r9",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_tiled_c2_f32_r9.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
-    bindings: &[0, 1, 2, 3, 5],
-    writable_bindings: 0x00000020,
-    push_bytes: 8,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: None,
-    needs_f16: false,
-    source_hash: 0xd472991fdc18dc08,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F16_R9: KernelEntry = KernelEntry {
@@ -2400,7 +2300,7 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd4ccb10330d68f32,
+    source_hash: 0x93c85a3c7d0d75ba,
 };
 
 #[cfg(test)]
@@ -3285,7 +3185,7 @@ pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0a4d5e48ee3ec364,
+    source_hash: 0x354a19586040a658,
 };
 
 pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
@@ -3335,7 +3235,7 @@ pub(crate) const MC_FIT_FINISH_POLISH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xab07121684b793cf,
+    source_hash: 0x78c95cd8695e3863,
 };
 
 pub(crate) const MC_FIT_FINISH_SCORE: KernelEntry = KernelEntry {
@@ -3385,7 +3285,7 @@ pub(crate) const MC_FIT_FINISH_SOLVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4d5e3e93f5f70907,
+    source_hash: 0xaa9c885b65aeaa3b,
 };
 
 pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
@@ -3410,7 +3310,7 @@ pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0f86fdebd1dc3d88,
+    source_hash: 0x86610b7215e59ffc,
 };
 
 pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
@@ -3435,7 +3335,7 @@ pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3ed2820041a8acfa,
+    source_hash: 0x6fc9e4bdbb5327ba,
 };
 
 pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
@@ -3460,7 +3360,7 @@ pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xae31433ca7f21a21,
+    source_hash: 0x78931bafe880a725,
 };
 
 pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
@@ -3485,7 +3385,7 @@ pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa514d4209191084f,
+    source_hash: 0x58f3a2d6ddc24d87,
 };
 
 pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
@@ -3510,7 +3410,7 @@ pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x76b2db795b14e5cc,
+    source_hash: 0x7be05c6ca356e4d4,
 };
 
 pub(crate) const MC_FIT_SUMS_WEIGH: KernelEntry = KernelEntry {
@@ -10785,7 +10685,7 @@ pub(crate) const PASS_CUT_FLAGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x94b5d836a1911ae7,
+    source_hash: 0x8e0b663314bdc774,
 };
 
 pub(crate) const PASS_DOWNSAMPLE: KernelEntry = KernelEntry {
@@ -10885,7 +10785,7 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb33b2aac7f6db388,
+    source_hash: 0xe625a12d58407318,
 };
 
 pub(crate) const PASS_GATHER_SUBPIXEL: KernelEntry = KernelEntry {
@@ -10935,7 +10835,7 @@ pub(crate) const PASS_GUIDE_COLS_ALL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x974f8bdd705c55d1,
+    source_hash: 0xed554abcdc7c5829,
 };
 
 pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
@@ -10985,7 +10885,7 @@ pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3a001bca08e2c7e0,
+    source_hash: 0x44ad7438ef720084,
 };
 
 pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
@@ -11010,7 +10910,7 @@ pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4ab96702c7c94a68,
+    source_hash: 0xf8315d4fa49a4fa8,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_ALL: KernelEntry = KernelEntry {
@@ -11035,7 +10935,7 @@ pub(crate) const PASS_GUIDE_ROWS_ALL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe84c5d8675eeafe7,
+    source_hash: 0x9e2526ce53e77eda,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
@@ -11085,7 +10985,7 @@ pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x20f3cee41198c091,
+    source_hash: 0xc51643033ef67ee0,
 };
 
 pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
@@ -11110,7 +11010,7 @@ pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0f437b15c6661ca9,
+    source_hash: 0x1b27846d7e0c0da4,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
@@ -11135,7 +11035,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa1a2afbde2bfcfc1,
+    source_hash: 0xd9ccf5035fff3b6a,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
@@ -11160,182 +11060,7 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x827ba4fa20c8fa18,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G10_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_step_w32_h2_g10_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_step_w32_h2_g10_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g10_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_step_w32_h2_g10_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g10_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0xfd4a32d2020ece01,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G5_128: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_step_w32_h2_g5_128",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_step_w32_h2_g5_128",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g5_128.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_step_w32_h2_g5_128",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g5_128.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0x6c324ff3d48ab780,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G5_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_step_w32_h2_g5_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_step_w32_h2_g5_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g5_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_step_w32_h2_g5_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_step_w32_h2_g5_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0xe764f30607156e1b,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_W32_F32_G5_128: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_w32_f32_g5_128",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_w32_f32_g5_128",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_w32_f32_g5_128.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_w32_f32_g5_128",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_w32_f32_g5_128.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x36b35d9ed60dacd3,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_W32_H2_G10_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_w32_h2_g10_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_w32_h2_g10_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g10_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_w32_h2_g10_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g10_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0x5ab6afaa1a41aa6b,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_W32_H2_G5_128: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_w32_h2_g5_128",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_w32_h2_g5_128",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g5_128.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_w32_h2_g5_128",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g5_128.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0x2c9b2a45717f6e0c,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_COARSE_W32_H2_G5_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_coarse_w32_h2_g5_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_coarse_warp32::pass_level_search_coarse_w32_h2_g5_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g5_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_coarse_warp32_pass_level_search_coarse_w32_h2_g5_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_w32_h2_g5_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0x7882656e56769e4d,
+    source_hash: 0x3d09dab71700e401,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
@@ -11360,7 +11085,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0dff0807bd64c072,
+    source_hash: 0x3b27c8c97bf62b41,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
@@ -11385,7 +11110,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x7c20f07f0e068a11,
+    source_hash: 0x8a3f1bd701eaa93e,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
@@ -11410,7 +11135,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbc3933e115dadadf,
+    source_hash: 0x1c42a4f9a3be204e,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry {
@@ -11435,157 +11160,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x8f0c283ea6153d75,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F16_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f16_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f16_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f16_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f16_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f16_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0x9485a1a3bad25961,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F16_256_SEEDED: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f16_256_seeded",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f16_256_seeded",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f16_256_seeded.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f16_256_seeded",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f16_256_seeded.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: true,
-    source_hash: 0xb6a2489df7499fa1,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F32_128: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f32_128",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f32_128",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_128.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f32_128",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_128.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xee4771e70ab92e73,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F32_128_SEEDED: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f32_128_seeded",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f32_128_seeded",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_128_seeded.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f32_128_seeded",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_128_seeded.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xedea812443186dd5,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F32_256: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f32_256",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f32_256",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_256.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f32_256",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_256.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x459ed2ed4aa2829c,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_W32_F32_256_SEEDED: KernelEntry = KernelEntry {
-    name: "pass_level_search_level1_w32_f32_256_seeded",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level1_warp32::pass_level_search_level1_w32_f32_256_seeded",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_256_seeded.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level1_warp32_pass_level_search_level1_w32_f32_256_seeded",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_w32_f32_256_seeded.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [256, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x417591eb71542bb1,
+    source_hash: 0xba005c8dedae33d8,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
@@ -11610,82 +11185,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xba304d55e52e687e,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL2_W32_1BLK_T32_5WIDE: KernelEntry = KernelEntry {
-    name: "pass_level_search_level2_w32_1blk_t32_5wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level2_warp32::pass_level_search_level2_w32_1blk_t32_5wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level2_w32_1blk_t32_5wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level2_warp32_pass_level_search_level2_w32_1blk_t32_5wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level2_w32_1blk_t32_5wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xc91f18656b558120,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL2_W32_1BLK_T64_5WIDE: KernelEntry = KernelEntry {
-    name: "pass_level_search_level2_w32_1blk_t64_5wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level2_warp32::pass_level_search_level2_w32_1blk_t64_5wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level2_w32_1blk_t64_5wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level2_warp32_pass_level_search_level2_w32_1blk_t64_5wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level2_w32_1blk_t64_5wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xfbb34fd46fa2ba97,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL2_W32_2BLK_T64_5WIDE: KernelEntry = KernelEntry {
-    name: "pass_level_search_level2_w32_2blk_t64_5wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level2_warp32::pass_level_search_level2_w32_2blk_t64_5wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level2_w32_2blk_t64_5wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level2_warp32_pass_level_search_level2_w32_2blk_t64_5wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level2_w32_2blk_t64_5wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x44a870f14f76bd85,
+    source_hash: 0x9f930e8cc3d2fc9c,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
@@ -11710,32 +11210,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x64ead29312edd872,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE: KernelEntry = KernelEntry {
-    name: "pass_level_search_level3_w32_2blk_5wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_2blk_5wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_2blk_5wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_2blk_5wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_2blk_5wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x59d9ee0fe503a5fe,
+    source_hash: 0xc685bc8b920d394d,
 };
 
 pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE: KernelEntry = KernelEntry {
@@ -11760,32 +11235,7 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE: KernelEntry = KernelEn
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xe78529cf80fc5f96,
-};
-
-pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25: KernelEntry = KernelEntry {
-    name: "pass_level_search_level3_w32_4blk_c25",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_4blk_c25",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_c25.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_4blk_c25",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_c25.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 28,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x6ac95e50ca6ab998,
+    source_hash: 0x62afd4513f54e6eb,
 };
 
 pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
@@ -11835,57 +11285,7 @@ pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x483eb052882c46c9,
-};
-
-pub(crate) const PASS_QUICK_SEARCH_W32_1BLK_T32_7WIDE: KernelEntry = KernelEntry {
-    name: "pass_quick_search_w32_1blk_t32_7wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::quick_search_warp32::pass_quick_search_w32_1blk_t32_7wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_quick_search_w32_1blk_t32_7wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_quick_search_warp32_pass_quick_search_w32_1blk_t32_7wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_quick_search_w32_1blk_t32_7wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4],
-    writable_bindings: 0x00000008,
-    push_bytes: 12,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x8ab86257a2d06657,
-};
-
-pub(crate) const PASS_QUICK_SEARCH_W32_1BLK_T64_C49: KernelEntry = KernelEntry {
-    name: "pass_quick_search_w32_1blk_t64_c49",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::quick_search_warp32::pass_quick_search_w32_1blk_t64_c49",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_quick_search_w32_1blk_t64_c49.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_quick_search_warp32_pass_quick_search_w32_1blk_t64_c49",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_quick_search_w32_1blk_t64_c49.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4],
-    writable_bindings: 0x00000008,
-    push_bytes: 12,
-    workgroup: [64, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x829c8fd7fe179f9a,
+    source_hash: 0xe1cee25328aee744,
 };
 
 pub(crate) const PASS_QUICK_SEARCH_W32_4BLK_T128_7WIDE: KernelEntry = KernelEntry {
@@ -11910,7 +11310,7 @@ pub(crate) const PASS_QUICK_SEARCH_W32_4BLK_T128_7WIDE: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x2aaebc60e926bdab,
+    source_hash: 0xf9a84c7a2b254af7,
 };
 
 pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
@@ -11935,7 +11335,7 @@ pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x10c432518bbb74ca,
+    source_hash: 0x19af8f8be6fc88a1,
 };
 
 pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
@@ -11960,82 +11360,7 @@ pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb9d9c0fbcd8a454e,
-};
-
-pub(crate) const PASS_RECALCULATE_SEARCH_W32_5WIDE: KernelEntry = KernelEntry {
-    name: "pass_recalculate_search_w32_5wide",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::recalc_warp32::pass_recalculate_search_w32_5wide",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate_search_w32_5wide.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_recalc_warp32_pass_recalculate_search_w32_5wide",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate_search_w32_5wide.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6],
-    writable_bindings: 0x00000060,
-    push_bytes: 32,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xdae3a95307117e16,
-};
-
-pub(crate) const PASS_RECALCULATE_SEARCH_W32_C25: KernelEntry = KernelEntry {
-    name: "pass_recalculate_search_w32_c25",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::recalc_warp32::pass_recalculate_search_w32_c25",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate_search_w32_c25.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_recalc_warp32_pass_recalculate_search_w32_c25",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate_search_w32_c25.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6],
-    writable_bindings: 0x00000060,
-    push_bytes: 32,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x4ae3fde931001f5d,
-};
-
-pub(crate) const PASS_RECALCULATE_SEARCH_W32_C25_DUAL: KernelEntry = KernelEntry {
-    name: "pass_recalculate_search_w32_c25_dual",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::recalc_warp32::pass_recalculate_search_w32_c25_dual",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate_search_w32_c25_dual.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_recalc_warp32_pass_recalculate_search_w32_c25_dual",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate_search_w32_c25_dual.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6],
-    writable_bindings: 0x00000060,
-    push_bytes: 32,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x25f32c570ec54207,
+    source_hash: 0x240ec143502196b2,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
@@ -12060,7 +11385,7 @@ pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5cbc5153f8fc9249,
+    source_hash: 0xe3523ca3f47416c4,
 };
 
 pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
@@ -12085,7 +11410,7 @@ pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x892fa8c105acdfe7,
+    source_hash: 0x042085252cd69cb8,
 };
 
 pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
@@ -12110,7 +11435,7 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1699512c7a08af3f,
+    source_hash: 0x8d62397b0ecbce0c,
 };
 
 pub(crate) const PASS_STATS_FINISH_LEVEL3_256: KernelEntry = KernelEntry {
@@ -12135,7 +11460,7 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x45ce1554e367214c,
+    source_hash: 0x4f72dd5cae71bda7,
 };
 
 pub(crate) const PASS_STATS_FINISH_QUICK_1024: KernelEntry = KernelEntry {
@@ -12160,7 +11485,7 @@ pub(crate) const PASS_STATS_FINISH_QUICK_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x81bd62ca22d2bf3d,
+    source_hash: 0x7ea41ae772647020,
 };
 
 pub(crate) const PASS_STATS_FINISH_QUICK_256: KernelEntry = KernelEntry {
@@ -12185,7 +11510,7 @@ pub(crate) const PASS_STATS_FINISH_QUICK_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0359cd38095e0ec2,
+    source_hash: 0xf9a30e7f83d9402f,
 };
 
 pub(crate) const PASS_STATS_HIST: KernelEntry = KernelEntry {
@@ -12210,7 +11535,7 @@ pub(crate) const PASS_STATS_HIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x78182e441be214ea,
+    source_hash: 0xe5d5d9bf1e219ce6,
 };
 
 pub(crate) const PASS_STATS_RADIX_HIST: KernelEntry = KernelEntry {
@@ -12235,7 +11560,7 @@ pub(crate) const PASS_STATS_RADIX_HIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5079119c4f0bccd3,
+    source_hash: 0x31216079f1980bb3,
 };
 
 pub(crate) const PASS_SUBPIXEL: KernelEntry = KernelEntry {
@@ -12260,57 +11585,7 @@ pub(crate) const PASS_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc8ef15a723a12e1c,
-};
-
-pub(crate) const PASS_SUBPIXEL_T128: KernelEntry = KernelEntry {
-    name: "pass_subpixel_t128",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::subpixel_warp32::pass_subpixel_t128",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_subpixel_t128.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_subpixel_warp32_pass_subpixel_t128",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_subpixel_t128.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4],
-    writable_bindings: 0x00000010,
-    push_bytes: 32,
-    workgroup: [128, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0xfb3c7a68f4baa5e7,
-};
-
-pub(crate) const PASS_SUBPIXEL_T32: KernelEntry = KernelEntry {
-    name: "pass_subpixel_t32",
-    #[cfg(feature = "vulkan")]
-    entry: "motion::pass::subpixel_warp32::pass_subpixel_t32",
-    #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_subpixel_t32.spv.zst"),
-    #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
-    #[cfg(feature = "metal")]
-    msl_entry: "motion_pass_subpixel_warp32_pass_subpixel_t32",
-    #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_subpixel_t32.msl.zst"),
-    #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4],
-    writable_bindings: 0x00000010,
-    push_bytes: 32,
-    workgroup: [32, 1, 1],
-    #[cfg(feature = "vulkan")]
-    subgroup_size: Some(32),
-    needs_f16: false,
-    source_hash: 0x315be229d99559b1,
+    source_hash: 0x07696b0a8e92875c,
 };
 
 pub(crate) const PASS_SUBPIXEL_T64: KernelEntry = KernelEntry {
@@ -12335,7 +11610,7 @@ pub(crate) const PASS_SUBPIXEL_T64: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x302e0670134bc319,
+    source_hash: 0xb5f167b37ac25183,
 };
 
 pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
@@ -12360,7 +11635,7 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x383073e69640da4e,
+    source_hash: 0x1f53b2e936462688,
 };
 
 pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
@@ -12646,10 +11921,6 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_SEARCH_BOX_C1_F32,
     &COLLAB_SEARCH_BOX_C2_F16,
     &COLLAB_SEARCH_BOX_C2_F32,
-    &COLLAB_SEARCH_BOX_TILED_C1_F16_R9,
-    &COLLAB_SEARCH_BOX_TILED_C1_F32_R9,
-    &COLLAB_SEARCH_BOX_TILED_C2_F16_R9,
-    &COLLAB_SEARCH_BOX_TILED_C2_F32_R9,
     &COLLAB_SEARCH_BOX_WIDE_C1_F16_R9,
     &COLLAB_SEARCH_BOX_WIDE_C1_F32_R9,
     &COLLAB_SEARCH_BOX_WIDE_C2_F16_R9,
@@ -13033,41 +12304,18 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_GUIDE_ROWS_R6,
     &PASS_LEVEL_SEARCH_COARSE,
     &PASS_LEVEL_SEARCH_COARSE_STEP,
-    &PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G10_256,
-    &PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G5_128,
-    &PASS_LEVEL_SEARCH_COARSE_STEP_W32_H2_G5_256,
-    &PASS_LEVEL_SEARCH_COARSE_W32_F32_G5_128,
-    &PASS_LEVEL_SEARCH_COARSE_W32_H2_G10_256,
-    &PASS_LEVEL_SEARCH_COARSE_W32_H2_G5_128,
-    &PASS_LEVEL_SEARCH_COARSE_W32_H2_G5_256,
     &PASS_LEVEL_SEARCH_LEVEL1,
     &PASS_LEVEL_SEARCH_LEVEL1_F16,
     &PASS_LEVEL_SEARCH_LEVEL1_SEEDED,
     &PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F16_256,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F16_256_SEEDED,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F32_128,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F32_128_SEEDED,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F32_256,
-    &PASS_LEVEL_SEARCH_LEVEL1_W32_F32_256_SEEDED,
     &PASS_LEVEL_SEARCH_LEVEL2,
-    &PASS_LEVEL_SEARCH_LEVEL2_W32_1BLK_T32_5WIDE,
-    &PASS_LEVEL_SEARCH_LEVEL2_W32_1BLK_T64_5WIDE,
-    &PASS_LEVEL_SEARCH_LEVEL2_W32_2BLK_T64_5WIDE,
     &PASS_LEVEL_SEARCH_LEVEL3,
-    &PASS_LEVEL_SEARCH_LEVEL3_W32_2BLK_5WIDE,
     &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE,
-    &PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_C25,
     &PASS_POOL_QUICK,
     &PASS_QUICK_SEARCH,
-    &PASS_QUICK_SEARCH_W32_1BLK_T32_7WIDE,
-    &PASS_QUICK_SEARCH_W32_1BLK_T64_C49,
     &PASS_QUICK_SEARCH_W32_4BLK_T128_7WIDE,
     &PASS_RECALCULATE_GATE,
     &PASS_RECALCULATE_SEARCH,
-    &PASS_RECALCULATE_SEARCH_W32_5WIDE,
-    &PASS_RECALCULATE_SEARCH_W32_C25,
-    &PASS_RECALCULATE_SEARCH_W32_C25_DUAL,
     &PASS_RESIDUAL_STATS_AREA,
     &PASS_RESIDUAL_STATS_LEVEL3,
     &PASS_STATS_FINISH_LEVEL3_1024,
@@ -13077,8 +12325,6 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_STATS_HIST,
     &PASS_STATS_RADIX_HIST,
     &PASS_SUBPIXEL,
-    &PASS_SUBPIXEL_T128,
-    &PASS_SUBPIXEL_T32,
     &PASS_SUBPIXEL_T64,
     &PASS_UNRELATED_ENERGY,
     &SCENE_CELL_COLOUR,

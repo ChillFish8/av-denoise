@@ -19,12 +19,6 @@ pub const SLIDING_BOX_TILE_PIXELS: u32 = 32 * 32;
 /// Double-buffered sub-block SSD floats shared by sliding-box `collab_search`.
 pub const SLIDING_BOX_SUB_FLOATS: u32 = 128;
 
-/// Pixels in the padded 52x50 candidate tile of LDS-tiled sliding-box `collab_search`.
-pub const SLIDING_BOX_TILED_CAND_PIXELS: u32 = 52 * 50;
-
-/// Double-buffered 4-offset sub-block SSD floats shared by LDS-tiled sliding-box `collab_search`.
-pub const SLIDING_BOX_TILED_SUB_FLOATS: u32 = 512;
-
 /// Reference patches per workgroup along the horizontal axis in wide sliding-box `collab_search`.
 pub const SLIDING_BOX_WIDE_REFS_X: u32 = 15;
 
@@ -86,8 +80,6 @@ pub enum Centre {
     StripShared,
     /// Shares 4x4 sub-block SSDs across a 7x7 grid of overlapping references in offset-major order.
     SlidingBox,
-    /// Shares 4x4 sub-block SSDs across a 7x7 grid reading from an LDS candidate tile.
-    SlidingBoxTiled,
     /// Shares 4x4 sub-block SSDs across a 15x7 grid reading from an LDS candidate tile.
     SlidingBoxWide,
 }
@@ -101,7 +93,6 @@ impl Centre {
             Centre::Sliding => "_sliding",
             Centre::StripShared => "_strip_shared",
             Centre::SlidingBox => "_sliding_box",
-            Centre::SlidingBoxTiled => "_sliding_box_tiled",
             Centre::SlidingBoxWide => "_sliding_box_wide",
         }
     }

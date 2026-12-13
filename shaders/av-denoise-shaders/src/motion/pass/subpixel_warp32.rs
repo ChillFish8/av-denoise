@@ -11,7 +11,6 @@ use crate::helpers::{
     read_unchecked,
     sclamp,
     sync_cube,
-    sync_plane,
     to_i32_fast,
     unroll,
     write_unchecked,
@@ -123,50 +122,6 @@ struct PixelGrad {
     dy: f32,
 }
 
-/// Finds each fine block's sub-pixel offset using 128 threads and dual odd-padded shared tiles.
-#[spirv(compute(threads(128)))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-pub fn pass_subpixel_t128(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
-    #[spirv(push_constant)] params: &SubpixelParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] vectors: &[i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] guide_stats: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_offsets: &mut [f32],
-    #[spirv(workgroup)] centre_tile: &mut [f32; CENTRE_TILE_PIXELS],
-    #[spirv(workgroup)] nbr_tile: &mut [f32; NBR_TILE_PIXELS],
-    #[spirv(workgroup)] sum_xx: &mut [f32; 4],
-    #[spirv(workgroup)] sum_yy: &mut [f32; 4],
-    #[spirv(workgroup)] sum_xy: &mut [f32; 4],
-    #[spirv(workgroup)] sum_rhs_x: &mut [f32; 4],
-    #[spirv(workgroup)] sum_rhs_y: &mut [f32; 4],
-) {
-    run_subpixel_multi_warp::<128, 4>(
-        block_id,
-        unit,
-        plane_lane,
-        params,
-        centre,
-        neighbour,
-        vectors,
-        guide_stats,
-        out_offsets,
-        centre_tile,
-        nbr_tile,
-        sum_xx,
-        sum_yy,
-        sum_xy,
-        sum_rhs_x,
-        sum_rhs_y,
-    );
-}
-
 /// Finds each fine block's sub-pixel offset using 64 threads and dual odd-padded shared tiles.
 #[spirv(compute(threads(64)))]
 #[expect(
@@ -209,99 +164,6 @@ pub fn pass_subpixel_t64(
         sum_rhs_x,
         sum_rhs_y,
     );
-}
-
-/// Finds each fine block's sub-pixel offset using one 32-lane warp and dual odd-padded shared tiles.
-#[spirv(compute(threads(32)))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a shared array"
-)]
-pub fn pass_subpixel_t32(
-    #[spirv(workgroup_id)] block_id: UVec3,
-    #[spirv(local_invocation_index)] unit: u32,
-    #[spirv(push_constant)] params: &SubpixelParams,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] neighbour: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] vectors: &[i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] guide_stats: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] out_offsets: &mut [f32],
-    #[spirv(workgroup)] centre_tile: &mut [f32; CENTRE_TILE_PIXELS],
-    #[spirv(workgroup)] nbr_tile: &mut [f32; NBR_TILE_PIXELS],
-) {
-    let (block_x, block_y, own_index, own_x, own_y) = resolve_block(block_id, params, vectors);
-    let mut offset_x = 0.0_f32;
-    let mut offset_y = 0.0_f32;
-
-    if params.rounds > 0 {
-        let narrow = is_motion_edge(block_x, block_y, own_x, own_y, params, vectors);
-        let setup = stage_windows::<32>(
-            unit,
-            block_x,
-            block_y,
-            own_x,
-            own_y,
-            narrow,
-            params,
-            centre,
-            neighbour,
-            centre_tile,
-            nbr_tile,
-        );
-
-        sync_plane();
-
-        let v = read_unchecked(guide_stats, STATS_V);
-        let inner = setup.window - 2;
-        let ridge = (inner * inner) as f32 * v;
-        let clip = params.clip;
-        let rounds = params.rounds;
-
-        let mut round = 0_u32;
-        loop {
-            let partials = eval_round::<32>(
-                unit,
-                round,
-                offset_x,
-                offset_y,
-                narrow,
-                &setup,
-                neighbour,
-                centre_tile,
-                nbr_tile,
-            );
-            let total_xx = plane_sum(partials.xx);
-            let total_yy = plane_sum(partials.yy);
-            let total_xy = plane_sum(partials.xy);
-            let total_rhs_x = plane_sum(partials.rhs_x);
-            let total_rhs_y = plane_sum(partials.rhs_y);
-
-            let (next_x, next_y) = solve_step(
-                offset_x,
-                offset_y,
-                total_xx,
-                total_yy,
-                total_xy,
-                total_rhs_x,
-                total_rhs_y,
-                ridge,
-                clip,
-            );
-            offset_x = next_x;
-            offset_y = next_y;
-
-            round += 1;
-
-            if round >= rounds {
-                break;
-            }
-        }
-    }
-
-    if unit == 0 {
-        write_unchecked(out_offsets, own_index, offset_x);
-        write_unchecked(out_offsets, own_index + 1, offset_y);
-    }
 }
 
 /// Shared staging geometry for one block's Lucas-Kanade loop.
@@ -648,10 +510,6 @@ fn eval_round<const UNITS: u32>(
                 fraction_y,
             )
         } else {
-            if UNITS == 32 && round > 0 {
-                sync_plane();
-            }
-
             let base_x = setup.moved_x + whole_offset_x;
             let base_y = setup.moved_y + whole_offset_y;
             let mut pixel = unit;
@@ -676,11 +534,7 @@ fn eval_round<const UNITS: u32>(
                 }
             }
 
-            if UNITS > 32 {
-                sync_cube();
-            } else {
-                sync_plane();
-            }
+            sync_cube();
 
             let view = (0, 0, setup.centre_stride);
             round_partials::<UNITS, false>(unit, centre_tile, nbr_tile, narrow, view, 0.0, 0.0)
