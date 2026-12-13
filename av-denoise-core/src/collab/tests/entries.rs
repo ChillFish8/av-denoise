@@ -9,14 +9,15 @@ use crate::gpu::GpuError;
 const DEFAULT_SPATIAL_RADIUS: u32 = 9;
 
 /// The production entries the collab kinds name between them.
-const NAMED_ENTRIES: usize = 79;
+const NAMED_ENTRIES: usize = 82;
 
-const KINDS: [CollabKind; 7] = [
+const KINDS: [CollabKind; 8] = [
     CollabKind::Fused,
     CollabKind::Search,
     CollabKind::SearchStrip,
     CollabKind::SearchBox,
     CollabKind::SearchBoxTiled,
+    CollabKind::SearchBoxWide,
     CollabKind::Filter,
     CollabKind::FilterLds,
 ];
@@ -62,15 +63,18 @@ fn scheme_name(key: CollabEntryKey) -> String {
         CollabKind::SearchStrip => "collab_search_strip",
         CollabKind::SearchBox => "collab_search_box",
         CollabKind::SearchBoxTiled => "collab_search_box_tiled",
+        CollabKind::SearchBoxWide => "collab_search_box_wide",
         CollabKind::Filter => "collab_filter",
         CollabKind::FilterLds => "collab_filter_lds",
     };
     let tiled = if key.tiled { "_tiled" } else { "" };
 
     let groups = match key.kind {
-        CollabKind::Search | CollabKind::SearchStrip | CollabKind::SearchBox | CollabKind::SearchBoxTiled => {
-            String::new()
-        },
+        CollabKind::Search
+        | CollabKind::SearchStrip
+        | CollabKind::SearchBox
+        | CollabKind::SearchBoxTiled
+        | CollabKind::SearchBoxWide => String::new(),
         _ => format!("_g{}", key.groups),
     };
 

@@ -476,6 +476,7 @@ fn collab_nanos(variant: CollabVariant) -> u64 {
         Centre::StripShared => 0.99,
         Centre::SlidingBox => 0.99,
         Centre::SlidingBoxTiled => 0.99,
+        Centre::SlidingBoxWide => 0.99,
     };
     let batched = match (variant.batched, variant.centre) {
         (false, _) => 1.0,

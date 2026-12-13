@@ -21,6 +21,8 @@ pub mod sliding_box;
 #[cfg(feature = "core-collab")]
 pub mod sliding_box_tiled;
 #[cfg(feature = "core-collab")]
+pub mod sliding_box_wide;
+#[cfg(feature = "core-collab")]
 pub mod split_filter;
 #[cfg(feature = "core-collab")]
 pub mod split_search;

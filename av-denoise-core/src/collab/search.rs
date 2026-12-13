@@ -1,6 +1,13 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::constants::{Centre, MEMBER_WORDS, SLIDING_BOX_REFS_SIDE, Walk};
+use super::constants::{
+    Centre,
+    MEMBER_WORDS,
+    SLIDING_BOX_REFS_SIDE,
+    SLIDING_BOX_WIDE_REFS_X,
+    SLIDING_BOX_WIDE_REFS_Y,
+    Walk,
+};
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_entry_name};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use super::{PATCH_SIZE, SEARCH_GROUPS};
@@ -120,6 +127,14 @@ pub(crate) fn search_kernel(
             tiled: false,
             bucket: Some(bucket),
         },
+        Centre::SlidingBoxWide => CollabEntryKey {
+            kind: CollabKind::SearchBoxWide,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
             let tiled = variant.0.centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
@@ -160,6 +175,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::StripShared => 3,
         Centre::SlidingBox => 4,
         Centre::SlidingBoxTiled => 5,
+        Centre::SlidingBoxWide => 6,
     }
 }
 
@@ -320,13 +336,21 @@ pub(crate) fn run_collab_search(
 
     let refs_x = refs_along(launch.width);
     let refs_y = refs_along(launch.height);
-    let groups = if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxTiled) {
-        let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
-        let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
-        [cubes_x, cubes_y, 1]
-    } else {
-        let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
-        [cubes_x, refs_y, 1]
+    let groups = match variant.0.centre {
+        Centre::SlidingBox | Centre::SlidingBoxTiled => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_REFS_SIDE);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::SlidingBoxWide => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_WIDE_REFS_X);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_WIDE_REFS_Y);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::Global | Centre::Tiled | Centre::Sliding | Centre::StripShared => {
+            let cubes_x = fused_cubes_x(launch.width, SEARCH_GROUPS);
+            [cubes_x, refs_y, 1]
+        },
     };
 
     let all_spec = [

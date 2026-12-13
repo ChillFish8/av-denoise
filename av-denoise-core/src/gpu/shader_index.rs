@@ -1774,7 +1774,7 @@ pub(crate) const COLLAB_SEARCH_BOX_TILED_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x8cacf619150a15fd,
+    source_hash: 0x401dadd6bf093169,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_TILED_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1799,7 +1799,7 @@ pub(crate) const COLLAB_SEARCH_BOX_TILED_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd87c3dbdf1d094a6,
+    source_hash: 0xd993dc39251172a6,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1824,7 +1824,7 @@ pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x851a0f0bc22d5bc3,
+    source_hash: 0xb4cbb42393733a47,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F32_R9: KernelEntry = KernelEntry {
@@ -1849,7 +1849,82 @@ pub(crate) const COLLAB_SEARCH_BOX_TILED_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0e87f195c352fa68,
+    source_hash: 0xd472991fdc18dc08,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_wide_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_wide::collab_search_box_wide_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_box_wide_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_box_wide_c1_f16_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
+    bindings: &[1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0x92d6e3b71be9166b,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_wide_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_wide::collab_search_box_wide_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_box_wide_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_box_wide_c1_f32_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x88c8dfaa7e8ffec9,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_WIDE_C2_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_wide_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_wide::collab_search_box_wide_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search_box_wide_c2_f16_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c2_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search_box_wide_c2_f16_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
+    bindings: &[1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0x76d329d83b0e3804,
 };
 
 pub(crate) const COLLAB_SEARCH_C1_F16_R16: KernelEntry = KernelEntry {
@@ -12575,6 +12650,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_SEARCH_BOX_TILED_C1_F32_R9,
     &COLLAB_SEARCH_BOX_TILED_C2_F16_R9,
     &COLLAB_SEARCH_BOX_TILED_C2_F32_R9,
+    &COLLAB_SEARCH_BOX_WIDE_C1_F16_R9,
+    &COLLAB_SEARCH_BOX_WIDE_C1_F32_R9,
+    &COLLAB_SEARCH_BOX_WIDE_C2_F16_R9,
     &COLLAB_SEARCH_C1_F16_R16,
     &COLLAB_SEARCH_C1_F16_R9,
     &COLLAB_SEARCH_C1_F32_R16,

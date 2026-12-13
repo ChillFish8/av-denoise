@@ -63,7 +63,7 @@ const _: () = assert!(
 );
 
 /// Precision-specific candidate-tile loading and 4-offset sub-block scoring.
-trait TiledBoxSearch<const C: u32>: BoxSearch {
+pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
     /// Per-thread register cache of the 4x4 reference sub-block.
     type RefCache: Copy;
 
@@ -751,7 +751,7 @@ fn sliding_box_tiled_interior_centre<
     clippy::too_many_arguments,
     reason = "every argument is a spirv builtin, binding, spec constant or push constant"
 )]
-fn collab_search_box_tiled_body<
+pub(super) fn collab_search_box_tiled_body<
     const C: u32,
     S: TiledBoxSearch<C>,
     const REFS_X: u32,

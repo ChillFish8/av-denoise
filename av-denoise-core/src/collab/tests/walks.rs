@@ -1,7 +1,7 @@
 use av_gpu_client::tune::FidelityClass;
 
 use super::search::{SearchCase, run_search_rust_gpu};
-use crate::collab::constants::CollabVariant;
+use crate::collab::constants::{Centre, CollabVariant};
 use crate::gpu::parity::assert_bits_eq;
 use crate::testing::test_gpu_client;
 use crate::tune::SiteCandidate;
@@ -15,6 +15,10 @@ fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
 
     for &variant in SearchVariant::ALL {
         if variant == baseline {
+            continue;
+        }
+
+        if variant.0.centre == Centre::SlidingBoxWide && case.channels == 2 {
             continue;
         }
 
