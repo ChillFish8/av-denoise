@@ -38,6 +38,7 @@ use super::snapshot::{GpuSnapshotChunk, GpuSnapshotMeasure, PassSources};
 use super::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::collab::geometry::cell_map_len;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::nlmeans::zero::zero_words;
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour_blocks::ColourSource;
 
@@ -207,13 +208,13 @@ impl GpuTableMeasure {
         let edges_host = bucket_edges();
         let blocks = geometry_blocks(geometry) as usize;
         let ring_frames = geometry.ring_frames as usize;
-        let saved_mv_len = (ring_frames * blocks * 2).max(1);
-        let saved_conf_len = (ring_frames * blocks).max(1);
+        let saved_mv_words = (ring_frames * blocks * 2).max(1) as u64;
+        let saved_conf_words = (ring_frames * blocks).max(1) as u64;
 
-        let saved_mv_host = vec![0i32; saved_mv_len];
-        let saved_conf_host = vec![0.0f32; saved_conf_len];
-        let saved_mv = client.upload(&saved_mv_host)?;
-        let saved_conf = client.upload(&saved_conf_host)?;
+        let saved_mv = client.alloc(saved_mv_words * WORD_BYTES)?;
+        zero_words(client, saved_mv.whole())?;
+        let saved_conf = client.alloc(saved_conf_words * WORD_BYTES)?;
+        zero_words(client, saved_conf.whole())?;
         let edges = client.upload(&edges_host)?;
 
         let partials_words = (geometry_cells(geometry) * PARTIAL_LEN as u64).max(1);
@@ -318,10 +319,13 @@ impl GpuTableMeasure {
 
     fn open_chunk(&self, client: &GpuClient) -> Result<GpuTableChunk, GpuError> {
         let planes = self.plans.len();
-        let hist_host = vec![0i32; planes * CHUNK_HIST_LEN];
-        let autocov_host = vec![0.0f32; planes * CHUNK_AUTOCOV_LEN];
-        let hist = client.upload(&hist_host)?;
-        let autocov = client.upload(&autocov_host)?;
+        let hist_bytes = (planes * CHUNK_HIST_LEN) as u64 * WORD_BYTES;
+        let autocov_bytes = (planes * CHUNK_AUTOCOV_LEN) as u64 * WORD_BYTES;
+
+        let hist = client.alloc(hist_bytes)?;
+        zero_words(client, hist.whole())?;
+        let autocov = client.alloc(autocov_bytes)?;
+        zero_words(client, autocov.whole())?;
 
         Ok(GpuTableChunk {
             hist,
@@ -439,8 +443,11 @@ impl GpuPersistenceMeasure {
     }
 
     fn open_chunk(&self, client: &GpuClient) -> Result<GpuBuffer, GpuError> {
-        let record_host = vec![0.0f32; self.chunk_record_len()];
-        client.upload(&record_host)
+        let record_bytes = self.chunk_record_len() as u64 * WORD_BYTES;
+        let record = client.alloc(record_bytes)?;
+        zero_words(client, record.whole())?;
+
+        Ok(record)
     }
 }
 

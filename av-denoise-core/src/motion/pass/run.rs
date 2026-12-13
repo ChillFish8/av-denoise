@@ -35,6 +35,7 @@ use super::stats::{
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::nlmeans::zero::zero_words;
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;
@@ -290,14 +291,18 @@ impl PassRing {
         let vector_bytes = layout.vector_bytes();
         let cost_bytes = layout.cost_bytes();
         let stats_bytes = layout.stats_bytes();
-        let offset_words = (vector_bytes / WORD_BYTES) as usize;
-        let zero_offsets = vec![0.0_f32; offset_words];
+
+        let vectors = client.alloc(vector_bytes)?;
+        let offsets = client.alloc(vector_bytes)?;
+        zero_words(client, offsets.whole())?;
+        let costs = client.alloc(cost_bytes)?;
+        let stats = client.alloc(stats_bytes)?;
 
         Ok(Self {
-            vectors: client.alloc(vector_bytes)?,
-            offsets: client.upload(&zero_offsets)?,
-            costs: client.alloc(cost_bytes)?,
-            stats: client.alloc(stats_bytes)?,
+            vectors,
+            offsets,
+            costs,
+            stats,
             layout,
         })
     }

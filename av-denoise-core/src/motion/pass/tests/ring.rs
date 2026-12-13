@@ -120,3 +120,27 @@ fn ring_allocates_and_maps_frames_to_slots() {
     assert!(layout.vector_offset(1, 1) > layout.vector_offset(0, -1));
     assert_eq!(layout.vector_offset(0, 4), layout.vector_offset(0, -1));
 }
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[test]
+fn motion_pass_zeroes_offsets_on_gpu_without_staging_upload() {
+    let client = test_gpu_client();
+    let threads = resolve_cube_threads(&client);
+    let before_transfer = client.transfer_bytes();
+
+    let pass =
+        MotionPass::new(&client, 512, 512, 4, 4, PassParams::default(), threads).expect("pass allocates");
+    let after_transfer = client.transfer_bytes();
+    let ring = pass.ring();
+    let offset_bytes = ring.layout.vector_bytes();
+    let transfer_growth = after_transfer.saturating_sub(before_transfer);
+
+    assert!(
+        transfer_growth < offset_bytes / 4,
+        "transfer bytes grew by {transfer_growth} bytes, expected far less than offsets size ({offset_bytes} bytes)",
+    );
+
+    let offsets: Vec<f32> = client.read(ring.offsets).expect("read offsets");
+    assert_eq!(offsets.len() as u64 * 4, offset_bytes);
+    assert!(offsets.iter().all(|value| *value == 0.0));
+}
