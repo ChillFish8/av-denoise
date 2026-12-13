@@ -35,6 +35,7 @@ use crate::pipeline::decode::FrameMsg;
 use crate::pipeline::source::open_y4m;
 use crate::pipeline::worker::{WorkerSettings, spawn_workers};
 use crate::pipeline::{RunSettings, dispatch, run_with};
+use crate::progress::ProgressVisibility;
 
 const CLIP_FRAMES: usize = 60;
 /// The frame rate of every test clip.
@@ -86,7 +87,7 @@ fn run(
     let settings = RunSettings {
         workers: Some(workers),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds,
         timing_report: false,
         shared_device: false,

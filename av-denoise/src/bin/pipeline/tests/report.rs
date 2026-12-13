@@ -13,6 +13,8 @@ use crate::pipeline::report::{RunSummary, WorkerTiming, busy_share, busy_streams
 use crate::pipeline::source::open_y4m;
 #[cfg(feature = "vulkan")]
 use crate::pipeline::{RunSettings, run_with};
+#[cfg(feature = "vulkan")]
+use crate::progress::ProgressVisibility;
 
 fn plane(busy_ms: Option<u64>) -> PlaneTiming {
     let device_busy = busy_ms.map(Duration::from_millis);
@@ -181,7 +183,7 @@ fn run_clip(bytes: Vec<u8>, workers: usize, timing_report: bool) -> (Vec<u8>, Ru
     let settings = RunSettings {
         workers: Some(workers),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report,
         shared_device: false,
@@ -242,7 +244,7 @@ fn deterministic_and_single_worker_runs_stay_on_one_queue() {
     let settings = RunSettings {
         workers: Some(2),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report: false,
         shared_device: false,

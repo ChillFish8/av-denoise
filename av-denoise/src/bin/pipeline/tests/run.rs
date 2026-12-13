@@ -18,6 +18,7 @@ use super::{SCENE_CLIP_SIZE, SharedBuffer, ffmpeg_clip, frame_count, multi_scene
 use crate::pipeline::source::{open_file, open_y4m};
 use crate::pipeline::stage::{IN_TRANSIT_FRAMES, frame_permits};
 use crate::pipeline::{RunSettings, run_with};
+use crate::progress::ProgressVisibility;
 
 fn run_over(
     bytes: Vec<u8>,
@@ -46,7 +47,7 @@ fn run_over_with(
     let settings = RunSettings {
         workers: Some(workers),
         frame_budget_bytes: Some(budget),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report: false,
         shared_device,
@@ -91,11 +92,11 @@ fn a_file_input_round_trips_every_frame() {
     let options = temporal_opts();
     let output = SharedBuffer::default();
     let writer = output.clone();
-    let opener = move || open_file(&path, IndexCache::Disabled);
+    let opener = move || open_file(&path, IndexCache::Disabled, false);
     let settings = RunSettings {
         workers: Some(1),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report: false,
         shared_device: false,
@@ -202,7 +203,7 @@ fn a_failed_write_is_reported_over_the_worker_disconnect() {
     let settings = RunSettings {
         workers: Some(2),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report: false,
         shared_device: false,

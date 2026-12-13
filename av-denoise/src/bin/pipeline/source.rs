@@ -35,9 +35,13 @@ pub struct OpenedSource {
     pub info: SourceInfo,
 }
 
-pub fn open_source(input: &InputSource, cache: IndexCache) -> Result<OpenedSource, anyhow::Error> {
+pub fn open_source(
+    input: &InputSource,
+    cache: IndexCache,
+    show_indexing_spinner: bool,
+) -> Result<OpenedSource, anyhow::Error> {
     match input {
-        InputSource::File(path) => open_file(path, cache),
+        InputSource::File(path) => open_file(path, cache, show_indexing_spinner),
         InputSource::Stdin | InputSource::Fd(_) => {
             let reader = input.open_reader()?;
             open_y4m(reader)
@@ -45,8 +49,12 @@ pub fn open_source(input: &InputSource, cache: IndexCache) -> Result<OpenedSourc
     }
 }
 
-pub fn open_file(path: &Path, cache: IndexCache) -> Result<OpenedSource, anyhow::Error> {
-    let (reader, info) = open_bestsource(path, cache)?;
+pub fn open_file(
+    path: &Path,
+    cache: IndexCache,
+    show_indexing_spinner: bool,
+) -> Result<OpenedSource, anyhow::Error> {
+    let (reader, info) = open_bestsource(path, cache, show_indexing_spinner)?;
 
     // Only 8-bit 4:2:0 output carries a siting, so nothing else is logged as forwarded.
     let layout = info.layout;

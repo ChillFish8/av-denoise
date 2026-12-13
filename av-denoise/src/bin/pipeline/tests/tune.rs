@@ -23,6 +23,7 @@ use crate::pipeline::decode::FrameMsg;
 use crate::pipeline::source::open_y4m;
 use crate::pipeline::tune::{tune_before_workers, worker_options};
 use crate::pipeline::{RunSettings, run_with, tune_input};
+use crate::progress::ProgressVisibility;
 
 fn run_clip(bytes: Vec<u8>, tuning: TuningMode) -> Vec<u8> {
     let output = SharedBuffer::default();
@@ -37,7 +38,7 @@ fn run_clip(bytes: Vec<u8>, tuning: TuningMode) -> Vec<u8> {
     let settings = RunSettings {
         workers: Some(2),
         frame_budget_bytes: Some(1 << 30),
-        visible: false,
+        progress: ProgressVisibility::default(),
         avds: None,
         timing_report: false,
         shared_device: false,
@@ -163,7 +164,14 @@ fn tuning_an_input_with_tuning_off_decodes_it_and_skips() {
         ..TuneRequest::default()
     };
 
-    let report = tune_input(&options, &input, IndexCache::Disabled, &request).expect("the input decodes");
+    let report = tune_input(
+        &options,
+        &input,
+        IndexCache::Disabled,
+        &request,
+        ProgressVisibility::default(),
+    )
+    .expect("the input decodes");
 
     let reason = "tuning is off".to_string();
     assert_eq!(report.outcome, TuneOutcome::Skipped(reason));
@@ -180,7 +188,13 @@ fn tuning_an_input_without_frames_is_an_error() {
         ..TuneRequest::default()
     };
 
-    let result = tune_input(&options, &input, IndexCache::Disabled, &request);
+    let result = tune_input(
+        &options,
+        &input,
+        IndexCache::Disabled,
+        &request,
+        ProgressVisibility::default(),
+    );
 
     assert!(result.is_err());
 }
@@ -213,7 +227,7 @@ fn a_decode_error_among_the_first_frames_is_kept_in_order_and_skips_tuning() {
     let options = tuned_options();
     let layout = scene_clip_layout();
 
-    let prefix = tune_before_workers(&options, &opened.info, &frames_rx, 64);
+    let prefix = tune_before_workers(&options, &opened.info, &frames_rx, 64, false);
     let left_over = frames_rx.iter().count();
     let stored = stored_results(cache.path());
     let tuned_now = is_tuned(&options, layout);

@@ -12,7 +12,7 @@ use crate::pipeline::convert::planes_from_v_frame_u16;
 use crate::pipeline::scenes::SceneSplitter;
 
 fn open_error(path: &Path) -> String {
-    let result = open_bestsource(path, IndexCache::Disabled);
+    let result = open_bestsource(path, IndexCache::Disabled, false);
     let Err(error) = result else {
         panic!("{} must be rejected", path.display());
     };
@@ -28,7 +28,7 @@ fn a_left_sited_file_reports_left() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     assert_eq!(info.layout.chroma_siting, ChromaSiting::Left);
 }
@@ -41,7 +41,7 @@ fn a_centre_sited_file_reports_centre() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     assert_eq!(info.layout.chroma_siting, ChromaSiting::Center);
 }
@@ -54,7 +54,7 @@ fn a_file_takes_its_container_frame_rate() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     assert_eq!(info.details.frame_rate, Rational32::new(24000, 1001));
 }
@@ -66,7 +66,7 @@ fn estimated_frames_is_the_source_frame_count() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     assert_eq!(info.estimated_frames, Some(10));
 }
@@ -78,7 +78,7 @@ fn reading_stops_after_the_last_frame() {
         return;
     };
 
-    let (mut reader, _) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (mut reader, _) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     let mut count = 0;
     while let Some(frame) = reader.read_frame::<u8>() {
@@ -96,7 +96,7 @@ fn file_frames_pass_through_scene_detection() {
         return;
     };
 
-    let (mut reader, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (mut reader, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
     let mut splitter = SceneSplitter::<u8>::new(&info.details);
 
     let mut released = 0;
@@ -124,7 +124,7 @@ fn a_ten_bit_file_matches_ffmpeg_raw_bytes() {
         .expect("ffmpeg runs");
     assert!(raw.status.success(), "ffmpeg must decode the clip");
 
-    let (mut reader, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (mut reader, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
     let frame = reader
         .read_frame::<u16>()
         .expect("the clip holds a frame")
@@ -237,7 +237,7 @@ fn a_read_only_source_directory_still_opens() {
     let permissions = std::fs::Permissions::from_mode(0o555);
     std::fs::set_permissions(read_only.path(), permissions).expect("the directory locks");
 
-    let result = open_bestsource(&path, IndexCache::BesideSource);
+    let result = open_bestsource(&path, IndexCache::BesideSource, false);
 
     let restored = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(read_only.path(), restored).expect("the directory unlocks");
@@ -259,7 +259,7 @@ fn the_sar_becomes_the_pixel_aspect() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     let aspect = info.pixel_aspect.expect("the clip declares a SAR");
 
@@ -279,7 +279,7 @@ fn a_full_range_file_is_tagged_and_read_as_full_range() {
         return;
     };
 
-    let (_, info) = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let (_, info) = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     let tags: Vec<&[u8]> = info
         .vendor_extensions
@@ -323,7 +323,7 @@ fn an_index_is_written_beside_the_source() {
         return;
     };
 
-    let opened = open_bestsource(&path, IndexCache::BesideSource).expect("the clip opens");
+    let opened = open_bestsource(&path, IndexCache::BesideSource, false).expect("the clip opens");
 
     assert!(!bsindex_files(directory.path()).is_empty());
     drop(opened);
@@ -336,7 +336,7 @@ fn no_index_is_written_when_disabled() {
         return;
     };
 
-    let opened = open_bestsource(&path, IndexCache::Disabled).expect("the clip opens");
+    let opened = open_bestsource(&path, IndexCache::Disabled, false).expect("the clip opens");
 
     let entries = std::fs::read_dir(directory.path())
         .expect("the directory lists")
@@ -365,11 +365,11 @@ fn a_replaced_source_is_reindexed() {
     let path = directory.path().join("clip.mkv");
     std::fs::copy(&first, &path).expect("the first clip copies");
 
-    let (_, first_info) = open_bestsource(&path, IndexCache::BesideSource).expect("the clip opens");
+    let (_, first_info) = open_bestsource(&path, IndexCache::BesideSource, false).expect("the clip opens");
     assert_eq!(first_info.estimated_frames, Some(10));
 
     std::fs::copy(&second, &path).expect("the second clip replaces the first");
-    let (_, second_info) = open_bestsource(&path, IndexCache::BesideSource).expect("the clip reopens");
+    let (_, second_info) = open_bestsource(&path, IndexCache::BesideSource, false).expect("the clip reopens");
 
     assert_eq!(second_info.estimated_frames, Some(20));
 }

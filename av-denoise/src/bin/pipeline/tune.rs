@@ -15,6 +15,7 @@ use super::decode::{DecodeThread, FrameMsg};
 use super::source::{self, SourceInfo};
 use super::stage::frame_permit_channel;
 use crate::cli::InputSource;
+use crate::progress::{ProgressVisibility, TuneProgressBar};
 
 /// The options workers build with, which never tune because tuning runs before they start.
 pub fn worker_options(planes: &PlaneOptions) -> PlaneOptions {
@@ -106,6 +107,7 @@ pub fn tune_before_workers(
     info: &SourceInfo,
     frames: &crossbeam_channel::Receiver<FrameMsg>,
     permits: usize,
+    tuning_visible: bool,
 ) -> Vec<FrameMsg> {
     if is_tuned(planes, info.layout) {
         log_untuned_run(planes);
@@ -128,12 +130,15 @@ pub fn tune_before_workers(
         return prefix;
     }
 
+    let progress_bar = TuneProgressBar::new(tuning_visible);
+    let callback = progress_bar.callback();
     let request = TuneRequest {
         force: false,
         mode: SearchMode::Families,
-        ..TuneRequest::default()
+        progress: Some(callback),
     };
     let report = tune_planes(planes, info.layout, &decoded, &request);
+    progress_bar.finish();
     log_report(&report);
 
     prefix
@@ -145,9 +150,11 @@ pub fn tune_input(
     input: &InputSource,
     cache: IndexCache,
     request: &TuneRequest,
+    progress: ProgressVisibility,
 ) -> Result<TuneReport, anyhow::Error> {
     let owned_input = input.clone();
-    let opener = move || source::open_source(&owned_input, cache);
+    let indexing_visible = progress.indexing;
+    let opener = move || source::open_source(&owned_input, cache, indexing_visible);
     let (decode_thread, info) = DecodeThread::spawn(opener)?;
 
     let wanted = tuning_frame_count(planes, info.layout);
@@ -172,7 +179,15 @@ pub fn tune_input(
         anyhow::bail!("the input holds no decodable frames");
     }
 
-    let report = tune_planes(planes, info.layout, &decoded, request);
+    let progress_bar = TuneProgressBar::new(progress.tuning);
+    let mut tune_request = request.clone();
+    if tune_request.progress.is_none() {
+        let callback = progress_bar.callback();
+        tune_request.progress = Some(callback);
+    }
+
+    let report = tune_planes(planes, info.layout, &decoded, &tune_request);
+    progress_bar.finish();
     log_report(&report);
 
     Ok(report)
