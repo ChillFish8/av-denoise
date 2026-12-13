@@ -10,11 +10,12 @@ use tracing_indicatif::writer::Stderr;
 
 use crate::cli::ProgressMode;
 
-const DENOISE_BAR_TEMPLATE: &str = "{msg} [{bar:40}] {pos} / {len} frames | {fps} | eta {eta}";
-const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps}";
-const SPINNER_TEMPLATE: &str = "{spinner} {msg} | {elapsed}";
-const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40}] {pos} / {len} sites | eta {eta}";
-const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30}] {pos} / {len} kernels";
+const DENOISE_BAR_TEMPLATE: &str =
+    "{msg} [{bar:40.cyan/dim}] {pos} / {len} frames | {fps.green} | eta {eta.yellow}";
+const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps.green}";
+const SPINNER_TEMPLATE: &str = "{spinner.cyan} {msg} | {elapsed.yellow}";
+const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta.yellow}";
+const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
 const SPINNER_TICK: Duration = Duration::from_millis(100);
 
 static PROGRESS: OnceLock<MultiProgress> = OnceLock::new();
@@ -84,10 +85,12 @@ fn bar(total_frames: Option<usize>, message: &str, visible: bool) -> ProgressBar
         return ProgressBar::hidden();
     }
 
-    let (progress_bar, template) = match total_frames {
+    let (raw_bar, template) = match total_frames {
         Some(total) => (ProgressBar::new(total as u64), DENOISE_BAR_TEMPLATE),
         None => (ProgressBar::no_length(), DENOISE_UNBOUNDED_TEMPLATE),
     };
+
+    let progress_bar = multi().add(raw_bar);
 
     if let Ok(style) = denoise_style(template) {
         progress_bar.set_style(style);
@@ -95,7 +98,7 @@ fn bar(total_frames: Option<usize>, message: &str, visible: bool) -> ProgressBar
 
     progress_bar.set_message(message.to_owned());
 
-    multi().add(progress_bar)
+    progress_bar
 }
 
 /// Builds the denoising progress bar, which tracks frames written to the output.
@@ -111,7 +114,9 @@ pub fn indexing_spinner(visible: bool) -> ProgressBar {
         return ProgressBar::hidden();
     }
 
-    let spinner = ProgressBar::new_spinner();
+    let raw_spinner = ProgressBar::new_spinner();
+    let spinner = multi().add(raw_spinner);
+
     if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
         spinner.set_style(style);
     }
@@ -119,7 +124,7 @@ pub fn indexing_spinner(visible: bool) -> ProgressBar {
     spinner.set_message("indexing input");
     spinner.enable_steady_tick(SPINNER_TICK);
 
-    multi().add(spinner)
+    spinner
 }
 
 /// Maps a launch site name to its pipeline section label.
@@ -143,12 +148,23 @@ struct TuneBarState {
     overall: ProgressBar,
     detail: ProgressBar,
     visible: bool,
+    overall_active: bool,
     detail_active: bool,
     started_sites: bool,
     base_sites: u64,
 }
 
 impl TuneBarState {
+    fn ensure_overall(&mut self) {
+        if self.overall_active {
+            return;
+        }
+
+        let raw_bar = ProgressBar::new_spinner();
+        self.overall = multi().add(raw_bar);
+        self.overall_active = true;
+    }
+
     fn apply(&mut self, event: TuneProgressEvent) {
         if !self.visible {
             return;
@@ -170,6 +186,7 @@ impl TuneBarState {
                 candidates,
                 ..
             } => {
+                self.ensure_overall();
                 let position = self.base_sites + site_index as u64;
                 self.overall.set_position(position);
                 self.start_site_detail(&site, candidates as u64);
@@ -182,6 +199,7 @@ impl TuneBarState {
                 index,
                 total,
             } => {
+                self.ensure_overall();
                 let message = format!("comparing profile {profile} ({}/{total})", index + 1);
                 self.overall.set_message(message);
                 if self.started_sites {
@@ -189,9 +207,11 @@ impl TuneBarState {
                     self.overall.set_position(completed);
                 }
 
-                finish(&self.detail);
-                self.detail = ProgressBar::hidden();
-                self.detail_active = false;
+                if self.detail_active {
+                    finish(&self.detail);
+                    self.detail = ProgressBar::hidden();
+                    self.detail_active = false;
+                }
             },
             TuneProgressEvent::Finished => {
                 self.clear();
@@ -199,7 +219,8 @@ impl TuneBarState {
         }
     }
 
-    fn set_overall_spinner(&self, message: &str) {
+    fn set_overall_spinner(&mut self, message: &str) {
+        self.ensure_overall();
         if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
             self.overall.set_style(style);
         }
@@ -209,6 +230,8 @@ impl TuneBarState {
     }
 
     fn begin_sites(&mut self, total_sites: u64) {
+        self.ensure_overall();
+
         if !self.started_sites {
             self.overall.disable_steady_tick();
             if let Ok(style) = ProgressStyle::with_template(TUNE_OVERALL_TEMPLATE) {
@@ -248,9 +271,15 @@ impl TuneBarState {
     }
 
     fn clear(&mut self) {
-        finish(&self.detail);
-        self.detail_active = false;
-        finish(&self.overall);
+        if self.detail_active {
+            finish(&self.detail);
+            self.detail_active = false;
+        }
+
+        if self.overall_active {
+            finish(&self.overall);
+            self.overall_active = false;
+        }
     }
 }
 
@@ -260,25 +289,13 @@ pub struct TuneProgressBar {
 }
 
 impl TuneProgressBar {
-    /// Builds a tuning progress display registered on [multi], or a hidden one when `visible` is false.
+    /// Builds a tuning progress display that activates lazily on [multi] when tuning events arrive.
     pub fn new(visible: bool) -> Self {
-        let overall = if visible {
-            let spinner = ProgressBar::new_spinner();
-            if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
-                spinner.set_style(style);
-            }
-
-            spinner.set_message("tuning");
-            spinner.enable_steady_tick(SPINNER_TICK);
-            multi().add(spinner)
-        } else {
-            ProgressBar::hidden()
-        };
-
         let bar_state = TuneBarState {
-            overall,
+            overall: ProgressBar::hidden(),
             detail: ProgressBar::hidden(),
             visible,
+            overall_active: false,
             detail_active: false,
             started_sites: false,
             base_sites: 0,
@@ -319,6 +336,11 @@ impl Drop for TuneProgressBar {
 
 /// Clears a finished bar and removes it from [multi] so it leaves no blank line behind.
 pub fn finish(progress_bar: &ProgressBar) {
+    if progress_bar.is_finished() {
+        return;
+    }
+
+    progress_bar.disable_steady_tick();
     progress_bar.finish_and_clear();
     multi().remove(progress_bar);
 }
@@ -573,5 +595,29 @@ mod tests {
         }
 
         tune_bar.finish();
+    }
+
+    #[test]
+    fn tune_progress_bar_stays_hidden_until_first_event() {
+        let tune_bar = TuneProgressBar::new(true);
+
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(!guard.overall_active);
+            assert!(guard.detail.is_hidden());
+            assert!(!guard.detail_active);
+        }
+
+        tune_bar.finish();
+
+        {
+            let guard = tune_bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(!guard.overall_active);
+            assert!(!guard.overall.is_finished());
+        }
+
+        drop(tune_bar);
     }
 }
