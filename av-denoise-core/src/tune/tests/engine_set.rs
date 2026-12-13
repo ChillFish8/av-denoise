@@ -1,6 +1,5 @@
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, EngineSpec, Geometry, SampleFormat};
-use crate::gpu::GpuClient;
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{GpuClient, zero_words};
 use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
 use crate::tune::engine_set::EngineSet;
 use crate::tune::setup::KernelSetup;

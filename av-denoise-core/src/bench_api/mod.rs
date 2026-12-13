@@ -345,6 +345,7 @@ pub mod motion {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod nlmeans {
+    pub use crate::gpu::zero_words;
     pub use crate::nlmeans::bilateral::run_bilateral;
     pub use crate::nlmeans::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
     pub use crate::nlmeans::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
@@ -369,7 +370,7 @@ pub mod nlmeans {
         run_vweight_pair_accumulate,
     };
     pub use crate::nlmeans::window::{WindowLaunch, WindowRadii, aligned_slot_words};
-    pub use crate::nlmeans::zero::{zero_accumulators, zero_words};
+    pub use crate::nlmeans::zero::zero_accumulators;
 }
 
 pub mod harness {

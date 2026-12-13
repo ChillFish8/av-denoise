@@ -34,8 +34,7 @@ use super::stats::{
 };
 use super::unrelated::{UnrelatedInputs, UnrelatedOutputs, run_unrelated_energy};
 use crate::engine::align::StorageAlign;
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 
 /// The level whose guide the grain stats and the fine level read.
 const FINEST: usize = LEVELS.len() - 1;

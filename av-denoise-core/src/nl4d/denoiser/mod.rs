@@ -24,11 +24,10 @@ use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::zero::zero_words;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;

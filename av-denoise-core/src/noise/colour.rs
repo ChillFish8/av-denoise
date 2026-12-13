@@ -17,9 +17,9 @@ use crate::gpu::shader_index::{
     NOISE_COLOUR_WINDOW,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
+use crate::gpu::zero_words;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, check_channels};
 
 /// The threads of one cube of the per-block, per-word and per-cell colour launches.
 pub(crate) const COLOUR_BLOCK_THREADS: u32 = 256;

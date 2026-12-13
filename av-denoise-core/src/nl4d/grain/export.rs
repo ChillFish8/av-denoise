@@ -37,8 +37,7 @@ use super::persistence::{
 use super::snapshot::{GpuSnapshotChunk, GpuSnapshotMeasure, PassSources};
 use super::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::collab::geometry::cell_map_len;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::nlmeans::zero::zero_words;
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 use crate::noise::colour_blocks::ColourSource;
 
