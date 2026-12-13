@@ -1,8 +1,8 @@
-use super::helpers::{SIGMA, make_client, static_clip_params, textured_base};
+use super::helpers::{SIGMA, make_client, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::nl4d::Nl4dDenoiser;
-use crate::nlmeans::ChannelMode;
-use crate::nlmeans::tests::helpers::noisy_field_over;
+use crate::options::ChannelMode;
+use crate::testing::signals::{noisy_field_over, textured_base};
 use crate::tune::{DeviceLimits, Legality, PipelineProfile};
 
 const WIDTH: u32 = 64;
@@ -75,7 +75,7 @@ fn the_f16_search_denoises_a_static_clip_like_the_f32_search() {
 fn denoise_clip(channels: ChannelMode, frames: &[Vec<f32>], f16_search: bool) -> Vec<Vec<f32>> {
     let client = make_client();
     let mut params = static_clip_params(RADIUS);
-    params.nlm.channels = channels;
+    params.channels = channels;
 
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
     if !f16_search {

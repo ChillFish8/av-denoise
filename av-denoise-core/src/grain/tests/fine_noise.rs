@@ -11,8 +11,8 @@ use super::synthetic::{
     table_chunk,
     table_text,
 };
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     AUTOCOV_LEN,
@@ -22,7 +22,7 @@ use crate::nl4d::grain::consts::{
     HIST_LEN,
     STD_BUCKETS,
 };
-use crate::nl4d::grain::fit::{
+use crate::grain::fit::{
     ar_spectrum,
     bucket_edges,
     bucket_of,
@@ -30,9 +30,9 @@ use crate::nl4d::grain::fit::{
     undo_mean_removal,
     yule_walker,
 };
-use crate::nl4d::grain::segment::{FittedEntry, SceneGrain, fit_scenes, take_out_fine_noise};
-use crate::nl4d::grain::table::FitOptions;
-use crate::nl4d::grain::template::{TemplatePlane, high_pass_std, seed_sigma};
+use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, take_out_fine_noise};
+use crate::grain::table::FitOptions;
+use crate::grain::template::{TemplatePlane, high_pass_std, seed_sigma};
 
 const NTSC: (u64, u64) = (24_000, 1_001);
 const SIZE: usize = 512;

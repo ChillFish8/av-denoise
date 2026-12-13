@@ -2,6 +2,8 @@ use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
 use crate::noise::NoiseSnapshot;
+use crate::options::*;
+use crate::testing::signals::noisy_field_over;
 
 fn base_params() -> NlmParams {
     NlmParams {

@@ -1,10 +1,8 @@
 use super::helpers::{
-    centre,
     make_client,
     make_noisy_gaussian_frame,
     normalise_with_ingest,
     read_interleaved,
-    uncentre,
     upload_planes,
 };
 use crate::bench_api::HostIo;
@@ -13,9 +11,6 @@ use crate::error::Error;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nlmeans::{
-    ChannelMode,
-    DenoisingMode,
-    HqParams,
     NlmDenoiser,
     Nlmeans,
     NlmeansAlgorithm,
@@ -23,6 +18,8 @@ use crate::nlmeans::{
     NlmeansOptions,
     resolve_params,
 };
+use crate::options::{ChannelMode, DenoisingMode, HqParams};
+use crate::testing::signals::{centre, uncentre};
 
 const WIDTH: u32 = 48;
 const HEIGHT: u32 = 40;

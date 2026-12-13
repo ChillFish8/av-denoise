@@ -2,9 +2,6 @@ mod collab_pass;
 
 use std::collections::VecDeque;
 
-use super::grain::export::{GrainExport, LastFields};
-use super::grain::snapshot::PassSources;
-use super::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 #[cfg(any(test, feature = "bench-api"))]
 use super::params::MotionSnapshot;
 use super::params::Nl4dParams;
@@ -25,14 +22,17 @@ use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::grain::export::{GrainExport, LastFields};
+use crate::grain::snapshot::PassSources;
+use crate::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::ChannelMode;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
 use crate::noise::scene::state::SceneReading;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
+use crate::options::ChannelMode;
 use crate::tune::{KernelSelector, PipelineProfile, check_plane_size};
 
 /// A finished accumulator region and the ring slot of the frame after it.
@@ -152,8 +152,8 @@ pub(crate) fn buffer_sizes(
     height: u32,
     reads_luma_motion: bool,
 ) -> Vec<BufferSize> {
-    let channels = params.nlm.channels;
-    let front_params = FrontParams::new(channels, params.temporal_radius, params.nlm.hq);
+    let channels = params.channels;
+    let front_params = FrontParams::new(channels, params.temporal_radius, Some(params.hq));
     let front = front_buffer_sizes(client, &front_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
@@ -228,7 +228,7 @@ impl Nl4dDenoiser {
     /// Builds the denoiser with each launch site's candidate picked through `kernels`.
     pub fn with_kernels(
         client: &GpuClient,
-        mut params: Nl4dParams,
+        params: Nl4dParams,
         width: u32,
         height: u32,
         kernels: KernelSelector,
@@ -247,14 +247,8 @@ impl Nl4dDenoiser {
             return Err(Error::InvalidOptions(message));
         }
 
-        params.nlm.temporal_radius = params.temporal_radius;
-        params
-            .nlm
-            .validate()
-            .map_err(|error| Error::InvalidOptions(error.to_string()))?;
-
-        let channels = params.nlm.channels;
-        let front_params = FrontParams::new(channels, params.temporal_radius, params.nlm.hq);
+        let channels = params.channels;
+        let front_params = FrontParams::new(channels, params.temporal_radius, Some(params.hq));
         let front_kernels = kernels.clone();
         let mut front = FrameFront::with_kernels(client, front_params, width, height, front_kernels)?;
         if guides_only {

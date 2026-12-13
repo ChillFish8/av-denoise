@@ -1,5 +1,5 @@
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     AUTOCOV_LEN,
@@ -19,11 +19,11 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
-use crate::nl4d::grain::fit::{bucket_edges, bucket_of};
-use crate::nl4d::grain::modes::{GrainRun, StaticGrain, grain_runs};
-use crate::nl4d::grain::segment::{FittedEntry, SceneGrain, fit_scenes};
-use crate::nl4d::grain::table::{FitOptions, boundary_ticks, build_table};
-use crate::nl4d::grain::template::high_pass_std;
+use crate::grain::fit::{bucket_edges, bucket_of};
+use crate::grain::modes::{GrainRun, StaticGrain, grain_runs};
+use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes};
+use crate::grain::table::{FitOptions, boundary_ticks, build_table};
+use crate::grain::template::high_pass_std;
 
 /// One frame's persistence sums, laid out as in [GrainChunk::frame_records].
 pub(super) type Record = [f64; FRAME_RECORD_LEN];

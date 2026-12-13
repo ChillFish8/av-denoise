@@ -5,9 +5,9 @@ use super::persistence_checks::{
     check_the_luma_gate_reads_the_denoised_output,
 };
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::nl4d::grain::GrainGeometry;
-use crate::nl4d::grain::consts::{CELL, PERSISTENCE_LAGS, pattern_words, persistence_partials_len};
-use crate::nl4d::grain::persistence::{
+use crate::grain::GrainGeometry;
+use crate::grain::consts::{CELL, PERSISTENCE_LAGS, pattern_words, persistence_partials_len};
+use crate::grain::persistence::{
     PersistPlan,
     ProjectFrame,
     persist_blocks,

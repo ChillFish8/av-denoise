@@ -3,8 +3,8 @@
 use super::cases::{PersistCase, PersistRunner, Plane, ProjectCase, ProjectFrame, ProjectRunner};
 use super::synthetic::gaussian_field;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     CELL,
     CHROMA_RECORD_LEN,
     CHUNK_FRAMES,
@@ -21,10 +21,10 @@ use crate::nl4d::grain::consts::{
     PERSISTENCE_LAGS,
     PROJECTIONS,
 };
-use crate::nl4d::grain::export::GrainExport;
-use crate::nl4d::grain::report::{FrameGrain, frame_rows};
-use crate::nl4d::grain::segment::SceneGrain;
-use crate::nl4d::grain::{GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::grain::export::GrainExport;
+use crate::grain::report::{FrameGrain, frame_rows};
+use crate::grain::segment::SceneGrain;
+use crate::grain::{GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::testing::test_gpu_client;
 
 const SIZE: u32 = 128;

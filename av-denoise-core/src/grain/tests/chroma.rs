@@ -1,7 +1,7 @@
 use super::synthetic::{chroma_chunk, chunk_at, set_frame_count, table_chunk};
-use crate::nl4d::grain::chroma::{ChromaFit, chroma_parts, chroma_scaling, chroma_texture_of};
-use crate::nl4d::grain::consts::{BUCKETS_PER_GROUP, STD_BUCKETS};
-use crate::nl4d::grain::fit::{
+use crate::grain::chroma::{ChromaFit, chroma_parts, chroma_scaling, chroma_texture_of};
+use crate::grain::consts::{BUCKETS_PER_GROUP, STD_BUCKETS};
+use crate::grain::fit::{
     bucket_edges,
     bucket_of,
     code_step,
@@ -11,8 +11,8 @@ use crate::nl4d::grain::fit::{
     undo_mean_removal,
     yule_walker,
 };
-use crate::nl4d::grain::seeds::SeedSigmas;
-use crate::nl4d::grain::template::{ChromaPlane, CurveCache, TemplatePlane, high_pass_curve, seed_sigma};
+use crate::grain::seeds::SeedSigmas;
+use crate::grain::template::{ChromaPlane, CurveCache, TemplatePlane, high_pass_curve, seed_sigma};
 
 #[test]
 fn chroma_texture_matches_the_luma_fit_of_the_same_sums() {

@@ -9,7 +9,7 @@ use super::setup::{KernelSetup, device_profile, engine_kernels};
 use crate::engine::{DevicePlane, Engine, EngineSpec, PassTimings, WindowSpan};
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::nl4d::grain::GrainChunks;
+use crate::grain::GrainChunks;
 
 /// Where a [TunedGroup] is in its stream.
 enum State {

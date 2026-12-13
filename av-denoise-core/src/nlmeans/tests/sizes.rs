@@ -1,5 +1,4 @@
 use super::helpers::make_client;
-use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
 use crate::front::{BufferSize, front_buffer_sizes, lookahead_frames};
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -9,6 +8,8 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::denoiser::front_params_from_nlm;
 use crate::nlmeans::*;
+use crate::options::*;
+use crate::testing::models::ModelFitter;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
 const WIDTH: u32 = 101;

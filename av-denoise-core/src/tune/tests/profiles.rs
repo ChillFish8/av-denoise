@@ -6,7 +6,7 @@ use super::engine::{nl4d_outputs_with, noisy_frames};
 use crate::Nl4dOptions;
 use crate::error::Error;
 use crate::gpu::GpuError;
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 use crate::tune::driver::profiles::{
     ProfileComparison,
     ProfilePhase,

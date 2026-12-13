@@ -3,6 +3,8 @@ use crate::bench_api::HostIo;
 use crate::gpu::GpuClient;
 use crate::motion::neighbour_idx_for_k;
 use crate::nlmeans::*;
+use crate::options::*;
+use crate::testing::signals::noisy_copy;
 
 const RADIUS: u32 = 2;
 const SIZE: u32 = 128;

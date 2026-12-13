@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 #[test]
 fn separable_uniform_passthrough() {

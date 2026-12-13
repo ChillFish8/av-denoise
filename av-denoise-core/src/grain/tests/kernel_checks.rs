@@ -24,7 +24,7 @@ use super::cases::{
     with_luma_means,
 };
 use super::mirror::{MirrorFrame, mirror_measure};
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     AUTOCOV_LEN,
     GROUPED_AUTOCOV_LEN,
     HIST_LEN,
@@ -32,7 +32,7 @@ use crate::nl4d::grain::consts::{
     STD_BUCKETS,
     STRENGTH_GROUPS,
 };
-use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
+use crate::grain::fit::{bucket_edges, bucket_of, hist_median};
 use crate::noise::TEMPORAL_NOISE_BLOCK;
 
 /// A frame with partial cells at the right and bottom, and 16-pixel motion blocks.

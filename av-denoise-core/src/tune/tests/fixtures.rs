@@ -1,4 +1,4 @@
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 
 /// Frames in every fixture ring. The centre is slot 1, with a neighbour either side.
 pub(crate) const RING_FRAMES: u32 = 3;

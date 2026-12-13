@@ -33,12 +33,12 @@ use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
-use crate::nl4d::tests::helpers::noisy_frames;
-use crate::nlmeans::tests::luma_motion::{flat_chroma, panning_luma};
-use crate::nlmeans::tests::models::{PanShape, pan_clip};
-use crate::nlmeans::{DenoisingMode, HqParams, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
+use crate::nlmeans::{NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::ColourBlocks;
+use crate::options::{DenoisingMode, HqParams};
+use crate::testing::models::{PanShape, pan_clip};
+use crate::testing::signals::{flat_chroma, noisy_frames, panning_luma};
 use crate::tune::EngineKernels;
 
 const WIDTH: u32 = 64;

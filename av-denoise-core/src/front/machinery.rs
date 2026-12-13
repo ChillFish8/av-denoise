@@ -3,7 +3,7 @@ use super::FrameFront;
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
 #[cfg(any(test, feature = "bench-api"))]
-use crate::nlmeans::params::ChannelMode;
+use crate::options::ChannelMode;
 
 /// Buffers and geometry a collaborative stage needs to read the ring.
 pub(crate) struct RingView {

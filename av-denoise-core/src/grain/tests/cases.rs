@@ -1,7 +1,7 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
 use super::synthetic::gaussian_field;
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     AUTOCOV_LEN,
     CELL,
     GROUPED_AUTOCOV_LEN,

@@ -1,8 +1,9 @@
 use crate::bench_api::HostIo;
 use crate::front::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
-use crate::nlmeans::tests::models::{ModelFitter, PanShape, pan_clip};
 use crate::nlmeans::*;
+use crate::options::*;
+use crate::testing::models::{ModelFitter, PanShape, pan_clip};
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 128;

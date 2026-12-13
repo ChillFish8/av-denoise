@@ -37,10 +37,10 @@ use super::kernel_checks::{
     summarise,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::nl4d::grain::GrainGeometry;
-use crate::nl4d::grain::consts::{CELL, GROUPED_AUTOCOV_LEN, PARTIAL_LEN};
-use crate::nl4d::grain::fit::bucket_edges;
-use crate::nl4d::grain::kernels::{
+use crate::grain::GrainGeometry;
+use crate::grain::consts::{CELL, GROUPED_AUTOCOV_LEN, PARTIAL_LEN};
+use crate::grain::fit::bucket_edges;
+use crate::grain::kernels::{
     GrainFrame,
     PassFields,
     SavedVectors,

@@ -1,20 +1,13 @@
 use std::ops::RangeInclusive;
 
 use super::synthetic::{FRESH_GRAIN, FROZEN_GRAIN, Record, record};
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{CHUNK_FRAMES, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
-use crate::nl4d::grain::modes::GrainMode::{Fresh, Frozen};
-use crate::nl4d::grain::modes::{
-    GrainMode,
-    StaticGrain,
-    absorb_short_runs,
-    grain_runs,
-    held_frames,
-    snap_to_cuts,
-};
-use crate::nl4d::grain::report::frame_rows;
-use crate::nl4d::grain::segment::SceneGrain;
-use crate::nl4d::grain::table::FitOptions;
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{CHUNK_FRAMES, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
+use crate::grain::modes::GrainMode::{Fresh, Frozen};
+use crate::grain::modes::{GrainMode, StaticGrain, absorb_short_runs, grain_runs, held_frames, snap_to_cuts};
+use crate::grain::report::frame_rows;
+use crate::grain::segment::SceneGrain;
+use crate::grain::table::FitOptions;
 
 /// A declaration of the one range `start..=end`.
 fn declared(start: u64, end: u64) -> Vec<RangeInclusive<u64>> {

@@ -14,8 +14,6 @@ pub(crate) mod buckets;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod buffers;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod cast;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 #[cfg(any(test, feature = "bench-api"))]
 pub(crate) mod chain;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -39,7 +37,7 @@ mod window_entries;
 pub(crate) mod zero;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) mod tests;
+mod tests;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
@@ -49,7 +47,6 @@ pub(crate) use self::denoiser::NlmDenoiser;
 pub(crate) use self::engine::Nlmeans;
 pub(crate) use self::options::resolve_params;
 pub use self::options::{
-    DenoisingMode,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,
@@ -57,10 +54,9 @@ pub use self::options::{
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
 };
-pub use self::params::HqParams;
-pub(crate) use self::params::{ChannelMode, NlmParams, hq_default_strength};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::params::{MAX_PATCH_RADIUS, MAX_SEARCH_RADIUS, MAX_TEMPORAL_RADIUS};
+pub(crate) use self::params::{NlmParams, hq_default_strength};
 pub use self::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode, parse_prefilter};
 
 /// Workgroup X dimension for tile-heavy fused/separable kernels.

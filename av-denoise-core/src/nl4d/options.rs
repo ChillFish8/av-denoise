@@ -1,6 +1,6 @@
 use super::{Nl4dParams, StabilizeStrength};
 use crate::error::Error;
-use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
+use crate::options::{ChannelMode, HqParams};
 
 /// Settings for the nl4d denoiser.
 ///
@@ -122,23 +122,11 @@ fn resolve_lambda_ht(opts: &Nl4dOptions, channels: ChannelMode) -> Result<f32, S
 }
 
 /// The front end's HQ parameters for these options.
-fn hq_params(options: &Nl4dOptions) -> HqParams {
+pub(crate) fn hq_params(options: &Nl4dOptions) -> HqParams {
     HqParams {
         sigma_override: options.sigma,
         sigma_scale: options.sigma_scale,
         ..HqParams::default()
-    }
-}
-
-/// The front end parameters nl4d runs its motion and noise machinery with.
-pub(crate) fn nlm_params(options: &Nl4dOptions, channels: ChannelMode) -> NlmParams {
-    let hq = hq_params(options);
-
-    NlmParams {
-        channels,
-        temporal_radius: options.temporal_radius,
-        hq: Some(hq),
-        ..NlmParams::default()
     }
 }
 
@@ -151,11 +139,12 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
     }
 
     let lambda_ht = resolve_lambda_ht(options, channels).map_err(Error::InvalidOptions)?;
-    let nlm = nlm_params(options, channels);
+    let hq = hq_params(options);
 
     Ok(Nl4dParams {
+        channels,
+        hq,
         temporal_radius: options.temporal_radius,
-        nlm,
         spatial_radius: options.spatial_radius,
         lambda_ht,
         c_min: options.c_min,

@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// Fast params, or HQ with a pinned sigma when `hq`, which follows motion.
 fn luma_params(hq: bool) -> NlmParams {

@@ -16,8 +16,8 @@ use super::synthetic::{
     set_source_count,
     table_chunk,
 };
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     BUCKETS_PER_GROUP,
@@ -26,7 +26,7 @@ use crate::nl4d::grain::consts::{
     MAX_POINTS,
     STD_BUCKETS,
 };
-use crate::nl4d::grain::fit::{
+use crate::grain::fit::{
     bucket_edges,
     bucket_of,
     code_step,
@@ -35,9 +35,9 @@ use crate::nl4d::grain::fit::{
     undo_mean_removal,
     yule_walker,
 };
-use crate::nl4d::grain::segment::{FittedEntry, SceneGrain, fit_scenes, pooled_record, segment_scene};
-use crate::nl4d::grain::table::FitOptions;
-use crate::nl4d::grain::template::{ChromaPlane, TemplatePlane, high_pass_curve, seed_sigma};
+use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, pooled_record, segment_scene};
+use crate::grain::table::FitOptions;
+use crate::grain::template::{ChromaPlane, TemplatePlane, high_pass_curve, seed_sigma};
 
 /// A source bucket whose median doubled lands in the first bucket of a strength group.
 const EDGE_BUCKET: usize = 37;

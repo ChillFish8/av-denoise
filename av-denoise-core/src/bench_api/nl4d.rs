@@ -1,7 +1,7 @@
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
-use crate::nl4d::grain::GrainGeometry;
-pub use crate::nl4d::grain::kernels::run_grain_reduce_partials;
-use crate::nl4d::grain::kernels::{
+use crate::grain::GrainGeometry;
+pub use crate::grain::kernels::run_grain_reduce_partials;
+use crate::grain::kernels::{
     GrainFrame,
     PassFields,
     SavedVectors,
@@ -10,8 +10,8 @@ use crate::nl4d::grain::kernels::{
     run_grain_measure,
     run_grain_save_vectors,
 };
-use crate::nl4d::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
-pub use crate::nl4d::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
+use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
+pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]

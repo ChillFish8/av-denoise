@@ -16,8 +16,8 @@ use crate::collab::geometry::{cell_map_len, ref_count};
 use crate::collab::{CollabClientExt, grid_frames};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
-use crate::nlmeans::ChannelMode;
 use crate::noise::{DerivedValues, SPECTRUM_FACTORS};
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
 /// Inputs for a single rust-gpu `collab_fused` behaviour test.

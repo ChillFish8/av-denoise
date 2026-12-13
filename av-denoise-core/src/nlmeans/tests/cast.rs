@@ -1,7 +1,6 @@
 use half::f16;
 
-use crate::gpu::GpuClient;
-use crate::nlmeans::cast::cast_slot_f16;
+use crate::gpu::{GpuClient, cast_slot_f16};
 use crate::nlmeans::tests::reference::NLM_PARITY_SIZES;
 use crate::testing::test_gpu_client;
 

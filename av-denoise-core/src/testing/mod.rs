@@ -1,3 +1,8 @@
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) mod models;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) mod signals;
+
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::str::FromStr;
 

@@ -1,7 +1,7 @@
 use super::helpers::{make_client, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::tests::helpers::noisy_field_over;
+use crate::testing::signals::noisy_field_over;
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 64;

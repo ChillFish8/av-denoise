@@ -3,6 +3,7 @@ use crate::bench_api::{HostIo, NlmOutput};
 use crate::gpu::GpuClient;
 use crate::nlmeans::*;
 use crate::noise::NOISE_CHANNELS;
+use crate::options::*;
 
 fn temporal_params(radius: u32) -> NlmParams {
     NlmParams {

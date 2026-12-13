@@ -19,7 +19,7 @@ use crate::motion::pyramid::{PyramidSlot, pyramid_pixels_per_frame, run_pyramid_
 use crate::motion::{AFFINE_WORDS, MODEL_WORDS};
 use crate::motion::{MAX_PYRAMID_LEVELS, MotionCtx};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 
 /// Frames the producer's pyramid holds, the newest and the one before it.
 pub(crate) const PYRAMID_SLOTS: u32 = 2;

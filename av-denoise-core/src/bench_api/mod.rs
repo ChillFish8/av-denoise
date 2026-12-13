@@ -345,11 +345,11 @@ pub mod motion {
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod nlmeans {
-    pub use crate::gpu::zero_words;
+    pub use crate::gpu::cast::cast_slot_f16;
+    pub use crate::gpu::{aligned_slot_words, zero_words};
     pub use crate::nlmeans::bilateral::run_bilateral;
     pub use crate::nlmeans::buckets::{BilateralBucket, SeparableBucket, WindowBucket, window_shared_words};
     pub use crate::nlmeans::buffers::{AccumBuffers, ConfidenceViews, NlmGeometry};
-    pub use crate::nlmeans::cast::cast_slot_f16;
     pub use crate::nlmeans::chain::{
         ChainConfidence,
         ChainInputs,
@@ -369,7 +369,7 @@ pub mod nlmeans {
         run_vertical_weight,
         run_vweight_pair_accumulate,
     };
-    pub use crate::nlmeans::window::{WindowLaunch, WindowRadii, aligned_slot_words};
+    pub use crate::nlmeans::window::{WindowLaunch, WindowRadii};
     pub use crate::nlmeans::zero::zero_accumulators;
 }
 
@@ -437,8 +437,9 @@ pub use crate::nl4d::denoiser::Nl4dDenoiser;
 pub use crate::nl4d::params::{MotionSnapshot, Nl4dParams};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use crate::nlmeans::denoiser::{NlmDenoiser, NlmOutput};
-pub use crate::nlmeans::params::{ChannelMode, NlmParams};
+pub use crate::nlmeans::params::NlmParams;
 pub use crate::noise::DerivedValues;
+pub use crate::options::ChannelMode;
 
 pub const BLOCK_X: u32 = crate::nlmeans::BLOCK_X;
 pub const BLOCK_Y: u32 = crate::nlmeans::BLOCK_Y;

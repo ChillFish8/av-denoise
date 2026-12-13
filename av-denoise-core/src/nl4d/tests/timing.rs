@@ -1,8 +1,9 @@
-use super::helpers::{make_client, noisy_frames, static_clip_params};
+use super::helpers::{make_client, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dDenoiser;
-use crate::nlmeans::HqParams;
+use crate::options::HqParams;
+use crate::testing::signals::noisy_frames;
 
 const SIZE: u32 = 64;
 const FRAMES: u32 = 8;
@@ -11,7 +12,7 @@ const FRAMES: u32 = 8;
 fn outputs(sample_every: u32) -> (Vec<Vec<f32>>, Nl4dDenoiser) {
     let client = make_client();
     let mut params = static_clip_params(1);
-    params.nlm.hq = Some(HqParams::default());
+    params.hq = HqParams::default();
     let mut denoiser = Nl4dDenoiser::new(&client, params, SIZE, SIZE).expect("valid params");
     denoiser.sample_device_time(sample_every);
 

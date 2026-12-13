@@ -43,14 +43,6 @@ impl WindowWriteMode {
     }
 }
 
-/// Rounds `words` up so the next slot's byte offset meets `alignment_bytes`.
-#[cfg(any(test, feature = "bench-api"))]
-pub fn aligned_slot_words(words: u32, alignment_bytes: u64) -> u32 {
-    let words_per_boundary = alignment_bytes.div_ceil(WORD_BYTES).max(1) as u32;
-
-    words.next_multiple_of(words_per_boundary)
-}
-
 /// Which window kernel an entry runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowKind {

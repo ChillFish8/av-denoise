@@ -1,7 +1,7 @@
 use super::{MOTION_PARITY_SIZES, hashed_values};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-use crate::gpu::WORD_BYTES;
+use crate::gpu::{WORD_BYTES, aligned_slot_words};
 use crate::motion::MODEL_WORDS;
 use crate::motion::chroma_map::Subsampling;
 use crate::motion::context::{
@@ -15,7 +15,6 @@ use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::motion::shared::{ModelRing, SharedMotion};
-use crate::nlmeans::window::aligned_slot_words;
 use crate::testing::test_gpu_client;
 
 const ALIGNMENTS: [u64; 6] = [4, 16, 32, 64, 128, 256];

@@ -1,21 +1,21 @@
 use std::collections::VecDeque;
 
 use super::denoiser::{CompletedRegion, Nl4dDenoiser, buffer_sizes};
-use super::grain::GrainChunk;
-use super::options::{Nl4dOptions, nlm_params, resolve_params};
+use super::options::{Nl4dOptions, hq_params, resolve_params};
 use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
 use crate::front::{FrontParams, check_u32_indexable, lookahead_depth_for, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
+use crate::grain::GrainChunk;
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::ChannelMode;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
 #[cfg(test)]
 use crate::noise::colour_fit::ColourFit;
+use crate::options::ChannelMode;
 use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
@@ -106,11 +106,6 @@ impl Nl4d {
         let params = resolve_params(&options, geometry.channels)?;
         let validated = params.validate();
         validated.map_err(Error::InvalidOptions)?;
-        let front_validated = params.nlm.validate();
-        front_validated.map_err(|error| {
-            let message = error.to_string();
-            Error::InvalidOptions(message)
-        })?;
 
         let ring_slots = 1 + 2 * u64::from(params.temporal_radius);
         geometry.check_ring_fits(ring_slots)?;
@@ -232,8 +227,8 @@ impl Nl4d {
 
     /// The most frames an engine built from `options` holds before it emits one.
     pub(crate) fn held_frames_for(options: &Nl4dOptions, channels: ChannelMode) -> usize {
-        let nlm = nlm_params(options, channels);
-        let front_params = FrontParams::new(nlm.channels, nlm.temporal_radius, nlm.hq);
+        let hq = hq_params(options);
+        let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
 
         held_frames(options.temporal_radius, lookahead, options.stabilize.is_some())
@@ -241,8 +236,8 @@ impl Nl4d {
 
     /// Whether an engine built from `options` reads the block means of each frame's colour.
     pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
-        let nlm = nlm_params(options, channels);
-        let front_params = FrontParams::new(nlm.channels, nlm.temporal_radius, nlm.hq);
+        let hq = hq_params(options);
+        let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
         let colour_read = options.grain_data || channels == ChannelMode::Chroma;
         let pools = lookahead > 0 && options.temporal_radius >= 1 && colour_read;

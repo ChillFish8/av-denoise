@@ -1,8 +1,9 @@
 use crate::engine::planar::PlanarEngine;
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
+use crate::nlmeans::{NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::scene::cells::clip_limits;
+use crate::options::DenoisingMode;
 use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 64;

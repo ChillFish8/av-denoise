@@ -5,10 +5,9 @@ use crate::error::Error;
 use crate::front::{check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::ChannelMode;
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
-use crate::nlmeans::params::validate_dimensions;
 use crate::noise::colour_blocks::ColourSource;
+use crate::options::{ChannelMode, validate_dimensions};
 use crate::tune::{EngineKernels, KernelSelector};
 
 fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {

@@ -26,8 +26,8 @@ use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::grid_frames;
 use crate::gpu::{GpuClient, WORD_BYTES, shader_index};
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::ChannelMode;
 use crate::noise::{DerivedValues, GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
     CollabFilterSite,

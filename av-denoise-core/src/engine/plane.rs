@@ -1,6 +1,6 @@
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 
 /// How samples are stored in a plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

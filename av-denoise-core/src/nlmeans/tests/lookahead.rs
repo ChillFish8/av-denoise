@@ -4,6 +4,8 @@ use crate::front::{FrameFront, lookahead_frames};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::*;
 use crate::noise::NOISE_WINDOW_RADIUS;
+use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::panning_frames;
 
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;
@@ -12,17 +14,11 @@ const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
 
 fn nl4d_pan_params(temporal_radius: u32) -> Nl4dParams {
-    let defaults = Nl4dParams::default();
-    let nlm = NlmParams {
-        channels: ChannelMode::Luma,
-        ..defaults.nlm
-    };
-
     Nl4dParams {
-        nlm,
+        channels: ChannelMode::Luma,
         temporal_radius,
         grain_data: true,
-        ..defaults
+        ..Nl4dParams::default()
     }
 }
 

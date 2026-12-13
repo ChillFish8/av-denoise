@@ -1,6 +1,5 @@
 use super::engine::{nlmeans_outputs, noisy_frames, temporal_fast};
 use crate::nlmeans::{
-    ChannelMode,
     DEFAULT_PILOT_STRENGTH_SCALE,
     NlmTuning,
     NlmeansAlgorithm,
@@ -8,6 +7,7 @@ use crate::nlmeans::{
     NlmeansOptions,
     PrefilterMode,
 };
+use crate::options::ChannelMode;
 use crate::tune::sites::{
     NLM_WINDOW,
     SEPARABLE_MAX_ABS,

@@ -2,7 +2,7 @@ use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_param
 use crate::bench_api::HostIo;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 
 /// A clip's denoised frames and whether the filter reads the scene map.
 struct ClipRun {
@@ -86,8 +86,7 @@ fn sigma_scale_scales_strength_with_the_scene_map() {
 fn a_pinned_sigma_never_reads_the_scene_map() {
     let client = make_client();
     let mut params = ramp_params(ChannelMode::Luma, 1.0);
-    let hq = params.nlm.hq.as_mut().expect("the ramp params run HQ");
-    hq.sigma_override = Some(4.0 / 255.0);
+    params.hq.sigma_override = Some(4.0 / 255.0);
 
     let denoiser = Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
     let fallback = denoiser.fallback_noise_map_for_test();
@@ -112,7 +111,7 @@ fn recorded_bands(frame_spectrum: bool, frames: usize) -> Vec<Vec<f32>> {
         frame_spectrum,
         ..ramp
     };
-    let pushes = frames + pass_reach(params.nlm.temporal_radius) as usize;
+    let pushes = frames + pass_reach(params.temporal_radius) as usize;
     let clip = ramp_clip(1);
     let mut denoiser =
         Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");

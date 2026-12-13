@@ -144,7 +144,7 @@ impl CutFlagsWords {
 pub fn pass_ring_bytes(client: &GpuClient, width: u32, height: u32) -> u64 {
     let params = Nl4dParams::default();
     let radius = params.temporal_radius;
-    let front_params = FrontParams::new(params.nlm.channels, radius, params.nlm.hq);
+    let front_params = FrontParams::new(params.channels, radius, Some(params.hq));
     let lookahead = lookahead_depth_for(&front_params) as u32;
     let depth = ring_depth(radius, lookahead);
     let reach = pass_reach(radius);

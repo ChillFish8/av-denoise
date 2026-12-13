@@ -1,6 +1,6 @@
 use super::StabilizeStrength;
 use crate::collab::MAX_TEMPORAL_RADIUS;
-use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
+use crate::options::{ChannelMode, HqParams};
 
 /// The largest [Nl4dParams::kaiser_beta] worth accepting.
 ///
@@ -27,16 +27,12 @@ pub struct MotionSnapshot {
 }
 
 /// Tuning for the nl4d denoiser.
-///
-/// `nlm` configures the front end that builds the frame ring, motion field and confidence scores.
-/// Its `temporal_radius` is overwritten from this struct's own at construction.
 #[derive(Debug, Clone)]
 pub struct Nl4dParams {
-    /// Configuration for the front end.
-    ///
-    /// `hq` must be `Some`, because the front end reads its noise estimate from it. Motion
-    /// compensation must be active, because the front end only builds a ring view on the motion pass.
-    pub nlm: NlmParams,
+    /// Which channels of the frame the denoiser works on.
+    pub channels: ChannelMode,
+    /// Noise estimation and confidence parameters for the shared front end.
+    pub hq: HqParams,
     /// How many frames on each side of the centre frame the temporal search reaches, in `1..=8`.
     pub temporal_radius: u32,
     /// Half-width of the spatial candidate window in the centre frame, in `1..=16`.
@@ -83,12 +79,8 @@ pub struct Nl4dParams {
 impl Default for Nl4dParams {
     fn default() -> Self {
         Self {
-            nlm: NlmParams {
-                temporal_radius: 2,
-                channels: ChannelMode::Luma,
-                hq: Some(HqParams::default()),
-                ..NlmParams::default()
-            },
+            channels: ChannelMode::Luma,
+            hq: HqParams::default(),
             temporal_radius: 2,
             spatial_radius: 9,
             lambda_ht: 4.158,
@@ -105,10 +97,8 @@ impl Default for Nl4dParams {
 impl Nl4dParams {
     /// Rejects a configuration that would fail to launch or fail the front end's checks on submit.
     pub fn validate(&self) -> Result<(), String> {
-        if self.nlm.hq.is_none() {
-            let message = "nlm.hq must be Some, the front end reads its noise estimate from it";
-            return Err(message.to_string());
-        }
+        let hq_valid = self.hq.validate();
+        hq_valid.map_err(|error| error.to_string())?;
 
         if !(1..=MAX_TEMPORAL_RADIUS).contains(&self.temporal_radius) {
             let radius = self.temporal_radius;
@@ -167,17 +157,16 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_missing_hq() {
-        let nlm = NlmParams {
-            hq: None,
-            ..Nl4dParams::default().nlm
-        };
+    fn validate_rejects_invalid_hq() {
         let params = Nl4dParams {
-            nlm,
+            hq: HqParams::with_sigma(0.0),
             ..Nl4dParams::default()
         };
         let error = params.validate().expect_err("expected rejection");
-        assert!(error.contains("nlm.hq"), "error should name nlm.hq, got {error}");
+        assert!(
+            error.contains("sigma_override"),
+            "error should name sigma_override, got {error}"
+        );
     }
 
     #[test]

@@ -21,9 +21,9 @@ use crate::collab::geometry::{cell_map_len, ref_count, ref_pos, refs_along};
 use crate::collab::{CollabClientExt, PATCH_SIZE, grid_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::ChannelMode;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_CELLS_PER_BRIGHTNESS, COLOUR_MEAN_FIELDS};
 use crate::noise::{DERIVED_WORDS, DerivedValues, SPECTRUM_FACTORS};
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
 const FACTORS: usize = SPECTRUM_FACTORS as usize;

@@ -5,6 +5,7 @@ mod search_radius;
 use crate::bench_api::HostIo;
 use crate::gpu::GpuClient as Client;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// Residual correlation and smoothing measured for one configuration.
 struct Sample {

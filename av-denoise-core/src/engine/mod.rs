@@ -24,7 +24,7 @@ pub use self::spec::EngineSpec;
 pub(crate) use self::spec::PassSpec;
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
-use crate::nl4d::grain::GrainChunks;
+use crate::grain::GrainChunks;
 
 /// Largest 1D grid a dispatch may ask for, set by the WebGPU and Vulkan limits.
 pub(crate) const MAX_GRID_1D: u32 = 65535;

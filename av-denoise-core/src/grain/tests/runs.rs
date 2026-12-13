@@ -13,14 +13,14 @@ use super::synthetic::{
     fresh_runs,
     record,
 };
-use crate::nl4d::grain::chunk::GrainChunk;
-use crate::nl4d::grain::consts::{AR_COEFFS, AR_OFFSETS, CHUNK_FRAMES};
-use crate::nl4d::grain::modes::{GrainMode, GrainRun, StaticGrain, grain_runs};
-use crate::nl4d::grain::repeat::SeedScores;
-use crate::nl4d::grain::seeds::{FGSE_SEEDS, SeedSigmas, fresh_seed};
-use crate::nl4d::grain::segment::{FittedEntry, SceneGrain, fit_scenes, fit_scenes_with};
-use crate::nl4d::grain::table::{FitOptions, boundary_ticks, build_table, format_table};
-use crate::nl4d::grain::template::{TemplatePlane, seed_sigma};
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, CHUNK_FRAMES};
+use crate::grain::modes::{GrainMode, GrainRun, StaticGrain, grain_runs};
+use crate::grain::repeat::SeedScores;
+use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas, fresh_seed};
+use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, fit_scenes_with};
+use crate::grain::table::{FitOptions, boundary_ticks, build_table, format_table};
+use crate::grain::template::{TemplatePlane, seed_sigma};
 
 const NTSC: (u64, u64) = (24_000, 1_001);
 

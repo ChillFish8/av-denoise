@@ -17,7 +17,7 @@ use crate::avds::{
     report_rows,
     rows_from_scenes,
 };
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
     CHUNK_FRAMES,

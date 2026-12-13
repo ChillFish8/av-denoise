@@ -4,7 +4,9 @@ use crate::front::lookahead_frames;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::tests::helpers::make_client;
-use crate::nlmeans::tests::models::{
+use crate::nlmeans::*;
+use crate::options::*;
+use crate::testing::models::{
     ModelFitter,
     NeighbourFit,
     PanFrame,
@@ -16,7 +18,6 @@ use crate::nlmeans::tests::models::{
     pan_clip,
     stays_inside,
 };
-use crate::nlmeans::*;
 
 const WIDTH: u32 = 384;
 const HEIGHT: u32 = 192;

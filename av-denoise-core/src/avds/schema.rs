@@ -7,7 +7,7 @@ use parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use parquet::schema::types::ColumnPath;
 
 use crate::collab::geometry::cell_map_len;
-use crate::nl4d::grain::consts::{
+use crate::grain::consts::{
     AUTOCOV_LEN,
     CHROMA_LAGS,
     CHROMA_PLANES,

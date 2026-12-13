@@ -3,9 +3,9 @@ use crate::bench_api::HostIo;
 use crate::front::lookahead_frames;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::tests::helpers::{interleave_planes, panning_frames, raw_reading_sigma};
-use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};
+use crate::options::ChannelMode;
+use crate::testing::signals::{interleave_planes, panning_frames, raw_reading_sigma};
 
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;
@@ -17,16 +17,10 @@ const LOOKAHEAD: usize = lookahead_frames(2) as usize;
 const PAN_SIGMA: f32 = 2.0 / 255.0;
 const PAN_SEED: u32 = 7;
 fn reading_params(channels: ChannelMode) -> Nl4dParams {
-    let defaults = Nl4dParams::default();
-    let nlm = NlmParams {
-        channels,
-        ..defaults.nlm
-    };
-
     Nl4dParams {
-        nlm,
+        channels,
         grain_data: channels == ChannelMode::Luma,
-        ..defaults
+        ..Nl4dParams::default()
     }
 }
 

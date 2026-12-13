@@ -2,6 +2,7 @@ use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::gpu::GpuClient;
 use crate::nlmeans::*;
+use crate::options::*;
 
 const WIDTH_PX: u32 = 64;
 const HEIGHT_PX: u32 = 48;

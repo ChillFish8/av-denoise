@@ -16,6 +16,7 @@ use crate::engine::{
 use crate::error::Error;
 use crate::front::{FrontParams, check_u32_indexable, lookahead_frames, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
+use crate::grain::GrainChunk;
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -31,10 +32,10 @@ use crate::motion::{
     pyramid_pixels_per_frame,
 };
 use crate::nl4d::engine::Nl4d;
-use crate::nl4d::grain::GrainChunk;
 use crate::nlmeans::engine::Nlmeans;
-use crate::nlmeans::{ChannelMode, resolve_params};
+use crate::nlmeans::resolve_params;
 use crate::noise::colour_blocks::{ColourBlocks, ColourSource};
+use crate::options::ChannelMode;
 use crate::tune::EngineKernels;
 
 const MODEL_RING_MARGIN: u32 = 2;

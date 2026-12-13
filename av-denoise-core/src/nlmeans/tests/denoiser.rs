@@ -5,16 +5,8 @@ use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::denoiser::NlmDenoiser;
 use crate::nlmeans::engine::Nlmeans;
-use crate::nlmeans::{
-    ChannelMode,
-    DenoisingMode,
-    HqParams,
-    NlmParams,
-    NlmTuning,
-    NlmeansAlgorithm,
-    NlmeansOptions,
-    PrefilterMode,
-};
+use crate::nlmeans::{NlmParams, NlmTuning, NlmeansAlgorithm, NlmeansOptions, PrefilterMode};
+use crate::options::{ChannelMode, DenoisingMode, HqParams};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{NLM_WINDOW, SEPARABLE_MAX_ABS, SEPARABLE_MIN_PSNR, WindowCandidate};
 use crate::tune::{KernelSelector, SiteCandidate, diff_plane};

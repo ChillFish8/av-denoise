@@ -1,5 +1,6 @@
 use super::{Sample, measure_diff, measure_flat};
 use crate::nlmeans::tests::helpers::*;
+use crate::testing::signals::noisy_field_over;
 
 /// On texture the Welsch weighting suppresses candidates whose patch does not match, which could
 /// lower the induced correlation, so textured content is measured alongside flat.

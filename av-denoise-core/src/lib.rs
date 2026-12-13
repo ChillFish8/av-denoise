@@ -14,6 +14,7 @@ mod error;
 pub(crate) mod front;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod gpu;
+pub mod grain;
 mod motion;
 pub mod nl4d;
 pub mod nlmeans;
@@ -54,7 +55,7 @@ pub use self::gpu::{
     PendingBatchRead,
     PendingRead,
 };
-pub use self::nl4d::grain::{
+pub use self::grain::{
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,
     FitOptions,
@@ -73,8 +74,6 @@ pub use self::nl4d::grain::{
 pub use self::nl4d::{Nl4dOptions, StabilizeStrength};
 pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
-    DenoisingMode,
-    HqParams,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,
@@ -84,7 +83,7 @@ pub use self::nlmeans::{
     nlmeans_temporal_radius_for,
     parse_prefilter,
 };
-pub use self::options::Preset;
+pub use self::options::{DenoisingMode, HqParams, Preset};
 pub use self::tune::{
     SearchMode,
     TuneOutcome,

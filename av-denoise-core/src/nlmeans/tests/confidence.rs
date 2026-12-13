@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;

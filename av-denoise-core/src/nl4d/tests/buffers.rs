@@ -1,23 +1,16 @@
 use bytemuck::Pod;
 
-use super::helpers::{
-    RAMP_HEIGHT,
-    RAMP_WIDTH,
-    make_client,
-    noisy_frames,
-    ramp_clip,
-    ramp_params,
-    static_clip_params,
-};
+use super::helpers::{RAMP_HEIGHT, RAMP_WIDTH, make_client, ramp_clip, ramp_params, static_clip_params};
 use crate::bench_api::HostIo;
 use crate::collab::constants::{dct_noise_profile, weight_scale};
 use crate::front::{FrameFront, lookahead_frames};
 use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::{ChannelMode, HqParams};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{DerivedValues, NOISE_CHANNELS, NoiseSnapshot, SIGMA_FLOOR};
+use crate::options::{ChannelMode, HqParams};
+use crate::testing::signals::noisy_frames;
 
 const SIZE: u32 = 64;
 /// Ten frames run as centres while the stream is pushed, after the noise look-ahead fills.
@@ -114,7 +107,7 @@ fn read_words<T: Pod>(client: &GpuClient, mirror: &MirroredBuffer) -> Vec<T> {
 #[test]
 fn an_estimated_derived_buffer_holds_the_gpu_sigma_and_weight_scale() {
     let mut params = static_clip_params(1);
-    params.nlm.hq = Some(HqParams::default());
+    params.hq = HqParams::default();
     let denoiser = run_stream(params, STREAM_FRAMES);
     let front = denoiser.front_for_test();
 
@@ -207,7 +200,7 @@ fn the_neighbour_table_follows_the_pass_centre() {
 #[test]
 fn a_pinned_sigma_derived_buffer_holds_the_host_values() {
     let params = static_clip_params(1);
-    let pinned = params.nlm.hq.and_then(|hq| hq.sigma_override);
+    let pinned = params.hq.sigma_override;
     let sigma = pinned.expect("the clip pins its sigma");
     let denoiser = run_stream(params, STREAM_FRAMES);
     let front = denoiser.front_for_test();

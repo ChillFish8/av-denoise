@@ -27,11 +27,11 @@ use crate::motion::MotionCtx;
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
-use crate::nlmeans::params::{ChannelMode, HqParams, validate_dimensions};
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::state::SceneReading;
 use crate::noise::state::NoiseState;
 use crate::noise::{DerivedCoefficients, DerivedValues};
+use crate::options::{ChannelMode, HqParams, validate_dimensions};
 use crate::tune::KernelSelector;
 
 /// Configuration shared by every denoiser front-end.

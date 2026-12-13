@@ -1,5 +1,4 @@
 use super::helpers::make_client;
-use super::models::{ModelFitter, PanShape, matched_flags, mean_over_blocks, pan_clip, stays_inside};
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::front::lookahead_frames;
@@ -9,7 +8,9 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, Subsampling};
 use crate::nlmeans::*;
-use crate::tune::tests::fixtures::noisy_field_over;
+use crate::options::*;
+use crate::testing::models::{ModelFitter, matched_flags, mean_over_blocks, stays_inside};
+use crate::testing::signals::{flat_chroma, panning_luma};
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 96;
@@ -26,38 +27,6 @@ const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_x: 1,
     shift_y: 1,
 };
-
-/// Interleaved chroma frames of flat grey plus grain, so no chroma search can find a pan.
-pub(crate) fn flat_chroma(width: u32, height: u32, sigma: f32, count: usize) -> Vec<Vec<f32>> {
-    let flat = vec![0.5f32; (width * height) as usize];
-
-    (0..count as u32)
-        .map(|index| {
-            let u_plane = noisy_field_over(&flat, width, height, sigma, 2 * index + 1);
-            let v_plane = noisy_field_over(&flat, width, height, sigma, 2 * index + 2);
-
-            u_plane
-                .iter()
-                .zip(&v_plane)
-                .flat_map(|(&u_value, &v_value)| [u_value, v_value])
-                .collect()
-        })
-        .collect()
-}
-
-/// The luma planes of a 4:2:0 textured clip panning left by `pan` luma pixels a frame.
-pub(crate) fn panning_luma(width: u32, height: u32, pan: u32, sigma: f32, count: usize) -> Vec<Vec<f32>> {
-    let shape = PanShape {
-        width,
-        height,
-        chroma_scale: (2, 2),
-        shift: (pan, 0),
-        sigma,
-    };
-    let frames = pan_clip(shape, count, 11);
-
-    frames.into_iter().map(|frame| frame.luma).collect()
-}
 
 fn params(channels: ChannelMode) -> NlmParams {
     NlmParams {

@@ -1,6 +1,7 @@
 use super::helpers::{make_client, make_noisy_gaussian_frame};
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 const SIZE: u32 = 64;
 

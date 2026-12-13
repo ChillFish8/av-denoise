@@ -34,12 +34,12 @@ use super::{
 };
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
+use crate::grain::GrainChunks;
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 #[cfg(test)]
 use crate::motion::shared::ModelRing;
 use crate::motion::shared::SharedMotion;
-use crate::nl4d::grain::GrainChunks;
 use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::ColourBlocks;
 use crate::tune::EngineKernels;

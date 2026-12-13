@@ -7,7 +7,8 @@ use tempfile::TempDir;
 
 use super::probe::{ProbeCandidate, ProbeSite, small_device_limits};
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, SampleFormat};
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
+use crate::nlmeans::{NlmeansAlgorithm, NlmeansOptions};
+use crate::options::DenoisingMode;
 use crate::testing::test_gpu_client;
 use crate::tune::driver::is_tuned_on;
 use crate::tune::profile_key::spec_profile_keys;

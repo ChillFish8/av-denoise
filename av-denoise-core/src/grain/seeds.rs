@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use crate::nl4d::grain::consts::AR_COEFFS;
-use crate::nl4d::grain::template::{TemplatePlane, seed_sigma};
+use super::consts::AR_COEFFS;
+use super::template::{TemplatePlane, seed_sigma};
 
 /// The film grain seeds a frame can draw its template from.
 ///

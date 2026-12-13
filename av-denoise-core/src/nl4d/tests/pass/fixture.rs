@@ -4,7 +4,6 @@ use std::sync::Arc;
 use super::twin::{PassConfig, PassFrameInputs, PushStep};
 use crate::collab::constants::{cross_frame_accum_scale, dct_noise_profile, kaiser_window};
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::ChannelMode;
 use crate::noise::{
     DerivedValues,
     IMMERKAER_LANES,
@@ -13,6 +12,7 @@ use crate::noise::{
     READING_WORDS,
     history_capacity,
 };
+use crate::options::ChannelMode;
 
 /// Frames pushed through the stream parity test.
 pub(crate) const STREAM_FRAMES: usize = 40;
