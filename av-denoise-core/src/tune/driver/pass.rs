@@ -215,7 +215,7 @@ pub(super) fn run_pass(set: &mut EngineSet, inputs: &PassInputs<'_>) -> Result<P
         Some(_) => ProfilePhase::Unfinished,
         None => {
             let mode = inputs.ledger.search_mode();
-            compare_profiles(set, inputs, mode)
+            compare_profiles(set, inputs, mode)?
         },
     };
 
