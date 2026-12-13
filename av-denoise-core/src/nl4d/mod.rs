@@ -16,6 +16,7 @@ pub mod grain;
 pub(crate) mod harness;
 mod options;
 pub(crate) mod params;
+mod stabilise;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) mod tests;
@@ -33,3 +34,4 @@ pub(crate) use self::options::resolve_params;
 #[cfg(any(test, feature = "bench-api"))]
 pub(crate) use self::params::MotionSnapshot;
 pub(crate) use self::params::Nl4dParams;
+pub use self::stabilise::StabilizeStrength;

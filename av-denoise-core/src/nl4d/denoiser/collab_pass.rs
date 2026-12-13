@@ -5,10 +5,10 @@ use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::{CollabClientExt, grid_frames};
 use crate::engine::timing::timed;
+use crate::front::RingView;
 use crate::gpu::GpuBuffer;
 use crate::nl4d::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
-use crate::nlmeans::denoiser::RingView;
 use crate::noise::colour_blocks::ColourGainInputs;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
@@ -63,6 +63,14 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
+        if let Some(stabiliser) = self.stabiliser.as_ref() {
+            let subpixel_mv = view
+                .subpixel_mv
+                .as_ref()
+                .expect("stabilisation enables subpixel motion fields");
+            stabiliser.save_fields(&client, centre_frame, subpixel_mv, &view.confidence)?;
+        }
+
         let colour = if self.colour_gains {
             self.front.colour_gain_inputs(centre_frame)?
         } else {

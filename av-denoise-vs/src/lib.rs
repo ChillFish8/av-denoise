@@ -149,6 +149,7 @@ fn raw_params(
     chroma_sigma_scale: Option<f64>,
     luma_lambda_ht_scale: Option<f64>,
     chroma_lambda_ht_scale: Option<f64>,
+    stabilize_strength: Option<&[u8]>,
 ) -> Result<RawParams, Error> {
     Ok(RawParams {
         strength,
@@ -177,6 +178,7 @@ fn raw_params(
         chroma_sigma_scale,
         luma_lambda_ht_scale,
         chroma_lambda_ht_scale,
+        stabilize_strength: opt_string(stabilize_strength, "stabilize_strength")?,
     })
 }
 
@@ -228,6 +230,7 @@ make_filter_function! {
             None,
             tune,
             deterministic,
+            None,
             None,
             None,
             None,
@@ -300,6 +303,7 @@ make_filter_function! {
             chroma_sigma_scale,
             None,
             None,
+            None,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::NlmeansHq, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);
@@ -345,6 +349,7 @@ make_filter_function! {
         chroma_sigma_scale: Option<f64>,
         luma_lambda_ht_scale: Option<f64>,
         chroma_lambda_ht_scale: Option<f64>,
+        stabilize_strength: Option<&[u8]>,
     ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
         let raw = raw_params(
             None,
@@ -373,6 +378,7 @@ make_filter_function! {
             chroma_sigma_scale,
             luma_lambda_ht_scale,
             chroma_lambda_ht_scale,
+            stabilize_strength,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::Nl4d, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);

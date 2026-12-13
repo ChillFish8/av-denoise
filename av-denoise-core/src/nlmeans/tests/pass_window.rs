@@ -1,4 +1,4 @@
-use crate::nlmeans::denoiser::pass_window;
+use crate::front::pass_window;
 
 #[test]
 fn pass_window_shifts_inward_at_stream_edges() {

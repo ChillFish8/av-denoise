@@ -11,9 +11,9 @@ use super::helpers::{
 };
 use crate::bench_api::HostIo;
 use crate::collab::constants::{dct_noise_profile, weight_scale};
+use crate::front::{FrameFront, lookahead_frames};
 use crate::gpu::{GpuBuffer, GpuClient, MirroredBuffer};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::{NlmDenoiser, lookahead_frames};
 use crate::nlmeans::{ChannelMode, HqParams};
 use crate::noise::tests::fold_reference::{SnapshotGap, relative_gap};
 use crate::noise::tests::frames::MAX_RELATIVE;
@@ -61,7 +61,7 @@ fn gpu_snapshot(denoiser: &Nl4dDenoiser) -> NoiseSnapshot {
 
 /// The scene reading's last frame sigma, scaled by the sigma scale and floored as the fold floors
 /// it, `None` without a scene reading.
-fn scaled_scene_sigma(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> Option<f32> {
+fn scaled_scene_sigma(front: &FrameFront, snapshot: &NoiseSnapshot) -> Option<f32> {
     let scene = front.scene()?;
     let client = front.client();
     let buffer = scene.sigma_buffer();
@@ -92,7 +92,7 @@ fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot
 
 /// The derived values the fold's formulas give for the chains of `snapshot`, with a scene
 /// reading's sigma in place of the luma chains.
-fn derived_from_chains(front: &NlmDenoiser, snapshot: &NoiseSnapshot) -> DerivedValues {
+fn derived_from_chains(front: &FrameFront, snapshot: &NoiseSnapshot) -> DerivedValues {
     let (_, _, channel_mode) = front.frame_shape();
     let channels = channel_mode.count() as usize;
     let settings = front.noise_settings_for_test();

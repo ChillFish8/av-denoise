@@ -33,7 +33,7 @@ fn test_ring(align: StorageAlign) -> LumaMotionRing {
         shift_y: 1,
     };
 
-    let ring = LumaMotionRing::new(&gpu, &chroma, RADIUS, subsampling, READING_SLOTS);
+    let ring = LumaMotionRing::new(&gpu, &chroma, RADIUS, subsampling, READING_SLOTS, false);
     ring.expect("luma motion ring allocates")
 }
 
@@ -188,7 +188,7 @@ fn gpu_luma_motion_ring_round_trips_window_and_reading_slots() {
     let chroma_grid = fine_motion_ctx(64, 48, 0, align);
     let neighbours = 2 * RADIUS;
 
-    let ring = LumaMotionRing::new(&gpu, &chroma_grid, RADIUS, subsampling, READING_SLOTS)
+    let ring = LumaMotionRing::new(&gpu, &chroma_grid, RADIUS, subsampling, READING_SLOTS, false)
         .expect("gpu luma motion ring allocates");
 
     let window_vectors = hashed_vectors((neighbours * luma_grid.mv_stride()) as usize, 0x515);
@@ -202,8 +202,16 @@ fn gpu_luma_motion_ring_round_trips_window_and_reading_slots() {
     let gpu_win_conf = gpu
         .upload_read_only(&window_conf)
         .expect("upload window confidence");
-    ring.share_window(&gpu, &gpu_win_vec, &gpu_win_conf, &luma_grid, FRAME, neighbours)
-        .expect("share_window runs");
+    ring.share_window(
+        &gpu,
+        &gpu_win_vec,
+        &gpu_win_conf,
+        None,
+        &luma_grid,
+        FRAME,
+        neighbours,
+    )
+    .expect("share_window runs");
 
     let gpu_read_vec = gpu
         .upload_read_only(&reading_vectors)

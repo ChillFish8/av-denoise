@@ -1,7 +1,8 @@
-use super::denoiser::{NlmDenoiser, NlmOutput, check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
+use super::denoiser::{NlmDenoiser, NlmOutput, front_params_from_nlm};
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
+use crate::front::{check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::ChannelMode;
@@ -85,9 +86,10 @@ impl Nlmeans {
         geometry.check_ring_fits(ring_slots)?;
 
         let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
+        let front_params = front_params_from_nlm(&params);
         let sizes = front_buffer_sizes(
             client,
-            &params,
+            &front_params,
             geometry.width,
             geometry.height,
             reads_luma_motion,
@@ -179,7 +181,8 @@ impl Nlmeans {
 
     pub(crate) fn held_frames_for(algorithm: &NlmeansAlgorithm, channels: ChannelMode) -> usize {
         let params = resolve_params(algorithm, channels);
-        let lookahead = lookahead_depth_for(&params);
+        let front_params = front_params_from_nlm(&params);
+        let lookahead = lookahead_depth_for(&front_params);
 
         held_frames(params.temporal_radius, lookahead)
     }

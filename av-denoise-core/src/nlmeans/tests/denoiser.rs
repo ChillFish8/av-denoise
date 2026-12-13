@@ -1,8 +1,9 @@
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::error::Error;
+use crate::front::RingView;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::denoiser::{NlmDenoiser, RingView};
+use crate::nlmeans::denoiser::NlmDenoiser;
 use crate::nlmeans::engine::Nlmeans;
 use crate::nlmeans::{
     ChannelMode,

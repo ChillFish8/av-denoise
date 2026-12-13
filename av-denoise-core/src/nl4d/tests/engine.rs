@@ -5,12 +5,13 @@ use crate::bench_api::HostIo;
 use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::{EdgePadding, PassGeometry, SampleFormat};
 use crate::error::Error;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nl4d::grain::GrainChunk;
-use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
+use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, StabilizeStrength, resolve_params};
 use crate::nlmeans::ChannelMode;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::{centre, uncentre};
+use crate::tune::EngineKernels;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -907,4 +908,270 @@ fn hd_and_4k_geometries_construct() {
         let built = Nl4d::new(&client, engine_options, sized);
         assert!(built.is_ok(), "{width}x{height} failed to construct");
     }
+}
+
+fn stabilised_options(radius: u32, strength: StabilizeStrength) -> Nl4dOptions {
+    Nl4dOptions {
+        stabilize: Some(strength),
+        ..options(radius, false)
+    }
+}
+
+#[test]
+fn held_frames_for_adds_temporal_radius_when_stabilised() {
+    let client = make_client();
+    let radius = 2u32;
+
+    let measured_off = options(radius, false);
+    let measured_on = stabilised_options(radius, StabilizeStrength::Medium);
+    let expected_measured = 2 * radius as usize + lookahead_frames(radius) as usize;
+
+    assert_eq!(
+        Nl4d::held_frames_for(&measured_off, ChannelMode::Luma),
+        expected_measured
+    );
+    assert_eq!(
+        Nl4d::held_frames_for(&measured_on, ChannelMode::Luma),
+        expected_measured + radius as usize
+    );
+
+    let pinned_off = Nl4dOptions {
+        sigma: Some(0.02),
+        ..measured_off
+    };
+    let pinned_on = Nl4dOptions {
+        sigma: Some(0.02),
+        ..measured_on
+    };
+    let expected_pinned = 2 * radius as usize;
+
+    assert_eq!(
+        Nl4d::held_frames_for(&pinned_off, ChannelMode::Luma),
+        expected_pinned
+    );
+    assert_eq!(
+        Nl4d::held_frames_for(&pinned_on, ChannelMode::Luma),
+        expected_pinned + radius as usize
+    );
+
+    let geom = geometry(ChannelMode::Luma);
+    let engine = Nl4d::new(&client, pinned_on, geom).expect("build stabilised");
+    assert_eq!(engine.max_held_frames(), expected_pinned + radius as usize);
+    let span = engine.window_span();
+    assert_eq!(
+        (span.behind, span.ahead),
+        (
+            expected_pinned + radius as usize,
+            expected_pinned + radius as usize
+        )
+    );
+}
+
+#[test]
+fn stabilised_short_streams_emit_exact_frame_counts() {
+    let client = make_client();
+    let radius = 2u32;
+    let lengths = [
+        1usize,
+        2,
+        3,
+        2 * radius as usize,
+        2 * radius as usize + 1,
+        2 * radius as usize + 5,
+    ];
+    let max_len = *lengths.last().unwrap();
+    let all_frames = noisy_frames(WIDTH, HEIGHT, 1, max_len);
+
+    for &count in &lengths {
+        let geom = geometry(ChannelMode::Luma);
+        let opts = stabilised_options(radius, StabilizeStrength::Medium);
+        let mut engine = Nl4d::new(&client, opts, geom).expect("build stabilised");
+
+        let mut outputs = Vec::new();
+        let mut emitted_ids = Vec::new();
+
+        for frame in &all_frames[..count] {
+            let ready = push_frame(&mut engine, &client, frame, 1);
+            for _ in 0..ready {
+                outputs.push(emit(&mut engine, &client, 1));
+                emitted_ids.push(engine.emitted_frame().expect("emitted frame id"));
+            }
+        }
+
+        let tail = engine.finish().expect("finish");
+        for _ in 0..tail {
+            outputs.push(emit(&mut engine, &client, 1));
+            emitted_ids.push(engine.emitted_frame().expect("emitted frame id"));
+        }
+
+        assert_eq!(outputs.len(), count, "stream length {count}");
+        let expected_ids: Vec<u32> = (0..count as u32).collect();
+        assert_eq!(
+            emitted_ids, expected_ids,
+            "emitted_frame sequence for length {count}"
+        );
+
+        if count == 1 {
+            let mut plain = build_engine(&client, radius, ChannelMode::Luma);
+            let plain_outputs = drive(&mut plain, &client, &all_frames[..1], 1);
+            assert_eq!(outputs[0], plain_outputs[0], "single frame must be bit-identical");
+        }
+    }
+}
+
+#[test]
+fn stabilised_reset_and_reuse_matches_fresh_engine() {
+    let client = make_client();
+    let radius = 2u32;
+    let frames = noisy_frames(WIDTH, HEIGHT, 1, 10);
+    let opts = stabilised_options(radius, StabilizeStrength::Medium);
+    let geom = geometry(ChannelMode::Luma);
+
+    let mut reused = Nl4d::new(&client, opts, geom).expect("build reused");
+    for frame in &frames[..6] {
+        let ready = push_frame(&mut reused, &client, frame, 1);
+        for _ in 0..ready {
+            let _ = emit(&mut reused, &client, 1);
+        }
+    }
+    reused.reset();
+
+    let reused_outputs = drive(&mut reused, &client, &frames, 1);
+
+    let mut fresh = Nl4d::new(&client, opts, geom).expect("build fresh");
+    let fresh_outputs = drive(&mut fresh, &client, &frames, 1);
+
+    assert_eq!(reused_outputs, fresh_outputs);
+}
+
+#[test]
+fn push_context_seek_matches_streaming_with_stabilise() {
+    let client = make_client();
+    let radius = 2u32;
+    let geom = geometry(ChannelMode::Luma);
+
+    let configs = [
+        ("measured", stabilised_options(radius, StabilizeStrength::Medium)),
+        (
+            "pinned",
+            Nl4dOptions {
+                sigma: Some(0.02),
+                ..stabilised_options(radius, StabilizeStrength::Medium)
+            },
+        ),
+    ];
+
+    for (label, opts) in configs {
+        let mut sequential = Nl4d::new(&client, opts, geom).expect("build sequential");
+        let span = sequential.window_span();
+        let target = span.behind + 4;
+        let last = target + span.ahead;
+        let start = target - span.behind;
+        let frames = noisy_frames(WIDTH, HEIGHT, 1, last + 1);
+
+        let mut streamed = Vec::new();
+        for frame in &frames {
+            push_and_emit(&mut sequential, &client, frame, 1, &mut streamed);
+        }
+
+        let mut seeked = Nl4d::new(&client, opts, geom).expect("build seeked");
+        for frame in &frames[start..target] {
+            push_context_frame(&mut seeked, &client, frame, 1);
+        }
+
+        let mut seeked_outputs = Vec::new();
+        for frame in &frames[target..=last] {
+            push_and_emit(&mut seeked, &client, frame, 1, &mut seeked_outputs);
+        }
+
+        let target_output = seeked_outputs.last().expect("seek emits target");
+        assert_eq!(target_output, &streamed[target], "seek parity failed for {label}");
+    }
+}
+
+#[test]
+fn stabilised_coexists_with_grain_data() {
+    let client = make_client();
+    let radius = 2u32;
+    let count = 10usize;
+    let frames = noisy_frames(WIDTH, HEIGHT, 1, count);
+    let opts = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::Medium),
+        ..options(radius, true)
+    };
+    let geom = geometry(ChannelMode::Luma);
+    let mut engine = Nl4d::new(&client, opts, geom).expect("build");
+
+    let mut outputs = Vec::new();
+    let mut grain_frames = 0usize;
+
+    for frame in &frames {
+        push_and_emit(&mut engine, &client, frame, 1, &mut outputs);
+        let chunks = engine.drain_grain_chunks().expect("drain grain");
+        grain_frames += chunks.iter().map(|chunk| chunk.frames as usize).sum::<usize>();
+    }
+
+    finish_and_emit(&mut engine, &client, 1, &mut outputs);
+    let chunks = engine.drain_grain_chunks().expect("drain tail grain");
+    grain_frames += chunks.iter().map(|chunk| chunk.frames as usize).sum::<usize>();
+
+    assert_eq!(outputs.len(), count);
+    assert_eq!(grain_frames, count);
+}
+
+#[test]
+fn guides_only_stabilise_paces_emits_and_finish_count() {
+    let client = make_client();
+    let radius = 2u32;
+    let count = 11usize;
+    let frames = noisy_frames(WIDTH, HEIGHT, 1, count);
+    let opts = stabilised_options(radius, StabilizeStrength::Medium);
+    let geom = geometry(ChannelMode::Luma);
+
+    let mut real =
+        Nl4d::with_kernels(&client, opts, geom, EngineKernels::default(), None, false).expect("build real");
+    let mut guides = Nl4d::with_kernels(&client, opts, geom, EngineKernels::default(), None, true)
+        .expect("build guides_only");
+
+    assert_eq!(guides.window_span(), real.window_span());
+    assert_eq!(guides.max_held_frames(), real.max_held_frames());
+
+    let pixels = u64::from(WIDTH) * u64::from(HEIGHT);
+    let dummy_out = client.alloc(pixels * WORD_BYTES).expect("alloc dummy");
+    let mut real_emitted = Vec::new();
+    let mut guides_emitted = Vec::new();
+
+    for frame in &frames {
+        let real_ready = push_frame(&mut real, &client, frame, 1);
+        let guides_ready = push_frame(&mut guides, &client, frame, 1);
+        assert_eq!(guides_ready, real_ready);
+
+        for _ in 0..real_ready {
+            let _ = emit(&mut real, &client, 1);
+            real_emitted.push(real.emitted_frame().expect("real emitted"));
+
+            guides
+                .emit_into(std::slice::from_ref(&dummy_out))
+                .expect("guides emit");
+            guides_emitted.push(guides.emitted_frame().expect("guides emitted"));
+        }
+    }
+
+    let real_tail = real.finish().expect("real finish");
+    let guides_tail = guides.finish().expect("guides finish");
+    assert_eq!(guides_tail, real_tail);
+
+    for _ in 0..real_tail {
+        let _ = emit(&mut real, &client, 1);
+        real_emitted.push(real.emitted_frame().expect("real tail emitted"));
+
+        guides
+            .emit_into(std::slice::from_ref(&dummy_out))
+            .expect("guides tail emit");
+        guides_emitted.push(guides.emitted_frame().expect("guides tail emitted"));
+    }
+
+    let expected_ids: Vec<u32> = (0..count as u32).collect();
+    assert_eq!(real_emitted, expected_ids);
+    assert_eq!(guides_emitted, expected_ids);
 }

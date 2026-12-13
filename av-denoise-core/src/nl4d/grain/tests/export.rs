@@ -13,6 +13,7 @@ use super::synthetic::{
 use crate::bench_api::HostIo;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
 use crate::motion::global::producer::PairModelProducer;
@@ -39,7 +40,6 @@ use crate::nl4d::grain::fit::{bucket_edges, bucket_of, hist_median};
 use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::centre;
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
 use crate::testing::test_gpu_client;
@@ -999,8 +999,8 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring =
-        LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots).expect("luma motion ring");
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false)
+        .expect("luma motion ring");
     let model_depth = 32;
     let mut producer =
         PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)

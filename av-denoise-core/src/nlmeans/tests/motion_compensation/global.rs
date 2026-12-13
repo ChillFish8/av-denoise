@@ -1,8 +1,8 @@
 use crate::bench_api::HostIo;
 use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec, Geometry, SampleFormat};
+use crate::front::lookahead_frames;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::tests::models::{
     ModelFitter,
@@ -104,15 +104,16 @@ fn neighbour_fits(denoiser: &NlmDenoiser, shift: (u32, u32)) -> Vec<NeighbourFit
     let (width, height, _) = denoiser.frame_shape();
 
     let fields = denoiser
+        .front
         .window_fields
         .as_ref()
         .expect("the window gathers its fields");
     let confidence: Vec<f32> = denoiser
-        .client
+        .client()
         .read(&fields.confidence)
         .expect("confidence reads back");
     let vectors: Vec<i32> = denoiser
-        .client
+        .client()
         .read(&fields.vectors)
         .expect("the field reads back");
     let offsets = (-(RADIUS as i32)..0).chain(1..=RADIUS as i32);

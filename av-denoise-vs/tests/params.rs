@@ -6,6 +6,7 @@ use av_denoise::{
     Nl4dOptions,
     PrefilterMode,
     Preset,
+    StabilizeStrength,
     Subsampling,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
@@ -948,4 +949,93 @@ fn an_unknown_tune_mode_is_rejected() {
         .to_string();
 
     assert!(error.contains("sometimes"), "got {error}");
+}
+
+// --- stabilize ---
+
+#[test]
+fn stabilize_defaults_to_none() {
+    let cases = [
+        RawParams::default(),
+        RawParams {
+            stabilize_strength: Some("off".to_string()),
+            ..RawParams::default()
+        },
+        RawParams {
+            stabilize_strength: Some("OFF".to_string()),
+            ..RawParams::default()
+        },
+    ];
+
+    for raw in cases {
+        let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
+
+        match algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => assert_eq!(nl4d.stabilize, None),
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn stabilize_strength_parses_all_presets_case_insensitively() {
+    let cases = [
+        ("verylow", StabilizeStrength::VeryLow),
+        ("VeryLow", StabilizeStrength::VeryLow),
+        ("low", StabilizeStrength::Low),
+        ("LOW", StabilizeStrength::Low),
+        ("medium", StabilizeStrength::Medium),
+        ("Medium", StabilizeStrength::Medium),
+        ("high", StabilizeStrength::High),
+        ("HIGH", StabilizeStrength::High),
+        ("veryhigh", StabilizeStrength::VeryHigh),
+        ("VeRyHiGh", StabilizeStrength::VeryHigh),
+    ];
+
+    for (name, expected) in cases {
+        let raw = RawParams {
+            stabilize_strength: Some(name.to_string()),
+            ..RawParams::default()
+        };
+        let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
+
+        match algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => {
+                assert_eq!(nl4d.stabilize, Some(expected), "strength={name}");
+            },
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn stabilize_strength_rejects_unknown_value() {
+    let raw = RawParams {
+        stabilize_strength: Some("extreme".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("stabilize_strength"), "got {err}");
+    assert!(err.contains("extreme"), "got {err}");
+    assert!(err.contains("off"), "got {err}");
+}
+
+#[test]
+fn stabilize_strength_is_rejected_for_nlmeans_and_nlmeans_hq() {
+    let raw = RawParams {
+        stabilize_strength: Some("medium".to_string()),
+        ..RawParams::default()
+    };
+
+    for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
+        let err = plane_options_from(&raw, kind).unwrap_err().to_string();
+
+        assert!(
+            err.contains("stabilize_strength"),
+            "{kind:?}: error should name stabilize_strength, got {err}"
+        );
+    }
 }

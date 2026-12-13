@@ -1,7 +1,8 @@
 use anyhow::Context;
 
-use super::NlmDenoiser;
 use super::noise::measures_noise;
+use super::ring::{NoopRingHooks, RingHooks};
+use super::{FrameFront, FrontParams};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
@@ -10,7 +11,6 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::ring::pass_reach;
 use crate::motion::pyramid::run_pyramid_build;
 use crate::motion::{self, MotionCtx};
-use crate::nlmeans::params::NlmParams;
 use crate::noise::NOISE_WINDOW_RADIUS;
 
 /// The frames the look-ahead of a front with a `temporal_radius` window holds before releasing the
@@ -29,7 +29,7 @@ pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
 }
 
 /// The frames a push waits in the look-ahead of a front built from `params`.
-pub(crate) fn lookahead_depth_for(params: &NlmParams) -> usize {
+pub(crate) fn lookahead_depth_for(params: &FrontParams) -> usize {
     if measures_noise(params) {
         let frames = lookahead_frames(params.temporal_radius);
         frames as usize
@@ -121,7 +121,7 @@ impl LookAhead {
     }
 
     #[cfg(test)]
-    pub(in crate::nlmeans) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&GpuBuffer>)> {
+    pub(crate) fn buffers_for_test(&self) -> Vec<(&'static str, Option<&GpuBuffer>)> {
         vec![
             ("noise look-ahead ring", Some(&self.input)),
             ("look-ahead pyramid ring", self.pyramid.as_ref()),
@@ -163,17 +163,18 @@ fn slot_tables(client: &GpuClient, frames: u32) -> Result<Vec<GpuBuffer>, GpuErr
     Ok(tables)
 }
 
-impl NlmDenoiser {
+impl FrameFront {
     /// Pushes `planes` into the look-ahead, releasing its oldest frame first when it is full.
     pub(super) fn push_into_lookahead(
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
+        hooks: &mut impl RingHooks,
     ) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let frames = lookahead.frames;
         if lookahead.held() == frames {
-            self.release_oldest()?;
+            self.release_oldest(hooks)?;
         }
 
         let frame = self.lookahead().pushed;
@@ -224,6 +225,16 @@ impl NlmDenoiser {
     /// Records the readings of every frame the look-ahead still holds unread, then releases its
     /// oldest frame into the next frame-ring slot.
     pub(crate) fn release_held_frame(&mut self) -> Result<bool, anyhow::Error> {
+        let mut hooks = NoopRingHooks;
+        self.release_held_frame_with(&mut hooks)
+    }
+
+    /// Records the readings of every frame the look-ahead still holds unread, then releases its
+    /// oldest frame into the next frame-ring slot.
+    pub(crate) fn release_held_frame_with(
+        &mut self,
+        hooks: &mut impl RingHooks,
+    ) -> Result<bool, anyhow::Error> {
         let Some(lookahead) = self.lookahead.as_ref() else {
             return Ok(false);
         };
@@ -234,13 +245,13 @@ impl NlmDenoiser {
 
         let newest = lookahead.pushed - 1;
         self.read_pass_frames_through(newest)?;
-        self.release_oldest()?;
+        self.release_oldest(hooks)?;
 
         Ok(true)
     }
 
     /// Moves the oldest held frame into the next frame-ring slot and runs its per-frame stages.
-    fn release_oldest(&mut self) -> Result<(), anyhow::Error> {
+    fn release_oldest(&mut self, hooks: &mut impl RingHooks) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
         let frame = lookahead.released;
         debug_assert_eq!(
@@ -266,7 +277,7 @@ impl NlmDenoiser {
         })?;
 
         self.lookahead_mut().released += 1;
-        self.run_post_upload_stages(slot)
+        self.run_post_upload_stages(slot, hooks)
     }
 
     /// The frames the look-ahead holds, 0 for a front without one.

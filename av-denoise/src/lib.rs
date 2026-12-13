@@ -40,6 +40,7 @@ pub use av_denoise_core::{
     Preset,
     SampleFormat,
     SceneGrain,
+    StabilizeStrength,
     StaticGrain,
     WindowSpan,
     build_table,

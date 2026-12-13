@@ -1,7 +1,7 @@
 use anyhow::Context;
 
-use super::NlmDenoiser;
-use super::dispatch_motion::MAPPED_REFINE_RADIUS;
+use super::FrameFront;
+use super::pass_gather::MAPPED_REFINE_RADIUS;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::GpuBuffer;
@@ -22,7 +22,7 @@ fn reading_neighbour(frame: u32, pushed: u32) -> Option<u32> {
     frame.checked_sub(1)
 }
 
-impl NlmDenoiser {
+impl FrameFront {
     /// Counts stream frame `frame` as pushed into the look-ahead of a front on the motion pass,
     /// and reads every frame whose motion is ready.
     pub(super) fn push_onto_pass_lookahead(&mut self, frame: u32) -> Result<(), anyhow::Error> {
@@ -222,7 +222,7 @@ impl NlmDenoiser {
     }
 
     /// The single-level search a front reading the luma pass refines its motion with.
-    pub(super) fn mapped_refine_ctx(&self) -> MotionCtx {
+    pub(crate) fn mapped_refine_ctx(&self) -> MotionCtx {
         let pass = self
             .frame_pass
             .as_ref()

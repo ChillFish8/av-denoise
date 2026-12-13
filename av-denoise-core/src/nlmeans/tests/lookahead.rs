@@ -1,7 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
+use crate::front::{FrameFront, lookahead_frames};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::denoiser::lookahead_frames;
 use crate::nlmeans::*;
 use crate::noise::NOISE_WINDOW_RADIUS;
 
@@ -54,7 +54,7 @@ fn run_nl4d(params: Nl4dParams, frames: &[Vec<f32>]) -> Nl4dDenoiser {
 }
 
 /// The temporal sample sigma the history holds for stream frame `frame`, `None` without a sample.
-fn history_sigma(front: &crate::nlmeans::denoiser::NlmDenoiser, frame: u32) -> Option<f32> {
+fn history_sigma(front: &FrameFront, frame: u32) -> Option<f32> {
     let noise = front.measured_noise().expect("the noise is measured");
     let (reading, _) = noise.read_history_frame(frame);
 

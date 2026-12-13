@@ -84,6 +84,50 @@ pub fn pass_gather_lags(
     }
 }
 
+/// Copies one centre's lags into a sub-pixel motion field per neighbour.
+///
+/// Each neighbour's table entry uses the same [GATHER_WORDS]-word layout as [pass_gather_lags].
+/// When the lag is live (`table[entry + 3] != 0`), each block writes `[vx as f32 + ox, vy as f32 + oy]`
+/// to `out_subpixel`; otherwise it writes `[0.0, 0.0]`.
+///
+/// One unit runs per block and the launch has one workgroup row per neighbour.
+#[spirv(compute(threads(64)))]
+pub fn pass_gather_subpixel(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(spec_constant(id = 0))] blocks: u32,
+    #[spirv(spec_constant(id = 1))] vector_stride: u32,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] vectors: &[i32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] offsets: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] table: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_subpixel: &mut [f32],
+) {
+    let block = global_id.x;
+    let neighbour = global_id.y;
+    if block >= blocks {
+        return;
+    }
+
+    let entry = neighbour * GATHER_WORDS;
+    let live = read_unchecked(table, entry + 3);
+    let out_vector = neighbour * vector_stride + block * 2;
+
+    if live != 0 {
+        let vector_base = read_unchecked(table, entry);
+        let source = vector_base + block * 2;
+        let vector_x = read_unchecked(vectors, source);
+        let vector_y = read_unchecked(vectors, source + 1);
+        let offset_x = read_unchecked(offsets, source);
+        let offset_y = read_unchecked(offsets, source + 1);
+        let sub_x = vector_x as f32 + offset_x;
+        let sub_y = vector_y as f32 + offset_y;
+        write_unchecked(out_subpixel, out_vector, sub_x);
+        write_unchecked(out_subpixel, out_vector + 1, sub_y);
+    } else {
+        write_unchecked(out_subpixel, out_vector, 0.0);
+        write_unchecked(out_subpixel, out_vector + 1, 0.0);
+    }
+}
+
 /// How far one fine block's match cost sits inside the grain's spread, between -1 and 1.
 ///
 /// The excess `e` is the cost above two blocks of grain, `2 * v * n`, and the margin `t` is

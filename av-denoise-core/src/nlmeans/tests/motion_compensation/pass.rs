@@ -1,5 +1,5 @@
 use crate::bench_api::HostIo;
-use crate::nlmeans::denoiser::lookahead_frames;
+use crate::front::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::tests::models::{ModelFitter, PanShape, pan_clip};
 use crate::nlmeans::*;
@@ -79,17 +79,19 @@ fn hq_compensates_a_pan_without_a_flag() {
         .as_ref()
         .expect("the pass compensates motion");
     let ring: Vec<f32> = client.read(compensated).expect("the ring reads back");
-    let raw_ring: Vec<f32> = client.read(&denoiser.input_buf).expect("the ring reads back");
+    let raw_ring: Vec<f32> = client
+        .read(&denoiser.front.input_buf)
+        .expect("the ring reads back");
 
     let centre_t = RADIUS as i32;
-    let centre_slot = denoiser.phys_frame(centre_t) as usize;
+    let centre_slot = denoiser.front.phys_frame(centre_t) as usize;
     let centre = &ring[centre_slot * plane_len..(centre_slot + 1) * plane_len];
     let grain_level = 2.0f32.sqrt() * SIGMA;
     let bound = GRAIN_SLACK * grain_level;
 
     let offsets = (-(RADIUS as i32)..0).chain(1..=RADIUS as i32);
     for offset in offsets {
-        let slot = denoiser.phys_frame(centre_t + offset) as usize;
+        let slot = denoiser.front.phys_frame(centre_t + offset) as usize;
         let warped = &ring[slot * plane_len..(slot + 1) * plane_len];
         let unwarped = &raw_ring[slot * plane_len..(slot + 1) * plane_len];
         let warped_rms = interior_rms(warped, centre);

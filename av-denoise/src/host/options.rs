@@ -212,7 +212,7 @@ impl DenoiserOptions {
     /// `nl4d` with this run's temporal radius and the `lambda_ht` and scale overrides of `group`.
     ///
     /// An unset `lambda_ht` stays `None`, so the engine resolves it to the plane's own default.
-    /// The grain data reaches both plane groups.
+    /// Grain data and stabilisation settings reach both plane groups.
     fn plane_nl4d(&self, nl4d: Nl4dOptions, group: PlaneGroup) -> Nl4dOptions {
         let plane_lambda_ht = Self::per_plane(group, self.luma_lambda_ht, self.chroma_lambda_ht);
         let plane_sigma_scale = Self::per_plane(group, self.luma_sigma_scale, self.chroma_sigma_scale);

@@ -2,7 +2,14 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::MotionCtx;
-use super::chroma_map::{ConfidencePlanes, FieldLayout, Subsampling, map_luma_confidence, map_luma_fields};
+use super::chroma_map::{
+    ConfidencePlanes,
+    FieldLayout,
+    Subsampling,
+    map_luma_confidence,
+    map_luma_fields,
+    map_luma_subpixel,
+};
 use super::pass::ring::PAIR_STATS_WORDS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
@@ -15,6 +22,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 #[derive(Clone)]
 pub(crate) struct LumaMotionRing {
     fields: Arc<[GpuBuffer]>,
+    subpixel_fields: Option<Arc<[GpuBuffer]>>,
     confidence: Arc<[GpuBuffer]>,
     confidence_stride: u32,
     readings: Arc<[GpuBuffer]>,
@@ -50,13 +58,15 @@ impl fmt::Debug for LumaMotionRing {
 
 impl LumaMotionRing {
     /// A ring on the chroma motion pass `grid` over a window `temporal_radius` either side, with
-    /// `reading_slots` reading slots.
+    /// `reading_slots` reading slots. When `subpixel` is true, also allocates a matching ring of
+    /// sub-pixel motion fields.
     pub(crate) fn new(
         client: &GpuClient,
         grid: &MotionCtx,
         temporal_radius: u32,
         subsampling: Subsampling,
         reading_slots: u32,
+        subpixel: bool,
     ) -> Result<Self, GpuError> {
         let slots = 2 * temporal_radius + 1;
         let neighbours = u64::from(2 * temporal_radius);
@@ -66,6 +76,12 @@ impl LumaMotionRing {
         let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
 
         let fields = alloc_slots(client, slots, field_bytes)?;
+        let subpixel_fields = if subpixel {
+            let buffers = alloc_slots(client, slots, field_bytes)?;
+            Some(buffers)
+        } else {
+            None
+        };
         let confidence = alloc_slots(client, slots, confidence_bytes)?;
         let readings = alloc_slots(client, reading_slots, reading_bytes)?;
         let reading_stats = alloc_slots(client, reading_slots, stats_bytes)?;
@@ -77,6 +93,7 @@ impl LumaMotionRing {
 
         Ok(Self {
             fields,
+            subpixel_fields,
             confidence,
             confidence_stride: grid.conf_stride(),
             readings,
@@ -85,6 +102,19 @@ impl LumaMotionRing {
             window: FieldLayout::window(grid),
             subsampling,
         })
+    }
+
+    /// Whether this ring allocates and maps sub-pixel motion fields.
+    pub(crate) fn has_subpixel(&self) -> bool {
+        self.subpixel_fields.is_some()
+    }
+
+    /// The sub-pixel motion fields of the window slot of centre stream frame `frame`, when
+    /// allocated.
+    pub(crate) fn subpixel_slot(&self, frame: u32) -> Option<GpuBuffer> {
+        let index = self.slot_index(frame);
+
+        self.subpixel_fields.as_ref().map(|fields| fields[index].clone())
     }
 
     /// The confidence planes of the window slot of centre stream frame `frame`.
@@ -144,13 +174,18 @@ impl LumaMotionRing {
         holds_frame.then(|| self.shared_reading(index))
     }
 
-    /// Maps `count` luma window motion fields and confidence planes into the slot of
-    /// `centre_frame`.
+    /// Maps `count` luma window motion fields, confidence planes and optional sub-pixel motion
+    /// fields into the slot of `centre_frame`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the window share passes luma buffers, grid, frame and count"
+    )]
     pub(crate) fn share_window(
         &self,
         client: &GpuClient,
         luma_vectors: &GpuBuffer,
         luma_confidence: &GpuBuffer,
+        luma_subpixel: Option<&GpuBuffer>,
         luma_grid: &MotionCtx,
         centre_frame: u32,
         count: u32,
@@ -181,7 +216,23 @@ impl LumaMotionRing {
             stride: self.confidence_stride,
         };
 
-        map_luma_confidence(client, luma_planes, chroma_planes, self.subsampling, count)
+        map_luma_confidence(client, luma_planes, chroma_planes, self.subsampling, count)?;
+
+        if let (Some(luma_subpixel), Some(chroma_subpixel)) =
+            (luma_subpixel, self.subpixel_slot(centre_frame))
+        {
+            map_luma_subpixel(
+                client,
+                luma_subpixel,
+                luma,
+                &chroma_subpixel,
+                chroma,
+                self.subsampling,
+                count,
+            )?;
+        }
+
+        Ok(())
     }
 
     /// Maps one luma reading motion field and copies its pair stats into the reading slot of

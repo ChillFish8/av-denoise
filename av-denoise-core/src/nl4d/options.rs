@@ -1,4 +1,4 @@
-use super::Nl4dParams;
+use super::{Nl4dParams, StabilizeStrength};
 use crate::error::Error;
 use crate::nlmeans::{ChannelMode, HqParams, NlmParams};
 
@@ -53,6 +53,8 @@ pub struct Nl4dOptions {
     pub grain_data: bool,
     /// How many frames on each side of the centre frame the temporal window reaches, in `1..=8`.
     pub temporal_radius: u32,
+    /// Post-denoising temporal stabilization strength, or `None` when disabled.
+    pub stabilize: Option<StabilizeStrength>,
 }
 
 impl Default for Nl4dOptions {
@@ -73,6 +75,7 @@ impl Default for Nl4dOptions {
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
             temporal_radius: 2,
+            stabilize: defaults.stabilize,
         }
     }
 }
@@ -160,5 +163,6 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         frame_spectrum: options.frame_spectrum,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
+        stabilize: options.stabilize,
     })
 }

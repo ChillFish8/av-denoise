@@ -1,12 +1,13 @@
 use super::helpers::make_client;
 use super::models::ModelFitter;
 use crate::engine::align::StorageAlign;
+use crate::front::{BufferSize, front_buffer_sizes, lookahead_frames};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::Subsampling;
 use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
-use crate::nlmeans::denoiser::{BufferSize, front_buffer_sizes, lookahead_frames};
+use crate::nlmeans::denoiser::front_params_from_nlm;
 use crate::nlmeans::*;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
@@ -49,7 +50,8 @@ fn assert_sizes_match_allocations(params: NlmParams) {
 
 fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<SharedMotion>) {
     let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-    let sizes = front_buffer_sizes(client, &params, WIDTH, HEIGHT, reads_luma_motion);
+    let front_params = front_params_from_nlm(&params);
+    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion);
     let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
         denoiser.set_shared_motion(motion).expect("set shared motion");
@@ -66,12 +68,13 @@ fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Optio
     let front_pairs = [
         ("noise partials ring", partials),
         ("temporal stats ring", stats),
-        ("motion pyramid ring", denoiser.pyramid_input.as_ref()),
+        ("motion pyramid ring", denoiser.front.pyramid_input.as_ref()),
     ];
     let mut pairs = front_pairs.to_vec();
     pairs.extend(reading_buffers);
 
     let lookahead_buffers = denoiser
+        .front
         .lookahead
         .as_ref()
         .map(|lookahead| lookahead.buffers_for_test());
@@ -83,7 +86,7 @@ fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Optio
         assert_eq!(expected, allocated, "{name}");
     }
 
-    let runs_motion = denoiser.frame_pass.is_some();
+    let runs_motion = denoiser.front.frame_pass.is_some();
     let has_neighbours = denoiser.params.temporal_radius > 0;
     for name in PASS_BUFFERS {
         let counted = sizes.buffers.iter().any(|(buffer, _)| *buffer == name);
@@ -127,6 +130,7 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         params.temporal_radius,
         FOUR_TWO_ZERO,
         reading_slots,
+        false,
     )
     .expect("build luma motion ring");
     let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);

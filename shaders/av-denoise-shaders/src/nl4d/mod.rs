@@ -1,5 +1,6 @@
 pub mod grain;
 pub mod persistence;
+pub mod stabilise;
 
 use crate::helpers::read_unchecked;
 

@@ -8,7 +8,7 @@ fn read_single_slot_reference(denoiser: &NlmDenoiser) -> Vec<f32> {
         .reference_buf
         .as_ref()
         .expect("reference buffer must exist for NlmSpatial");
-    denoiser.client.read(buffer).expect("reference readback failed")
+    denoiser.client().read(buffer).expect("reference readback failed")
 }
 
 /// Mean absolute difference to the right and lower neighbours of a single-channel frame.

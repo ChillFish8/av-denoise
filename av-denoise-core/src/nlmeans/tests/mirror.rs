@@ -103,16 +103,16 @@ fn run_and_flush(denoiser: &mut NlmDenoiser, count: usize) {
 }
 
 fn read_table(denoiser: &NlmDenoiser, buffer: &GpuBuffer) -> Vec<f32> {
-    denoiser.client.read(buffer).expect("the table reads back")
+    denoiser.client().read(buffer).expect("the table reads back")
 }
 
 fn spatial_table(denoiser: &NlmDenoiser) -> Vec<f32> {
-    let buffer = denoiser.spatial_offsets_buffer();
+    let buffer = denoiser.front.spatial_offsets_buffer();
     read_table(denoiser, &buffer)
 }
 
 fn pilot_table(denoiser: &NlmDenoiser) -> Vec<f32> {
-    let buffer = denoiser.pilot_offsets_buffer();
+    let buffer = denoiser.front.pilot_offsets_buffer();
     read_table(denoiser, &buffer)
 }
 
@@ -302,12 +302,12 @@ fn the_motion_pass_keeps_the_neighbour_table_on_the_window() {
     run_frames(&mut denoiser, 6);
 
     let center_t = denoiser.params.temporal_radius;
-    let expected = denoiser.window_neighbour_slots(center_t);
+    let expected = denoiser.front.window_neighbour_slots(center_t);
     let table = denoiser
         .neighbour_slots_for_test()
         .expect("a temporal window has a neighbour-slot table");
     let slots: Vec<u32> = denoiser
-        .client
+        .client()
         .read(table.buffer())
         .expect("the table reads back");
 

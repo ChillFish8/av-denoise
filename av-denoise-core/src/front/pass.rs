@@ -4,7 +4,13 @@ use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WO
 use crate::motion::global::compose::run_compose_models;
 use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::constants::GATHER_WORDS;
-use crate::motion::pass::gather::{Gather, GatherShape, launch_gather};
+use crate::motion::pass::gather::{
+    Gather,
+    GatherShape,
+    GatherSubpixel,
+    launch_gather,
+    launch_gather_subpixel,
+};
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::{FINE, PassParams};
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
@@ -224,6 +230,9 @@ pub(crate) struct FramePass {
     /// Each neighbour's vectors on the fine grid, in window order, absent on a front with no
     /// neighbours.
     vectors: Option<GpuBuffer>,
+    /// Each neighbour's sub-pixel vectors on the fine grid, in window order, allocated when
+    /// sub-pixel fields are enabled.
+    subpixel: Option<GpuBuffer>,
     /// The vectors a look-ahead noise reading follows, one field on the fine grid.
     pub(super) reading_vectors: GpuBuffer,
     /// The camera model ring the centres' lags compose from, when the engine fits one.
@@ -267,9 +276,32 @@ impl FramePass {
             real: 0,
             next_centre: 0,
             vectors,
+            subpixel: None,
             reading_vectors,
             models: None,
         })
+    }
+
+    /// Allocates or releases the per-neighbour sub-pixel motion field buffer.
+    pub(super) fn set_subpixel(&mut self, client: &GpuClient, enabled: bool) -> Result<(), GpuError> {
+        if !enabled {
+            self.subpixel = None;
+            return Ok(());
+        }
+
+        if self.subpixel.is_some() {
+            return Ok(());
+        }
+
+        let Some(count) = gathered_neighbours(self.radius as u32) else {
+            return Ok(());
+        };
+
+        let vector_bytes = u64::from(count) * self.grid.mv_field_bytes_per_neighbour();
+        let buffer = client.alloc(vector_bytes)?;
+        self.subpixel = Some(buffer);
+
+        Ok(())
     }
 
     /// Builds the front's own pass and its buffers.
@@ -341,6 +373,11 @@ impl FramePass {
         self.vectors
             .as_ref()
             .expect("only a front with neighbours gathers their vectors")
+    }
+
+    /// Each neighbour's gathered sub-pixel vectors, when enabled.
+    pub(super) fn gathered_subpixel(&self) -> Option<&GpuBuffer> {
+        self.subpixel.as_ref()
     }
 
     /// Each neighbour's gathered confidence, on a front running its own pass with neighbours.
@@ -521,7 +558,13 @@ impl FramePass {
             rows,
             self.gathered_vectors(),
             self.gathered_confidence(),
-        )
+        )?;
+
+        if let Some(out_subpixel) = self.subpixel.as_ref() {
+            self.launch_gather_subpixel_into(client, self.lag_table().buffer(), rows, out_subpixel)?;
+        }
+
+        Ok(())
     }
 
     /// Copies lag `neighbour - centre` of `centre` into the reading vectors.
@@ -622,5 +665,26 @@ impl FramePass {
         let shape = GatherShape::of_grid(&self.grid);
 
         launch_gather(client, &gather, shape, own.recalc_k)
+    }
+
+    fn launch_gather_subpixel_into(
+        &self,
+        client: &GpuClient,
+        table: &GpuBuffer,
+        rows: u32,
+        out_subpixel: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        let own = self.own();
+        let ring = own.pass.ring();
+        let gather = GatherSubpixel {
+            vectors: ring.vectors,
+            offsets: ring.offsets,
+            table,
+            rows,
+            out_subpixel,
+        };
+        let shape = GatherShape::of_grid(&self.grid);
+
+        launch_gather_subpixel(client, &gather, shape)
     }
 }

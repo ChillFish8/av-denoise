@@ -1,8 +1,33 @@
 use std::path::PathBuf;
 
-use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions};
+use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions, StabilizeStrength};
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
+
+/// Post-denoising temporal stabilization strength preset.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "lowercase")]
+pub enum CliStabilizeStrength {
+    Off,
+    VeryLow,
+    Low,
+    Medium,
+    High,
+    VeryHigh,
+}
+
+impl CliStabilizeStrength {
+    fn into_strength(self) -> Option<StabilizeStrength> {
+        match self {
+            Self::Off => None,
+            Self::VeryLow => Some(StabilizeStrength::VeryLow),
+            Self::Low => Some(StabilizeStrength::Low),
+            Self::Medium => Some(StabilizeStrength::Medium),
+            Self::High => Some(StabilizeStrength::High),
+            Self::VeryHigh => Some(StabilizeStrength::VeryHigh),
+        }
+    }
+}
 
 /// Flags for the `nl4d` subcommand.
 ///
@@ -179,6 +204,10 @@ pub struct Nl4dArgs {
     /// luma to be denoised.
     #[arg(long, value_name = "PATH")]
     pub export_avds: Option<PathBuf>,
+
+    /// Post-denoising temporal stabilization strength across neighbouring frames. Defaults to `off`.
+    #[arg(long, alias = "stabilise-strength", value_enum)]
+    pub stabilize_strength: Option<CliStabilizeStrength>,
 }
 
 impl Nl4dArgs {
@@ -244,6 +273,10 @@ impl Nl4dArgs {
         let temporal_radius = self.temporal_radius(&defaults)?;
 
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
+        let stabilize = self
+            .stabilize_strength
+            .and_then(CliStabilizeStrength::into_strength);
+
         let nl4d_options = Nl4dOptions {
             temporal_radius,
             sigma: self.sigma.map(|sigma| sigma / 255.0),
@@ -258,6 +291,7 @@ impl Nl4dArgs {
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
+            stabilize,
         };
         let mode = DenoisingMode::Temporal {
             radius: temporal_radius,
@@ -811,5 +845,61 @@ mod tests {
 
         assert_eq!(opts.avds, None);
         assert!(!nl4d_options.grain_data);
+    }
+
+    #[test]
+    fn stabilize_defaults_to_none() {
+        let (args, nl4d) = parse(&[]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert_eq!(nl4d.stabilize_strength, None);
+        assert_eq!(nl4d_options.stabilize, None);
+    }
+
+    #[test]
+    fn stabilize_strength_off_maps_to_none() {
+        let (args, nl4d) = parse(&["--stabilize-strength", "off"]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert_eq!(nl4d.stabilize_strength, Some(CliStabilizeStrength::Off));
+        assert_eq!(nl4d_options.stabilize, None);
+    }
+
+    #[test]
+    fn stabilize_strength_maps_all_presets() {
+        let cases = [
+            ("verylow", StabilizeStrength::VeryLow),
+            ("low", StabilizeStrength::Low),
+            ("medium", StabilizeStrength::Medium),
+            ("high", StabilizeStrength::High),
+            ("veryhigh", StabilizeStrength::VeryHigh),
+        ];
+
+        for (flag, expected) in cases {
+            let (args, nl4d) = parse(&["--stabilize-strength", flag]);
+            let opts = nl4d.build_options(&args).expect("build_options should succeed");
+            let nl4d_options = expect_nl4d(&opts);
+
+            assert_eq!(nl4d_options.stabilize, Some(expected), "flag={flag}");
+        }
+    }
+
+    #[test]
+    fn stabilize_strength_accepts_british_alias() {
+        let (args, nl4d) = parse(&["--stabilise-strength", "medium"]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert_eq!(nl4d.stabilize_strength, Some(CliStabilizeStrength::Medium));
+        assert_eq!(nl4d_options.stabilize, Some(StabilizeStrength::Medium));
+    }
+
+    #[test]
+    fn stabilize_flag_is_rejected() {
+        let error = parse_err(&["--stabilize"]);
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 }

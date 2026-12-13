@@ -14,6 +14,7 @@ use crate::engine::{
     WindowSpan,
 };
 use crate::error::Error;
+use crate::front::{FrontParams, check_u32_indexable, lookahead_frames, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
@@ -31,7 +32,6 @@ use crate::motion::{
 };
 use crate::nl4d::engine::Nl4d;
 use crate::nl4d::grain::GrainChunk;
-use crate::nlmeans::denoiser::{check_u32_indexable, lookahead_frames, reads_scene};
 use crate::nlmeans::engine::Nlmeans;
 use crate::nlmeans::{ChannelMode, resolve_params};
 use crate::noise::colour_blocks::{ColourBlocks, ColourSource};
@@ -307,7 +307,8 @@ fn pass_measures_colour(pass: &PassSpec) -> bool {
     match pass {
         PassSpec::Nlmeans { algorithm, geometry } => {
             let params = resolve_params(algorithm, geometry.channels);
-            reads_scene(&params)
+            let front_params = FrontParams::new(params.channels, params.temporal_radius, params.hq);
+            reads_scene(&front_params)
         },
         PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
     }
@@ -417,7 +418,11 @@ pub(crate) fn build_luma_motion_ring(
     let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
     let subsampling = spec.geometry().chroma.subsampling();
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots)?;
+    let subpixel = matches!(
+        chroma_pass,
+        PassSpec::Nl4d { options, .. } if options.stabilize.is_some()
+    );
+    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots, subpixel)?;
 
     Ok(Some(ring))
 }
