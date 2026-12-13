@@ -5,7 +5,6 @@ use crate::engine::EngineTiming;
 use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::gpu::{GpuBuffer, GpuError};
-use crate::nlmeans::params::ChannelMode;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
@@ -24,6 +23,7 @@ use crate::noise::{
     ReadingSettings,
     WindowBounds,
 };
+use crate::options::ChannelMode;
 
 /// The geometry the front's noise state measures, `None` unless the noise is estimated
 /// automatically.

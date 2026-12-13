@@ -1,5 +1,5 @@
-use super::{ChannelMode, HqParams, NlmParams, PrefilterMode, hq_default_strength};
-use crate::options::Preset;
+use super::{NlmParams, PrefilterMode, hq_default_strength};
+use crate::options::{ChannelMode, DenoisingMode, HqParams, Preset};
 
 /// Settings for the fast [NlmeansAlgorithm] path.
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
@@ -59,16 +59,6 @@ pub fn nlmeans_search_radius_for(preset: Preset) -> u32 {
         Preset::Veryfast | Preset::Fast | Preset::Base => 2,
         Preset::Slow | Preset::Veryslow => 4,
     }
-}
-
-/// Whether a frame is cleaned on its own or alongside its neighbours.
-#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
-pub enum DenoisingMode {
-    /// Cleans each frame using only its own pixels.
-    #[default]
-    Spacial,
-    /// Cleans each frame using a window of `2 * radius + 1` frames.
-    Temporal { radius: u32 },
 }
 
 /// Optional NLM tuning overrides, each falling back to the library default when unset.

@@ -3,7 +3,8 @@ use crate::Nl4dOptions;
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4d;
-use crate::nlmeans::{ChannelMode, DenoisingMode, NlmTuning, Nlmeans, NlmeansAlgorithm, NlmeansOptions};
+use crate::nlmeans::{NlmTuning, Nlmeans, NlmeansAlgorithm, NlmeansOptions};
+use crate::options::{ChannelMode, DenoisingMode};
 use crate::testing::test_gpu_client;
 use crate::tune::{EngineKernels, KernelPlan};
 

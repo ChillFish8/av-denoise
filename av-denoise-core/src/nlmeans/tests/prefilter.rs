@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// Reads back the reference ring, which holds exactly one frame at `temporal_radius: 0`.
 fn read_single_slot_reference(denoiser: &NlmDenoiser) -> Vec<f32> {

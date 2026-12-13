@@ -5,6 +5,7 @@ use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{DerivedValues, build_spatial_offset_lut};
+use crate::options::*;
 
 const SIZE: u32 = 64;
 

@@ -41,7 +41,7 @@ use crate::nl4d::grain::segment::SceneGrain;
 use crate::nl4d::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
 use crate::nlmeans::tests::helpers::centre;
-use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
+use crate::options::{ChannelMode, HqParams};
 use crate::testing::test_gpu_client;
 
 const WIDTH: u32 = 96;
@@ -118,19 +118,10 @@ fn make_client() -> GpuClient {
 
 fn params(grain_data: bool) -> Nl4dParams {
     let hq = HqParams::with_sigma(6.0 / 255.0);
-    let nlm = NlmParams {
-        temporal_radius: 2,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        hq: Some(hq),
-    };
 
     Nl4dParams {
-        nlm,
+        channels: ChannelMode::Luma,
+        hq,
         temporal_radius: 2,
         grain_data,
         ..Nl4dParams::default()
@@ -482,7 +473,7 @@ fn chroma_grain_frames(count: u32) -> Vec<Vec<f32>> {
 #[test]
 fn a_chroma_denoiser_reports_chroma_persistence_and_both_planes_tables() {
     let mut chroma = params(true);
-    chroma.nlm.channels = ChannelMode::Chroma;
+    chroma.channels = ChannelMode::Chroma;
     let names = buffer_names(&chroma);
     let frames = chroma_grain_frames(9);
 
@@ -984,15 +975,10 @@ fn tiled_pan(pan: u32) -> Vec<(Vec<f32>, Vec<f32>)> {
 fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let client = make_client();
     let luma_params = Nl4dParams::default();
-    let defaults = Nl4dParams::default();
-    let chroma_nlm = NlmParams {
-        channels: ChannelMode::Chroma,
-        ..defaults.nlm
-    };
     let chroma_params = Nl4dParams {
-        nlm: chroma_nlm,
+        channels: ChannelMode::Chroma,
         grain_data: true,
-        ..defaults
+        ..Nl4dParams::default()
     };
 
     let align = StorageAlign::from_gpu_client(&client);

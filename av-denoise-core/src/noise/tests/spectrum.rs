@@ -5,7 +5,7 @@ use crate::gpu::parity::assert_bits_eq;
 use crate::gpu::shader_index::DCT8_BASIS_PROBE;
 use crate::gpu::{GpuClient, GpuError, Launch};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::nlmeans::{HqParams, NlmDenoiser, NlmParams};
+use crate::nlmeans::{NlmDenoiser, NlmParams};
 use crate::noise::FrameGeometry;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::NoiseSettings;
@@ -27,6 +27,7 @@ use crate::noise::spectrum::{
     spectrum_cells_bytes,
 };
 use crate::noise::state::NoiseState;
+use crate::options::HqParams;
 use crate::testing::test_gpu_client;
 use crate::tune::tests::fixtures::seeded_unit_gaussian;
 

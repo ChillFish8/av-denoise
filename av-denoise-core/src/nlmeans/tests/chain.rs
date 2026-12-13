@@ -1,4 +1,4 @@
-use crate::gpu::{GpuApi, GpuClient, WORD_BYTES};
+use crate::gpu::{GpuApi, GpuClient, WORD_BYTES, aligned_slot_words};
 use crate::motion::neighbour_idx_for_k;
 use crate::nlmeans::NlmGeometry;
 use crate::nlmeans::chain::{
@@ -9,7 +9,7 @@ use crate::nlmeans::chain::{
     run_separable_chain,
     separable_offsets,
 };
-use crate::nlmeans::params::{ChannelMode, HqParams, NlmParams};
+use crate::nlmeans::params::NlmParams;
 use crate::nlmeans::prefilter::{DEFAULT_PILOT_STRENGTH_SCALE, PrefilterMode};
 use crate::nlmeans::tests::reference::pixel::{
     host_accumulate,
@@ -34,7 +34,6 @@ use crate::nlmeans::tests::reference::window::{
     host_window_single,
 };
 use crate::nlmeans::tests::reference::{HostAccum, noisy_ring};
-use crate::nlmeans::window::aligned_slot_words;
 use crate::noise::{
     DERIVED_H2_INV_NORM,
     DERIVED_NOISE_OFFSET,
@@ -43,6 +42,7 @@ use crate::noise::{
     spatial_offset_index,
     spatial_offset_lut_len,
 };
+use crate::options::{ChannelMode, HqParams};
 use crate::testing::test_gpu_client;
 
 /// Frame sizes covered by the host-reference chain tests.

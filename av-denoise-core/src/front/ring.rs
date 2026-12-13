@@ -2,9 +2,8 @@ use anyhow::Context;
 
 use super::FrameFront;
 use crate::engine::timing::timed;
-use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
+use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES, cast_slot_f16};
 use crate::motion::pyramid::run_pyramid_build;
-use crate::nlmeans::cast::cast_slot_f16;
 
 /// Per-slot callbacks for a denoiser that maintains extra per-frame rings alongside [FrameFront].
 pub(crate) trait RingHooks {

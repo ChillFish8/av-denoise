@@ -11,12 +11,12 @@ use crate::nl4d::grain::consts::{CHROMA_PLANES, CHROMA_RECORD_LEN, FRAME_RECORD_
 use crate::nl4d::grain::snapshot::colour_frame_len;
 use crate::nl4d::tests::helpers::noisy_frames;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
-use crate::nlmeans::ChannelMode;
 use crate::nlmeans::tests::helpers::centre;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourGrid};
 use crate::noise::colour_blocks::ColourBlocks;
 use crate::noise::colour_fit::ColourFit;
 use crate::noise::{READING_AVDS_WORDS, history_capacity};
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
 pub(super) const WIDTH: u32 = 128;

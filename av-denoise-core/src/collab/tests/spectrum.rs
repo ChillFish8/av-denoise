@@ -3,9 +3,9 @@ use std::f32::consts::LN_2;
 use super::behaviour::{FusedSetup, run_fused_setup, unique_unit_frame};
 use super::helpers::noisy_flat_field;
 use crate::collab::constants::CollabVariant;
-use crate::nlmeans::ChannelMode;
 use crate::noise::SPECTRUM_FACTORS;
 use crate::noise::colour::{COLOUR_CELLS, COLOUR_MEAN_FIELDS};
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
 const FACTORS: usize = SPECTRUM_FACTORS as usize;

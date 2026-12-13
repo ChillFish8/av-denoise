@@ -4,7 +4,8 @@ use crate::engine::{ChromaLayout, ChromaSiting, DevicePlane, Engine, EngineSpec,
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::nl4d::Nl4dOptions;
-use crate::nlmeans::{DenoisingMode, NlmeansAlgorithm, NlmeansOptions};
+use crate::nlmeans::{NlmeansAlgorithm, NlmeansOptions};
+use crate::options::DenoisingMode;
 use crate::tune::{
     SearchMode,
     TuneOutcome,

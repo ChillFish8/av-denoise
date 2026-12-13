@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::front::FrontParams;
 use crate::nl4d::{
     Nl4dOptions,
     Nl4dParams,
@@ -7,7 +8,7 @@ use crate::nl4d::{
     nl4d_pool_ratio,
     resolve_params,
 };
-use crate::nlmeans::{ChannelMode, NlmParams, PrefilterMode};
+use crate::options::ChannelMode;
 
 const ALL_CHANNELS: [ChannelMode; 2] = [ChannelMode::Luma, ChannelMode::Chroma];
 
@@ -166,40 +167,17 @@ fn nl4d_builds_the_front_ends_hq_params_from_its_own_fields() {
     };
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
 
-    let hq = params.nlm.hq.expect("nl4d always runs the hq front end");
-    assert_eq!(hq.sigma_override, Some(0.02));
-    assert!((hq.sigma_scale - 1.3).abs() < f32::EPSILON);
-}
-
-#[test]
-fn nl4d_never_builds_a_prefilter() {
-    let options = Nl4dOptions::default();
-    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
-
-    assert!(matches!(params.nlm.prefilter, PrefilterMode::None));
-}
-
-#[test]
-fn nl4d_leaves_the_nlm_weighting_knobs_at_their_defaults() {
-    let defaults = NlmParams::default();
-    let options = Nl4dOptions {
-        temporal_radius: 4,
-        ..Nl4dOptions::default()
-    };
-    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
-
-    assert!((params.nlm.strength - defaults.strength).abs() < f32::EPSILON);
-    assert_eq!(params.nlm.search_radius, defaults.search_radius);
-    assert_eq!(params.nlm.patch_radius, defaults.patch_radius);
-    assert!((params.nlm.self_weight - defaults.self_weight).abs() < f32::EPSILON);
+    assert_eq!(params.hq.sigma_override, Some(0.02));
+    assert!((params.hq.sigma_scale - 1.3).abs() < f32::EPSILON);
 }
 
 #[test]
 fn nl4d_always_runs_the_motion_pass() {
     let options = Nl4dOptions::default();
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
+    let front_params = FrontParams::new(params.channels, params.temporal_radius, Some(params.hq));
 
-    assert!(params.nlm.compensates_motion());
+    assert!(front_params.compensates_motion());
 }
 
 #[test]
@@ -214,7 +192,7 @@ fn a_zero_temporal_radius_is_rejected() {
 }
 
 #[test]
-fn the_temporal_radius_reaches_both_the_front_end_and_the_grouping_stage() {
+fn the_temporal_radius_reaches_the_resolved_params() {
     let options = Nl4dOptions {
         temporal_radius: 3,
         ..Nl4dOptions::default()
@@ -222,7 +200,6 @@ fn the_temporal_radius_reaches_both_the_front_end_and_the_grouping_stage() {
     let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
 
     assert_eq!(params.temporal_radius, 3);
-    assert_eq!(params.nlm.temporal_radius, 3);
 }
 
 #[test]

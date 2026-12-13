@@ -1,5 +1,5 @@
 use crate::engine::{PassGeometry, PassSpec};
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 use crate::tune::profile_key::spec_profile_keys;
 use crate::tune::{TUNE_EXTRA_FRAMES, profile_key, tuning_frame_count};
 use crate::{

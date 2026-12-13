@@ -3,6 +3,7 @@ use crate::bench_api::HostIo;
 use crate::gpu::GpuClient;
 use crate::nl4d::tests::helpers::textured_base;
 use crate::nlmeans::*;
+use crate::options::*;
 
 const RADIUS: u32 = 2;
 const SIZE: u32 = 256;

@@ -1,5 +1,6 @@
 use super::engine::{nlmeans_outputs, noisy_frames};
-use crate::nlmeans::{ChannelMode, DenoisingMode, NlmTuning, NlmeansAlgorithm, NlmeansOptions};
+use crate::nlmeans::{NlmTuning, NlmeansAlgorithm, NlmeansOptions};
+use crate::options::{ChannelMode, DenoisingMode};
 use crate::tune::sites::{AccumulateCandidate, NLM_ACCUMULATE};
 use crate::tune::{KernelPlan, SiteCandidate};
 

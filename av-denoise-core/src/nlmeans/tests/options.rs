@@ -1,7 +1,4 @@
 use crate::nlmeans::{
-    ChannelMode,
-    DenoisingMode,
-    HqParams,
     NlmParams,
     NlmTuning,
     NlmeansAlgorithm,
@@ -11,6 +8,7 @@ use crate::nlmeans::{
     hq_default_strength,
     resolve_params,
 };
+use crate::options::{ChannelMode, DenoisingMode, HqParams};
 
 fn fast(options: NlmeansOptions) -> NlmeansAlgorithm {
     NlmeansAlgorithm::Fast(options)

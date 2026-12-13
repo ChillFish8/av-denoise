@@ -9,6 +9,7 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, Subsampling};
 use crate::nlmeans::*;
+use crate::options::*;
 use crate::tune::tests::fixtures::noisy_field_over;
 
 const WIDTH: u32 = 192;

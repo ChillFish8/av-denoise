@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// Very low strength on noisy content drives most weights toward zero, so the weight sums land near
 /// the underflow guard in `nlm_finish`.

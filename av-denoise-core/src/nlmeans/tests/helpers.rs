@@ -2,12 +2,15 @@ use crate::engine::SampleFormat;
 pub(super) use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::nlmeans::AccumBuffers;
 use crate::nlmeans::tests::reference::HostAccum;
-use crate::nlmeans::{AccumBuffers, ChannelMode};
 #[cfg(feature = "vulkan")]
-use crate::nlmeans::{DenoisingMode, NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
+use crate::nlmeans::{NlmDenoiser, NlmeansAlgorithm, NlmeansOptions, resolve_params};
 use crate::noise::temporal::{MotionFieldShape, StatsSlots, run_temporal_noise_stats};
 use crate::noise::{FrameGeometry, NOISE_CHANNELS, aggregate_temporal_noise_stats, temporal_stats_slot_len};
+use crate::options::ChannelMode;
+#[cfg(feature = "vulkan")]
+use crate::options::DenoisingMode;
 pub(crate) use crate::tune::tests::fixtures::{noisy_copy, noisy_field_over, seeded_unit_gaussian};
 
 /// The sigma of the texture [panning_frames] slides.

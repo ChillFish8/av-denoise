@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::bench_api::HostIo;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// Spatial-only parameters with a fixed sigma, so the noise offset is nonzero and steady.
 ///

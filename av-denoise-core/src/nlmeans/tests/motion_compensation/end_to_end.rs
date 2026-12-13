@@ -2,6 +2,7 @@ use crate::bench_api::HostIo;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nlmeans::tests::helpers::*;
 use crate::nlmeans::*;
+use crate::options::*;
 
 /// A pinned HQ sigma, so each test window denoises without a noise look-ahead.
 const PINNED_SIGMA: f32 = 4.0 / 255.0;

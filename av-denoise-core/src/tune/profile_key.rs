@@ -1,7 +1,7 @@
 use av_gpu_client::tune::{TUNE_EXTRA_FRAMES, bucket_dim};
 
 use crate::engine::{EngineSpec, PassSpec, SampleFormat};
-use crate::nlmeans::DenoisingMode;
+use crate::options::DenoisingMode;
 
 /// The key a plane's profile ranking is stored under.
 ///

@@ -1,6 +1,6 @@
 use crate::engine::{PassGeometry, SampleFormat};
 use crate::error::Error;
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 
 #[test]
 fn u16_depth_outside_9_to_16_is_rejected() {

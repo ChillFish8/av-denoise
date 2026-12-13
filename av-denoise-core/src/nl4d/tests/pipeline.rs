@@ -30,8 +30,8 @@ use crate::front::{FrameFront, FrontParams, lookahead_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::nlmeans::tests::helpers::noisy_field_over;
-use crate::nlmeans::{ChannelMode, NlmParams};
 use crate::noise::DerivedValues;
+use crate::options::ChannelMode;
 
 #[test]
 fn denoises_a_static_noisy_clip() {
@@ -564,7 +564,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
         .clone();
 
     let clip_params = static_clip_params(radius);
-    let front_params = FrontParams::new(clip_params.nlm.channels, radius, clip_params.nlm.hq);
+    let front_params = FrontParams::new(clip_params.channels, radius, Some(clip_params.hq));
     let mut front = FrameFront::new(&client, front_params, width, height).expect("front");
 
     let pixels = (width * height) as usize;
@@ -768,13 +768,10 @@ fn motion_snapshot_reports_the_field_the_pass_used() {
 /// The shipped default parameters, with `channels` switched to `Luma` because these fixtures only
 /// synthesise a single plane.
 fn shipped_default_params() -> Nl4dParams {
-    let defaults = Nl4dParams::default();
-    let nlm = NlmParams {
+    Nl4dParams {
         channels: ChannelMode::Luma,
-        ..defaults.nlm
-    };
-
-    Nl4dParams { nlm, ..defaults }
+        ..Nl4dParams::default()
+    }
 }
 
 /// Runs the shipped defaults over a clean static clip, then a noisy one.

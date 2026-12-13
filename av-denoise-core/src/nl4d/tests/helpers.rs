@@ -7,7 +7,7 @@ use crate::motion::neighbour_idx_for_k;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::Nl4dParams;
 use crate::nlmeans::tests::helpers::{noisy_field_over, seeded_unit_gaussian};
-use crate::nlmeans::{ChannelMode, HqParams, NlmParams, PrefilterMode};
+use crate::options::{ChannelMode, HqParams};
 use crate::testing::test_gpu_client;
 
 pub(super) const SIGMA: f32 = 6.0 / 255.0;
@@ -31,19 +31,10 @@ const RAMP_BOTTOM: f32 = 0.85;
 /// Parameters for a still clip with sigma pinned to [SIGMA].
 pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
     let hq = HqParams::with_sigma(SIGMA);
-    let nlm = NlmParams {
-        temporal_radius,
-        search_radius: 2,
-        patch_radius: 2,
-        strength: 1.2,
-        self_weight: 1.0,
-        channels: ChannelMode::Luma,
-        prefilter: PrefilterMode::None,
-        hq: Some(hq),
-    };
 
     Nl4dParams {
-        nlm,
+        channels: ChannelMode::Luma,
+        hq,
         temporal_radius,
         spatial_radius: SPATIAL_RADIUS,
         lambda_ht: LAMBDA_HT,
@@ -394,17 +385,14 @@ pub(super) fn ramp_clip(channels: u32) -> Vec<Vec<f32>> {
 }
 
 pub(super) fn ramp_params(channels: ChannelMode, sigma_scale: f32) -> Nl4dParams {
-    let defaults = Nl4dParams::default();
     let hq = HqParams {
         sigma_scale,
         ..HqParams::default()
     };
-    let nlm = NlmParams {
-        channels,
-        prefilter: PrefilterMode::None,
-        hq: Some(hq),
-        ..defaults.nlm
-    };
 
-    Nl4dParams { nlm, ..defaults }
+    Nl4dParams {
+        channels,
+        hq,
+        ..Nl4dParams::default()
+    }
 }

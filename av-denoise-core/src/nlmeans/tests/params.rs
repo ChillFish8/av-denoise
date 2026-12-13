@@ -1,17 +1,14 @@
 use crate::nlmeans::params::{
-    ChannelMode,
-    HqParams,
     MAX_TEMPORAL_RADIUS,
-    MIN_FRAME_DIM,
     NLM_LEGACY,
     NLM_NORM,
     NlmParams,
     SEPARABLE_THRESHOLD,
     hq_default_strength,
     sigma_eff,
-    validate_dimensions,
 };
 use crate::nlmeans::prefilter::{self, PrefilterMode};
+use crate::options::{ChannelMode, HqParams, MIN_FRAME_DIM, validate_dimensions};
 
 #[test]
 fn noise_offset_scales_with_sigma_and_patch_size() {

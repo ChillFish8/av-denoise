@@ -73,8 +73,6 @@ pub use self::nl4d::grain::{
 pub use self::nl4d::{Nl4dOptions, StabilizeStrength};
 pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
-    DenoisingMode,
-    HqParams,
     NlmTuning,
     NlmeansAlgorithm,
     NlmeansHqOptions,
@@ -84,7 +82,7 @@ pub use self::nlmeans::{
     nlmeans_temporal_radius_for,
     parse_prefilter,
 };
-pub use self::options::Preset;
+pub use self::options::{DenoisingMode, HqParams, Preset};
 pub use self::tune::{
     SearchMode,
     TuneOutcome,

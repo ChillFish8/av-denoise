@@ -4,7 +4,7 @@ use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
 use crate::nl4d::engine::Nl4d;
 use crate::nl4d::grain::GrainChunk;
-use crate::nlmeans::ChannelMode;
+use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 use crate::tune::{EngineKernels, PipelineProfile};
 

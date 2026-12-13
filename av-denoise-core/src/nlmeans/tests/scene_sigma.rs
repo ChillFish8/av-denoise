@@ -1,7 +1,8 @@
 use super::helpers::{make_client, seeded_unit_gaussian};
 use crate::bench_api::HostIo;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::nlmeans::{ChannelMode, HqParams, NlmDenoiser, NlmParams};
+use crate::nlmeans::{NlmDenoiser, NlmParams};
+use crate::options::{ChannelMode, HqParams};
 
 const WIDTH: u32 = 128;
 const HEIGHT: u32 = 96;

@@ -9,6 +9,7 @@ use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::denoiser::front_params_from_nlm;
 use crate::nlmeans::*;
+use crate::options::*;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
 const WIDTH: u32 = 101;

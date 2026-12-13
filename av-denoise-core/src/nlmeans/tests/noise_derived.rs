@@ -15,6 +15,7 @@ use crate::noise::{
     spatial_offset_factor,
     spatial_offset_index,
 };
+use crate::options::*;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -75,14 +76,10 @@ fn hq_params(channels: ChannelMode, temporal_radius: u32) -> NlmParams {
 }
 
 fn nl4d_params(channels: ChannelMode) -> Nl4dParams {
-    let defaults = Nl4dParams::default();
-    let nlm = NlmParams {
+    Nl4dParams {
         channels,
-        prefilter: PrefilterMode::None,
-        ..defaults.nlm
-    };
-
-    Nl4dParams { nlm, ..defaults }
+        ..Nl4dParams::default()
+    }
 }
 
 /// The host formulas' derived values for `median` and `low` on `front`.
@@ -408,16 +405,12 @@ fn a_pinned_front_binds_the_host_formula_values() {
     let pinned_hq = HqParams::with_sigma(PINNED_SIGMA);
 
     let defaults = nl4d_params(ChannelMode::Luma);
-    let nl4d_hq = defaults.nlm.hq.map(|hq| HqParams {
+    let nl4d_hq = HqParams {
         sigma_override: Some(PINNED_SIGMA),
-        ..hq
-    });
-    let nl4d_nlm = NlmParams {
-        hq: nl4d_hq,
-        ..defaults.nlm
+        ..defaults.hq
     };
     let nl4d = Nl4dParams {
-        nlm: nl4d_nlm,
+        hq: nl4d_hq,
         ..defaults
     };
     let gpu_client = crate::testing::test_gpu_client();

@@ -15,9 +15,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 #[cfg(test)]
 use crate::motion::MotionCtx;
 use crate::motion::shared::SharedMotion;
-#[cfg(any(test, feature = "bench-api"))]
-use crate::nlmeans::params::ChannelMode;
-use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD, validate_dimensions};
+use crate::nlmeans::params::{NlmParams, SEPARABLE_THRESHOLD};
 use crate::nlmeans::prefilter::PrefilterMode;
 use crate::noise::DerivedCoefficients;
 #[cfg(test)]
@@ -29,6 +27,9 @@ use crate::noise::scene::state::SceneReading;
 use crate::noise::state::NoiseState;
 #[cfg(test)]
 use crate::noise::{NOISE_CHANNELS, NoiseSettings};
+#[cfg(any(test, feature = "bench-api"))]
+use crate::options::ChannelMode;
+use crate::options::validate_dimensions;
 use crate::tune::KernelSelector;
 
 /// Builds [FrontParams] from NLM parameters.

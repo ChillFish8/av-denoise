@@ -3,7 +3,8 @@ use super::{ChromaLayout, EdgePadding, Engine, Geometry, PassGeometry, WindowSpa
 use crate::error::Error;
 use crate::gpu::GpuClient;
 use crate::nl4d::{Nl4d, Nl4dOptions};
-use crate::nlmeans::{ChannelMode, Nlmeans, NlmeansAlgorithm, resolve_params};
+use crate::nlmeans::{Nlmeans, NlmeansAlgorithm, resolve_params};
+use crate::options::ChannelMode;
 use crate::tune::EngineKernels;
 
 /// Which engine to build, and for what planes.

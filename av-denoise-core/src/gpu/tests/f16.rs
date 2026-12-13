@@ -1,8 +1,7 @@
 use super::kernels::{dispatch_copy_words, hashed_words};
 #[cfg(feature = "vulkan")]
 use crate::gpu::shader_index;
-use crate::gpu::{GpuClient, GpuError, OpenOptions};
-use crate::nlmeans::cast::cast_slot_f16;
+use crate::gpu::{GpuClient, GpuError, OpenOptions, cast_slot_f16};
 use crate::testing::test_gpu_client_with;
 
 /// The SPIR-V words before the first instruction.

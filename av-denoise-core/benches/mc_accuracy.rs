@@ -51,9 +51,7 @@ fn parse_still(spec: &str) -> Result<NamedStill, String> {
 fn run_clip(client: &GpuClient, mut params: Nl4dParams, clip: &Clip, sigma: f32) -> Score {
     // Pin sigma so synthetic clips do not stall in the scene noise look-ahead, letting the
     // `2 * temporal_radius + 1` frame clip run a full motion pass centred on `temporal_radius`.
-    if let Some(hq) = params.nlm.hq.as_mut() {
-        hq.sigma_override.get_or_insert(sigma);
-    }
+    params.hq.sigma_override.get_or_insert(sigma);
 
     let mut denoiser =
         Nl4dDenoiser::new(client, params, clip.width, clip.height).expect("construction failed");

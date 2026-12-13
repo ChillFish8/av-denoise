@@ -5,6 +5,7 @@ use crate::nlmeans::*;
 use crate::noise::tests::fold_reference::relative_gap;
 use crate::noise::tests::frames::MAX_RELATIVE;
 use crate::noise::{NOISE_CHANNELS, NoiseSnapshot};
+use crate::options::*;
 
 fn snapshot(denoiser: &NlmDenoiser) -> NoiseSnapshot {
     denoiser.noise_snapshot().expect("the noise state reads back")

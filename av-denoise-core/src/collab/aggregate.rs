@@ -2,18 +2,23 @@ use super::PATCH_SIZE;
 use crate::engine::MAX_GRID_1D;
 use crate::gpu::shader_index::{COLLAB_NORMALISE, COLLAB_ZERO_ACCUM};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES, check_channels};
-use crate::nlmeans::{BLOCK_X, BLOCK_Y};
 use crate::noise::check_bytes;
 
 /// Threads in one [COLLAB_ZERO_ACCUM] workgroup.
 const ZERO_THREADS: u32 = 256;
+
+/// Workgroup X dimension for [COLLAB_NORMALISE].
+const NORMALISE_BLOCK_X: u32 = 32;
+
+/// Workgroup Y dimension for [COLLAB_NORMALISE].
+const NORMALISE_BLOCK_Y: u32 = 8;
 
 const _: () = assert!(
     COLLAB_ZERO_ACCUM.workgroup[0] == ZERO_THREADS,
     "collab_zero_accum strides by the kernel's threads"
 );
 const _: () = assert!(
-    COLLAB_NORMALISE.workgroup[0] == BLOCK_X && COLLAB_NORMALISE.workgroup[1] == BLOCK_Y,
+    COLLAB_NORMALISE.workgroup[0] == NORMALISE_BLOCK_X && COLLAB_NORMALISE.workgroup[1] == NORMALISE_BLOCK_Y,
     "collab_normalise runs on the kernel's 2D block"
 );
 
@@ -171,8 +176,8 @@ pub(crate) fn run_collab_normalise(
         kaiser.range(0, kaiser_bytes),
         output.range(0, output_bytes),
     ];
-    let groups_x = frame.width.div_ceil(BLOCK_X);
-    let groups_y = frame.height.div_ceil(BLOCK_Y);
+    let groups_x = frame.width.div_ceil(NORMALISE_BLOCK_X);
+    let groups_y = frame.height.div_ceil(NORMALISE_BLOCK_Y);
     let launch = Launch {
         kernel,
         spec: &spec,

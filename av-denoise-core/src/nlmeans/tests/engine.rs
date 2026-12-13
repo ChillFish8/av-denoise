@@ -13,9 +13,6 @@ use crate::error::Error;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::nlmeans::{
-    ChannelMode,
-    DenoisingMode,
-    HqParams,
     NlmDenoiser,
     Nlmeans,
     NlmeansAlgorithm,
@@ -23,6 +20,7 @@ use crate::nlmeans::{
     NlmeansOptions,
     resolve_params,
 };
+use crate::options::{ChannelMode, DenoisingMode, HqParams};
 
 const WIDTH: u32 = 48;
 const HEIGHT: u32 = 40;

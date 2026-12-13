@@ -17,6 +17,7 @@ use crate::nlmeans::tests::models::{
     stays_inside,
 };
 use crate::nlmeans::*;
+use crate::options::*;
 
 const WIDTH: u32 = 384;
 const HEIGHT: u32 = 192;
