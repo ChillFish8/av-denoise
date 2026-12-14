@@ -79,6 +79,7 @@ pub(crate) fn open_options(api: GpuApi) -> OpenOptions {
         api: Some(api),
         disable_pipeline_cache,
         pipeline_cache_dir,
+        app_name: Some("av-denoise".to_string()),
         ..OpenOptions::default()
     }
 }

@@ -200,6 +200,7 @@ impl BufferMemory {
     pub fn new(
         device: &ash::Device,
         allocator: &mut Allocator,
+        label: &str,
         bytes: u64,
         location: MemoryLocation,
         dedicated: bool,
@@ -226,7 +227,7 @@ impl BufferMemory {
             AllocationScheme::GpuAllocatorManaged
         };
         let description = AllocationCreateDesc {
-            name: "av-denoise buffer",
+            name: label,
             requirements,
             location,
             linear: true,

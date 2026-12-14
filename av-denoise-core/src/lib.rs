@@ -44,6 +44,9 @@ pub use self::error::Error;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::gpu::{
     BufferRange,
+    CooperativeMatrixProperties,
+    CooperativeMatrixScope,
+    CooperativeMatrixType,
     Device,
     DeviceProperties,
     EnumeratedDevice,
@@ -51,6 +54,7 @@ pub use self::gpu::{
     GpuBuffer,
     GpuClient,
     GpuError,
+    GpuFeatures,
     OpenOptions,
     PendingBatchRead,
     PendingRead,

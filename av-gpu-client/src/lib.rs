@@ -2,6 +2,7 @@
 mod client;
 mod device;
 mod error;
+mod features;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod launch;
 pub mod lockfile;
@@ -32,6 +33,12 @@ pub use self::client::{
 };
 pub use self::device::{Device, EnumeratedDevice};
 pub use self::error::GpuError;
+pub use self::features::{
+    CooperativeMatrixProperties,
+    CooperativeMatrixScope,
+    CooperativeMatrixType,
+    GpuFeatures,
+};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::launch::{BoundRange, CopyRegion};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
