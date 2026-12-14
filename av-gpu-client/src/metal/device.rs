@@ -2,15 +2,23 @@ use std::fmt::Display;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLDevice;
+use objc2_metal::{MTLDevice, MTLGPUFamily};
 use wgpu_hal::metal::Api;
 use wgpu_hal::{Adapter as _, ExposedAdapter, Instance as _, InstanceDescriptor};
 use wgpu_types::{DeviceType, Features, InstanceFlags, MemoryHints};
 
-use crate::{Device, DeviceProperties, EnumeratedDevice, GpuError};
-
-/// The optional features the backend turns on when the device has them.
-const WANTED_FEATURES: [Features; 2] = [Features::SHADER_F16, Features::TIMESTAMP_QUERY];
+use crate::features::{DEFAULT_APP_NAME, sanitize_app_name};
+use crate::{
+    CooperativeMatrixProperties,
+    CooperativeMatrixScope,
+    CooperativeMatrixType,
+    Device,
+    DeviceProperties,
+    EnumeratedDevice,
+    GpuError,
+    GpuFeatures,
+    OpenOptions,
+};
 
 /// The byte multiple Metal needs for a compute buffer's binding offset.
 const COMPUTE_BUFFER_OFFSET_ALIGNMENT: u64 = 4;
@@ -31,7 +39,7 @@ pub(super) struct MetalDevice {
 impl MetalDevice {
     /// Lists the Metal GPUs, discrete first and integrated after.
     pub fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
-        let instance = create_instance()?;
+        let instance = create_instance(DEFAULT_APP_NAME)?;
         // SAFETY: the instance is live and no surface is passed.
         let adapters = unsafe { instance.enumerate_adapters(None) };
         let (discrete, integrated): (Vec<_>, Vec<_>) = adapters
@@ -66,22 +74,48 @@ impl MetalDevice {
         Ok(devices)
     }
 
-    /// Opens the device `selector` names.
-    ///
-    /// f16 is turned on when the device has it, unless `disable_f16` is set.
-    pub fn open(selector: Device, disable_f16: bool) -> Result<MetalDevice, GpuError> {
-        let instance = create_instance()?;
+    /// Opens the device `selector` names with the requested features and options.
+    pub fn open(selector: Device, options: &OpenOptions) -> Result<MetalDevice, GpuError> {
+        let app_name = sanitize_app_name(options.app_name.as_deref());
+        let instance = create_instance(app_name)?;
 
         // SAFETY: the instance is live and no surface is passed.
         let adapters = unsafe { instance.enumerate_adapters(None) };
         let exposed = select_adapter(adapters, selector)?;
 
+        let raw_adapter = exposed.adapter.raw_device();
+        let supports_metal3 = raw_adapter.supportsFamily(MTLGPUFamily::Metal3);
+        let supports_apple7 = raw_adapter.supportsFamily(MTLGPUFamily::Apple7);
+        let supports_f16 = exposed.features.contains(Features::SHADER_F16) && !options.disable_f16;
+        let supported = GpuFeatures {
+            f16: supports_f16,
+            int8: supports_metal3,
+            int16: supports_metal3,
+            int64: supports_metal3,
+            float64: false,
+            atomic_f32_add: supports_metal3,
+            atomic_f32_shared_add: supports_metal3,
+            cooperative_matrix: supports_apple7,
+            ..GpuFeatures::none()
+        };
+
+        let missing = supported.missing_names(options.required_features);
+        if let Some(&feature) = missing.first() {
+            return Err(GpuError::MissingFeature {
+                name: "device",
+                feature,
+            });
+        }
+
+        let requested = options.required_features.union(options.optional_features);
+        let enabled = supported.intersect(requested);
+
         let mut features = Features::empty();
-        for feature in WANTED_FEATURES {
-            let refused = disable_f16 && feature == Features::SHADER_F16;
-            if exposed.features.contains(feature) && !refused {
-                features |= feature;
-            }
+        if enabled.f16 {
+            features |= Features::SHADER_F16;
+        }
+        if exposed.features.contains(Features::TIMESTAMP_QUERY) {
+            features |= Features::TIMESTAMP_QUERY;
         }
 
         let limits = &exposed.capabilities.limits;
@@ -89,6 +123,12 @@ impl MetalDevice {
         // SAFETY: the features and limits are ones the adapter reports.
         let opened = unsafe { exposed.adapter.open(features, limits, &hints) };
         let open = opened.map_err(|error| device_error("open the device", error))?;
+
+        let cooperative_matrices = if enabled.cooperative_matrix {
+            apple_cooperative_matrices()
+        } else {
+            Vec::new()
+        };
 
         let raw = open.device.raw_device().clone();
         let working_set = raw.recommendedMaxWorkingSetSize();
@@ -107,7 +147,9 @@ impl MetalDevice {
             driver_version: 0,
             subgroup_size: exposed.info.subgroup_max_size,
             pinnable_subgroup_sizes: None,
-            supports_f16: features.contains(Features::SHADER_F16),
+            supports_f16: enabled.f16,
+            enabled_features: enabled,
+            cooperative_matrices,
             max_workgroups: [max_groups; 3],
             max_shared_bytes,
             max_workgroup_invocations: limits.max_compute_invocations_per_workgroup,
@@ -128,9 +170,49 @@ impl MetalDevice {
     }
 }
 
-fn create_instance() -> Result<wgpu_hal::metal::Instance, GpuError> {
+fn apple_cooperative_matrices() -> Vec<CooperativeMatrixProperties> {
+    let entries = [
+        (
+            CooperativeMatrixType::F16,
+            CooperativeMatrixType::F16,
+            CooperativeMatrixType::F16,
+            CooperativeMatrixType::F16,
+        ),
+        (
+            CooperativeMatrixType::F16,
+            CooperativeMatrixType::F16,
+            CooperativeMatrixType::F32,
+            CooperativeMatrixType::F32,
+        ),
+        (
+            CooperativeMatrixType::F32,
+            CooperativeMatrixType::F32,
+            CooperativeMatrixType::F32,
+            CooperativeMatrixType::F32,
+        ),
+    ];
+
+    entries
+        .into_iter()
+        .map(
+            |(a_type, b_type, c_type, result_type)| CooperativeMatrixProperties {
+                m_size: 8,
+                n_size: 8,
+                k_size: 8,
+                a_type,
+                b_type,
+                c_type,
+                result_type,
+                saturating_accumulation: false,
+                scope: CooperativeMatrixScope::Subgroup,
+            },
+        )
+        .collect()
+}
+
+fn create_instance(app_name: &str) -> Result<wgpu_hal::metal::Instance, GpuError> {
     let instance_info = InstanceDescriptor {
-        name: "av-denoise",
+        name: app_name,
         flags: InstanceFlags::empty(),
         memory_budget_thresholds: Default::default(),
         backend_options: Default::default(),

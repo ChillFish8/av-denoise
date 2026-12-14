@@ -43,6 +43,7 @@ use self::transfer::{
     record_host_read_barrier,
 };
 use crate::client::MAX_BINDINGS;
+use crate::features::sanitize_app_name;
 use crate::shaders::KernelEntry;
 use crate::{
     BoundRange,
@@ -234,8 +235,9 @@ impl VulkanBackend {
     /// Opens the device and returns one backend per queue lane.
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<Vec<VulkanBackend>, GpuError> {
         let requested = requested_queues(options);
-        let device = VulkanDevice::open(selector, options.disable_f16, requested)?;
+        let device = VulkanDevice::open(selector, options, requested)?;
         let lanes = device.queue_count;
+        let app_name = sanitize_app_name(options.app_name.as_deref());
 
         let resolved_cache_dir = if options.disable_pipeline_cache {
             None
@@ -243,7 +245,7 @@ impl VulkanBackend {
             options
                 .pipeline_cache_dir
                 .clone()
-                .or_else(pipeline_cache::default_dir)
+                .or_else(|| pipeline_cache::default_dir(app_name))
         };
         let cache_dir = resolved_cache_dir.as_deref();
         let mut pipelines = Pipelines::new(&device, cache_dir)?;
@@ -753,9 +755,11 @@ impl VulkanBackend {
 
         let memory = {
             let mut memory = lock(&self.core.memory);
+            let label = &self.core.device.buffer_label;
             let created = BufferMemory::new(
                 device,
                 &mut memory.allocator,
+                label,
                 bytes,
                 MemoryLocation::CpuToGpu,
                 true,
@@ -800,9 +804,11 @@ impl VulkanBackend {
 
         let memory = {
             let mut memory = lock(&self.core.memory);
+            let label = &self.core.device.buffer_label;
             let buffer_memory = BufferMemory::new(
                 device,
                 &mut memory.allocator,
+                label,
                 bytes,
                 MemoryLocation::GpuOnly,
                 false,
@@ -938,9 +944,11 @@ impl Core {
             memory.fit.untrack_heap(heap, previous_bytes);
         }
 
+        let label = &self.device.buffer_label;
         let created = BufferMemory::new(
             device,
             &mut memory.allocator,
+            label,
             bytes,
             MemoryLocation::GpuToCpu,
             false,

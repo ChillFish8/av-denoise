@@ -32,6 +32,7 @@ use self::readback::Readback;
 pub(crate) use self::timestamps::{MetalAsyncSpan, MetalPendingSpan};
 use self::timestamps::{StampWrite, Timestamps};
 use crate::client::MAX_BINDINGS;
+use crate::features::sanitize_app_name;
 use crate::shaders::KernelEntry;
 use crate::{
     BoundRange,
@@ -106,6 +107,7 @@ struct Core {
 /// What recording and freeing change, guarded by one lock.
 struct State {
     encoder: CommandEncoder,
+    app_name: String,
     /// The command buffer being recorded, if any.
     recording: Option<Recording>,
     /// The fence value of the latest submission.
@@ -137,7 +139,7 @@ impl State {
         }
 
         // SAFETY: the encoder is idle, as no command buffer is being recorded.
-        let began = unsafe { self.encoder.begin_encoding(Some("av-denoise")) };
+        let began = unsafe { self.encoder.begin_encoding(Some(&self.app_name)) };
         began.map_err(|error| backend_error("begin a command buffer", error))?;
 
         self.recording = Some(Recording {
@@ -160,7 +162,7 @@ impl State {
             return;
         };
 
-        begin_pass(&mut self.encoder, stamps);
+        begin_pass(&mut self.encoder, &self.app_name, stamps);
         recording.pass_open = true;
     }
 
@@ -229,14 +231,15 @@ impl MetalBackend {
     }
 
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<MetalBackend, GpuError> {
-        let device = MetalDevice::open(selector, options.disable_f16)?;
+        let app_name = sanitize_app_name(options.app_name.as_deref());
+        let device = MetalDevice::open(selector, options)?;
 
         // SAFETY: the device is live.
         let created = unsafe { device.device.create_fence() };
         let fence = created.map_err(|error| device_error("create a fence", error))?;
 
         let encoder_info = CommandEncoderDescriptor {
-            label: Some("av-denoise"),
+            label: Some(app_name),
             queue: &device.queue,
         };
         // SAFETY: the queue belongs to this device.
@@ -246,6 +249,7 @@ impl MetalBackend {
         let budget = options.heap_budget_override.unwrap_or(device.working_set);
         let state = State {
             encoder,
+            app_name: app_name.to_string(),
             recording: None,
             submitted: 0,
             retired: Vec::new(),

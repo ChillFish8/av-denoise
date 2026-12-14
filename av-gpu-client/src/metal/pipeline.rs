@@ -236,9 +236,13 @@ impl Kernel {
 }
 
 /// Opens a compute pass that writes `stamps` at its start and end when given.
-pub(super) fn begin_pass(encoder: &mut CommandEncoder, stamps: Option<PassTimestampWrites<'_, QuerySet>>) {
+pub(super) fn begin_pass(
+    encoder: &mut CommandEncoder,
+    label: &str,
+    stamps: Option<PassTimestampWrites<'_, QuerySet>>,
+) {
     let pass = ComputePassDescriptor {
-        label: Some("av-denoise"),
+        label: Some(label),
         timestamp_writes: stamps,
     };
     // SAFETY: the encoder is recording with no pass open.

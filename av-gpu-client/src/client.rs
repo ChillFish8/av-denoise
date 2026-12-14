@@ -12,10 +12,13 @@ use crate::vulkan::{VulkanBackend, VulkanBuffer, VulkanPendingBatch};
 use crate::{
     BoundRange,
     BufferRange,
+    CooperativeMatrixProperties,
+    CooperativeMatrixType,
     CopyRegion,
     Device,
     EnumeratedDevice,
     GpuError,
+    GpuFeatures,
     IndirectLaunch,
     KernelEntry,
     Launch,
@@ -40,6 +43,11 @@ pub struct DeviceProperties {
     ///
     /// On Vulkan that takes both `shaderFloat16` and `storageBuffer16BitAccess`.
     pub supports_f16: bool,
+    /// The features that were actually enabled when opening this device.
+    pub enabled_features: GpuFeatures,
+    /// Cooperative matrix shapes and types supported by the device when
+    /// `enabled_features.cooperative_matrix` is true.
+    pub cooperative_matrices: Vec<CooperativeMatrixProperties>,
     /// The most workgroups one dispatch can launch on each axis.
     pub max_workgroups: [u32; 3],
     /// The most shared memory bytes one workgroup can declare.
@@ -54,6 +62,35 @@ pub struct DeviceProperties {
     pub device_memory_bytes: u64,
     /// The byte multiple every ranged binding's offset must be, never below 4.
     pub storage_offset_alignment: u64,
+}
+
+impl DeviceProperties {
+    /// Returns `true` when the device enabled cooperative matrices and supports the given shape
+    /// and element types.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "matches the seven cooperative matrix shape and type parameters"
+    )]
+    pub fn supports_cooperative_matrix(
+        &self,
+        m: u32,
+        n: u32,
+        k: u32,
+        a: CooperativeMatrixType,
+        b: CooperativeMatrixType,
+        c: CooperativeMatrixType,
+        result: CooperativeMatrixType,
+    ) -> bool {
+        self.cooperative_matrices.iter().any(|entry| {
+            entry.m_size == m
+                && entry.n_size == n
+                && entry.k_size == k
+                && entry.a_type == a
+                && entry.b_type == b
+                && entry.c_type == c
+                && entry.result_type == result
+        })
+    }
 }
 
 /// The range of subgroup sizes a compute pipeline can require on a device.
@@ -127,7 +164,7 @@ impl Default for GpuApi {
 }
 
 /// Options for [GpuClient::open_with].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct OpenOptions {
     /// The API to open the device with, or the default [GpuApi] when `None`.
     pub api: Option<GpuApi>,
@@ -139,7 +176,7 @@ pub struct OpenOptions {
     pub heap_budget_override: Option<u64>,
     /// The directory the pipeline cache file is kept in.
     ///
-    /// Defaults to `av-denoise/pipelines` in the user's cache directory.
+    /// Defaults to `<app_name>/pipelines` in the user's cache directory.
     pub pipeline_cache_dir: Option<PathBuf>,
     /// Disables loading and saving the on-disk pipeline cache.
     pub disable_pipeline_cache: bool,
@@ -152,6 +189,29 @@ pub struct OpenOptions {
     /// Fewer open when the device has no compute family with that many. Use
     /// [GpuClient::for_worker] to give each worker its own queue.
     pub requested_queues: u32,
+    /// Features that the device must support; opening fails with [GpuError::MissingFeature] if
+    /// any are unavailable.
+    pub required_features: GpuFeatures,
+    /// Features enabled on a best-effort basis when supported by the device.
+    pub optional_features: GpuFeatures,
+    /// Application name reported to the GPU driver and used for default cache directories.
+    pub app_name: Option<String>,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            api: None,
+            heap_budget_override: None,
+            pipeline_cache_dir: None,
+            disable_pipeline_cache: false,
+            disable_f16: false,
+            requested_queues: 0,
+            required_features: GpuFeatures::none(),
+            optional_features: GpuFeatures::default_optional(),
+            app_name: None,
+        }
+    }
 }
 
 /// Where a buffer's memory lives and how the host fills it.

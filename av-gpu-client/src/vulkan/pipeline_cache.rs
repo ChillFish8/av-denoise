@@ -144,11 +144,11 @@ pub fn is_stale_sibling(name: &str, current: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `av-denoise/pipelines` inside the user's cache directory, when there is one.
-pub(super) fn default_dir() -> Option<PathBuf> {
+/// `<app_name>/pipelines` inside the user's cache directory, when there is one.
+pub(super) fn default_dir(app_name: &str) -> Option<PathBuf> {
     let strategy = choose_base_strategy().ok()?;
     let cache_dir = strategy.cache_dir();
-    Some(cache_dir.join("av-denoise").join("pipelines"))
+    Some(cache_dir.join(app_name).join("pipelines"))
 }
 
 /// A `VkPipelineCache` loaded from and saved to a file.
