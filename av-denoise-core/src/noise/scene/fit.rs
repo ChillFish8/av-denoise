@@ -35,7 +35,7 @@ pub(super) const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
 const MAX_COLUMNS: usize = MAX_EQUATION_COLUMNS;
 
 /// The frames of a cell stack, whose temporal mean keeps one part in this many of the grain.
-const STACK_FRAMES: f64 = 5.0;
+pub(super) const STACK_FRAMES: f64 = 5.0;
 
 /// The quantile of feature per unit of grain that reads as grain alone, the calmest cells' ratio.
 const CALM_QUANTILE: f64 = 0.1;

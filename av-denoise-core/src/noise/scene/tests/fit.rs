@@ -886,3 +886,47 @@ fn all_textured_scene_remains_finite_and_positive() {
         "all-textured scene predicted {predicted}"
     );
 }
+
+#[test]
+fn leaking_textured_colour_cannot_cancel_its_own_gradient_feature() {
+    let mut noise = Noise::new(53);
+    let base_level = 0.5_f64;
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let neutral_count = (CELLS * 3) / 4;
+    for _ in 0..neutral_count {
+        let luma = noise.uniform(40.0, 200.0);
+        let saturation = noise.uniform(0.0, 0.1);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let grain_in_mean = f64::from(sample.level) / 5.0;
+        sample.gradient = (grain_in_mean * 2.0) as f32;
+        sample.detail = (grain_in_mean * 0.8) as f32;
+        samples.push(sample);
+    }
+
+    let red_count = CELLS - neutral_count;
+    for _ in 0..red_count {
+        let luma = noise.uniform(50.0, 120.0);
+        let saturation = noise.uniform(0.3, 0.6);
+        let hue = noise.uniform(1.3, 1.8);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let gradient = noise.uniform(1.5, 6.0);
+        let detail = noise.uniform(0.5, 2.0);
+        let motion = noise.uniform(1.0, 3.0);
+        let leaked = f64::from(sample.level) + 2.5 * gradient;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.motion = motion as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(fit.gamma[0] > 0.0, "gamma {:?}", fit.gamma);
+
+    let predicted = fit.predict(80.0, 0.45, 0.0, 0.45);
+    assert_near(predicted, base_level, 0.2, "leaking textured red region");
+}

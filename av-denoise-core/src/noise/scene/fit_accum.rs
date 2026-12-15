@@ -12,6 +12,7 @@ use super::fit::{
     PriorRow,
     RIDGE,
     SPREAD_FLOOR,
+    STACK_FRAMES,
     SceneCells,
     TEXTURE_FLAT_SCALE,
 };
@@ -136,8 +137,9 @@ fn finalize_prep_impl(
     cells.leak2.resize(len, 0.0);
     cells.leak3.resize(len, 0.0);
 
+    let baseline_grain_mean = level * (1.0 / STACK_FRAMES as f32);
     for i in 0..len {
-        let grain_mean = cells.grain_in_mean[i];
+        let grain_mean = cells.grain_in_mean[i].min(baseline_grain_mean);
         let gradient = (cells.gradients[i] - grad_per_unit * grain_mean).max(0.0);
         let detail = (cells.details[i] - detail_per_unit * grain_mean).max(0.0);
         let excess = cells.growth[i] - growth_median;
