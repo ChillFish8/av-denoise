@@ -109,6 +109,15 @@ const CHROMA_CENTRE: f32 = 128.0;
 /// The Cb and Cr distance from grey that reads as full saturation.
 pub(super) const CHROMA_RANGE: f32 = 112.0;
 
+/// Saturation below which a cell counts as neutral for chroma covariate balance.
+const CHROMA_NEUTRAL_SAT: f32 = 0.1;
+
+/// Saturation at or above which a cell counts as saturated for chroma covariate balance.
+const CHROMA_SAT_THRESHOLD: f32 = 0.2;
+
+/// Minimum ratio of saturated to neutral mean solve weight required to allow chroma terms.
+const CHROMA_BALANCE_RATIO: f64 = 0.5;
+
 /// Background workers for the seven non-constant colour group subsets.
 const WORKER_COUNT: usize = ColourGroups::SUBSETS.len() - 1;
 
@@ -570,6 +579,7 @@ impl FitPool {
 
         let count = (cells.total_base_weight / EFFECTIVE_CELL_GROUP).max(MIN_COUNT);
         let corrected_flat_level = cells.corrected_flat_level;
+        let allow_chroma = chroma_is_balanced(&cells);
         let cells_arc = Arc::new(cells);
 
         {
@@ -614,6 +624,10 @@ impl FitPool {
         );
 
         for (groups, fitted) in ColourGroups::SUBSETS.into_iter().zip(all_fits) {
+            if !allow_chroma && (groups.saturation || groups.hue) {
+                continue;
+            }
+
             let parameters = groups.columns() as f64;
             let score = fitted.rss + RSS_FLOOR;
             let bic = count * score.ln() + parameters * count.ln();
@@ -899,6 +913,38 @@ pub(super) struct GroupFit {
     pub(super) gamma: [f64; LEAK_FEATURES],
     /// The weighted mean Huber log residual.
     pub(super) rss: f64,
+}
+
+fn chroma_is_balanced(cells: &SceneCells) -> bool {
+    let mut neutral_weight_sum = 0.0f64;
+    let mut neutral_count = 0usize;
+    let mut sat_weight_sum = 0.0f64;
+    let mut sat_count = 0usize;
+
+    for i in 0..cells.usable {
+        let saturation = cells.sat[i];
+        let weight = f64::from(cells.solve_weights_0[i]);
+
+        if saturation < CHROMA_NEUTRAL_SAT {
+            neutral_weight_sum += weight;
+            neutral_count += 1;
+        } else if saturation >= CHROMA_SAT_THRESHOLD {
+            sat_weight_sum += weight;
+            sat_count += 1;
+        }
+    }
+
+    if sat_count == 0 {
+        return false;
+    }
+
+    if neutral_count == 0 {
+        return true;
+    }
+
+    let sat_mean = sat_weight_sum / sat_count as f64;
+    let neutral_mean = neutral_weight_sum / neutral_count as f64;
+    sat_mean >= CHROMA_BALANCE_RATIO * neutral_mean
 }
 
 /// Fits the Huber-weighted colour curve over frozen leak-corrected targets.
