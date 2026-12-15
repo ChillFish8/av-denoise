@@ -108,9 +108,13 @@ pub fn scene_map_predict(
     let mut column = COEFF_BETA + luma_columns;
 
     if saturation_on {
-        let linear = read_unchecked(coefficients, column);
-        let square = read_unchecked(coefficients, column + 1);
-        eta += saturation * linear + saturation * saturation * square;
+        let mid_weight = read_unchecked(coefficients, column);
+        let high_weight = read_unchecked(coefficients, column + 1);
+        let doubled = 2.0 * saturation - 1.0;
+        let mid_raw = 1.0 - doubled.abs();
+        let mid_hat = clamp_fast(mid_raw, 0.0, 1.0);
+        let high_hat = clamp_fast(doubled, 0.0, 1.0);
+        eta += mid_hat * mid_weight + high_hat * high_weight;
         column += 2;
     }
 

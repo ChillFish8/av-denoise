@@ -2,12 +2,13 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[cfg(target_arch = "x86_64")]
 use super::fit_accum::has_avx2_fma;
-use super::fit_accum::{GroupScratch, finalize_prep, run_fit_groups};
+use super::fit_accum::{GroupScratch, PrepStats, finalize_prep, run_fit_groups};
 use super::fit_math::{
     f32_total_key,
     luma_hat,
     luma_hat_pair_f32,
     quantile_u32_in_place,
+    sat_hat_pair,
     weighted_median_keys,
 };
 use super::nnls::MAX_EQUATION_COLUMNS;
@@ -16,7 +17,7 @@ use super::nnls::MAX_EQUATION_COLUMNS;
 pub(crate) const SCENE_MIN_CELLS: usize = 2048;
 
 /// Maximum standard deviation ratio a colour curve may predict above the scene's flat sigma.
-const MAX_CURVE_SIGMA_RATIO: f64 = 1.75;
+const MAX_CURVE_SIGMA_RATIO: f64 = 3.0;
 
 /// Maximum level ratio a colour curve may predict above the scene's flat level.
 const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
@@ -45,11 +46,29 @@ const MOTION_CAP: f64 = 4.0;
 /// The leak features, gradient, detail, gradient times motion and lag growth.
 pub(super) const LEAK_FEATURES: usize = 4;
 
-/// The rounds of the alternating leak and colour fit.
+/// The rounds of the Huber-weighted colour curve fit.
 pub(super) const ITERATIONS: usize = 6;
 
-/// The pseudo-cells the colour fit's prior holds at each luma knot, and over the saturated hues.
-const PRIOR_CELLS: f64 = 75.0;
+/// The rounds of initial Huber-weighted leak estimation against the flat baseline.
+pub(super) const LEAK_IRLS_ROUNDS: usize = 3;
+
+/// The rounds of luma-anchored Huber-weighted leak refinement.
+pub(super) const LUMA_REFINE_ROUNDS: usize = 2;
+
+/// Multiple of the scene grain level at which excess spatial texture halves a cell's flatness weight.
+pub(super) const TEXTURE_FLAT_SCALE: f32 = 1.0;
+
+/// The minimum pseudo-cells the colour fit's prior holds at each luma knot.
+pub(super) const PRIOR_CELLS: f64 = 75.0;
+
+/// The minimum pseudo-cells the colour fit's prior holds across all chroma anchors.
+const PRIOR_CHROMA_CELLS: f64 = 50.0;
+
+/// Share of total flat-calm weight assigned to each luma knot prior.
+pub(super) const PRIOR_LUMA_FRACTION: f64 = 0.002;
+
+/// Share of total flat-calm weight assigned across all chroma anchor priors.
+const PRIOR_CHROMA_FRACTION: f64 = 0.003;
 
 /// The fully saturated hues of the prior's pseudo-cells, as cosine and sine.
 const ANCHOR_HUES: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
@@ -75,8 +94,8 @@ pub(super) const CORRECTED_FLOOR: f64 = 0.25;
 /// The smallest level the fit takes the log of.
 const LEVEL_FLOOR: f64 = 1.0e-6;
 
-/// The cells that share one independent reading, since neighbouring cells correlate.
-const CELL_CORRELATION: f64 = 4.0;
+/// The flat-calm cell weight that counts as one independent reading for BIC model selection.
+const EFFECTIVE_CELL_GROUP: f64 = 64.0;
 
 /// The smallest effective cell count the BIC uses.
 const MIN_COUNT: f64 = 10.0;
@@ -160,7 +179,7 @@ pub(super) struct PriorRow {
 pub(crate) struct ColourGroups {
     /// Five luma hat functions instead of one constant.
     pub luma: bool,
-    /// Saturation and its square.
+    /// Piecewise-linear saturation hats at knots 0.5 and 1.0.
     pub saturation: bool,
     /// The saturation-weighted hue cosine and sine.
     pub hue: bool,
@@ -210,8 +229,9 @@ impl ColourGroups {
         }
 
         if self.saturation {
-            row[columns] = colour.saturation;
-            row[columns + 1] = colour.saturation * colour.saturation;
+            let (mid, high) = sat_hat_pair(colour.saturation);
+            row[columns] = mid;
+            row[columns + 1] = high;
             columns += 2;
         }
 
@@ -228,29 +248,40 @@ impl ColourGroups {
         if self.luma { LUMA_KNOTS.len() } else { 1 }
     }
 
-    /// The prior's pseudo-cells.
+    /// The prior's pseudo-cells scaled to `total_base_weight`.
     ///
-    /// [PRIOR_CELLS] grey cells at each luma knot read the flat level. A fit without luma hats puts
-    /// all five knots' cells on its constant column. When the fit keeps saturation or hue terms,
-    /// [PRIOR_CELLS] more, spread over the fully saturated [ANCHOR_HUES], cover those terms alone and
-    /// read 0. A colour far from the calm cells then takes the level of its luma.
-    fn prior_rows(self) -> Vec<PriorRow> {
-        let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len());
+    /// Grey pseudo-cells at each luma knot pull towards the flat level, and mid- and
+    /// full-saturation anchor pseudo-cells pull unsupported chroma terms towards zero.
+    fn prior_rows(self, total_base_weight: f64) -> Vec<PriorRow> {
+        let prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * total_base_weight);
+        let prior_chroma = PRIOR_CHROMA_CELLS.max(PRIOR_CHROMA_FRACTION * total_base_weight);
+        let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len() * 2);
 
-        for luma in LUMA_KNOTS {
-            let grey = Colour {
-                luma,
-                saturation: 0.0,
-                hue_cos: 0.0,
-                hue_sin: 0.0,
-            };
+        if self.luma {
+            for luma in LUMA_KNOTS {
+                let grey = Colour {
+                    luma,
+                    saturation: 0.0,
+                    hue_cos: 0.0,
+                    hue_sin: 0.0,
+                };
+                let mut row = [0.0; MAX_COLUMNS];
+                self.design_row(&grey, &mut row);
+
+                let pseudo = PriorRow {
+                    row,
+                    reads_flat: true,
+                    weight: prior_luma,
+                };
+                rows.push(pseudo);
+            }
+        } else {
             let mut row = [0.0; MAX_COLUMNS];
-            self.design_row(&grey, &mut row);
-
+            row[0] = 1.0;
             let pseudo = PriorRow {
                 row,
                 reads_flat: true,
-                weight: PRIOR_CELLS,
+                weight: prior_luma,
             };
             rows.push(pseudo);
         }
@@ -260,23 +291,26 @@ impl ColourGroups {
         }
 
         let luma_columns = self.luma_columns();
-        for (hue_cos, hue_sin) in ANCHOR_HUES {
-            let saturated = Colour {
-                luma: 0.0,
-                saturation: 1.0,
-                hue_cos,
-                hue_sin,
-            };
-            let mut row = [0.0; MAX_COLUMNS];
-            self.design_row(&saturated, &mut row);
-            row[..luma_columns].fill(0.0);
+        let anchor_weight = prior_chroma / (ANCHOR_HUES.len() * 2) as f64;
+        for saturation in [0.5, 1.0] {
+            for (cos_unit, sin_unit) in ANCHOR_HUES {
+                let anchor = Colour {
+                    luma: 0.0,
+                    saturation,
+                    hue_cos: saturation * cos_unit,
+                    hue_sin: saturation * sin_unit,
+                };
+                let mut row = [0.0; MAX_COLUMNS];
+                self.design_row(&anchor, &mut row);
+                row[..luma_columns].fill(0.0);
 
-            let pseudo = PriorRow {
-                row,
-                reads_flat: false,
-                weight: PRIOR_CELLS / ANCHOR_HUES.len() as f64,
-            };
-            rows.push(pseudo);
+                let pseudo = PriorRow {
+                    row,
+                    reads_flat: false,
+                    weight: anchor_weight,
+                };
+                rows.push(pseudo);
+            }
         }
 
         rows
@@ -349,8 +383,8 @@ impl SceneFit {
         };
 
         if self.groups.saturation {
-            let sat = f64::from(saturation);
-            eta += sat * f64::from(self.beta[column]) + sat * sat * f64::from(self.beta[column + 1]);
+            let (mid, high) = sat_hat_pair(f64::from(saturation));
+            eta += mid * f64::from(self.beta[column]) + high * f64::from(self.beta[column + 1]);
             column += 2;
         }
 
@@ -524,21 +558,25 @@ impl FitPool {
         let mut cells = Arc::try_unwrap(prep_arc)
             .ok()
             .expect("all scene fit prep workers dropped their cells reference");
-        let prep = &mut coordinator.prep;
-        finalize_prep(
-            &mut cells,
+        let stats = PrepStats {
             grad_per_unit,
             detail_per_unit,
             growth_median,
             level,
             start_median,
+        };
+        let coordinator_ref = &mut *coordinator;
+        let prep = &mut coordinator_ref.prep;
+        finalize_prep(
+            &mut cells,
+            stats,
             &mut prep.scores,
             &mut prep.scratch_u32,
             &mut prep.pairs,
+            &mut coordinator_ref.main_scratch,
         );
 
-        let usable = cells.usable as f64;
-        let count = (usable / CELL_CORRELATION).max(MIN_COUNT);
+        let count = (cells.total_base_weight / EFFECTIVE_CELL_GROUP).max(MIN_COUNT);
         let corrected_flat_level = cells.corrected_flat_level;
         let cells_arc = Arc::new(cells);
 
@@ -584,7 +622,7 @@ impl FitPool {
         );
 
         for (groups, fitted) in ColourGroups::SUBSETS.into_iter().zip(all_fits) {
-            let parameters = (groups.columns() + LEAK_FEATURES) as f64;
+            let parameters = groups.columns() as f64;
             let score = fitted.rss + RSS_FLOOR;
             let bic = count * score.ln() + parameters * count.ln();
 
@@ -718,8 +756,6 @@ pub(super) struct SceneCells {
     pub(super) values: Vec<f32>,
     /// Contiguous segment boundaries within `0..usable`, where `seg_offsets[4] == usable`.
     pub(super) seg_offsets: [usize; 5],
-    /// Luma segment indices for untrusted finite cells at `usable..len`.
-    pub(super) untrusted_luma_seg: Vec<u8>,
     pub(super) luma_w0: Vec<f32>,
     pub(super) luma_w1: Vec<f32>,
     pub(super) sat: Vec<f32>,
@@ -739,15 +775,19 @@ pub(super) struct SceneCells {
     pub(super) usable: usize,
     /// Calm weights for usable cells `0..usable`.
     pub(super) calm: Vec<f32>,
-    /// The log level of the calm cells, which colours without calm support predict.
+    /// The log level of the leak-corrected flat-calm cells, which unsupported colours predict.
     pub(super) flat_eta: f64,
     /// Leak-corrected median grain level of calm usable cells.
     pub(super) corrected_flat_level: f64,
-    /// Shared iteration-0 leak weights.
+    /// Total base weight across usable cells after flatness and leak down-weighting.
+    pub(super) total_base_weight: f64,
+    /// Shared robust spread of log targets around `flat_eta` for BIC Huber loss.
+    pub(super) base_spread: f64,
+    /// Frozen robust leak weights shared across all colour group subsets.
     pub(super) gamma_0: [f64; LEAK_FEATURES],
-    /// Shared iteration-0 log targets for all finite cells `0..len`.
+    /// Frozen leak-corrected log targets for usable cells `0..usable`.
     pub(super) targets_0: Vec<f32>,
-    /// Shared iteration-0 solve weights for usable cells `0..usable`.
+    /// Frozen base solve weights for usable cells `0..usable`.
     pub(super) solve_weights_0: Vec<f32>,
 }
 
@@ -768,11 +808,11 @@ impl SceneCells {
     }
 
     #[inline(always)]
-    fn write_sample(&mut self, dst: usize, sample: &CellSample) -> u8 {
+    fn write_sample(&mut self, dst: usize, sample: &CellSample) {
         let floored = sample.level.max(LEVEL_FLOOR as f32);
         self.values[dst] = floored;
 
-        let (seg, w0, w1) = luma_hat_pair_f32(sample.luma);
+        let (_, w0, w1) = luma_hat_pair_f32(sample.luma);
         self.luma_w0[dst] = w0;
         self.luma_w1[dst] = w1;
         self.sat[dst] = sample.saturation;
@@ -791,8 +831,6 @@ impl SceneCells {
         } else {
             f32::INFINITY
         };
-
-        seg
     }
 
     /// Ingests finite `samples` into compacted segment-bucketed SoA arrays.
@@ -853,12 +891,6 @@ impl SceneCells {
         self.usable = usable;
         self.seg_offsets = [0, c0, c0 + c1, c0 + c1 + c2, usable];
         self.resize_cell_arrays(total);
-        self.untrusted_luma_seg.clear();
-        self.untrusted_luma_seg.reserve(
-            prep.untrusted_indices
-                .len()
-                .saturating_sub(self.untrusted_luma_seg.capacity()),
-        );
 
         let mut dst = 0usize;
         for bucket in &prep.seg_indices {
@@ -871,8 +903,7 @@ impl SceneCells {
 
         for (offset, &raw_index) in prep.untrusted_indices.iter().enumerate() {
             let sample_index = raw_index as usize;
-            let seg = self.write_sample(usable + offset, &samples[sample_index]);
-            self.untrusted_luma_seg.push(seg);
+            self.write_sample(usable + offset, &samples[sample_index]);
         }
 
         PreparedOutcome::Ready
@@ -884,14 +915,14 @@ pub(super) struct GroupFit {
     pub(super) beta: [f64; MAX_COLUMNS],
     pub(super) columns: usize,
     pub(super) gamma: [f64; LEAK_FEATURES],
-    /// The weighted mean squared log residual.
+    /// The weighted mean Huber log residual.
     pub(super) rss: f64,
 }
 
-/// Alternately fits the non-negative leak weights and the Huber-weighted colour curve.
+/// Fits the Huber-weighted colour curve over frozen leak-corrected targets.
 fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
     let columns = groups.columns();
-    let prior = groups.prior_rows();
+    let prior = groups.prior_rows(cells.total_base_weight);
 
     match (groups.luma, groups.saturation, groups.hue) {
         (false, false, false) => run_fit_groups::<false, false, false>(cells, columns, &prior, scratch),

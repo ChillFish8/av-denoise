@@ -549,14 +549,14 @@ fn benchmark_window_parity_and_determinism() {
     );
 
     let probes: [(f32, f32, f32, f32, f64); 8] = [
-        (32.0, 0.0, 0.0, 0.0, 11.974_832_53),
-        (64.0, 0.25, 0.25, 0.0, 16.520_627_98),
-        (128.0, 0.0, 0.0, 0.0, 15.487_265_59),
-        (128.0, 0.5, 0.3, 0.4, 22.112_316_13),
-        (192.0, 0.4, -0.4, 0.0, 18.106_290_82),
-        (224.0, 0.1, 0.0, -0.1, 13.130_238_53),
-        (0.0, 0.0, 0.0, 0.0, 10.644_886_97),
-        (255.0, 1.0, 0.0, 1.0, 17.936_464_31),
+        (32.0, 0.0, 0.0, 0.0, 12.217_020_03),
+        (64.0, 0.25, 0.25, 0.0, 16.396_144_87),
+        (128.0, 0.0, 0.0, 0.0, 15.776_493_07),
+        (128.0, 0.5, 0.3, 0.4, 22.587_720_87),
+        (192.0, 0.4, -0.4, 0.0, 18.150_501_25),
+        (224.0, 0.1, 0.0, -0.1, 13.197_301_86),
+        (0.0, 0.0, 0.0, 0.0, 10.892_304_42),
+        (255.0, 1.0, 0.0, 1.0, 13.152_452_47),
     ];
 
     for (luma, sat, hc, hs, expected) in probes {
@@ -720,8 +720,8 @@ fn sparse_outlier_pocket_is_capped_by_flat_sigma_ratio_and_ceiling() {
     let max_sigma = max_level.sqrt();
     let base_sigma = base_level.sqrt() as f32;
     assert!(
-        max_sigma <= 2.0 * base_sigma && max_sigma <= MAX_SIGMA_CODES,
-        "max_sigma {max_sigma} not bounded near 1.75x base_sigma {base_sigma}"
+        max_sigma <= 3.3 * base_sigma && max_sigma <= MAX_SIGMA_CODES,
+        "max_sigma {max_sigma} not bounded near 3.0x base_sigma {base_sigma}"
     );
 
     let hues = [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
@@ -771,7 +771,118 @@ fn curve_cap_anchors_to_leak_corrected_calm_median() {
     let max_sigma = max_level.sqrt();
     let base_sigma = base_level.sqrt() as f32;
     assert!(
-        max_sigma <= 2.2 * base_sigma,
-        "max_sigma {max_sigma} was inflated by raw texture leak instead of 1.75x base_sigma {base_sigma}"
+        max_sigma <= 3.5 * base_sigma,
+        "max_sigma {max_sigma} was inflated by raw texture leak instead of 3.0x base_sigma {base_sigma}"
+    );
+}
+
+#[test]
+fn textured_coloured_region_does_not_inflate_colour_curve() {
+    let mut noise = Noise::new(41);
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let neutral_count = (CELLS * 3) / 4;
+    for index in 0..neutral_count {
+        let luma = noise.uniform(40.0, 200.0);
+        let saturation = noise.uniform(0.0, 0.1);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
+        if index % 3 == 0 {
+            let gradient = noise.uniform(20.0, 120.0);
+            let detail = noise.uniform(5.0, 30.0);
+            let leaked = f64::from(sample.level) + 0.05 * gradient + 0.05 * detail;
+            sample.gradient = gradient as f32;
+            sample.detail = detail as f32;
+            sample.level = leaked as f32;
+            sample.lag1 = sample.level;
+            sample.lag2 = sample.level;
+        }
+        samples.push(sample);
+    }
+
+    let red_count = CELLS - neutral_count;
+    for _ in 0..red_count {
+        let luma = noise.uniform(50.0, 120.0);
+        let saturation = noise.uniform(0.3, 0.6);
+        let hue = noise.uniform(1.3, 1.8);
+        let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
+        let gradient = noise.uniform(20.0, 120.0);
+        let detail = noise.uniform(5.0, 30.0);
+        let motion = noise.uniform(0.2, 0.8);
+        let leaked = f64::from(sample.level) + 0.45 * gradient + 0.35 * detail;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.motion = motion as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let predicted = fit.predict(80.0, 0.45, 0.0, 0.45);
+    assert_near(predicted, FLAT_LEVEL, 0.15, "textured red region");
+
+    let max_level = fit.max_level.expect("colour curve fit sets max_level");
+    assert!(
+        predicted < max_level,
+        "red prediction {predicted} slammed into max_level {max_level}"
+    );
+}
+
+#[test]
+fn extreme_leak_outliers_do_not_corrupt_gamma_or_curve() {
+    let mut noise = Noise::new(43);
+    let mut samples: Vec<CellSample> = (0..CELLS)
+        .map(|index| {
+            let mut sample = coloured_sample(&mut noise, |_, _| FLAT_LEVEL);
+            if index % 2 == 0 {
+                let gradient = noise.uniform(0.0, 64.0);
+                let leaked = f64::from(sample.level) + 0.5 * gradient;
+                sample.gradient = gradient as f32;
+                sample.level = leaked as f32;
+                sample.lag1 = sample.level;
+                sample.lag2 = sample.level;
+            }
+
+            sample
+        })
+        .collect();
+
+    for _ in 0..400 {
+        let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+        let mut outlier = plain_sample(5_000.0, luma);
+        outlier.gradient = 50.0;
+        samples.push(outlier);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let predicted = fit.predict(128.0, 0.0, 0.0, 0.0);
+    assert_near(predicted, FLAT_LEVEL, 0.10, "extreme leak outliers");
+}
+
+#[test]
+fn all_textured_scene_remains_finite_and_positive() {
+    let mut noise = Noise::new(47);
+    let samples: Vec<CellSample> = (0..8_000)
+        .map(|_| {
+            let mut sample = coloured_sample(&mut noise, |_, _| FLAT_LEVEL);
+            let gradient = noise.uniform(10.0, 40.0);
+            let detail = noise.uniform(5.0, 20.0);
+            let leaked = f64::from(sample.level) + 0.25 * gradient + 0.15 * detail;
+            sample.gradient = gradient as f32;
+            sample.detail = detail as f32;
+            sample.level = leaked as f32;
+            sample.lag1 = sample.level;
+            sample.lag2 = sample.level;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    let predicted = fit.predict(128.0, 0.0, 0.0, 0.0);
+    assert!(
+        predicted.is_finite() && predicted > 0.0,
+        "all-textured scene predicted {predicted}"
     );
 }
