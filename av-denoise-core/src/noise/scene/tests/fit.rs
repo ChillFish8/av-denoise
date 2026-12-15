@@ -40,7 +40,7 @@ const SATURATION_TOLERANCE: f64 = 0.06;
 /// How far a saturation curve prediction at the cells' highest saturation may sit from the true level.
 ///
 /// Few cells reach it, so the saturated pseudo-cells pull it further.
-const SATURATION_EDGE_TOLERANCE: f64 = 0.15;
+const SATURATION_EDGE_TOLERANCE: f64 = 0.18;
 
 /// How far a colour without calm support may sit from the level it falls back to, relative to it.
 const FALLBACK_TOLERANCE: f64 = 0.25;
@@ -549,14 +549,14 @@ fn benchmark_window_parity_and_determinism() {
     );
 
     let probes: [(f32, f32, f32, f32, f64); 8] = [
-        (32.0, 0.0, 0.0, 0.0, 12.217_020_03),
-        (64.0, 0.25, 0.25, 0.0, 16.396_144_87),
-        (128.0, 0.0, 0.0, 0.0, 15.776_493_07),
-        (128.0, 0.5, 0.3, 0.4, 22.587_720_87),
-        (192.0, 0.4, -0.4, 0.0, 18.150_501_25),
-        (224.0, 0.1, 0.0, -0.1, 13.197_301_86),
-        (0.0, 0.0, 0.0, 0.0, 10.892_304_42),
-        (255.0, 1.0, 0.0, 1.0, 13.152_452_47),
+        (32.0, 0.0, 0.0, 0.0, 12.771_427_15),
+        (64.0, 0.25, 0.25, 0.0, 16.491_632_46),
+        (128.0, 0.0, 0.0, 0.0, 16.383_569_72),
+        (128.0, 0.5, 0.3, 0.4, 22.202_800_75),
+        (192.0, 0.4, -0.4, 0.0, 17.942_943_57),
+        (224.0, 0.1, 0.0, -0.1, 13.692_367_55),
+        (0.0, 0.0, 0.0, 0.0, 11.513_698_58),
+        (255.0, 1.0, 0.0, 1.0, 12.347_195_63),
     ];
 
     for (luma, sat, hc, hs, expected) in probes {
@@ -988,4 +988,57 @@ fn global_lag_growth_drift_is_absorbed_not_cancelled() {
         FALLBACK_TOLERANCE,
         "saturated drifting region",
     );
+}
+
+#[test]
+fn heavily_textured_scene_shrinks_unsupported_chroma_to_luma_curve() {
+    let mut noise = Noise::new(61);
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let flat_neutral_count = (CELLS * 15) / 100;
+    for _ in 0..flat_neutral_count {
+        let luma = noise.uniform(40.0, 200.0);
+        let saturation = noise.uniform(0.0, 0.1);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
+        samples.push(sample);
+    }
+
+    let textured_neutral_count = (CELLS * 65) / 100;
+    for _ in 0..textured_neutral_count {
+        let luma = noise.uniform(40.0, 200.0);
+        let saturation = noise.uniform(0.0, 0.1);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
+        let gradient = noise.uniform(10.0, 80.0);
+        let detail = noise.uniform(40.0, 120.0);
+        let leaked = f64::from(sample.level) + 0.05 * gradient + 0.05 * detail;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let textured_red_count = CELLS - flat_neutral_count - textured_neutral_count;
+    for _ in 0..textured_red_count {
+        let luma = noise.uniform(50.0, 120.0);
+        let saturation = noise.uniform(0.35, 0.65);
+        let hue = noise.uniform(1.3, 1.8);
+        let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
+        let gradient = noise.uniform(10.0, 80.0);
+        let detail = noise.uniform(40.0, 120.0);
+        let leaked = f64::from(sample.level) + 0.45 * gradient + 0.35 * detail;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let predicted = fit.predict(80.0, 0.5, 0.0, 0.5);
+    assert_near(predicted, FLAT_LEVEL, 0.15, "heavily textured red region");
 }

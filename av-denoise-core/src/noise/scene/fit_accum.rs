@@ -206,7 +206,6 @@ fn finalize_prep_impl(
     let g1 = gamma[1] as f32;
     let g2 = gamma[2] as f32;
     let g3 = gamma[3] as f32;
-    let mut stage1_weight_total = 0.0f64;
 
     for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
         let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
@@ -217,12 +216,11 @@ fn finalize_prep_impl(
         let share = leak * inv_start_f32;
         let weight = cells.calm[i] / (1.0 + share * share);
         scratch.solve_weights[i] = weight;
-        stage1_weight_total += f64::from(weight);
     }
 
     let stage1_flat = weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs);
     let stage1_flat_eta = stage1_flat.ln();
-    let stage1_prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * stage1_weight_total);
+    let stage1_prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * usable as f64);
     fit_luma_baseline_impl(cells, stage1_flat_eta, stage1_prior_luma, keys, scratch);
 
     for _ in 0..LUMA_REFINE_ROUNDS {

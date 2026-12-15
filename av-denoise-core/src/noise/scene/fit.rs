@@ -64,11 +64,11 @@ pub(super) const PRIOR_CELLS: f64 = 75.0;
 /// The minimum pseudo-cells the colour fit's prior holds across all chroma anchors.
 const PRIOR_CHROMA_CELLS: f64 = 50.0;
 
-/// Share of total flat-calm weight assigned to each luma knot prior.
+/// Share of usable cells assigned to each luma knot prior.
 pub(super) const PRIOR_LUMA_FRACTION: f64 = 0.002;
 
-/// Share of total flat-calm weight assigned across all chroma anchor priors.
-const PRIOR_CHROMA_FRACTION: f64 = 0.003;
+/// Share of usable cells assigned across all chroma anchor priors.
+const PRIOR_CHROMA_FRACTION: f64 = 0.01;
 
 /// The fully saturated hues of the prior's pseudo-cells, as cosine and sine.
 const ANCHOR_HUES: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
@@ -248,13 +248,13 @@ impl ColourGroups {
         if self.luma { LUMA_KNOTS.len() } else { 1 }
     }
 
-    /// The prior's pseudo-cells scaled to `total_base_weight`.
+    /// The prior's pseudo-cells scaled to `usable_cells`.
     ///
     /// Grey pseudo-cells at each luma knot pull towards the flat level, and mid- and
     /// full-saturation anchor pseudo-cells pull unsupported chroma terms towards zero.
-    fn prior_rows(self, total_base_weight: f64) -> Vec<PriorRow> {
-        let prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * total_base_weight);
-        let prior_chroma = PRIOR_CHROMA_CELLS.max(PRIOR_CHROMA_FRACTION * total_base_weight);
+    fn prior_rows(self, usable_cells: f64) -> Vec<PriorRow> {
+        let prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * usable_cells);
+        let prior_chroma = PRIOR_CHROMA_CELLS.max(PRIOR_CHROMA_FRACTION * usable_cells);
         let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len() * 2);
 
         if self.luma {
@@ -904,7 +904,7 @@ pub(super) struct GroupFit {
 /// Fits the Huber-weighted colour curve over frozen leak-corrected targets.
 fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
     let columns = groups.columns();
-    let prior = groups.prior_rows(cells.total_base_weight);
+    let prior = groups.prior_rows(cells.usable as f64);
 
     match (groups.luma, groups.saturation, groups.hue) {
         (false, false, false) => run_fit_groups::<false, false, false>(cells, columns, &prior, scratch),
