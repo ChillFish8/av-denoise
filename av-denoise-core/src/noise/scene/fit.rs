@@ -2,7 +2,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[cfg(target_arch = "x86_64")]
 use super::fit_accum::has_avx2_fma;
-use super::fit_accum::{GroupScratch, PrepStats, finalize_prep, run_fit_groups};
+use super::fit_accum::{PrepStats, finalize_prep, run_fit_groups};
 use super::fit_math::{
     f32_total_key,
     luma_hat,
@@ -92,7 +92,7 @@ pub(super) const SPREAD_FLOOR: f64 = 1.0e-6;
 pub(super) const CORRECTED_FLOOR: f64 = 0.25;
 
 /// The smallest level the fit takes the log of.
-const LEVEL_FLOOR: f64 = 1.0e-6;
+pub(super) const LEVEL_FLOOR: f64 = 1.0e-6;
 
 /// The flat-calm cell weight that counts as one independent reading for BIC model selection.
 const EFFECTIVE_CELL_GROUP: f64 = 64.0;
@@ -424,6 +424,33 @@ pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
     pool.fit_scene(samples, limits)
 }
 
+/// Reusable per-worker scratch buffers for fitting one colour group subset.
+#[derive(Default)]
+pub(super) struct GroupScratch {
+    pub(super) eta: Vec<f32>,
+    pub(super) grain: Vec<f32>,
+    pub(super) inv_grain: Vec<f32>,
+    pub(super) targets: Vec<f32>,
+    pub(super) solve_weights: Vec<f32>,
+    pub(super) weights: Vec<f32>,
+    pub(super) deviations: Vec<f32>,
+    pub(super) median_buf: Vec<u32>,
+    pub(super) pairs: Vec<(u32, f32)>,
+}
+
+impl GroupScratch {
+    pub(super) fn prepare(&mut self, len: usize, usable: usize) {
+        self.eta.resize(usable, 0.0);
+        self.grain.resize(len, 0.0);
+        self.inv_grain.resize(usable, 0.0);
+        self.targets.resize(len, 0.0);
+        self.solve_weights.resize(usable, 0.0);
+        self.weights.resize(usable, 0.0);
+        self.deviations.resize(usable, 0.0);
+        self.median_buf.resize(len, 0);
+    }
+}
+
 /// Reusable scratch buffers for preparing [SceneCells] without per-frame allocations.
 #[derive(Default)]
 struct PrepScratch {
@@ -578,8 +605,10 @@ impl FitPool {
         );
 
         let count = (cells.total_base_weight / EFFECTIVE_CELL_GROUP).max(MIN_COUNT);
+        let usable = cells.usable;
         let corrected_flat_level = cells.corrected_flat_level;
-        let allow_chroma = chroma_is_balanced(&cells);
+        let balance = chroma_balance(&cells);
+        let allow_chroma = balance.allow_chroma;
         let cells_arc = Arc::new(cells);
 
         {
@@ -648,6 +677,19 @@ impl FitPool {
         let base_level = corrected_flat_level.max(0.01);
         let capped_ratio = (base_level * MAX_CURVE_LEVEL_RATIO) as f32;
         let max_level = capped_ratio.min(MAX_LEVEL);
+
+        tracing::debug!(
+            usable,
+            level,
+            corrected_flat_level,
+            sat_mean = balance.sat_mean,
+            neutral_mean = balance.neutral_mean,
+            allow_chroma,
+            ?groups,
+            ?beta,
+            ?gamma,
+            "scene fit complete"
+        );
 
         SceneFit {
             groups,
@@ -915,7 +957,13 @@ pub(super) struct GroupFit {
     pub(super) rss: f64,
 }
 
-fn chroma_is_balanced(cells: &SceneCells) -> bool {
+struct ChromaBalance {
+    allow_chroma: bool,
+    sat_mean: f64,
+    neutral_mean: f64,
+}
+
+fn chroma_balance(cells: &SceneCells) -> ChromaBalance {
     let mut neutral_weight_sum = 0.0f64;
     let mut neutral_count = 0usize;
     let mut sat_weight_sum = 0.0f64;
@@ -934,17 +982,30 @@ fn chroma_is_balanced(cells: &SceneCells) -> bool {
         }
     }
 
-    if sat_count == 0 {
-        return false;
-    }
+    let sat_mean = if sat_count > 0 {
+        sat_weight_sum / sat_count as f64
+    } else {
+        0.0
+    };
+    let neutral_mean = if neutral_count > 0 {
+        neutral_weight_sum / neutral_count as f64
+    } else {
+        0.0
+    };
 
-    if neutral_count == 0 {
-        return true;
-    }
+    let allow_chroma = if sat_count == 0 {
+        false
+    } else if neutral_count == 0 {
+        true
+    } else {
+        sat_mean >= CHROMA_BALANCE_RATIO * neutral_mean
+    };
 
-    let sat_mean = sat_weight_sum / sat_count as f64;
-    let neutral_mean = neutral_weight_sum / neutral_count as f64;
-    sat_mean >= CHROMA_BALANCE_RATIO * neutral_mean
+    ChromaBalance {
+        allow_chroma,
+        sat_mean,
+        neutral_mean,
+    }
 }
 
 /// Fits the Huber-weighted colour curve over frozen leak-corrected targets.

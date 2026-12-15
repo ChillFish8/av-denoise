@@ -1,10 +1,12 @@
 use super::fit::{
     CORRECTED_FLOOR,
     GroupFit,
+    GroupScratch,
     HUBER,
     ITERATIONS,
     LEAK_FEATURES,
     LEAK_IRLS_ROUNDS,
+    LEVEL_FLOOR,
     LUMA_REFINE_ROUNDS,
     MAD_SCALE,
     PRIOR_CELLS,
@@ -29,33 +31,6 @@ use super::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
 
 /// Block size for 8-wide `f32` SIMD accumulation before flushing into `f64` totals.
 const ACCUM_BLOCK: usize = 256;
-
-/// Reusable per-worker scratch buffers for fitting one colour group subset.
-#[derive(Default)]
-pub(super) struct GroupScratch {
-    pub(super) eta: Vec<f32>,
-    pub(super) grain: Vec<f32>,
-    pub(super) inv_grain: Vec<f32>,
-    pub(super) targets: Vec<f32>,
-    pub(super) solve_weights: Vec<f32>,
-    pub(super) weights: Vec<f32>,
-    pub(super) deviations: Vec<f32>,
-    pub(super) median_buf: Vec<u32>,
-    pub(super) pairs: Vec<(u32, f32)>,
-}
-
-impl GroupScratch {
-    pub(super) fn prepare(&mut self, len: usize, usable: usize) {
-        self.eta.resize(usable, 0.0);
-        self.grain.resize(len, 0.0);
-        self.inv_grain.resize(usable, 0.0);
-        self.targets.resize(len, 0.0);
-        self.solve_weights.resize(usable, 0.0);
-        self.weights.resize(usable, 0.0);
-        self.deviations.resize(usable, 0.0);
-        self.median_buf.resize(len, 0);
-    }
-}
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -170,18 +145,16 @@ fn finalize_prep_impl(
 
     cells.calm.resize(usable, 0.0);
     keys.resize(usable, 0);
-    for (i, &score) in scores.iter().enumerate().take(usable) {
-        let relative = score * inv_halving;
+    for (i, score_slot) in scores.iter_mut().enumerate().take(usable) {
+        let relative = *score_slot * inv_halving;
         let motion_sq = relative * relative;
         let motion_calm = 1.0 / (1.0 + motion_sq * motion_sq);
+        *score_slot = motion_calm;
 
-        let texture_excess = cells.leak0[i] + cells.leak1[i];
-        let texture_ratio = texture_excess * inv_texture_scale;
+        let texture_ratio = (cells.leak0[i] + cells.leak1[i]) * inv_texture_scale;
         let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
-
         let drift_ratio = cells.leak3[i] * inv_level;
         let drift_calm = 1.0 / (1.0 + drift_ratio * drift_ratio);
-
         cells.calm[i] = motion_calm * flatness * drift_calm;
     }
 
@@ -200,8 +173,8 @@ fn finalize_prep_impl(
         }
     }
 
-    // Stage 2: Fit a luma-only baseline and refine gamma against it.
-    let floor_stage1 = (CORRECTED_FLOOR * start_median) as f32;
+    // Stage 2: Estimate unfloored corrected flat level, rescale calm weights, and fit luma baseline.
+    let min_level = LEVEL_FLOOR as f32;
     let g0 = gamma[0] as f32;
     let g1 = gamma[1] as f32;
     let g2 = gamma[2] as f32;
@@ -209,16 +182,40 @@ fn finalize_prep_impl(
 
     for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
         let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
+        let corrected = (cells.values[i] - leak).max(min_level);
+        *key_slot = f32_total_key(corrected);
+
+        let share = leak * inv_start_f32;
+        scratch.solve_weights[i] = cells.calm[i] / (1.0 + share * share);
+    }
+
+    let stage1_flat =
+        weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
+    let calm_scale = (stage1_flat as f32).min(level).max(min_level);
+    let inv_calm_scale = 1.0 / calm_scale;
+    let inv_calm_tex = 1.0 / (TEXTURE_FLAT_SCALE * calm_scale);
+    let floor_stage1 = (CORRECTED_FLOOR * stage1_flat) as f32;
+    let inv_stage1_f32 = (1.0 / stage1_flat) as f32;
+
+    for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
+        let texture_ratio = (cells.leak0[i] + cells.leak1[i]) * inv_calm_tex;
+        let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
+        let drift_ratio = cells.leak3[i] * inv_calm_scale;
+        let drift_calm = 1.0 / (1.0 + drift_ratio * drift_ratio);
+        let calm = scores[i] * flatness * drift_calm;
+        cells.calm[i] = calm;
+
+        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
         let corrected = (cells.values[i] - leak).max(floor_stage1);
         scratch.targets[i] = fast_ln_f32(corrected);
         *key_slot = f32_total_key(corrected);
 
-        let share = leak * inv_start_f32;
-        let weight = cells.calm[i] / (1.0 + share * share);
-        scratch.solve_weights[i] = weight;
+        let share = leak * inv_stage1_f32;
+        scratch.solve_weights[i] = calm / (1.0 + share * share);
     }
 
-    let stage1_flat = weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs);
+    let stage1_flat =
+        weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
     let stage1_flat_eta = stage1_flat.ln();
     let stage1_prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * usable as f64);
     fit_luma_baseline_impl(cells, stage1_flat_eta, stage1_prior_luma, keys, scratch);

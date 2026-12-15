@@ -1085,3 +1085,60 @@ fn confounded_saturated_region_disables_chroma_terms() {
     let predicted = fit.predict(64.0, 0.4, 0.0, 0.4);
     assert_near(predicted, base_level, 0.10, "confounded saturated region");
 }
+
+#[test]
+fn inflated_raw_level_does_not_spike_textured_luma_knot() {
+    let mut noise = Noise::new(71);
+    let base_level = 0.1_f64;
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let flat_dark_count = (CELLS * 40) / 100;
+    for _ in 0..flat_dark_count {
+        let luma = noise.uniform(18.0, 32.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        samples.push(sample);
+    }
+
+    let drifting_dark_count = (CELLS * 45) / 100;
+    for _ in 0..drifting_dark_count {
+        let luma = noise.uniform(18.0, 36.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let grain = f64::from(sample.level);
+        let growth = noise.uniform(1.0, 3.0);
+        let lag1 = grain + 0.25 * growth;
+        sample.level = (grain + 1.4 * growth) as f32;
+        sample.lag1 = lag1 as f32;
+        sample.lag2 = (lag1 + growth) as f32;
+        samples.push(sample);
+    }
+
+    let textured_mid_count = CELLS - flat_dark_count - drifting_dark_count;
+    for _ in 0..textured_mid_count {
+        let luma = noise.uniform(42.0, 80.0);
+        let saturation = noise.uniform(0.25, 0.55);
+        let hue = noise.uniform(1.3, 1.8);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let gradient = noise.uniform(2.0, 12.0);
+        let detail = noise.uniform(1.0, 6.0);
+        let leaked = f64::from(sample.level) + 0.6 * gradient + 0.4 * detail + 1.5;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let dark = fit.predict(24.0, 0.0, 0.0, 0.0);
+    let mid_red = fit.predict(64.0, 0.4, 0.0, 0.4);
+    assert_near(dark, base_level, 0.25, "dark flat neutral region");
+    assert!(
+        f64::from(mid_red) < base_level * 2.5,
+        "luma knot 64 spiked to {mid_red} (base {base_level}), fit {fit:?}"
+    );
+}
