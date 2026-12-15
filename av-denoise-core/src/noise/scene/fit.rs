@@ -120,9 +120,9 @@ const PREP_WORKERS: usize = 2;
 pub struct CellSample {
     /// The grain level, NaN when the cell has too few looks.
     pub level: f32,
-    /// The mean squared gradient of the temporal mean.
+    /// The mean squared gradient of the centre frame.
     pub gradient: f32,
-    /// The mean squared high-pass of the temporal mean.
+    /// The mean squared high-pass of the centre frame.
     pub detail: f32,
     /// The median member speed, in pixels per frame.
     pub motion: f32,

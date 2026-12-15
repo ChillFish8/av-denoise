@@ -307,20 +307,20 @@ fn axis_gradient(at: impl Fn(usize) -> f64, position: usize) -> f64 {
     (at(position + 1) - at(position - 1)) / 2.0
 }
 
-/// The mean squared gradient and the mean squared high pass of a cell's temporal mean.
-fn texture(mean: &[f64]) -> (f64, f64) {
+/// The mean squared gradient and the mean squared high pass of a cell's centre frame.
+fn texture(pixels: &[f64]) -> (f64, f64) {
     let at = |x: i64, y: i64| {
         let clamped_x = x.clamp(0, CELL as i64 - 1) as usize;
         let clamped_y = y.clamp(0, CELL as i64 - 1) as usize;
-        mean[clamped_y * CELL + clamped_x]
+        pixels[clamped_y * CELL + clamped_x]
     };
 
     let mut gradient = 0.0;
     let mut detail = 0.0;
     for y in 0..CELL {
         for x in 0..CELL {
-            let along_x = axis_gradient(|column| mean[y * CELL + column], x);
-            let along_y = axis_gradient(|row| mean[row * CELL + x], y);
+            let along_x = axis_gradient(|column| pixels[y * CELL + column], x);
+            let along_y = axis_gradient(|row| pixels[row * CELL + x], y);
             gradient += along_x * along_x + along_y * along_y;
 
             let mut box_total = 0.0;
@@ -330,7 +330,7 @@ fn texture(mean: &[f64]) -> (f64, f64) {
                 }
             }
 
-            let high_pass = mean[y * CELL + x] - box_total / 9.0;
+            let high_pass = pixels[y * CELL + x] - box_total / 9.0;
             detail += high_pass * high_pass;
         }
     }
@@ -384,7 +384,7 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
             total / frames.len() as f64
         })
         .collect();
-    let (gradient, detail) = texture(&mean);
+    let (gradient, detail) = texture(&frames[0].samples);
 
     let mut reading = [0.0f32; FIELDS as usize];
     reading[LEVEL as usize] = level as f32;

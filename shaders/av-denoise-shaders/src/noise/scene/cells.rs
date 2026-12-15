@@ -473,16 +473,17 @@ pub fn scene_cell_readings(
     });
 
     let temporal_mean = frame_total / frame_count;
-    write_unchecked(scratch.rows, unit, temporal_mean);
+    let centre_pixel = aligned[CENTRE as usize];
+    write_unchecked(scratch.rows, unit, centre_pixel);
 
-    // Every thread has read the first reduction's totals and written its temporal mean.
+    // Every thread has read the first reduction's totals and written its centre pixel.
     sync_cube();
 
-    let mean = &*scratch.rows;
-    let gradient_x = cell_gradient(mean, local_x, local_y, 1, 0);
-    let gradient_y = cell_gradient(mean, local_x, local_y, 0, 1);
-    let box_mean = cell_box_mean(mean, local_x, local_y, box_taps);
-    let high_pass = temporal_mean - box_mean;
+    let centre_pixels = &*scratch.rows;
+    let gradient_x = cell_gradient(centre_pixels, local_x, local_y, 1, 0);
+    let gradient_y = cell_gradient(centre_pixels, local_x, local_y, 0, 1);
+    let box_mean = cell_box_mean(centre_pixels, local_x, local_y, box_taps);
+    let high_pass = centre_pixel - box_mean;
 
     let gradient_y_square = gradient_y * gradient_y;
     let gradient_square = ffma(gradient_x, gradient_x, gradient_y_square);
@@ -813,11 +814,11 @@ fn group_variance(aligned: &[f32; 5], live: &[u32; 5], groups: &[u32; 5], looks:
     if looks >= 2 { variance } else { 0.0 }
 }
 
-/// The gradient of the cell's temporal mean at `(x, y)` along `(step_x, step_y)`.
+/// The gradient of the cell's centre frame at `(x, y)` along `(step_x, step_y)`.
 ///
 /// It takes central differences inside the cell and one-sided ones on its edges.
 #[inline(always)]
-fn cell_gradient(mean: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u32) -> f32 {
+fn cell_gradient(pixels: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u32) -> f32 {
     let position = x * step_x + y * step_y;
     let last = CELL_SIZE - 1;
     let before = if position == 0 { position } else { position - 1 };
@@ -828,23 +829,23 @@ fn cell_gradient(mean: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u
     let before_y = if step_y == 1 { before } else { y };
     let after_x = if step_x == 1 { after } else { x };
     let after_y = if step_y == 1 { after } else { y };
-    let lower = read_unchecked(mean, before_y * CELL_SIZE + before_x);
-    let upper = read_unchecked(mean, after_y * CELL_SIZE + after_x);
+    let lower = read_unchecked(pixels, before_y * CELL_SIZE + before_x);
+    let upper = read_unchecked(pixels, after_y * CELL_SIZE + after_x);
 
     (upper - lower) / span
 }
 
-/// The 3x3 box mean of the cell's temporal mean at `(x, y)`, repeating the cell's edges.
+/// The 3x3 box mean of the cell's centre frame at `(x, y)`, repeating the cell's edges.
 ///
 /// `box_taps` is 9, the taps the total divides by.
 #[inline(always)]
-fn cell_box_mean(mean: &[f32; ROW_WORDS], x: u32, y: u32, box_taps: f32) -> f32 {
+fn cell_box_mean(pixels: &[f32; ROW_WORDS], x: u32, y: u32, box_taps: f32) -> f32 {
     let mut total = 0.0_f32;
 
     unroll!(TAP in 0..9 => {
         let column = clamp_to(x as i32 + (TAP % 3) as i32 - 1, CELL_SIZE);
         let row = clamp_to(y as i32 + (TAP / 3) as i32 - 1, CELL_SIZE);
-        total += read_unchecked(mean, row * CELL_SIZE + column);
+        total += read_unchecked(pixels, row * CELL_SIZE + column);
     });
 
     total / box_taps
