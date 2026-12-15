@@ -226,10 +226,13 @@ fn finalize_prep_impl(
         let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
         let corrected = (cells.values[i] - leak).max(floor);
         targets_0[i] = fast_ln_f32(corrected);
+        keys[i] = f32_total_key(corrected);
 
         let share = leak * inv_grain;
         solve_weights_0[i] = cells.calm[i] / (1.0 + share * share);
     }
+
+    cells.corrected_flat_level = weighted_median_keys(&keys[..usable], &solve_weights_0[..usable], pairs);
 
     for (i, target_slot) in targets_0.iter_mut().enumerate().take(len).skip(usable) {
         let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;

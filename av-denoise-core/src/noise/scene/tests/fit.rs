@@ -720,8 +720,8 @@ fn sparse_outlier_pocket_is_capped_by_flat_sigma_ratio_and_ceiling() {
     let max_sigma = max_level.sqrt();
     let base_sigma = base_level.sqrt() as f32;
     assert!(
-        max_sigma <= 3.5 * base_sigma && max_sigma <= MAX_SIGMA_CODES,
-        "max_sigma {max_sigma} not bounded near 3x base_sigma {base_sigma}"
+        max_sigma <= 2.0 * base_sigma && max_sigma <= MAX_SIGMA_CODES,
+        "max_sigma {max_sigma} not bounded near 1.75x base_sigma {base_sigma}"
     );
 
     let hues = [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
@@ -746,4 +746,32 @@ fn sparse_outlier_pocket_is_capped_by_flat_sigma_ratio_and_ceiling() {
         .collect();
     let flat_fit = fit_scene(&extreme_flat, LIMITS);
     assert_eq!(flat_fit.flat_level, Some(MAX_LEVEL));
+}
+
+#[test]
+fn curve_cap_anchors_to_leak_corrected_calm_median() {
+    let mut noise = Noise::new(37);
+    let base_level = 4.0_f64;
+    let samples: Vec<CellSample> = (0..CELLS)
+        .map(|index| {
+            let mut sample = coloured_sample(&mut noise, |_, _| base_level);
+            if index % 20 >= 9 {
+                let gradient = noise.uniform(20.0, 200.0);
+                let leaked = f64::from(sample.level) + 0.5 * gradient;
+                sample.gradient = gradient as f32;
+                sample.level = leaked as f32;
+            }
+
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    let max_level = fit.max_level.expect("colour curve fit sets max_level");
+    let max_sigma = max_level.sqrt();
+    let base_sigma = base_level.sqrt() as f32;
+    assert!(
+        max_sigma <= 2.2 * base_sigma,
+        "max_sigma {max_sigma} was inflated by raw texture leak instead of 1.75x base_sigma {base_sigma}"
+    );
 }

@@ -16,7 +16,7 @@ use super::nnls::MAX_EQUATION_COLUMNS;
 pub(crate) const SCENE_MIN_CELLS: usize = 2048;
 
 /// Maximum standard deviation ratio a colour curve may predict above the scene's flat sigma.
-const MAX_CURVE_SIGMA_RATIO: f64 = 3.0;
+const MAX_CURVE_SIGMA_RATIO: f64 = 1.75;
 
 /// Maximum level ratio a colour curve may predict above the scene's flat level.
 const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
@@ -539,7 +539,7 @@ impl FitPool {
 
         let usable = cells.usable as f64;
         let count = (usable / CELL_CORRELATION).max(MIN_COUNT);
-        let flat_eta = cells.flat_eta;
+        let corrected_flat_level = cells.corrected_flat_level;
         let cells_arc = Arc::new(cells);
 
         {
@@ -601,8 +601,8 @@ impl FitPool {
             .collect();
         let gamma = fitted.gamma.map(|weight| weight as f32);
 
-        let flat_level = flat_eta.exp();
-        let capped_ratio = (flat_level.max(0.01) * MAX_CURVE_LEVEL_RATIO) as f32;
+        let base_level = corrected_flat_level.max(0.01);
+        let capped_ratio = (base_level * MAX_CURVE_LEVEL_RATIO) as f32;
         let max_level = capped_ratio.min(MAX_LEVEL);
 
         SceneFit {
@@ -741,6 +741,8 @@ pub(super) struct SceneCells {
     pub(super) calm: Vec<f32>,
     /// The log level of the calm cells, which colours without calm support predict.
     pub(super) flat_eta: f64,
+    /// Leak-corrected median grain level of calm usable cells.
+    pub(super) corrected_flat_level: f64,
     /// Shared iteration-0 leak weights.
     pub(super) gamma_0: [f64; LEAK_FEATURES],
     /// Shared iteration-0 log targets for all finite cells `0..len`.
