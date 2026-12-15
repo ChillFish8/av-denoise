@@ -75,7 +75,6 @@ fn hsum8_f64(lanes: [f32; 8]) -> f64 {
 pub(super) struct PrepStats {
     pub(super) grad_per_unit: f32,
     pub(super) detail_per_unit: f32,
-    pub(super) growth_median: f32,
     pub(super) level: f32,
     pub(super) start_median: f64,
 }
@@ -124,7 +123,6 @@ fn finalize_prep_impl(
     let PrepStats {
         grad_per_unit,
         detail_per_unit,
-        growth_median,
         level,
         start_median,
     } = stats;
@@ -142,8 +140,8 @@ fn finalize_prep_impl(
         let grain_mean = cells.grain_in_mean[i].min(baseline_grain_mean);
         let gradient = (cells.gradients[i] - grad_per_unit * grain_mean).max(0.0);
         let detail = (cells.details[i] - detail_per_unit * grain_mean).max(0.0);
-        let excess = cells.growth[i] - growth_median;
-        let lag_growth = if excess.is_finite() { excess.max(0.0) } else { 0.0 };
+        let growth = cells.growth[i];
+        let lag_growth = if growth.is_finite() { growth.max(0.0) } else { 0.0 };
 
         cells.leak0[i] = gradient;
         cells.leak1[i] = detail;
@@ -159,7 +157,7 @@ fn finalize_prep_impl(
 
     for (i, score_slot) in scores.iter_mut().enumerate().take(usable) {
         let speed = cells.speeds[i];
-        let score = speed * speed + cells.leak3[i] * inv_level;
+        let score = speed * speed;
         *score_slot = score;
         if score.is_finite() {
             keys.push(f32_total_key(score));
@@ -181,7 +179,10 @@ fn finalize_prep_impl(
         let texture_ratio = texture_excess * inv_texture_scale;
         let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
 
-        cells.calm[i] = motion_calm * flatness;
+        let drift_ratio = cells.leak3[i] * inv_level;
+        let drift_calm = 1.0 / (1.0 + drift_ratio * drift_ratio);
+
+        cells.calm[i] = motion_calm * flatness * drift_calm;
     }
 
     // Stage 1: Huber-weighted robust leak fit against the flat starting baseline.
