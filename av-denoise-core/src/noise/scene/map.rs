@@ -5,6 +5,7 @@ use super::constants::{
     COEFF_FLAT_LEVEL,
     COEFF_HUE,
     COEFF_LUMA,
+    COEFF_MAX_LEVEL,
     COEFF_SATURATION,
     COEFF_WORDS,
 };
@@ -29,6 +30,7 @@ pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     words[COEFF_LUMA as usize] = flag(fit.groups.luma);
     words[COEFF_SATURATION as usize] = flag(fit.groups.saturation);
     words[COEFF_HUE as usize] = flag(fit.groups.hue);
+    words[COEFF_MAX_LEVEL as usize] = fit.max_level.unwrap_or(0.0);
 
     let beta_start = COEFF_BETA as usize;
     let beta_end = beta_start + fit.beta.len();

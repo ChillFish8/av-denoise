@@ -33,8 +33,11 @@ pub const COEFF_SATURATION: u32 = 3;
 /// The coefficient word that is 1 when the fit keeps the hue terms.
 pub const COEFF_HUE: u32 = 4;
 
+/// The coefficient word holding the maximum predicted level, or 0 when uncapped.
+pub const COEFF_MAX_LEVEL: u32 = 5;
+
 /// The first coefficient word of the design column weights.
-pub const COEFF_BETA: u32 = 5;
+pub const COEFF_BETA: u32 = 6;
 
 /// The most design columns a fit holds, 5 luma hats, 2 saturation and 2 hue terms.
 pub const COEFF_COLUMNS: u32 = 9;

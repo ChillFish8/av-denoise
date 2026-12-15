@@ -181,6 +181,11 @@ fn median(values: &[f64]) -> f64 {
     (sorted[half - 1] + sorted[half]) / 2.0
 }
 
+fn demeaned_samples(samples: &[f64]) -> Vec<f64> {
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    samples.iter().map(|sample| sample - mean).collect()
+}
+
 fn mean_squared_difference(first: &[f64], second: &[f64]) -> f64 {
     let total: f64 = first
         .iter()
@@ -188,7 +193,7 @@ fn mean_squared_difference(first: &[f64], second: &[f64]) -> f64 {
         .map(|(left, right)| (left - right).powi(2))
         .sum();
 
-    total / first.len() as f64
+    total / (first.len() - 1) as f64
 }
 
 /// One live frame of a cell stack.
@@ -286,7 +291,7 @@ fn group_level(frames: &[Frame], groups: &[usize], count: usize) -> f64 {
         total += spread / (count - 1) as f64;
     }
 
-    total / CELL_PIXELS as f64
+    total / (CELL_PIXELS - 1) as f64
 }
 
 /// The gradient of `samples` along one axis at `position`, as numpy's `gradient`.
@@ -363,8 +368,16 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
         speeds.push(speed);
     }
 
-    let (groups, looks) = merge_repeats(&frames);
-    let level = group_level(&frames, &groups, looks);
+    let demeaned_frames: Vec<Frame> = frames
+        .iter()
+        .map(|frame| Frame {
+            lag: frame.lag,
+            samples: demeaned_samples(&frame.samples),
+        })
+        .collect();
+
+    let (groups, looks) = merge_repeats(&demeaned_frames);
+    let level = group_level(&demeaned_frames, &groups, looks);
     let mean: Vec<f64> = (0..CELL_PIXELS)
         .map(|pixel| {
             let total: f64 = frames.iter().map(|frame| frame.samples[pixel]).sum();
@@ -378,8 +391,8 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
     reading[GRADIENT as usize] = gradient as f32;
     reading[DETAIL as usize] = detail as f32;
     reading[MOTION as usize] = median(&speeds) as f32;
-    reading[LAG1 as usize] = lag_energy(&frames, 1) as f32;
-    reading[LAG2 as usize] = lag_energy(&frames, 2) as f32;
+    reading[LAG1 as usize] = lag_energy(&demeaned_frames, 1) as f32;
+    reading[LAG2 as usize] = lag_energy(&demeaned_frames, 2) as f32;
     reading[LUMA as usize] = (mean.iter().sum::<f64>() / CELL_PIXELS as f64) as f32;
     reading[LUMA_MIN as usize] = mean.iter().copied().fold(f64::INFINITY, f64::min) as f32;
     reading[LUMA_MAX as usize] = mean.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32;

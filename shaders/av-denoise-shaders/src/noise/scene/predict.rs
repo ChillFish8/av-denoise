@@ -20,8 +20,11 @@ const COEFF_SATURATION: u32 = 3;
 /// The coefficient word that is 1 when the fit keeps the hue terms.
 const COEFF_HUE: u32 = 4;
 
+/// The coefficient word holding the maximum predicted level, or 0 when uncapped.
+const COEFF_MAX_LEVEL: u32 = 5;
+
 /// The first coefficient word of the design column weights.
-const COEFF_BETA: u32 = 5;
+const COEFF_BETA: u32 = 6;
 
 /// The luma hat functions a fit with the luma group keeps.
 const LUMA_HATS: u32 = 5;
@@ -119,8 +122,14 @@ pub fn scene_map_predict(
 
     let flat = read_unchecked(coefficients, COEFF_FLAT) != 0.0;
     let flat_level = read_unchecked(coefficients, COEFF_FLAT_LEVEL);
+    let max_level = read_unchecked(coefficients, COEFF_MAX_LEVEL);
     let fitted = fexp(eta);
-    let level = if flat { flat_level } else { fitted };
+    let capped = if max_level > 0.0 {
+        fmin(fitted, max_level)
+    } else {
+        fitted
+    };
+    let level = if flat { flat_level } else { capped };
     let usable = (level > 0.0) & !level.is_infinite();
     let safe_level = if usable { level } else { 0.0 };
     let deviation = fsqrt(safe_level);

@@ -11685,7 +11685,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa7aaf5e721f115bf,
+    source_hash: 0xda458ad5e06bbd17,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
@@ -11710,7 +11710,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xffc318225e5859e7,
+    source_hash: 0x19063be43162e328,
 };
 
 #[cfg(test)]

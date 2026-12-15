@@ -5,6 +5,7 @@ use super::cells::{
     check_fractional_pan_keeps_the_level,
     check_held_frames_on_twos_read_the_true_level,
     check_level_reads_injected_white_grain,
+    check_uniform_brightness_fade_reads_near_zero_and_keeps_grain,
 };
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
 use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_readings};
@@ -238,6 +239,14 @@ fn cells_match_host_reference_on_rust_gpu() {
 fn faint_grain_on_a_bright_plate_matches_host_reference_on_rust_gpu() {
     let gpu = test_gpu_client();
     check_faint_grain_on_a_bright_plate_matches_host_reference(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn uniform_brightness_fade_reads_near_zero_and_keeps_grain_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_uniform_brightness_fade_reads_near_zero_and_keeps_grain(|stack| {
+        rust_gpu_cell_readings(&gpu, stack)
+    });
 }
 
 /// A zeroed pass ring, a flat plane and a readings buffer for the launch checks.

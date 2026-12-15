@@ -15,6 +15,18 @@ use super::nnls::MAX_EQUATION_COLUMNS;
 /// The fewest usable cells a window needs for a colour fit, below which its level is flat.
 pub(crate) const SCENE_MIN_CELLS: usize = 2048;
 
+/// Maximum standard deviation ratio a colour curve may predict above the scene's flat sigma.
+const MAX_CURVE_SIGMA_RATIO: f64 = 3.0;
+
+/// Maximum level ratio a colour curve may predict above the scene's flat level.
+const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
+
+/// Absolute ceiling on predicted grain standard deviation, in 8-bit codes.
+pub(crate) const MAX_SIGMA_CODES: f32 = 48.0;
+
+/// Absolute ceiling on predicted grain level, in 8-bit codes squared.
+pub(crate) const MAX_LEVEL: f32 = MAX_SIGMA_CODES * MAX_SIGMA_CODES;
+
 /// The luma knots of the hat functions, in 8-bit codes.
 pub(super) const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
 
@@ -293,6 +305,8 @@ pub struct SceneFit {
     pub(crate) gamma: [f32; LEAK_FEATURES],
     /// The level of a window with too few usable cells for a colour fit.
     pub(crate) flat_level: Option<f32>,
+    /// Upper bound on predicted level, or `None` when uncapped.
+    pub(crate) max_level: Option<f32>,
 }
 
 impl SceneFit {
@@ -304,6 +318,7 @@ impl SceneFit {
             beta,
             gamma: [0.0; LEAK_FEATURES],
             flat_level: None,
+            max_level: None,
         }
     }
 
@@ -313,6 +328,7 @@ impl SceneFit {
             beta: Vec::new(),
             gamma: [0.0; LEAK_FEATURES],
             flat_level: Some(level),
+            max_level: None,
         }
     }
 
@@ -343,7 +359,12 @@ impl SceneFit {
                 + f64::from(hue_sin) * f64::from(self.beta[column + 1]);
         }
 
-        eta.exp() as f32
+        let mut level = eta.exp() as f32;
+        if let Some(cap) = self.max_level {
+            level = level.min(cap);
+        }
+
+        level
     }
 }
 
@@ -460,7 +481,7 @@ impl FitPool {
             coordinator.cells = Some(cells);
             return match ingested {
                 PreparedOutcome::Empty => SceneFit::flat(0.0),
-                PreparedOutcome::Flat(level) => SceneFit::flat(level),
+                PreparedOutcome::Flat(level) => SceneFit::flat(level.min(MAX_LEVEL)),
                 PreparedOutcome::Ready => unreachable!(),
             };
         };
@@ -518,6 +539,7 @@ impl FitPool {
 
         let usable = cells.usable as f64;
         let count = (usable / CELL_CORRELATION).max(MIN_COUNT);
+        let flat_eta = cells.flat_eta;
         let cells_arc = Arc::new(cells);
 
         {
@@ -579,11 +601,16 @@ impl FitPool {
             .collect();
         let gamma = fitted.gamma.map(|weight| weight as f32);
 
+        let flat_level = flat_eta.exp();
+        let capped_ratio = (flat_level.max(0.01) * MAX_CURVE_LEVEL_RATIO) as f32;
+        let max_level = capped_ratio.min(MAX_LEVEL);
+
         SceneFit {
             groups,
             beta,
             gamma,
             flat_level: None,
+            max_level: Some(max_level),
         }
     }
 }

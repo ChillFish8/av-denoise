@@ -357,19 +357,49 @@ pub fn scene_cell_readings(
         aligned[3] = shifted_sample(member_3, &mut scratch, unit, places[3], frame);
     }
 
+    let mut mean_partials = [0.0_f32; STACK_FRAMES as usize];
+    unroll!(FRAME in 0..5 => {
+        mean_partials[FRAME as usize] = plane_sum(aligned[FRAME as usize]);
+    });
+
+    if plane_lane == 0 {
+        unroll!(FRAME in 0..5 => {
+            write_unchecked(
+                sums,
+                FRAME * MAX_SUBGROUPS + subgroup,
+                mean_partials[FRAME as usize],
+            );
+        });
+    }
+
+    sync_cube();
+
+    let pixel_count = CELL_UNITS as f32;
+    let bessel_count = (CELL_UNITS - 1) as f32;
+    let mut demeaned = [0.0_f32; STACK_FRAMES as usize];
+    unroll!(FRAME in 0..5 => {
+        let index = FRAME as usize;
+        let frame_total = sum_subgroups(sums, FRAME, planes);
+        let frame_mean = frame_total / pixel_count;
+        demeaned[index] = aligned[index] - frame_mean;
+    });
+
+    // Every thread has read the spatial mean totals before the stack reduction reuses `sums`.
+    sync_cube();
+
     let mut neighbours = [0_u32; STACK_MEMBERS as usize];
     unroll!(MEMBER in 0..4 => {
         neighbours[MEMBER as usize] = towards_centre(&lags, &live, MEMBER);
     });
 
     // Each member's squared differences to the centre and to its neighbour, then the lag energies.
-    let centre_sample = aligned[CENTRE as usize];
+    let centre_sample = demeaned[CENTRE as usize];
     let mut stack_partials = [0.0_f32; STACK_SUMS as usize];
     unroll!(MEMBER in 0..4 => {
         let index = MEMBER as usize;
-        let neighbour_sample = read_unchecked(&aligned, neighbours[index]);
-        let to_centre = aligned[index] - centre_sample;
-        let to_neighbour = aligned[index] - neighbour_sample;
+        let neighbour_sample = read_unchecked(&demeaned, neighbours[index]);
+        let to_centre = demeaned[index] - centre_sample;
+        let to_neighbour = demeaned[index] - neighbour_sample;
         let counted = if live[index] != 0 { 1.0_f32 } else { 0.0 };
         let centre_square = to_centre * to_centre;
         let neighbour_square = to_neighbour * to_neighbour;
@@ -379,8 +409,8 @@ pub fn scene_cell_readings(
         stack_partials[(MEMBER + STACK_MEMBERS) as usize] = plane_sum(neighbour_masked);
     });
 
-    let lag1_energy = lag_energy(&aligned, &lags, &live, 1);
-    let lag2_energy = lag_energy(&aligned, &lags, &live, 2);
+    let lag1_energy = lag_energy(&demeaned, &lags, &live, 1);
+    let lag2_energy = lag_energy(&demeaned, &lags, &live, 2);
     stack_partials[LAG_SUMS as usize] = plane_sum(lag1_energy);
     stack_partials[(LAG_SUMS + 1) as usize] = plane_sum(lag2_energy);
 
@@ -396,7 +426,6 @@ pub fn scene_cell_readings(
 
     sync_cube();
 
-    let pixel_count = CELL_UNITS as f32;
     let mut neighbour_differences = [0.0_f32; STACK_MEMBERS as usize];
     let mut live_differences = [0.0_f32; STACK_MEMBERS as usize];
     let mut live_count = 0_u32;
@@ -404,8 +433,8 @@ pub fn scene_cell_readings(
         let index = MEMBER as usize;
         let centre_total = sum_subgroups(sums, MEMBER, planes);
         let neighbour_total = sum_subgroups(sums, MEMBER + STACK_MEMBERS, planes);
-        let to_centre = centre_total / pixel_count;
-        neighbour_differences[index] = neighbour_total / pixel_count;
+        let to_centre = centre_total / bessel_count;
+        neighbour_differences[index] = neighbour_total / bessel_count;
 
         if live[index] != 0 {
             write_unchecked(&mut live_differences, live_count, to_centre);
@@ -432,7 +461,7 @@ pub fn scene_cell_readings(
     };
     let mut groups = [0_u32; STACK_FRAMES as usize];
     let looks = merge_repeats(&neighbourhood, threshold, &mut groups);
-    let pixel_level = group_variance(&aligned, &live, &groups, looks);
+    let pixel_level = group_variance(&demeaned, &live, &groups, looks);
 
     let mut frame_total = 0.0_f32;
     let mut frame_count = 0.0_f32;
@@ -485,7 +514,7 @@ pub fn scene_cell_readings(
         let luma_min = min_subgroups(sums, CELL_MIN, planes);
         let luma_max = max_subgroups(sums, CELL_MAX, planes);
 
-        let mut level = level_total / pixel_count;
+        let mut level = level_total / bessel_count;
         if looks < 2 {
             level = f32::from_bits(NAN_BITS);
         }
@@ -932,7 +961,7 @@ fn lag_pairs(lags: &[i32; 5], live: &[u32; 5], gap: i32) -> u32 {
 fn lag_reading(total: f32, pairs: u32) -> f32 {
     let mut reading = f32::from_bits(NAN_BITS);
     if pairs > 0 {
-        let samples = (pairs * CELL_UNITS) as f32;
+        let samples = (pairs * (CELL_UNITS - 1)) as f32;
         reading = total / samples;
     }
 

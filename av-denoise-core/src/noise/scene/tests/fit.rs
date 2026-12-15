@@ -1,6 +1,13 @@
 use super::samples::{LIMITS, Noise, plain_sample};
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
-use crate::noise::scene::fit::{CellSample, ColourGroups, SCENE_MIN_CELLS, fit_scene};
+use crate::noise::scene::fit::{
+    CellSample,
+    ColourGroups,
+    MAX_LEVEL,
+    MAX_SIGMA_CODES,
+    SCENE_MIN_CELLS,
+    fit_scene,
+};
 use crate::noise::scene::fit_math::{
     f32_from_total_key,
     f32_total_key,
@@ -679,4 +686,64 @@ fn fast_f32_ln_and_exp_match_std() {
             "fast_exp_f32({exponent}): got {approx_exp}, exact {exact_exp}, rel {exp_rel}"
         );
     }
+}
+
+#[test]
+fn sparse_outlier_pocket_is_capped_by_flat_sigma_ratio_and_ceiling() {
+    let mut noise = Noise::new(31);
+    let base_level = 4.0_f64;
+    let mut samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise.uniform(30.0, 140.0);
+            let saturation = noise.uniform(0.0, 0.25);
+            let hue = noise.uniform(0.0, std::f64::consts::TAU);
+            chroma_sample(&mut noise, base_level, luma, saturation, hue)
+        })
+        .collect();
+
+    // Sparse bright, saturated outlier pocket that would otherwise drive exp(eta) sky-high.
+    for _ in 0..400 {
+        let luma = noise.uniform(210.0, 232.0);
+        let saturation = noise.uniform(0.65, 0.95);
+        let hue = noise.uniform(-0.2, 0.2);
+        let outlier = chroma_sample(&mut noise, 5_000.0, luma, saturation, hue);
+        samples.push(outlier);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let max_level = fit.max_level.expect("colour curve fit sets max_level");
+    assert!(
+        max_level <= MAX_LEVEL,
+        "max_level {max_level} exceeds {MAX_LEVEL}"
+    );
+
+    let max_sigma = max_level.sqrt();
+    let base_sigma = base_level.sqrt() as f32;
+    assert!(
+        max_sigma <= 3.5 * base_sigma && max_sigma <= MAX_SIGMA_CODES,
+        "max_sigma {max_sigma} not bounded near 3x base_sigma {base_sigma}"
+    );
+
+    let hues = [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    for luma in [0.0f32, 64.0, 128.0, 192.0, 255.0] {
+        for (hue_cos, hue_sin) in hues {
+            let predicted = fit.predict(luma, 1.0, hue_cos, hue_sin);
+            assert!(
+                predicted.is_finite() && predicted <= max_level,
+                "luma {luma} hue ({hue_cos}, {hue_sin}): predicted {predicted} exceeds {max_level}"
+            );
+            assert!(
+                predicted.sqrt() <= MAX_SIGMA_CODES,
+                "luma {luma}: sigma {} exceeds {MAX_SIGMA_CODES}",
+                predicted.sqrt()
+            );
+        }
+    }
+
+    // Flat fallback windows are also capped at MAX_LEVEL.
+    let extreme_flat: Vec<CellSample> = (0..SCENE_MIN_CELLS / 2)
+        .map(|_| plain_sample(10_000.0, 128.0))
+        .collect();
+    let flat_fit = fit_scene(&extreme_flat, LIMITS);
+    assert_eq!(flat_fit.flat_level, Some(MAX_LEVEL));
 }

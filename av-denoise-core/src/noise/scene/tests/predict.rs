@@ -1,11 +1,11 @@
-use super::samples::{LIMITS, Noise};
+use super::samples::{LIMITS, Noise, plain_sample};
 use crate::collab::geometry::cell_map_len;
 use crate::gpu::GpuClient;
 use crate::noise::FrameGeometry;
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
 use crate::noise::scene::cells::{cell_readings_len, clip_limits};
-use crate::noise::scene::fit::{ColourGroups, SceneFit};
+use crate::noise::scene::fit::{CellSample, ColourGroups, MAX_SIGMA_CODES, SceneFit, fit_scene};
 use crate::noise::scene::kernels::run_map_predict;
 use crate::noise::scene::map::{coefficient_words, frame_sigma, median_of, predicted_deviation};
 use crate::noise::scene::state::SceneReading;
@@ -402,4 +402,56 @@ fn median_of_matches_sorted_median_bit_for_bit() {
         let want = sorted_median_reference(&mut reference);
         assert_eq!(got.to_bits(), want.to_bits(), "count={count}");
     }
+}
+
+#[test]
+fn gpu_map_respects_scene_fit_max_level_cap_including_overflow() {
+    let client = test_gpu_client();
+    let readings = frame_readings(7);
+
+    // Fitted scene with a sparse bright/saturated outlier pocket.
+    let mut noise = Noise::new(41);
+    let mut samples: Vec<CellSample> = (0..12_000)
+        .map(|_| {
+            let luma = noise.uniform(30.0, 140.0);
+            let mut sample = plain_sample(4.0, luma);
+            let cb = noise.uniform(116.0, 140.0) as f32;
+            let cr = noise.uniform(116.0, 140.0) as f32;
+            sample.set_chroma(cb, cr);
+            sample
+        })
+        .collect();
+    for _ in 0..300 {
+        let luma = noise.uniform(210.0, 232.0);
+        let mut outlier = plain_sample(5_000.0, luma);
+        outlier.set_chroma(224.0, 128.0);
+        samples.push(outlier);
+    }
+
+    let fitted = fit_scene(&samples, LIMITS);
+    let cap = fitted.max_level.expect("fitted scene has max_level");
+    let fitted_map = read_map(&client, &readings, &fitted);
+    assert_map_matches(&fitted_map, &readings, &fitted, "fitted outlier cap");
+
+    let max_sigma = cap.sqrt();
+    assert!(max_sigma <= MAX_SIGMA_CODES);
+    assert!(
+        fitted_map.iter().all(|&value| value <= max_sigma + 1.0e-4),
+        "fitted GPU map exceeded cap sigma {max_sigma}"
+    );
+
+    // Overflowing eta (+inf from exp(100)) with max_level set clamps to sqrt(max_level) on GPU and CPU.
+    let luma_only = ColourGroups {
+        luma: true,
+        saturation: false,
+        hue: false,
+    };
+    let mut capped_overflow = SceneFit::with_groups(luma_only, vec![100.0; 5]);
+    capped_overflow.max_level = Some(36.0);
+    let overflow_map = read_map(&client, &readings, &capped_overflow);
+    assert_map_matches(&overflow_map, &readings, &capped_overflow, "capped overflow");
+    assert!(
+        overflow_map.iter().all(|&value| (value - 6.0).abs() <= 1.0e-5),
+        "capped overflow map did not clamp to 6.0"
+    );
 }
