@@ -96,7 +96,6 @@ struct GpuChunkBuffers {
 struct FrameLens {
     record: usize,
     noise: usize,
-    colour: usize,
     noise_map: usize,
 }
 
@@ -481,11 +480,6 @@ impl GrainExport {
         })
     }
 
-    /// Keeps each frame's colour fit of `planes` planes from the next pass on.
-    pub(crate) fn keep_colour(&mut self, client: &GpuClient, planes: u32) -> Result<(), GpuError> {
-        self.snapshots.keep_colour(client, planes)
-    }
-
     /// Bins each chroma frame's one-frame cells by the luma of its colour blocks in `source`.
     pub(crate) fn keep_luma_means(&mut self, source: ColourSource) {
         self.table.luma_means = Some(source);
@@ -595,7 +589,6 @@ impl GrainExport {
         let lens = FrameLens {
             record: self.persistence.frame_record_len(),
             noise: self.snapshots.noise_len(),
-            colour: self.snapshots.colour_len(),
             noise_map: self.snapshots.noise_map_len(),
         };
 
@@ -627,10 +620,6 @@ fn read_chunk(
 
     if let Some(noise) = buffer.snapshots.noise.as_ref() {
         chunk.frame_noise = read_frames(client, noise, frames, lens.noise, "noise snapshot")?;
-    }
-
-    if let Some(colour) = buffer.snapshots.colour.as_ref() {
-        chunk.frame_colour = read_frames(client, colour, frames, lens.colour, "colour snapshot")?;
     }
 
     if let Some(frame_sigma) = buffer.snapshots.frame_sigma.as_ref() {

@@ -88,6 +88,10 @@ impl FrameFront {
         if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
             && self.reads_pass_fields()
         {
+            if self.scene.is_some() {
+                return ring.scene_pass_ring(u64::from(frame)).is_some();
+            }
+
             let shared = ring.read_reading(frame);
             return shared.is_some();
         }
@@ -109,12 +113,6 @@ impl FrameFront {
         let slot = lookahead.slot(frame);
 
         if self.scene.is_some() || self.guides_only {
-            if let Some(neighbour) = neighbour
-                && matches!(self.luma_motion, Some(RingRole::Writer(_)))
-            {
-                self.follow_reading_motion(frame, neighbour)?;
-            }
-
             self.noise.queue_spectrum(&input, slot)?;
             self.noise.record_reading(slot, frame)?;
             return self.queue_scene_cells(frame);
@@ -123,7 +121,6 @@ impl FrameFront {
         let Some(neighbour) = neighbour else {
             self.noise.queue_lone_stats(&input, slot)?;
             self.noise.queue_reading(slot)?;
-            self.noise.queue_colour_cells(slot, frame)?;
             self.noise.record_reading(slot, frame)?;
             return self.queue_scene_cells(frame);
         };
@@ -148,7 +145,6 @@ impl FrameFront {
             .queue_compensated_stats(&input, slot, neighbour_slot, &pass.reading_vectors, field)?;
         self.noise.queue_cut_gate(slot, &pair_stats, STATS_CUT)?;
         self.noise.queue_reading(slot)?;
-        self.noise.queue_colour_cells(slot, frame)?;
         self.noise.record_reading(slot, frame)?;
 
         self.queue_scene_cells(frame)
@@ -156,9 +152,36 @@ impl FrameFront {
 
     /// Reads the cells of stream frame `frame` along its pass, on a front with a scene reading.
     fn queue_scene_cells(&mut self, frame: u32) -> Result<(), anyhow::Error> {
+        let reads_ring = self.reads_pass_fields();
         let Some(scene) = self.scene.as_mut() else {
             return Ok(());
         };
+
+        let stream_frame = u64::from(frame);
+        if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
+            && reads_ring
+        {
+            let shared = ring.scene_pass_ring(stream_frame).with_context(|| {
+                format!("the luma pass has not shared the motion pass of stream frame {frame}")
+            })?;
+            let scene_ring = PassRing {
+                vectors: &shared.vectors,
+                offsets: &shared.offsets,
+                stats: &shared.stats,
+                layout: &shared.layout,
+            };
+            let pair_stats = shared.prev_pair_stats();
+
+            return scene.queue_frame_with_grid(
+                &self.client,
+                &scene_ring,
+                &shared.vector_grid,
+                shared.centre_slot,
+                stream_frame,
+                &shared.held,
+                pair_stats,
+            );
+        }
 
         let pass = self
             .frame_pass
@@ -176,7 +199,6 @@ impl FrameFront {
         let follows_a_frame = frame > 0 && held.contains(&-1);
         let pair_stats = follows_a_frame.then(|| pass.reading_pair_stats_range(centre, centre - 1));
 
-        let stream_frame = u64::from(frame);
         scene.queue_frame(
             &self.client,
             &scene_ring,

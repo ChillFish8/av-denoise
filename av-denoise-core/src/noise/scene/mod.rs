@@ -7,6 +7,8 @@ mod fit_math;
 pub(crate) mod kernels;
 pub(crate) mod map;
 mod nnls;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod prefetch;
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;

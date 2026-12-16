@@ -5,6 +5,8 @@ use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
 use crate::motion::block_match::{MatchTargets, run_seeded_refine};
 use crate::motion::luma_ring::RingRole;
+use crate::motion::pass::grid::PassGrid;
+use crate::motion::pass::params::FINE;
 use crate::motion::pass::plane::run_frame_plane;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
@@ -128,7 +130,19 @@ impl FrameFront {
                 .as_mut()
                 .expect("only a front on the motion pass runs it");
             pass.run_centre(&front.client, &front.kernels, centre)
-        })
+        })?;
+
+        if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
+            let pass = self.frame_pass();
+            if centre >= pass.lead && centre - pass.lead < pass.real {
+                let stream_frame = centre - pass.lead;
+                let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
+                let vector_grid = PassGrid::for_level(self.width, self.height, &FINE);
+                ring.record_pass_frame(stream_frame, &ring_buffers, vector_grid, centre_slot, held);
+            }
+        }
+
+        Ok(())
     }
 
     pub(super) fn frame_pass(&self) -> &FramePass {
@@ -139,7 +153,7 @@ impl FrameFront {
 
     /// Composes the motion pass's camera models from `motion`, and joins its luma motion ring.
     pub(crate) fn set_shared_motion(&mut self, motion: SharedMotion) -> Result<(), GpuError> {
-        if self.mc_ctx.is_none() {
+        if self.frame_pass.is_none() {
             return Ok(());
         }
 
@@ -148,6 +162,12 @@ impl FrameFront {
         } else {
             let models = motion.ring.clone();
             self.set_pass_models(models);
+        }
+
+        if let Some(RingRole::Reader(ring)) = motion.luma_motion.as_ref()
+            && let Some(scene) = self.scene.as_mut()
+        {
+            scene.set_subsampling(ring.subsampling());
         }
 
         self.luma_motion = motion.luma_motion;
@@ -191,6 +211,10 @@ impl FrameFront {
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.reads_ring = true;
             pass.own = None;
+        }
+
+        if self.mc_ctx.is_none() {
+            return Ok(());
         }
 
         let input_pyramid = self.alloc_pyramid_ring()?;

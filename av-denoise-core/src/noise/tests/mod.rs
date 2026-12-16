@@ -1,9 +1,6 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour;
 mod colour_checks;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-mod colour_fit;
-mod colour_fit_checks;
 mod correlation;
 mod cut_gate;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

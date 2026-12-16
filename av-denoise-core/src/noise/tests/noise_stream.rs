@@ -1,21 +1,11 @@
 use anyhow::ensure;
 
 use super::device_align;
-use crate::engine::Geometry;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient};
-use crate::noise::colour::{CellFrame, ColourCells, ColourGrid, eight_bit_scale};
-use crate::noise::colour_blocks::ColourBlocks;
-use crate::noise::colour_fit::ColourFit;
 use crate::noise::derived::DerivedValues;
 use crate::noise::fold::{NoiseFold, NoiseSettings, fold_history};
-use crate::noise::history::{
-    NOISE_WINDOW_LEN,
-    ReadingHistory,
-    WindowBounds,
-    history_capacity,
-    record_reading,
-};
+use crate::noise::history::{NOISE_WINDOW_LEN, ReadingHistory, WindowBounds, record_reading};
 use crate::noise::reading::{READING_WORDS, ReadingRecord};
 use crate::noise::select::SelectBatch;
 use crate::noise::slot::{ReadingScratch, ReadingViews, partials_words, queue_reading, records_words};
@@ -50,20 +40,6 @@ struct GpuSpectrum {
     batch: SelectBatch,
 }
 
-/// The block means one stream pools colour cells from, and the cells and fit it pools into.
-struct ColourMeasure {
-    /// The block means of the newest frames.
-    blocks: ColourBlocks,
-    /// The grid of block means the stream's plane reads.
-    grid: ColourGrid,
-    /// The grain of every frame per colour cell, and the sums of the last window.
-    cells: ColourCells,
-    /// The grain model fitted from the last window.
-    fit: ColourFit,
-    /// The factor from a normalised residual to the 8-bit scale.
-    grain_scale: f32,
-}
-
 /// Measures one plane's noise over a ring of frames on rust-gpu.
 /// frames over a ring of slots, records each reading and folds the window.
 ///
@@ -73,8 +49,6 @@ pub(super) struct NoiseStream {
     client: GpuClient,
     /// The plane every frame covers.
     plane: Plane,
-    /// The frames the input ring holds.
-    frames: u32,
     /// The alignment each ring slot of the stats starts on.
     align: StorageAlign,
     /// The workgroup size the finishes run on.
@@ -99,8 +73,6 @@ pub(super) struct NoiseStream {
     history: ReadingHistory,
     /// The fold settings, the stream state, the derived values and the offset tables.
     fold: NoiseFold,
-    /// The colour cells each reading pools into, once the stream measures colour.
-    colour: Option<ColourMeasure>,
     /// The stream frames recorded since the last reset.
     recorded: u32,
 }
@@ -147,7 +119,6 @@ impl NoiseStream {
         let stream = NoiseStream {
             client: client.clone(),
             plane,
-            frames,
             align,
             cube_threads,
             input: client.upload(&ring_zeroes)?,
@@ -160,7 +131,6 @@ impl NoiseStream {
             spectrum,
             history,
             fold,
-            colour: None,
             recorded: 0,
         };
 
@@ -171,57 +141,9 @@ impl NoiseStream {
         self.plane
     }
 
-    /// Pools each reading's blocks into colour cells from the next reading on, with the block
-    /// means of `geometry` frames on `grid`.
-    ///
-    /// Gray frames have no block means, so the stream then pools nothing.
-    pub(super) fn measure_colour(
-        &mut self,
-        geometry: Geometry,
-        grid: ColourGrid,
-    ) -> Result<(), anyhow::Error> {
-        let blocks = ColourBlocks::new(&self.client, geometry, 0)?;
-        let Some(blocks) = blocks else {
-            return Ok(());
-        };
-
-        let channels = self.plane.channels;
-        let luma = grid == ColourGrid::Luma;
-        let capacity = history_capacity(self.frames / 2);
-        let format = geometry.input;
-        let grain_scale = format.max_value() * eight_bit_scale(format);
-
-        let measure = ColourMeasure {
-            blocks,
-            grid,
-            cells: ColourCells::new(&self.client, channels, luma, capacity)?,
-            fit: ColourFit::new(&self.client, channels, luma)?,
-            grain_scale,
-        };
-        self.colour = Some(measure);
-
-        Ok(())
-    }
-
     /// Uploads `ring` as the input ring every later step reads.
     pub(super) fn upload_input(&mut self, ring: &[f32]) -> Result<(), anyhow::Error> {
         self.input = self.client.upload_read_only(ring)?;
-        Ok(())
-    }
-
-    /// Queues the measure of stream frame `frame`'s block means from its `planes`, luma first.
-    ///
-    /// A stream that pools no colour cells queues nothing.
-    pub(super) fn queue_colour_means(
-        &self,
-        planes: [&GpuBuffer; 3],
-        frame: u32,
-    ) -> Result<(), anyhow::Error> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(());
-        };
-
-        colour.blocks.queue(planes, frame)?;
         Ok(())
     }
 
@@ -316,36 +238,6 @@ impl NoiseStream {
         Ok(())
     }
 
-    /// Queues the pooling of the stats in `slot`, read as stream frame `frame`, into that frame's
-    /// colour cells.
-    ///
-    /// A stream that pools no colour cells queues nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the block means of `frame` are not held.
-    pub(super) fn queue_colour_cells(&self, slot: u32, frame: u32) -> Result<(), anyhow::Error> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(());
-        };
-
-        let means = colour.blocks.read(colour.grid, frame);
-        let Some(means) = means else {
-            anyhow::bail!("the block colour of stream frame {frame} is not held");
-        };
-
-        let input = CellFrame {
-            records: self.records_view(slot),
-            means: &means,
-            width: self.plane.width,
-            height: self.plane.height,
-            grain_scale: colour.grain_scale,
-        };
-        colour.cells.queue_frame(&self.client, &input, frame)?;
-
-        Ok(())
-    }
-
     /// Queues the copy of `slot`'s reading into the history slot of stream frame `frame`, which
     /// then counts every frame up to `frame` as recorded.
     pub(super) fn record_reading(&mut self, slot: u32, frame: u32) -> Result<(), anyhow::Error> {
@@ -357,11 +249,6 @@ impl NoiseStream {
         self.recorded = self.recorded.max(count);
 
         Ok(())
-    }
-
-    /// The stream frames recorded since the last reset.
-    pub(super) fn stream_frame_count(&self) -> u32 {
-        self.recorded
     }
 
     /// Queues one fold of the recorded frames `bounds` names, then the window's colour sums and
@@ -392,26 +279,7 @@ impl NoiseStream {
 
         fold_history(&self.client, &self.fold, &self.history, bounds, None)?;
 
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(());
-        };
-
-        colour.cells.queue_window(&self.client, bounds)?;
-        let window = colour.cells.window();
-        colour.fit.queue(&self.client, window)?;
-
         Ok(())
-    }
-
-    /// Starts a new stream, so the next fold reads only frames recorded after this call.
-    pub(super) fn reset_stream(&mut self) {
-        self.recorded = 0;
-    }
-
-    /// The last window's colour sums, `None` for a stream that pools no colour cells.
-    pub(super) fn colour_window(&self) -> Option<&GpuBuffer> {
-        let colour = self.colour.as_ref();
-        colour.map(|colour| colour.cells.window())
     }
 
     pub(super) fn read_reading_words(&self, slot: u32) -> Vec<f32> {

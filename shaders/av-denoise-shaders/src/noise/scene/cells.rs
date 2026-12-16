@@ -8,6 +8,7 @@ use crate::helpers::{
     ffma,
     fmax,
     fmin,
+    fround,
     fsin,
     fsqrt,
     plane_max,
@@ -170,6 +171,14 @@ pub struct CellReadingsParams {
     pub blocks_x: u32,
     /// The fine blocks down the frame.
     pub blocks_y: u32,
+    /// Horizontal subsampling shift from the motion field to this plane.
+    pub shift_x: u32,
+    /// Vertical subsampling shift from the motion field to this plane.
+    pub shift_y: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    pub channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    pub channel_offset: u32,
     /// The lag table, one entry per member slot.
     pub members: [StackMemberEntry; STACK_MEMBERS as usize],
 }
@@ -216,6 +225,10 @@ struct ShiftFrame {
     width: u32,
     /// The plane's height in pixels.
     height: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    channel_offset: u32,
     /// [SHIFT_TILE] as an `f32`, the period of the shift filter.
     tile_size: f32,
 }
@@ -284,9 +297,13 @@ pub fn scene_cell_readings(
     let subgroup = udiv_unchecked(unit, plane_dim);
 
     // The fine block whose step cell starts at the cell's origin.
-    let block_x = (cell_x * 2).min(params.blocks_x - 1);
-    let block_y = (cell_y * 2).min(params.blocks_y - 1);
+    let step_x = 2_u32 << params.shift_x;
+    let step_y = 2_u32 << params.shift_y;
+    let block_x = (cell_x * step_x).min(params.blocks_x - 1);
+    let block_y = (cell_y * step_y).min(params.blocks_y - 1);
     let block = block_y * params.blocks_x + block_x;
+    let scale_x = (1_u32 << params.shift_x) as f32;
+    let scale_y = (1_u32 << params.shift_y) as f32;
 
     let mut lags = [0_i32; STACK_FRAMES as usize];
     let mut member_live = [0_u32; STACK_MEMBERS as usize];
@@ -310,15 +327,19 @@ pub fn scene_cell_readings(
         member_live[index] = u32::from(joins);
 
         if joins {
+            let moved_x = (vector_x as f32 + offset_x) / scale_x;
+            let moved_y = (vector_y as f32 + offset_y) / scale_y;
+            let whole_x = fround(moved_x) as i32;
+            let whole_y = fround(moved_y) as i32;
+            let frac_x = moved_x - whole_x as f32;
+            let frac_y = moved_y - whole_y as f32;
             places[index] = MemberPlace {
-                tile_x: origin_x + vector_x - SHIFT_MARGIN as i32,
-                tile_y: origin_y + vector_y - SHIFT_MARGIN as i32,
-                offset_x,
-                offset_y,
+                tile_x: origin_x + whole_x - SHIFT_MARGIN as i32,
+                tile_y: origin_y + whole_y - SHIFT_MARGIN as i32,
+                offset_x: frac_x,
+                offset_y: frac_y,
             };
 
-            let moved_x = vector_x as f32 + offset_x;
-            let moved_y = vector_y as f32 + offset_y;
             let moved_y_square = moved_y * moved_y;
             let moved_square = ffma(moved_x, moved_x, moved_y_square);
             let distance = fsqrt(moved_square);
@@ -333,11 +354,14 @@ pub fn scene_cell_readings(
     let frame = ShiftFrame {
         width,
         height,
+        channel_stride: params.channel_stride,
+        channel_offset: params.channel_offset,
         tile_size,
     };
     let mut scratch = ShiftScratch { tile, rows };
     let mut aligned = [0.0_f32; STACK_FRAMES as usize];
-    let centre_index = pixel_y * width + pixel_x;
+    let centre_pixel = pixel_y * width + pixel_x;
+    let centre_index = centre_pixel * params.channel_stride + params.channel_offset;
     let centre_value = read_unchecked(centre, centre_index);
     aligned[CENTRE as usize] = centre_value * CODE_SCALE;
 
@@ -357,19 +381,49 @@ pub fn scene_cell_readings(
         aligned[3] = shifted_sample(member_3, &mut scratch, unit, places[3], frame);
     }
 
+    let mut mean_partials = [0.0_f32; STACK_FRAMES as usize];
+    unroll!(FRAME in 0..5 => {
+        mean_partials[FRAME as usize] = plane_sum(aligned[FRAME as usize]);
+    });
+
+    if plane_lane == 0 {
+        unroll!(FRAME in 0..5 => {
+            write_unchecked(
+                sums,
+                FRAME * MAX_SUBGROUPS + subgroup,
+                mean_partials[FRAME as usize],
+            );
+        });
+    }
+
+    sync_cube();
+
+    let pixel_count = CELL_UNITS as f32;
+    let bessel_count = (CELL_UNITS - 1) as f32;
+    let mut demeaned = [0.0_f32; STACK_FRAMES as usize];
+    unroll!(FRAME in 0..5 => {
+        let index = FRAME as usize;
+        let frame_total = sum_subgroups(sums, FRAME, planes);
+        let frame_mean = frame_total / pixel_count;
+        demeaned[index] = aligned[index] - frame_mean;
+    });
+
+    // Every thread has read the spatial mean totals before the stack reduction reuses `sums`.
+    sync_cube();
+
     let mut neighbours = [0_u32; STACK_MEMBERS as usize];
     unroll!(MEMBER in 0..4 => {
         neighbours[MEMBER as usize] = towards_centre(&lags, &live, MEMBER);
     });
 
     // Each member's squared differences to the centre and to its neighbour, then the lag energies.
-    let centre_sample = aligned[CENTRE as usize];
+    let centre_sample = demeaned[CENTRE as usize];
     let mut stack_partials = [0.0_f32; STACK_SUMS as usize];
     unroll!(MEMBER in 0..4 => {
         let index = MEMBER as usize;
-        let neighbour_sample = read_unchecked(&aligned, neighbours[index]);
-        let to_centre = aligned[index] - centre_sample;
-        let to_neighbour = aligned[index] - neighbour_sample;
+        let neighbour_sample = read_unchecked(&demeaned, neighbours[index]);
+        let to_centre = demeaned[index] - centre_sample;
+        let to_neighbour = demeaned[index] - neighbour_sample;
         let counted = if live[index] != 0 { 1.0_f32 } else { 0.0 };
         let centre_square = to_centre * to_centre;
         let neighbour_square = to_neighbour * to_neighbour;
@@ -379,8 +433,8 @@ pub fn scene_cell_readings(
         stack_partials[(MEMBER + STACK_MEMBERS) as usize] = plane_sum(neighbour_masked);
     });
 
-    let lag1_energy = lag_energy(&aligned, &lags, &live, 1);
-    let lag2_energy = lag_energy(&aligned, &lags, &live, 2);
+    let lag1_energy = lag_energy(&demeaned, &lags, &live, 1);
+    let lag2_energy = lag_energy(&demeaned, &lags, &live, 2);
     stack_partials[LAG_SUMS as usize] = plane_sum(lag1_energy);
     stack_partials[(LAG_SUMS + 1) as usize] = plane_sum(lag2_energy);
 
@@ -396,7 +450,6 @@ pub fn scene_cell_readings(
 
     sync_cube();
 
-    let pixel_count = CELL_UNITS as f32;
     let mut neighbour_differences = [0.0_f32; STACK_MEMBERS as usize];
     let mut live_differences = [0.0_f32; STACK_MEMBERS as usize];
     let mut live_count = 0_u32;
@@ -404,8 +457,8 @@ pub fn scene_cell_readings(
         let index = MEMBER as usize;
         let centre_total = sum_subgroups(sums, MEMBER, planes);
         let neighbour_total = sum_subgroups(sums, MEMBER + STACK_MEMBERS, planes);
-        let to_centre = centre_total / pixel_count;
-        neighbour_differences[index] = neighbour_total / pixel_count;
+        let to_centre = centre_total / bessel_count;
+        neighbour_differences[index] = neighbour_total / bessel_count;
 
         if live[index] != 0 {
             write_unchecked(&mut live_differences, live_count, to_centre);
@@ -432,7 +485,7 @@ pub fn scene_cell_readings(
     };
     let mut groups = [0_u32; STACK_FRAMES as usize];
     let looks = merge_repeats(&neighbourhood, threshold, &mut groups);
-    let pixel_level = group_variance(&aligned, &live, &groups, looks);
+    let pixel_level = group_variance(&demeaned, &live, &groups, looks);
 
     let mut frame_total = 0.0_f32;
     let mut frame_count = 0.0_f32;
@@ -444,16 +497,17 @@ pub fn scene_cell_readings(
     });
 
     let temporal_mean = frame_total / frame_count;
-    write_unchecked(scratch.rows, unit, temporal_mean);
+    let centre_pixel = aligned[CENTRE as usize];
+    write_unchecked(scratch.rows, unit, centre_pixel);
 
-    // Every thread has read the first reduction's totals and written its temporal mean.
+    // Every thread has read the first reduction's totals and written its centre pixel.
     sync_cube();
 
-    let mean = &*scratch.rows;
-    let gradient_x = cell_gradient(mean, local_x, local_y, 1, 0);
-    let gradient_y = cell_gradient(mean, local_x, local_y, 0, 1);
-    let box_mean = cell_box_mean(mean, local_x, local_y, box_taps);
-    let high_pass = temporal_mean - box_mean;
+    let centre_pixels = &*scratch.rows;
+    let gradient_x = cell_gradient(centre_pixels, local_x, local_y, 1, 0);
+    let gradient_y = cell_gradient(centre_pixels, local_x, local_y, 0, 1);
+    let box_mean = cell_box_mean(centre_pixels, local_x, local_y, box_taps);
+    let high_pass = centre_pixel - box_mean;
 
     let gradient_y_square = gradient_y * gradient_y;
     let gradient_square = ffma(gradient_x, gradient_x, gradient_y_square);
@@ -485,7 +539,7 @@ pub fn scene_cell_readings(
         let luma_min = min_subgroups(sums, CELL_MIN, planes);
         let luma_max = max_subgroups(sums, CELL_MAX, planes);
 
-        let mut level = level_total / pixel_count;
+        let mut level = level_total / bessel_count;
         if looks < 2 {
             level = f32::from_bits(NAN_BITS);
         }
@@ -550,7 +604,8 @@ fn shifted_sample(
         let local_y = (unit >> 3) as i32;
         let sample_x = clamp_to(place.tile_x + SHIFT_MARGIN as i32 + local_x, frame.width);
         let sample_y = clamp_to(place.tile_y + SHIFT_MARGIN as i32 + local_y, frame.height);
-        let source = sample_y * frame.width + sample_x;
+        let pixel_index = sample_y * frame.width + sample_x;
+        let source = pixel_index * frame.channel_stride + frame.channel_offset;
         let value = read_unchecked(plane, source);
 
         return value * CODE_SCALE;
@@ -637,8 +692,9 @@ fn shifted_sample(
 fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: ShiftFrame) -> u32 {
     let sample_x = clamp_to(place.tile_x + tile_column as i32, frame.width);
     let sample_y = clamp_to(place.tile_y + tile_row as i32, frame.height);
+    let pixel_index = sample_y * frame.width + sample_x;
 
-    sample_y * frame.width + sample_x
+    pixel_index * frame.channel_stride + frame.channel_offset
 }
 
 /// A frame and its distance from the centre in frames.
@@ -784,11 +840,11 @@ fn group_variance(aligned: &[f32; 5], live: &[u32; 5], groups: &[u32; 5], looks:
     if looks >= 2 { variance } else { 0.0 }
 }
 
-/// The gradient of the cell's temporal mean at `(x, y)` along `(step_x, step_y)`.
+/// The gradient of the cell's centre frame at `(x, y)` along `(step_x, step_y)`.
 ///
 /// It takes central differences inside the cell and one-sided ones on its edges.
 #[inline(always)]
-fn cell_gradient(mean: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u32) -> f32 {
+fn cell_gradient(pixels: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u32) -> f32 {
     let position = x * step_x + y * step_y;
     let last = CELL_SIZE - 1;
     let before = if position == 0 { position } else { position - 1 };
@@ -799,23 +855,23 @@ fn cell_gradient(mean: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u
     let before_y = if step_y == 1 { before } else { y };
     let after_x = if step_x == 1 { after } else { x };
     let after_y = if step_y == 1 { after } else { y };
-    let lower = read_unchecked(mean, before_y * CELL_SIZE + before_x);
-    let upper = read_unchecked(mean, after_y * CELL_SIZE + after_x);
+    let lower = read_unchecked(pixels, before_y * CELL_SIZE + before_x);
+    let upper = read_unchecked(pixels, after_y * CELL_SIZE + after_x);
 
     (upper - lower) / span
 }
 
-/// The 3x3 box mean of the cell's temporal mean at `(x, y)`, repeating the cell's edges.
+/// The 3x3 box mean of the cell's centre frame at `(x, y)`, repeating the cell's edges.
 ///
 /// `box_taps` is 9, the taps the total divides by.
 #[inline(always)]
-fn cell_box_mean(mean: &[f32; ROW_WORDS], x: u32, y: u32, box_taps: f32) -> f32 {
+fn cell_box_mean(pixels: &[f32; ROW_WORDS], x: u32, y: u32, box_taps: f32) -> f32 {
     let mut total = 0.0_f32;
 
     unroll!(TAP in 0..9 => {
         let column = clamp_to(x as i32 + (TAP % 3) as i32 - 1, CELL_SIZE);
         let row = clamp_to(y as i32 + (TAP / 3) as i32 - 1, CELL_SIZE);
-        total += read_unchecked(mean, row * CELL_SIZE + column);
+        total += read_unchecked(pixels, row * CELL_SIZE + column);
     });
 
     total / box_taps
@@ -932,7 +988,7 @@ fn lag_pairs(lags: &[i32; 5], live: &[u32; 5], gap: i32) -> u32 {
 fn lag_reading(total: f32, pairs: u32) -> f32 {
     let mut reading = f32::from_bits(NAN_BITS);
     if pairs > 0 {
-        let samples = (pairs * CELL_UNITS) as f32;
+        let samples = (pairs * (CELL_UNITS - 1)) as f32;
         reading = total / samples;
     }
 

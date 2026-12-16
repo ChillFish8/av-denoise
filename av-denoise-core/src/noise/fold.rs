@@ -242,15 +242,15 @@ impl NoiseFold {
 /// Queues one fold of the history frames `bounds` names into the stream state, the derived values
 /// and the offset tables, in one launch.
 ///
-/// `luma_sigma`, when set, replaces channel 0's chains in the derived values. Without tables, both
-/// table bindings take the client's dummy buffer, which the kernel never touches.
+/// `scene_sigmas`, when set, replaces the active channels' chains in the derived values. Without
+/// tables, both table bindings take the client's dummy buffer, which the kernel never touches.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn fold_history(
     client: &GpuClient,
     fold: &NoiseFold,
     history: &ReadingHistory,
     bounds: WindowBounds,
-    luma_sigma: Option<f32>,
+    scene_sigmas: Option<[f32; 2]>,
 ) -> Result<(), GpuError> {
     let capacity = history.capacity();
     let dummy = client.dummy_buffer();
@@ -259,13 +259,18 @@ pub fn fold_history(
         None => (0, dummy, dummy),
     };
 
-    let scene_sigma = luma_sigma.unwrap_or(NO_SCENE_SIGMA);
+    let (scene_sigma_0, scene_sigma_1) = match scene_sigmas {
+        Some([sigma_0, sigma_1]) if fold.channels > 1 => (sigma_0, sigma_1),
+        Some([sigma_0, _]) => (sigma_0, NO_SCENE_SIGMA),
+        None => (NO_SCENE_SIGMA, NO_SCENE_SIGMA),
+    };
     let spec = [capacity, fold.channels, radius];
     let push = [
         bounds.centre(),
         bounds.first(),
         bounds.last(),
-        scene_sigma.to_bits(),
+        scene_sigma_0.to_bits(),
+        scene_sigma_1.to_bits(),
     ];
     let bindings = [
         history.records().whole(),

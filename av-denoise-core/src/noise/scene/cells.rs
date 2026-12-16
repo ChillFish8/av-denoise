@@ -40,6 +40,12 @@ const CLIP_LOW_CODE: f64 = 17.0;
 /// The highest 8-bit TV code a cell may touch and still join the fit.
 const CLIP_HIGH_CODE: f64 = 234.0;
 
+/// The lowest 8-bit TV chroma code.
+const CHROMA_CLIP_LOW_CODE: f64 = 16.0;
+
+/// The highest 8-bit TV chroma code.
+const CHROMA_CLIP_HIGH_CODE: f64 = 240.0;
+
 /// The 8-bit TV black level.
 const TV_BLACK: f64 = 16.0;
 
@@ -60,11 +66,30 @@ pub(crate) fn clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32) {
     (low as f32, high as f32)
 }
 
+/// The chroma clip limits of a `bit_depth`-bit video, in the 8-bit codes cell readings use.
+///
+/// They are 16 and 240 in 8-bit TV range, scaled for bit depth at other TV depths, and 0 and 255
+/// for full-range video.
+pub(crate) fn chroma_clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32) {
+    if full_range {
+        return (0.0, CODE_MAX as f32);
+    }
+
+    let low = tv_code_level(CHROMA_CLIP_LOW_CODE, bit_depth);
+    let high = tv_code_level(CHROMA_CLIP_HIGH_CODE, bit_depth);
+
+    (low as f32, high as f32)
+}
+
 fn clip_level(code: f64, bit_depth: u32, full_range: bool) -> f64 {
     if full_range {
         return (code - TV_BLACK) * CODE_MAX / TV_SPAN;
     }
 
+    tv_code_level(code, bit_depth)
+}
+
+fn tv_code_level(code: f64, bit_depth: u32) -> f64 {
     let depth_scale = 2f64.powi(bit_depth as i32 - 8);
     let depth_max = 2f64.powi(bit_depth as i32) - 1.0;
 

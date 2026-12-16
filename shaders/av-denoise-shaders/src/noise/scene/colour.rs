@@ -1,7 +1,7 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{CB, CR, FIELDS};
+use super::{CB, CR, FIELDS, LUMA};
 use crate::helpers::{read_unchecked, write_unchecked};
 use crate::noise::{CELL_SIZE, CHROMA_CENTRE, COLOUR_MEAN_FIELDS, NOISE_BLOCK};
 
@@ -18,13 +18,16 @@ pub struct CellColourParams {
     pub cells_y: u32,
     /// The block columns of the means grid.
     pub blocks_x: u32,
+    /// Non-zero when the kernel also writes each block's luma mean.
+    pub write_luma: u32,
 }
 
 /// Writes each cell's Cb and Cr in 8-bit codes from the means of the 16x16 block holding it.
 ///
 /// `means` holds [COLOUR_MEAN_FIELDS] values per block of a `blocks_x` wide grid, with chroma
-/// centred on 0. Each thread reads for a clamped cell before its bounds check, so the descriptors
-/// load ahead of any branch. The grid holds at least one cell.
+/// centred on 0. When `write_luma` is non-zero, it also writes the block's luma mean. Each thread
+/// reads for a clamped cell before its bounds check, so the descriptors load ahead of any branch.
+/// The grid holds at least one cell.
 #[spirv(compute(threads(64)))]
 pub fn scene_cell_colour(
     #[spirv(global_invocation_id)] global_id: UVec3,
@@ -42,11 +45,15 @@ pub fn scene_cell_colour(
     let block_y = cell_y / CELLS_PER_BLOCK;
     let block = block_y * params.blocks_x + block_x;
     let mean_base = block * COLOUR_MEAN_FIELDS;
+    let luma_mean = read_unchecked(means, mean_base);
     let blue_mean = read_unchecked(means, mean_base + 1);
     let red_mean = read_unchecked(means, mean_base + 2);
 
     if cell < cells {
         let reading_base = cell * FIELDS;
+        if params.write_luma != 0 {
+            write_unchecked(readings, reading_base + LUMA, luma_mean);
+        }
         write_unchecked(readings, reading_base + CB, blue_mean + CHROMA_CENTRE);
         write_unchecked(readings, reading_base + CR, red_mean + CHROMA_CENTRE);
     }

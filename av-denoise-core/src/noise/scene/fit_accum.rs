@@ -1,13 +1,22 @@
 use super::fit::{
+    CALM_SCALE_FLOOR,
     CORRECTED_FLOOR,
     GroupFit,
+    GroupScratch,
     HUBER,
     ITERATIONS,
+    LAG_GROWTH_DEADZONE,
     LEAK_FEATURES,
+    LEAK_IRLS_ROUNDS,
+    LEVEL_FLOOR,
+    LUMA_REFINE_ROUNDS,
     MAD_SCALE,
+    PRIOR_CELLS,
+    PRIOR_LUMA_FRACTION,
     PriorRow,
     RIDGE,
     SPREAD_FLOOR,
+    STACK_FRAMES,
     SceneCells,
 };
 use super::fit_math::{
@@ -15,39 +24,14 @@ use super::fit_math::{
     fast_exp_f32,
     fast_ln_f32,
     quantile_u32_in_place,
+    sat_hat_pair,
+    sat_hat_pair_f32,
     weighted_median_keys,
 };
 use super::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
 
 /// Block size for 8-wide `f32` SIMD accumulation before flushing into `f64` totals.
 const ACCUM_BLOCK: usize = 256;
-
-/// Reusable per-worker scratch buffers for fitting one colour group subset.
-#[derive(Default)]
-pub(super) struct GroupScratch {
-    pub(super) eta: Vec<f32>,
-    pub(super) grain: Vec<f32>,
-    pub(super) inv_grain: Vec<f32>,
-    pub(super) targets: Vec<f32>,
-    pub(super) solve_weights: Vec<f32>,
-    pub(super) weights: Vec<f32>,
-    pub(super) deviations: Vec<f32>,
-    pub(super) median_buf: Vec<u32>,
-    pub(super) pairs: Vec<(u32, f32)>,
-}
-
-impl GroupScratch {
-    pub(super) fn prepare(&mut self, len: usize, usable: usize) {
-        self.eta.resize(usable, 0.0);
-        self.grain.resize(len, 0.0);
-        self.inv_grain.resize(usable, 0.0);
-        self.targets.resize(len, 0.0);
-        self.solve_weights.resize(usable, 0.0);
-        self.weights.resize(usable, 0.0);
-        self.deviations.resize(usable, 0.0);
-        self.median_buf.resize(len, 0);
-    }
-}
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -62,112 +46,80 @@ fn hsum8_f64(lanes: [f32; 8]) -> f64 {
     a + b
 }
 
-/// Finishes leak features, calm weights, `flat_eta`, and iteration-0 targets inside AVX2+FMA.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "disjoint SoA slices for vectorized scene preparation"
-)]
+/// Scalar quantile summaries shared across scene preparation.
+#[derive(Clone, Copy)]
+pub(super) struct PrepStats {
+    pub(super) grad_per_unit: f32,
+    pub(super) detail_per_unit: f32,
+    pub(super) lag_ratio: f32,
+    pub(super) level: f32,
+    pub(super) start_median: f64,
+}
+
+/// Finishes leak features, calm weights, robust leak `gamma_0`, and frozen targets.
 pub(super) fn finalize_prep(
     cells: &mut SceneCells,
-    grad_per_unit: f32,
-    detail_per_unit: f32,
-    growth_median: f32,
-    level: f32,
-    start_median: f64,
+    stats: PrepStats,
     scores: &mut Vec<f32>,
     keys: &mut Vec<u32>,
     pairs: &mut Vec<(u32, f32)>,
+    scratch: &mut GroupScratch,
 ) {
     #[cfg(target_arch = "x86_64")]
     if has_avx2_fma() {
         // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support on this CPU.
-        unsafe {
-            finalize_prep_avx2(
-                cells,
-                grad_per_unit,
-                detail_per_unit,
-                growth_median,
-                level,
-                start_median,
-                scores,
-                keys,
-                pairs,
-            );
-        }
+        unsafe { finalize_prep_avx2(cells, stats, scores, keys, pairs, scratch) };
         return;
     }
 
-    finalize_prep_impl(
-        cells,
-        grad_per_unit,
-        detail_per_unit,
-        growth_median,
-        level,
-        start_median,
-        scores,
-        keys,
-        pairs,
-    );
+    finalize_prep_impl(cells, stats, scores, keys, pairs, scratch);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "disjoint SoA slices for vectorized scene preparation"
-)]
 fn finalize_prep_avx2(
     cells: &mut SceneCells,
-    grad_per_unit: f32,
-    detail_per_unit: f32,
-    growth_median: f32,
-    level: f32,
-    start_median: f64,
+    stats: PrepStats,
     scores: &mut Vec<f32>,
     keys: &mut Vec<u32>,
     pairs: &mut Vec<(u32, f32)>,
+    scratch: &mut GroupScratch,
 ) {
-    finalize_prep_impl(
-        cells,
-        grad_per_unit,
-        detail_per_unit,
-        growth_median,
-        level,
-        start_median,
-        scores,
-        keys,
-        pairs,
-    );
+    finalize_prep_impl(cells, stats, scores, keys, pairs, scratch);
 }
 
 #[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "disjoint SoA slices for vectorized scene preparation"
-)]
 fn finalize_prep_impl(
     cells: &mut SceneCells,
-    grad_per_unit: f32,
-    detail_per_unit: f32,
-    growth_median: f32,
-    level: f32,
-    start_median: f64,
+    stats: PrepStats,
     scores: &mut Vec<f32>,
     keys: &mut Vec<u32>,
     pairs: &mut Vec<(u32, f32)>,
+    scratch: &mut GroupScratch,
 ) {
+    let PrepStats {
+        grad_per_unit,
+        detail_per_unit,
+        lag_ratio,
+        level,
+        start_median,
+    } = stats;
     let len = cells.values.len();
     let usable = cells.usable;
+    scratch.prepare(len, usable);
+
     cells.leak0.resize(len, 0.0);
     cells.leak1.resize(len, 0.0);
     cells.leak2.resize(len, 0.0);
     cells.leak3.resize(len, 0.0);
 
+    let baseline_grain_mean = level * (1.0 / STACK_FRAMES as f32);
+    let lag_threshold = LAG_GROWTH_DEADZONE * lag_ratio;
     for i in 0..len {
-        let grain_mean = cells.grain_in_mean[i];
+        let grain_mean = cells.grain_in_mean[i].min(baseline_grain_mean);
         let gradient = (cells.gradients[i] - grad_per_unit * grain_mean).max(0.0);
         let detail = (cells.details[i] - detail_per_unit * grain_mean).max(0.0);
-        let excess = cells.growth[i] - growth_median;
+        let excess = cells.lag2[i] - lag_threshold * cells.lag1[i];
         let lag_growth = if excess.is_finite() { excess.max(0.0) } else { 0.0 };
 
         cells.leak0[i] = gradient;
@@ -183,7 +135,7 @@ fn finalize_prep_impl(
 
     for (i, score_slot) in scores.iter_mut().enumerate().take(usable) {
         let speed = cells.speeds[i];
-        let score = speed * speed + cells.leak3[i] * inv_level;
+        let score = speed * speed;
         *score_slot = score;
         if score.is_finite() {
             keys.push(f32_total_key(score));
@@ -196,52 +148,247 @@ fn finalize_prep_impl(
 
     cells.calm.resize(usable, 0.0);
     keys.resize(usable, 0);
-    for i in 0..usable {
-        let relative = scores[i] * inv_halving;
-        let sq = relative * relative;
-        cells.calm[i] = 1.0 / (1.0 + sq * sq);
-        keys[i] = f32_total_key(cells.values[i]);
+    for (i, score_slot) in scores.iter_mut().enumerate().take(usable) {
+        let relative = *score_slot * inv_halving;
+        let motion_sq = relative * relative;
+        let motion_calm = 1.0 / (1.0 + motion_sq * motion_sq);
+        let drift_ratio = cells.leak3[i] * inv_level;
+        let drift_calm = 1.0 / (1.0 + drift_ratio * drift_ratio);
+        let base_calm = motion_calm * drift_calm;
+        *score_slot = base_calm;
+        cells.calm[i] = base_calm;
     }
 
-    let flat_level = weighted_median_keys(&keys[..usable], &cells.calm[..usable], pairs);
-    cells.flat_eta = flat_level.ln();
-
+    // Stage 1: Huber-weighted robust leak fit against the flat starting baseline.
     let inv_start_median = 1.0 / start_median;
-    let gamma = fit_leak_impl::<true>(cells, &[], &[], start_median, inv_start_median);
-    cells.gamma_0 = gamma;
+    let start_f32 = start_median as f32;
+    let inv_start_f32 = inv_start_median as f32;
+    scratch.weights[..usable].fill(1.0);
+    let mut gamma = [0.0; LEAK_FEATURES];
 
-    let mut targets_0 = std::mem::take(&mut cells.targets_0);
-    let mut solve_weights_0 = std::mem::take(&mut cells.solve_weights_0);
-    targets_0.resize(len, 0.0);
-    solve_weights_0.resize(usable, 0.0);
+    for round in 0..LEAK_IRLS_ROUNDS {
+        gamma =
+            fit_leak_weighted_impl::<true>(cells, &[], &[], &scratch.weights, start_median, inv_start_median);
+        if round + 1 < LEAK_IRLS_ROUNDS {
+            update_leak_huber_weights::<true>(cells, gamma, start_f32, inv_start_f32, keys, scratch);
+        }
+    }
 
+    // Stage 2: Estimate unfloored corrected flat level and fit luma baseline.
+    let min_level = LEVEL_FLOOR as f32;
     let g0 = gamma[0] as f32;
     let g1 = gamma[1] as f32;
     let g2 = gamma[2] as f32;
     let g3 = gamma[3] as f32;
-    let floor = (CORRECTED_FLOOR * start_median) as f32;
-    let inv_grain = inv_start_median as f32;
+
+    for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
+        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
+        let corrected = (cells.values[i] - leak).max(min_level);
+        *key_slot = f32_total_key(corrected);
+
+        let share = leak * inv_start_f32;
+        scratch.solve_weights[i] = cells.calm[i] / (1.0 + share * share);
+    }
+
+    let stage1_flat =
+        weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
+    let floor_stage1 = (CORRECTED_FLOOR * stage1_flat) as f32;
+    let inv_stage1_f32 = (1.0 / stage1_flat) as f32;
+    let calm_scale = (stage1_flat as f32).min(level).max(CALM_SCALE_FLOOR);
+    let inv_calm_scale = 1.0 / calm_scale;
+
+    for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
+        let texture_leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2;
+        let leak = texture_leak + cells.leak3[i] * g3;
+        let corrected = (cells.values[i] - leak).max(floor_stage1);
+        scratch.targets[i] = fast_ln_f32(corrected);
+        *key_slot = f32_total_key(corrected);
+
+        let texture_ratio = texture_leak * inv_calm_scale;
+        let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
+        let calm = scores[i] * flatness;
+        cells.calm[i] = calm;
+
+        let share = leak * inv_stage1_f32;
+        scratch.solve_weights[i] = calm / (1.0 + share * share);
+    }
+
+    let stage1_flat =
+        weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
+    let stage1_flat_eta = stage1_flat.ln();
+    let stage1_prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * usable as f64);
+    fit_luma_baseline_impl(cells, stage1_flat_eta, stage1_prior_luma, keys, scratch);
+
+    for _ in 0..LUMA_REFINE_ROUNDS {
+        update_leak_huber_weights::<false>(cells, gamma, 0.0, 1.0, keys, scratch);
+        gamma = fit_leak_weighted_impl::<false>(
+            cells,
+            &scratch.grain,
+            &scratch.inv_grain,
+            &scratch.weights,
+            0.0,
+            1.0,
+        );
+    }
+
+    // Freeze gamma and precompute shared leak-corrected targets and base weights.
+    cells.gamma_0 = gamma;
+
+    let mut targets_0 = std::mem::take(&mut cells.targets_0);
+    let mut solve_weights_0 = std::mem::take(&mut cells.solve_weights_0);
+    targets_0.resize(usable, 0.0);
+    solve_weights_0.resize(usable, 0.0);
+
+    let fg0 = gamma[0] as f32;
+    let fg1 = gamma[1] as f32;
+    let fg2 = gamma[2] as f32;
+    let fg3 = gamma[3] as f32;
+    let floor_scale = CORRECTED_FLOOR as f32;
+    let mut total_base_weight = 0.0f64;
 
     for i in 0..usable {
-        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
-        let corrected = (cells.values[i] - leak).max(floor);
+        let texture_leak = cells.leak0[i] * fg0 + cells.leak1[i] * fg1 + cells.leak2[i] * fg2;
+        let leak = texture_leak + cells.leak3[i] * fg3;
+        let luma_grain = scratch.grain[i];
+        let corrected = (cells.values[i] - leak).max(floor_scale * luma_grain);
         targets_0[i] = fast_ln_f32(corrected);
+        keys[i] = f32_total_key(corrected);
 
-        let share = leak * inv_grain;
-        solve_weights_0[i] = cells.calm[i] / (1.0 + share * share);
+        let texture_ratio = texture_leak * inv_calm_scale;
+        let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
+        let calm = scores[i] * flatness;
+        cells.calm[i] = calm;
+
+        let share = leak * scratch.inv_grain[i];
+        let weight = calm / (1.0 + share * share);
+        solve_weights_0[i] = weight;
+        total_base_weight += f64::from(weight);
     }
 
-    for (i, target_slot) in targets_0.iter_mut().enumerate().take(len).skip(usable) {
-        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
-        let corrected = (cells.values[i] - leak).max(floor);
-        *target_slot = fast_ln_f32(corrected);
-    }
+    let corrected_flat_level = weighted_median_keys(&keys[..usable], &solve_weights_0[..usable], pairs);
+    let flat_eta = corrected_flat_level.ln();
+    let flat_eta_f32 = flat_eta as f32;
 
+    for i in 0..usable {
+        let residual = (targets_0[i] - flat_eta_f32).abs();
+        keys[i] = f32_total_key(residual);
+    }
+    let base_spread = MAD_SCALE * quantile_u32_in_place(&mut keys[..usable], 0.5) + SPREAD_FLOOR;
+
+    cells.corrected_flat_level = corrected_flat_level;
+    cells.flat_eta = flat_eta;
+    cells.total_base_weight = total_base_weight;
+    cells.base_spread = base_spread;
     cells.targets_0 = targets_0;
     cells.solve_weights_0 = solve_weights_0;
 }
 
-/// Runs the full alternating leak and colour curve fit for one colour group subset.
+#[inline(always)]
+fn update_leak_huber_weights<const CONST_GRAIN: bool>(
+    cells: &SceneCells,
+    gamma: [f64; LEAK_FEATURES],
+    const_grain: f32,
+    const_inv_grain: f32,
+    keys: &mut [u32],
+    scratch: &mut GroupScratch,
+) {
+    let usable = cells.usable;
+    let g0 = gamma[0] as f32;
+    let g1 = gamma[1] as f32;
+    let g2 = gamma[2] as f32;
+    let g3 = gamma[3] as f32;
+    let grain = &scratch.grain[..usable];
+    let inv_grain = &scratch.inv_grain[..usable];
+    let devs = &mut scratch.deviations[..usable];
+
+    for i in 0..usable {
+        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
+        let base = if CONST_GRAIN { const_grain } else { grain[i] };
+        let inv_base = if CONST_GRAIN {
+            const_inv_grain
+        } else {
+            inv_grain[i]
+        };
+        let residual = ((cells.values[i] - base - leak) * inv_base).abs();
+        devs[i] = residual;
+        keys[i] = f32_total_key(residual);
+    }
+
+    let spread = MAD_SCALE * quantile_u32_in_place(&mut keys[..usable], 0.5) + SPREAD_FLOOR;
+    let inv_threshold = (1.0 / (HUBER * spread)) as f32;
+    let weights = &mut scratch.weights[..usable];
+    for i in 0..usable {
+        weights[i] = 1.0 / (devs[i] * inv_threshold).max(1.0);
+    }
+}
+
+#[inline(always)]
+fn fit_luma_baseline_impl(
+    cells: &SceneCells,
+    flat_eta: f64,
+    prior_luma: f64,
+    keys: &mut [u32],
+    scratch: &mut GroupScratch,
+) {
+    let usable = cells.usable;
+    let mut beta = [0.0; MAX_EQUATION_COLUMNS];
+
+    for iter in 0..2 {
+        let mut equations = NormalEquations::new(5);
+        accumulate_gram_impl::<true, false, false>(
+            cells,
+            &scratch.targets,
+            &scratch.solve_weights,
+            &mut equations,
+        );
+
+        for knot in 0..5 {
+            let mut row = [0.0; 5];
+            row[knot] = 1.0;
+            equations.add_row(&row, flat_eta, prior_luma);
+        }
+
+        equations.solve_ridge_into(RIDGE, &mut beta);
+
+        let b = [
+            beta[0] as f32,
+            beta[1] as f32,
+            beta[2] as f32,
+            beta[3] as f32,
+            beta[4] as f32,
+        ];
+
+        for seg in 0..4 {
+            let start = cells.seg_offsets[seg];
+            let end = cells.seg_offsets[seg + 1];
+            let b0 = b[seg];
+            let b1 = b[seg + 1];
+            for (i, key_slot) in keys.iter_mut().enumerate().take(end).skip(start) {
+                let eta = cells.luma_w0[i] * b0 + cells.luma_w1[i] * b1;
+                if iter == 0 {
+                    let dev = (scratch.targets[i] - eta).abs();
+                    scratch.deviations[i] = dev;
+                    *key_slot = f32_total_key(dev);
+                } else {
+                    let cell_grain = fast_exp_f32(eta);
+                    scratch.grain[i] = cell_grain;
+                    scratch.inv_grain[i] = 1.0 / cell_grain;
+                }
+            }
+        }
+
+        if iter == 0 {
+            let spread = MAD_SCALE * quantile_u32_in_place(&mut keys[..usable], 0.5) + SPREAD_FLOOR;
+            let inv_threshold = (1.0 / (HUBER * spread)) as f32;
+            for i in 0..usable {
+                let huber = 1.0 / (scratch.deviations[i] * inv_threshold).max(1.0);
+                scratch.solve_weights[i] *= huber;
+            }
+        }
+    }
+}
+
+/// Runs the Huber-weighted colour curve fit for one colour group subset over frozen targets.
 pub(super) fn run_fit_groups<const LUMA: bool, const SAT: bool, const HUE: bool>(
     cells: &SceneCells,
     columns: usize,
@@ -278,7 +425,7 @@ fn run_fit_groups_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
     scratch: &mut GroupScratch,
 ) -> GroupFit {
     let usable = cells.usable;
-    let mut gamma = cells.gamma_0;
+    let gamma = cells.gamma_0;
     let mut beta = [0.0; MAX_EQUATION_COLUMNS];
 
     for iter in 0..ITERATIONS {
@@ -292,11 +439,16 @@ fn run_fit_groups_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
                 &mut equations,
             );
         } else {
-            gamma = fit_leak_impl::<false>(cells, &scratch.grain, &scratch.inv_grain, 0.0, 1.0);
-            compute_iter_targets_impl(cells, gamma, scratch);
+            let base_weights = &cells.solve_weights_0[..usable];
+            let huber_weights = &scratch.weights[..usable];
+            let solve_weights = &mut scratch.solve_weights[..usable];
+            for i in 0..usable {
+                solve_weights[i] = base_weights[i] * huber_weights[i];
+            }
+
             accumulate_gram_impl::<LUMA, SAT, HUE>(
                 cells,
-                &scratch.targets,
+                &cells.targets_0,
                 &scratch.solve_weights,
                 &mut equations,
             );
@@ -309,28 +461,23 @@ fn run_fit_groups_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
 
         equations.solve_ridge_into(RIDGE, &mut beta);
 
-        let targets_override = if iter == 0 {
-            Some(cells.targets_0.as_slice())
-        } else {
-            None
-        };
         if iter + 1 == ITERATIONS {
-            eval_eta_impl::<LUMA, SAT, HUE, true>(cells, &beta, targets_override, scratch);
+            eval_eta_impl::<LUMA, SAT, HUE, true>(cells, &beta, scratch);
         } else {
-            eval_eta_impl::<LUMA, SAT, HUE, false>(cells, &beta, targets_override, scratch);
-        }
+            eval_eta_impl::<LUMA, SAT, HUE, false>(cells, &beta, scratch);
+            let spread =
+                MAD_SCALE * quantile_u32_in_place(&mut scratch.median_buf[..usable], 0.5) + SPREAD_FLOOR;
+            let inv_threshold = (1.0 / (HUBER * spread)) as f32;
 
-        let spread = MAD_SCALE * quantile_u32_in_place(&mut scratch.median_buf, 0.5) + SPREAD_FLOOR;
-        let inv_threshold = (1.0 / (HUBER * spread)) as f32;
-
-        let devs = &scratch.deviations[..usable];
-        let weights = &mut scratch.weights[..usable];
-        for i in 0..usable {
-            weights[i] = 1.0 / (devs[i] * inv_threshold).max(1.0);
+            let devs = &scratch.deviations[..usable];
+            let weights = &mut scratch.weights[..usable];
+            for i in 0..usable {
+                weights[i] = 1.0 / (devs[i] * inv_threshold).max(1.0);
+            }
         }
     }
 
-    let rss = compute_rss_impl(cells, gamma, scratch);
+    let rss = compute_rss_impl(cells, scratch);
 
     GroupFit {
         beta,
@@ -341,10 +488,11 @@ fn run_fit_groups_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
 }
 
 #[inline(always)]
-fn fit_leak_impl<const CONST_GRAIN: bool>(
+fn fit_leak_weighted_impl<const CONST_GRAIN: bool>(
     cells: &SceneCells,
     grain: &[f32],
     inv_grain: &[f32],
+    weights: &[f32],
     const_grain: f64,
     const_inv_grain: f64,
 ) -> [f64; LEAK_FEATURES] {
@@ -355,26 +503,15 @@ fn fit_leak_impl<const CONST_GRAIN: bool>(
     let leak1 = &cells.leak1[..usable];
     let leak2 = &cells.leak2[..usable];
     let leak3 = &cells.leak3[..usable];
+    let weights = &weights[..usable];
 
     let mut upper = [0.0f64; 10];
     let mut cross = [0.0f64; 4];
 
     let mut offset = 0;
     while offset + ACCUM_BLOCK <= usable {
-        let mut g0 = [0.0f32; 8];
-        let mut g1 = [0.0f32; 8];
-        let mut g2 = [0.0f32; 8];
-        let mut g3 = [0.0f32; 8];
-        let mut g4 = [0.0f32; 8];
-        let mut g5 = [0.0f32; 8];
-        let mut g6 = [0.0f32; 8];
-        let mut g7 = [0.0f32; 8];
-        let mut g8 = [0.0f32; 8];
-        let mut g9 = [0.0f32; 8];
-        let mut c0 = [0.0f32; 8];
-        let mut c1 = [0.0f32; 8];
-        let mut c2 = [0.0f32; 8];
-        let mut c3 = [0.0f32; 8];
+        let mut g = [[0.0f32; 8]; 10];
+        let mut c = [[0.0f32; 8]; 4];
 
         let end = offset + ACCUM_BLOCK;
         let v_blk = &values[offset..end];
@@ -382,6 +519,7 @@ fn fit_leak_impl<const CONST_GRAIN: bool>(
         let l1_blk = &leak1[offset..end];
         let l2_blk = &leak2[offset..end];
         let l3_blk = &leak3[offset..end];
+        let w_blk = &weights[offset..end];
         let gr_blk = if CONST_GRAIN { v_blk } else { &grain[offset..end] };
         let ig_blk = if CONST_GRAIN {
             v_blk
@@ -412,38 +550,36 @@ fn fit_leak_impl<const CONST_GRAIN: bool>(
                     )
                 };
 
-                c0[lane] += r0 * excess;
-                c1[lane] += r1 * excess;
-                c2[lane] += r2 * excess;
-                c3[lane] += r3 * excess;
+                let weight = w_blk[idx];
+                let wr0 = weight * r0;
+                let wr1 = weight * r1;
+                let wr2 = weight * r2;
+                let wr3 = weight * r3;
 
-                g0[lane] += r0 * r0;
-                g1[lane] += r0 * r1;
-                g2[lane] += r0 * r2;
-                g3[lane] += r0 * r3;
-                g4[lane] += r1 * r1;
-                g5[lane] += r1 * r2;
-                g6[lane] += r1 * r3;
-                g7[lane] += r2 * r2;
-                g8[lane] += r2 * r3;
-                g9[lane] += r3 * r3;
+                c[0][lane] += wr0 * excess;
+                c[1][lane] += wr1 * excess;
+                c[2][lane] += wr2 * excess;
+                c[3][lane] += wr3 * excess;
+
+                g[0][lane] += wr0 * r0;
+                g[1][lane] += wr0 * r1;
+                g[2][lane] += wr0 * r2;
+                g[3][lane] += wr0 * r3;
+                g[4][lane] += wr1 * r1;
+                g[5][lane] += wr1 * r2;
+                g[6][lane] += wr1 * r3;
+                g[7][lane] += wr2 * r2;
+                g[8][lane] += wr2 * r3;
+                g[9][lane] += wr3 * r3;
             }
         }
 
-        upper[0] += hsum8_f64(g0);
-        upper[1] += hsum8_f64(g1);
-        upper[2] += hsum8_f64(g2);
-        upper[3] += hsum8_f64(g3);
-        upper[4] += hsum8_f64(g4);
-        upper[5] += hsum8_f64(g5);
-        upper[6] += hsum8_f64(g6);
-        upper[7] += hsum8_f64(g7);
-        upper[8] += hsum8_f64(g8);
-        upper[9] += hsum8_f64(g9);
-        cross[0] += hsum8_f64(c0);
-        cross[1] += hsum8_f64(c1);
-        cross[2] += hsum8_f64(c2);
-        cross[3] += hsum8_f64(c3);
+        for k in 0..10 {
+            upper[k] += hsum8_f64(g[k]);
+        }
+        for k in 0..4 {
+            cross[k] += hsum8_f64(c[k]);
+        }
         offset = end;
     }
 
@@ -467,21 +603,27 @@ fn fit_leak_impl<const CONST_GRAIN: bool>(
             )
         };
 
-        cross[0] += r0 * excess;
-        cross[1] += r1 * excess;
-        cross[2] += r2 * excess;
-        cross[3] += r3 * excess;
+        let weight = f64::from(weights[idx]);
+        let wr0 = weight * r0;
+        let wr1 = weight * r1;
+        let wr2 = weight * r2;
+        let wr3 = weight * r3;
 
-        upper[0] += r0 * r0;
-        upper[1] += r0 * r1;
-        upper[2] += r0 * r2;
-        upper[3] += r0 * r3;
-        upper[4] += r1 * r1;
-        upper[5] += r1 * r2;
-        upper[6] += r1 * r3;
-        upper[7] += r2 * r2;
-        upper[8] += r2 * r3;
-        upper[9] += r3 * r3;
+        cross[0] += wr0 * excess;
+        cross[1] += wr1 * excess;
+        cross[2] += wr2 * excess;
+        cross[3] += wr3 * excess;
+
+        upper[0] += wr0 * r0;
+        upper[1] += wr0 * r1;
+        upper[2] += wr0 * r2;
+        upper[3] += wr0 * r3;
+        upper[4] += wr1 * r1;
+        upper[5] += wr1 * r2;
+        upper[6] += wr1 * r3;
+        upper[7] += wr2 * r2;
+        upper[8] += wr2 * r3;
+        upper[9] += wr3 * r3;
     }
 
     if CONST_GRAIN {
@@ -499,44 +641,6 @@ fn fit_leak_impl<const CONST_GRAIN: bool>(
     equations.solve_nonnegative_into(&mut solution);
 
     [solution[0], solution[1], solution[2], solution[3]]
-}
-
-#[inline(always)]
-fn compute_iter_targets_impl(cells: &SceneCells, gamma: [f64; LEAK_FEATURES], scratch: &mut GroupScratch) {
-    let len = cells.values.len();
-    let usable = cells.usable;
-    let g0 = gamma[0] as f32;
-    let g1 = gamma[1] as f32;
-    let g2 = gamma[2] as f32;
-    let g3 = gamma[3] as f32;
-    let floor_scale = CORRECTED_FLOOR as f32;
-
-    let values = &cells.values;
-    let leak0 = &cells.leak0;
-    let leak1 = &cells.leak1;
-    let leak2 = &cells.leak2;
-    let leak3 = &cells.leak3;
-    let calm = &cells.calm;
-    let grain = &scratch.grain;
-    let inv_grain = &scratch.inv_grain;
-    let weights = &scratch.weights;
-    let targets = &mut scratch.targets;
-    let solve_weights = &mut scratch.solve_weights;
-
-    for i in 0..usable {
-        let leak = leak0[i] * g0 + leak1[i] * g1 + leak2[i] * g2 + leak3[i] * g3;
-        let corrected = (values[i] - leak).max(floor_scale * grain[i]);
-        targets[i] = fast_ln_f32(corrected);
-
-        let share = leak * inv_grain[i];
-        solve_weights[i] = weights[i] * calm[i] / (1.0 + share * share);
-    }
-
-    for i in usable..len {
-        let leak = leak0[i] * g0 + leak1[i] * g1 + leak2[i] * g2 + leak3[i] * g3;
-        let corrected = (values[i] - leak).max(floor_scale * grain[i]);
-        targets[i] = fast_ln_f32(corrected);
-    }
 }
 
 #[inline(always)]
@@ -610,12 +714,11 @@ fn accumulate_gram_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
                         r1[lane] += ww1 * target;
 
                         if SAT {
-                            let sat = s_blk[idx];
-                            let sat2 = sat * sat;
-                            c0_s0[lane] += ww0 * sat;
-                            c0_s1[lane] += ww0 * sat2;
-                            c1_s0[lane] += ww1 * sat;
-                            c1_s1[lane] += ww1 * sat2;
+                            let (sat_mid, sat_high) = sat_hat_pair_f32(s_blk[idx]);
+                            c0_s0[lane] += ww0 * sat_mid;
+                            c0_s1[lane] += ww0 * sat_high;
+                            c1_s0[lane] += ww1 * sat_mid;
+                            c1_s1[lane] += ww1 * sat_high;
                         }
 
                         if HUE {
@@ -666,12 +769,11 @@ fn accumulate_gram_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
                 luma_rhs[seg + 1] += ww1 * target;
 
                 if SAT {
-                    let sat = f64::from(sat_arr[idx]);
-                    let sat2 = sat * sat;
-                    luma_chroma[seg][0] += ww0 * sat;
-                    luma_chroma[seg][1] += ww0 * sat2;
-                    luma_chroma[seg + 1][0] += ww1 * sat;
-                    luma_chroma[seg + 1][1] += ww1 * sat2;
+                    let (sat_mid, sat_high) = sat_hat_pair(f64::from(sat_arr[idx]));
+                    luma_chroma[seg][0] += ww0 * sat_mid;
+                    luma_chroma[seg][1] += ww0 * sat_high;
+                    luma_chroma[seg + 1][0] += ww1 * sat_mid;
+                    luma_chroma[seg + 1][1] += ww1 * sat_high;
                 }
 
                 if HUE {
@@ -726,9 +828,9 @@ fn accumulate_gram_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
                     b0[lane] += weight;
                     b1[lane] += weight * t_blk[idx];
                     if SAT {
-                        let sat = s_blk[idx];
-                        b2[lane] += weight * sat;
-                        b3[lane] += weight * (sat * sat);
+                        let (sat_mid, sat_high) = sat_hat_pair_f32(s_blk[idx]);
+                        b2[lane] += weight * sat_mid;
+                        b3[lane] += weight * sat_high;
                     }
                     if HUE {
                         b4[lane] += weight * hc_blk[idx];
@@ -755,9 +857,9 @@ fn accumulate_gram_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(
             const_acc[0] += weight;
             const_acc[1] += weight * f64::from(targets[idx]);
             if SAT {
-                let sat = f64::from(sat_arr[idx]);
-                const_acc[2] += weight * sat;
-                const_acc[3] += weight * sat * sat;
+                let (sat_mid, sat_high) = sat_hat_pair(f64::from(sat_arr[idx]));
+                const_acc[2] += weight * sat_mid;
+                const_acc[3] += weight * sat_high;
             }
             if HUE {
                 const_acc[4] += weight * f64::from(hue_cos_arr[idx]);
@@ -814,20 +916,7 @@ fn accumulate_chroma_block<const SAT: bool, const HUE: bool>(
     let mut offset = 0;
 
     while offset + ACCUM_BLOCK <= usable {
-        let mut bs00 = [0.0f32; 8];
-        let mut bs01 = [0.0f32; 8];
-        let mut bs11 = [0.0f32; 8];
-        let mut bs0r = [0.0f32; 8];
-        let mut bs1r = [0.0f32; 8];
-        let mut bh00 = [0.0f32; 8];
-        let mut bh01 = [0.0f32; 8];
-        let mut bh11 = [0.0f32; 8];
-        let mut bh0r = [0.0f32; 8];
-        let mut bh1r = [0.0f32; 8];
-        let mut bsh00 = [0.0f32; 8];
-        let mut bsh01 = [0.0f32; 8];
-        let mut bsh10 = [0.0f32; 8];
-        let mut bsh11 = [0.0f32; 8];
+        let mut blk = [[0.0f32; 8]; 14];
         let blk_end = offset + ACCUM_BLOCK;
         let w_blk = &solve_weights[offset..blk_end];
         let t_blk = &targets[offset..blk_end];
@@ -837,62 +926,58 @@ fn accumulate_chroma_block<const SAT: bool, const HUE: bool>(
 
         for chunk in 0..(ACCUM_BLOCK / 8) {
             let base = chunk * 8;
-            for lane in 0..8 {
-                let idx = base + lane;
-                let weight = w_blk[idx];
-                let target = t_blk[idx];
-                let hc = if HUE { hc_blk[idx] } else { 0.0 };
-                let hs = if HUE { hs_blk[idx] } else { 0.0 };
+            let w_chunk = &w_blk[base..base + 8];
+            let t_chunk = &t_blk[base..base + 8];
+            let s_chunk = &s_blk[base..base + 8];
+            let hc_chunk = &hc_blk[base..base + 8];
+            let hs_chunk = &hs_blk[base..base + 8];
+            for (lane, (&weight, &target)) in w_chunk.iter().zip(t_chunk).enumerate() {
+                let hc = if HUE { hc_chunk[lane] } else { 0.0 };
+                let hs = if HUE { hs_chunk[lane] } else { 0.0 };
 
                 if SAT {
-                    let sat = s_blk[idx];
-                    let sat2 = sat * sat;
-                    let ws0 = weight * sat;
-                    let ws1 = weight * sat2;
-                    bs00[lane] += ws0 * sat;
-                    bs01[lane] += ws0 * sat2;
-                    bs11[lane] += ws1 * sat2;
-                    bs0r[lane] += ws0 * target;
-                    bs1r[lane] += ws1 * target;
+                    let (sat_mid, sat_high) = sat_hat_pair_f32(s_chunk[lane]);
+                    let ws0 = weight * sat_mid;
+                    let ws1 = weight * sat_high;
+                    blk[0][lane] += ws0 * sat_mid;
+                    blk[1][lane] += ws0 * sat_high;
+                    blk[2][lane] += ws1 * sat_high;
+                    blk[3][lane] += ws0 * target;
+                    blk[4][lane] += ws1 * target;
                     if HUE {
-                        bsh00[lane] += ws0 * hc;
-                        bsh01[lane] += ws0 * hs;
-                        bsh10[lane] += ws1 * hc;
-                        bsh11[lane] += ws1 * hs;
+                        blk[10][lane] += ws0 * hc;
+                        blk[11][lane] += ws0 * hs;
+                        blk[12][lane] += ws1 * hc;
+                        blk[13][lane] += ws1 * hs;
                     }
                 }
 
                 if HUE {
                     let wh0 = weight * hc;
                     let wh1 = weight * hs;
-                    bh00[lane] += wh0 * hc;
-                    bh01[lane] += wh0 * hs;
-                    bh11[lane] += wh1 * hs;
-                    bh0r[lane] += wh0 * target;
-                    bh1r[lane] += wh1 * target;
+                    blk[5][lane] += wh0 * hc;
+                    blk[6][lane] += wh0 * hs;
+                    blk[7][lane] += wh1 * hs;
+                    blk[8][lane] += wh0 * target;
+                    blk[9][lane] += wh1 * target;
                 }
             }
         }
 
         if SAT {
-            totals[0] += hsum8_f64(bs00);
-            totals[1] += hsum8_f64(bs01);
-            totals[2] += hsum8_f64(bs11);
-            totals[3] += hsum8_f64(bs0r);
-            totals[4] += hsum8_f64(bs1r);
+            for k in 0..5 {
+                totals[k] += hsum8_f64(blk[k]);
+            }
             if HUE {
-                totals[10] += hsum8_f64(bsh00);
-                totals[11] += hsum8_f64(bsh01);
-                totals[12] += hsum8_f64(bsh10);
-                totals[13] += hsum8_f64(bsh11);
+                for k in 10..14 {
+                    totals[k] += hsum8_f64(blk[k]);
+                }
             }
         }
         if HUE {
-            totals[5] += hsum8_f64(bh00);
-            totals[6] += hsum8_f64(bh01);
-            totals[7] += hsum8_f64(bh11);
-            totals[8] += hsum8_f64(bh0r);
-            totals[9] += hsum8_f64(bh1r);
+            for k in 5..10 {
+                totals[k] += hsum8_f64(blk[k]);
+            }
         }
         offset = blk_end;
     }
@@ -904,13 +989,12 @@ fn accumulate_chroma_block<const SAT: bool, const HUE: bool>(
         let hs = if HUE { f64::from(hue_sin_arr[idx]) } else { 0.0 };
 
         if SAT {
-            let sat = f64::from(sat_arr[idx]);
-            let sat2 = sat * sat;
-            let ws0 = weight * sat;
-            let ws1 = weight * sat2;
-            totals[0] += ws0 * sat;
-            totals[1] += ws0 * sat2;
-            totals[2] += ws1 * sat2;
+            let (sat_mid, sat_high) = sat_hat_pair(f64::from(sat_arr[idx]));
+            let ws0 = weight * sat_mid;
+            let ws1 = weight * sat_high;
+            totals[0] += ws0 * sat_mid;
+            totals[1] += ws0 * sat_high;
+            totals[2] += ws1 * sat_high;
             totals[3] += ws0 * target;
             totals[4] += ws1 * target;
             if HUE {
@@ -959,34 +1043,25 @@ fn accumulate_chroma_block<const SAT: bool, const HUE: bool>(
 fn eval_eta_impl<const LUMA: bool, const SAT: bool, const HUE: bool, const SAVE_ETA: bool>(
     cells: &SceneCells,
     beta: &[f64; MAX_EQUATION_COLUMNS],
-    targets_override: Option<&[f32]>,
     scratch: &mut GroupScratch,
 ) {
-    let len = cells.values.len();
     let usable = cells.usable;
-    let targets = targets_override.unwrap_or(&scratch.targets);
+    let targets = &cells.targets_0[..usable];
     let eta_out = &mut scratch.eta[..usable];
-    let grain_out = &mut scratch.grain[..len];
-    let inv_grain_out = &mut scratch.inv_grain[..usable];
     let dev_out = &mut scratch.deviations[..usable];
-    let med_out = &mut scratch.median_buf[..len];
+    let med_out = &mut scratch.median_buf[..usable];
 
     if !LUMA && !SAT && !HUE {
         let constant_eta = beta[0] as f32;
-        let constant_grain = fast_exp_f32(constant_eta);
         if SAVE_ETA {
             eta_out.fill(constant_eta);
+            return;
         }
-        grain_out.fill(constant_grain);
-        inv_grain_out.fill(1.0 / constant_grain);
 
         for i in 0..usable {
             let dev = (targets[i] - constant_eta).abs();
             dev_out[i] = dev;
             med_out[i] = f32_total_key(dev);
-        }
-        for i in usable..len {
-            med_out[i] = f32_total_key((targets[i] - constant_eta).abs());
         }
         return;
     }
@@ -1014,31 +1089,26 @@ fn eval_eta_impl<const LUMA: bool, const SAT: bool, const HUE: bool, const SAVE_
             let hs_s = &cells.hue_sin[start..end];
             let tgt_s = &targets[start..end];
             let eta_s = &mut eta_out[start..end];
-            let gr_s = &mut grain_out[start..end];
-            let ig_s = &mut inv_grain_out[start..end];
             let dev_s = &mut dev_out[start..end];
             let med_s = &mut med_out[start..end];
 
             for i in 0..count {
                 let mut fitted = w0_s[i] * b0 + w1_s[i] * b1;
                 if SAT {
-                    let sat = sat_s[i];
-                    fitted += sat * (b_s0 + sat * b_s1);
+                    let (sat_mid, sat_high) = sat_hat_pair_f32(sat_s[i]);
+                    fitted += sat_mid * b_s0 + sat_high * b_s1;
                 }
                 if HUE {
                     fitted += hc_s[i] * b_h0 + hs_s[i] * b_h1;
                 }
 
-                let cell_grain = fast_exp_f32(fitted);
                 if SAVE_ETA {
                     eta_s[i] = fitted;
+                } else {
+                    let dev = (tgt_s[i] - fitted).abs();
+                    dev_s[i] = dev;
+                    med_s[i] = f32_total_key(dev);
                 }
-                gr_s[i] = cell_grain;
-                ig_s[i] = 1.0 / cell_grain;
-
-                let dev = (tgt_s[i] - fitted).abs();
-                dev_s[i] = dev;
-                med_s[i] = f32_total_key(dev);
             }
         }
     } else {
@@ -1046,70 +1116,36 @@ fn eval_eta_impl<const LUMA: bool, const SAT: bool, const HUE: bool, const SAVE_
         let sat_s = &cells.sat[..usable];
         let hc_s = &cells.hue_cos[..usable];
         let hs_s = &cells.hue_sin[..usable];
-        let tgt_s = &targets[..usable];
-        let gr_s = &mut grain_out[..usable];
 
         for i in 0..usable {
             let mut fitted = b0;
             if SAT {
-                let sat = sat_s[i];
-                fitted += sat * (b_s0 + sat * b_s1);
+                let (sat_mid, sat_high) = sat_hat_pair_f32(sat_s[i]);
+                fitted += sat_mid * b_s0 + sat_high * b_s1;
             }
             if HUE {
                 fitted += hc_s[i] * b_h0 + hs_s[i] * b_h1;
             }
 
-            let cell_grain = fast_exp_f32(fitted);
             if SAVE_ETA {
                 eta_out[i] = fitted;
+            } else {
+                let dev = (targets[i] - fitted).abs();
+                dev_out[i] = dev;
+                med_out[i] = f32_total_key(dev);
             }
-            gr_s[i] = cell_grain;
-            inv_grain_out[i] = 1.0 / cell_grain;
-
-            let dev = (tgt_s[i] - fitted).abs();
-            dev_out[i] = dev;
-            med_out[i] = f32_total_key(dev);
         }
-    }
-
-    for (offset, i) in (usable..len).enumerate() {
-        let mut fitted = if LUMA {
-            let seg = usize::from(cells.untrusted_luma_seg[offset]) & 3;
-            cells.luma_w0[i] * b[seg] + cells.luma_w1[i] * b[seg + 1]
-        } else {
-            b[0]
-        };
-        if SAT {
-            let sat = cells.sat[i];
-            fitted += sat * (b_s0 + sat * b_s1);
-        }
-        if HUE {
-            fitted += cells.hue_cos[i] * b_h0 + cells.hue_sin[i] * b_h1;
-        }
-        grain_out[i] = fast_exp_f32(fitted);
-        med_out[i] = f32_total_key((targets[i] - fitted).abs());
     }
 }
 
 #[inline(always)]
-fn compute_rss_impl(cells: &SceneCells, gamma: [f64; LEAK_FEATURES], scratch: &GroupScratch) -> f64 {
+fn compute_rss_impl(cells: &SceneCells, scratch: &GroupScratch) -> f64 {
     let usable = cells.usable;
-    let g0 = gamma[0] as f32;
-    let g1 = gamma[1] as f32;
-    let g2 = gamma[2] as f32;
-    let g3 = gamma[3] as f32;
-    let floor_scale = CORRECTED_FLOOR as f32;
-
-    let values = &cells.values[..usable];
-    let leak0 = &cells.leak0[..usable];
-    let leak1 = &cells.leak1[..usable];
-    let leak2 = &cells.leak2[..usable];
-    let leak3 = &cells.leak3[..usable];
-    let calm = &cells.calm[..usable];
-    let weights = &scratch.weights[..usable];
-    let grain = &scratch.grain[..usable];
-    let inv_grain = &scratch.inv_grain[..usable];
+    let targets = &cells.targets_0[..usable];
+    let solve_weights = &cells.solve_weights_0[..usable];
     let eta = &scratch.eta[..usable];
+    let delta_f64 = HUBER * cells.base_spread;
+    let delta = delta_f64 as f32;
 
     let mut weighted_sum = 0.0f64;
     let mut weight_total = 0.0f64;
@@ -1119,30 +1155,24 @@ fn compute_rss_impl(cells: &SceneCells, gamma: [f64; LEAK_FEATURES], scratch: &G
         let mut b_sum = [0.0f32; 8];
         let mut b_tot = [0.0f32; 8];
         let blk_end = offset + ACCUM_BLOCK;
-        let v_blk = &values[offset..blk_end];
-        let l0_blk = &leak0[offset..blk_end];
-        let l1_blk = &leak1[offset..blk_end];
-        let l2_blk = &leak2[offset..blk_end];
-        let l3_blk = &leak3[offset..blk_end];
-        let c_blk = &calm[offset..blk_end];
-        let w_blk = &weights[offset..blk_end];
-        let gr_blk = &grain[offset..blk_end];
-        let ig_blk = &inv_grain[offset..blk_end];
+        let t_blk = &targets[offset..blk_end];
+        let w_blk = &solve_weights[offset..blk_end];
         let e_blk = &eta[offset..blk_end];
 
         for chunk in 0..(ACCUM_BLOCK / 8) {
             let base = chunk * 8;
             for lane in 0..8 {
                 let idx = base + lane;
-                let leak = l0_blk[idx] * g0 + l1_blk[idx] * g1 + l2_blk[idx] * g2 + l3_blk[idx] * g3;
-                let corrected = (v_blk[idx] - leak).max(floor_scale * gr_blk[idx]);
-                let target = fast_ln_f32(corrected);
-                let share = leak * ig_blk[idx];
-                let score_weight = w_blk[idx] * c_blk[idx] / (1.0 + share * share);
-                let residual = target - e_blk[idx];
+                let weight = w_blk[idx];
+                let abs_r = (t_blk[idx] - e_blk[idx]).abs();
+                let loss = if abs_r <= delta {
+                    abs_r * abs_r
+                } else {
+                    delta * (2.0 * abs_r - delta)
+                };
 
-                b_sum[lane] += score_weight * residual * residual;
-                b_tot[lane] += score_weight;
+                b_sum[lane] += weight * loss;
+                b_tot[lane] += weight;
             }
         }
 
@@ -1152,16 +1182,17 @@ fn compute_rss_impl(cells: &SceneCells, gamma: [f64; LEAK_FEATURES], scratch: &G
     }
 
     for idx in offset..usable {
-        let leak = leak0[idx] * g0 + leak1[idx] * g1 + leak2[idx] * g2 + leak3[idx] * g3;
-        let corrected = (values[idx] - leak).max(floor_scale * grain[idx]);
-        let target = f64::from(fast_ln_f32(corrected));
-        let share = f64::from(leak * inv_grain[idx]);
-        let score_weight = f64::from(weights[idx]) / (1.0 + share * share) * f64::from(calm[idx]);
-        let residual = target - f64::from(eta[idx]);
+        let weight = f64::from(solve_weights[idx]);
+        let abs_r = (f64::from(targets[idx]) - f64::from(eta[idx])).abs();
+        let loss = if abs_r <= delta_f64 {
+            abs_r * abs_r
+        } else {
+            delta_f64 * (2.0 * abs_r - delta_f64)
+        };
 
-        weighted_sum += score_weight * residual * residual;
-        weight_total += score_weight;
+        weighted_sum += weight * loss;
+        weight_total += weight;
     }
 
-    weighted_sum / weight_total
+    weighted_sum / weight_total.max(f64::MIN_POSITIVE)
 }

@@ -47,6 +47,26 @@ pub(super) fn luma_hat_pair_f32(luma: f32) -> (u8, f32, f32) {
     (segment as u8, 1.0 - w1, w1)
 }
 
+/// Returns the piecewise-linear saturation hat weights at knots `0.5` and `1.0`.
+#[inline(always)]
+pub(super) fn sat_hat_pair(saturation: f64) -> (f64, f64) {
+    let doubled = 2.0 * saturation - 1.0;
+    let mid = (1.0 - doubled.abs()).max(0.0);
+    let high = doubled.max(0.0);
+
+    (mid, high)
+}
+
+/// Returns the piecewise-linear saturation hat weights at knots `0.5` and `1.0` in `f32`.
+#[inline(always)]
+pub(super) fn sat_hat_pair_f32(saturation: f32) -> (f32, f32) {
+    let doubled = 2.0 * saturation - 1.0;
+    let mid = (1.0 - doubled.abs()).max(0.0);
+    let high = doubled.max(0.0);
+
+    (mid, high)
+}
+
 /// Maps `f64` to an unsigned key whose integer order matches `f64::total_cmp`.
 #[cfg(test)]
 #[inline(always)]

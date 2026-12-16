@@ -64,12 +64,6 @@ pub(super) struct FusedSetup {
     pub(super) pooled: Option<f32>,
     /// Channel mode.
     pub(super) channel_mode: ChannelMode,
-    /// Optional chroma colour gain tables.
-    pub(super) colour_gains: Option<Vec<f32>>,
-    /// Optional chroma colour means.
-    pub(super) colour_means: Option<Vec<f32>>,
-    /// Colour scale factor.
-    pub(super) colour_scale: f32,
     /// Optional luma spectrum band factors.
     pub(super) spectrum: Option<[f32; SPECTRUM_FACTORS as usize]>,
     /// Optional luma flat cut.
@@ -106,9 +100,6 @@ impl FusedSetup {
             kaiser_beta: 0.0,
             pooled: None,
             channel_mode: ChannelMode::Luma,
-            colour_gains: None,
-            colour_means: None,
-            colour_scale: 0.0,
             spectrum: None,
             flat_cut: None,
             cell_map: None,
@@ -188,7 +179,7 @@ pub(super) fn run_fused_setup(
     }
     let noise_words = derived.to_words();
 
-    let map_len = cell_map_len(setup.width, setup.height);
+    let map_len = cell_map_len(setup.width, setup.height) * channels as usize;
     let nan_map = vec![f32::NAN; map_len];
     let map_slice = setup.cell_map.as_deref().unwrap_or(&nan_map);
 
@@ -199,14 +190,6 @@ pub(super) fn run_fused_setup(
         .upload_read_only(&setup.neighbour_slots)
         .expect("upload slots");
     let noise_buf = gpu.upload_read_only(&noise_words).expect("upload noise");
-    let gains_buf = setup
-        .colour_gains
-        .as_deref()
-        .map(|data| gpu.upload_read_only(data).expect("upload gains"));
-    let means_buf = setup
-        .colour_means
-        .as_deref()
-        .map(|data| gpu.upload_read_only(data).expect("upload means"));
     let map_buf = gpu.upload_read_only(map_slice).expect("upload cell map");
     let profile_buf = gpu.upload_read_only(&profile).expect("upload profile");
     let kaiser_buf = gpu.upload_read_only(&kaiser).expect("upload kaiser");
@@ -227,8 +210,6 @@ pub(super) fn run_fused_setup(
         confidence: &conf_buf,
         neighbour_slots: &slots_buf,
         noise: &noise_buf,
-        colour_gains: gains_buf.as_ref(),
-        colour_means: means_buf.as_ref(),
         noise_map: Some(&map_buf),
         dct_profile: &profile_buf,
         kaiser: &kaiser_buf,
@@ -240,8 +221,6 @@ pub(super) fn run_fused_setup(
         c_min: setup.c_min,
         lambda_ht: setup.lambda_ht,
         accum_scale,
-        colour_scale: setup.colour_scale,
-        colour_on: setup.colour_gains.is_some(),
         pool_ratio: setup.pooled.unwrap_or(0.0),
         radius: setup.radius,
         grid_frames: grid_frames(setup.radius),

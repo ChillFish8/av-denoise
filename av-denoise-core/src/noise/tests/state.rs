@@ -1,12 +1,9 @@
 use super::device_align;
 use crate::engine::align::StorageAlign;
-use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::noise::FrameGeometry;
-use crate::noise::colour::ColourGrid;
-use crate::noise::colour_blocks::{ColourBlocks, ColourGainInputs};
 use crate::noise::correlation::build_spatial_offset_lut;
 use crate::noise::derived::{DERIVED_WORDS, DerivedValues};
 use crate::noise::fold::{FoldSettings, NoiseSettings};
@@ -288,18 +285,6 @@ fn chroma_shape(align: StorageAlign) -> NoiseShape {
     }
 }
 
-fn test_geometry() -> Geometry {
-    Geometry {
-        width: STREAM_WIDTH,
-        height: STREAM_HEIGHT,
-        chroma: ChromaLayout::Yuv420,
-        chroma_siting: ChromaSiting::Left,
-        input: SampleFormat::F32,
-        output: SampleFormat::F32,
-        full_range: true,
-    }
-}
-
 fn test_settings(frame_spectrum: bool) -> NoiseSettings {
     NoiseSettings {
         reading: ReadingSettings { frame_spectrum },
@@ -372,18 +357,9 @@ fn gpu_noise_state_luma_stream() {
     let settings = test_settings(true);
     let initial = DerivedValues::default();
 
-    let mut gpu_state = NoiseState::new(&gpu, gpu_shape, settings, initial).expect("gpu luma noise state");
-
-    let geometry = test_geometry();
-    let gpu_blocks = ColourBlocks::new(&gpu, geometry, STREAM_FRAMES as usize)
-        .expect("gpu colour blocks")
-        .expect("yuv420 allocates colour blocks");
-    gpu_state
-        .measure_colour(gpu_blocks.source(ColourGrid::Luma))
-        .expect("measure gpu colour");
+    let gpu_state = NoiseState::new(&gpu, gpu_shape, settings, initial).expect("gpu luma noise state");
 
     let luma_plane = Plane::luma(STREAM_WIDTH, STREAM_HEIGHT);
-    let cb_plane = Plane::luma(STREAM_WIDTH / 2, STREAM_HEIGHT / 2);
     let mut ring_host = vec![0.0_f32; luma_plane.frame_len() * STREAM_FRAMES as usize];
 
     let no_cut_words = [0_u32; PAIR_STATS_WORDS as usize];
@@ -397,21 +373,12 @@ fn gpu_noise_state_luma_stream() {
         let slot = frame % STREAM_FRAMES;
         let seed = if frame < CUT_FRAME { 300 } else { 900 };
         let luma_data = synthetic_frame(luma_plane, seed, frame);
-        let cb_data = synthetic_frame(cb_plane, seed + 200, frame);
-        let cr_data = synthetic_frame(cb_plane, seed + 400, frame);
 
         let start = slot as usize * luma_plane.frame_len();
         let end = start + luma_plane.frame_len();
         ring_host[start..end].copy_from_slice(&luma_data);
 
         let gpu_ring = gpu.upload_read_only(&ring_host).expect("upload gpu ring");
-
-        let gpu_y = gpu.upload_read_only(&luma_data).expect("upload gpu y");
-        let gpu_cb = gpu.upload_read_only(&cb_data).expect("upload gpu cb");
-        let gpu_cr = gpu.upload_read_only(&cr_data).expect("upload gpu cr");
-        gpu_blocks
-            .queue([&gpu_y, &gpu_cb, &gpu_cr], frame)
-            .expect("queue gpu colour means");
 
         if frame == 0 {
             gpu_state
@@ -430,9 +397,6 @@ fn gpu_noise_state_luma_stream() {
         }
 
         gpu_state.queue_reading(slot).expect("gpu reading");
-        gpu_state
-            .queue_colour_cells(slot, frame)
-            .expect("gpu colour cells");
         gpu_state.record_reading(slot, frame).expect("gpu record reading");
     }
 
@@ -465,7 +429,9 @@ fn gpu_noise_state_luma_stream() {
     assert_eq!(gpu_autocov.len(), GRAIN_AUTOCOV_WORDS as usize);
     assert!(gpu_autocov[0].is_finite() && gpu_autocov[0] > 0.0);
 
-    gpu_state.queue_scene_fold(bounds, 0.035).expect("gpu scene fold");
+    gpu_state
+        .queue_scene_fold(bounds, [0.035, 0.0])
+        .expect("gpu scene fold");
     let gpu_scene_derived = gpu.read::<f32>(gpu_state.derived()).expect("gpu derived");
     assert_eq!(gpu_scene_derived.len(), DERIVED_WORDS as usize);
     assert!(gpu_scene_derived.iter().all(|value| value.is_finite()));
@@ -475,100 +441,57 @@ fn gpu_noise_state_luma_stream() {
 }
 
 #[test]
-fn gpu_noise_state_chroma_colour_gains() {
+fn gpu_noise_state_two_channel_scene_fold() {
     let gpu = test_gpu_client();
-
-    let gpu_shape = chroma_shape(device_align(&gpu));
-    let settings = test_settings(false);
+    let shape = chroma_shape(device_align(&gpu));
+    let sigma_scale = 1.25_f32;
+    let settings = NoiseSettings {
+        reading: ReadingSettings {
+            frame_spectrum: false,
+        },
+        fold: FoldSettings {
+            sigma_scale,
+            consumer: CONSUMER,
+            coefficients: COEFFICIENTS,
+            offset_tables: None,
+            spectrum: false,
+        },
+    };
     let initial = DerivedValues::default();
+    let gpu_state = NoiseState::new(&gpu, shape, settings, initial).expect("gpu chroma noise state");
 
-    let mut gpu_state = NoiseState::new(&gpu, gpu_shape, settings, initial).expect("gpu chroma noise state");
-
-    let geometry = test_geometry();
-    let gpu_blocks = ColourBlocks::new(&gpu, geometry, STREAM_FRAMES as usize)
-        .expect("gpu colour blocks")
-        .expect("yuv420 allocates colour blocks");
+    gpu_state.record_reading(0, 0).expect("record frame 0");
+    let bounds = WindowBounds::around(0, 0);
+    let sigmas = [0.015_f32, 0.045_f32];
     gpu_state
-        .measure_colour(gpu_blocks.source(ColourGrid::Chroma))
-        .expect("measure gpu chroma colour");
+        .queue_scene_fold(bounds, sigmas)
+        .expect("2-channel scene fold");
 
-    let luma_plane = Plane::luma(STREAM_WIDTH, STREAM_HEIGHT);
-    let chroma_plane = Plane::chroma(STREAM_WIDTH / 2, STREAM_HEIGHT / 2);
-    let single_chroma = Plane::luma(STREAM_WIDTH / 2, STREAM_HEIGHT / 2);
-    let mut ring_host = vec![0.0_f32; chroma_plane.frame_len() * STREAM_FRAMES as usize];
+    let snapshot = gpu_state.snapshot().expect("snapshot");
+    let derived = snapshot.derived;
+    let expected_cb = sigmas[0] * sigma_scale;
+    let expected_cr = sigmas[1] * sigma_scale;
+    let expected_sum = expected_cb * expected_cb + expected_cr * expected_cr;
+    let expected_weight = expected_cb * expected_cb * CONSUMER.weight_g_max * CONSUMER.weight_g_max;
+    let expected_h2 = COEFFICIENTS
+        .h2_per_inverse_variance
+        .expect("test coefficients use auto h2")
+        * 2.0
+        / expected_sum;
+    let expected_pilot_h2 = expected_h2 * COEFFICIENTS.pilot_h2_factor;
+    let expected_input_offset = COEFFICIENTS.offset_per_variance * expected_sum;
+    let expected_noise_offset = if COEFFICIENTS.main_offset {
+        expected_input_offset
+    } else {
+        0.0
+    };
 
-    for frame in 0..5_u32 {
-        let slot = frame % STREAM_FRAMES;
-        let luma_data = synthetic_frame(luma_plane, 100, frame);
-        let cb_data = synthetic_frame(single_chroma, 200, frame);
-        let cr_data = synthetic_frame(single_chroma, 400, frame);
-
-        let mut interleaved = Vec::with_capacity(chroma_plane.frame_len());
-        for (&cb, &cr) in cb_data.iter().zip(&cr_data) {
-            interleaved.push(cb);
-            interleaved.push(cr);
-        }
-
-        let start = slot as usize * chroma_plane.frame_len();
-        let end = start + chroma_plane.frame_len();
-        ring_host[start..end].copy_from_slice(&interleaved);
-
-        let gpu_ring = gpu.upload_read_only(&ring_host).expect("upload gpu chroma ring");
-
-        let gpu_y = gpu.upload_read_only(&luma_data).expect("upload gpu y");
-        let gpu_cb = gpu.upload_read_only(&cb_data).expect("upload gpu cb");
-        let gpu_cr = gpu.upload_read_only(&cr_data).expect("upload gpu cr");
-        gpu_blocks
-            .queue([&gpu_y, &gpu_cb, &gpu_cr], frame)
-            .expect("queue gpu colour means");
-
-        if frame == 0 {
-            gpu_state
-                .queue_lone_stats(&gpu_ring, slot)
-                .expect("gpu lone stats");
-        } else {
-            let previous = (frame - 1) % STREAM_FRAMES;
-            gpu_state
-                .queue_still_stats(&gpu_ring, slot, previous)
-                .expect("gpu still stats");
-        }
-
-        gpu_state.queue_reading(slot).expect("gpu chroma reading");
-        gpu_state
-            .queue_colour_cells(slot, frame)
-            .expect("gpu chroma colour cells");
-        gpu_state
-            .record_reading(slot, frame)
-            .expect("gpu record chroma reading");
-    }
-
-    let bounds = WindowBounds::around(2, 4);
-    gpu_state
-        .queue_window_fold(bounds)
-        .expect("gpu chroma window fold");
-
-    let gpu_gains = gpu
-        .read::<f32>(gpu_state.colour_gains().expect("gpu chroma gains"))
-        .expect("read gpu chroma gains");
-    assert!(gpu_gains.iter().all(|value| value.is_finite()));
-
-    let gain_inputs = gpu_state
-        .colour_gain_inputs(4)
-        .expect("gain inputs")
-        .expect("chroma has gain inputs");
-    assert_eq!(gain_inputs.gains_len, gpu_gains.len());
-    assert!(gain_inputs.gains.bytes() > 0);
-    assert!(gain_inputs.means.bytes() > 0);
-    assert!(gain_inputs.means_len > 0);
-    assert!(gain_inputs.scale > 0.0);
-    assert!(gpu_state.colour_cells().is_some());
-    assert!(gpu_state.colour_fit().is_some());
-
-    let unread = ColourGainInputs::unread(gpu.dummy_buffer());
-    assert_eq!(unread.gains_len, 1);
-    assert_eq!(unread.means_len, 1);
-    assert_eq!(unread.scale, 0.0);
-
-    gpu_blocks.clear();
-    assert!(gpu_blocks.read(ColourGrid::Chroma, 4).is_none());
+    assert!((derived.sigma[0] - expected_cb).abs() <= 1e-6);
+    assert!((derived.sigma[1] - expected_cr).abs() <= 1e-6);
+    assert_eq!(derived.rho, 0.0);
+    assert!((derived.weight_scale - expected_weight).abs() <= 1e-6);
+    assert!((derived.h2_inv_norm - expected_h2).abs() <= 1e-4 * expected_h2);
+    assert!((derived.pilot_h2_inv_norm - expected_pilot_h2).abs() <= 1e-4 * expected_pilot_h2);
+    assert!((derived.input_noise_offset - expected_input_offset).abs() <= 1e-6);
+    assert!((derived.noise_offset - expected_noise_offset).abs() <= 1e-6);
 }

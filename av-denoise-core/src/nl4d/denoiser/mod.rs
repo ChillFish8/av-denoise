@@ -90,10 +90,6 @@ pub struct Nl4dDenoiser {
     pub(super) temporal_radius: u32,
     pub(super) spatial_radius: u32,
     pub(super) lambda_ht: f32,
-    /// Whether thresholds scale by the colour gains the front fits, which only chroma takes.
-    pub(super) colour_gains: bool,
-    /// Whether the front pools grain into colour cells, for chroma gains or grain data.
-    pub(super) pools_colour: bool,
     pub(super) c_min: f32,
     /// Whether candidate distances read the f16 search ring.
     pub(super) f16_search: bool,
@@ -203,9 +199,9 @@ fn grain_planes(params: &Nl4dParams, channels: ChannelMode) -> Option<MeasuredPl
     Some(planes)
 }
 
-/// Uploads a noise map for a `width` by `height` frame with `NaN` in every cell.
-fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer, GpuError> {
-    let len = cell_map_len(width, height);
+/// Uploads a noise map for a `width` by `height` frame of `channels` planes with `NaN` in every cell.
+fn nan_cell_map(client: &GpuClient, width: u32, height: u32, channels: u32) -> Result<GpuBuffer, GpuError> {
+    let len = cell_map_len(width, height) * channels as usize;
     let cells = vec![f32::NAN; len];
 
     client.upload(&cells)
@@ -258,7 +254,6 @@ impl Nl4dDenoiser {
         let luma_filter = channels != ChannelMode::Chroma && !guides_only;
         let apply_spectrum = params.frame_spectrum && luma_filter;
         front.set_frame_spectrum(apply_spectrum)?;
-        let colour_gains = channels == ChannelMode::Chroma;
 
         front.set_shifted_edges(true);
 
@@ -312,11 +307,12 @@ impl Nl4dDenoiser {
 
         let reads_scene = front.scene().is_some();
         let measured_planes = grain_planes(&params, channels).filter(|_| !guides_only);
-        let luma_map = if (luma_filter || measured_planes.is_some()) && reads_scene {
+        let filters_plane = !guides_only;
+        let luma_map = if (filters_plane || measured_planes.is_some()) && reads_scene {
             front.set_scene_map();
             LumaNoiseMap::Scene
         } else {
-            let empty = nan_cell_map(client, width, height)?;
+            let empty = nan_cell_map(client, width, height, channel_count)?;
             LumaNoiseMap::Empty(empty)
         };
 
@@ -336,7 +332,7 @@ impl Nl4dDenoiser {
             let parts = GrainParts {
                 planes,
                 noise: reads_noise && !reads_scene,
-                scene: reads_scene,
+                scene: reads_scene && channels == ChannelMode::Luma,
             };
             let motion_ctx = front.grouping_ctx();
             let geometry = GrainGeometry {
@@ -377,7 +373,6 @@ impl Nl4dDenoiser {
             None => (None, None),
         };
 
-        let pools_colour = colour_gains;
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
         Ok(Self {
@@ -389,8 +384,6 @@ impl Nl4dDenoiser {
             temporal_radius: params.temporal_radius,
             spatial_radius: params.spatial_radius,
             lambda_ht: params.lambda_ht,
-            colour_gains,
-            pools_colour,
             c_min: params.c_min,
             f16_search,
             uniform_walk_only,
@@ -979,38 +972,24 @@ impl Nl4dDenoiser {
         let client = self.front.client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
-        let scene = self.front.scene();
+        let scene = (self.channels == ChannelMode::Luma)
+            .then(|| self.front.scene())
+            .flatten();
         let sources = PassSources {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
-            colour: self.front.colour_fit(),
             scene_sigma: scene.map(SceneReading::sigma_buffer),
             scene_map: scene.map(SceneReading::map),
         };
         grain.keep_snapshots(client, &sources, centre_slot)
     }
 
-    /// Pools grain into colour cells with the block means `source` holds, and keeps each frame's
-    /// colour fit when grain is measured.
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
+    /// Hands chroma grain export the block means `source` holds.
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
         let measures_chroma = self.channels == ChannelMode::Chroma;
         if measures_chroma && let Some(grain) = self.grain.as_mut() {
-            let luma_source = source.clone();
-            grain.keep_luma_means(luma_source);
+            grain.keep_luma_means(source);
         }
-
-        self.front.measure_colour(source)?;
-
-        let has_fit = self.front.colour_fit().is_some();
-        let client = self.front.client();
-        if let Some(grain) = self.grain.as_mut()
-            && has_fit
-        {
-            let planes = self.channels.count();
-            grain.keep_colour(client, planes)?;
-        }
-
-        Ok(())
     }
 
     fn measure_grain(

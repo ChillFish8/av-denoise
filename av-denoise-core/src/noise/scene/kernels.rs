@@ -5,6 +5,7 @@ use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::motion::pass::grid::PassGrid;
+#[cfg(any(test, feature = "bench-api"))]
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
@@ -26,7 +27,7 @@ const BOX_SIDE: u32 = 3;
 const BOX_TAPS: f32 = (BOX_SIDE * BOX_SIDE) as f32;
 
 /// The push constant words of a cell reading that precede its lag table.
-const CELL_SHAPE_WORDS: usize = 4;
+const CELL_SHAPE_WORDS: usize = 8;
 
 /// The push constant words of a cell reading, its shape then one lag table entry per member.
 const CELL_PUSH_WORDS: usize = CELL_SHAPE_WORDS + (STACK_MEMBERS * MEMBER_WORDS) as usize;
@@ -52,6 +53,30 @@ const _: () = assert!(
     SCENE_CELL_READINGS.workgroup[0] == CELL_UNITS,
     "scene_cell_readings runs one thread per pixel of a cell"
 );
+
+/// Subsampling shifts and channel stride for reading a plane against a motion ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellSampling {
+    /// Horizontal subsampling shift from the motion field to this plane.
+    pub shift_x: u32,
+    /// Vertical subsampling shift from the motion field to this plane.
+    pub shift_y: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    pub channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    pub channel_offset: u32,
+}
+
+#[cfg(any(test, feature = "bench-api"))]
+impl CellSampling {
+    /// Full-resolution single-channel sampling.
+    pub(crate) const LUMA: Self = Self {
+        shift_x: 0,
+        shift_y: 0,
+        channel_stride: 1,
+        channel_offset: 0,
+    };
+}
 
 /// One member of a cell stack, a frame at `lag` from the centre.
 pub(crate) struct StackMember<'a> {
@@ -130,13 +155,19 @@ fn cell_push(
     layout: &RingLayout,
     centre_slot: u32,
     members: &[StackMember],
+    frame: FrameGeometry,
     grid: &PassGrid,
+    sampling: CellSampling,
 ) -> [u32; CELL_PUSH_WORDS] {
     let mut push = [0_u32; CELL_PUSH_WORDS];
-    push[0] = grid.width;
-    push[1] = grid.height;
+    push[0] = frame.width;
+    push[1] = frame.height;
     push[2] = grid.blocks_x;
     push[3] = grid.blocks_y;
+    push[4] = sampling.shift_x;
+    push[5] = sampling.shift_y;
+    push[6] = sampling.channel_stride;
+    push[7] = sampling.channel_offset;
 
     let word = WORD_BYTES as usize;
     for (index, member) in members.iter().enumerate() {
@@ -157,11 +188,26 @@ fn cell_push(
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
 /// member whose lag the pass flagged cut is left out. Unused member slots bind the client's dummy
 /// buffer. A frame with no cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_scene_cells(
     client: &GpuClient,
     ring: &PassRing,
     centre_slot: u32,
     stack: &CellStack,
+    out: &GpuBuffer,
+) -> Result<(), GpuError> {
+    let grid = PassGrid::for_level(stack.frame.width, stack.frame.height, &FINE);
+    run_scene_cells_sampled(client, ring, centre_slot, stack, &grid, CellSampling::LUMA, out)
+}
+
+/// Reads every cell of `stack` into `out` using `sampling` against `vector_grid`'s motion ring.
+pub(crate) fn run_scene_cells_sampled(
+    client: &GpuClient,
+    ring: &PassRing,
+    centre_slot: u32,
+    stack: &CellStack,
+    vector_grid: &PassGrid,
+    sampling: CellSampling,
     out: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let members = stack.members;
@@ -176,12 +222,11 @@ pub(crate) fn run_scene_cells(
         return Ok(());
     }
 
-    let grid = PassGrid::for_level(frame.width, frame.height, &FINE);
-    let push = cell_push(layout, centre_slot, members, &grid);
+    let push = cell_push(layout, centre_slot, members, frame, vector_grid, sampling);
     let spec = [SHIFT_TILE.to_bits(), BOX_TAPS.to_bits()];
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
-    let plane_bytes = plane_pixels * WORD_BYTES;
+    let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
@@ -219,11 +264,23 @@ pub(crate) fn run_scene_cells(
 /// same frame.
 ///
 /// A frame with no cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn run_cell_colour(
     client: &GpuClient,
     means: &GpuBuffer,
     readings: &GpuBuffer,
     frame: FrameGeometry,
+) -> Result<(), GpuError> {
+    run_cell_colour_with_luma(client, means, readings, frame, false)
+}
+
+/// Writes the Cb and Cr (and optionally luma) of every cell in `readings` from `means`.
+pub(crate) fn run_cell_colour_with_luma(
+    client: &GpuClient,
+    means: &GpuBuffer,
+    readings: &GpuBuffer,
+    frame: FrameGeometry,
+    write_luma: bool,
 ) -> Result<(), GpuError> {
     let cells_x = frame.width.div_ceil(CELL_SIZE);
     let cells_y = frame.height.div_ceil(CELL_SIZE);
@@ -238,7 +295,7 @@ pub fn run_cell_colour(
     let readings_words = cell_readings_len(frame.width, frame.height) as u64;
     let readings_bytes = readings_words * WORD_BYTES;
 
-    let push = [cells_x, cells_y, blocks_x];
+    let push = [cells_x, cells_y, blocks_x, u32::from(write_luma)];
     let bindings = [means.range(0, means_bytes), readings.range(0, readings_bytes)];
     let launch = Launch {
         kernel: &SCENE_CELL_COLOUR,
@@ -255,11 +312,24 @@ pub fn run_cell_colour(
 /// `coefficients` holds [coefficient_words](crate::noise::scene::map::coefficient_words) of the
 /// fit. Each cell gets its predicted level as a standard deviation in 8-bit codes. A frame with no
 /// cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn run_map_predict(
     client: &GpuClient,
     readings: &GpuBuffer,
     coefficients: &GpuBuffer,
     map: &GpuBuffer,
+    frame: FrameGeometry,
+) -> Result<(), GpuError> {
+    run_map_predict_at(client, readings, coefficients, map, 0, frame)
+}
+
+/// Predicts the map of a frame from its cell `readings` into `map` starting at `map_offset`.
+pub(crate) fn run_map_predict_at(
+    client: &GpuClient,
+    readings: &GpuBuffer,
+    coefficients: &GpuBuffer,
+    map: &GpuBuffer,
+    map_offset: u32,
     frame: FrameGeometry,
 ) -> Result<(), GpuError> {
     let cells = cell_map_len(frame.width, frame.height) as u32;
@@ -270,10 +340,11 @@ pub fn run_map_predict(
     let readings_words = cell_readings_len(frame.width, frame.height) as u64;
     let readings_bytes = readings_words * WORD_BYTES;
     let coefficients_bytes = u64::from(COEFF_WORDS) * WORD_BYTES;
-    let map_bytes = u64::from(cells) * WORD_BYTES;
+    let map_words = u64::from(map_offset) + u64::from(cells);
+    let map_bytes = map_words * WORD_BYTES;
 
     let spec = [CHROMA_RANGE.to_bits(), TOP_SPAN.to_bits()];
-    let push = [cells];
+    let push = [cells, map_offset];
     let bindings = [
         readings.range(0, readings_bytes),
         coefficients.range(0, coefficients_bytes),

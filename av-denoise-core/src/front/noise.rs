@@ -7,8 +7,7 @@ use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::gpu::{GpuBuffer, GpuError};
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::colour_blocks::{ColourGainInputs, ColourSource};
-use crate::noise::colour_fit::ColourFit;
+use crate::noise::colour_blocks::ColourSource;
 use crate::noise::history::ReadingHistory;
 use crate::noise::scene::state::SceneReading;
 #[cfg(test)]
@@ -23,7 +22,6 @@ use crate::noise::{
     ReadingSettings,
     WindowBounds,
 };
-use crate::options::ChannelMode;
 
 /// The geometry the front's noise state measures, `None` unless the noise is estimated
 /// automatically.
@@ -46,11 +44,9 @@ pub(super) fn measures_noise(params: &FrontParams) -> bool {
     params.hq.is_some_and(|hq| hq.sigma_override.is_none())
 }
 
-/// Whether a front built from `params` reads its luma sigma from a scene reading.
+/// Whether a front built from `params` reads its sigma from a scene reading.
 pub(crate) fn reads_scene(params: &FrontParams) -> bool {
-    let luma = params.channels == ChannelMode::Luma;
-
-    measures_noise(params) && luma
+    measures_noise(params)
 }
 
 /// Whether a front built from `params` runs or reads the shared motion pass.
@@ -171,9 +167,9 @@ impl FrameFront {
 
         let centre = u64::from(bounds.centre());
         let last = u64::from(newest);
-        let sigma = scene.fit_centre(&self.client, centre, last)?;
+        let sigmas = scene.fit_centre(&self.client, centre, last)?;
 
-        self.noise.queue_scene_fold(bounds, sigma)
+        self.noise.queue_scene_fold(bounds, sigmas)
     }
 
     /// The noise settings a new noise state starts from.
@@ -218,17 +214,6 @@ impl FrameFront {
         self.noise.set_fixed(values)
     }
 
-    /// Pools the look-ahead's grain into colour cells with the block means `source` holds.
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
-        self.noise.measure_colour(source)
-    }
-
-    /// The colour gain tables and stream frame `frame`'s block means, `None` for a front that
-    /// pools no colour cells.
-    pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
-        self.noise.colour_gain_inputs(frame)
-    }
-
     /// Makes the scene reading predict the luma map, before the first push.
     pub(crate) fn set_scene_map(&mut self) {
         if let Some(scene) = self.scene.as_mut() {
@@ -263,21 +248,6 @@ impl FrameFront {
     /// The readings of the latest stream frames, `None` unless the front measures the noise.
     pub(crate) fn reading_history(&self) -> Option<&ReadingHistory> {
         self.noise.reading_history()
-    }
-
-    /// The grain model the last window fitted, `None` for a front that pools no colour cells.
-    pub(crate) fn colour_fit(&self) -> Option<&ColourFit> {
-        self.noise.colour_fit()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_cells(&self) -> Option<&crate::noise::colour::ColourCells> {
-        self.noise.colour_cells()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_gains(&self) -> Option<&GpuBuffer> {
-        self.noise.colour_gains()
     }
 
     /// The derived values buffer the kernels bind.

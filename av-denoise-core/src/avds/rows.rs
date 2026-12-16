@@ -6,7 +6,6 @@ use crate::grain::consts::{
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
-    colour_frame_len,
 };
 use crate::noise::READING_AVDS_WORDS;
 use crate::{GrainChunk, SceneGrain};
@@ -55,7 +54,6 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
 
     let chroma_table_len = CHROMA_PLANES * FRAME_TABLE_LEN;
     let chroma_noise_len = READING_AVDS_WORDS as usize;
-    let chroma_colour_len = colour_frame_len(CHROMA_PLANES as u32);
     for chunk in &scene.chroma_chunks {
         check_field(
             "chroma frame_tables",
@@ -74,12 +72,6 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
             &chunk.frame_noise,
             chunk.frames,
             chroma_noise_len,
-        );
-        check_field(
-            "chroma frame_colour",
-            &chunk.frame_colour,
-            chunk.frames,
-            chroma_colour_len,
         );
     }
 
@@ -123,7 +115,6 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
         row.chroma_table = frame_values(&chunk.frame_tables, slot, chroma_table_len);
         row.chroma_persistence = frame_values(&chunk.frame_records, slot, CHROMA_RECORD_LEN);
         row.chroma_noise = frame_values(&chunk.frame_noise, slot, chroma_noise_len);
-        row.chroma_colour = frame_values(&chunk.frame_colour, slot, chroma_colour_len);
     }
 
     rows
@@ -234,7 +225,6 @@ fn luma_chunk(rows: &[AvdsFrame]) -> GrainChunk {
         frame_sigma,
         frame_noise_map,
         frame_noise: Vec::new(),
-        frame_colour: Vec::new(),
     }
 }
 
@@ -242,7 +232,6 @@ fn chroma_chunk(rows: &[AvdsFrame]) -> GrainChunk {
     let frame_tables = joined(rows, AvdsGroup::ChromaTable, AvdsFrame::floats);
     let frame_records = joined(rows, AvdsGroup::ChromaPersistence, AvdsFrame::doubles);
     let frame_noise = joined(rows, AvdsGroup::ChromaNoise, AvdsFrame::floats);
-    let frame_colour = joined(rows, AvdsGroup::ChromaColour, AvdsFrame::floats);
 
     GrainChunk {
         frames: rows.len() as u32,
@@ -251,7 +240,6 @@ fn chroma_chunk(rows: &[AvdsFrame]) -> GrainChunk {
         frame_sigma: Vec::new(),
         frame_noise_map: Vec::new(),
         frame_noise,
-        frame_colour,
     }
 }
 

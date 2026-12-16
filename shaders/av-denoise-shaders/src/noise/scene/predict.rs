@@ -20,8 +20,11 @@ const COEFF_SATURATION: u32 = 3;
 /// The coefficient word that is 1 when the fit keeps the hue terms.
 const COEFF_HUE: u32 = 4;
 
+/// The coefficient word holding the maximum predicted level, or 0 when uncapped.
+const COEFF_MAX_LEVEL: u32 = 5;
+
 /// The first coefficient word of the design column weights.
-const COEFF_BETA: u32 = 5;
+const COEFF_BETA: u32 = 6;
 
 /// The luma hat functions a fit with the luma group keeps.
 const LUMA_HATS: u32 = 5;
@@ -45,6 +48,8 @@ const EDGE_SPAN: f32 = 1.0;
 pub struct MapPredictParams {
     /// The cells of the frame, each with one reading and one map value.
     pub cells: u32,
+    /// Word offset into `map` where this channel's predictions start.
+    pub map_offset: u32,
 }
 
 /// Writes each cell's predicted grain level into `map`, as a standard deviation in 8-bit codes.
@@ -105,9 +110,13 @@ pub fn scene_map_predict(
     let mut column = COEFF_BETA + luma_columns;
 
     if saturation_on {
-        let linear = read_unchecked(coefficients, column);
-        let square = read_unchecked(coefficients, column + 1);
-        eta += saturation * linear + saturation * saturation * square;
+        let mid_weight = read_unchecked(coefficients, column);
+        let high_weight = read_unchecked(coefficients, column + 1);
+        let doubled = 2.0 * saturation - 1.0;
+        let mid_raw = 1.0 - doubled.abs();
+        let mid_hat = clamp_fast(mid_raw, 0.0, 1.0);
+        let high_hat = clamp_fast(doubled, 0.0, 1.0);
+        eta += mid_hat * mid_weight + high_hat * high_weight;
         column += 2;
     }
 
@@ -119,14 +128,20 @@ pub fn scene_map_predict(
 
     let flat = read_unchecked(coefficients, COEFF_FLAT) != 0.0;
     let flat_level = read_unchecked(coefficients, COEFF_FLAT_LEVEL);
+    let max_level = read_unchecked(coefficients, COEFF_MAX_LEVEL);
     let fitted = fexp(eta);
-    let level = if flat { flat_level } else { fitted };
+    let capped = if max_level > 0.0 {
+        fmin(fitted, max_level)
+    } else {
+        fitted
+    };
+    let level = if flat { flat_level } else { capped };
     let usable = (level > 0.0) & !level.is_infinite();
     let safe_level = if usable { level } else { 0.0 };
     let deviation = fsqrt(safe_level);
 
     if cell < params.cells {
-        write_unchecked(map, cell, deviation);
+        write_unchecked(map, params.map_offset + cell, deviation);
     }
 }
 

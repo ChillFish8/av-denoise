@@ -1,8 +1,6 @@
 pub(crate) mod colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod colour_blocks;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) mod colour_fit;
 mod correlation;
 mod derived;
 pub(crate) mod fold;

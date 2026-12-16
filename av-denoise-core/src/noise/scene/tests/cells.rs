@@ -4,7 +4,7 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
 use crate::motion::pass::tests::reference::Plane;
-use crate::noise::scene::cells::cell_fields::{FIELDS, LEVEL, LOOKS};
+use crate::noise::scene::cells::cell_fields::{FIELDS, LAG1, LAG2, LEVEL, LOOKS};
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// The side of the level tests' frames, 32 cells.
@@ -353,4 +353,70 @@ pub(super) fn check_faint_grain_on_a_bright_plate_matches_host_reference(
     let gpu = run(&stack);
     let host = host_cell_readings(&stack);
     assert_readings_match(&gpu, &host, "bright plate");
+}
+
+/// Shifts every sample of `plate` by a uniform brightness `offset` in normalized units.
+fn shifted_brightness(plate: &Plane, offset: f32) -> Vec<f32> {
+    plate.samples.iter().map(|sample| sample + offset).collect()
+}
+
+pub(super) fn check_uniform_brightness_fade_reads_near_zero_and_keeps_grain(
+    run: impl Fn(&HostStack) -> Readings,
+) {
+    let step = 30.0 / 255.0;
+    let plates = fbm_frames(SIDE, SIDE, &[(0, 0)]);
+    let plate = &plates[0];
+
+    // Pure brightness fade (+30 codes per frame) with no grain.
+    let fade_members = CENTRED_LAGS
+        .iter()
+        .map(|lag| {
+            let plane = shifted_brightness(plate, *lag as f32 * step);
+            uniform_member(SIDE, SIDE, *lag, plane, (0.0, 0.0))
+        })
+        .collect();
+    let fade_stack = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: plate.samples.clone(),
+        members: fade_members,
+    };
+    let fade_readings = run(&fade_stack);
+    for (cell, reading) in fade_readings.iter().enumerate() {
+        let level = reading[LEVEL as usize];
+        let lag1 = reading[LAG1 as usize];
+        let lag2 = reading[LAG2 as usize];
+        assert!(
+            level.is_nan() || level < 1.0e-3,
+            "cell {cell}: pure fade read level {level}"
+        );
+        assert!(lag1 < 1.0e-3, "cell {cell}: pure fade read lag1 {lag1}");
+        assert!(lag2 < 1.0e-3, "cell {cell}: pure fade read lag2 {lag2}");
+    }
+
+    // Same brightness fade plus i.i.d. white grain recovers the unbiased grain variance.
+    let grained_members = CENTRED_LAGS
+        .iter()
+        .map(|lag| {
+            let frame_seed = 600 + (lag + 2) as u32;
+            let shifted_samples = shifted_brightness(plate, *lag as f32 * step);
+            let shifted = Plane::new(SIDE, SIDE, shifted_samples);
+            let plane = grained(&shifted, frame_seed);
+            uniform_member(SIDE, SIDE, *lag, plane, (0.0, 0.0))
+        })
+        .collect();
+    let grained_stack = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: grained(plate, 602),
+        members: grained_members,
+    };
+    let grained_readings = run(&grained_stack);
+    let level = field_median(&grained_readings, LEVEL, |_| true);
+    let looks = field_median(&grained_readings, LOOKS, |_| true);
+    assert!(
+        relative_error(level, GRAIN_LEVEL) < 0.05,
+        "faded grain median level {level} is not within 5% of {GRAIN_LEVEL}"
+    );
+    assert_eq!(looks, 5.0);
 }

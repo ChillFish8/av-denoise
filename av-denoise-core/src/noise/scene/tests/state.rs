@@ -1,7 +1,11 @@
+use crate::collab::geometry::cell_map_len;
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::WORD_BYTES;
+use crate::motion::chroma_map::Subsampling;
+use crate::motion::luma_ring::LumaMotionRing;
+use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::constants::STATS_CUT;
-use crate::motion::pass::grid::PassGrid;
+use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout};
 use crate::noise::NOISE_WINDOW_RADIUS;
@@ -21,10 +25,17 @@ const RING_SLOTS: u32 = 2;
 const STREAM_FRAMES: u64 = 12;
 const CUT_FRAME: u64 = 6;
 
+const LUMA_SUBSAMPLING: Subsampling = Subsampling {
+    shift_x: 0,
+    shift_y: 0,
+};
+
 fn test_shape() -> SceneShape {
     SceneShape {
         width: WIDTH,
         height: HEIGHT,
+        channels: 1,
+        subsampling: LUMA_SUBSAMPLING,
         reach: REACH,
         delay: DELAY,
         bit_depth: 8,
@@ -164,19 +175,24 @@ fn gpu_scene_reading_store_plane_and_fit() {
     let newest = STREAM_FRAMES - 1;
     let mut sigmas = Vec::with_capacity(STREAM_FRAMES as usize);
     for centre in 0..STREAM_FRAMES {
-        let gpu_sigma = gpu_scene
+        let gpu_sigmas = gpu_scene
             .fit_centre(&gpu, centre, newest)
             .expect("gpu fit_centre");
+        let gpu_sigma = gpu_sigmas[0];
+        assert_eq!(gpu_sigmas[1], 0.0);
         assert!(
             gpu_sigma.is_finite() && gpu_sigma > 0.0,
             "frame {centre} sigma invalid: {gpu_sigma}"
         );
 
         let gpu_refit = gpu_scene.fit_centre(&gpu, centre, newest).expect("gpu refit");
-        assert_eq!(gpu_refit.to_bits(), gpu_sigma.to_bits());
+        assert_eq!(gpu_refit[0].to_bits(), gpu_sigma.to_bits());
+        assert_eq!(gpu_refit[1].to_bits(), 0.0_f32.to_bits());
 
         let gpu_sigma_word = gpu.read::<f32>(gpu_scene.sigma_buffer()).expect("gpu sigma buf");
+        assert_eq!(gpu_sigma_word.len(), 2);
         assert_eq!(gpu_sigma_word[0].to_bits(), gpu_sigma.to_bits());
+        assert_eq!(gpu_sigma_word[1].to_bits(), 0.0_f32.to_bits());
 
         let gpu_map = gpu.read::<f32>(gpu_scene.map()).expect("gpu map");
         assert!(
@@ -217,6 +233,8 @@ fn gpu_scene_reading_drop_joins_prefetched_worker() {
     let shape = SceneShape {
         width: 64,
         height: 64,
+        channels: 1,
+        subsampling: LUMA_SUBSAMPLING,
         reach: 2,
         delay: 12,
         bit_depth: 8,
@@ -249,6 +267,8 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
     let shape = SceneShape {
         width: 64,
         height: 64,
+        channels: 1,
+        subsampling: LUMA_SUBSAMPLING,
         reach: 2,
         delay: 12,
         bit_depth: 8,
@@ -317,6 +337,8 @@ fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
     let shape = SceneShape {
         width: 64,
         height: 64,
+        channels: 1,
+        subsampling: LUMA_SUBSAMPLING,
         reach: 2,
         delay: 12,
         bit_depth: 8,
@@ -437,8 +459,9 @@ fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() 
         .expect("steady-state queue_frame should prefetch centre 0");
     assert_eq!((prefetched.0, prefetched.1), (0, radius));
 
-    let sigma = scene.fit_centre(&gpu, 0, radius).expect("fit centre 0");
-    assert!(sigma.is_finite());
+    let sigmas = scene.fit_centre(&gpu, 0, radius).expect("fit centre 0");
+    assert!(sigmas[0].is_finite());
+    assert_eq!(sigmas[1], 0.0);
 
     // Re-queueing frame == radius when (0, radius) is already fitted must not launch a redundant prefetch.
     scene
@@ -574,9 +597,14 @@ fn gpu_scene_reading_steady_state_nl4d_pattern_never_clobbers_prefetch() {
         let spot_map = gpu.read::<f32>(spot.map()).expect("read spot map");
 
         assert_eq!(
-            streamed_sigma.to_bits(),
-            spot_sigma.to_bits(),
+            streamed_sigma[0].to_bits(),
+            spot_sigma[0].to_bits(),
             "sigma mismatch at centre {centre}"
+        );
+        assert_eq!(
+            streamed_sigma[1].to_bits(),
+            spot_sigma[1].to_bits(),
+            "channel 1 sigma mismatch at centre {centre}"
         );
         assert_eq!(
             streamed_map.len(),
@@ -647,10 +675,11 @@ fn gpu_scene_reading_drain_reads_through_handles_non_monotonic_inserts() {
             .expect("queue non-monotonic");
     }
 
-    let sigma = scene
+    let sigmas = scene
         .fit_centre(&gpu, 0, 2)
         .expect("fit centre 0 through frame 2");
-    assert!(sigma.is_finite());
+    assert!(sigmas[0].is_finite());
+    assert_eq!(sigmas[1], 0.0);
 
     // take_trace drains any remaining queued reads so frame 4's cut flag is included.
     let trace = scene.take_trace();
@@ -660,4 +689,182 @@ fn gpu_scene_reading_drain_reads_through_handles_non_monotonic_inserts() {
         "expected frame 4 cut in trace: {:?}",
         trace.cuts
     );
+}
+
+#[test]
+fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
+    let gpu = test_gpu_client();
+    let chroma_width = WIDTH / 2;
+    let chroma_height = HEIGHT / 2;
+    let subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let shape = SceneShape {
+        width: chroma_width,
+        height: chroma_height,
+        channels: 2,
+        subsampling: LUMA_SUBSAMPLING,
+        reach: REACH,
+        delay: DELAY,
+        bit_depth: 8,
+        full_range: false,
+    };
+
+    let mut scene = SceneReading::new(&gpu, shape).expect("2-channel scene reading");
+    scene.set_subsampling(subsampling);
+    scene.write_map();
+    scene.start_trace();
+
+    assert_eq!(scene.limits(), (16.0, 240.0));
+
+    let geometry = Geometry {
+        width: WIDTH,
+        height: HEIGHT,
+        chroma: ChromaLayout::Yuv420,
+        chroma_siting: ChromaSiting::Left,
+        input: SampleFormat::F32,
+        output: SampleFormat::F32,
+        full_range: false,
+    };
+    let frames = 6_u64;
+    let blocks = ColourBlocks::new(&gpu, geometry, frames as usize)
+        .expect("colour blocks")
+        .expect("yuv420 allocates colour blocks");
+    scene.read_colour(blocks.source(ColourGrid::Chroma));
+
+    let luma_grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
+    let layout = RingLayout::new(&luma_grid, REACH, RING_SLOTS, device_align(&gpu));
+    let word = WORD_BYTES as usize;
+    let vector_words = layout.vector_bytes() as usize / word;
+    let cost_words = layout.cost_bytes() as usize / word;
+    let stats_words = layout.stats_bytes() as usize / word;
+    let vectors = gpu
+        .upload_read_only(&vec![0_i32; vector_words])
+        .expect("gpu vectors");
+    let offsets = gpu
+        .upload_read_only(&vec![0.0_f32; vector_words])
+        .expect("gpu offsets");
+    let costs = gpu
+        .upload_read_only(&vec![0.0_f32; cost_words])
+        .expect("gpu costs");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; stats_words])
+        .expect("gpu stats");
+
+    let chroma_ctx = fine_motion_ctx(chroma_width, chroma_height, 0, device_align(&gpu));
+    let luma_ring = LumaMotionRing::new(&gpu, &chroma_ctx, REACH, subsampling, frames as u32, false)
+        .expect("luma motion ring");
+    assert_eq!(luma_ring.subsampling(), subsampling);
+
+    let pass_buffers = PassRingBuffers {
+        vectors: &vectors,
+        offsets: &offsets,
+        costs: &costs,
+        stats: &stats,
+        layout: &layout,
+    };
+
+    for frame in 0..frames {
+        let seed = 500 + frame as u32 * 71;
+        let luma_data = noisy_plane(WIDTH, HEIGHT, seed, 0.01);
+        let cb_data = noisy_plane(chroma_width, chroma_height, seed + 13, 0.012);
+        let cr_data = noisy_plane(chroma_width, chroma_height, seed + 29, 0.045);
+
+        let gpu_y = gpu.upload_read_only(&luma_data).expect("gpu y");
+        let gpu_cb = gpu.upload_read_only(&cb_data).expect("gpu cb");
+        let gpu_cr = gpu.upload_read_only(&cr_data).expect("gpu cr");
+        blocks
+            .queue([&gpu_y, &gpu_cb, &gpu_cr], frame as u32)
+            .expect("colour means");
+
+        let mut interleaved = Vec::with_capacity(cb_data.len() * 2);
+        for (&cb, &cr) in cb_data.iter().zip(&cr_data) {
+            interleaved.push(cb);
+            interleaved.push(cr);
+        }
+        let gpu_chroma = gpu.upload_read_only(&interleaved).expect("gpu chroma");
+        scene
+            .store_plane(&gpu, &gpu_chroma, 0, frame)
+            .expect("store interleaved chroma plane");
+
+        let held: Vec<i32> = if frame == 0 {
+            Vec::new()
+        } else if frame == 1 {
+            vec![-1]
+        } else {
+            vec![-2, -1]
+        };
+        luma_ring.record_pass_frame(frame, &pass_buffers, luma_grid, 0, held);
+        let shared = luma_ring
+            .scene_pass_ring(frame)
+            .expect("recorded pass frame must be readable");
+        assert_eq!(shared.prev_pair_stats().is_some(), frame > 0);
+
+        let scene_ring = PassRing {
+            vectors: &shared.vectors,
+            offsets: &shared.offsets,
+            stats: &shared.stats,
+            layout: &shared.layout,
+        };
+        let pair_stats = shared.prev_pair_stats();
+        scene
+            .queue_frame_with_grid(
+                &gpu,
+                &scene_ring,
+                &shared.vector_grid,
+                shared.centre_slot,
+                frame,
+                &shared.held,
+                pair_stats,
+            )
+            .expect("queue 2-channel chroma frame");
+    }
+
+    let sigmas = scene
+        .fit_centre(&gpu, 2, frames - 1)
+        .expect("fit 2-channel chroma centre");
+    assert!(
+        sigmas[0].is_finite() && sigmas[0] > 0.0,
+        "Cb sigma invalid: {}",
+        sigmas[0]
+    );
+    assert!(
+        sigmas[1].is_finite() && sigmas[1] > 0.0,
+        "Cr sigma invalid: {}",
+        sigmas[1]
+    );
+    assert!(
+        sigmas[1] > sigmas[0] * 1.8,
+        "Cr noise should read significantly higher than Cb: cb={} cr={}",
+        sigmas[0],
+        sigmas[1]
+    );
+
+    let sigma_words = gpu.read::<f32>(scene.sigma_buffer()).expect("read sigma buffer");
+    assert_eq!(sigma_words.len(), 2);
+    assert_eq!(sigma_words[0].to_bits(), sigmas[0].to_bits());
+    assert_eq!(sigma_words[1].to_bits(), sigmas[1].to_bits());
+
+    let cells = cell_map_len(chroma_width, chroma_height);
+    let map = gpu.read::<f32>(scene.map()).expect("read 2-channel map");
+    assert_eq!(map.len(), 2 * cells);
+    let cb_map = &map[..cells];
+    let cr_map = &map[cells..];
+    assert!(cb_map.iter().all(|value| value.is_finite() && *value > 0.0));
+    assert!(cr_map.iter().all(|value| value.is_finite() && *value > 0.0));
+
+    let cb_mean = cb_map.iter().sum::<f32>() / cells as f32;
+    let cr_mean = cr_map.iter().sum::<f32>() / cells as f32;
+    assert!(
+        cr_mean > cb_mean * 1.8,
+        "Cr map should read significantly higher than Cb map: cb={cb_mean} cr={cr_mean}"
+    );
+
+    let trace = scene.take_trace();
+    assert_eq!(trace.fits.len(), 1);
+    assert_eq!(trace.fits[0].sigmas, sigmas);
+
+    luma_ring.clear_readings();
+    assert!(luma_ring.scene_pass_ring(0).is_none());
 }

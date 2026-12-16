@@ -282,8 +282,6 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> CollabSite {
         confidence,
         neighbour_slots,
         noise,
-        colour_gains: None,
-        colour_means: None,
         noise_map: None,
         dct_profile,
         kaiser,
@@ -314,8 +312,6 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> CollabSite {
         lambda_ht: 2.7,
         accum_scale: ACCUM_SCALE,
         pool_ratio: nl4d_pool_ratio(spec.mode),
-        colour_scale: 255.0,
-        colour_on: false,
     };
 
     let shape = CollabShape {

@@ -1,5 +1,3 @@
-use std::f32::consts::LN_2;
-
 use super::helpers::noisy_flat_field;
 use crate::bench_api::grain_autocov::decaying_grain_table;
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
@@ -23,31 +21,11 @@ use crate::collab::{CollabClientExt, PATCH_SIZE, grid_frames};
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuError, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_MEAN_FIELDS};
 use crate::noise::{DERIVED_WORDS, DerivedValues, GRAIN_AUTOCOV_WORDS};
 use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 use crate::tune::SiteCandidate;
 use crate::tune::sites::SearchVariant;
-
-fn uniform_colour_tables(channels: usize, value: f32) -> Vec<f32> {
-    vec![value; channels * COLOUR_CELLS as usize]
-}
-
-fn split_colour_means(width: u32, height: u32, luma: f32, cb: f32, cr: f32) -> Vec<f32> {
-    let blocks_x = width.div_ceil(16) as usize;
-    let blocks_y = height.div_ceil(16) as usize;
-    let fields = COLOUR_MEAN_FIELDS as usize;
-    let mut means = Vec::with_capacity(blocks_x * blocks_y * fields);
-
-    for _ in 0..(blocks_x * blocks_y) {
-        means.push(luma);
-        means.push(cb);
-        means.push(cr);
-    }
-
-    means
-}
 
 /// Normalises slot `centre_slot` of `accum` and `wsum` on `gpu` for pixel parity checks.
 #[test]
@@ -81,10 +59,8 @@ fn fused_equals_split_on_rust_gpu() {
             let kaiser = kaiser_window(2.0);
             let derived = derived_noise_words(0.02, &profile);
             let grain_table = decaying_grain_table(0.08);
-            let map_len = cell_map_len(width, height);
+            let map_len = cell_map_len(width, height) * channels as usize;
             let map_values: Vec<f32> = (0..map_len).map(|i| 3.0 + (i % 5) as f32 * 0.4).collect();
-            let gains = uniform_colour_tables(2, LN_2 * 0.3);
-            let means = split_colour_means(width, height, 128.0, 10.0, -10.0);
 
             let ring_buf = gpu.upload_read_only(&ring_host).expect("upload ring");
             let half_values: Vec<half::f16> = ring_host
@@ -98,8 +74,6 @@ fn fused_equals_split_on_rust_gpu() {
             let conf_buf = gpu.upload_read_only(&conf_host).expect("upload conf");
             let slots_buf = gpu.upload_read_only(&slots_host).expect("upload slots");
             let noise_buf = gpu.upload_read_only(&derived).expect("upload noise");
-            let gains_buf = gpu.upload_read_only(&gains).expect("upload gains");
-            let means_buf = gpu.upload_read_only(&means).expect("upload means");
             let map_buf = gpu.upload_read_only(&map_values).expect("upload noise map");
             let profile_buf = gpu.upload_read_only(&profile).expect("upload profile");
             let kaiser_buf = gpu.upload_read_only(&kaiser).expect("upload kaiser");
@@ -123,9 +97,7 @@ fn fused_equals_split_on_rust_gpu() {
                         confidence: &conf_buf,
                         neighbour_slots: &slots_buf,
                         noise: &noise_buf,
-                        colour_gains: (channels == 2).then_some(&gains_buf),
-                        colour_means: (channels == 2).then_some(&means_buf),
-                        noise_map: (channels == 1).then_some(&map_buf),
+                        noise_map: Some(&map_buf),
                         dct_profile: &profile_buf,
                         kaiser: &kaiser_buf,
                         grain_autocov: (channels == 1).then_some(&grain_buf),
@@ -136,8 +108,6 @@ fn fused_equals_split_on_rust_gpu() {
                         c_min: 0.05,
                         lambda_ht: 2.7,
                         accum_scale,
-                        colour_scale: 255.0,
-                        colour_on: channels == 2,
                         pool_ratio: nl4d_pool_ratio(mode),
                         radius,
                         grid_frames: gf,
@@ -193,9 +163,7 @@ fn fused_equals_split_on_rust_gpu() {
                         members: &members_buf,
                         neighbour_slots: &slots_buf,
                         noise: &noise_buf,
-                        colour_gains: (channels == 2).then_some(&gains_buf),
-                        colour_means: (channels == 2).then_some(&means_buf),
-                        noise_map: (channels == 1).then_some(&map_buf),
+                        noise_map: Some(&map_buf),
                         dct_profile: &profile_buf,
                         kaiser: &kaiser_buf,
                         accum: &split_accum,
@@ -205,8 +173,6 @@ fn fused_equals_split_on_rust_gpu() {
                         lambda_ht: 2.7,
                         accum_scale,
                         pool_ratio: nl4d_pool_ratio(mode),
-                        colour_scale: 255.0,
-                        colour_on: channels == 2,
                         grid_frames: gf,
                         width,
                         height,
@@ -264,8 +230,6 @@ fn tiled_g16_chroma_f32_r16_returns_missing_variant_on_rust_gpu() {
         confidence: &conf_buf,
         neighbour_slots: &slots_buf,
         noise: &noise_buf,
-        colour_gains: None,
-        colour_means: None,
         noise_map: None,
         dct_profile: &profile_buf,
         kaiser: &kaiser_buf,
@@ -277,8 +241,6 @@ fn tiled_g16_chroma_f32_r16_returns_missing_variant_on_rust_gpu() {
         c_min: 0.05,
         lambda_ht: 2.7,
         accum_scale: ACCUM_SCALE,
-        colour_scale: 0.0,
-        colour_on: false,
         pool_ratio: 0.0,
         radius: 1,
         grid_frames: 2,
@@ -346,8 +308,6 @@ fn run_scatter_stage_on_rust_gpu(
         confidence: &conf_buf,
         neighbour_slots: &slots_buf,
         noise: &noise_buf,
-        colour_gains: None,
-        colour_means: None,
         noise_map: Some(&map_buf),
         dct_profile: &profile_buf,
         kaiser: &kaiser_buf,
@@ -359,8 +319,6 @@ fn run_scatter_stage_on_rust_gpu(
         c_min: 0.0,
         lambda_ht: 2.7,
         accum_scale: ACCUM_SCALE,
-        colour_scale: 0.0,
-        colour_on: false,
         pool_ratio: 0.0,
         radius: 1,
         grid_frames: grid_frames(1),

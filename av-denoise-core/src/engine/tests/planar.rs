@@ -222,7 +222,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
             ColourGrid::Chroma
         };
         let source = blocks.source(grid);
-        pass.measure_colour(source).expect("measure colour");
+        pass.measure_colour(source);
     }
 
     let planes = clip.iter().map(|frame| upload(client, frame)).collect();
@@ -805,6 +805,9 @@ fn timing_lists_each_pass_the_engine_runs() {
     let [both, _] = specs(geometry, true, true);
     let [luma_only, _] = specs(geometry, true, false);
     let [chroma_only, _] = specs(geometry, false, true);
+
+    let mut warmup = build(&client, &both).expect("build warmup");
+    drive(&mut warmup, &client, &clip, 0, true);
 
     let mut engine = build(&client, &both).expect("build");
     engine.sample_device_time(1);

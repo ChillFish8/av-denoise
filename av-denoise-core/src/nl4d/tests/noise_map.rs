@@ -152,12 +152,34 @@ fn without_the_frame_spectrum_the_band_words_stay_zero() {
 }
 
 #[test]
-fn a_chroma_denoiser_never_reads_the_scene_map() {
+fn a_measuring_chroma_denoiser_reads_the_scene_map() {
     let client = make_client();
     let params = ramp_params(ChannelMode::Chroma, 1.0);
     let denoiser = Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
 
-    assert!(!denoiser.has_scene_map(), "a chroma denoiser reads the scene map");
+    assert!(
+        denoiser.has_scene_map(),
+        "a measuring chroma denoiser reads no scene map"
+    );
+
+    let mut pinned = ramp_params(ChannelMode::Chroma, 1.0);
+    pinned.hq.sigma_override = Some(4.0 / 255.0);
+    let pinned_denoiser =
+        Nl4dDenoiser::new(&client, pinned, RAMP_WIDTH, RAMP_HEIGHT).expect("construction failed");
+    let fallback = pinned_denoiser.fallback_noise_map_for_test();
+    assert!(
+        !pinned_denoiser.has_scene_map(),
+        "a pinned-sigma chroma denoiser reads the scene map"
+    );
+    assert_eq!(
+        fallback.len(),
+        2 * crate::collab::geometry::cell_map_len(RAMP_WIDTH, RAMP_HEIGHT),
+        "a pinned-sigma chroma fallback map covers both Cb and Cr"
+    );
+    assert!(
+        fallback.iter().all(|value| value.is_nan()),
+        "a pinned-sigma chroma fallback map holds a value"
+    );
 }
 
 #[test]

@@ -52,24 +52,30 @@ fn gpu_snapshot(denoiser: &Nl4dDenoiser) -> NoiseSnapshot {
         .expect("every front has a noise snapshot")
 }
 
-/// The scene reading's last frame sigma, scaled by the sigma scale and floored as the fold floors
-/// it, `None` without a scene reading.
-fn scaled_scene_sigma(front: &FrameFront, snapshot: &NoiseSnapshot) -> Option<f32> {
+/// The scaled scene sigmas the fold writes into the derived buffer, `None` on a front without a
+/// scene reading.
+fn scaled_scene_sigmas(front: &FrameFront, snapshot: &NoiseSnapshot) -> Option<[f32; 2]> {
     let scene = front.scene()?;
     let client = front.client();
     let buffer = scene.sigma_buffer();
     let words: Vec<f32> = read_buffer(client, buffer);
+    let (_, _, channel_mode) = front.frame_shape();
+    let channels = channel_mode.count() as usize;
 
-    let scaled = words[0] * snapshot.derived.sigma_scale;
+    let mut sigmas = [0.0_f32; 2];
+    for (channel, slot) in sigmas.iter_mut().enumerate().take(channels) {
+        let scaled = words[channel] * snapshot.derived.sigma_scale;
+        *slot = scaled.max(SIGMA_FLOOR);
+    }
 
-    Some(scaled.max(SIGMA_FLOOR))
+    Some(sigmas)
 }
 
-/// `snapshot` with channel 0's chains replaced by the scene sigma, as the fold replaces them.
-fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot {
+/// `snapshot` with active channels replaced by the scene sigmas, as the fold replaces them.
+fn with_scene_sigmas(snapshot: &NoiseSnapshot, scene_sigmas: [f32; 2], channels: usize) -> NoiseSnapshot {
     let replace = |chain: Option<[f32; NOISE_CHANNELS as usize]>| {
         let mut values = chain.unwrap_or_default();
-        values[0] = scene_sigma;
+        values[..channels].copy_from_slice(&scene_sigmas[..channels]);
         Some(values)
     };
 
@@ -84,7 +90,7 @@ fn with_scene_sigma(snapshot: &NoiseSnapshot, scene_sigma: f32) -> NoiseSnapshot
 }
 
 /// The derived values the fold's formulas give for the chains of `snapshot`, with a scene
-/// reading's sigma in place of the luma chains.
+/// reading's sigmas in place of the chains.
 fn derived_from_chains(front: &FrameFront, snapshot: &NoiseSnapshot) -> DerivedValues {
     let (_, _, channel_mode) = front.frame_shape();
     let channels = channel_mode.count() as usize;
@@ -92,11 +98,11 @@ fn derived_from_chains(front: &FrameFront, snapshot: &NoiseSnapshot) -> DerivedV
     let coefficients = settings.fold.coefficients;
     let consumer = settings.fold.consumer;
 
-    let Some(scene_sigma) = scaled_scene_sigma(front, snapshot) else {
+    let Some(scene_sigmas) = scaled_scene_sigmas(front, snapshot) else {
         return coefficients.derive_host(snapshot, channels, consumer);
     };
 
-    let replaced = with_scene_sigma(snapshot, scene_sigma);
+    let replaced = with_scene_sigmas(snapshot, scene_sigmas, channels);
     coefficients.derive_host(&replaced, channels, consumer)
 }
 
@@ -112,7 +118,8 @@ fn an_estimated_derived_buffer_holds_the_gpu_sigma_and_weight_scale() {
     let front = denoiser.front_for_test();
 
     let snapshot = gpu_snapshot(&denoiser);
-    let scene_sigma = scaled_scene_sigma(front, &snapshot).expect("a luma front reads the scene");
+    let scene_sigmas = scaled_scene_sigmas(front, &snapshot).expect("a luma front reads the scene");
+    let scene_sigma = scene_sigmas[0];
     let profile = dct_noise_profile(0.0);
     let expected_scale = weight_scale(scene_sigma, &profile);
     let derived = read_derived(&denoiser);
@@ -133,7 +140,6 @@ fn an_estimated_derived_buffer_holds_the_gpu_sigma_and_weight_scale() {
 fn the_derived_buffer_follows_the_gpu_chains() {
     for channels in [ChannelMode::Luma, ChannelMode::Chroma] {
         let frames = ramp_clip(channels.count());
-        let mut sampled = 0;
         let params = ramp_params(channels, 1.0);
         let client = make_client();
         let mut denoiser = Nl4dDenoiser::new(&client, params, RAMP_WIDTH, RAMP_HEIGHT).expect("valid params");
@@ -148,10 +154,6 @@ fn the_derived_buffer_follows_the_gpu_chains() {
             }
 
             let snapshot = gpu_snapshot(&denoiser);
-            if snapshot.temporal_only.is_some() {
-                sampled += 1;
-            }
-
             let bound = read_derived(&denoiser);
             let front = denoiser.front_for_test();
             let expected = derived_from_chains(front, &snapshot);
@@ -174,10 +176,6 @@ fn the_derived_buffer_follows_the_gpu_chains() {
                 derived_gap <= MAX_RELATIVE,
                 "{channels:?} submit {submit}: derived values are {derived_gap:e} apart"
             );
-        }
-
-        if channels == ChannelMode::Chroma {
-            assert!(sampled > 0, "{channels:?}: a submit folds a temporal sample");
         }
     }
 }

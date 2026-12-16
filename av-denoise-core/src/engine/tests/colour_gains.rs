@@ -27,9 +27,8 @@ fn client() -> GpuClient {
     crate::testing::test_gpu_client()
 }
 
-fn engine(client: &GpuClient) -> PlanarEngine {
-    let options = Nl4dOptions::default();
-    let geometry = Geometry {
+fn geometry() -> Geometry {
+    Geometry {
         width: WIDTH,
         height: HEIGHT,
         chroma: ChromaLayout::Yuv420,
@@ -37,11 +36,15 @@ fn engine(client: &GpuClient) -> PlanarEngine {
         output: SampleFormat::U8,
         chroma_siting: ChromaSiting::Unknown,
         full_range: false,
-    };
+    }
+}
+
+fn engine(client: &GpuClient) -> PlanarEngine {
+    let options = Nl4dOptions::default();
     let spec = EngineSpec::Nl4d {
         luma: Some(options),
         chroma: Some(options),
-        geometry,
+        geometry: geometry(),
     };
 
     PlanarEngine::from_spec(client, &spec).expect("the engine builds")
@@ -164,15 +167,6 @@ fn stream(engine: &mut PlanarEngine, client: &GpuClient) -> Vec<Planes> {
     outputs
 }
 
-/// The largest log gain in the chroma pass's tables.
-fn largest_chroma_log_gain(client: &GpuClient, engine: &PlanarEngine) -> f32 {
-    let [_, chroma] = engine.colour_gains_for_test();
-    let chroma = chroma.expect("the chroma pass fits gains");
-    let gains: Vec<f32> = client.read(chroma).expect("the chroma gains read back");
-
-    gains.iter().fold(0.0f32, |largest, gain| largest.max(gain.abs()))
-}
-
 #[test]
 fn reseed_equals_streaming() {
     let client = client();
@@ -182,17 +176,11 @@ fn reseed_equals_streaming() {
     let ahead = span.ahead as u32;
 
     let mut streamed = Vec::new();
-    let mut largest_gain = 0.0f32;
     for index in 0..FRAMES {
         let planes = frame(index);
         let emitted = push(&mut engine, &client, &planes);
         streamed.extend(emitted);
-
-        let gain = largest_chroma_log_gain(&client, &engine);
-        largest_gain = largest_gain.max(gain);
     }
-
-    assert!(largest_gain > 0.0, "the chroma gains stay at 1");
 
     for target in [behind, FRAMES / 2, FRAMES - 1 - ahead] {
         engine.reset();
@@ -226,16 +214,17 @@ fn reseed_equals_streaming() {
 }
 
 #[test]
-fn only_the_chroma_pass_fits_colour_gains() {
+fn standalone_chroma_at_zero_temporal_radius_runs_scene_fit() {
     let client = client();
-    let mut engine = engine(&client);
-    stream(&mut engine, &client);
-
-    let [luma, chroma] = engine.colour_gains_for_test();
-    assert!(luma.is_none(), "the luma pass fits colour gains");
-
-    let chroma = chroma.expect("the chroma pass fits gains");
-    let chroma_gains: Vec<f32> = client.read(chroma).expect("the chroma gains read back");
-    let chroma_fitted = chroma_gains.iter().any(|&log_gain| log_gain != 0.0);
-    assert!(chroma_fitted, "the chroma gains stay at 1");
+    let mut options = crate::nlmeans::NlmeansHqOptions::default();
+    options.nlm.mode = crate::options::DenoisingMode::Spacial;
+    let chroma = crate::nlmeans::NlmeansAlgorithm::Hq(options);
+    let spec = EngineSpec::Nlmeans {
+        luma: None,
+        chroma: Some(chroma),
+        geometry: geometry(),
+    };
+    let mut engine = PlanarEngine::from_spec(&client, &spec).expect("standalone chroma engine");
+    let outputs = stream(&mut engine, &client);
+    assert_eq!(outputs.len(), FRAMES as usize);
 }

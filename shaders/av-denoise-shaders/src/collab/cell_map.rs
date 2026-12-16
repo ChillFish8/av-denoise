@@ -22,6 +22,22 @@ fn usable_tap(value: f32, weight: f32) -> (f32, f32) {
 /// a value.
 #[inline(always)]
 pub fn cell_map_value(noise_map: &[f32], ref_x: u32, ref_y: u32, width: u32, height: u32) -> f32 {
+    cell_map_value_offset(noise_map, 0, ref_x, ref_y, width, height)
+}
+
+/// The cell map at element `offset` read bilinearly between cell centres at `(ref_x, ref_y)`.
+///
+/// Taps with no value are skipped and weights renormalise over the rest. Returns 0 when no tap has
+/// a value.
+#[inline(always)]
+pub fn cell_map_value_offset(
+    noise_map: &[f32],
+    offset: u32,
+    ref_x: u32,
+    ref_y: u32,
+    width: u32,
+    height: u32,
+) -> f32 {
     let cells_x = width.div_ceil(CELL_SIZE);
     let cells_y = height.div_ceil(CELL_SIZE);
 
@@ -33,10 +49,10 @@ pub fn cell_map_value(noise_map: &[f32], ref_x: u32, ref_y: u32, width: u32, hei
     let fraction_x = (ref_x % CELL_SIZE) as f32 / cell_width;
     let fraction_y = (ref_y % CELL_SIZE) as f32 / cell_width;
 
-    let top_left = read_unchecked(noise_map, cell_y * cells_x + cell_x);
-    let top_right = read_unchecked(noise_map, cell_y * cells_x + next_x);
-    let bottom_left = read_unchecked(noise_map, next_y * cells_x + cell_x);
-    let bottom_right = read_unchecked(noise_map, next_y * cells_x + next_x);
+    let top_left = read_unchecked(noise_map, offset + cell_y * cells_x + cell_x);
+    let top_right = read_unchecked(noise_map, offset + cell_y * cells_x + next_x);
+    let bottom_left = read_unchecked(noise_map, offset + next_y * cells_x + cell_x);
+    let bottom_right = read_unchecked(noise_map, offset + next_y * cells_x + next_x);
 
     let inverse_x = 1.0 - fraction_x;
     let inverse_y = 1.0 - fraction_y;

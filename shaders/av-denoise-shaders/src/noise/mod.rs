@@ -1,19 +1,5 @@
-#[cfg(any(
-    feature = "core-noise",
-    feature = "core-collab",
-    feature = "core-misc",
-    feature = "collab-fused-f32",
-    feature = "collab-fused-f16"
-))]
+#[cfg(feature = "core-noise")]
 pub mod colour;
-#[cfg(any(
-    feature = "core-noise",
-    feature = "core-collab",
-    feature = "core-misc",
-    feature = "collab-fused-f32",
-    feature = "collab-fused-f16"
-))]
-pub mod colour_fit;
 #[cfg(feature = "core-noise")]
 pub mod grain_autocov;
 #[cfg(feature = "core-noise")]

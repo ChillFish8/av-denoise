@@ -2,7 +2,6 @@ pub mod aggregate;
 pub mod batched;
 pub mod cell_map;
 pub mod centre;
-pub mod colour;
 pub mod distance;
 pub mod filter;
 #[cfg(any(feature = "collab-fused-f32", feature = "collab-fused-f16"))]

@@ -1,13 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-#[cfg(test)]
-use super::colour::COLOUR_CELLS;
 use super::colour::{
     COLOUR_MEAN_FIELDS,
     COLOUR_MEAN_THREADS,
     COLOUR_SLOT_MARGIN,
-    CellFrame,
-    ColourCells,
     ColourGrid,
     chroma_bias,
     eight_bit_scale,
@@ -15,9 +11,6 @@ use super::colour::{
     grid_index,
     plane_words,
 };
-use super::colour_fit::ColourFit;
-use super::history::{WindowBounds, history_capacity};
-use super::state::NoiseState;
 use super::temporal::temporal_stats_blocks;
 use super::{WORD_BYTES, check_bytes};
 use crate::engine::{ChromaLayout, Geometry, SampleFormat};
@@ -201,21 +194,6 @@ impl ColourSource {
 
         Ok(means)
     }
-
-    /// The width and height of the plane the grid covers.
-    pub(super) fn plane_dims(&self) -> (u32, u32) {
-        let geometry = self.blocks.geometry;
-        match self.grid {
-            ColourGrid::Luma => (geometry.width, geometry.height),
-            ColourGrid::Chroma => geometry.plane_dims(1),
-        }
-    }
-
-    /// The factor from a normalised residual to the 8-bit scale.
-    pub(crate) fn grain_scale(&self) -> f32 {
-        let format = self.blocks.geometry.input;
-        format.max_value() * eight_bit_scale(format)
-    }
 }
 
 /// The bytes of one slot's means on `grid`, at least one word so an empty grid still allocates.
@@ -224,168 +202,4 @@ fn means_bytes(geometry: Geometry, grid: ColourGrid) -> u64 {
     let bytes = blocks * u64::from(COLOUR_MEAN_FIELDS) * WORD_BYTES;
 
     bytes.max(WORD_BYTES)
-}
-
-/// A pass's block means, the cells it pools them into and the model fitted from them.
-pub(super) struct ColourMeasure {
-    source: ColourSource,
-    cells: ColourCells,
-    fit: ColourFit,
-}
-
-/// The buffers and scale one collaborative pass reads its colour gains from.
-pub(crate) struct ColourGainInputs {
-    /// One log gain table per channel.
-    pub gains: GpuBuffer,
-    #[cfg(test)]
-    pub gains_len: usize,
-    /// The block means of the pass's centre frame, on the pass's own grid.
-    pub means: GpuBuffer,
-    #[cfg(test)]
-    pub means_len: usize,
-    /// The factor from a normalised sample to the 8-bit scale.
-    pub scale: f32,
-}
-
-#[cfg(test)]
-impl ColourGainInputs {
-    /// Inputs for a pass whose kernel never reads them, every buffer one word of `placeholder`.
-    pub(crate) fn unread(placeholder: &GpuBuffer) -> Self {
-        Self {
-            gains: placeholder.clone(),
-            gains_len: 1,
-            means: placeholder.clone(),
-            means_len: 1,
-            scale: 0.0,
-        }
-    }
-}
-
-impl NoiseState {
-    /// Pools each reading's blocks into colour cells from the next reading on, with the block
-    /// means `source` holds.
-    ///
-    /// A state that holds fixed values or keeps no temporal stats pools nothing.
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), GpuError> {
-        let has_stats = self
-            .measurement
-            .as_ref()
-            .is_some_and(|measurement| measurement.stats.is_some());
-        if !has_stats {
-            return Ok(());
-        }
-
-        let plane_dims = source.plane_dims();
-        let shape = self.shape;
-        let shape_dims = (shape.width, shape.height);
-        debug_assert_eq!(plane_dims, shape_dims, "the block means cover the measured plane");
-
-        let luma = source.grid == ColourGrid::Luma;
-        let capacity = history_capacity(shape.ring_radius);
-        let cells = ColourCells::new(&self.client, shape.channels, luma, capacity)?;
-        let fit = ColourFit::new(&self.client, shape.channels, luma)?;
-        let measure = ColourMeasure { source, cells, fit };
-        self.colour = Some(measure);
-
-        Ok(())
-    }
-
-    /// Queues the pooling of the stats in `slot`, read as stream frame `frame`, into that frame's
-    /// colour cells.
-    ///
-    /// A state that pools no colour cells queues nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the block means of `frame` are not held.
-    pub(crate) fn queue_colour_cells(&self, slot: u32, frame: u32) -> Result<(), anyhow::Error> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(());
-        };
-
-        let source = &colour.source;
-        let means = source.held_means(frame)?;
-        let records = self
-            .records_range(slot)
-            .expect("colour cells imply temporal stats");
-        let shape = self.shape;
-
-        let input = CellFrame {
-            records,
-            means: &means,
-            width: shape.width,
-            height: shape.height,
-            grain_scale: source.grain_scale(),
-        };
-        colour.cells.queue_frame(&self.client, &input, frame)?;
-
-        Ok(())
-    }
-
-    /// Queues the sums of the colour cells of the stream frames `bounds` names, and the grain
-    /// model fitted from them.
-    ///
-    /// A state that pools no colour cells queues nothing.
-    pub(super) fn queue_colour_window(&self, bounds: WindowBounds) -> Result<(), GpuError> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(());
-        };
-
-        colour.cells.queue_window(&self.client, bounds)?;
-
-        let window = colour.cells.window();
-        colour.fit.queue(&self.client, window)
-    }
-
-    /// The colour cells, `None` for a state that pools none.
-    #[cfg(test)]
-    pub(crate) fn colour_cells(&self) -> Option<&ColourCells> {
-        self.colour.as_ref().map(|colour| &colour.cells)
-    }
-
-    /// The grain model fitted from the last window, `None` for a state that pools no colour cells.
-    pub(crate) fn colour_fit(&self) -> Option<&ColourFit> {
-        self.colour.as_ref().map(|colour| &colour.fit)
-    }
-
-    /// Each plane's log gain table from the last window, `None` for a state that pools no colour
-    /// cells.
-    #[cfg(test)]
-    pub(crate) fn colour_gains(&self) -> Option<&GpuBuffer> {
-        self.colour.as_ref().map(|colour| colour.fit.gains())
-    }
-
-    /// The gain tables and stream frame `frame`'s block means, which the collaborative filter
-    /// scales its thresholds by, `None` for a state that pools no colour cells.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the block means of `frame` are not held.
-    pub(crate) fn colour_gain_inputs(&self, frame: u32) -> Result<Option<ColourGainInputs>, anyhow::Error> {
-        let Some(colour) = self.colour.as_ref() else {
-            return Ok(None);
-        };
-
-        let gains = colour.fit.gains();
-        let source = &colour.source;
-        let means = source.held_means(frame)?;
-        #[cfg(test)]
-        let geometry = source.blocks.geometry;
-        #[cfg(test)]
-        let blocks = grid_blocks(geometry, source.grid);
-        #[cfg(test)]
-        let channels = self.shape.channels;
-
-        let inputs = ColourGainInputs {
-            gains: gains.clone(),
-            #[cfg(test)]
-            gains_len: (channels * COLOUR_CELLS) as usize,
-            means,
-            #[cfg(test)]
-            means_len: blocks * COLOUR_MEAN_FIELDS as usize,
-            scale: source.grain_scale(),
-        };
-
-        Ok(Some(inputs))
-    }
 }
