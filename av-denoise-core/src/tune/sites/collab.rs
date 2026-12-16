@@ -301,10 +301,6 @@ pub struct CollabValues {
     pub lambda_ht: f32,
     pub accum_scale: f32,
     pub pool_ratio: f32,
-    /// The factor from a normalised sample to the 8-bit scale of the colour tables.
-    pub colour_scale: f32,
-    /// Whether the thresholds scale by the colour gains.
-    pub colour_on: bool,
 }
 
 /// The compile-time geometry and switches `collab_fused` is built for.
@@ -359,10 +355,6 @@ pub struct CollabInputs {
     pub neighbour_slots: GpuBuffer,
     /// Derived noise buffer.
     pub noise: GpuBuffer,
-    /// One log gain table per chroma channel, when chroma colour gains are bound.
-    pub colour_gains: Option<GpuBuffer>,
-    /// Centre frame's block means, when chroma colour gains are bound.
-    pub colour_means: Option<GpuBuffer>,
     /// Luma noise level of each 8x8 cell, when luma reads a cell map.
     pub noise_map: Option<GpuBuffer>,
     /// Eight DCT noise profile values.
@@ -515,8 +507,6 @@ impl VariantSite for CollabSite {
             confidence: &inputs.confidence,
             neighbour_slots: &inputs.neighbour_slots,
             noise: &inputs.noise,
-            colour_gains: inputs.colour_gains.as_ref(),
-            colour_means: inputs.colour_means.as_ref(),
             noise_map: inputs.noise_map.as_ref(),
             dct_profile: &inputs.dct_profile,
             kaiser: &inputs.kaiser,
@@ -528,8 +518,6 @@ impl VariantSite for CollabSite {
             c_min: values.c_min,
             lambda_ht: values.lambda_ht,
             accum_scale: values.accum_scale,
-            colour_scale: values.colour_scale,
-            colour_on: values.colour_on,
             pool_ratio: values.pool_ratio,
             radius: shape.radius,
             grid_frames: shape.grid_frames,

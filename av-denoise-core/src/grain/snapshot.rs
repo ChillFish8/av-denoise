@@ -1,15 +1,7 @@
 use super::consts::CHUNK_FRAMES;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
-use crate::noise::colour_fit::ColourFit;
 use crate::noise::history::ReadingHistory;
 use crate::noise::{READING_AVDS_WORDS, READING_WORDS};
-
-/// Words a colour fit snapshot holds per frame for `planes` planes.
-pub(crate) fn colour_frame_len(planes: u32) -> usize {
-    let plane_len = 2 * COLOUR_CELLS as usize + COLOUR_FIT_PLANE_WORDS as usize;
-    planes as usize * plane_len
-}
 
 /// What one pass filtered its centre frame with.
 pub(crate) struct PassSources<'a> {
@@ -17,8 +9,6 @@ pub(crate) struct PassSources<'a> {
     pub history: Option<&'a ReadingHistory>,
     /// Stream frame the pass is centred on.
     pub centre_frame: u32,
-    /// Grain model the pass scaled its thresholds by, or `None` without the colour model.
-    pub colour: Option<&'a ColourFit>,
     /// Scene reading's luma sigma for the centre frame in one word, or `None` without a scene
     /// reading.
     pub scene_sigma: Option<&'a GpuBuffer>,
@@ -32,33 +22,20 @@ pub(crate) struct PassSources<'a> {
 pub(super) struct GpuSnapshotChunk {
     /// Each frame's legacy chroma noise reading, present when kept.
     pub noise: Option<GpuBuffer>,
-    /// Each frame's chroma colour fit, present when kept.
-    pub colour: Option<GpuBuffer>,
     /// Each frame's luma scene sigma, present when kept.
     pub frame_sigma: Option<GpuBuffer>,
     /// Each frame's luma scene cell noise map, present when kept.
     pub noise_map: Option<GpuBuffer>,
 }
 
-/// The noise reading, colour fit, or scene sigma and noise map each frame was filtered with.
+/// The noise reading, or scene sigma and noise map each frame was filtered with.
 pub(super) struct GpuSnapshotMeasure {
-    /// Frames in the ring, one staging slot each.
-    ring_frames: u32,
     /// [READING_AVDS_WORDS] values per ring slot, present when the legacy reading is kept.
     noise: Option<GpuBuffer>,
-    /// One colour fit per ring slot, present once the colour fit is kept.
-    colour: Option<GpuColourSlots>,
     /// One `f32` scene sigma per ring slot, present when scene snapshots are kept.
     frame_sigma: Option<GpuBuffer>,
     /// One cell noise map per ring slot, present when scene snapshots are kept.
     noise_map: Option<GpuNoiseMapSlots>,
-}
-
-/// The staged colour fit of each ring slot.
-struct GpuColourSlots {
-    planes: u32,
-    /// [colour_frame_len] values per ring slot.
-    slots: GpuBuffer,
 }
 
 /// The staged luma cell noise map of each ring slot.
@@ -108,21 +85,10 @@ impl GpuSnapshotMeasure {
         };
 
         Ok(Self {
-            ring_frames,
             noise,
-            colour: None,
             frame_sigma,
             noise_map,
         })
-    }
-
-    /// Keeps the colour fit of `planes` planes from the next pass on.
-    pub(super) fn keep_colour(&mut self, client: &GpuClient, planes: u32) -> Result<(), GpuError> {
-        let slots_len = self.ring_frames as usize * colour_frame_len(planes);
-        let slots = zeroed_words(client, slots_len)?;
-
-        self.colour = Some(GpuColourSlots { planes, slots });
-        Ok(())
     }
 
     /// Values in one frame's legacy noise reading, or 0 when not kept.
@@ -132,13 +98,6 @@ impl GpuSnapshotMeasure {
         } else {
             0
         }
-    }
-
-    /// Values in one frame's colour fit, or 0 when not kept.
-    pub(super) fn colour_len(&self) -> usize {
-        self.colour
-            .as_ref()
-            .map_or(0, |colour| colour_frame_len(colour.planes))
     }
 
     /// Values in one frame's scene noise map, or 0 when not kept.
@@ -195,54 +154,6 @@ impl GpuSnapshotMeasure {
             copy_values(client, &source, &target, noise_map.map_len)?;
         }
 
-        if let (Some(colour), Some(fit)) = (self.colour.as_ref(), sources.colour) {
-            self.keep_colour_fit(client, colour, fit, ring_slot)?;
-        }
-
-        Ok(())
-    }
-
-    /// Copies each plane's table, gains, and header into ring slot `ring_slot`.
-    fn keep_colour_fit(
-        &self,
-        client: &GpuClient,
-        colour: &GpuColourSlots,
-        fit: &ColourFit,
-        ring_slot: usize,
-    ) -> Result<(), GpuError> {
-        let expected_table_bytes = u64::from(colour.planes * COLOUR_CELLS) * WORD_BYTES;
-        debug_assert_eq!(
-            expected_table_bytes,
-            fit.table().bytes(),
-            "the slots match the fit's planes"
-        );
-
-        let cells = COLOUR_CELLS as usize;
-        let header_len = COLOUR_FIT_PLANE_WORDS as usize;
-        let planes = colour.planes as usize;
-        let frame_len = colour_frame_len(colour.planes);
-        let plane_len = 2 * cells + header_len;
-
-        for plane in 0..planes {
-            let plane_start = ring_slot * frame_len + plane * plane_len;
-            let parts = [
-                (fit.table(), plane * cells, cells),
-                (fit.gains(), plane * cells, cells),
-                (fit.fit_planes(), plane * header_len, header_len),
-            ];
-
-            let mut target_offset = plane_start;
-            for (buffer, offset, len) in parts {
-                let source = GpuSpan { buffer, offset };
-                let target = GpuSpan {
-                    buffer: &colour.slots,
-                    offset: target_offset,
-                };
-                copy_values(client, &source, &target, len)?;
-                target_offset += len;
-            }
-        }
-
         Ok(())
     }
 
@@ -250,18 +161,10 @@ impl GpuSnapshotMeasure {
     pub(super) fn open_chunk(&self, client: &GpuClient) -> Result<GpuSnapshotChunk, GpuError> {
         let frames = CHUNK_FRAMES as usize;
         let noise_len = frames * self.noise_len();
-        let colour_len = frames * self.colour_len();
         let noise_map_len = frames * self.noise_map_len();
 
         let noise = if self.noise.is_some() {
             let buffer = zeroed_words(client, noise_len)?;
-            Some(buffer)
-        } else {
-            None
-        };
-
-        let colour = if self.colour.is_some() {
-            let buffer = zeroed_words(client, colour_len)?;
             Some(buffer)
         } else {
             None
@@ -283,7 +186,6 @@ impl GpuSnapshotMeasure {
 
         Ok(GpuSnapshotChunk {
             noise,
-            colour,
             frame_sigma,
             noise_map,
         })
@@ -305,12 +207,6 @@ impl GpuSnapshotMeasure {
         if let (Some(noise), Some(chunk_noise)) = (self.noise.as_ref(), chunk.noise.as_ref()) {
             let len = self.noise_len();
             copy_slot(client, noise, chunk_noise, ring_slot, frame_slot, len)?;
-        }
-
-        let colour = self.colour.as_ref();
-        if let (Some(colour), Some(chunk_colour)) = (colour, chunk.colour.as_ref()) {
-            let len = self.colour_len();
-            copy_slot(client, &colour.slots, chunk_colour, ring_slot, frame_slot, len)?;
         }
 
         if let (Some(frame_sigma), Some(chunk_sigma)) =

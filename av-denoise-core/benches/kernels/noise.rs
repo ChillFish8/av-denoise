@@ -81,17 +81,7 @@ const BENCHED_READING_STAGES: [(ReadingStage, &str); 3] = [
     (ReadingStage::SampleFinish, "sample_finish"),
 ];
 
-const BENCHED_COLOUR_ROWS: [(ColourStage, bool, &str); 9] = [
-    (ColourStage::Means, false, "noise_colour_means"),
-    (ColourStage::Pool, false, "noise_colour_pool_luma"),
-    (ColourStage::Pool, true, "noise_colour_pool_chroma"),
-    (ColourStage::Window, false, "noise_colour_window_luma"),
-    (ColourStage::Window, true, "noise_colour_window_chroma"),
-    (ColourStage::Levels, false, "noise_colour_levels_luma"),
-    (ColourStage::Levels, true, "noise_colour_levels_chroma"),
-    (ColourStage::Fit, false, "noise_colour_fit_luma"),
-    (ColourStage::Fit, true, "noise_colour_fit_chroma"),
-];
+const BENCHED_COLOUR_ROWS: [(ColourStage, &str); 1] = [(ColourStage::Means, "noise_colour_means")];
 
 pub fn run_all(gpu: &GpuClient) {
     let launch = noise_estimate_launch(gpu);
@@ -143,8 +133,8 @@ pub fn run_all(gpu: &GpuClient) {
         }
     }
 
-    for (stage, chroma, name) in BENCHED_COLOUR_ROWS {
-        let launch = colour_launch(gpu, stage, chroma);
+    for (stage, name) in BENCHED_COLOUR_ROWS {
+        let launch = colour_launch(gpu, stage);
         measure_or_report(name, gpu, launch);
     }
 
@@ -444,11 +434,10 @@ fn reading_launch(
 fn colour_launch(
     gpu: &GpuClient,
     stage: ColourStage,
-    chroma: bool,
 ) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let measurement = ColourMeasurement::new(gpu, WIDTH, HEIGHT, chroma)?;
+    let measurement = ColourMeasurement::new(gpu, WIDTH, HEIGHT)?;
 
-    let launch = move |gpu: &GpuClient| measurement.queue_stage(gpu, stage);
+    let launch = move |_gpu: &GpuClient| measurement.queue_stage(stage);
 
     Ok(launch)
 }

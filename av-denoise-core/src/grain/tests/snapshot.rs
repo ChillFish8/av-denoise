@@ -1,18 +1,14 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
-use std::collections::HashMap;
-
 use crate::bench_api::HostIo;
 use crate::collab::geometry::cell_map_len;
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, PassGeometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::grain::GrainChunk;
 use crate::grain::consts::{CHROMA_PLANES, CHROMA_RECORD_LEN, FRAME_RECORD_LEN, FRAME_TABLE_LEN};
-use crate::grain::snapshot::colour_frame_len;
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS, ColourGrid};
+use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::ColourBlocks;
-use crate::noise::colour_fit::ColourFit;
 use crate::noise::{READING_AVDS_WORDS, history_capacity};
 use crate::options::ChannelMode;
 use crate::testing::signals::{centre, noisy_frames};
@@ -89,8 +85,6 @@ pub(super) struct ColourRun {
     blocks: ColourBlocks,
     /// Each frame's luma plane, then its Cb and Cr planes.
     planes: Vec<Vec<GpuBuffer>>,
-    /// The fit words seen right after each frame was filtered, by stream frame.
-    observed: HashMap<u32, Vec<f32>>,
 }
 
 impl ColourRun {
@@ -124,7 +118,7 @@ impl ColourRun {
             ChannelMode::Chroma => ColourGrid::Chroma,
         };
         let source = blocks.source(grid);
-        engine.measure_colour(source).expect("measure colour");
+        engine.measure_colour(source);
 
         let mut planes = Vec::with_capacity(luma_frames.len());
         for (luma, chroma) in luma_frames.iter().zip(chroma_frames) {
@@ -140,7 +134,6 @@ impl ColourRun {
             engine,
             blocks,
             planes,
-            observed: HashMap::new(),
         }
     }
 
@@ -148,7 +141,6 @@ impl ColourRun {
     pub(super) fn drive(&mut self) -> Vec<GrainChunk> {
         for index in 0..self.planes.len() {
             let ready = self.push(index);
-            self.observe();
             self.emit(ready);
         }
 
@@ -172,20 +164,6 @@ impl ColourRun {
         self.engine.push(pass_planes).expect("push")
     }
 
-    /// Keeps the fit of the frame the last pass of a push was centred on.
-    fn observe(&mut self) {
-        let Some(centre) = self.engine.centre_frame_for_test() else {
-            return;
-        };
-
-        let Some(fit) = self.engine.colour_fit_for_test() else {
-            return;
-        };
-
-        let words = fit_words(&self.client, fit, self.channels.count() as usize);
-        self.observed.insert(centre, words);
-    }
-
     fn emit(&mut self, count: usize) {
         let (width, height) = plane_size(self.channels);
         let pixels = u64::from(width) * u64::from(height);
@@ -201,30 +179,6 @@ impl ColourRun {
     }
 }
 
-fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<f32> {
-    client.read(buffer).expect("read back")
-}
-
-/// The fit's words in snapshot order, each plane's table, gains and fit header in turn.
-fn fit_words(client: &GpuClient, fit: &ColourFit, planes: usize) -> Vec<f32> {
-    let table = read_words(client, fit.table());
-    let gains = read_words(client, fit.gains());
-    let headers = read_words(client, fit.fit_planes());
-    let cells = COLOUR_CELLS as usize;
-    let header_len = COLOUR_FIT_PLANE_WORDS as usize;
-
-    let mut words = Vec::new();
-    for plane in 0..planes {
-        let cells_start = plane * cells;
-        let header_start = plane * header_len;
-        words.extend_from_slice(&table[cells_start..cells_start + cells]);
-        words.extend_from_slice(&gains[cells_start..cells_start + cells]);
-        words.extend_from_slice(&headers[header_start..header_start + header_len]);
-    }
-
-    words
-}
-
 /// Every chunk's frames of `field`, joined in frame order.
 fn joined(chunks: &[GrainChunk], field: fn(&GrainChunk) -> &Vec<f32>) -> Vec<f32> {
     chunks.iter().flat_map(|chunk| field(chunk).clone()).collect()
@@ -237,7 +191,6 @@ fn frame_count(chunks: &[GrainChunk]) -> usize {
 #[test]
 fn the_documented_frame_lengths_hold() {
     assert_eq!(READING_AVDS_WORDS, 11);
-    assert_eq!(colour_frame_len(1), 1974);
     assert_eq!(FRAME_RECORD_LEN, 24);
     assert_eq!(CHROMA_RECORD_LEN, 6);
 }
@@ -276,7 +229,6 @@ fn a_grain_data_run_keeps_scene_sigma_and_noise_map_per_frame() {
     assert_eq!(frame_sigma, scene_sigmas);
     assert_eq!(frame_noise_map.len(), FRAMES * map_len);
     assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
-    assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
     for frame in 0..FRAMES {
         let map = &frame_noise_map[frame * map_len..(frame + 1) * map_len];
         assert!(
@@ -309,19 +261,16 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
     assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
-    assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
     assert!(chunks.iter().all(|chunk| !chunk.frame_tables.is_empty()));
 }
 
 #[test]
-fn a_luma_grain_data_run_never_pools_colour_fit() {
+fn a_luma_grain_data_run_keeps_scene_snapshots() {
     let mut run = ColourRun::new(options(), ChannelMode::Luma);
     let chunks = run.drive();
     let map_len = cell_map_len(WIDTH, HEIGHT);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert!(run.observed.is_empty(), "luma never allocates or fits ColourFit");
-    assert!(chunks.iter().all(|chunk| chunk.frame_colour.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
     assert_eq!(joined(&chunks, |chunk| &chunk.frame_sigma).len(), FRAMES);
     assert_eq!(
@@ -331,18 +280,12 @@ fn a_luma_grain_data_run_never_pools_colour_fit() {
 }
 
 #[test]
-fn a_chroma_pass_keeps_grain_tables_and_skips_legacy_colour_and_noise() {
+fn a_chroma_pass_keeps_grain_tables_and_skips_legacy_noise() {
     let mut run = ColourRun::new(options(), ChannelMode::Chroma);
     let chunks = run.drive();
-    let frame_colour = joined(&chunks, |chunk| &chunk.frame_colour);
     let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert!(
-        run.observed.is_empty(),
-        "chroma never allocates or fits ColourFit"
-    );
-    assert!(frame_colour.is_empty());
     assert!(frame_noise.is_empty());
     assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
     assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));

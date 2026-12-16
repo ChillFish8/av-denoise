@@ -21,7 +21,7 @@ use crate::grain::consts::{
 };
 use crate::grain::fit::bucket_of;
 use crate::noise::TEMPORAL_NOISE_BLOCK;
-use crate::noise::colour::{COLOUR_BRIGHTNESS_STEP, COLOUR_MEAN_FIELDS};
+use crate::noise::colour::COLOUR_MEAN_FIELDS;
 
 /// One completed frame's inputs, each pixel holding `channels` interleaved samples.
 pub(super) struct MirrorFrame<'a> {
@@ -164,7 +164,7 @@ fn frame_bin(frame: &MirrorFrame, cell_x: u32, cell_y: u32, mean: f32) -> Option
     let block_y = cell_y * CELL / TEMPORAL_NOISE_BLOCK;
     let block = block_y * frame.means_blocks_x + block_x;
     let block_luma = means[(block * COLOUR_MEAN_FIELDS) as usize];
-    let bin = (block_luma / COLOUR_BRIGHTNESS_STEP) as usize;
+    let bin = (block_luma / 16.0) as usize;
 
     Some(bin.min(LUMA_BINS - 1))
 }

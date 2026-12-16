@@ -9,7 +9,6 @@ use crate::front::RingView;
 use crate::gpu::GpuBuffer;
 use crate::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
-use crate::noise::colour_blocks::ColourGainInputs;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
 use crate::tune::sites::{
@@ -29,8 +28,6 @@ struct FusedPass {
     confidence: GpuBuffer,
     neighbour_slots: GpuBuffer,
     noise_map: GpuBuffer,
-    /// Colour gain tables and centre frame block means when thresholds scale by them.
-    colour: Option<ColourGainInputs>,
     channels: u32,
     accum_ring_len: usize,
     wsum_ring_len: usize,
@@ -70,12 +67,6 @@ impl Nl4dDenoiser {
                 .expect("stabilisation enables subpixel motion fields");
             stabiliser.save_fields(&client, centre_frame, subpixel_mv, &view.confidence)?;
         }
-
-        let colour = if self.colour_gains {
-            self.front.colour_gain_inputs(centre_frame)?
-        } else {
-            None
-        };
 
         let history = self.front.reading_history();
         let grain_on = grain_matching(channels, history);
@@ -135,7 +126,6 @@ impl Nl4dDenoiser {
             confidence,
             neighbour_slots,
             noise_map,
-            colour,
             channels,
             accum_ring_len,
             wsum_ring_len,
@@ -190,11 +180,6 @@ impl Nl4dDenoiser {
             None
         };
 
-        let (colour_gains, colour_means, colour_scale, colour_on) = match pass.colour {
-            Some(colour) => (Some(colour.gains), Some(colour.means), colour.scale, true),
-            None => (None, None, 0.0, false),
-        };
-
         let grain_autocov = pass.grain_matching.then(|| self.grain_table_buf.clone());
 
         let inputs = CollabInputs {
@@ -204,8 +189,6 @@ impl Nl4dDenoiser {
             confidence: pass.confidence,
             neighbour_slots: pass.neighbour_slots,
             noise: self.front.derived_buffer(),
-            colour_gains,
-            colour_means,
             noise_map: Some(pass.noise_map),
             dct_profile: self.dct_profile_buf.clone(),
             kaiser: self.kaiser_buf.clone(),
@@ -217,8 +200,6 @@ impl Nl4dDenoiser {
             lambda_ht: self.lambda_ht,
             accum_scale: self.accum_scale,
             pool_ratio,
-            colour_scale,
-            colour_on,
         };
         let shape = CollabShape {
             f16_search: self.f16_search,

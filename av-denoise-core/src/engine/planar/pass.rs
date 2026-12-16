@@ -155,29 +155,10 @@ impl FramePass {
         }
     }
 
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
         match self {
-            FramePass::Nlmeans(engine) => {
-                engine.measure_colour(source);
-                Ok(())
-            },
+            FramePass::Nlmeans(engine) => engine.measure_colour(source),
             FramePass::Nl4d(engine) => engine.measure_colour(source),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn colour_cells_for_test(&self) -> Option<&crate::noise::colour::ColourCells> {
-        match self {
-            FramePass::Nlmeans(_) => None,
-            FramePass::Nl4d(engine) => engine.colour_cells_for_test(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn colour_gains_for_test(&self) -> Option<&GpuBuffer> {
-        match self {
-            FramePass::Nlmeans(_) => None,
-            FramePass::Nl4d(engine) => engine.colour_gains_for_test(),
         }
     }
 

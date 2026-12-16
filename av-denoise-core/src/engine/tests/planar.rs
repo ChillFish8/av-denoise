@@ -222,7 +222,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
             ColourGrid::Chroma
         };
         let source = blocks.source(grid);
-        pass.measure_colour(source).expect("measure colour");
+        pass.measure_colour(source);
     }
 
     let planes = clip.iter().map(|frame| upload(client, frame)).collect();

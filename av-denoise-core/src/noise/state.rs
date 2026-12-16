@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, ensure};
 
-use super::colour_blocks::ColourMeasure;
 use super::correlation::build_spatial_offset_lut;
 use super::derived::DerivedValues;
 use super::fold::{FoldSettings, NoiseFold, NoiseSettings, fold_history};
@@ -90,7 +89,6 @@ pub(crate) struct NoiseState {
     fixed_tables: Option<FixedOffsetTables>,
     fixed_values: DerivedValues,
     pub(super) measurement: Option<Measurement>,
-    pub(super) colour: Option<ColourMeasure>,
 }
 
 impl NoiseState {
@@ -147,7 +145,6 @@ impl NoiseState {
             fixed_tables,
             fixed_values,
             measurement: None,
-            colour: None,
         })
     }
 
@@ -496,9 +493,6 @@ impl NoiseState {
             scene_sigmas,
         )
         .context("noise window fold dispatch failed")?;
-
-        self.queue_colour_window(bounds)
-            .context("noise colour window dispatch failed")?;
 
         Ok(())
     }

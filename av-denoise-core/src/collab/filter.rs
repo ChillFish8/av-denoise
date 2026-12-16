@@ -18,7 +18,6 @@ use crate::gpu::shader_index::{
     COLLAB_FILTER_LDS_G16_C2,
 };
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::noise::colour_fit::colour_table_spec;
 use crate::noise::{DERIVED_WORDS, check_bytes};
 
 /// Push constants for the split collab filter entries.
@@ -29,8 +28,6 @@ struct FilterPush {
     lambda_ht: f32,
     accum_scale: f32,
     pool_ratio: f32,
-    colour_scale: f32,
-    colour_on: u32,
 }
 
 /// Everything [GpuClient::run_collab_filter] needs to launch one filter pass.
@@ -43,10 +40,6 @@ pub struct CollabFilterLaunch<'a> {
     pub neighbour_slots: &'a GpuBuffer,
     /// The derived noise buffer.
     pub noise: &'a GpuBuffer,
-    /// One log gain table per chroma channel, when chroma colour gains are bound.
-    pub colour_gains: Option<&'a GpuBuffer>,
-    /// The centre frame's block means, when chroma colour gains are bound.
-    pub colour_means: Option<&'a GpuBuffer>,
     /// The luma noise level of each 8x8 cell, when luma reads a cell map.
     pub noise_map: Option<&'a GpuBuffer>,
     /// Eight DCT noise profile values.
@@ -67,10 +60,6 @@ pub struct CollabFilterLaunch<'a> {
     pub accum_scale: f32,
     /// The pooled threshold scale relative to `lambda_ht`.
     pub pool_ratio: f32,
-    /// The factor from a normalised sample to the 8-bit colour table scale.
-    pub colour_scale: f32,
-    /// Whether chroma thresholds scale by the colour gains.
-    pub colour_on: bool,
     /// The frames per volume in a grid group, 2 or 4.
     pub grid_frames: u32,
     /// The frame width in pixels.
@@ -136,19 +125,12 @@ fn spec_values_stack(kernel: &KernelEntry, values: &[u32]) -> Result<([u32; MAX_
 
 /// Builds the surviving specialisation constants for a `collab_filter` dispatch.
 pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::CollabShape) -> Vec<u32> {
-    let colour_spec = colour_table_spec();
     let all_spec = [
         shape.grid_frames,
         shape.width,
         shape.height,
         shape.refs_x,
         u32::from(shape.pooled),
-        colour_spec[0],
-        colour_spec[1],
-        colour_spec[2],
-        colour_spec[3],
-        colour_spec[4],
-        colour_spec[5],
     ];
 
     kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
@@ -225,48 +207,29 @@ pub(crate) fn run_collab_filter_with(
     )?;
 
     let dummy = client.dummy_buffer();
-    let colour_gains_range = match launch.colour_gains {
-        Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
-    };
-    let colour_means_range = match launch.colour_means {
-        Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
-    };
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
         None => dummy.whole(),
     };
 
-    let colour_spec = colour_table_spec();
     let spec = [
         launch.grid_frames,
         launch.width,
         launch.height,
         refs_x,
         u32::from(launch.pooled),
-        colour_spec[0],
-        colour_spec[1],
-        colour_spec[2],
-        colour_spec[3],
-        colour_spec[4],
-        colour_spec[5],
     ];
     let push = FilterPush {
         centre_slot: launch.centre_slot,
         lambda_ht: launch.lambda_ht,
         accum_scale: launch.accum_scale,
         pool_ratio: launch.pool_ratio,
-        colour_scale: launch.colour_scale,
-        colour_on: u32::from(launch.colour_on),
     };
     let bindings = [
         ring_range,
         launch.members.range(0, members_bytes),
         launch.neighbour_slots.whole(),
         launch.noise.range(0, noise_bytes),
-        colour_gains_range,
-        colour_means_range,
         noise_map_range,
         launch.dct_profile.range(0, profile_bytes),
         launch.kaiser.range(0, kaiser_bytes),

@@ -5,7 +5,6 @@ use super::constants::{Centre, CollabVariant, Walk};
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
-use crate::noise::colour_fit::colour_table_spec;
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS, check_bytes};
 
 /// Bytes per f16 element in the half-precision search ring.
@@ -23,10 +22,6 @@ struct FusedPush {
     lambda_ht: f32,
     /// Fixed-point scale of `accum`.
     accum_scale: f32,
-    /// Factor from a normalised sample to the 8-bit colour table scale.
-    colour_scale: f32,
-    /// Non-zero when chroma colour gains apply.
-    colour_on: u32,
     /// Pooled threshold scale relative to `lambda_ht`.
     pool_ratio: f32,
 }
@@ -45,10 +40,6 @@ pub struct CollabFusedLaunch<'a> {
     pub neighbour_slots: &'a GpuBuffer,
     /// Derived noise buffer.
     pub noise: &'a GpuBuffer,
-    /// One log gain table per chroma channel, when chroma colour gains are bound.
-    pub colour_gains: Option<&'a GpuBuffer>,
-    /// Centre frame's block means, when chroma colour gains are bound.
-    pub colour_means: Option<&'a GpuBuffer>,
     /// Luma noise level of each 8x8 cell, when luma reads a cell map.
     pub noise_map: Option<&'a GpuBuffer>,
     /// Eight DCT noise profile values.
@@ -71,10 +62,6 @@ pub struct CollabFusedLaunch<'a> {
     pub lambda_ht: f32,
     /// Fixed-point scale of `accum`.
     pub accum_scale: f32,
-    /// Factor from a normalised sample to the 8-bit colour table scale.
-    pub colour_scale: f32,
-    /// Whether chroma thresholds scale by the colour gains.
-    pub colour_on: bool,
     /// Pooled threshold scale relative to `lambda_ht`.
     pub pool_ratio: f32,
     /// Temporal radius in frames.
@@ -196,7 +183,6 @@ pub(crate) fn fused_spec(
     shape: &crate::tune::sites::CollabShape,
     variant: CollabVariant,
 ) -> Vec<u32> {
-    let colour_spec = colour_table_spec();
     let all_spec = [
         shape.radius,
         shape.grid_frames,
@@ -215,12 +201,6 @@ pub(crate) fn fused_spec(
         u32::from(variant.batched),
         u32::from(shape.grain_matching),
         u32::from(shape.pooled),
-        colour_spec[0],
-        colour_spec[1],
-        colour_spec[2],
-        colour_spec[3],
-        colour_spec[4],
-        colour_spec[5],
     ];
 
     spec_values(kernel, &all_spec)
@@ -332,14 +312,6 @@ pub(crate) fn run_collab_fused(
     };
 
     let dummy = client.dummy_buffer();
-    let colour_gains_range = match launch.colour_gains {
-        Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
-    };
-    let colour_means_range = match launch.colour_means {
-        Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
-    };
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
         None => dummy.whole(),
@@ -357,7 +329,6 @@ pub(crate) fn run_collab_fused(
     let refs_x = refs_along(launch.width);
     let refs_y = refs_along(launch.height);
     let cubes_x = fused_cubes_x(launch.width, variant.groups);
-    let colour_spec = colour_table_spec();
 
     let all_spec = [
         launch.radius,
@@ -377,12 +348,6 @@ pub(crate) fn run_collab_fused(
         u32::from(variant.batched),
         u32::from(launch.grain_autocov.is_some()),
         u32::from(launch.pooled),
-        colour_spec[0],
-        colour_spec[1],
-        colour_spec[2],
-        colour_spec[3],
-        colour_spec[4],
-        colour_spec[5],
     ];
     let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
     let spec = &spec_buf[..spec_len];
@@ -392,8 +357,6 @@ pub(crate) fn run_collab_fused(
         c_min: launch.c_min,
         lambda_ht: launch.lambda_ht,
         accum_scale: launch.accum_scale,
-        colour_scale: launch.colour_scale,
-        colour_on: u32::from(launch.colour_on),
         pool_ratio: launch.pool_ratio,
     };
     let push_bytes = bytemuck::bytes_of(&push);
@@ -415,8 +378,6 @@ pub(crate) fn run_collab_fused(
                 conf_bound,
                 slots_bound,
                 noise_bound,
-                colour_gains_range,
-                colour_means_range,
                 noise_map_range,
                 profile_bound,
                 kaiser_bound,
@@ -441,8 +402,6 @@ pub(crate) fn run_collab_fused(
                 conf_bound,
                 slots_bound,
                 noise_bound,
-                colour_gains_range,
-                colour_means_range,
                 noise_map_range,
                 profile_bound,
                 kaiser_bound,

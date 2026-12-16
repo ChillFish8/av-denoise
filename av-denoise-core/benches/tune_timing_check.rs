@@ -199,8 +199,6 @@ fn collab_site(client: &GpuClient) -> CollabSite {
         noise: client
             .upload_read_only(&derived.to_words())
             .expect("upload noise"),
-        colour_gains: None,
-        colour_means: None,
         noise_map: Some(
             client
                 .upload_read_only(&vec![f32::NAN; cell_map_len(WIDTH, HEIGHT)])
@@ -223,8 +221,6 @@ fn collab_site(client: &GpuClient) -> CollabSite {
         lambda_ht: 4.158,
         accum_scale: cross_frame_accum_scale(spatial_radius, radius),
         pool_ratio: 0.0,
-        colour_scale: 0.0,
-        colour_on: false,
     };
 
     let shape = CollabShape {

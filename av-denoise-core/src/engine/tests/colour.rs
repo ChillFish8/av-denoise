@@ -188,15 +188,6 @@ fn every_push_path_runs_scene_colour_without_legacy_cells() {
         let planes = frame(NEUTRAL, index);
         push(&mut engine, &client, &planes);
     }
-
-    assert!(
-        engine.colour_cells_for_test().iter().all(Option::is_none),
-        "scene-driven passes do not allocate legacy colour cells"
-    );
-    assert!(
-        engine.colour_gains_for_test().iter().all(Option::is_none),
-        "scene-driven passes do not allocate legacy colour gains"
-    );
 }
 
 /// Runs a neutral stream, ends it with `end`, then pushes a coloured stream and checks its outputs

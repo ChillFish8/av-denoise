@@ -314,7 +314,6 @@ impl FrameFront {
 
         self.noise.queue_spatial_stats(input, slot)?;
         self.noise.queue_reading(slot)?;
-        self.noise.queue_colour_cells(slot, frame)?;
         self.noise.record_reading(slot, frame)?;
 
         Ok(())

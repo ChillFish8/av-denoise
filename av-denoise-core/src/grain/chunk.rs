@@ -25,11 +25,6 @@ pub struct GrainChunk {
     pub frame_noise_map: Vec<f32>,
     /// Each frame's noise reading, 11 values per chroma frame, empty when the reading is off.
     pub frame_noise: Vec<f32>,
-    /// Each frame's colour fit, 1974 values per chroma plane per frame, empty when the colour model
-    /// is off.
-    ///
-    /// Each plane holds its log grain table, its log gain table and its fit header in turn.
-    pub frame_colour: Vec<f32>,
 }
 
 /// Summed table statistics of one or more frames, the inputs the table fit reads.
@@ -63,7 +58,6 @@ impl GrainChunk {
             frame_sigma: Vec::new(),
             frame_noise_map: Vec::new(),
             frame_noise: Vec::new(),
-            frame_colour: Vec::new(),
         }
     }
 

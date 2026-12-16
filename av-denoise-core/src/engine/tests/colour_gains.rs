@@ -214,20 +214,6 @@ fn reseed_equals_streaming() {
 }
 
 #[test]
-fn neither_pass_fits_legacy_colour_gains() {
-    let client = client();
-    let mut engine = engine(&client);
-    stream(&mut engine, &client);
-
-    let [luma, chroma] = engine.colour_gains_for_test();
-    assert!(luma.is_none(), "the luma pass should not fit legacy colour gains");
-    assert!(
-        chroma.is_none(),
-        "the chroma pass should not fit legacy colour gains"
-    );
-}
-
-#[test]
 fn standalone_chroma_at_zero_temporal_radius_runs_scene_fit() {
     let client = client();
     let mut options = crate::nlmeans::NlmeansHqOptions::default();

@@ -2,7 +2,6 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::centre::{SearchCursor, SearchShape, tile_height, tile_width};
-use super::colour::patch_colour;
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search, Search};
 use super::filter::{FilterBuffers, FilterConfig, FilterGroupInfo, column_sum_of, filter_group};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
@@ -23,7 +22,6 @@ use super::{
     tile_words,
 };
 use crate::helpers::sync_cube;
-use crate::noise::colour_fit::ColourTableDivisors;
 use crate::sized::sized_entries;
 
 /// Push constants for every `collab_fused` entry point.
@@ -38,10 +36,6 @@ pub struct FusedPush {
     pub lambda_ht: f32,
     /// Fixed-point scale of `accum`.
     pub accum_scale: f32,
-    /// Factor from a normalised sample to the 8-bit colour table scale.
-    pub colour_scale: f32,
-    /// Non-zero when chroma colour gains apply.
-    pub colour_on: u32,
     /// Pooled threshold scale relative to `lambda_ht`.
     pub pool_ratio: f32,
 }
@@ -69,8 +63,6 @@ fn collab_fused_body<
     confidence: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    colour_gains: &[f32],
-    colour_means: &[f32],
     noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
@@ -98,12 +90,6 @@ fn collab_fused_body<
     batched: u32,
     grain_matching: u32,
     pooled: u32,
-    tau_bits: u32,
-    span_1_bits: u32,
-    span_2_bits: u32,
-    span_3_bits: u32,
-    span_4_bits: u32,
-    span_5_bits: u32,
 ) {
     let thread_id = local_id.x;
     let group = thread_id / GROUP_LANES;
@@ -213,18 +199,11 @@ fn collab_fused_body<
     let use_grid = (group_word & GROUP_USES_GRID) != 0;
 
     let column_first = column_sum_of::<0, CHANNELS>(&current);
-    let column_second = column_sum_of::<1, CHANNELS>(&current);
-    let colour = patch_colour(ref_x, ref_y, push.colour_scale, push.colour_on, width);
-
-    let span_bits = [span_1_bits, span_2_bits, span_3_bits, span_4_bits, span_5_bits];
-    let colour_divisors = ColourTableDivisors::from_bits(tau_bits, span_bits);
 
     let mut buffers = FilterBuffers {
         ring,
         neighbour_slots,
         noise,
-        colour_gains,
-        colour_means,
         noise_map,
         dct_profile,
         kaiser,
@@ -236,8 +215,6 @@ fn collab_fused_body<
         k_use,
         use_grid,
         column_first,
-        column_second,
-        colour,
         ref_x,
         ref_y,
         ref_idx,
@@ -254,7 +231,6 @@ fn collab_fused_body<
         width,
         height,
         pooled,
-        colour_divisors,
     };
 
     let mut unused_transpose = [0.0_f32; 1];
@@ -288,8 +264,6 @@ fn collab_fused<
     confidence: &[f32],
     neighbour_slots: &[u32],
     noise: &[f32],
-    colour_gains: &[f32],
-    colour_means: &[f32],
     noise_map: &[f32],
     dct_profile: &[f32],
     kaiser: &[f32],
@@ -317,12 +291,6 @@ fn collab_fused<
     batched: u32,
     grain_matching: u32,
     pooled: u32,
-    tau_bits: u32,
-    span_1_bits: u32,
-    span_2_bits: u32,
-    span_3_bits: u32,
-    span_4_bits: u32,
-    span_5_bits: u32,
 ) {
     collab_fused_body::<F32Search, GROUPS, CHANNELS, TILE, GRAIN, TILED>(
         local_id,
@@ -334,8 +302,6 @@ fn collab_fused<
         confidence,
         neighbour_slots,
         noise,
-        colour_gains,
-        colour_means,
         noise_map,
         dct_profile,
         kaiser,
@@ -363,12 +329,6 @@ fn collab_fused<
         batched,
         grain_matching,
         pooled,
-        tau_bits,
-        span_1_bits,
-        span_2_bits,
-        span_3_bits,
-        span_4_bits,
-        span_5_bits,
     );
 }
 
@@ -390,15 +350,13 @@ macro_rules! f32_fused_entry {
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
                 #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] noise: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] colour_gains: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] colour_means: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] noise_map: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] dct_profile: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] kaiser: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] grain_autocov: &[f32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] accum: &mut [i32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] wsum: &mut [i32],
-                #[spirv(storage_buffer, descriptor_set = 0, binding = 13)] group_weight: &mut [f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] noise_map: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] dct_profile: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] kaiser: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] grain_autocov: &[f32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] accum: &mut [i32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] wsum: &mut [i32],
+                #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] group_weight: &mut [f32],
                 #[spirv(workgroup)] tile: &mut [f32; $tile],
                 #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
                 #[spirv(push_constant)] push: &FusedPush,
@@ -419,12 +377,6 @@ macro_rules! f32_fused_entry {
                 #[spirv(spec_constant(id = 14, default = 0))] batched: u32,
                 #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
                 #[spirv(spec_constant(id = 16, default = 0))] pooled: u32,
-                #[spirv(spec_constant(id = 17, default = 0))] tau_bits: u32,
-                #[spirv(spec_constant(id = 18, default = 0))] span_1_bits: u32,
-                #[spirv(spec_constant(id = 19, default = 0))] span_2_bits: u32,
-                #[spirv(spec_constant(id = 20, default = 0))] span_3_bits: u32,
-                #[spirv(spec_constant(id = 21, default = 0))] span_4_bits: u32,
-                #[spirv(spec_constant(id = 22, default = 0))] span_5_bits: u32,
             ),
             [($suffix, $threads, $groups, $channels, $tile, $grain, $tiled)],
         );
@@ -450,15 +402,13 @@ macro_rules! f16_fused_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] confidence: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] neighbour_slots: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] noise: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] colour_gains: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] colour_means: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] noise_map: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] dct_profile: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] kaiser: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] grain_autocov: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] accum: &mut [i32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 13)] wsum: &mut [i32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 14)] group_weight: &mut [f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] noise_map: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] dct_profile: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] kaiser: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] grain_autocov: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] accum: &mut [i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] wsum: &mut [i32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] group_weight: &mut [f32],
             #[spirv(workgroup)] tile: &mut [$elem; $tile],
             #[spirv(workgroup)] grain_rows: &mut [f32; $grain],
             #[spirv(push_constant)] push: &FusedPush,
@@ -479,12 +429,6 @@ macro_rules! f16_fused_entry {
             #[spirv(spec_constant(id = 14, default = 0))] batched: u32,
             #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
             #[spirv(spec_constant(id = 16, default = 0))] pooled: u32,
-            #[spirv(spec_constant(id = 17, default = 0))] tau_bits: u32,
-            #[spirv(spec_constant(id = 18, default = 0))] span_1_bits: u32,
-            #[spirv(spec_constant(id = 19, default = 0))] span_2_bits: u32,
-            #[spirv(spec_constant(id = 20, default = 0))] span_3_bits: u32,
-            #[spirv(spec_constant(id = 21, default = 0))] span_4_bits: u32,
-            #[spirv(spec_constant(id = 22, default = 0))] span_5_bits: u32,
         ) {
             collab_fused_body::<$search, $groups, $channels, $tile, $grain, $tiled>(
                 local_id,
@@ -496,8 +440,6 @@ macro_rules! f16_fused_entry {
                 confidence,
                 neighbour_slots,
                 noise,
-                colour_gains,
-                colour_means,
                 noise_map,
                 dct_profile,
                 kaiser,
@@ -525,12 +467,6 @@ macro_rules! f16_fused_entry {
                 batched,
                 grain_matching,
                 pooled,
-                tau_bits,
-                span_1_bits,
-                span_2_bits,
-                span_3_bits,
-                span_4_bits,
-                span_5_bits,
             );
         }
     };

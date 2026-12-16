@@ -80,7 +80,7 @@ fn a_group_read_holds_only_those_groups() {
     let rows = rows_from_scenes(&scenes);
     let meta = sample_meta(rows.len() as u64);
     let file = written_file(&meta, &rows);
-    let groups = [AvdsGroup::Persistence, AvdsGroup::ChromaColour];
+    let groups = [AvdsGroup::Persistence, AvdsGroup::ChromaNoise];
 
     let (read_meta, read_rows) = read_avds_groups(file, &groups).expect("the file reads");
 
@@ -89,7 +89,7 @@ fn a_group_read_holds_only_those_groups() {
     for (read_row, row) in read_rows.iter().zip(&rows) {
         let mut expected = AvdsFrame::unmeasured(row.frame, row.scene, row.first_of_scene);
         expected.persistence = row.persistence.clone();
-        expected.chroma_colour = row.chroma_colour.clone();
+        expected.chroma_noise = row.chroma_noise.clone();
 
         assert_eq!(read_row, &expected);
     }

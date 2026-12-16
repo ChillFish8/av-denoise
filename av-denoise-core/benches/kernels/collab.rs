@@ -176,7 +176,6 @@ fn fused_launch(
     let kaiser_data = kaiser_window(2.0);
     let grain_data = decaying_grain_table(SIGMA);
     let map_data = vec![f32::NAN; cell_map_len(WIDTH, HEIGHT)];
-    let zero_colour = [0.0_f32; 1];
 
     let ring = gpu.upload_read_only(&ring_data)?;
     let search_ring = if f16_search {
@@ -190,8 +189,6 @@ fn fused_launch(
     let confidence = gpu.upload_read_only(&conf_data)?;
     let neighbour_slots = gpu.upload_read_only(&NEIGHBOUR_SLOTS)?;
     let noise = gpu.upload_read_only(&noise_data)?;
-    let colour_gains = gpu.upload_read_only(&zero_colour)?;
-    let colour_means = gpu.upload_read_only(&zero_colour)?;
     let noise_map = gpu.upload_read_only(&map_data)?;
     let dct_profile = gpu.upload_read_only(&profile_data)?;
     let kaiser = gpu.upload_read_only(&kaiser_data)?;
@@ -215,8 +212,6 @@ fn fused_launch(
             confidence: &confidence,
             neighbour_slots: &neighbour_slots,
             noise: &noise,
-            colour_gains: (channels == 2).then_some(&colour_gains),
-            colour_means: (channels == 2).then_some(&colour_means),
             noise_map: (channels == 1).then_some(&noise_map),
             dct_profile: &dct_profile,
             kaiser: &kaiser,
@@ -228,8 +223,6 @@ fn fused_launch(
             c_min: 0.05,
             lambda_ht: LAMBDA_HT,
             accum_scale,
-            colour_scale: 0.0,
-            colour_on: false,
             pool_ratio: 0.0,
             radius: RADIUS,
             grid_frames: frames_per_volume,
@@ -271,15 +264,12 @@ fn filter_launch(
     let kaiser_data = kaiser_window(2.0);
     let grain_data = decaying_grain_table(SIGMA);
     let map_data = vec![f32::NAN; cell_map_len(WIDTH, HEIGHT)];
-    let zero_colour = [0.0_f32; 1];
 
     let ring = gpu.upload_read_only(&ring_data)?;
     let mv_field = gpu.upload_read_only(&mv_data)?;
     let confidence = gpu.upload_read_only(&conf_data)?;
     let neighbour_slots = gpu.upload_read_only(&NEIGHBOUR_SLOTS)?;
     let noise = gpu.upload_read_only(&noise_data)?;
-    let colour_gains = gpu.upload_read_only(&zero_colour)?;
-    let colour_means = gpu.upload_read_only(&zero_colour)?;
     let noise_map = gpu.upload_read_only(&map_data)?;
     let dct_profile = gpu.upload_read_only(&profile_data)?;
     let kaiser = gpu.upload_read_only(&kaiser_data)?;
@@ -332,8 +322,6 @@ fn filter_launch(
             members: &members,
             neighbour_slots: &neighbour_slots,
             noise: &noise,
-            colour_gains: (channels == 2).then_some(&colour_gains),
-            colour_means: (channels == 2).then_some(&colour_means),
             noise_map: (channels == 1).then_some(&noise_map),
             dct_profile: &dct_profile,
             kaiser: &kaiser,
@@ -344,8 +332,6 @@ fn filter_launch(
             lambda_ht: LAMBDA_HT,
             accum_scale,
             pool_ratio: 0.0,
-            colour_scale: 0.0,
-            colour_on: false,
             grid_frames: grid,
             width: WIDTH,
             height: HEIGHT,
@@ -564,8 +550,6 @@ fn pass_chain_launch(
                 members,
                 neighbour_slots: &neighbour_slots,
                 noise: &noise,
-                colour_gains: None,
-                colour_means: None,
                 noise_map: Some(&noise_map),
                 dct_profile: &dct_profile,
                 kaiser: &kaiser,
@@ -576,8 +560,6 @@ fn pass_chain_launch(
                 lambda_ht: LAMBDA_HT,
                 accum_scale,
                 pool_ratio: 0.0,
-                colour_scale: 0.0,
-                colour_on: false,
                 grid_frames: frames_per_volume,
                 width: WIDTH,
                 height: HEIGHT,
@@ -593,8 +575,6 @@ fn pass_chain_launch(
                 confidence: &confidence,
                 neighbour_slots: &neighbour_slots,
                 noise: &noise,
-                colour_gains: None,
-                colour_means: None,
                 noise_map: Some(&noise_map),
                 dct_profile: &dct_profile,
                 kaiser: &kaiser,
@@ -606,8 +586,6 @@ fn pass_chain_launch(
                 c_min: 0.05,
                 lambda_ht: LAMBDA_HT,
                 accum_scale,
-                colour_scale: 0.0,
-                colour_on: false,
                 pool_ratio: 0.0,
                 radius: RADIUS,
                 grid_frames: frames_per_volume,

@@ -13,8 +13,6 @@ use crate::motion::shared::SharedMotion;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
 use crate::noise::colour_blocks::ColourSource;
-#[cfg(test)]
-use crate::noise::colour_fit::ColourFit;
 use crate::options::ChannelMode;
 use crate::tune::{EngineKernels, KernelSelector};
 
@@ -444,12 +442,10 @@ impl Nl4d {
         self.inner.guides_only()
     }
 
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
+    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
         let scene_source = source.clone();
         self.inner.front.read_scene_colour(scene_source);
-
-        let measured = self.inner.measure_colour(source).map_err(anyhow::Error::from);
-        self.guard(measured)
+        self.inner.measure_colour(source);
     }
 
     #[cfg(test)]
@@ -460,29 +456,6 @@ impl Nl4d {
     #[cfg(test)]
     pub(crate) fn noise_snapshot_for_test(&self) -> Option<NoiseSnapshot> {
         self.inner.noise_snapshot()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_fit_for_test(&self) -> Option<&ColourFit> {
-        self.inner.front.colour_fit()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_cells_for_test(&self) -> Option<&crate::noise::colour::ColourCells> {
-        self.inner.front.colour_cells()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_gains_for_test(&self) -> Option<&GpuBuffer> {
-        self.inner.front.colour_gains()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn centre_frame_for_test(&self) -> Option<u32> {
-        self.inner
-            .last_fields
-            .as_ref()
-            .map(|fields| self.inner.front.slot_frame(fields.centre_slot))
     }
 
     #[cfg(test)]

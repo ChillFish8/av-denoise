@@ -7,14 +7,7 @@ use std::io::Write;
 
 use super::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
 use crate::collab::geometry::cell_map_len;
-use crate::grain::consts::{
-    CHROMA_RECORD_LEN,
-    CHUNK_FRAMES,
-    FRAME_RECORD_LEN,
-    FRAME_TABLE_LEN,
-    HIST_LEN,
-    colour_frame_len,
-};
+use crate::grain::consts::{CHROMA_RECORD_LEN, CHUNK_FRAMES, FRAME_RECORD_LEN, FRAME_TABLE_LEN, HIST_LEN};
 use crate::noise::READING_AVDS_WORDS;
 use crate::{ChromaLayout, ChromaSiting, GrainChunk, SceneGrain};
 
@@ -129,7 +122,6 @@ fn chroma_chunk(first_frame: u64, frames: u32) -> GrainChunk {
     chunk.frame_tables = table_values(first_frame, frames, 2);
     chunk.frame_records = double_values(first_frame, frames, CHROMA_RECORD_LEN, 4.0);
     chunk.frame_noise = float_values(first_frame, frames, READING_AVDS_WORDS as usize, 5.0);
-    chunk.frame_colour = float_values(first_frame, frames, colour_frame_len(2), 6.0);
 
     chunk
 }

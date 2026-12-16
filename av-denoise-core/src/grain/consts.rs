@@ -250,11 +250,3 @@ pub(crate) struct GrainGeometry {
     pub step: u32,
     pub ring_frames: u32,
 }
-
-/// Words a colour fit snapshot holds per frame for `planes` planes.
-#[cfg(any(test, feature = "avds"))]
-pub(crate) fn colour_frame_len(planes: u32) -> usize {
-    let plane_len = 2 * crate::noise::colour::COLOUR_CELLS as usize
-        + crate::noise::colour::COLOUR_FIT_PLANE_WORDS as usize;
-    planes as usize * plane_len
-}

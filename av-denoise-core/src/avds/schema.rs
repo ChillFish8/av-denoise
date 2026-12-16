@@ -19,9 +19,7 @@ use crate::grain::consts::{
     LAG_RECORD_LEN,
     PERSISTENCE_LAGS,
     STRENGTH_GROUPS,
-    colour_frame_len,
 };
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
 use crate::noise::{
     NOISE_CHANNELS,
     READING_ACCEPTED,
@@ -37,6 +35,13 @@ use crate::noise::{
 pub(super) const FRAME_COLUMN: &str = "frame";
 pub(super) const SCENE_COLUMN: &str = "scene";
 pub(super) const FIRST_OF_SCENE_COLUMN: &str = "first_of_scene";
+
+/// Legacy colour cells per chroma plane in the v1 AVDS schema.
+const AVDS_COLOUR_CELLS: usize = 976;
+/// Legacy colour fit header words per chroma plane in the v1 AVDS schema.
+const AVDS_COLOUR_FIT_PLANE_WORDS: usize = 22;
+/// Legacy colour fit values per chroma frame in the v1 AVDS schema.
+const AVDS_CHROMA_COLOUR_LEN: usize = CHROMA_PLANES * (2 * AVDS_COLOUR_CELLS + AVDS_COLOUR_FIT_PLANE_WORDS);
 
 /// The name of a list column's values inside the Parquet schema.
 const LIST_ITEM: &str = "item";
@@ -111,7 +116,7 @@ impl AvdsGroup {
             AvdsGroup::FrameSigma => 1,
             AvdsGroup::ChromaNoise => READING_AVDS_WORDS as usize,
             AvdsGroup::NoiseMap => cell_map_len(width, height),
-            AvdsGroup::ChromaColour => colour_frame_len(CHROMA_PLANES as u32),
+            AvdsGroup::ChromaColour => AVDS_CHROMA_COLOUR_LEN,
             AvdsGroup::ChromaTable => CHROMA_PLANES * FRAME_TABLE_LEN,
         }
     }
@@ -338,8 +343,8 @@ fn noise_columns(group: AvdsGroup, prefix: &str) -> Vec<Column> {
 
 /// Each plane's log grain table, log gain table and fit header.
 fn colour_columns(group: AvdsGroup, planes: &[&str]) -> Vec<Column> {
-    let cells = COLOUR_CELLS as usize;
-    let header_len = COLOUR_FIT_PLANE_WORDS as usize;
+    let cells = AVDS_COLOUR_CELLS;
+    let header_len = AVDS_COLOUR_FIT_PLANE_WORDS;
     let plane_len = 2 * cells + header_len;
 
     let mut columns = Vec::with_capacity(3 * planes.len());

@@ -926,19 +926,17 @@ fn accumulate_chroma_block<const SAT: bool, const HUE: bool>(
 
         for chunk in 0..(ACCUM_BLOCK / 8) {
             let base = chunk * 8;
-            #[expect(
-                clippy::needless_range_loop,
-                reason = "8-wide SIMD lane loop across SoA accumulator rows"
-            )]
-            for lane in 0..8 {
-                let idx = base + lane;
-                let weight = w_blk[idx];
-                let target = t_blk[idx];
-                let hc = if HUE { hc_blk[idx] } else { 0.0 };
-                let hs = if HUE { hs_blk[idx] } else { 0.0 };
+            let w_chunk = &w_blk[base..base + 8];
+            let t_chunk = &t_blk[base..base + 8];
+            let s_chunk = &s_blk[base..base + 8];
+            let hc_chunk = &hc_blk[base..base + 8];
+            let hs_chunk = &hs_blk[base..base + 8];
+            for (lane, (&weight, &target)) in w_chunk.iter().zip(t_chunk).enumerate() {
+                let hc = if HUE { hc_chunk[lane] } else { 0.0 };
+                let hs = if HUE { hs_chunk[lane] } else { 0.0 };
 
                 if SAT {
-                    let (sat_mid, sat_high) = sat_hat_pair_f32(s_blk[idx]);
+                    let (sat_mid, sat_high) = sat_hat_pair_f32(s_chunk[lane]);
                     let ws0 = weight * sat_mid;
                     let ws1 = weight * sat_high;
                     blk[0][lane] += ws0 * sat_mid;

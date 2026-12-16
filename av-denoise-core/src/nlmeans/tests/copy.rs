@@ -1,7 +1,6 @@
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
-use crate::grain::consts::{CHUNK_FRAMES, colour_frame_len};
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_FIT_PLANE_WORDS};
+use crate::grain::consts::CHUNK_FRAMES;
 use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
 use crate::testing::test_gpu_client;
 
@@ -258,11 +257,7 @@ fn scene_store_plane_matches_host() {
 fn nl4d_snapshot_copy_matches_host() {
     let client = test_gpu_client();
     let chunk_frames = CHUNK_FRAMES as usize;
-    let slot_lengths = [
-        ("noise", READING_AVDS_WORDS as usize),
-        ("colour_luma", colour_frame_len(1)),
-        ("colour_chroma", colour_frame_len(2)),
-    ];
+    let slot_lengths = [("noise", READING_AVDS_WORDS as usize)];
 
     for (label, slot_len) in slot_lengths {
         let copy = RingCopy {
@@ -304,42 +299,7 @@ fn nl4d_snapshot_keep_matches_host() {
         ..sigma
     };
 
-    let cells = COLOUR_CELLS as usize;
-    let header_len = COLOUR_FIT_PLANE_WORDS as usize;
-    let planes = 2;
-    let plane = 1;
-    let frame_len = colour_frame_len(planes as u32);
-    let plane_len = 2 * cells + header_len;
-    let plane_start = KEEP_RING_SLOT * frame_len + plane * plane_len;
-    let colour_ring_len = RING_FRAMES * frame_len;
-
-    let table = CopyShape {
-        source_len: planes * cells,
-        target: CopyTarget::Separate { len: colour_ring_len },
-        source_offset: plane * cells,
-        target_offset: plane_start,
-        length: cells,
-    };
-    let gains = CopyShape {
-        target_offset: plane_start + cells,
-        ..table
-    };
-    let header = CopyShape {
-        source_len: planes * header_len,
-        target: CopyTarget::Separate { len: colour_ring_len },
-        source_offset: plane * header_len,
-        target_offset: plane_start + 2 * cells,
-        length: header_len,
-    };
-
-    let shapes = [
-        ("noise", noise),
-        ("sigma", sigma),
-        ("sigma_low", sigma_low),
-        ("colour_table", table),
-        ("colour_gains", gains),
-        ("colour_header", header),
-    ];
+    let shapes = [("noise", noise), ("sigma", sigma), ("sigma_low", sigma_low)];
     for (label, shape) in shapes {
         check_copy_parity(&client, label, shape);
     }

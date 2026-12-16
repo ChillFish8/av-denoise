@@ -121,7 +121,6 @@ impl FrameFront {
         let Some(neighbour) = neighbour else {
             self.noise.queue_lone_stats(&input, slot)?;
             self.noise.queue_reading(slot)?;
-            self.noise.queue_colour_cells(slot, frame)?;
             self.noise.record_reading(slot, frame)?;
             return self.queue_scene_cells(frame);
         };
@@ -146,7 +145,6 @@ impl FrameFront {
             .queue_compensated_stats(&input, slot, neighbour_slot, &pass.reading_vectors, field)?;
         self.noise.queue_cut_gate(slot, &pair_stats, STATS_CUT)?;
         self.noise.queue_reading(slot)?;
-        self.noise.queue_colour_cells(slot, frame)?;
         self.noise.record_reading(slot, frame)?;
 
         self.queue_scene_cells(frame)

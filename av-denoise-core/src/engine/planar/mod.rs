@@ -165,29 +165,27 @@ impl PlanarEngine {
             engine.passthrough = Some(ring);
         }
 
-        engine.attach_colour()?;
+        engine.attach_colour();
 
         Ok(engine)
     }
 
-    fn attach_colour(&mut self) -> Result<(), Error> {
+    fn attach_colour(&mut self) {
         let Some(colour) = self.colour.clone() else {
-            return Ok(());
+            return;
         };
 
         let cleans_luma = self.cleans_luma();
         let luma = self.luma.as_mut().filter(|_| cleans_luma);
         if let Some(pass) = luma {
             let source = colour.source(ColourGrid::Luma);
-            pass.measure_colour(source)?;
+            pass.measure_colour(source);
         }
 
         if let Some(pass) = self.chroma.as_mut() {
             let source = colour.source(ColourGrid::Chroma);
-            pass.measure_colour(source)?;
+            pass.measure_colour(source);
         }
-
-        Ok(())
     }
 
     fn measure_colour(&mut self, planes: &[GpuBuffer], frame: u32) -> Result<(), Error> {
@@ -234,22 +232,6 @@ impl PlanarEngine {
         let buffer = producer.models().clone();
         let depth = producer.depth();
         Some(ModelRing::from_buffer(buffer, depth))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_cells_for_test(&self) -> [Option<&crate::noise::colour::ColourCells>; 2] {
-        let luma = self.luma.as_ref();
-        let chroma = self.chroma.as_ref();
-
-        [luma, chroma].map(|pass| pass.and_then(FramePass::colour_cells_for_test))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn colour_gains_for_test(&self) -> [Option<&GpuBuffer>; 2] {
-        let luma = self.luma.as_ref();
-        let chroma = self.chroma.as_ref();
-
-        [luma, chroma].map(|pass| pass.and_then(FramePass::colour_gains_for_test))
     }
 
     #[cfg(test)]
