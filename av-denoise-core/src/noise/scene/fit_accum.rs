@@ -1,4 +1,5 @@
 use super::fit::{
+    CALM_SCALE_FLOOR,
     CORRECTED_FLOOR,
     GroupFit,
     GroupScratch,
@@ -147,13 +148,15 @@ fn finalize_prep_impl(
 
     cells.calm.resize(usable, 0.0);
     keys.resize(usable, 0);
-    for (i, &score) in scores.iter().enumerate().take(usable) {
-        let relative = score * inv_halving;
+    for (i, score_slot) in scores.iter_mut().enumerate().take(usable) {
+        let relative = *score_slot * inv_halving;
         let motion_sq = relative * relative;
         let motion_calm = 1.0 / (1.0 + motion_sq * motion_sq);
         let drift_ratio = cells.leak3[i] * inv_level;
         let drift_calm = 1.0 / (1.0 + drift_ratio * drift_ratio);
-        cells.calm[i] = motion_calm * drift_calm;
+        let base_calm = motion_calm * drift_calm;
+        *score_slot = base_calm;
+        cells.calm[i] = base_calm;
     }
 
     // Stage 1: Huber-weighted robust leak fit against the flat starting baseline.
@@ -191,15 +194,23 @@ fn finalize_prep_impl(
         weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
     let floor_stage1 = (CORRECTED_FLOOR * stage1_flat) as f32;
     let inv_stage1_f32 = (1.0 / stage1_flat) as f32;
+    let calm_scale = (stage1_flat as f32).min(level).max(CALM_SCALE_FLOOR);
+    let inv_calm_scale = 1.0 / calm_scale;
 
     for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
-        let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
+        let texture_leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2;
+        let leak = texture_leak + cells.leak3[i] * g3;
         let corrected = (cells.values[i] - leak).max(floor_stage1);
         scratch.targets[i] = fast_ln_f32(corrected);
         *key_slot = f32_total_key(corrected);
 
+        let texture_ratio = texture_leak * inv_calm_scale;
+        let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
+        let calm = scores[i] * flatness;
+        cells.calm[i] = calm;
+
         let share = leak * inv_stage1_f32;
-        scratch.solve_weights[i] = cells.calm[i] / (1.0 + share * share);
+        scratch.solve_weights[i] = calm / (1.0 + share * share);
     }
 
     let stage1_flat =
@@ -236,14 +247,20 @@ fn finalize_prep_impl(
     let mut total_base_weight = 0.0f64;
 
     for i in 0..usable {
-        let leak = cells.leak0[i] * fg0 + cells.leak1[i] * fg1 + cells.leak2[i] * fg2 + cells.leak3[i] * fg3;
+        let texture_leak = cells.leak0[i] * fg0 + cells.leak1[i] * fg1 + cells.leak2[i] * fg2;
+        let leak = texture_leak + cells.leak3[i] * fg3;
         let luma_grain = scratch.grain[i];
         let corrected = (cells.values[i] - leak).max(floor_scale * luma_grain);
         targets_0[i] = fast_ln_f32(corrected);
         keys[i] = f32_total_key(corrected);
 
+        let texture_ratio = texture_leak * inv_calm_scale;
+        let flatness = 1.0 / (1.0 + texture_ratio * texture_ratio);
+        let calm = scores[i] * flatness;
+        cells.calm[i] = calm;
+
         let share = leak * scratch.inv_grain[i];
-        let weight = cells.calm[i] / (1.0 + share * share);
+        let weight = calm / (1.0 + share * share);
         solve_weights_0[i] = weight;
         total_base_weight += f64::from(weight);
     }

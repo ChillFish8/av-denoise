@@ -94,6 +94,9 @@ pub(super) const CORRECTED_FLOOR: f64 = 0.25;
 /// The smallest level the fit takes the log of.
 pub(super) const LEVEL_FLOOR: f64 = 1.0e-6;
 
+/// Minimum variance scale for leak-scaled texture flatness.
+pub(super) const CALM_SCALE_FLOOR: f32 = 0.25;
+
 /// The flat-calm cell weight that counts as one independent reading for BIC model selection.
 const EFFECTIVE_CELL_GROUP: f64 = 64.0;
 

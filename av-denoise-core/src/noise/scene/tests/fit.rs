@@ -1241,3 +1241,57 @@ fn spatially_varying_temporally_correlated_grain_is_not_subtracted() {
         assert_near(predicted, expected, 0.10, &context);
     }
 }
+
+#[test]
+fn leaking_textured_region_suppresses_luma_and_chroma_overshoot() {
+    let mut noise = Noise::new(89);
+    let base_level = 0.25_f64;
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let neutral_count = (CELLS * 75) / 100;
+    for index in 0..neutral_count {
+        let luma = if index % 2 == 0 {
+            noise.uniform(22.0, 40.0)
+        } else {
+            noise.uniform(112.0, 212.0)
+        };
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        samples.push(sample);
+    }
+
+    let textured_count = CELLS - neutral_count;
+    for _ in 0..textured_count {
+        let luma = noise.uniform(48.0, 80.0);
+        let saturation = noise.uniform(0.30, 0.60);
+        let hue = noise.uniform(1.3, 1.8);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let gradient = noise.uniform(8.0, 32.0);
+        let detail = noise.uniform(8.0, 32.0);
+        let leaked = f64::from(sample.level) + 0.45 * gradient + 0.55 * detail + 2.0;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(
+        fit.gamma[0] > 0.3 && fit.gamma[1] > 0.3,
+        "expected strong spatial leak gamma, got {:?}",
+        fit.gamma
+    );
+    assert!(
+        !fit.groups.saturation && !fit.groups.hue,
+        "expected chroma terms disabled, got {:?}",
+        fit.groups
+    );
+
+    let luma_mid = fit.predict(64.0, 0.0, 0.0, 0.0);
+    let chroma_mid = fit.predict(64.0, 0.5, 0.0, 0.5);
+    assert_near(luma_mid, base_level, 0.20, "leaking textured luma knot");
+    assert_near(chroma_mid, base_level, 0.20, "leaking textured saturated chroma");
+}
