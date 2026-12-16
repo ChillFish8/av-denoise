@@ -5,6 +5,7 @@ use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::motion::pass::grid::PassGrid;
+#[cfg(any(test, feature = "bench-api"))]
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
@@ -66,6 +67,7 @@ pub(crate) struct CellSampling {
     pub channel_offset: u32,
 }
 
+#[cfg(any(test, feature = "bench-api"))]
 impl CellSampling {
     /// Full-resolution single-channel sampling.
     pub(crate) const LUMA: Self = Self {
@@ -186,6 +188,7 @@ fn cell_push(
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
 /// member whose lag the pass flagged cut is left out. Unused member slots bind the client's dummy
 /// buffer. A frame with no cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn run_scene_cells(
     client: &GpuClient,
     ring: &PassRing,
@@ -261,6 +264,7 @@ pub(crate) fn run_scene_cells_sampled(
 /// same frame.
 ///
 /// A frame with no cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn run_cell_colour(
     client: &GpuClient,
     means: &GpuBuffer,
@@ -308,11 +312,24 @@ pub(crate) fn run_cell_colour_with_luma(
 /// `coefficients` holds [coefficient_words](crate::noise::scene::map::coefficient_words) of the
 /// fit. Each cell gets its predicted level as a standard deviation in 8-bit codes. A frame with no
 /// cells queues nothing.
+#[cfg(any(test, feature = "bench-api"))]
 pub fn run_map_predict(
     client: &GpuClient,
     readings: &GpuBuffer,
     coefficients: &GpuBuffer,
     map: &GpuBuffer,
+    frame: FrameGeometry,
+) -> Result<(), GpuError> {
+    run_map_predict_at(client, readings, coefficients, map, 0, frame)
+}
+
+/// Predicts the map of a frame from its cell `readings` into `map` starting at `map_offset`.
+pub(crate) fn run_map_predict_at(
+    client: &GpuClient,
+    readings: &GpuBuffer,
+    coefficients: &GpuBuffer,
+    map: &GpuBuffer,
+    map_offset: u32,
     frame: FrameGeometry,
 ) -> Result<(), GpuError> {
     let cells = cell_map_len(frame.width, frame.height) as u32;
@@ -323,10 +340,11 @@ pub fn run_map_predict(
     let readings_words = cell_readings_len(frame.width, frame.height) as u64;
     let readings_bytes = readings_words * WORD_BYTES;
     let coefficients_bytes = u64::from(COEFF_WORDS) * WORD_BYTES;
-    let map_bytes = u64::from(cells) * WORD_BYTES;
+    let map_words = u64::from(map_offset) + u64::from(cells);
+    let map_bytes = map_words * WORD_BYTES;
 
     let spec = [CHROMA_RANGE.to_bits(), TOP_SPAN.to_bits()];
-    let push = [cells];
+    let push = [cells, map_offset];
     let bindings = [
         readings.range(0, readings_bytes),
         coefficients.range(0, coefficients_bytes),

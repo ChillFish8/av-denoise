@@ -213,8 +213,10 @@ pub struct NoiseWindowFoldParams {
     pub first: u32,
     /// The newest stream frame of the window.
     pub last: u32,
-    /// The scene reading's luma sigma, negative without one.
-    pub scene_sigma: f32,
+    /// Channel 0's scene reading sigma, negative without one.
+    pub scene_sigma_0: f32,
+    /// Channel 1's scene reading sigma, negative without one.
+    pub scene_sigma_1: f32,
 }
 
 /// The stream frames one fold reads, and the history slots they sit in.
@@ -641,9 +643,9 @@ fn write_derived(
 ///
 /// A channel without a sampled frame takes its unboosted low chain as its sigma. Its temporal-only
 /// value is the same while another channel holds the chain, and 0 while no channel does. The rho
-/// follows channel 0's samples. A `scene_sigma` of 0 or more replaces channel 0's chains in every
-/// derived value, scaled by the sigma scale and floored at the sigma floor like the chains, and the
-/// derived values then take a rho of 0.
+/// follows channel 0's samples. A non-negative `scene_sigma_0` or `scene_sigma_1` replaces that
+/// channel's chains in every derived value, scaled by the sigma scale and floored at the sigma
+/// floor like the chains, and the derived values then take a rho of 0.
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
@@ -656,16 +658,21 @@ fn write_window_state(
     derived: &mut [f32],
     table_inputs: &mut [f32; TABLE_INPUTS as usize],
     sampled_mask: u32,
-    scene_sigma: f32,
+    scene_sigma_0: f32,
+    scene_sigma_1: f32,
     channels: u32,
     table_radius: u32,
 ) {
     let rho_valid = (sampled_mask & 1) != 0;
     let any_sampled = sampled_mask != 0;
-    let scene_on = scene_sigma >= 0.0;
+    let scene_0_on = scene_sigma_0 >= 0.0;
+    let scene_1_on = scene_sigma_1 >= 0.0;
+    let any_scene_on = scene_0_on | scene_1_on;
     let sigma_scale = read_unchecked(fold_settings, FOLD_SIGMA_SCALE);
-    let unfloored_scene = scene_sigma * sigma_scale;
-    let scaled_scene = fmax(unfloored_scene, SIGMA_FLOOR);
+    let unfloored_scene_0 = scene_sigma_0 * sigma_scale;
+    let scaled_scene_0 = fmax(unfloored_scene_0, SIGMA_FLOOR);
+    let unfloored_scene_1 = scene_sigma_1 * sigma_scale;
+    let scaled_scene_1 = fmax(unfloored_scene_1, SIGMA_FLOOR);
     let mut sigma0 = 0.0;
 
     unroll!(CHANNEL in 0..2 => {
@@ -684,7 +691,8 @@ fn write_window_state(
         write_unchecked(state, STATE_TEMPORAL_ONLY + 1 + CHANNEL, temporal_word);
 
         let measured = if channel_sampled { temporal } else { unboosted };
-        let replaced = scene_on & (CHANNEL == 0);
+        let replaced = if CHANNEL == 0 { scene_0_on } else { scene_1_on };
+        let scaled_scene = if CHANNEL == 0 { scaled_scene_0 } else { scaled_scene_1 };
         let sigma = if replaced { scaled_scene } else { measured };
         write_unchecked(derived, DERIVED_SIGMA + CHANNEL, sigma);
 
@@ -700,7 +708,8 @@ fn write_window_state(
         if CHANNEL < channels {
             let chain_median = read_unchecked(medians, CHAIN_MEDIAN * NOISE_CHANNELS + CHANNEL);
             let chain_low = read_unchecked(medians, CHAIN_LOW * NOISE_CHANNELS + CHANNEL);
-            let replaced = scene_on & (CHANNEL == 0);
+            let replaced = if CHANNEL == 0 { scene_0_on } else { scene_1_on };
+            let scaled_scene = if CHANNEL == 0 { scaled_scene_0 } else { scaled_scene_1 };
             let median = if replaced { scaled_scene } else { chain_median };
             let low = if replaced { scaled_scene } else { chain_low };
 
@@ -729,7 +738,7 @@ fn write_window_state(
         write_unchecked(derived, DERIVED_SPECTRUM + 1 + BAND, factor);
     });
 
-    let folded_rho = if scene_on { 0.0 } else { rho };
+    let folded_rho = if any_scene_on { 0.0 } else { rho };
     let folded = FoldedNoise {
         sigma0,
         median_sum,
@@ -882,7 +891,8 @@ pub fn noise_window_fold(
                 derived,
                 table_inputs,
                 sampled_mask,
-                params.scene_sigma,
+                params.scene_sigma_0,
+                params.scene_sigma_1,
                 channels,
                 table_radius,
             );

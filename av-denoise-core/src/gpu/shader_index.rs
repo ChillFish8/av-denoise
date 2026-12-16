@@ -10630,12 +10630,12 @@ pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000078,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4e65b1896e53f44f,
+    source_hash: 0x8d249035476508dc,
 };
 
 pub(crate) const PASS_CLEAR_LAG: KernelEntry = KernelEntry {
@@ -11705,12 +11705,12 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
-    push_bytes: 4,
+    push_bytes: 8,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xaff512efab1054e4,
+    source_hash: 0xde3aad504d6485d3,
 };
 
 #[cfg(test)]

@@ -171,9 +171,9 @@ impl FrameFront {
 
         let centre = u64::from(bounds.centre());
         let last = u64::from(newest);
-        let sigma = scene.fit_centre(&self.client, centre, last)?;
+        let sigmas = scene.fit_centre(&self.client, centre, last)?;
 
-        self.noise.queue_scene_fold(bounds, sigma)
+        self.noise.queue_scene_fold(bounds, sigmas)
     }
 
     /// The noise settings a new noise state starts from.

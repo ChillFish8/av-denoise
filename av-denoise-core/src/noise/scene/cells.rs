@@ -70,7 +70,6 @@ pub(crate) fn clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32) {
 ///
 /// They are 16 and 240 in 8-bit TV range, scaled for bit depth at other TV depths, and 0 and 255
 /// for full-range video.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene fitting"))]
 pub(crate) fn chroma_clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32) {
     if full_range {
         return (0.0, CODE_MAX as f32);

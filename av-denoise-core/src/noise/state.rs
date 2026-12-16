@@ -459,17 +459,17 @@ impl NoiseState {
         self.queue_fold(bounds, None)
     }
 
-    /// [Self::queue_window_fold] with `luma_sigma`, the scene reading's frame sigma, in place of
-    /// channel 0's chains in the derived values.
+    /// [Self::queue_window_fold] with `sigmas`, the scene reading's frame sigmas, in place of the
+    /// active channels' chains in the derived values.
     pub(crate) fn queue_scene_fold(
         &self,
         bounds: WindowBounds,
-        luma_sigma: f32,
+        sigmas: [f32; 2],
     ) -> Result<(), anyhow::Error> {
-        self.queue_fold(bounds, Some(luma_sigma))
+        self.queue_fold(bounds, Some(sigmas))
     }
 
-    fn queue_fold(&self, bounds: WindowBounds, luma_sigma: Option<f32>) -> Result<(), anyhow::Error> {
+    fn queue_fold(&self, bounds: WindowBounds, scene_sigmas: Option<[f32; 2]>) -> Result<(), anyhow::Error> {
         let Some(measurement) = self.measurement.as_ref() else {
             return Ok(());
         };
@@ -493,7 +493,7 @@ impl NoiseState {
             &measurement.fold,
             &measurement.history,
             bounds,
-            luma_sigma,
+            scene_sigmas,
         )
         .context("noise window fold dispatch failed")?;
 

@@ -173,6 +173,11 @@ fn scene_reading(client: &GpuClient) -> SceneReading {
     let shape = SceneShape {
         width: WIDTH,
         height: HEIGHT,
+        channels: 1,
+        subsampling: crate::motion::chroma_map::Subsampling {
+            shift_x: 0,
+            shift_y: 0,
+        },
         reach: 2,
         delay: DELAY,
         bit_depth: 10,
@@ -206,9 +211,11 @@ fn frame_sigma_is_the_map_median() {
     let mut scene = scene_reading(&client);
     record_frames(&client, &mut scene, 0..=SEEK_NEWEST);
 
-    let sigma = scene
+    let sigmas = scene
         .fit_centre(&client, SEEK_CENTRE, SEEK_NEWEST)
         .expect("the centre fits");
+    let sigma = sigmas[0];
+    assert_eq!(sigmas[1], 0.0);
     let map = read_scene_map(&client, &scene);
     let readings = frame_readings(SEEK_CENTRE);
     let limits = clip_limits(10, false);
@@ -292,9 +299,10 @@ fn a_window_cut_short_by_the_newest_frame_still_fits() {
     let mut scene = scene_reading(&client);
     record_frames(&client, &mut scene, 0..=24);
 
-    let sigma = scene
+    let sigmas = scene
         .fit_centre(&client, SEEK_CENTRE, 24)
         .expect("a window up to the newest frame fits");
+    let sigma = sigmas[0];
     assert!(sigma > 0.0, "the frame sigma is {sigma}");
 }
 

@@ -48,6 +48,8 @@ const EDGE_SPAN: f32 = 1.0;
 pub struct MapPredictParams {
     /// The cells of the frame, each with one reading and one map value.
     pub cells: u32,
+    /// Word offset into `map` where this channel's predictions start.
+    pub map_offset: u32,
 }
 
 /// Writes each cell's predicted grain level into `map`, as a standard deviation in 8-bit codes.
@@ -139,7 +141,7 @@ pub fn scene_map_predict(
     let deviation = fsqrt(safe_level);
 
     if cell < params.cells {
-        write_unchecked(map, cell, deviation);
+        write_unchecked(map, params.map_offset + cell, deviation);
     }
 }
 

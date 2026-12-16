@@ -465,7 +465,9 @@ fn gpu_noise_state_luma_stream() {
     assert_eq!(gpu_autocov.len(), GRAIN_AUTOCOV_WORDS as usize);
     assert!(gpu_autocov[0].is_finite() && gpu_autocov[0] > 0.0);
 
-    gpu_state.queue_scene_fold(bounds, 0.035).expect("gpu scene fold");
+    gpu_state
+        .queue_scene_fold(bounds, [0.035, 0.0])
+        .expect("gpu scene fold");
     let gpu_scene_derived = gpu.read::<f32>(gpu_state.derived()).expect("gpu derived");
     assert_eq!(gpu_scene_derived.len(), DERIVED_WORDS as usize);
     assert!(gpu_scene_derived.iter().all(|value| value.is_finite()));
@@ -571,4 +573,60 @@ fn gpu_noise_state_chroma_colour_gains() {
 
     gpu_blocks.clear();
     assert!(gpu_blocks.read(ColourGrid::Chroma, 4).is_none());
+}
+
+#[test]
+fn gpu_noise_state_two_channel_scene_fold() {
+    let gpu = test_gpu_client();
+    let shape = chroma_shape(device_align(&gpu));
+    let sigma_scale = 1.25_f32;
+    let settings = NoiseSettings {
+        reading: ReadingSettings {
+            frame_spectrum: false,
+        },
+        fold: FoldSettings {
+            sigma_scale,
+            consumer: CONSUMER,
+            coefficients: COEFFICIENTS,
+            offset_tables: None,
+            spectrum: false,
+        },
+    };
+    let initial = DerivedValues::default();
+    let gpu_state = NoiseState::new(&gpu, shape, settings, initial).expect("gpu chroma noise state");
+
+    gpu_state.record_reading(0, 0).expect("record frame 0");
+    let bounds = WindowBounds::around(0, 0);
+    let sigmas = [0.015_f32, 0.045_f32];
+    gpu_state
+        .queue_scene_fold(bounds, sigmas)
+        .expect("2-channel scene fold");
+
+    let snapshot = gpu_state.snapshot().expect("snapshot");
+    let derived = snapshot.derived;
+    let expected_cb = sigmas[0] * sigma_scale;
+    let expected_cr = sigmas[1] * sigma_scale;
+    let expected_sum = expected_cb * expected_cb + expected_cr * expected_cr;
+    let expected_weight = expected_cb * expected_cb * CONSUMER.weight_g_max * CONSUMER.weight_g_max;
+    let expected_h2 = COEFFICIENTS
+        .h2_per_inverse_variance
+        .expect("test coefficients use auto h2")
+        * 2.0
+        / expected_sum;
+    let expected_pilot_h2 = expected_h2 * COEFFICIENTS.pilot_h2_factor;
+    let expected_input_offset = COEFFICIENTS.offset_per_variance * expected_sum;
+    let expected_noise_offset = if COEFFICIENTS.main_offset {
+        expected_input_offset
+    } else {
+        0.0
+    };
+
+    assert!((derived.sigma[0] - expected_cb).abs() <= 1e-6);
+    assert!((derived.sigma[1] - expected_cr).abs() <= 1e-6);
+    assert_eq!(derived.rho, 0.0);
+    assert!((derived.weight_scale - expected_weight).abs() <= 1e-6);
+    assert!((derived.h2_inv_norm - expected_h2).abs() <= 1e-4 * expected_h2);
+    assert!((derived.pilot_h2_inv_norm - expected_pilot_h2).abs() <= 1e-4 * expected_pilot_h2);
+    assert!((derived.input_noise_offset - expected_input_offset).abs() <= 1e-6);
+    assert!((derived.noise_offset - expected_noise_offset).abs() <= 1e-6);
 }

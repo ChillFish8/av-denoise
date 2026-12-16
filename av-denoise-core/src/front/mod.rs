@@ -210,6 +210,11 @@ impl FrameFront {
             let scene_shape = SceneShape {
                 width,
                 height,
+                channels: params.channels.count(),
+                subsampling: crate::motion::chroma_map::Subsampling {
+                    shift_x: 0,
+                    shift_y: 0,
+                },
                 reach: pass_reach(radius),
                 delay: scene_delay,
                 bit_depth: 8,

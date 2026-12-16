@@ -10,8 +10,10 @@ use super::chroma_map::{
     map_luma_fields,
     map_luma_subpixel,
 };
-use super::pass::ring::PAIR_STATS_WORDS;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use super::pass::PassRingBuffers;
+use super::pass::grid::PassGrid;
+use super::pass::ring::{PAIR_STATS_WORDS, RingLayout};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
 /// The luma pass's motion fields mapped onto the chroma block grid.
 ///
@@ -40,10 +42,36 @@ pub(crate) struct SharedReading {
     pub(crate) pair_stats: GpuBuffer,
 }
 
+/// One stream frame's luma motion pass ring state, shared for chroma scene reading.
+#[derive(Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
+pub(crate) struct SharedScenePass {
+    pub(crate) vectors: GpuBuffer,
+    pub(crate) offsets: GpuBuffer,
+    pub(crate) stats: GpuBuffer,
+    pub(crate) layout: RingLayout,
+    pub(crate) vector_grid: PassGrid,
+    pub(crate) centre_slot: u32,
+    pub(crate) held: Vec<i32>,
+    pair_stats_offset: Option<u64>,
+}
+
+impl SharedScenePass {
+    /// The lag `-1` pair stats range in the luma motion pass ring, when held.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
+    pub(crate) fn prev_pair_stats(&self) -> Option<BufferRange<'_>> {
+        let offset = self.pair_stats_offset?;
+        let bytes = PAIR_STATS_WORDS * WORD_BYTES;
+
+        Some(self.stats.range(offset, bytes))
+    }
+}
+
 /// The stream frame each slot holds, `None` for an empty slot.
 struct Tags {
     window: Vec<Option<u32>>,
     readings: Vec<Option<u32>>,
+    scene_passes: Vec<Option<(u64, SharedScenePass)>>,
 }
 
 impl fmt::Debug for LumaMotionRing {
@@ -89,6 +117,7 @@ impl LumaMotionRing {
         let tags = Tags {
             window: vec![None; slots as usize],
             readings: vec![None; reading_slots as usize],
+            scene_passes: vec![None; reading_slots as usize],
         };
 
         Ok(Self {
@@ -107,6 +136,50 @@ impl LumaMotionRing {
     /// Whether this ring allocates and maps sub-pixel motion fields.
     pub(crate) fn has_subpixel(&self) -> bool {
         self.subpixel_fields.is_some()
+    }
+
+    /// The chroma subsampling of the ring.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
+    pub(crate) fn subsampling(&self) -> Subsampling {
+        self.subsampling
+    }
+
+    /// Records the luma motion pass ring buffers and held lags of stream frame `centre`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
+    pub(crate) fn record_pass_frame(
+        &self,
+        centre: u64,
+        ring: &PassRingBuffers<'_>,
+        vector_grid: PassGrid,
+        centre_slot: u32,
+        held: Vec<i32>,
+    ) {
+        let has_prev = centre > 0 && held.contains(&-1);
+        let pair_stats_offset = has_prev.then(|| ring.layout.stats_offset(centre_slot, -1) as u64);
+        let shared = SharedScenePass {
+            vectors: ring.vectors.clone(),
+            offsets: ring.offsets.clone(),
+            stats: ring.stats.clone(),
+            layout: ring.layout.clone(),
+            vector_grid,
+            centre_slot,
+            held,
+            pair_stats_offset,
+        };
+        let index = (centre as usize) % self.readings.len();
+        let mut tags = self.lock_tags();
+        tags.scene_passes[index] = Some((centre, shared));
+    }
+
+    /// The luma motion pass ring state recorded for stream frame `centre`, or `None` if its slot
+    /// holds another frame.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
+    pub(crate) fn scene_pass_ring(&self, centre: u64) -> Option<SharedScenePass> {
+        let index = (centre as usize) % self.readings.len();
+        let tags = self.lock_tags();
+        let (tag, pass) = tags.scene_passes[index].as_ref()?;
+
+        (*tag == centre).then(|| pass.clone())
     }
 
     /// The sub-pixel motion fields of the window slot of centre stream frame `frame`, when
@@ -270,6 +343,7 @@ impl LumaMotionRing {
     pub(crate) fn clear_readings(&self) {
         let mut tags = self.lock_tags();
         tags.readings.fill(None);
+        tags.scene_passes.fill(None);
     }
 
     /// Empties every slot.
@@ -277,6 +351,7 @@ impl LumaMotionRing {
         let mut tags = self.lock_tags();
         tags.window.fill(None);
         tags.readings.fill(None);
+        tags.scene_passes.fill(None);
     }
 
     fn slot_index(&self, frame: u32) -> usize {
