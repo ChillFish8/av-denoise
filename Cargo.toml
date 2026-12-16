@@ -4,7 +4,7 @@ members = ["av-gpu-client", "av-denoise-core", "av-denoise", "av-denoise-vs"]
 exclude = ["shaders"]
 
 [workspace.package]
-version = "0.7.0-alpha3"
+version = "0.7.0-alpha4"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/ChillFish8/av-denoise"
@@ -20,9 +20,9 @@ strum_macros = "0.28"
 arrow-array = "60.1.0"
 arrow-schema = "60.1.0"
 parquet = { version = "60.1.0", default-features = false, features = ["arrow", "zstd"] }
-av-gpu-client = { path = "av-gpu-client", version = "0.7.0-alpha3", default-features = false }
-av-denoise-core = { path = "av-denoise-core", version = "0.7.0-alpha3", default-features = false }
-av-denoise = { path = "av-denoise", version = "0.7.0-alpha3", default-features = false }
+av-gpu-client = { path = "av-gpu-client", version = "0.7.0-alpha4", default-features = false }
+av-denoise-core = { path = "av-denoise-core", version = "0.7.0-alpha4", default-features = false }
+av-denoise = { path = "av-denoise", version = "0.7.0-alpha4", default-features = false }
 
 [profile.test]
 opt-level = 3
