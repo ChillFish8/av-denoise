@@ -11655,12 +11655,12 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
-    push_bytes: 12,
+    push_bytes: 16,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7b4606c2aa86c30e,
+    source_hash: 0x43a987471debd364,
 };
 
 pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
@@ -11680,12 +11680,12 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000100,
-    push_bytes: 80,
+    push_bytes: 96,
     workgroup: [64, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1f62053af8f270cc,
+    source_hash: 0x46244def2388696d,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {

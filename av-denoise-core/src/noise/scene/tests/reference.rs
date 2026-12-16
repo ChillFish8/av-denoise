@@ -56,15 +56,27 @@ pub(super) struct HostStack {
     pub members: Vec<HostMember>,
 }
 
+/// Subsampling and interleaved channel layout for host cell reference readings.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HostSampling {
+    pub vector_width: u32,
+    pub vector_height: u32,
+    pub shift_x: u32,
+    pub shift_y: u32,
+    pub channel_stride: u32,
+    pub channel_offset: u32,
+}
+
 impl HostStack {
     pub(super) fn grid(&self) -> PassGrid {
         PassGrid::for_level(self.width, self.height, &FINE)
     }
 
-    fn sample(&self, plane: &[f32], x: i32, y: i32) -> f64 {
+    fn sample_channel(&self, plane: &[f32], x: i32, y: i32, stride: u32, offset: u32) -> f64 {
         let clamped_x = x.clamp(0, self.width as i32 - 1) as usize;
         let clamped_y = y.clamp(0, self.height as i32 - 1) as usize;
-        let index = clamped_y * self.width as usize + clamped_x;
+        let pixel = clamped_y * self.width as usize + clamped_x;
+        let index = pixel * stride as usize + offset as usize;
 
         f64::from(plane[index]) * CODE_SCALE
     }
@@ -121,6 +133,8 @@ fn shift_row(row: &[f64], shift: f64) -> Vec<f64> {
 fn shifted_cell(
     stack: &HostStack,
     plane: &[f32],
+    stride: u32,
+    channel_offset: u32,
     origin: [i32; 2],
     vector: [i32; 2],
     offset: [f32; 2],
@@ -132,7 +146,7 @@ fn shifted_cell(
         for column in 0..SHIFT_TILE {
             let x = tile_x + column as i32;
             let y = tile_y + row as i32;
-            tile[row * SHIFT_TILE + column] = stack.sample(plane, x, y);
+            tile[row * SHIFT_TILE + column] = stack.sample_channel(plane, x, y, stride, channel_offset);
         }
     }
 
@@ -338,15 +352,32 @@ fn texture(pixels: &[f64]) -> (f64, f64) {
     (gradient / CELL_PIXELS as f64, detail / CELL_PIXELS as f64)
 }
 
-/// Reads one cell, [FIELDS] values.
-fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usize] {
-    let grid = stack.grid();
-    let block_x = (2 * cell_x).min(grid.blocks_x - 1);
-    let block_y = (2 * cell_y).min(grid.blocks_y - 1);
+/// Reads one cell with `sampling`, [FIELDS] values.
+fn read_cell_sampled(
+    stack: &HostStack,
+    sampling: HostSampling,
+    cell_x: u32,
+    cell_y: u32,
+) -> [f32; FIELDS as usize] {
+    let grid = PassGrid::for_level(sampling.vector_width, sampling.vector_height, &FINE);
+    let step_x = 2_u32 << sampling.shift_x;
+    let step_y = 2_u32 << sampling.shift_y;
+    let block_x = (cell_x * step_x).min(grid.blocks_x - 1);
+    let block_y = (cell_y * step_y).min(grid.blocks_y - 1);
     let block = (block_y * grid.blocks_x + block_x) as usize;
     let origin = [(cell_x * CELL_SIZE) as i32, (cell_y * CELL_SIZE) as i32];
+    let scale_x = f64::from(1_u32 << sampling.shift_x);
+    let scale_y = f64::from(1_u32 << sampling.shift_y);
 
-    let centre = shifted_cell(stack, &stack.centre, origin, [0, 0], [0.0, 0.0]);
+    let centre = shifted_cell(
+        stack,
+        &stack.centre,
+        sampling.channel_stride,
+        sampling.channel_offset,
+        origin,
+        [0, 0],
+        [0.0, 0.0],
+    );
     let mut frames = vec![Frame {
         lag: 0,
         samples: centre,
@@ -355,14 +386,26 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
     for member in stack.members.iter().filter(|member| !member.cut) {
         let vector = member.vectors[block];
         let offset = member.offsets[block];
-        let samples = shifted_cell(stack, &member.plane, origin, vector, offset);
+        let moved_x = (f64::from(vector[0]) + f64::from(offset[0])) / scale_x;
+        let moved_y = (f64::from(vector[1]) + f64::from(offset[1])) / scale_y;
+        let whole_x = moved_x.round_ties_even() as i32;
+        let whole_y = moved_y.round_ties_even() as i32;
+        let frac_x = (moved_x - f64::from(whole_x)) as f32;
+        let frac_y = (moved_y - f64::from(whole_y)) as f32;
+        let samples = shifted_cell(
+            stack,
+            &member.plane,
+            sampling.channel_stride,
+            sampling.channel_offset,
+            origin,
+            [whole_x, whole_y],
+            [frac_x, frac_y],
+        );
         frames.push(Frame {
             lag: member.lag,
             samples,
         });
 
-        let moved_x = f64::from(vector[0]) + f64::from(offset[0]);
-        let moved_y = f64::from(vector[1]) + f64::from(offset[1]);
         let distance = f64::from(member.lag.unsigned_abs());
         let speed = moved_x.hypot(moved_y) / distance;
         speeds.push(speed);
@@ -405,12 +448,29 @@ fn read_cell(stack: &HostStack, cell_x: u32, cell_y: u32) -> [f32; FIELDS as usi
 
 /// Every cell's reading in row order, a port of `real_cells.py` on given fields.
 pub(super) fn host_cell_readings(stack: &HostStack) -> Vec<[f32; FIELDS as usize]> {
+    let sampling = HostSampling {
+        vector_width: stack.width,
+        vector_height: stack.height,
+        shift_x: 0,
+        shift_y: 0,
+        channel_stride: 1,
+        channel_offset: 0,
+    };
+
+    host_cell_readings_sampled(stack, sampling)
+}
+
+/// Every cell's reading in row order using subsampled vectors and an interleaved channel stride.
+pub(super) fn host_cell_readings_sampled(
+    stack: &HostStack,
+    sampling: HostSampling,
+) -> Vec<[f32; FIELDS as usize]> {
     let cells_x = stack.width.div_ceil(CELL_SIZE);
     let cells_y = stack.height.div_ceil(CELL_SIZE);
     let mut readings = Vec::with_capacity((cells_x * cells_y) as usize);
     for cell_y in 0..cells_y {
         for cell_x in 0..cells_x {
-            let reading = read_cell(stack, cell_x, cell_y);
+            let reading = read_cell_sampled(stack, sampling, cell_x, cell_y);
             readings.push(reading);
         }
     }

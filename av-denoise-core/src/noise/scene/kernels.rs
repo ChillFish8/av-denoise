@@ -26,7 +26,7 @@ const BOX_SIDE: u32 = 3;
 const BOX_TAPS: f32 = (BOX_SIDE * BOX_SIDE) as f32;
 
 /// The push constant words of a cell reading that precede its lag table.
-const CELL_SHAPE_WORDS: usize = 4;
+const CELL_SHAPE_WORDS: usize = 8;
 
 /// The push constant words of a cell reading, its shape then one lag table entry per member.
 const CELL_PUSH_WORDS: usize = CELL_SHAPE_WORDS + (STACK_MEMBERS * MEMBER_WORDS) as usize;
@@ -52,6 +52,29 @@ const _: () = assert!(
     SCENE_CELL_READINGS.workgroup[0] == CELL_UNITS,
     "scene_cell_readings runs one thread per pixel of a cell"
 );
+
+/// Subsampling shifts and channel stride for reading a plane against a motion ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellSampling {
+    /// Horizontal subsampling shift from the motion field to this plane.
+    pub shift_x: u32,
+    /// Vertical subsampling shift from the motion field to this plane.
+    pub shift_y: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    pub channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    pub channel_offset: u32,
+}
+
+impl CellSampling {
+    /// Full-resolution single-channel sampling.
+    pub(crate) const LUMA: Self = Self {
+        shift_x: 0,
+        shift_y: 0,
+        channel_stride: 1,
+        channel_offset: 0,
+    };
+}
 
 /// One member of a cell stack, a frame at `lag` from the centre.
 pub(crate) struct StackMember<'a> {
@@ -130,13 +153,19 @@ fn cell_push(
     layout: &RingLayout,
     centre_slot: u32,
     members: &[StackMember],
+    frame: FrameGeometry,
     grid: &PassGrid,
+    sampling: CellSampling,
 ) -> [u32; CELL_PUSH_WORDS] {
     let mut push = [0_u32; CELL_PUSH_WORDS];
-    push[0] = grid.width;
-    push[1] = grid.height;
+    push[0] = frame.width;
+    push[1] = frame.height;
     push[2] = grid.blocks_x;
     push[3] = grid.blocks_y;
+    push[4] = sampling.shift_x;
+    push[5] = sampling.shift_y;
+    push[6] = sampling.channel_stride;
+    push[7] = sampling.channel_offset;
 
     let word = WORD_BYTES as usize;
     for (index, member) in members.iter().enumerate() {
@@ -164,6 +193,20 @@ pub(crate) fn run_scene_cells(
     stack: &CellStack,
     out: &GpuBuffer,
 ) -> Result<(), GpuError> {
+    let grid = PassGrid::for_level(stack.frame.width, stack.frame.height, &FINE);
+    run_scene_cells_sampled(client, ring, centre_slot, stack, &grid, CellSampling::LUMA, out)
+}
+
+/// Reads every cell of `stack` into `out` using `sampling` against `vector_grid`'s motion ring.
+pub(crate) fn run_scene_cells_sampled(
+    client: &GpuClient,
+    ring: &PassRing,
+    centre_slot: u32,
+    stack: &CellStack,
+    vector_grid: &PassGrid,
+    sampling: CellSampling,
+    out: &GpuBuffer,
+) -> Result<(), GpuError> {
     let members = stack.members;
     let layout = ring.layout;
     let span = layout.span();
@@ -176,12 +219,11 @@ pub(crate) fn run_scene_cells(
         return Ok(());
     }
 
-    let grid = PassGrid::for_level(frame.width, frame.height, &FINE);
-    let push = cell_push(layout, centre_slot, members, &grid);
+    let push = cell_push(layout, centre_slot, members, frame, vector_grid, sampling);
     let spec = [SHIFT_TILE.to_bits(), BOX_TAPS.to_bits()];
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
-    let plane_bytes = plane_pixels * WORD_BYTES;
+    let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
@@ -225,6 +267,17 @@ pub fn run_cell_colour(
     readings: &GpuBuffer,
     frame: FrameGeometry,
 ) -> Result<(), GpuError> {
+    run_cell_colour_with_luma(client, means, readings, frame, false)
+}
+
+/// Writes the Cb and Cr (and optionally luma) of every cell in `readings` from `means`.
+pub(crate) fn run_cell_colour_with_luma(
+    client: &GpuClient,
+    means: &GpuBuffer,
+    readings: &GpuBuffer,
+    frame: FrameGeometry,
+    write_luma: bool,
+) -> Result<(), GpuError> {
     let cells_x = frame.width.div_ceil(CELL_SIZE);
     let cells_y = frame.height.div_ceil(CELL_SIZE);
     let cells = cells_x * cells_y;
@@ -238,7 +291,7 @@ pub fn run_cell_colour(
     let readings_words = cell_readings_len(frame.width, frame.height) as u64;
     let readings_bytes = readings_words * WORD_BYTES;
 
-    let push = [cells_x, cells_y, blocks_x];
+    let push = [cells_x, cells_y, blocks_x, u32::from(write_luma)];
     let bindings = [means.range(0, means_bytes), readings.range(0, readings_bytes)];
     let launch = Launch {
         kernel: &SCENE_CELL_COLOUR,

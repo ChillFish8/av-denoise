@@ -56,7 +56,10 @@ pub(super) const LEAK_IRLS_ROUNDS: usize = 3;
 pub(super) const LUMA_REFINE_ROUNDS: usize = 2;
 
 /// Multiple of the scene grain level at which excess spatial texture halves a cell's flatness weight.
-pub(super) const TEXTURE_FLAT_SCALE: f32 = 1.0;
+pub(super) const TEXTURE_FLAT_SCALE: f32 = 2.0;
+
+/// Minimum variance scale used when computing flatness and drift calm weights.
+pub(super) const CALM_SCALE_FLOOR: f32 = 0.25;
 
 /// The minimum pseudo-cells the colour fit's prior holds at each luma knot.
 pub(super) const PRIOR_CELLS: f64 = 75.0;

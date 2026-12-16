@@ -1,4 +1,5 @@
 use super::fit::{
+    CALM_SCALE_FLOOR,
     CORRECTED_FLOOR,
     GroupFit,
     GroupScratch,
@@ -191,7 +192,7 @@ fn finalize_prep_impl(
 
     let stage1_flat =
         weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
-    let calm_scale = (stage1_flat as f32).min(level).max(min_level);
+    let calm_scale = (stage1_flat as f32).min(level).max(CALM_SCALE_FLOOR);
     let inv_calm_scale = 1.0 / calm_scale;
     let inv_calm_tex = 1.0 / (TEXTURE_FLAT_SCALE * calm_scale);
     let floor_stage1 = (CORRECTED_FLOOR * stage1_flat) as f32;

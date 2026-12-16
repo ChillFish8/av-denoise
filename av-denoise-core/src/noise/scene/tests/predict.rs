@@ -1,14 +1,29 @@
+use super::reference::{HostMember, HostSampling, HostStack, host_cell_readings_sampled};
 use super::samples::{LIMITS, Noise, plain_sample};
 use crate::collab::geometry::cell_map_len;
 use crate::gpu::GpuClient;
-use crate::noise::FrameGeometry;
+use crate::motion::pass::constants::STATS_CUT;
+use crate::motion::pass::grid::PassGrid;
+use crate::motion::pass::params::FINE;
+use crate::motion::pass::ring::RingLayout;
+use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
-use crate::noise::scene::cells::{cell_readings_len, clip_limits};
+use crate::noise::scene::cells::{cell_readings_len, chroma_clip_limits, clip_limits};
 use crate::noise::scene::fit::{CellSample, ColourGroups, MAX_SIGMA_CODES, SceneFit, fit_scene};
-use crate::noise::scene::kernels::run_map_predict;
+use crate::noise::scene::kernels::{
+    CellSampling,
+    CellStack,
+    PassRing,
+    StackMember,
+    run_cell_colour_with_luma,
+    run_map_predict,
+    run_scene_cells_sampled,
+};
 use crate::noise::scene::map::{coefficient_words, frame_sigma, median_of, predicted_deviation};
 use crate::noise::scene::state::SceneReading;
+use crate::noise::tests::device_align;
+use crate::noise::{FrameGeometry, temporal_stats_blocks};
 use crate::testing::test_gpu_client;
 
 /// A frame of 64 by 48 cells, enough cells for a colour fit.
@@ -454,4 +469,318 @@ fn gpu_map_respects_scene_fit_max_level_cap_including_overflow() {
         overflow_map.iter().all(|&value| (value - 6.0).abs() <= 1.0e-5),
         "capped overflow map did not clamp to 6.0"
     );
+}
+
+fn run_gpu_sampled_readings(
+    client: &GpuClient,
+    stack: &HostStack,
+    sampling: HostSampling,
+) -> Vec<[f32; FIELDS as usize]> {
+    let vector_grid = PassGrid::for_level(sampling.vector_width, sampling.vector_height, &FINE);
+    let align = device_align(client);
+    let layout = RingLayout::new(&vector_grid, 2, 1, align);
+
+    let word = size_of::<u32>();
+    let vector_words = layout.vector_bytes() as usize / word;
+    let stats_words = layout.stats_bytes() as usize / word;
+    let mut vectors_host = vec![0_i32; vector_words];
+    let mut offsets_host = vec![0.0_f32; vector_words];
+    let mut stats_host = vec![0_u32; stats_words];
+
+    for member in &stack.members {
+        let vector_base = layout.vector_offset(0, member.lag) / word;
+        let stats_base = layout.stats_offset(0, member.lag) / word;
+        for (block, (vector, offset)) in member.vectors.iter().zip(&member.offsets).enumerate() {
+            let index = vector_base + block * 2;
+            vectors_host[index..index + 2].copy_from_slice(vector);
+            offsets_host[index..index + 2].copy_from_slice(offset);
+        }
+        stats_host[stats_base + STATS_CUT as usize] = u32::from(member.cut);
+    }
+
+    let vectors = client.upload(&vectors_host).expect("upload vectors");
+    let offsets = client.upload(&offsets_host).expect("upload offsets");
+    let stats = client.upload(&stats_host).expect("upload stats");
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        stats: &stats,
+        layout: &layout,
+    };
+
+    let centre = client.upload(&stack.centre).expect("upload centre");
+    let member_buffers: Vec<_> = stack
+        .members
+        .iter()
+        .map(|member| client.upload(&member.plane).expect("upload member"))
+        .collect();
+    let members: Vec<StackMember> = stack
+        .members
+        .iter()
+        .zip(&member_buffers)
+        .map(|(member, plane)| StackMember {
+            lag: member.lag,
+            plane,
+        })
+        .collect();
+
+    let cell_stack = CellStack {
+        frame: FrameGeometry {
+            width: stack.width,
+            height: stack.height,
+        },
+        centre: &centre,
+        members: &members,
+    };
+    let cell_sampling = CellSampling {
+        shift_x: sampling.shift_x,
+        shift_y: sampling.shift_y,
+        channel_stride: sampling.channel_stride,
+        channel_offset: sampling.channel_offset,
+    };
+    let out_len = cell_readings_len(stack.width, stack.height);
+    let out_fill = vec![f32::NAN; out_len];
+    let out = client.upload(&out_fill).expect("upload out");
+
+    run_scene_cells_sampled(client, &ring, 0, &cell_stack, &vector_grid, cell_sampling, &out)
+        .expect("run sampled scene cells");
+
+    let values: Vec<f32> = client.read(&out).expect("read sampled scene cells");
+    let (chunks, rest) = values.as_chunks::<{ FIELDS as usize }>();
+    assert!(rest.is_empty());
+
+    chunks.to_vec()
+}
+
+fn assert_readings_match(got: &[[f32; FIELDS as usize]], want: &[[f32; FIELDS as usize]], case: &str) {
+    assert_eq!(got.len(), want.len(), "{case}: cell count mismatch");
+    for (cell, (actual, expected)) in got.iter().zip(want).enumerate() {
+        for field in 0..FIELDS as usize {
+            let lhs = actual[field];
+            let rhs = expected[field];
+            if rhs.is_nan() {
+                assert!(
+                    lhs.is_nan(),
+                    "{case}: cell {cell} field {field} got {lhs}, want NaN"
+                );
+            } else {
+                let tolerance = 1.0e-3 * rhs.abs().max(1.0);
+                assert!(
+                    (lhs - rhs).abs() <= tolerance,
+                    "{case}: cell {cell} field {field} got {lhs}, want {rhs}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sampled_scene_cells_match_reference_for_420_422_and_interleaved_channels() {
+    let client = test_gpu_client();
+    let luma_width = 64_u32;
+    let luma_height = 48_u32;
+    let vector_grid = PassGrid::for_level(luma_width, luma_height, &FINE);
+    let blocks = vector_grid.blocks() as usize;
+
+    for (label, shift_x, shift_y) in [("4:2:0", 1_u32, 1_u32), ("4:2:2", 1_u32, 0_u32)] {
+        let chroma_width = luma_width >> shift_x;
+        let chroma_height = luma_height >> shift_y;
+        let pixels = (chroma_width * chroma_height) as usize;
+        let mut noise = Noise::new(0xC000 + u64::from(shift_x) * 10 + u64::from(shift_y));
+
+        let make_interleaved = |noise: &mut Noise| -> Vec<f32> {
+            let mut plane = vec![0.0_f32; pixels * 2];
+            for pixel in 0..pixels {
+                plane[pixel * 2] = noise.uniform(0.15, 0.85) as f32;
+                plane[pixel * 2 + 1] = noise.uniform(0.20, 0.80) as f32;
+            }
+            plane
+        };
+
+        let centre = make_interleaved(&mut noise);
+        let mut members = Vec::new();
+        for lag in [-2_i32, -1, 1, 2] {
+            let plane = make_interleaved(&mut noise);
+            let mut vectors = Vec::with_capacity(blocks);
+            let mut offsets = Vec::with_capacity(blocks);
+            for block in 0..blocks {
+                let vx = ((block as i32 + lag * 3) % 7) - 3;
+                let vy = ((block as i32 * 2 - lag) % 5) - 2;
+                let ox = noise.uniform(-0.4, 0.4) as f32;
+                let oy = noise.uniform(-0.4, 0.4) as f32;
+                vectors.push([vx, vy]);
+                offsets.push([ox, oy]);
+            }
+            members.push(HostMember {
+                lag,
+                plane,
+                vectors,
+                offsets,
+                cut: false,
+            });
+        }
+
+        let stack = HostStack {
+            width: chroma_width,
+            height: chroma_height,
+            centre,
+            members,
+        };
+
+        for channel_offset in [0_u32, 1_u32] {
+            let sampling = HostSampling {
+                vector_width: luma_width,
+                vector_height: luma_height,
+                shift_x,
+                shift_y,
+                channel_stride: 2,
+                channel_offset,
+            };
+            let got = run_gpu_sampled_readings(&client, &stack, sampling);
+            let want = host_cell_readings_sampled(&stack, sampling);
+            let case = format!("{label} stride=2 offset={channel_offset}");
+            assert_readings_match(&got, &want, &case);
+        }
+    }
+}
+
+#[test]
+fn odd_luma_vector_preserves_half_pixel_chroma_phase_shift() {
+    let client = test_gpu_client();
+    let luma_width = 64_u32;
+    let luma_height = 64_u32;
+    let chroma_width = luma_width / 2;
+    let chroma_height = luma_height / 2;
+    let vector_grid = PassGrid::for_level(luma_width, luma_height, &FINE);
+    let blocks = vector_grid.blocks() as usize;
+
+    let sample_wave = |x: f64, y: f64| -> f32 {
+        let phase_x = 2.0 * std::f64::consts::PI * x / 25.0;
+        let phase_y = 2.0 * std::f64::consts::PI * y / 25.0;
+        (0.5 + 0.25 * phase_x.sin() + 0.1 * phase_y.cos()) as f32
+    };
+
+    let build_plane = |dx: f64, dy: f64| -> Vec<f32> {
+        let mut plane = Vec::with_capacity((chroma_width * chroma_height) as usize);
+        for y in 0..chroma_height {
+            for x in 0..chroma_width {
+                let value = sample_wave(f64::from(x) - dx, f64::from(y) - dy);
+                plane.push(value);
+            }
+        }
+        plane
+    };
+
+    let centre = build_plane(0.0, 0.0);
+    let member_plane = build_plane(1.5, 0.0);
+    let stack = HostStack {
+        width: chroma_width,
+        height: chroma_height,
+        centre,
+        members: vec![HostMember {
+            lag: -1,
+            plane: member_plane,
+            vectors: vec![[3, 0]; blocks],
+            offsets: vec![[0.0, 0.0]; blocks],
+            cut: false,
+        }],
+    };
+    let sampling = HostSampling {
+        vector_width: luma_width,
+        vector_height: luma_height,
+        shift_x: 1,
+        shift_y: 1,
+        channel_stride: 1,
+        channel_offset: 0,
+    };
+
+    let got = run_gpu_sampled_readings(&client, &stack, sampling);
+    let want = host_cell_readings_sampled(&stack, sampling);
+    assert_readings_match(&got, &want, "odd luma vector 0.5-px chroma phase shift");
+
+    // Interior cell (1, 1) has full 8-pixel shift margin, so the 0.5-px shift cancels the wave.
+    let cells_x = (chroma_width / 8) as usize;
+    let interior = got[cells_x + 1];
+    assert!(
+        interior[LEVEL as usize] < 0.05,
+        "expected near-zero residual for 0.5-px shift, got {}",
+        interior[LEVEL as usize]
+    );
+    assert!(
+        (interior[crate::noise::scene::cells::cell_fields::MOTION as usize] - 1.5).abs() < 1.0e-5,
+        "expected chroma speed 1.5, got {}",
+        interior[crate::noise::scene::cells::cell_fields::MOTION as usize]
+    );
+}
+
+#[test]
+fn scene_cell_colour_write_luma_updates_luma_when_enabled() {
+    let client = test_gpu_client();
+    let frame = FrameGeometry {
+        width: 32,
+        height: 32,
+    };
+    let (blocks_x, blocks_y) = temporal_stats_blocks(frame.width, frame.height);
+    let blocks = (blocks_x * blocks_y) as usize;
+    let mut means = vec![0.0_f32; blocks * COLOUR_MEAN_FIELDS as usize];
+    for block in 0..blocks {
+        let base = block * COLOUR_MEAN_FIELDS as usize;
+        means[base] = 40.0 + block as f32 * 15.0;
+        means[base + 1] = -20.0 + block as f32 * 5.0;
+        means[base + 2] = 10.0 + block as f32 * 7.0;
+    }
+
+    let cells = cell_map_len(frame.width, frame.height);
+    let sentinel_luma = 77.5_f32;
+    let mut initial = vec![0.0_f32; cells * FIELDS as usize];
+    for cell in 0..cells {
+        initial[cell * FIELDS as usize + LUMA as usize] = sentinel_luma;
+    }
+
+    let means_buf = client.upload(&means).expect("upload means");
+    let readings_keep = client.upload(&initial).expect("upload readings keep");
+    let readings_write = client.upload(&initial).expect("upload readings write");
+
+    run_cell_colour_with_luma(&client, &means_buf, &readings_keep, frame, false)
+        .expect("run cell colour without luma");
+    run_cell_colour_with_luma(&client, &means_buf, &readings_write, frame, true)
+        .expect("run cell colour with luma");
+
+    let kept: Vec<f32> = client.read(&readings_keep).expect("read kept");
+    let written: Vec<f32> = client.read(&readings_write).expect("read written");
+
+    let cells_x = frame.width / 8;
+    for cell in 0..cells {
+        let cell_x = cell as u32 % cells_x;
+        let cell_y = cell as u32 / cells_x;
+        let block = ((cell_y / 2) * blocks_x + (cell_x / 2)) as usize;
+        let mean_base = block * COLOUR_MEAN_FIELDS as usize;
+        let reading_base = cell * FIELDS as usize;
+
+        assert_eq!(kept[reading_base + LUMA as usize], sentinel_luma);
+        assert_eq!(written[reading_base + LUMA as usize], means[mean_base]);
+        assert_eq!(written[reading_base + CB as usize], means[mean_base + 1] + 128.0);
+        assert_eq!(written[reading_base + CR as usize], means[mean_base + 2] + 128.0);
+        assert_eq!(
+            kept[reading_base + CB as usize],
+            written[reading_base + CB as usize]
+        );
+        assert_eq!(
+            kept[reading_base + CR as usize],
+            written[reading_base + CR as usize]
+        );
+    }
+}
+
+#[test]
+fn chroma_clip_limits_scales_tv_and_full_range() {
+    assert_eq!(chroma_clip_limits(8, false), (16.0, 240.0));
+    assert_eq!(chroma_clip_limits(8, true), (0.0, 255.0));
+    assert_eq!(chroma_clip_limits(10, true), (0.0, 255.0));
+
+    let (low10, high10) = chroma_clip_limits(10, false);
+    let expected_low10 = (16.0 * 4.0 * 255.0 / 1023.0) as f32;
+    let expected_high10 = (240.0 * 4.0 * 255.0 / 1023.0) as f32;
+    assert!((low10 - expected_low10).abs() <= 1.0e-5);
+    assert!((high10 - expected_high10).abs() <= 1.0e-5);
 }

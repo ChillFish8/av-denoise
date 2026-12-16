@@ -1142,3 +1142,62 @@ fn inflated_raw_level_does_not_spike_textured_luma_knot() {
         "luma knot 64 spiked to {mid_red} (base {base_level}), fit {fit:?}"
     );
 }
+
+#[test]
+fn dark_shadow_scene_keeps_mild_shading_weight_while_suppressing_edges() {
+    let mut noise = Noise::new(73);
+    let shadow_level = 0.0625_f64;
+    let wall_level = 0.25_f64;
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let shadow_count = (CELLS * 55) / 100;
+    for index in 0..shadow_count {
+        let luma = noise.uniform(20.0, 36.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, shadow_level, luma, saturation, hue);
+        if index % 4 == 0 {
+            sample.gradient = 2.0;
+        }
+        samples.push(sample);
+    }
+
+    let wall_count = (CELLS * 30) / 100;
+    for _ in 0..wall_count {
+        let luma = noise.uniform(112.0, 144.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, wall_level, luma, saturation, hue);
+        sample.gradient = 1.0;
+        samples.push(sample);
+    }
+
+    let edge_count = CELLS - shadow_count - wall_count;
+    for _ in 0..edge_count {
+        let luma = noise.uniform(176.0, 208.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, wall_level, luma, saturation, hue);
+        let gradient = 20.0_f64;
+        let detail = 20.0_f64;
+        let leaked = f64::from(sample.level) + 0.01 * gradient + 0.2 * detail + 3.0;
+        sample.gradient = gradient as f32;
+        sample.detail = detail as f32;
+        sample.level = leaked as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let shadow = fit.predict(28.0, 0.0, 0.0, 0.0);
+    let wall = fit.predict(128.0, 0.0, 0.0, 0.0);
+    let edge = fit.predict(192.0, 0.0, 0.0, 0.0);
+
+    assert_near(shadow, shadow_level, 0.25, "dark shadow region");
+    assert_near(wall, wall_level, 0.25, "smooth wall with mild shading");
+    assert!(
+        f64::from(edge) < wall_level * 2.5,
+        "textured edge region spiked luma knot 192 to {edge} (wall {wall_level}), fit {fit:?}"
+    );
+}

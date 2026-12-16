@@ -8,6 +8,7 @@ use crate::helpers::{
     ffma,
     fmax,
     fmin,
+    fround,
     fsin,
     fsqrt,
     plane_max,
@@ -170,6 +171,14 @@ pub struct CellReadingsParams {
     pub blocks_x: u32,
     /// The fine blocks down the frame.
     pub blocks_y: u32,
+    /// Horizontal subsampling shift from the motion field to this plane.
+    pub shift_x: u32,
+    /// Vertical subsampling shift from the motion field to this plane.
+    pub shift_y: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    pub channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    pub channel_offset: u32,
     /// The lag table, one entry per member slot.
     pub members: [StackMemberEntry; STACK_MEMBERS as usize],
 }
@@ -216,6 +225,10 @@ struct ShiftFrame {
     width: u32,
     /// The plane's height in pixels.
     height: u32,
+    /// Words between consecutive pixels in the plane buffer.
+    channel_stride: u32,
+    /// Word offset of the sampled channel within each pixel.
+    channel_offset: u32,
     /// [SHIFT_TILE] as an `f32`, the period of the shift filter.
     tile_size: f32,
 }
@@ -284,9 +297,13 @@ pub fn scene_cell_readings(
     let subgroup = udiv_unchecked(unit, plane_dim);
 
     // The fine block whose step cell starts at the cell's origin.
-    let block_x = (cell_x * 2).min(params.blocks_x - 1);
-    let block_y = (cell_y * 2).min(params.blocks_y - 1);
+    let step_x = 2_u32 << params.shift_x;
+    let step_y = 2_u32 << params.shift_y;
+    let block_x = (cell_x * step_x).min(params.blocks_x - 1);
+    let block_y = (cell_y * step_y).min(params.blocks_y - 1);
     let block = block_y * params.blocks_x + block_x;
+    let scale_x = (1_u32 << params.shift_x) as f32;
+    let scale_y = (1_u32 << params.shift_y) as f32;
 
     let mut lags = [0_i32; STACK_FRAMES as usize];
     let mut member_live = [0_u32; STACK_MEMBERS as usize];
@@ -310,15 +327,19 @@ pub fn scene_cell_readings(
         member_live[index] = u32::from(joins);
 
         if joins {
+            let moved_x = (vector_x as f32 + offset_x) / scale_x;
+            let moved_y = (vector_y as f32 + offset_y) / scale_y;
+            let whole_x = fround(moved_x) as i32;
+            let whole_y = fround(moved_y) as i32;
+            let frac_x = moved_x - whole_x as f32;
+            let frac_y = moved_y - whole_y as f32;
             places[index] = MemberPlace {
-                tile_x: origin_x + vector_x - SHIFT_MARGIN as i32,
-                tile_y: origin_y + vector_y - SHIFT_MARGIN as i32,
-                offset_x,
-                offset_y,
+                tile_x: origin_x + whole_x - SHIFT_MARGIN as i32,
+                tile_y: origin_y + whole_y - SHIFT_MARGIN as i32,
+                offset_x: frac_x,
+                offset_y: frac_y,
             };
 
-            let moved_x = vector_x as f32 + offset_x;
-            let moved_y = vector_y as f32 + offset_y;
             let moved_y_square = moved_y * moved_y;
             let moved_square = ffma(moved_x, moved_x, moved_y_square);
             let distance = fsqrt(moved_square);
@@ -333,11 +354,14 @@ pub fn scene_cell_readings(
     let frame = ShiftFrame {
         width,
         height,
+        channel_stride: params.channel_stride,
+        channel_offset: params.channel_offset,
         tile_size,
     };
     let mut scratch = ShiftScratch { tile, rows };
     let mut aligned = [0.0_f32; STACK_FRAMES as usize];
-    let centre_index = pixel_y * width + pixel_x;
+    let centre_pixel = pixel_y * width + pixel_x;
+    let centre_index = centre_pixel * params.channel_stride + params.channel_offset;
     let centre_value = read_unchecked(centre, centre_index);
     aligned[CENTRE as usize] = centre_value * CODE_SCALE;
 
@@ -580,7 +604,8 @@ fn shifted_sample(
         let local_y = (unit >> 3) as i32;
         let sample_x = clamp_to(place.tile_x + SHIFT_MARGIN as i32 + local_x, frame.width);
         let sample_y = clamp_to(place.tile_y + SHIFT_MARGIN as i32 + local_y, frame.height);
-        let source = sample_y * frame.width + sample_x;
+        let pixel_index = sample_y * frame.width + sample_x;
+        let source = pixel_index * frame.channel_stride + frame.channel_offset;
         let value = read_unchecked(plane, source);
 
         return value * CODE_SCALE;
@@ -667,8 +692,9 @@ fn shifted_sample(
 fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: ShiftFrame) -> u32 {
     let sample_x = clamp_to(place.tile_x + tile_column as i32, frame.width);
     let sample_y = clamp_to(place.tile_y + tile_row as i32, frame.height);
+    let pixel_index = sample_y * frame.width + sample_x;
 
-    sample_y * frame.width + sample_x
+    pixel_index * frame.channel_stride + frame.channel_offset
 }
 
 /// A frame and its distance from the centre in frames.
