@@ -51,6 +51,7 @@ fn hsum8_f64(lanes: [f32; 8]) -> f64 {
 pub(super) struct PrepStats {
     pub(super) grad_per_unit: f32,
     pub(super) detail_per_unit: f32,
+    pub(super) growth_median: f32,
     pub(super) level: f32,
     pub(super) start_median: f64,
 }
@@ -99,6 +100,7 @@ fn finalize_prep_impl(
     let PrepStats {
         grad_per_unit,
         detail_per_unit,
+        growth_median,
         level,
         start_median,
     } = stats;
@@ -116,8 +118,8 @@ fn finalize_prep_impl(
         let grain_mean = cells.grain_in_mean[i].min(baseline_grain_mean);
         let gradient = (cells.gradients[i] - grad_per_unit * grain_mean).max(0.0);
         let detail = (cells.details[i] - detail_per_unit * grain_mean).max(0.0);
-        let growth = cells.growth[i];
-        let lag_growth = if growth.is_finite() { growth.max(0.0) } else { 0.0 };
+        let excess = cells.growth[i] - growth_median;
+        let lag_growth = if excess.is_finite() { excess.max(0.0) } else { 0.0 };
 
         cells.leak0[i] = gradient;
         cells.leak1[i] = detail;

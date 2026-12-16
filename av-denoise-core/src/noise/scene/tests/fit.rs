@@ -932,62 +932,39 @@ fn leaking_textured_colour_cannot_cancel_its_own_gradient_feature() {
 }
 
 #[test]
-fn global_lag_growth_drift_is_absorbed_not_cancelled() {
+fn temporally_correlated_grain_is_not_subtracted_by_lag_growth() {
     let mut noise = Noise::new(59);
     let base_level = 4.0_f64;
     let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
 
-    let calm_count = (CELLS * 3) / 10;
+    let calm_count = (CELLS * 8) / 10;
     for _ in 0..calm_count {
-        let luma = noise.uniform(40.0, 200.0);
-        let saturation = noise.uniform(0.0, 0.1);
+        let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+        let saturation = noise.uniform(0.0, 0.25);
         let hue = noise.uniform(0.0, std::f64::consts::TAU);
-        let sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
+        let level = f64::from(sample.level);
+        sample.lag1 = (0.55 * level) as f32;
+        sample.lag2 = level as f32;
         samples.push(sample);
     }
 
-    let drifting_neutral_count = (CELLS * 4) / 10;
-    for _ in 0..drifting_neutral_count {
-        let luma = noise.uniform(40.0, 200.0);
-        let saturation = noise.uniform(0.0, 0.1);
+    for _ in calm_count..CELLS {
+        let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+        let saturation = noise.uniform(0.0, 0.25);
         let hue = noise.uniform(0.0, std::f64::consts::TAU);
         let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
         let grain = f64::from(sample.level);
-        let growth = noise.uniform(4.0, 24.0);
-        let lag1 = grain + 0.25 * growth;
-        sample.level = (grain + 0.5 * growth) as f32;
-        sample.lag1 = lag1 as f32;
-        sample.lag2 = (lag1 + growth) as f32;
-        samples.push(sample);
-    }
-
-    let saturated_count = CELLS - calm_count - drifting_neutral_count;
-    for _ in 0..saturated_count {
-        let luma = noise.uniform(50.0, 140.0);
-        let saturation = noise.uniform(0.35, 0.65);
-        let hue = noise.uniform(1.3, 1.8);
-        let mut sample = chroma_sample(&mut noise, base_level, luma, saturation, hue);
-        let grain = f64::from(sample.level);
-        let growth = noise.uniform(12.0, 36.0);
-        let lag1 = grain + 0.25 * growth;
-        sample.level = (grain + 0.5 * growth) as f32;
-        sample.lag1 = lag1 as f32;
-        sample.lag2 = (lag1 + growth) as f32;
+        let drift = noise.uniform(2.0, 12.0);
+        sample.level = (grain + 1.4 * drift) as f32;
+        sample.lag1 = (0.55 * grain + 0.25 * drift) as f32;
+        sample.lag2 = (grain + 1.25 * drift) as f32;
         samples.push(sample);
     }
 
     let fit = fit_scene(&samples, LIMITS);
-    assert!(fit.gamma[3] > 0.2, "gamma {:?}", fit.gamma);
-
-    let neutral = fit.predict(128.0, 0.0, 0.0, 0.0);
-    let saturated = fit.predict(90.0, 0.5, 0.0, 0.5);
-    assert_near(neutral, base_level, FALLBACK_TOLERANCE, "neutral drifting region");
-    assert_near(
-        saturated,
-        base_level,
-        FALLBACK_TOLERANCE,
-        "saturated drifting region",
-    );
+    let predicted = fit.predict(128.0, 0.0, 0.0, 0.0);
+    assert_near(predicted, base_level, 0.15, "temporally correlated grain");
 }
 
 #[test]

@@ -125,7 +125,7 @@ const CHROMA_BALANCE_RATIO: f64 = 0.5;
 const WORKER_COUNT: usize = ColourGroups::SUBSETS.len() - 1;
 
 /// Number of workers participating in parallel quantile preparation.
-const PREP_WORKERS: usize = 2;
+const PREP_WORKERS: usize = 3;
 
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -485,6 +485,7 @@ struct DispatchState {
     cells: Option<Arc<SceneCells>>,
     remaining: usize,
     prep_detail: f32,
+    prep_growth: f32,
     prep_level: f32,
     prep_start_median: f64,
     results: [Option<GroupFit>; WORKER_COUNT],
@@ -511,6 +512,7 @@ impl FitPool {
             cells: None,
             remaining: 0,
             prep_detail: 0.0,
+            prep_growth: 0.0,
             prep_level: 0.0,
             prep_start_median: 0.0,
             results: std::array::from_fn(|_| None),
@@ -574,7 +576,7 @@ impl FitPool {
             &mut coordinator.prep.scratch_u32,
         );
 
-        let (detail_per_unit, level, start_median) = {
+        let (detail_per_unit, growth_median, level, start_median) = {
             let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
             while state.remaining > 0 {
                 state = self
@@ -584,7 +586,12 @@ impl FitPool {
                     .expect("scene fit dispatch poisoned");
             }
             state.cells = None;
-            (state.prep_detail, state.prep_level, state.prep_start_median)
+            (
+                state.prep_detail,
+                state.prep_growth,
+                state.prep_level,
+                state.prep_start_median,
+            )
         };
 
         let mut cells = Arc::try_unwrap(prep_arc)
@@ -593,6 +600,7 @@ impl FitPool {
         let stats = PrepStats {
             grad_per_unit,
             detail_per_unit,
+            growth_median,
             level,
             start_median,
         };
@@ -751,6 +759,16 @@ fn fit_worker_loop(dispatch: Arc<SharedDispatch>, worker_index: usize, groups: C
                     }
                 },
                 1 => {
+                    let growth = finite_median(&cells.growth, &mut scratch.median_buf);
+                    drop(cells);
+                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
+                    state.prep_growth = growth;
+                    state.remaining -= 1;
+                    if state.remaining == 0 {
+                        dispatch.all_done.notify_one();
+                    }
+                },
+                2 => {
                     let (level, start_median) = compute_level_and_start_median(
                         &cells.values,
                         &cells.speeds,
@@ -1055,6 +1073,23 @@ fn fill_ratio_keys_avx2(feature: &[f32], grain: &[f32], out: &mut [u32]) {
 
     for i in 0..len {
         o_s[i] = f32_total_key(f_s[i] / g_s[i]);
+    }
+}
+
+/// Computes the median of finite `values` using reusable `keys` scratch.
+fn finite_median(values: &[f32], keys: &mut Vec<u32>) -> f32 {
+    keys.clear();
+    keys.reserve(values.len().saturating_sub(keys.capacity()));
+    for &value in values {
+        if value.is_finite() {
+            keys.push(f32_total_key(value));
+        }
+    }
+
+    if keys.is_empty() {
+        0.0
+    } else {
+        quantile_u32_in_place(keys, 0.5) as f32
     }
 }
 
