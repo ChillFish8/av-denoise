@@ -1,6 +1,6 @@
 use super::aggregate::{AccumLayout, ScatterTarget, scatter_patch_windowed};
-use super::cell_map::{cell_map_value, mapped_luma_scale};
-use super::colour::{PatchColour, threshold_gains};
+use super::cell_map::{cell_map_value, cell_map_value_offset, mapped_luma_scale};
+use super::colour::PatchColour;
 use super::grid::{grid_fwd, grid_inv};
 use super::group::unpack_t;
 use super::plane_ops::plane_ssd_reduce8;
@@ -10,7 +10,7 @@ use super::{PATCH_AREA, PATCH_SIZE, RECIPROCAL_FLOOR};
 use crate::helpers::{clamp_fast, ffma, fmax, fpow, fsqrt, read_unchecked, unroll, write_unchecked};
 use crate::noise::colour_fit::ColourTableDivisors;
 use crate::noise::window::{DERIVED_FLAT_CUT, DERIVED_SPECTRUM};
-use crate::noise::{DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_WEIGHT_SCALE};
+use crate::noise::{CELL_SIZE, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_WEIGHT_SCALE};
 use crate::shared::dct8::{dct8_reg_fwd, dct8_reg_inv};
 use crate::shared::transpose::{transpose8_shuffle, transpose8_stride9_lds};
 
@@ -264,20 +264,32 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
     }
 
     if CHANNELS > 1 {
-        let patch_first_sum = plane_ssd_reduce8(info.column_first);
-        let patch_second_sum = plane_ssd_reduce8(info.column_second);
-        let patch_first = patch_first_sum / (PATCH_AREA as f32);
-        let patch_second = patch_second_sum / (PATCH_AREA as f32);
-        let (first_gain, second_gain) = threshold_gains(
-            buffers.colour_gains,
-            buffers.colour_means,
-            info.colour,
-            patch_first,
-            patch_second,
-            config.colour_divisors,
+        let cells_x = config.width.div_ceil(CELL_SIZE);
+        let cells_y = config.height.div_ceil(CELL_SIZE);
+        let plane_cells = cells_x * cells_y;
+        let cb_map = cell_map_value_offset(
+            buffers.noise_map,
+            0,
+            info.ref_x,
+            info.ref_y,
+            config.width,
+            config.height,
         );
-        first_lambda = config.lambda_ht * first_gain;
-        second_lambda = config.lambda_ht * second_gain;
+        let cr_map = cell_map_value_offset(
+            buffers.noise_map,
+            plane_cells,
+            info.ref_x,
+            info.ref_y,
+            config.width,
+            config.height,
+        );
+        let sigma_cb = read_unchecked(buffers.noise, DERIVED_SIGMA);
+        let sigma_cr = read_unchecked(buffers.noise, DERIVED_SIGMA + 1);
+        let sigma_scale = read_unchecked(buffers.noise, DERIVED_SIGMA_SCALE);
+        let cb_scale = mapped_luma_scale(cb_map, sigma_cb, sigma_scale);
+        let cr_scale = mapped_luma_scale(cr_map, sigma_cr, sigma_scale);
+        first_lambda = config.lambda_ht * cb_scale;
+        second_lambda = config.lambda_ht * cr_scale;
     }
 
     let frame_pixels = config.width * config.height;

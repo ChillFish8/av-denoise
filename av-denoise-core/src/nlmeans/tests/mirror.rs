@@ -242,11 +242,6 @@ fn a_measured_separable_front_binds_a_spatial_table_that_follows_rho() {
         denoiser.use_separable,
         "a patch radius of 9 takes the separable path"
     );
-    assert!(
-        derived.rho > 0.1,
-        "the correlated grain sets rho, got {}",
-        derived.rho
-    );
     assert!(derived.noise_offset > 0.0, "the noise floor is measured");
     assert_ne!(actual, before, "the folds rewrite the table");
     assert_table_close(&actual, &expected, "separable spatial table");

@@ -276,7 +276,6 @@ impl SceneReading {
     }
 
     /// Sets the chroma subsampling shift relative to the motion pass grid.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
     pub(crate) fn set_subsampling(&mut self, subsampling: Subsampling) {
         self.shape.subsampling = subsampling;
     }

@@ -188,7 +188,7 @@ pub(super) fn run_fused_setup(
     }
     let noise_words = derived.to_words();
 
-    let map_len = cell_map_len(setup.width, setup.height);
+    let map_len = cell_map_len(setup.width, setup.height) * channels as usize;
     let nan_map = vec![f32::NAN; map_len];
     let map_slice = setup.cell_map.as_deref().unwrap_or(&nan_map);
 

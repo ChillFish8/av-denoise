@@ -100,7 +100,7 @@ fn run_pure_filter(gpu: &GpuClient, case: &PureFilterCase) -> PureFilterOutput {
         .colour_means
         .as_ref()
         .map(|data| gpu.upload_read_only(data).expect("means"));
-    let default_map = vec![f32::NAN; cell_map_len(case.width, case.height)];
+    let default_map = vec![f32::NAN; cell_map_len(case.width, case.height) * case.channels as usize];
     let map_data = case.noise_map.as_deref().unwrap_or(&default_map);
     let gpu_map = gpu.upload_read_only(map_data).expect("noise_map");
     let gpu_profile = gpu.upload_read_only(&profile).expect("profile");
@@ -124,7 +124,7 @@ fn run_pure_filter(gpu: &GpuClient, case: &PureFilterCase) -> PureFilterOutput {
         noise: &gpu_noise,
         colour_gains: gpu_gains.as_ref(),
         colour_means: gpu_means.as_ref(),
-        noise_map: (case.channels == 1).then_some(&gpu_map),
+        noise_map: Some(&gpu_map),
         dct_profile: &gpu_profile,
         kaiser: &gpu_kaiser,
         accum: &gpu_accum,
@@ -218,10 +218,6 @@ fn derived_noise(sigma: [f32; 2], spectrum: [f32; FACTORS], flat_cut: f32) -> [f
         ..DerivedValues::default()
     };
     values.to_words()
-}
-
-fn uniform_tables(planes: usize, log_gain: f32) -> Vec<f32> {
-    vec![log_gain; planes * COLOUR_CELLS as usize]
 }
 
 fn coloured_table(log_gain: f32) -> Vec<f32> {
@@ -491,27 +487,29 @@ fn half_coloured_chroma() -> Vec<f32> {
 }
 
 #[test]
-fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
+fn chroma_noise_map_scales_each_channel_independently_on_rust_gpu() {
     let gpu = test_gpu_client();
     let frame = half_coloured_chroma();
     let members = synthetic_local_members(GRAIN_SIDE, GRAIN_SIDE);
+    let sigma = 0.02_f32;
+    let base_codes = sigma * 255.0;
+    let plane_cells = cell_map_len(GRAIN_SIDE, GRAIN_SIDE);
 
-    let run_chroma = |lambda_ht: f32, tables: Option<Vec<f32>>| {
-        let colour_on = tables.is_some();
+    let run_chroma = |lambda_ht: f32, noise_map: Option<Vec<f32>>| {
         let case = PureFilterCase {
             ring: frame.clone(),
             members: members.clone(),
             neighbour_slots: vec![0; 4],
-            noise: derived_noise([0.02, 0.02], UNIT_SPECTRUM, 0.0),
-            colour_gains: tables,
-            colour_means: colour_on.then(|| split_means(GRAIN_SIDE, GRAIN_SIDE, 120.0, 0.0, 0.0)),
-            noise_map: None,
+            noise: derived_noise([sigma, sigma], UNIT_SPECTRUM, 0.0),
+            colour_gains: None,
+            colour_means: None,
+            noise_map,
             kaiser_beta: 2.0,
             centre_slot: 0,
             lambda_ht,
             pool_ratio: nl4d_pool_ratio(ChannelMode::Chroma),
-            colour_scale: 255.0,
-            colour_on,
+            colour_scale: 0.0,
+            colour_on: false,
             grid_frames: grid_frames(2),
             width: GRAIN_SIDE,
             height: GRAIN_SIDE,
@@ -527,10 +525,16 @@ fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
     let doubled = run_chroma(2.0 * COLOUR_LAMBDA, None);
     assert_ne!(doubled.accum, plain.accum, "doubling lambda changed nothing");
 
-    // Per-channel gain isolation.
-    let mut cb_only_tables = uniform_tables(1, LN_2);
-    cb_only_tables.extend(uniform_tables(1, 0.0));
-    let cb_only = run_chroma(COLOUR_LAMBDA, Some(cb_only_tables));
+    // Empty (NaN) map keeps scale 1.0 for both chroma channels.
+    let nan_map = vec![f32::NAN; 2 * plane_cells];
+    let nan_out = run_chroma(COLOUR_LAMBDA, Some(nan_map));
+    assert_eq!(nan_out.accum, plain.accum);
+    assert_eq!(nan_out.wsum, plain.wsum);
+
+    // Per-channel noise_map isolation: Cb at 2x, Cr at 1x.
+    let mut cb_only_map = vec![2.0 * base_codes; plane_cells];
+    cb_only_map.extend(vec![base_codes; plane_cells]);
+    let cb_only = run_chroma(COLOUR_LAMBDA, Some(cb_only_map));
     assert_eq!(
         channel_accum(&cb_only.accum, 0, 2),
         channel_accum(&doubled.accum, 0, 2)
@@ -541,9 +545,10 @@ fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
         channel_accum(&doubled.accum, 1, 2)
     );
 
-    let mut cr_only_tables = uniform_tables(1, 0.0);
-    cr_only_tables.extend(uniform_tables(1, LN_2));
-    let cr_only = run_chroma(COLOUR_LAMBDA, Some(cr_only_tables));
+    // Per-channel noise_map isolation: Cb at 1x, Cr at 2x.
+    let mut cr_only_map = vec![base_codes; plane_cells];
+    cr_only_map.extend(vec![2.0 * base_codes; plane_cells]);
+    let cr_only = run_chroma(COLOUR_LAMBDA, Some(cr_only_map));
     assert_eq!(
         channel_accum(&cr_only.accum, 0, 2),
         channel_accum(&plain.accum, 0, 2)
@@ -554,10 +559,23 @@ fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
         channel_accum(&plain.accum, 1, 2)
     );
 
-    // Patch colour lookup: left half coloured, right half neutral.
-    let mut split_tables = coloured_table(LN_2);
-    split_tables.extend(coloured_table(LN_2));
-    let gained = run_chroma(COLOUR_LAMBDA, Some(split_tables));
+    // Spatial split: left half cells 2x, right half cells 1x on both channels.
+    let cells_x = GRAIN_SIDE.div_ceil(crate::collab::geometry::CELL_SIZE) as usize;
+    let cells_y = GRAIN_SIDE.div_ceil(crate::collab::geometry::CELL_SIZE) as usize;
+    let mut split_plane = Vec::with_capacity(plane_cells);
+    for _ in 0..cells_y {
+        for cell_x in 0..cells_x {
+            let value = if cell_x < cells_x / 2 {
+                2.0 * base_codes
+            } else {
+                base_codes
+            };
+            split_plane.push(value);
+        }
+    }
+    let mut split_map = split_plane.clone();
+    split_map.extend(split_plane);
+    let mapped = run_chroma(COLOUR_LAMBDA, Some(split_map));
 
     let half = GRAIN_SIDE / 2;
     let left_end = half - SEAM_MARGIN;
@@ -565,15 +583,15 @@ fn colour_gains_apply_per_chroma_channel_and_follow_patch_colour_on_rust_gpu() {
     for y in 0..GRAIN_SIDE {
         for x in 0..left_end {
             let pixel = (y * GRAIN_SIDE + x) as usize;
-            assert_eq!(gained.accum[2 * pixel], doubled.accum[2 * pixel]);
-            assert_eq!(gained.accum[2 * pixel + 1], doubled.accum[2 * pixel + 1]);
-            assert_eq!(gained.wsum[pixel], doubled.wsum[pixel]);
+            assert_eq!(mapped.accum[2 * pixel], doubled.accum[2 * pixel]);
+            assert_eq!(mapped.accum[2 * pixel + 1], doubled.accum[2 * pixel + 1]);
+            assert_eq!(mapped.wsum[pixel], doubled.wsum[pixel]);
         }
         for x in right_start..GRAIN_SIDE {
             let pixel = (y * GRAIN_SIDE + x) as usize;
-            assert_eq!(gained.accum[2 * pixel], plain.accum[2 * pixel]);
-            assert_eq!(gained.accum[2 * pixel + 1], plain.accum[2 * pixel + 1]);
-            assert_eq!(gained.wsum[pixel], plain.wsum[pixel]);
+            assert_eq!(mapped.accum[2 * pixel], plain.accum[2 * pixel]);
+            assert_eq!(mapped.accum[2 * pixel + 1], plain.accum[2 * pixel + 1]);
+            assert_eq!(mapped.wsum[pixel], plain.wsum[pixel]);
         }
     }
 

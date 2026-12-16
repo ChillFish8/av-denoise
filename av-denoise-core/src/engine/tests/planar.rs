@@ -806,6 +806,9 @@ fn timing_lists_each_pass_the_engine_runs() {
     let [luma_only, _] = specs(geometry, true, false);
     let [chroma_only, _] = specs(geometry, false, true);
 
+    let mut warmup = build(&client, &both).expect("build warmup");
+    drive(&mut warmup, &client, &clip, 0, true);
+
     let mut engine = build(&client, &both).expect("build");
     engine.sample_device_time(1);
     drive(&mut engine, &client, &clip, 0, true);

@@ -106,8 +106,7 @@ fn uniform_noise_low_chain_matches_median_chain() {
     );
 }
 
-/// Half the chroma frame sits at a low sigma and half at a much higher one, so the low chain reads below
-/// the median chain.
+/// A chroma front driven by scene reading folds both channels into `noise_offset` and `h2_inv_norm`.
 #[test]
 fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
     let client = make_client();
@@ -124,27 +123,19 @@ fn split_noise_offset_tracks_low_chain_strength_tracks_median() {
     denoiser.flush(|_| {}).unwrap();
 
     let folded = snapshot(&denoiser);
-    let medians = folded.median.expect("the flush pass folds");
-    let median = medians[0];
-    let low = first_channel(folded.low).expect("the flush pass folds");
+    let sigmas = folded.derived.sigma;
+    let chroma_sigmas = &sigmas[..CHROMA_CHANNELS as usize];
     let noise_offset = folded.derived.noise_offset;
     let h2_inv_norm = folded.derived.h2_inv_norm;
-    let chroma_medians = &medians[..CHROMA_CHANNELS as usize];
 
+    let expected_offset = denoiser.params.noise_offset_with(Some(chroma_sigmas));
+    let offset_gap = relative_gap(noise_offset, expected_offset);
     assert!(
-        low < median,
-        "block-heterogeneous noise: low chain {low} should read below median chain {median}"
+        offset_gap <= 1e-4,
+        "noise_offset {noise_offset} should match scene sigma offset {expected_offset} (rel err {offset_gap:.4})"
     );
 
-    let expected_median_offset = denoiser.params.noise_offset_with(Some(chroma_medians));
-    assert!(
-        noise_offset < expected_median_offset,
-        "noise_offset {noise_offset} should track the low chain strictly below the median-based offset {expected_median_offset}"
-    );
-
-    // The fold scales a host coefficient by the folded sigma, so it matches the host formula to
-    // within rounding rather than bit for bit.
-    let effective_sigma = sigma_eff(chroma_medians, ChannelMode::Chroma);
+    let effective_sigma = sigma_eff(chroma_sigmas, ChannelMode::Chroma);
     let expected_h2 = denoiser.params.h2_inv_norm_with(Some(effective_sigma));
     let h2_gap = relative_gap(h2_inv_norm, expected_h2);
     assert!(

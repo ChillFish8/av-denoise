@@ -23,7 +23,6 @@ use crate::noise::{
     ReadingSettings,
     WindowBounds,
 };
-use crate::options::ChannelMode;
 
 /// The geometry the front's noise state measures, `None` unless the noise is estimated
 /// automatically.
@@ -46,11 +45,9 @@ pub(super) fn measures_noise(params: &FrontParams) -> bool {
     params.hq.is_some_and(|hq| hq.sigma_override.is_none())
 }
 
-/// Whether a front built from `params` reads its luma sigma from a scene reading.
+/// Whether a front built from `params` reads its sigma from a scene reading.
 pub(crate) fn reads_scene(params: &FrontParams) -> bool {
-    let luma = params.channels == ChannelMode::Luma;
-
-    measures_noise(params) && luma
+    measures_noise(params)
 }
 
 /// Whether a front built from `params` runs or reads the shared motion pass.

@@ -4,13 +4,6 @@ use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dOptions;
-use crate::noise::colour::{
-    COLOUR_CELL_COUNT,
-    COLOUR_CELL_WORDS,
-    COLOUR_CELLS,
-    COLOUR_CELLS_PER_BRIGHTNESS,
-    ColourCells,
-};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -113,13 +106,14 @@ fn upload(client: &GpuClient, planes: &Planes) -> Vec<GpuBuffer> {
         .collect()
 }
 
-/// Writes out `ready` frames, discarding them.
-fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) {
+/// Writes out `ready` frames and returns their planes.
+fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) -> Vec<Planes> {
     let dims = [
         (WIDTH, HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
         (CHROMA_WIDTH, CHROMA_HEIGHT),
     ];
+    let mut emitted = Vec::with_capacity(ready);
     for _ in 0..ready {
         let outputs: Vec<GpuBuffer> = dims
             .iter()
@@ -130,13 +124,20 @@ fn emit(engine: &mut PlanarEngine, client: &GpuClient, ready: usize) {
             })
             .collect();
         engine.emit_into(&outputs).expect("emit");
+        let planes: Planes = outputs
+            .iter()
+            .map(|buffer| client.read(buffer).expect("read output plane"))
+            .collect();
+        emitted.push(planes);
     }
+
+    emitted
 }
 
-fn push(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) -> Vec<Planes> {
     let buffers = upload(client, planes);
     let ready = engine.push(&buffers).expect("push");
-    emit(engine, client, ready);
+    emit(engine, client, ready)
 }
 
 fn push_context(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
@@ -162,65 +163,14 @@ impl PlaneSource for Source<'_> {
     }
 }
 
-fn push_from(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) {
+fn push_from(engine: &mut PlanarEngine, client: &GpuClient, planes: &Planes) -> Vec<Planes> {
     let mut source = Source { client, planes };
     let ready = engine.push_from(&mut source).expect("push_from");
-    emit(engine, client, ready);
-}
-
-/// Both passes' colour cells.
-fn both_cells(engine: &PlanarEngine) -> [&ColourCells; 2] {
-    engine
-        .colour_cells_for_test()
-        .map(|cells| cells.expect("both passes pool colour cells"))
-}
-
-/// The blocks stream frame `frame` pooled into the colour cells of every plane of `cells`.
-fn frame_blocks(client: &GpuClient, cells: &ColourCells, frame: u32) -> i32 {
-    let words = cells.words();
-    let slot = cells.slot(frame) as usize;
-    let ring: Vec<i32> = client.read(cells.frames()).expect("the ring reads back");
-    let slot_words = &ring[slot * words..(slot + 1) * words];
-    let records = (cells.words() / COLOUR_CELL_WORDS as usize) as u32;
-    let planes = records / COLOUR_CELLS;
-    let colour_words = (planes * COLOUR_CELLS * COLOUR_CELL_WORDS) as usize;
-
-    slot_words[..colour_words]
-        .chunks(COLOUR_CELL_WORDS as usize)
-        .map(|record| record[COLOUR_CELL_COUNT as usize])
-        .sum()
-}
-
-/// Both passes' log gain tables, luma's one zeroed plane and chroma's two.
-fn both_gains(client: &GpuClient, engine: &PlanarEngine) -> [Vec<f32>; 2] {
-    let [luma, chroma] = engine
-        .colour_gains_for_test()
-        .map(|gains| gains.expect("both passes fit gains"));
-    let luma_gains: Vec<f32> = client.read(luma).expect("the luma gains read back");
-    let chroma_gains: Vec<f32> = client.read(chroma).expect("the chroma gains read back");
-
-    [luma_gains, chroma_gains]
-}
-
-fn window(client: &GpuClient, cells: &ColourCells) -> Vec<f32> {
-    client.read(cells.window()).expect("the window reads back")
-}
-
-/// The window's blocks in colour cell record `cell`.
-fn window_cell_blocks(sums: &[f32], cell: usize) -> f32 {
-    sums[cell * COLOUR_CELL_WORDS as usize + COLOUR_CELL_COUNT as usize]
-}
-
-/// The neutral cell of a frame of luma 120, and the band of coloured cells at the same brightness.
-fn neutral_and_coloured_cells() -> (usize, std::ops::Range<usize>) {
-    let per_brightness = COLOUR_CELLS_PER_BRIGHTNESS as usize;
-    let neutral = 7 * per_brightness;
-
-    (neutral, neutral + 1..neutral + per_brightness)
+    emit(engine, client, ready)
 }
 
 #[test]
-fn every_push_path_pools_both_passes() {
+fn every_push_path_runs_scene_colour_without_legacy_cells() {
     let client = client();
     let mut engine = engine(&client);
 
@@ -233,80 +183,63 @@ fn every_push_path_pools_both_passes() {
     push(&mut engine, &client, &third_frame);
     push_from(&mut engine, &client, &fourth_frame);
 
-    // The motion pass reads a frame once it holds the frames that frame's pass reaches.
     let reading_frames = 4 + pass_reach(1);
     for index in 4..reading_frames {
         let planes = frame(NEUTRAL, index);
         push(&mut engine, &client, &planes);
     }
 
-    // Luma holds 12 blocks, and each chroma channel 4 blocks of its half-size plane.
-    let most = [12, 8];
-    for (pass, cells) in both_cells(&engine).into_iter().enumerate() {
-        for stream_frame in 0..4 {
-            let blocks = frame_blocks(&client, cells, stream_frame);
-            let limit = most[pass];
-            assert!(blocks > 0, "pass {pass} frame {stream_frame} pools no blocks");
-            assert!(
-                blocks <= limit,
-                "pass {pass} frame {stream_frame} pools {blocks} blocks"
-            );
-        }
-    }
+    assert!(
+        engine.colour_cells_for_test().iter().all(Option::is_none),
+        "scene-driven passes do not allocate legacy colour cells"
+    );
+    assert!(
+        engine.colour_gains_for_test().iter().all(Option::is_none),
+        "scene-driven passes do not allocate legacy colour gains"
+    );
 }
 
-/// Runs a neutral stream, ends it with `end`, then pushes a coloured stream and checks its window
-/// holds only the coloured frames.
-fn assert_new_stream_window(end: impl FnOnce(&mut PlanarEngine, &GpuClient)) {
+/// Runs a neutral stream, ends it with `end`, then pushes a coloured stream and checks its outputs
+/// match a fresh coloured stream bit for bit.
+fn assert_new_stream_matches_fresh(end: impl FnOnce(&mut PlanarEngine, &GpuClient)) {
     let client = client();
-    let mut engine = engine(&client);
-    let (neutral, coloured) = neutral_and_coloured_cells();
+    let mut reused = engine(&client);
 
     for index in 0..STREAM_FRAMES {
         let planes = frame(NEUTRAL, index);
-        push(&mut engine, &client, &planes);
+        push(&mut reused, &client, &planes);
     }
 
-    let luma_cells = both_cells(&engine)[0];
-    let first_window = window(&client, luma_cells);
-    assert!(
-        window_cell_blocks(&first_window, neutral) > 0.0,
-        "the neutral stream pools"
-    );
+    end(&mut reused, &client);
 
-    end(&mut engine, &client);
-
+    let mut reused_outputs = Vec::new();
     for index in 0..STREAM_FRAMES {
         let planes = frame(COLOURED, 100 + index);
-        push(&mut engine, &client, &planes);
+        reused_outputs.extend(push(&mut reused, &client, &planes));
     }
+    let tail = reused.finish().expect("finish reused");
+    reused_outputs.extend(emit(&mut reused, &client, tail));
 
-    for cells in both_cells(&engine) {
-        let sums = window(&client, cells);
-        let records = (cells.words() / COLOUR_CELL_WORDS as usize) as u32;
-        let planes = records / COLOUR_CELLS;
-        for plane in 0..planes as usize {
-            let base = plane * COLOUR_CELLS as usize;
-            let old = window_cell_blocks(&sums, base + neutral);
-            let new: f32 = coloured
-                .clone()
-                .map(|cell| window_cell_blocks(&sums, base + cell))
-                .sum();
-
-            assert_eq!(old, 0.0, "plane {plane} still holds the neutral stream");
-            assert!(new > 0.0, "plane {plane} holds no coloured frames");
-        }
+    let mut fresh = engine(&client);
+    let mut fresh_outputs = Vec::new();
+    for index in 0..STREAM_FRAMES {
+        let planes = frame(COLOURED, 100 + index);
+        fresh_outputs.extend(push(&mut fresh, &client, &planes));
     }
+    let fresh_tail = fresh.finish().expect("finish fresh");
+    fresh_outputs.extend(emit(&mut fresh, &client, fresh_tail));
+
+    assert_eq!(reused_outputs, fresh_outputs);
 }
 
 #[test]
 fn an_engine_reset_leaves_the_old_stream_out_of_the_window() {
-    assert_new_stream_window(|engine, _| engine.reset());
+    assert_new_stream_matches_fresh(|engine, _| engine.reset());
 }
 
 #[test]
 fn a_finished_stream_leaves_its_frames_out_of_the_next_window() {
-    assert_new_stream_window(|engine, client| {
+    assert_new_stream_matches_fresh(|engine, client| {
         let tail = engine.finish().expect("finish");
         emit(engine, client, tail);
     });
@@ -324,7 +257,7 @@ fn drifting_frame(index: u32) -> Planes {
 }
 
 #[test]
-fn a_reseed_sees_the_streamed_window_and_gains_bit_for_bit() {
+fn a_reseed_sees_the_streamed_window_and_outputs_bit_for_bit() {
     let client = client();
     let mut engine = engine(&client);
     let span = engine.window_span();
@@ -332,44 +265,22 @@ fn a_reseed_sees_the_streamed_window_and_gains_bit_for_bit() {
     let first = target - span.behind as u32;
     let last = target + span.ahead as u32;
 
+    let mut streamed = Vec::new();
     for index in 0..=last {
-        push(&mut engine, &client, &drifting_frame(index));
+        streamed.extend(push(&mut engine, &client, &drifting_frame(index)));
     }
-
-    let streamed = both_cells(&engine).map(|cells| window(&client, cells));
-    let streamed_gains = both_gains(&client, &engine);
 
     engine.reset();
     for index in first..target {
         push_context(&mut engine, &client, &drifting_frame(index));
     }
 
+    let mut reseeded = Vec::new();
     for index in target..=last {
-        push(&mut engine, &client, &drifting_frame(index));
+        reseeded.extend(push(&mut engine, &client, &drifting_frame(index)));
     }
 
-    let reseeded = both_cells(&engine).map(|cells| window(&client, cells));
-    let reseeded_gains = both_gains(&client, &engine);
-
-    // Only the chroma pass fits gains, so the luma table stays at 0.
-    let fitted = streamed_gains[1].iter().any(|&log_gain| log_gain != 0.0);
-    assert!(fitted, "the chroma pass fits gains away from 1");
-
-    for pass in 0..2 {
-        let streamed_bits: Vec<u32> = streamed_gains[pass].iter().map(|value| value.to_bits()).collect();
-        let reseeded_bits: Vec<u32> = reseeded_gains[pass].iter().map(|value| value.to_bits()).collect();
-        assert_eq!(reseeded_bits, streamed_bits, "pass {pass}'s gains");
-    }
-
-    for pass in 0..2 {
-        let pooled: f32 = streamed[pass]
-            .chunks(COLOUR_CELL_WORDS as usize)
-            .map(|record| record[COLOUR_CELL_COUNT as usize])
-            .sum();
-        assert!(pooled > 0.0, "pass {pass}'s window pools blocks");
-
-        let streamed_bits: Vec<u32> = streamed[pass].iter().map(|value| value.to_bits()).collect();
-        let reseeded_bits: Vec<u32> = reseeded[pass].iter().map(|value| value.to_bits()).collect();
-        assert_eq!(reseeded_bits, streamed_bits, "pass {pass}'s window");
-    }
+    let got = reseeded.last().expect("the reseed emits its target");
+    let want = &streamed[target as usize];
+    assert_eq!(got, want, "reseeded drifting frame must match streaming");
 }

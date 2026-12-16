@@ -238,11 +238,18 @@ impl Nl4d {
     pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let hq = hq_params(options);
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
-        let lookahead = lookahead_depth_for(&front_params);
-        let colour_read = options.grain_data || channels == ChannelMode::Chroma;
-        let pools = lookahead > 0 && options.temporal_radius >= 1 && colour_read;
+        let grain_chroma = options.grain_data && channels == ChannelMode::Chroma;
 
-        pools || reads_scene(&front_params)
+        grain_chroma || reads_scene(&front_params)
+    }
+
+    /// The temporal radius when an engine built from `options` runs or reads the motion pass.
+    pub(crate) fn motion_pass_radius_for(options: &Nl4dOptions, channels: ChannelMode) -> Option<u32> {
+        let hq = hq_params(options);
+        let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
+        let runs = front_params.compensates_motion() || reads_scene(&front_params);
+
+        runs.then_some(options.temporal_radius)
     }
 
     pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
@@ -440,10 +447,6 @@ impl Nl4d {
     pub(crate) fn measure_colour(&mut self, source: ColourSource) -> Result<(), Error> {
         let scene_source = source.clone();
         self.inner.front.read_scene_colour(scene_source);
-
-        if !self.inner.pools_colour {
-            return Ok(());
-        }
 
         let measured = self.inner.measure_colour(source).map_err(anyhow::Error::from);
         self.guard(measured)

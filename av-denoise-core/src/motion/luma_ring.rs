@@ -44,7 +44,6 @@ pub(crate) struct SharedReading {
 
 /// One stream frame's luma motion pass ring state, shared for chroma scene reading.
 #[derive(Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
 pub(crate) struct SharedScenePass {
     pub(crate) vectors: GpuBuffer,
     pub(crate) offsets: GpuBuffer,
@@ -58,7 +57,6 @@ pub(crate) struct SharedScenePass {
 
 impl SharedScenePass {
     /// The lag `-1` pair stats range in the luma motion pass ring, when held.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
     pub(crate) fn prev_pair_stats(&self) -> Option<BufferRange<'_>> {
         let offset = self.pair_stats_offset?;
         let bytes = PAIR_STATS_WORDS * WORD_BYTES;
@@ -139,13 +137,11 @@ impl LumaMotionRing {
     }
 
     /// The chroma subsampling of the ring.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
     pub(crate) fn subsampling(&self) -> Subsampling {
         self.subsampling
     }
 
     /// Records the luma motion pass ring buffers and held lags of stream frame `centre`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
     pub(crate) fn record_pass_frame(
         &self,
         centre: u64,
@@ -173,7 +169,6 @@ impl LumaMotionRing {
 
     /// The luma motion pass ring state recorded for stream frame `centre`, or `None` if its slot
     /// holds another frame.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by chroma scene reading"))]
     pub(crate) fn scene_pass_ring(&self, centre: u64) -> Option<SharedScenePass> {
         let index = (centre as usize) % self.readings.len();
         let tags = self.lock_tags();

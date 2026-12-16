@@ -285,6 +285,19 @@ fn pass_with_geometry(pass: &PassSpec, geometry: PassGeometry) -> PassSpec {
     }
 }
 
+fn pass_motion_radius(pass: &PassSpec) -> Option<u32> {
+    match pass {
+        PassSpec::Nlmeans { algorithm, geometry } => {
+            let params = resolve_params(algorithm, geometry.channels);
+            let front_params = FrontParams::new(params.channels, params.temporal_radius, params.hq);
+            let runs = front_params.compensates_motion() || reads_scene(&front_params);
+
+            runs.then_some(params.temporal_radius)
+        },
+        PassSpec::Nl4d { options, geometry } => Nl4d::motion_pass_radius_for(options, geometry.channels),
+    }
+}
+
 pub(super) fn guide_pass_for(spec: &EngineSpec) -> Option<PassSpec> {
     let (luma, chroma) = spec.passes();
     if luma.is_some() {
@@ -292,7 +305,7 @@ pub(super) fn guide_pass_for(spec: &EngineSpec) -> Option<PassSpec> {
     }
 
     let chroma = chroma?;
-    chroma.motion()?;
+    pass_motion_radius(&chroma)?;
 
     let luma_geometry = luma_geometry_for(spec);
     let guide = pass_with_geometry(&chroma, luma_geometry);
@@ -372,7 +385,7 @@ pub(crate) fn build_pair_model_producer(
     spec: &EngineSpec,
 ) -> Result<(Option<PairModelProducer>, Option<ModelRing>), Error> {
     let luma_pass = luma_motion_pass_for(spec);
-    let luma_motion = luma_pass.and_then(|pass| pass.motion());
+    let luma_motion = luma_pass.and_then(|pass| pass_motion_radius(&pass));
     let Some(radius) = luma_motion else {
         return Ok((None, None));
     };
@@ -402,7 +415,7 @@ pub(crate) fn build_luma_motion_ring(
         return Ok(None);
     };
 
-    if chroma_pass.motion().is_none() {
+    if pass_motion_radius(&chroma_pass).is_none() {
         return Ok(None);
     }
 
@@ -410,7 +423,7 @@ pub(crate) fn build_luma_motion_ring(
         return Ok(None);
     };
 
-    let Some(radius) = luma_pass.motion() else {
+    let Some(radius) = pass_motion_radius(&luma_pass) else {
         return Ok(None);
     };
 

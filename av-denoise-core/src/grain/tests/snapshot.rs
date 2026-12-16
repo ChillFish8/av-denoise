@@ -234,22 +234,6 @@ fn frame_count(chunks: &[GrainChunk]) -> usize {
     chunks.iter().map(|chunk| chunk.frames as usize).sum()
 }
 
-/// Checks every frame's `frame_len` values hold something and differ from the frame before.
-fn assert_each_frame_filled(values: &[f32], frame_len: usize, label: &str) {
-    let (frames, rest) = values.split_at(values.len() / frame_len * frame_len);
-    assert!(rest.is_empty(), "{label} holds whole frames");
-
-    let mut previous: Option<&[f32]> = None;
-    for (frame, words) in frames.chunks(frame_len).enumerate() {
-        let filled = words.iter().any(|&word| word != 0.0);
-        assert!(filled, "{label} of frame {frame} is all zeros");
-
-        let repeats = previous.is_some_and(|previous| previous == words);
-        assert!(!repeats, "{label} of frame {frame} repeats the frame before");
-        previous = Some(words);
-    }
-}
-
 #[test]
 fn the_documented_frame_lengths_hold() {
     assert_eq!(READING_AVDS_WORDS, 11);
@@ -347,20 +331,21 @@ fn a_luma_grain_data_run_never_pools_colour_fit() {
 }
 
 #[test]
-fn a_chroma_pass_keeps_the_reading_and_both_planes_fit_per_frame() {
+fn a_chroma_pass_keeps_grain_tables_and_skips_legacy_colour_and_noise() {
     let mut run = ColourRun::new(options(), ChannelMode::Chroma);
     let chunks = run.drive();
     let frame_colour = joined(&chunks, |chunk| &chunk.frame_colour);
     let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
-    let colour_len = colour_frame_len(2);
-    let reading_words = READING_AVDS_WORDS as usize;
 
-    assert_eq!(colour_len, 3948);
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert_eq!(frame_colour.len(), FRAMES * colour_len);
-    assert_eq!(frame_noise.len(), FRAMES * reading_words);
-    assert_each_frame_filled(&frame_colour, colour_len, "the colour fit");
-    assert_each_frame_filled(&frame_noise, reading_words, "the noise reading");
+    assert!(
+        run.observed.is_empty(),
+        "chroma never allocates or fits ColourFit"
+    );
+    assert!(frame_colour.is_empty());
+    assert!(frame_noise.is_empty());
+    assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
+    assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));
     for chunk in &chunks {
         let tables_len = chunk.frames as usize * CHROMA_PLANES * FRAME_TABLE_LEN;
         assert_eq!(chunk.frame_tables.len(), tables_len);

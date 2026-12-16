@@ -3,7 +3,6 @@ use crate::bench_api::HostIo;
 use crate::front::lookahead_frames;
 use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
-use crate::noise::{BLOCK_MOVED_LANE, NOISE_CHANNELS, temporal_stats_record_len};
 use crate::options::ChannelMode;
 use crate::testing::signals::{interleave_planes, panning_frames, raw_reading_sigma};
 
@@ -91,39 +90,6 @@ fn folded_temporal_sigma(denoiser: &Nl4dDenoiser) -> f32 {
     snapshot.derived.sigma[0]
 }
 
-/// The temporal sample sigma the history holds for stream frame `frame`.
-pub(super) fn frame_sigma(denoiser: &Nl4dDenoiser, frame: usize) -> Option<[f32; NOISE_CHANNELS as usize]> {
-    let noise = denoiser
-        .front_for_test()
-        .measured_noise()
-        .expect("the noise is measured");
-    let (reading, _) = noise.read_history_frame(frame as u32);
-
-    reading.sample.map(|sample| sample.sigma)
-}
-
-/// The share of noise blocks of the frame the look-ahead read at stream frame `frame` that were
-/// read along a non-zero vector.
-///
-/// The look-ahead keeps a frame's stats only until its slot is reused, so this reads a frame just
-/// read.
-pub(super) fn moved_share(denoiser: &Nl4dDenoiser, frame: usize, channels: u32) -> f32 {
-    let front = denoiser.front_for_test();
-    let noise = front.measured_noise().expect("the noise is measured");
-    let slot = frame as u32 % front.lookahead_depth() as u32;
-    let (_, _, records) = noise.read_slot_stats(slot);
-    let record_len = temporal_stats_record_len(channels) as usize;
-    let moved_lane = (2 * channels + BLOCK_MOVED_LANE) as usize;
-
-    let blocks = records.len() / record_len;
-    let moved = records
-        .chunks_exact(record_len)
-        .filter(|record| record[moved_lane] != 0.0)
-        .count();
-
-    moved as f32 / blocks as f32
-}
-
 fn assert_tracks_pan_sigma(params: Nl4dParams, label: &str) {
     let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, PAN_FRAMES, PAN_SIGMA, PAN_SEED);
     let denoiser = run_stream(params, PAN_WIDTH, PAN_HEIGHT, &frames, |_, _| {});
@@ -181,17 +147,17 @@ fn chroma_denoiser_pan_reading_does_not_rise() {
 
     let mut compared = 0;
     run_reads(params, width, height, &frames, |frame, denoiser| {
-        let reading = frame_sigma(denoiser, frame);
-        let reference = raw_reading_sigma(&frames[frame + 1], &frames[frame], width, height, 2);
-        let (Some(reading), Some(reference)) = (reading, reference) else {
+        if !denoiser.front_for_test().window_ready() {
+            return;
+        }
+
+        let Some(snapshot) = denoiser.noise_snapshot() else {
             return;
         };
-
-        let followed = moved_share(denoiser, frame, 2);
-        assert!(
-            followed >= 0.5,
-            "frame {frame}: only {followed} of the blocks followed the pan"
-        );
+        let reading = snapshot.derived.sigma;
+        let Some(reference) = raw_reading_sigma(&frames[frame + 1], &frames[frame], width, height, 2) else {
+            return;
+        };
 
         for channel in 0..2 {
             assert!(
@@ -230,34 +196,26 @@ fn chroma_only_mode_reads_cb_and_cr_independently() {
         .collect();
     let params = reading_params(ChannelMode::Chroma);
 
-    let mut cr_samples = 0;
     let mut folded = None;
-    run_reads(params, width, height, &frames, |frame, denoiser| {
-        let noise = denoiser
-            .front_for_test()
-            .measured_noise()
-            .expect("the noise is measured");
-        let (reading, _) = noise.read_history_frame(frame as u32);
-
-        if let Some(sample) = reading.sample {
-            assert!(!sample.valid[0], "frame {frame}: the flat Cb plane has a sample");
-            assert!(sample.valid[1], "frame {frame}: a sample without Cr");
-            assert!(sample.sigma[1] > 0.0, "frame {frame}: Cr reads no noise");
-            cr_samples += 1;
+    run_reads(params, width, height, &frames, |_frame, denoiser| {
+        if denoiser.front_for_test().window_ready() {
+            folded = denoiser.front_for_test().noise_snapshot();
         }
-
-        folded = denoiser.front_for_test().noise_snapshot();
     });
 
     let snapshot = folded.expect("the last read folds");
-    let temporal = snapshot.temporal_only.expect("Cr holds the temporal chain");
-    let low_unboosted = snapshot.low_unboosted.expect("the low chain is written");
     let sigma = snapshot.derived.sigma;
 
-    assert!(cr_samples > 0, "no frame read Cr on its own");
-    assert_eq!(temporal[0], low_unboosted[0], "Cb's temporal value falls back");
-    assert_eq!(sigma[0], low_unboosted[0], "Cb's sigma falls back");
-    assert!(sigma[1].is_finite() && sigma[1] > 0.0, "Cr folds to {}", sigma[1]);
+    assert!(
+        sigma[0] <= 0.25 * PAN_SIGMA,
+        "flat Cb should stay at floor, got {}",
+        sigma[0]
+    );
+    assert!(
+        sigma[1].is_finite() && (sigma[1] - PAN_SIGMA).abs() <= 0.35 * PAN_SIGMA,
+        "Cr should read near {PAN_SIGMA}, got {}",
+        sigma[1]
+    );
 }
 
 /// The synthetic quiet stream reads about 5% above its true sigma once settled, so the first

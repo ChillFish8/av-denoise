@@ -1,10 +1,8 @@
-use std::f32::consts::LN_2;
-
 use super::behaviour::{FusedSetup, run_fused_setup, unique_unit_frame};
 use super::helpers::noisy_flat_field;
 use crate::collab::constants::CollabVariant;
+use crate::collab::geometry::cell_map_len;
 use crate::noise::SPECTRUM_FACTORS;
-use crate::noise::colour::{COLOUR_CELLS, COLOUR_MEAN_FIELDS};
 use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
@@ -67,7 +65,7 @@ fn zero_flat_cut_ignores_band_factors_on_rust_gpu() {
 }
 
 #[test]
-fn chroma_colour_gains_and_per_channel_sigma_work_on_rust_gpu() {
+fn chroma_noise_map_and_per_channel_sigma_work_on_rust_gpu() {
     let gpu = test_gpu_client();
     let (width, height) = (48u32, 32u32);
     let ch0 = noisy_flat_field(width, height, 0.5, 0.03);
@@ -97,27 +95,20 @@ fn chroma_colour_gains_and_per_channel_sigma_work_on_rust_gpu() {
         "per-channel sigma must affect chroma channels independently"
     );
 
-    let mut coloured = FusedSetup::centre_only(vec![0.0; (width * height) as usize], width, height);
-    coloured.ring = ring;
-    coloured.channel_mode = ChannelMode::Chroma;
-    coloured.channel_sigmas = vec![0.02, 0.06];
-    coloured.lambda_ht = 2.7;
-    let mut gains = vec![LN_2; COLOUR_CELLS as usize];
-    gains.extend(vec![0.0f32; COLOUR_CELLS as usize]);
-    let blocks = (width.div_ceil(16) * height.div_ceil(16)) as usize;
-    let mut means = Vec::with_capacity(blocks * COLOUR_MEAN_FIELDS as usize);
-    for _ in 0..blocks {
-        means.push(128.0);
-        means.push(30.0);
-        means.push(-20.0);
-    }
-    coloured.colour_gains = Some(gains);
-    coloured.colour_means = Some(means);
-    coloured.colour_scale = 255.0;
+    let mut mapped = FusedSetup::centre_only(vec![0.0; (width * height) as usize], width, height);
+    mapped.ring = ring;
+    mapped.channel_mode = ChannelMode::Chroma;
+    mapped.channel_sigmas = vec![0.02, 0.06];
+    mapped.sigma_scale = 1.0;
+    mapped.lambda_ht = 2.7;
+    let plane_cells = cell_map_len(width, height);
+    let mut cell_map = vec![2.0 * 0.02 * 255.0; plane_cells];
+    cell_map.extend(vec![2.0 * 0.06 * 255.0; plane_cells]);
+    mapped.cell_map = Some(cell_map);
 
-    let coloured_out = run_fused_setup(&gpu, &coloured, CollabVariant::BASELINE);
+    let mapped_out = run_fused_setup(&gpu, &mapped, CollabVariant::BASELINE);
     assert_ne!(
-        plain_out.accum, coloured_out.accum,
-        "chroma colour gains must shift chroma thresholding"
+        plain_out.accum, mapped_out.accum,
+        "chroma noise map must shift chroma thresholding"
     );
 }

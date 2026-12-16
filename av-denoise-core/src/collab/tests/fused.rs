@@ -81,7 +81,7 @@ fn fused_equals_split_on_rust_gpu() {
             let kaiser = kaiser_window(2.0);
             let derived = derived_noise_words(0.02, &profile);
             let grain_table = decaying_grain_table(0.08);
-            let map_len = cell_map_len(width, height);
+            let map_len = cell_map_len(width, height) * channels as usize;
             let map_values: Vec<f32> = (0..map_len).map(|i| 3.0 + (i % 5) as f32 * 0.4).collect();
             let gains = uniform_colour_tables(2, LN_2 * 0.3);
             let means = split_colour_means(width, height, 128.0, 10.0, -10.0);
@@ -125,7 +125,7 @@ fn fused_equals_split_on_rust_gpu() {
                         noise: &noise_buf,
                         colour_gains: (channels == 2).then_some(&gains_buf),
                         colour_means: (channels == 2).then_some(&means_buf),
-                        noise_map: (channels == 1).then_some(&map_buf),
+                        noise_map: Some(&map_buf),
                         dct_profile: &profile_buf,
                         kaiser: &kaiser_buf,
                         grain_autocov: (channels == 1).then_some(&grain_buf),
@@ -195,7 +195,7 @@ fn fused_equals_split_on_rust_gpu() {
                         noise: &noise_buf,
                         colour_gains: (channels == 2).then_some(&gains_buf),
                         colour_means: (channels == 2).then_some(&means_buf),
-                        noise_map: (channels == 1).then_some(&map_buf),
+                        noise_map: Some(&map_buf),
                         dct_profile: &profile_buf,
                         kaiser: &kaiser_buf,
                         accum: &split_accum,

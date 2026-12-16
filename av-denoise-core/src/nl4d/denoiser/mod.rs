@@ -203,9 +203,9 @@ fn grain_planes(params: &Nl4dParams, channels: ChannelMode) -> Option<MeasuredPl
     Some(planes)
 }
 
-/// Uploads a noise map for a `width` by `height` frame with `NaN` in every cell.
-fn nan_cell_map(client: &GpuClient, width: u32, height: u32) -> Result<GpuBuffer, GpuError> {
-    let len = cell_map_len(width, height);
+/// Uploads a noise map for a `width` by `height` frame of `channels` planes with `NaN` in every cell.
+fn nan_cell_map(client: &GpuClient, width: u32, height: u32, channels: u32) -> Result<GpuBuffer, GpuError> {
+    let len = cell_map_len(width, height) * channels as usize;
     let cells = vec![f32::NAN; len];
 
     client.upload(&cells)
@@ -258,7 +258,7 @@ impl Nl4dDenoiser {
         let luma_filter = channels != ChannelMode::Chroma && !guides_only;
         let apply_spectrum = params.frame_spectrum && luma_filter;
         front.set_frame_spectrum(apply_spectrum)?;
-        let colour_gains = channels == ChannelMode::Chroma;
+        let colour_gains = false;
 
         front.set_shifted_edges(true);
 
@@ -312,11 +312,12 @@ impl Nl4dDenoiser {
 
         let reads_scene = front.scene().is_some();
         let measured_planes = grain_planes(&params, channels).filter(|_| !guides_only);
-        let luma_map = if (luma_filter || measured_planes.is_some()) && reads_scene {
+        let filters_plane = !guides_only;
+        let luma_map = if (filters_plane || measured_planes.is_some()) && reads_scene {
             front.set_scene_map();
             LumaNoiseMap::Scene
         } else {
-            let empty = nan_cell_map(client, width, height)?;
+            let empty = nan_cell_map(client, width, height, channel_count)?;
             LumaNoiseMap::Empty(empty)
         };
 
@@ -336,7 +337,7 @@ impl Nl4dDenoiser {
             let parts = GrainParts {
                 planes,
                 noise: reads_noise && !reads_scene,
-                scene: reads_scene,
+                scene: reads_scene && channels == ChannelMode::Luma,
             };
             let motion_ctx = front.grouping_ctx();
             let geometry = GrainGeometry {
@@ -979,7 +980,9 @@ impl Nl4dDenoiser {
         let client = self.front.client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
-        let scene = self.front.scene();
+        let scene = (self.channels == ChannelMode::Luma)
+            .then(|| self.front.scene())
+            .flatten();
         let sources = PassSources {
             history: self.front.reading_history(),
             centre_frame: self.front.slot_frame(centre_slot),
@@ -997,6 +1000,10 @@ impl Nl4dDenoiser {
         if measures_chroma && let Some(grain) = self.grain.as_mut() {
             let luma_source = source.clone();
             grain.keep_luma_means(luma_source);
+        }
+
+        if !self.pools_colour {
+            return Ok(());
         }
 
         self.front.measure_colour(source)?;
