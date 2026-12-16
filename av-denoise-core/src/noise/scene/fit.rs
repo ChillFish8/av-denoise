@@ -55,11 +55,8 @@ pub(super) const LEAK_IRLS_ROUNDS: usize = 3;
 /// The rounds of luma-anchored Huber-weighted leak refinement.
 pub(super) const LUMA_REFINE_ROUNDS: usize = 2;
 
-/// Multiple of the scene grain level at which excess spatial texture halves a cell's flatness weight.
-pub(super) const TEXTURE_FLAT_SCALE: f32 = 2.0;
-
-/// Minimum variance scale used when computing flatness and drift calm weights.
-pub(super) const CALM_SCALE_FLOOR: f32 = 0.25;
+/// Multiplier above the scene's median lag ratio before excess lag-2 variance counts as temporal drift.
+pub(super) const LAG_GROWTH_DEADZONE: f32 = 1.20;
 
 /// The minimum pseudo-cells the colour fit's prior holds at each luma knot.
 pub(super) const PRIOR_CELLS: f64 = 75.0;
@@ -485,7 +482,7 @@ struct DispatchState {
     cells: Option<Arc<SceneCells>>,
     remaining: usize,
     prep_detail: f32,
-    prep_growth: f32,
+    prep_lag_ratio: f32,
     prep_level: f32,
     prep_start_median: f64,
     results: [Option<GroupFit>; WORKER_COUNT],
@@ -512,7 +509,7 @@ impl FitPool {
             cells: None,
             remaining: 0,
             prep_detail: 0.0,
-            prep_growth: 0.0,
+            prep_lag_ratio: 1.0,
             prep_level: 0.0,
             prep_start_median: 0.0,
             results: std::array::from_fn(|_| None),
@@ -576,7 +573,7 @@ impl FitPool {
             &mut coordinator.prep.scratch_u32,
         );
 
-        let (detail_per_unit, growth_median, level, start_median) = {
+        let (detail_per_unit, lag_ratio, level, start_median) = {
             let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
             while state.remaining > 0 {
                 state = self
@@ -588,7 +585,7 @@ impl FitPool {
             state.cells = None;
             (
                 state.prep_detail,
-                state.prep_growth,
+                state.prep_lag_ratio,
                 state.prep_level,
                 state.prep_start_median,
             )
@@ -600,7 +597,7 @@ impl FitPool {
         let stats = PrepStats {
             grad_per_unit,
             detail_per_unit,
-            growth_median,
+            lag_ratio,
             level,
             start_median,
         };
@@ -759,10 +756,14 @@ fn fit_worker_loop(dispatch: Arc<SharedDispatch>, worker_index: usize, groups: C
                     }
                 },
                 1 => {
-                    let growth = finite_median(&cells.growth, &mut scratch.median_buf);
+                    let lag_ratio = lag_ratio_median(
+                        &cells.lag1[..cells.usable],
+                        &cells.lag2[..cells.usable],
+                        &mut scratch.median_buf,
+                    );
                     drop(cells);
                     let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-                    state.prep_growth = growth;
+                    state.prep_lag_ratio = lag_ratio;
                     state.remaining -= 1;
                     if state.remaining == 0 {
                         dispatch.all_done.notify_one();
@@ -823,7 +824,8 @@ pub(super) struct SceneCells {
     pub(super) grain_in_mean: Vec<f32>,
     pub(super) gradients: Vec<f32>,
     pub(super) details: Vec<f32>,
-    pub(super) growth: Vec<f32>,
+    pub(super) lag1: Vec<f32>,
+    pub(super) lag2: Vec<f32>,
     pub(super) motion_capped: Vec<f32>,
     pub(super) speeds: Vec<f32>,
     pub(super) leak0: Vec<f32>,
@@ -838,7 +840,7 @@ pub(super) struct SceneCells {
     pub(super) flat_eta: f64,
     /// Leak-corrected median grain level of calm usable cells.
     pub(super) corrected_flat_level: f64,
-    /// Total base weight across usable cells after flatness and leak down-weighting.
+    /// Total base weight across usable cells after calm and leak down-weighting.
     pub(super) total_base_weight: f64,
     /// Shared robust spread of log targets around `flat_eta` for BIC Huber loss.
     pub(super) base_spread: f64,
@@ -861,7 +863,8 @@ impl SceneCells {
         self.grain_in_mean.resize(len, 0.0);
         self.gradients.resize(len, 0.0);
         self.details.resize(len, 0.0);
-        self.growth.resize(len, 0.0);
+        self.lag1.resize(len, 0.0);
+        self.lag2.resize(len, 0.0);
         self.motion_capped.resize(len, 0.0);
         self.speeds.resize(len, 0.0);
     }
@@ -881,7 +884,8 @@ impl SceneCells {
         self.grain_in_mean[dst] = floored * (1.0 / STACK_FRAMES as f32);
         self.gradients[dst] = sample.gradient;
         self.details[dst] = sample.detail;
-        self.growth[dst] = sample.lag2 - sample.lag1;
+        self.lag1[dst] = sample.lag1;
+        self.lag2[dst] = sample.lag2;
 
         let motion = sample.motion;
         self.motion_capped[dst] = motion.min(MOTION_CAP as f32);
@@ -1076,20 +1080,25 @@ fn fill_ratio_keys_avx2(feature: &[f32], grain: &[f32], out: &mut [u32]) {
     }
 }
 
-/// Computes the median of finite `values` using reusable `keys` scratch.
-fn finite_median(values: &[f32], keys: &mut Vec<u32>) -> f32 {
+/// Computes the median of `lag2[i] / lag1[i]` over finite usable cells with positive `lag1`, clamped to `1.0..=2.0`.
+fn lag_ratio_median(lag1: &[f32], lag2: &[f32], keys: &mut Vec<u32>) -> f32 {
+    let min_lag1 = LEVEL_FLOOR as f32;
     keys.clear();
-    keys.reserve(values.len().saturating_sub(keys.capacity()));
-    for &value in values {
-        if value.is_finite() {
-            keys.push(f32_total_key(value));
+    keys.reserve(lag1.len().saturating_sub(keys.capacity()));
+    for (&first, &second) in lag1.iter().zip(lag2.iter()) {
+        if first.is_finite() && second.is_finite() && first > min_lag1 {
+            let ratio = second / first;
+            if ratio.is_finite() {
+                keys.push(f32_total_key(ratio));
+            }
         }
     }
 
     if keys.is_empty() {
-        0.0
+        1.0
     } else {
-        quantile_u32_in_place(keys, 0.5) as f32
+        let median = quantile_u32_in_place(keys, 0.5) as f32;
+        median.clamp(1.0, 2.0)
     }
 }
 

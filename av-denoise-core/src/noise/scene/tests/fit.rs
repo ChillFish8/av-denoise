@@ -989,10 +989,8 @@ fn heavily_textured_scene_shrinks_unsupported_chroma_to_luma_curve() {
         let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
         let gradient = noise.uniform(10.0, 80.0);
         let detail = noise.uniform(40.0, 120.0);
-        let leaked = f64::from(sample.level) + 0.05 * gradient + 0.05 * detail;
         sample.gradient = gradient as f32;
         sample.detail = detail as f32;
-        sample.level = leaked as f32;
         sample.lag1 = sample.level;
         sample.lag2 = sample.level;
         samples.push(sample);
@@ -1006,9 +1004,11 @@ fn heavily_textured_scene_shrinks_unsupported_chroma_to_luma_curve() {
         let mut sample = chroma_sample(&mut noise, FLAT_LEVEL, luma, saturation, hue);
         let gradient = noise.uniform(10.0, 80.0);
         let detail = noise.uniform(40.0, 120.0);
+        let motion = noise.uniform(1.5, 3.5);
         let leaked = f64::from(sample.level) + 0.45 * gradient + 0.35 * detail;
         sample.gradient = gradient as f32;
         sample.detail = detail as f32;
+        sample.motion = motion as f32;
         sample.level = leaked as f32;
         sample.lag1 = sample.level;
         sample.lag2 = sample.level;
@@ -1177,4 +1177,67 @@ fn dark_shadow_scene_keeps_mild_shading_weight_while_suppressing_edges() {
         f64::from(edge) < wall_level * 2.5,
         "textured edge region spiked luma knot 192 to {edge} (wall {wall_level}), fit {fit:?}"
     );
+}
+
+#[test]
+fn static_textured_midtones_with_clean_highlights_preserve_grain() {
+    let mut noise = Noise::new(79);
+    let highlight_level = 1.0_f64;
+    let midtone_level = 12.0_f64;
+    let mut samples: Vec<CellSample> = Vec::with_capacity(CELLS);
+
+    let highlight_count = (CELLS * 30) / 100;
+    for _ in 0..highlight_count {
+        let luma = noise.uniform(192.0, 232.0);
+        let saturation = noise.uniform(0.0, 0.08);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let sample = chroma_sample(&mut noise, highlight_level, luma, saturation, hue);
+        samples.push(sample);
+    }
+
+    let midtone_count = CELLS - highlight_count;
+    for _ in 0..midtone_count {
+        let luma = noise.uniform(112.0, 144.0);
+        let saturation = noise.uniform(0.0, 0.25);
+        let hue = noise.uniform(0.0, std::f64::consts::TAU);
+        let mut sample = chroma_sample(&mut noise, midtone_level, luma, saturation, hue);
+        sample.gradient = noise.uniform(40.0, 200.0) as f32;
+        sample.detail = noise.uniform(40.0, 200.0) as f32;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let midtone = fit.predict(128.0, 0.0, 0.0, 0.0);
+    let highlight = fit.predict(212.0, 0.0, 0.0, 0.0);
+
+    assert_near(midtone, midtone_level, 0.15, "static textured midtones");
+    assert_near(highlight, highlight_level, 0.15, "clean flat highlights");
+}
+
+#[test]
+fn spatially_varying_temporally_correlated_grain_is_not_subtracted() {
+    let mut noise = Noise::new(83);
+    let rho = 0.45_f64;
+    let lag1_scale = 1.0 - rho;
+    let lag2_scale = 1.0 - rho * rho;
+    let samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let mut sample = coloured_sample(&mut noise, |luma, _| curve_log_level(luma).exp());
+            let level = f64::from(sample.level);
+            let ratio_wobble = noise.uniform(0.92, 1.08);
+            sample.lag1 = (lag1_scale * level) as f32;
+            sample.lag2 = (lag2_scale * level * ratio_wobble) as f32;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(fit.gamma[3] < 0.05, "gamma {:?}", fit.gamma);
+
+    for luma in [64.0, 128.0, 192.0] {
+        let predicted = fit.predict(luma as f32, 0.0, 0.0, 0.0);
+        let expected = curve_log_level(luma).exp();
+        let context = format!("correlated luma {luma}");
+        assert_near(predicted, expected, 0.10, &context);
+    }
 }
