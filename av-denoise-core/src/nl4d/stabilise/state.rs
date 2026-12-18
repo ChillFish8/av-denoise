@@ -7,10 +7,11 @@ use super::kernels::{
     StabiliseWeightsBindings,
     launch_stabilise_blend,
     launch_stabilise_weights,
+    pack_neighbour_slots,
 };
 use super::{StabilisePreset, StabilizeStrength};
 use crate::engine::BufferSize;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 
 /// Computes the element counts of every geometry-sized GPU buffer [Stabiliser::new] allocates.
@@ -48,6 +49,7 @@ pub(crate) struct Stabiliser {
     geom: StabiliseGeometry,
     preset: StabilisePreset,
     temporal_radius: u32,
+    storage_align: u64,
     frame_bytes: u64,
     mv_frame_bytes: u64,
     conf_frame_bytes: u64,
@@ -55,7 +57,6 @@ pub(crate) struct Stabiliser {
     vectors: GpuBuffer,
     confidence: GpuBuffer,
     block_weights: GpuBuffer,
-    neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
     ready_frames: VecDeque<u32>,
@@ -96,6 +97,7 @@ impl Stabiliser {
             ring_frames,
         };
         let preset = strength.preset();
+        let storage_align = client.properties().storage_offset_alignment.max(1);
 
         let frame_elems = u64::from(width) * u64::from(height) * u64::from(channels);
         let frame_bytes = frame_elems * WORD_BYTES;
@@ -106,13 +108,11 @@ impl Stabiliser {
         let confidence_bytes = (u64::from(ring_frames) * conf_frame_bytes).max(WORD_BYTES);
         let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
         let block_weights_bytes = (u64::from(neighbours) * blocks * WORD_BYTES).max(WORD_BYTES);
-        let neighbour_slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
 
         let frames = client.alloc(frames_bytes.max(WORD_BYTES))?;
         let vectors = client.alloc(vectors_bytes)?;
         let confidence = client.alloc(confidence_bytes)?;
         let block_weights = client.alloc(block_weights_bytes)?;
-        let neighbour_slots = client.alloc(neighbour_slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
 
@@ -120,6 +120,7 @@ impl Stabiliser {
             geom,
             preset,
             temporal_radius,
+            storage_align,
             frame_bytes,
             mv_frame_bytes,
             conf_frame_bytes,
@@ -127,7 +128,6 @@ impl Stabiliser {
             vectors,
             confidence,
             block_weights,
-            neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
@@ -161,6 +161,30 @@ impl Stabiliser {
         client.copy_range(conf_src, conf_dst)
     }
 
+    /// Returns the ring slice for `stream_frame` when its byte offset meets device storage alignment.
+    pub(crate) fn slot_range(&self, stream_frame: u32) -> Option<BufferRange<'_>> {
+        let slot = u64::from(stream_frame % self.geom.ring_frames);
+        let offset = slot * self.frame_bytes;
+        if !offset.is_multiple_of(self.storage_align) {
+            return None;
+        }
+
+        let range = self.frames.range(offset, self.frame_bytes);
+        Some(range)
+    }
+
+    fn record_resident(&mut self, stream_frame: u32) {
+        self.resident_range = match self.resident_range {
+            None => Some((stream_frame, stream_frame)),
+            Some((min_f, max_f)) => {
+                let new_max = max_f.max(stream_frame);
+                let oldest_valid = new_max.saturating_sub(self.geom.ring_frames - 1);
+                let new_min = min_f.min(stream_frame).max(oldest_valid);
+                Some((new_min, new_max))
+            },
+        };
+    }
+
     fn copy_into_ring(
         &mut self,
         client: &GpuClient,
@@ -171,18 +195,20 @@ impl Stabiliser {
         let src = frame.range(0, self.frame_bytes);
         let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
         client.copy_range(src, dst)?;
-
-        self.resident_range = match self.resident_range {
-            None => Some((stream_frame, stream_frame)),
-            Some((min_f, max_f)) => {
-                let new_max = max_f.max(stream_frame);
-                let oldest_valid = new_max.saturating_sub(self.geom.ring_frames - 1);
-                let new_min = min_f.min(stream_frame).max(oldest_valid);
-                Some((new_min, new_max))
-            },
-        };
+        self.record_resident(stream_frame);
 
         Ok(())
+    }
+
+    /// Marks a frame written directly into [Self::slot_range] as resident and queues it for emission.
+    pub(crate) fn record_denoised(&mut self, stream_frame: u32) {
+        self.record_resident(stream_frame);
+        self.ready_frames.push_back(stream_frame);
+    }
+
+    /// Marks a priming frame written directly into [Self::slot_range] as resident without queueing it.
+    pub(crate) fn record_priming_denoised(&mut self, stream_frame: u32) {
+        self.record_resident(stream_frame);
     }
 
     /// Copies a denoised frame into the ring and queues it for stabilisation.
@@ -248,9 +274,7 @@ impl Stabiliser {
             }
         }
 
-        if neighbours > 0 {
-            client.write_small(&self.neighbour_slots, &slots[..neighbours])?;
-        }
+        let packed_slots = pack_neighbour_slots(&slots[..neighbours]);
 
         let mv_range = if self.geom.neighbours > 0 {
             let offset = u64::from(centre_slot) * self.mv_frame_bytes;
@@ -274,11 +298,11 @@ impl Stabiliser {
             &self.geom,
             self.preset,
             centre_slot,
+            packed_slots,
             StabiliseWeightsBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: mv_range,
                 confidence: conf_range,
-                neighbour_slots: self.neighbour_slots.whole(),
                 block_weights: self.block_weights.whole(),
             },
         )?;
@@ -287,10 +311,10 @@ impl Stabiliser {
             client,
             &self.geom,
             centre_slot,
+            packed_slots,
             StabiliseBlendBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: mv_range,
-                neighbour_slots: self.neighbour_slots.whole(),
                 block_weights: self.block_weights.whole(),
                 output: output.whole(),
             },

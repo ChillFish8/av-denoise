@@ -1,7 +1,18 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use crate::helpers::{clamp_fast, ffloor, ffma, fmax, read_unchecked, to_u32_fast, unroll, write_unchecked};
+use crate::helpers::{
+    clamp_fast,
+    ffloor,
+    ffma,
+    fmax,
+    plane_shuffle_xor,
+    read_unchecked,
+    sync_cube,
+    to_u32_fast,
+    unroll,
+    write_unchecked,
+};
 
 /// The side of one fine block in pixels.
 const BLOCK: u32 = 8;
@@ -14,6 +25,12 @@ const MAX_TEMPORAL_RADIUS: u32 = 8;
 
 /// Maximum number of temporal neighbours (`2 * MAX_TEMPORAL_RADIUS`).
 const MAX_NEIGHBOURS: usize = (2 * MAX_TEMPORAL_RADIUS) as usize;
+
+/// Sentinel byte value for an inactive temporal neighbour slot.
+const INVALID_SLOT: u32 = 0xFF;
+
+/// Number of covering fine blocks loaded into workgroup memory for one 16x16 pixel tile (`5 x 5`).
+const TILE_BLOCKS: usize = 25;
 
 /// Raised-sine overlap window `sin^2(pi * (u + 0.5) / 8.0)` for `u in 0..8`.
 ///
@@ -37,10 +54,12 @@ pub struct StabiliseWeightsParams {
     pub centre_slot: u32,
     /// Per-sample MAD threshold above which a neighbour receives zero weight.
     pub th_mad: f32,
-    /// Maximum total neighbour blend fraction in `[0.0, 1.0)`.
+    /// Maximum total neighbour blend fraction in `0.0..1.0`.
     pub max_blend: f32,
     /// Minimum motion confidence required for a neighbour to contribute.
     pub conf_floor: f32,
+    /// Packed neighbour ring slots, one byte per neighbour (`0xFF` = invalid).
+    pub neighbour_slots: [u32; 4],
 }
 
 /// Push constants for [nl4d_stabilise_blend].
@@ -49,67 +68,154 @@ pub struct StabiliseWeightsParams {
 pub struct StabiliseBlendParams {
     /// Ring slot of the centre frame in `frames`.
     pub centre_slot: u32,
+    /// Packed neighbour ring slots, one byte per neighbour (`0xFF` = invalid).
+    pub neighbour_slots: [u32; 4],
 }
 
-/// Samples channel `lane` of ring slot `slot` at sub-pixel coordinates `(fx, fy)` using bilinear
-/// interpolation, clamping coordinates to `[0.0, (dim - 1) as f32]`.
+#[inline(always)]
+fn unpack_slot(packed: [u32; 4], k: u32) -> u32 {
+    let word = read_unchecked(&packed, k >> 2);
+    let shift = (k & 3) * 8;
+    (word >> shift) & 0xFF
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "passes plane geometry and sample coordinates directly without wrapping"
+    reason = "passes plane geometry and row coordinates directly without wrapping"
 )]
 #[inline(always)]
-fn sample_bilinear(
+fn sample_row_horiz(
+    frames: &[f32],
+    slot_base: u32,
+    width: u32,
+    channels: u32,
+    y: u32,
+    x0: u32,
+    x1: u32,
+    frac_x: f32,
+) -> (f32, f32) {
+    let row = (slot_base + y) * width;
+    let idx0 = (row + x0) * channels;
+    let idx1 = (row + x1) * channels;
+    let p0 = read_unchecked(frames, idx0);
+    let p1 = read_unchecked(frames, idx1);
+    let span0 = p1 - p0;
+    let val0 = ffma(span0, frac_x, p0);
+
+    let val1 = if channels == 2 {
+        let q0 = read_unchecked(frames, idx0 + 1);
+        let q1 = read_unchecked(frames, idx1 + 1);
+        let span1 = q1 - q0;
+        ffma(span1, frac_x, q0)
+    } else {
+        0.0
+    };
+
+    (val0, val1)
+}
+
+#[inline(always)]
+fn sample_bilinear_pair(
     frames: &[f32],
     slot: u32,
     width: u32,
     height: u32,
     channels: u32,
-    lane: u32,
     fx: f32,
     fy: f32,
-) -> f32 {
-    let max_x = (width - 1) as f32;
-    let max_y = (height - 1) as f32;
-    let clamped_x = clamp_fast(fx, 0.0, max_x);
-    let clamped_y = clamp_fast(fy, 0.0, max_y);
+) -> (f32, f32) {
+    let last_x = width - 1;
+    let last_y = height - 1;
+    let clamped_x = clamp_fast(fx, 0.0, last_x as f32);
+    let clamped_y = clamp_fast(fy, 0.0, last_y as f32);
     let floor_x = ffloor(clamped_x);
     let floor_y = ffloor(clamped_y);
     let frac_x = clamped_x - floor_x;
     let frac_y = clamped_y - floor_y;
     let x0 = to_u32_fast(floor_x);
     let y0 = to_u32_fast(floor_y);
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
+    let x1 = (x0 + 1).min(last_x);
+    let y1 = (y0 + 1).min(last_y);
 
     let slot_base = slot * height;
-    let row0 = (slot_base + y0) * width;
-    let row1 = (slot_base + y1) * width;
-    let idx00 = (row0 + x0) * channels + lane;
-    let idx10 = (row0 + x1) * channels + lane;
-    let idx01 = (row1 + x0) * channels + lane;
-    let idx11 = (row1 + x1) * channels + lane;
-    let p00 = read_unchecked(frames, idx00);
-    let p10 = read_unchecked(frames, idx10);
-    let p01 = read_unchecked(frames, idx01);
-    let p11 = read_unchecked(frames, idx11);
+    let (top0, top1) = sample_row_horiz(frames, slot_base, width, channels, y0, x0, x1, frac_x);
+    let (bot0, bot1) = sample_row_horiz(frames, slot_base, width, channels, y1, x0, x1, frac_x);
 
-    let top_span = p10 - p00;
-    let top = ffma(top_span, frac_x, p00);
-    let bottom_span = p11 - p01;
-    let bottom = ffma(bottom_span, frac_x, p01);
-    let vertical_span = bottom - top;
-    ffma(vertical_span, frac_y, top)
+    let span0 = bot0 - top0;
+    let val0 = ffma(span0, frac_y, top0);
+    let val1 = if channels == 2 {
+        let span1 = bot1 - top1;
+        ffma(span1, frac_y, top1)
+    } else {
+        0.0
+    };
+
+    (val0, val1)
+}
+
+#[inline(always)]
+fn abs_diff(a: f32, b: f32) -> f32 {
+    let diff = a - b;
+    if diff < 0.0 { -diff } else { diff }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "passes row-sliding bilinear state directly without wrapping"
+)]
+#[inline(always)]
+fn eval_sliding_row(
+    frames: &[f32],
+    slot_base: u32,
+    width: u32,
+    channels: u32,
+    last_y: u32,
+    max_y: f32,
+    py: u32,
+    mv_y: f32,
+    x0: u32,
+    x1: u32,
+    frac_x: f32,
+    prev_y1: u32,
+    prev_bot0: f32,
+    prev_bot1: f32,
+    c0_val: f32,
+    c1_val: f32,
+) -> (f32, u32, f32, f32) {
+    let fy = py as f32 + mv_y;
+    let cy = clamp_fast(fy, 0.0, max_y);
+    let floor_y = ffloor(cy);
+    let frac_y = cy - floor_y;
+    let y0 = to_u32_fast(floor_y);
+    let y1 = (y0 + 1).min(last_y);
+
+    let (top0, top1) = if y0 == prev_y1 {
+        (prev_bot0, prev_bot1)
+    } else {
+        sample_row_horiz(frames, slot_base, width, channels, y0, x0, x1, frac_x)
+    };
+    let (bot0, bot1) = if y1 == y0 {
+        (top0, top1)
+    } else {
+        sample_row_horiz(frames, slot_base, width, channels, y1, x0, x1, frac_x)
+    };
+
+    let n0 = ffma(bot0 - top0, frac_y, top0);
+    let mut row_sad = abs_diff(c0_val, n0);
+    if channels == 2 {
+        let n1 = ffma(bot1 - top1, frac_y, top1);
+        row_sad += abs_diff(c1_val, n1);
+    }
+
+    (row_sad, y1, bot0, bot1)
 }
 
 /// Computes normalized per-block, per-neighbour temporal stabilisation weights.
 ///
-/// One thread runs per fine block `(bx, by)` with block origin `(bx * 4, by * 4)`. For each
-/// neighbour `k` in `0..neighbours`, if `neighbour_slots[k] != u32::MAX` and
-/// `confidence[k * conf_stride + block_idx] >= conf_floor`, it computes the 8x8 patch MAD over
-/// `64 * channels` samples between the centre frame and the motion-compensated neighbour frame
-/// sampled bilinearly at `(px + mv_x, py + mv_y)`. When `mad < th_mad`, the raw weight is
-/// `((th_mad^2 - mad^2) / (th_mad^2 + mad^2)) * conf`. Total neighbour weight is capped at
-/// `max_blend / (1.0 - max_blend)` and normalized by `1.0 / (1.0 + total_n)`.
+/// Eight threads (`local_id.x in 0..8`) cooperate on each 8x8 fine block `(bx, by)`, where
+/// `bx = workgroup_id.x` and `by = workgroup_id.y * 8 + local_id.y`. Each lane caches its
+/// 8 vertical centre samples in registers, evaluates row-sliding bilinear differences across
+/// `dy in 0..8`, and reduces the patch SAD across the 8 lanes via subgroup XOR shuffles.
 ///
 /// Output layout: `block_weights[k * (blocks_x * blocks_y) + block_idx]`.
 #[spirv(compute(threads(8, 8)))]
@@ -118,7 +224,8 @@ fn sample_bilinear(
     reason = "every argument is a binding, a builtin or a spec constant"
 )]
 pub fn nl4d_stabilise_weights(
-    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(local_invocation_id)] local_id: UVec3,
+    #[spirv(workgroup_id)] workgroup_id: UVec3,
     #[spirv(push_constant)] params: &StabiliseWeightsParams,
     #[spirv(spec_constant(id = 0))] width: u32,
     #[spirv(spec_constant(id = 1))] height: u32,
@@ -131,11 +238,11 @@ pub fn nl4d_stabilise_weights(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] block_weights: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] block_weights: &mut [f32],
 ) {
-    let bx = global_id.x;
-    let by = global_id.y;
+    let dx = local_id.x;
+    let bx = workgroup_id.x;
+    let by = workgroup_id.y * BLOCK + local_id.y;
     if (bx >= blocks_x) | (by >= blocks_y) {
         return;
     }
@@ -146,10 +253,25 @@ pub fn nl4d_stabilise_weights(
     let origin_y = by * STEP;
     let last_x = width - 1;
     let last_y = height - 1;
+    let max_x = last_x as f32;
+    let max_y = last_y as f32;
+    let px = (origin_x + dx).min(last_x);
+    let px_f = px as f32;
     let th_mad = params.th_mad;
     let th_sq = th_mad * th_mad;
     let inv_samples = 1.0 / (BLOCK * BLOCK * channels) as f32;
     let centre_base = params.centre_slot * height;
+
+    let mut c0 = [0.0_f32; 8];
+    let mut c1 = [0.0_f32; 8];
+    unroll!(DY in 0..8 => {
+        let py = (origin_y + DY).min(last_y);
+        let centre_pixel = ((centre_base + py) * width + px) * channels;
+        c0[DY as usize] = read_unchecked(frames, centre_pixel);
+        if channels == 2 {
+            c1[DY as usize] = read_unchecked(frames, centre_pixel + 1);
+        }
+    });
 
     let mut raw_weights = [0.0_f32; MAX_NEIGHBOURS];
     let mut total_n = 0.0_f32;
@@ -157,60 +279,98 @@ pub fn nl4d_stabilise_weights(
     if neighbours > 0 {
         let mut k = 0_u32;
         loop {
-            let slot = read_unchecked(neighbour_slots, k);
-            let conf = read_unchecked(confidence, k * conf_stride + block_idx);
+            let slot = unpack_slot(params.neighbour_slots, k);
             let mut weight = 0.0_f32;
 
-            if (slot != u32::MAX) & (conf >= params.conf_floor) {
-                let mv_idx = k * mv_stride + block_idx * 2;
-                let mv_x = read_unchecked(subpixel_mv, mv_idx);
-                let mv_y = read_unchecked(subpixel_mv, mv_idx + 1);
-                let mut sad = 0.0_f32;
+            if slot != INVALID_SLOT {
+                let conf = read_unchecked(confidence, k * conf_stride + block_idx);
 
-                let mut dy = 0_u32;
-                loop {
-                    let py = (origin_y + dy).min(last_y);
-                    let fy = py as f32 + mv_y;
-                    let centre_row = (centre_base + py) * width;
+                if conf >= params.conf_floor {
+                    let mv_idx = k * mv_stride + block_idx * 2;
+                    let mv_x = read_unchecked(subpixel_mv, mv_idx);
+                    let mv_y = read_unchecked(subpixel_mv, mv_idx + 1);
 
-                    let mut dx = 0_u32;
-                    loop {
-                        let px = (origin_x + dx).min(last_x);
-                        let fx = px as f32 + mv_x;
-                        let centre_pixel = (centre_row + px) * channels;
+                    let fx = px_f + mv_x;
+                    let clamped_x = clamp_fast(fx, 0.0, max_x);
+                    let floor_x = ffloor(clamped_x);
+                    let frac_x = clamped_x - floor_x;
+                    let x0 = to_u32_fast(floor_x);
+                    let x1 = (x0 + 1).min(last_x);
+                    let slot_base = slot * height;
 
-                        unroll!(LANE in 0..2 => {
-                            if LANE < channels {
-                                let c_val = read_unchecked(frames, centre_pixel + LANE);
-                                let n_val = sample_bilinear(
-                                    frames, slot, width, height, channels, LANE, fx, fy,
-                                );
-                                let diff = c_val - n_val;
-                                let abs_diff = if diff < 0.0 { -diff } else { diff };
-                                sad += abs_diff;
-                            }
-                        });
+                    let py0 = origin_y.min(last_y);
+                    let fy0 = py0 as f32 + mv_y;
+                    let cy0 = clamp_fast(fy0, 0.0, max_y);
+                    let floor_y0 = ffloor(cy0);
+                    let frac_y0 = cy0 - floor_y0;
+                    let y0_init = to_u32_fast(floor_y0);
+                    let y1_init = (y0_init + 1).min(last_y);
 
-                        dx += 1;
-                        if dx >= BLOCK {
-                            break;
-                        }
+                    let (top0_init, top1_init) =
+                        sample_row_horiz(frames, slot_base, width, channels, y0_init, x0, x1, frac_x);
+                    let (bot0_init, bot1_init) = if y1_init == y0_init {
+                        (top0_init, top1_init)
+                    } else {
+                        sample_row_horiz(frames, slot_base, width, channels, y1_init, x0, x1, frac_x)
+                    };
+
+                    let n0_init = ffma(bot0_init - top0_init, frac_y0, top0_init);
+                    let mut sad = abs_diff(c0[0], n0_init);
+                    if channels == 2 {
+                        let n1_init = ffma(bot1_init - top1_init, frac_y0, top1_init);
+                        sad += abs_diff(c1[0], n1_init);
                     }
 
-                    dy += 1;
-                    if dy >= BLOCK {
-                        break;
-                    }
-                }
+                    let mut prev_y1 = y1_init;
+                    let mut prev_bot0 = bot0_init;
+                    let mut prev_bot1 = bot1_init;
 
-                let mad = sad * inv_samples;
-                if mad < th_mad {
-                    let mad_sq = mad * mad;
-                    let numerator = th_sq - mad_sq;
-                    let denominator = th_sq + mad_sq;
-                    let safe_denominator = fmax(denominator, f32::MIN_POSITIVE);
-                    let ratio = numerator / safe_denominator;
-                    weight = ratio * conf;
+                    unroll!(DY in 1..7 => {
+                        let py = (origin_y + DY).min(last_y);
+                        let (row_sad, y1, bot0, bot1) = eval_sliding_row(
+                            frames,
+                            slot_base,
+                            width,
+                            channels,
+                            last_y,
+                            max_y,
+                            py,
+                            mv_y,
+                            x0,
+                            x1,
+                            frac_x,
+                            prev_y1,
+                            prev_bot0,
+                            prev_bot1,
+                            c0[DY as usize],
+                            c1[DY as usize],
+                        );
+                        sad += row_sad;
+                        prev_y1 = y1;
+                        prev_bot0 = bot0;
+                        prev_bot1 = bot1;
+                    });
+
+                    let py7 = (origin_y + 7).min(last_y);
+                    let (row_sad7, _, _, _) = eval_sliding_row(
+                        frames, slot_base, width, channels, last_y, max_y, py7, mv_y, x0, x1, frac_x,
+                        prev_y1, prev_bot0, prev_bot1, c0[7], c1[7],
+                    );
+                    sad += row_sad7;
+
+                    sad += plane_shuffle_xor(sad, 4);
+                    sad += plane_shuffle_xor(sad, 2);
+                    sad += plane_shuffle_xor(sad, 1);
+
+                    let mad = sad * inv_samples;
+                    if mad < th_mad {
+                        let mad_sq = mad * mad;
+                        let numerator = th_sq - mad_sq;
+                        let denominator = th_sq + mad_sq;
+                        let safe_denominator = fmax(denominator, f32::MIN_POSITIVE);
+                        let ratio = numerator / safe_denominator;
+                        weight = ratio * conf;
+                    }
                 }
             }
 
@@ -224,25 +384,27 @@ pub fn nl4d_stabilise_weights(
         }
     }
 
-    let one_minus_max = fmax(1.0 - params.max_blend, f32::MIN_POSITIVE);
-    let cap = params.max_blend / one_minus_max;
-    let scale = if total_n > cap {
-        let safe_total = fmax(total_n, f32::MIN_POSITIVE);
-        params.max_blend / safe_total
-    } else {
-        1.0 / (1.0 + total_n)
-    };
+    if dx == 0 {
+        let one_minus_max = fmax(1.0 - params.max_blend, f32::MIN_POSITIVE);
+        let cap = params.max_blend / one_minus_max;
+        let scale = if total_n > cap {
+            let safe_total = fmax(total_n, f32::MIN_POSITIVE);
+            params.max_blend / safe_total
+        } else {
+            1.0 / (1.0 + total_n)
+        };
 
-    if neighbours > 0 {
-        let mut k = 0_u32;
-        loop {
-            let raw = read_unchecked(&raw_weights, k);
-            let normalized = raw * scale;
-            write_unchecked(block_weights, k * blocks + block_idx, normalized);
+        if neighbours > 0 {
+            let mut k = 0_u32;
+            loop {
+                let raw = read_unchecked(&raw_weights, k);
+                let normalized = raw * scale;
+                write_unchecked(block_weights, k * blocks + block_idx, normalized);
 
-            k += 1;
-            if k >= neighbours {
-                break;
+                k += 1;
+                if k >= neighbours {
+                    break;
+                }
             }
         }
     }
@@ -251,18 +413,20 @@ pub fn nl4d_stabilise_weights(
 /// Blends the centre frame with motion-compensated neighbour frames using overlapped raised-sine
 /// block windows.
 ///
-/// One thread runs per pixel `(px, py)` and evaluates up to 4 covering fine blocks `(bx, by)`,
-/// where block `(bx, by)` covers `[bx * 4, bx * 4 + 8) x [by * 4, by * 4 + 8)`. Each covering
-/// block reads its normalized neighbour weights from
-/// `block_weights[k * (blocks_x * blocks_y) + block_idx]`, accumulates
-/// `win_b * (w_centre * centre + sum_k w_k * sample_bilinear(...))`, and divides by `sum(win_b)`.
+/// One thread runs per pixel `(px, py)` in a 16x16 workgroup. The outer loop iterates over
+/// temporal neighbours `k` so all 256 threads sample one neighbour frame at a time. For each
+/// active neighbour, the workgroup preloads the 5x5 covering fine blocks' weights and motion
+/// vectors into shared memory, merges duplicate motion vectors among each pixel's up-to-4
+/// covering blocks, and accumulates the windowed blend.
 #[spirv(compute(threads(16, 16)))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "every argument is a binding, a builtin or a spec constant"
+    reason = "every argument is a binding, a builtin, a spec constant or a shared array"
 )]
 pub fn nl4d_stabilise_blend(
     #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(local_invocation_id)] local_id: UVec3,
+    #[spirv(workgroup_id)] workgroup_id: UVec3,
     #[spirv(push_constant)] params: &StabiliseBlendParams,
     #[spirv(spec_constant(id = 0))] width: u32,
     #[spirv(spec_constant(id = 1))] height: u32,
@@ -273,130 +437,247 @@ pub fn nl4d_stabilise_blend(
     #[spirv(spec_constant(id = 6))] mv_stride: u32,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] block_weights: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] output: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] block_weights: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f32],
+    #[spirv(workgroup)] shared_w: &mut [f32; TILE_BLOCKS],
+    #[spirv(workgroup)] shared_mvx: &mut [f32; TILE_BLOCKS],
+    #[spirv(workgroup)] shared_mvy: &mut [f32; TILE_BLOCKS],
 ) {
     let px = global_id.x;
     let py = global_id.y;
-    if (px >= width) | (py >= height) {
-        return;
-    }
+    let in_bounds = (px < width) & (py < height);
+
+    let last_x = width - 1;
+    let last_y = height - 1;
+    let px_c = px.min(last_x);
+    let py_c = py.min(last_y);
 
     let blocks = blocks_x * blocks_y;
     let last_bx = blocks_x - 1;
     let last_by = blocks_y - 1;
-    let bx1 = (px / STEP).min(last_bx);
-    let bx0 = if px >= STEP {
-        ((px - STEP) / STEP).min(last_bx)
+
+    let wg_bx = workgroup_id.x * STEP;
+    let wg_by = workgroup_id.y * STEP;
+    let bx_base = if wg_bx > 0 { wg_bx - 1 } else { 0 }.min(last_bx);
+    let by_base = if wg_by > 0 { wg_by - 1 } else { 0 }.min(last_by);
+
+    let bx1 = (px_c / STEP).min(last_bx);
+    let bx0 = if px_c >= STEP {
+        ((px_c - STEP) / STEP).min(last_bx)
     } else {
         0
     };
-    let by1 = (py / STEP).min(last_by);
-    let by0 = if py >= STEP {
-        ((py - STEP) / STEP).min(last_by)
+    let by1 = (py_c / STEP).min(last_by);
+    let by0 = if py_c >= STEP {
+        ((py_c - STEP) / STEP).min(last_by)
     } else {
         0
     };
 
-    let centre_pixel = ((params.centre_slot * height + py) * width + px) * channels;
-    let mut centre_val = [0.0_f32; 2];
-    unroll!(LANE in 0..2 => {
-        if LANE < channels {
-            let sample = read_unchecked(frames, centre_pixel + LANE);
-            write_unchecked(&mut centre_val, LANE, sample);
-        }
-    });
+    let lbx0 = bx0 - bx_base;
+    let lbx1 = bx1 - bx_base;
+    let lby0 = by0 - by_base;
+    let lby1 = by1 - by_base;
+    let idx0 = lby0 * 5 + lbx0;
+    let idx1 = lby0 * 5 + lbx1;
+    let idx2 = lby1 * 5 + lbx0;
+    let idx3 = lby1 * 5 + lbx1;
 
-    let mut acc = [0.0_f32; 2];
-    let mut win_sum = 0.0_f32;
-    let mut total_weight = 0.0_f32;
-    let fx_base = px as f32;
-    let fy_base = py as f32;
+    let ux0 = (px_c - bx0 * STEP).min(BLOCK - 1);
+    let ux1 = (px_c - bx1 * STEP).min(BLOCK - 1);
+    let uy0 = (py_c - by0 * STEP).min(BLOCK - 1);
+    let uy1 = (py_c - by1 * STEP).min(BLOCK - 1);
+    let wx0 = read_unchecked(&WINDOW_WEIGHTS, ux0);
+    let wx1 = if bx1 != bx0 {
+        read_unchecked(&WINDOW_WEIGHTS, ux1)
+    } else {
+        0.0
+    };
+    let wy0 = read_unchecked(&WINDOW_WEIGHTS, uy0);
+    let wy1 = if by1 != by0 {
+        read_unchecked(&WINDOW_WEIGHTS, uy1)
+    } else {
+        0.0
+    };
 
-    let mut by = by0;
-    loop {
-        let uy = (py - by * STEP).min(BLOCK - 1);
-        let wy = read_unchecked(&WINDOW_WEIGHTS, uy);
+    let win0 = wx0 * wy0;
+    let win1 = wx1 * wy0;
+    let win2 = wx0 * wy1;
+    let win3 = wx1 * wy1;
+    let win_sum = (win0 + win1) + (win2 + win3);
 
-        let mut bx = bx0;
+    let centre_pixel = ((params.centre_slot * height + py_c) * width + px_c) * channels;
+    let centre0 = read_unchecked(frames, centre_pixel);
+    let centre1 = if channels == 2 {
+        read_unchecked(frames, centre_pixel + 1)
+    } else {
+        0.0
+    };
+
+    let fx_base = px_c as f32;
+    let fy_base = py_c as f32;
+    let tid = local_id.y * 16 + local_id.x;
+
+    let mut acc0 = 0.0_f32;
+    let mut acc1 = 0.0_f32;
+    let mut total_win_w = 0.0_f32;
+
+    if neighbours > 0 {
+        let mut k = 0_u32;
         loop {
-            let ux = (px - bx * STEP).min(BLOCK - 1);
-            let wx = read_unchecked(&WINDOW_WEIGHTS, ux);
-            let win = wx * wy;
-            let block_idx = by * blocks_x + bx;
+            let slot = unpack_slot(params.neighbour_slots, k);
 
-            let mut block_sum = [0.0_f32; 2];
-            let mut weight_sum = 0.0_f32;
+            if slot != INVALID_SLOT {
+                if tid < TILE_BLOCKS as u32 {
+                    let ly = tid / 5;
+                    let lx = tid - ly * 5;
+                    let gbx = (bx_base + lx).min(last_bx);
+                    let gby = (by_base + ly).min(last_by);
+                    let block_idx = gby * blocks_x + gbx;
 
-            if neighbours > 0 {
-                let mut k = 0_u32;
-                loop {
                     let w = read_unchecked(block_weights, k * blocks + block_idx);
-                    if w > 0.0 {
-                        let slot = read_unchecked(neighbour_slots, k);
-                        let mv_idx = k * mv_stride + block_idx * 2;
-                        let mv_x = read_unchecked(subpixel_mv, mv_idx);
-                        let mv_y = read_unchecked(subpixel_mv, mv_idx + 1);
-                        let sx = fx_base + mv_x;
-                        let sy = fy_base + mv_y;
-                        weight_sum += w;
+                    write_unchecked(shared_w, tid, w);
 
-                        unroll!(LANE in 0..2 => {
-                            if LANE < channels {
-                                let sample = sample_bilinear(
-                                    frames, slot, width, height, channels, LANE, sx, sy,
-                                );
-                                let cur = read_unchecked(&block_sum, LANE);
-                                let updated = ffma(w, sample, cur);
-                                write_unchecked(&mut block_sum, LANE, updated);
-                            }
-                        });
-                    }
+                    let mv_idx = k * mv_stride + block_idx * 2;
+                    let mvx = read_unchecked(subpixel_mv, mv_idx);
+                    let mvy = read_unchecked(subpixel_mv, mv_idx + 1);
+                    write_unchecked(shared_mvx, tid, mvx);
+                    write_unchecked(shared_mvy, tid, mvy);
+                }
 
-                    k += 1;
-                    if k >= neighbours {
-                        break;
+                sync_cube();
+
+                let mut tw0 = win0 * read_unchecked(shared_w, idx0);
+                let mut tw1 = win1 * read_unchecked(shared_w, idx1);
+                let mut tw2 = win2 * read_unchecked(shared_w, idx2);
+                let mut tw3 = win3 * read_unchecked(shared_w, idx3);
+
+                let mvx0 = read_unchecked(shared_mvx, idx0);
+                let mvy0 = read_unchecked(shared_mvy, idx0);
+                let mvx1 = read_unchecked(shared_mvx, idx1);
+                let mvy1 = read_unchecked(shared_mvy, idx1);
+                let mvx2 = read_unchecked(shared_mvx, idx2);
+                let mvy2 = read_unchecked(shared_mvy, idx2);
+                let mvx3 = read_unchecked(shared_mvx, idx3);
+                let mvy3 = read_unchecked(shared_mvy, idx3);
+
+                total_win_w += (tw0 + tw1) + (tw2 + tw3);
+
+                if (tw0 > 0.0) & (tw1 > 0.0) & (mvx1 == mvx0) & (mvy1 == mvy0) {
+                    tw0 += tw1;
+                    tw1 = 0.0;
+                }
+                if (tw0 > 0.0) & (tw2 > 0.0) & (mvx2 == mvx0) & (mvy2 == mvy0) {
+                    tw0 += tw2;
+                    tw2 = 0.0;
+                }
+                if (tw0 > 0.0) & (tw3 > 0.0) & (mvx3 == mvx0) & (mvy3 == mvy0) {
+                    tw0 += tw3;
+                    tw3 = 0.0;
+                }
+                if (tw1 > 0.0) & (tw2 > 0.0) & (mvx2 == mvx1) & (mvy2 == mvy1) {
+                    tw1 += tw2;
+                    tw2 = 0.0;
+                }
+                if (tw1 > 0.0) & (tw3 > 0.0) & (mvx3 == mvx1) & (mvy3 == mvy1) {
+                    tw1 += tw3;
+                    tw3 = 0.0;
+                }
+                if (tw2 > 0.0) & (tw3 > 0.0) & (mvx3 == mvx2) & (mvy3 == mvy2) {
+                    tw2 += tw3;
+                    tw3 = 0.0;
+                }
+
+                if tw0 > 0.0 {
+                    let (s0, s1) = sample_bilinear_pair(
+                        frames,
+                        slot,
+                        width,
+                        height,
+                        channels,
+                        fx_base + mvx0,
+                        fy_base + mvy0,
+                    );
+                    acc0 = ffma(tw0, s0, acc0);
+                    if channels == 2 {
+                        acc1 = ffma(tw0, s1, acc1);
                     }
                 }
+                if tw1 > 0.0 {
+                    let (s0, s1) = sample_bilinear_pair(
+                        frames,
+                        slot,
+                        width,
+                        height,
+                        channels,
+                        fx_base + mvx1,
+                        fy_base + mvy1,
+                    );
+                    acc0 = ffma(tw1, s0, acc0);
+                    if channels == 2 {
+                        acc1 = ffma(tw1, s1, acc1);
+                    }
+                }
+                if tw2 > 0.0 {
+                    let (s0, s1) = sample_bilinear_pair(
+                        frames,
+                        slot,
+                        width,
+                        height,
+                        channels,
+                        fx_base + mvx2,
+                        fy_base + mvy2,
+                    );
+                    acc0 = ffma(tw2, s0, acc0);
+                    if channels == 2 {
+                        acc1 = ffma(tw2, s1, acc1);
+                    }
+                }
+                if tw3 > 0.0 {
+                    let (s0, s1) = sample_bilinear_pair(
+                        frames,
+                        slot,
+                        width,
+                        height,
+                        channels,
+                        fx_base + mvx3,
+                        fy_base + mvy3,
+                    );
+                    acc0 = ffma(tw3, s0, acc0);
+                    if channels == 2 {
+                        acc1 = ffma(tw3, s1, acc1);
+                    }
+                }
+
+                sync_cube();
             }
 
-            total_weight += weight_sum;
-            let w_centre = fmax(1.0 - weight_sum, 0.0);
-            unroll!(LANE in 0..2 => {
-                if LANE < channels {
-                    let c = read_unchecked(&centre_val, LANE);
-                    let b = read_unchecked(&block_sum, LANE);
-                    let blended = ffma(w_centre, c, b);
-                    let cur = read_unchecked(&acc, LANE);
-                    let updated = ffma(win, blended, cur);
-                    write_unchecked(&mut acc, LANE, updated);
-                }
-            });
-            win_sum += win;
-
-            if bx >= bx1 {
+            k += 1;
+            if k >= neighbours {
                 break;
             }
-            bx += 1;
         }
-
-        if by >= by1 {
-            break;
-        }
-        by += 1;
     }
 
-    let inv_win = 1.0 / win_sum;
-    let out_pixel = (py * width + px) * channels;
-    unroll!(LANE in 0..2 => {
-        if LANE < channels {
-            let val = if total_weight > 0.0 {
-                read_unchecked(&acc, LANE) * inv_win
+    if in_bounds {
+        let w_centre = fmax(win_sum - total_win_w, 0.0);
+        let inv_win = 1.0 / win_sum;
+        let out_pixel = (py * width + px) * channels;
+
+        let val0 = if total_win_w > 0.0 {
+            ffma(w_centre, centre0, acc0) * inv_win
+        } else {
+            centre0
+        };
+        write_unchecked(output, out_pixel, val0);
+
+        if channels == 2 {
+            let val1 = if total_win_w > 0.0 {
+                ffma(w_centre, centre1, acc1) * inv_win
             } else {
-                read_unchecked(&centre_val, LANE)
+                centre1
             };
-            write_unchecked(output, out_pixel + LANE, val);
+            write_unchecked(output, out_pixel + 1, val1);
         }
-    });
+    }
 }

@@ -468,6 +468,23 @@ impl Nl4dDenoiser {
     pub(crate) fn ingest_stabilised_region(&mut self, region: CompletedRegion) -> Result<(), anyhow::Error> {
         let frame_id = self.front.slot_frame(region.slot);
         if self.stabiliser.is_some() {
+            let direct_slot = self.grain.is_none()
+                && self
+                    .stabiliser
+                    .as_ref()
+                    .and_then(|stabiliser| stabiliser.slot_range(frame_id))
+                    .is_some();
+
+            if direct_slot {
+                let client = self.front.client().clone();
+                timed(&client, self, move |denoiser| {
+                    denoiser.normalise_region_to_stabiliser(region.slot, frame_id)
+                })?;
+                let stabiliser = self.stabiliser.as_mut().expect("stabiliser present");
+                stabiliser.record_denoised(frame_id);
+                return Ok(());
+            }
+
             let buffer = self.read_region(region)?;
             let client = self.front.client().clone();
             let stabiliser = self.stabiliser.as_mut().expect("stabiliser present");
@@ -482,7 +499,7 @@ impl Nl4dDenoiser {
         Ok(())
     }
 
-    /// Runs a priming pass during context ingestion and copies any completed region into the
+    /// Runs a priming pass during context ingestion and writes any completed region into the
     /// stabiliser ring without queueing an emission or measuring grain.
     pub(crate) fn prime_stabiliser_pass(&mut self) -> Result<(), anyhow::Error> {
         let region = self.submit_passes()?;
@@ -491,11 +508,26 @@ impl Nl4dDenoiser {
         };
 
         if self.stabiliser.is_some() {
+            let frame_id = self.front.slot_frame(region.slot);
+            let direct_slot = self
+                .stabiliser
+                .as_ref()
+                .and_then(|stabiliser| stabiliser.slot_range(frame_id))
+                .is_some();
             let client = self.front.client().clone();
+
+            if direct_slot {
+                timed(&client, self, move |denoiser| {
+                    denoiser.normalise_region_to_stabiliser(region.slot, frame_id)
+                })?;
+                let stabiliser = self.stabiliser.as_mut().expect("stabiliser present");
+                stabiliser.record_priming_denoised(frame_id);
+                return Ok(());
+            }
+
             let (buffer, _) = timed(&client, self, move |denoiser| {
                 denoiser.normalise_region(region.slot)
             })?;
-            let frame_id = self.front.slot_frame(region.slot);
             let stabiliser = self.stabiliser.as_mut().expect("stabiliser present");
             stabiliser.push_priming_denoised(&client, frame_id, &buffer)?;
         }
@@ -1046,6 +1078,39 @@ impl Nl4dDenoiser {
         self.zeroed_regions[region_slot as usize] = true;
 
         Ok((self.outputs[slot].clone(), slot))
+    }
+
+    fn normalise_region_to_stabiliser(&mut self, region_slot: u32, frame_id: u32) -> Result<(), GpuError> {
+        let client = self.front.client();
+        let channels = self.channels.count();
+        let pixels = self.width * self.height;
+        let frame_offset = region_slot * pixels;
+        let accumulators = CollabAccumulators {
+            accum: &self.accum,
+            wsum: &self.wsum,
+        };
+        let frame = CollabFrame {
+            width: self.width,
+            height: self.height,
+            channels,
+        };
+        let stabiliser = self.stabiliser.as_ref().expect("stabiliser present");
+        let output_range = stabiliser
+            .slot_range(frame_id)
+            .expect("caller verified aligned stabiliser slot");
+
+        client.run_collab_normalise_range(
+            &accumulators,
+            &self.kaiser_buf,
+            output_range,
+            frame_offset,
+            frame,
+        )?;
+        client.run_collab_zero_wsum(&accumulators, frame_offset, pixels)?;
+
+        self.zeroed_regions[region_slot as usize] = true;
+
+        Ok(())
     }
 
     #[cfg(test)]

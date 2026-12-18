@@ -4,6 +4,7 @@ use super::kernels::{
     StabiliseWeightsBindings,
     launch_stabilise_blend,
     launch_stabilise_weights,
+    pack_neighbour_slots,
 };
 use super::{StabilisePreset, Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
 use crate::engine::align::StorageAlign;
@@ -382,7 +383,7 @@ fn assert_kernel_parity(width: u32, height: u32, channels: u32) {
     let frames_gpu = client.upload(&frames).unwrap();
     let mv_gpu = client.upload(&subpixel_mv).unwrap();
     let conf_gpu = client.upload(&confidence).unwrap();
-    let slots_gpu = client.upload(&neighbour_slots).unwrap();
+    let packed_slots = pack_neighbour_slots(&neighbour_slots);
     let weights_bytes = (neighbours as u64) * (blocks as u64) * WORD_BYTES;
     let weights_gpu = client.alloc(weights_bytes).unwrap();
     let out_bytes = u64::from(width * height * channels) * WORD_BYTES;
@@ -393,11 +394,11 @@ fn assert_kernel_parity(width: u32, height: u32, channels: u32) {
         &geom,
         preset,
         centre_slot,
+        packed_slots,
         StabiliseWeightsBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
             confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
         },
     )
@@ -407,10 +408,10 @@ fn assert_kernel_parity(width: u32, height: u32, channels: u32) {
         &client,
         &geom,
         centre_slot,
+        packed_slots,
         StabiliseBlendBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
             output: out_gpu.whole(),
         },
@@ -505,7 +506,7 @@ fn zero_confidence_and_above_th_mad_rejection_bit_identical() {
     let frames_gpu = client.upload(&frames).unwrap();
     let mv_gpu = client.upload(&mv).unwrap();
     let conf_gpu = client.upload(&conf).unwrap();
-    let slots_gpu = client.upload(&neighbour_slots).unwrap();
+    let packed_slots = pack_neighbour_slots(&neighbour_slots);
     let weights_gpu = client
         .alloc((neighbours as u64) * (blocks as u64) * WORD_BYTES)
         .unwrap();
@@ -518,11 +519,11 @@ fn zero_confidence_and_above_th_mad_rejection_bit_identical() {
         &geom,
         preset,
         centre_slot,
+        packed_slots,
         StabiliseWeightsBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
             confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
         },
     )
@@ -532,10 +533,10 @@ fn zero_confidence_and_above_th_mad_rejection_bit_identical() {
         &client,
         &geom,
         centre_slot,
+        packed_slots,
         StabiliseBlendBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
             output: out_gpu.whole(),
         },
@@ -601,7 +602,7 @@ fn identical_frames_stay_unchanged() {
     let frames_gpu = client.upload(&frames).unwrap();
     let mv_gpu = client.upload(&mv).unwrap();
     let conf_gpu = client.upload(&conf).unwrap();
-    let slots_gpu = client.upload(&neighbour_slots).unwrap();
+    let packed_slots = pack_neighbour_slots(&neighbour_slots);
     let weights_gpu = client
         .alloc((neighbours as u64) * (blocks as u64) * WORD_BYTES)
         .unwrap();
@@ -614,11 +615,11 @@ fn identical_frames_stay_unchanged() {
         &geom,
         preset,
         centre_slot,
+        packed_slots,
         StabiliseWeightsBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
             confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
         },
     )
@@ -628,10 +629,10 @@ fn identical_frames_stay_unchanged() {
         &client,
         &geom,
         centre_slot,
+        packed_slots,
         StabiliseBlendBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             block_weights: weights_gpu.whole(),
             output: out_gpu.whole(),
         },

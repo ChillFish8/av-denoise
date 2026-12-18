@@ -27,7 +27,7 @@ use self::geometry::cell_map_len;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use self::search::CollabSearchLaunch;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::tune::sites::SearchVariant;
 
@@ -54,6 +54,15 @@ pub trait CollabClientExt {
         accumulators: &CollabAccumulators,
         kaiser: &GpuBuffer,
         output: &GpuBuffer,
+        frame_offset: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError>;
+
+    fn run_collab_normalise_range(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: BufferRange<'_>,
         frame_offset: u32,
         frame: CollabFrame,
     ) -> Result<(), GpuError>;
@@ -103,6 +112,17 @@ impl CollabClientExt for GpuClient {
         frame: CollabFrame,
     ) -> Result<(), GpuError> {
         aggregate::run_collab_normalise(self, accumulators, kaiser, output, frame_offset, frame)
+    }
+
+    fn run_collab_normalise_range(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: BufferRange<'_>,
+        frame_offset: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError> {
+        aggregate::run_collab_normalise_range(self, accumulators, kaiser, output, frame_offset, frame)
     }
 
     fn run_collab_fused(&self, launch: &CollabFusedLaunch, variant: CollabVariant) -> Result<(), GpuError> {

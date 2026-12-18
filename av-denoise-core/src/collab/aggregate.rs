@@ -1,7 +1,7 @@
 use super::PATCH_SIZE;
 use crate::engine::MAX_GRID_1D;
 use crate::gpu::shader_index::{COLLAB_NORMALISE, COLLAB_ZERO_ACCUM};
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES, check_channels};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES, check_channels};
 use crate::noise::check_bytes;
 
 /// Threads in one [COLLAB_ZERO_ACCUM] workgroup.
@@ -147,6 +147,20 @@ pub(crate) fn run_collab_normalise(
     frame_offset: u32,
     frame: CollabFrame,
 ) -> Result<(), GpuError> {
+    let output_range = output.whole();
+    run_collab_normalise_range(client, accumulators, kaiser, output_range, frame_offset, frame)
+}
+
+/// Queues the weighted mean of one accumulator region into the ranged `output` slice, then zeroes
+/// its `accum`.
+pub(crate) fn run_collab_normalise_range(
+    client: &GpuClient,
+    accumulators: &CollabAccumulators,
+    kaiser: &GpuBuffer,
+    output: BufferRange<'_>,
+    frame_offset: u32,
+    frame: CollabFrame,
+) -> Result<(), GpuError> {
     let kernel = &COLLAB_NORMALISE;
     check_channels(kernel, frame.channels)?;
 
@@ -158,11 +172,10 @@ pub(crate) fn run_collab_normalise(
     let accum_range = accumulators.accum.whole();
     let wsum_range = accumulators.wsum.whole();
     let kaiser_range = kaiser.whole();
-    let output_range = output.whole();
     check_bytes(kernel.name, "accum bytes", accum_bytes, accum_range)?;
     check_bytes(kernel.name, "wsum bytes", wsum_bytes, wsum_range)?;
     check_bytes(kernel.name, "kaiser bytes", kaiser_bytes, kaiser_range)?;
-    check_bytes(kernel.name, "output bytes", output_bytes, output_range)?;
+    check_bytes(kernel.name, "output bytes", output_bytes, output)?;
 
     if pixels == 0 {
         return Ok(());
@@ -174,7 +187,7 @@ pub(crate) fn run_collab_normalise(
         accumulators.accum.range(0, accum_bytes),
         accumulators.wsum.range(0, wsum_bytes),
         kaiser.range(0, kaiser_bytes),
-        output.range(0, output_bytes),
+        output,
     ];
     let groups_x = frame.width.div_ceil(NORMALISE_BLOCK_X);
     let groups_y = frame.height.div_ceil(NORMALISE_BLOCK_Y);
